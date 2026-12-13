@@ -428,15 +428,17 @@ def test_pages_and_notice(a, sessions):
 
 
 def test_searches_one_per_user():
-    s = hroutes._Searches()
-    first = s.begin("ali")
-    second = s.begin("ali")
-    other = s.begin("veli")
+    s = hroutes.Work()
+    ali, veli = ("events", "ali", "m-x"), ("events", "veli", "m-x")
+    first = s.begin(ali)
+    second = s.begin(ali)
+    other = s.begin(veli)
     assert first.is_set() and not second.is_set() and not other.is_set()
-    s.end("ali", first)   # (the older one ending leaves the newer)
-    assert s.running("ali")
-    s.end("ali", second)
-    assert not s.running("ali") and s.running("veli")
+    s.end(ali, first)   # (the older one ending leaves the newer)
+    assert s.running(ali)
+    s.end(ali, second)
+    assert not s.running(ali) and s.running(veli)
+    s.close()
 
     class SlowReader:
         def iter_events(self, *a, **kw):
@@ -447,7 +449,7 @@ def test_searches_one_per_user():
     cancel.set()
     page = hroutes.page_of(SlowReader(), None, None, {}, None, 500, "asc", 3.0, cancel)
     assert page["cancelled"] and not page["complete"] and page["next"] == "1", page
-    print("searches: one per user (a newer one ends the older), a cancelled page says where "
+    print("pages: a user's newer page of a line ends the older, a cancelled page says where "
           "to go on  OK")
 
 

@@ -21,10 +21,15 @@ no content fields and only the session list can be downloaded. Every download is
 audited (history_export / api_history_export: the line, the format, the range and the
 filters), and so are the settings and deletions (HistoryManager).
 
-A search in the traffic (text, hex or CAN id) reads at most SCAN_BUDGET_S seconds per page
-(the answer says where to go on: "next", "complete": false); each user has one running at
-a time (a new one ends the one before) and one whose client went away ends too.
-Everything that reads the files runs in a worker thread, never on the event loop."""
+What bounds the work (Work, one per AppState for both): an events page reads at most
+SCAN_BUDGET_S seconds and answers about PAGE_BYTES at most (the answer says where to go on:
+"next", "complete": false); a user's newer events page of a line ends the older one, and a
+page whose client went away ends too. Reads and downloads run in the history's own few
+threads (never on the event loop, never in the default pool), at most USER_READS /
+USER_DOWNLOADS per user and ALL_READS / ALL_DOWNLOADS for everybody (else 429). Reading never
+seals the block a line is collecting; a download does at most once in FLUSH_EVERY_S. A
+download that can't be made whole breaks off (GuardMiddleware lets the error end the
+connection), and one whose client went away stops at the next block."""
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +37,8 @@ import json
 import os
 import threading
 import time
+import weakref
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
 
@@ -63,6 +70,14 @@ SESSIONS_DEFAULT = 100
 ADMIN_SESSION = "admin-session"   # the role of the calls only an admin's web session makes
 NOTICE_FILE = "notice.json"       # data/history/notice.json: the upgrade notice was read
 VERIFY_FRESH_S = 5.0      # a verify this recent is answered again instead of being redone
+HISTORY_THREADS = 4       # the history's own worker threads: for reads, and for downloads
+USER_READS = 2            # events / sessions pages and chain checks a user runs at a time
+ALL_READS = 8             # ... all users together
+USER_DOWNLOADS = 2        # downloads a user makes at a time
+ALL_DOWNLOADS = 4         # ... all users together (a download thread each)
+SLOT_WAIT_S = 3.0         # how long a call waits for a place before it answers 429
+PAGE_BYTES = 8 * 1024 * 1024   # an events page's answer at most, about (then cut: "next")
+FLUSH_EVERY_S = 5.0       # a download writes the block its line collects at most this often
 _BOOL = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": False,
          "no": False, "off": False, "": False}
 
@@ -186,45 +201,151 @@ def _searches_content(flt: dict[str, Any]) -> bool:
     return any(flt.get(k) not in (None, "") for k in ("text", "hex", "can_id"))
 
 
-class _Searches:
-    """One running search in the traffic per user: a new one ends the one before."""
+# ---------------------------------------------------------------------------- the work
+class Work:
+    """The history's own worker threads and what bounds them, one per AppState: the REST
+    API and the web UI share it (calls_of). Reads (events and sessions pages, chain checks)
+    and downloads each have HISTORY_THREADS threads of their own, never the default pool
+    that opens serial ports and saves config.json. A user runs at most USER_READS reads and
+    USER_DOWNLOADS downloads at a time, all users together ALL_READS and ALL_DOWNLOADS; a
+    call waits SLOT_WAIT_S for a place, else it answers 429. A newer events page of a user
+    on a line ends the older one still running (begin / end): that one answers with what
+    it found so far and where to go on."""
 
     def __init__(self) -> None:
-        self._running: dict[str, threading.Event] = {}
+        self.pools = {kind: ThreadPoolExecutor(HISTORY_THREADS,
+                                               thread_name_prefix=f"history-{kind}")
+                      for kind in ("read", "download")}
+        self.limits = {"read": (USER_READS, ALL_READS),
+                       "download": (USER_DOWNLOADS, ALL_DOWNLOADS)}
         self._lock = threading.Lock()
+        self._held: dict[tuple[str, str], int] = {}
+        self._total = {"read": 0, "download": 0}
+        self._running: dict[tuple[str, ...], threading.Event] = {}
+        self._flushed: dict[str, float] = {}
+        self._heads: dict[str, tuple[float, Any]] = {}
 
-    def begin(self, user: str) -> threading.Event:
+    async def run(self, kind: str, fn: Callable[..., Any], *args: Any) -> Any:
+        """fn(*args) in the history's `kind` threads ("read", "download")."""
+        return await asyncio.get_running_loop().run_in_executor(self.pools[kind], fn, *args)
+
+    def _take(self, kind: str, user: str) -> bool:
+        per_user, everybody = self.limits[kind]
+        with self._lock:
+            if self._total[kind] >= everybody or self._held.get((kind, user), 0) >= per_user:
+                return False
+            self._held[(kind, user)] = self._held.get((kind, user), 0) + 1
+            self._total[kind] += 1
+            return True
+
+    async def enter(self, kind: str, user: str, wait_s: float = SLOT_WAIT_S) -> bool:
+        """A place for a call of `user` (False: none came free in wait_s); leave() gives
+        it back."""
+        deadline = time.monotonic() + wait_s
+        while not self._take(kind, user):
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(0.05)
+        return True
+
+    def leave(self, kind: str, user: str) -> None:
+        with self._lock:
+            n = self._held.get((kind, user), 0) - 1
+            if n > 0:
+                self._held[(kind, user)] = n
+            else:
+                self._held.pop((kind, user), None)
+            self._total[kind] = max(0, self._total[kind] - 1)
+
+    def held(self, kind: str, user: Optional[str] = None) -> int:
+        """The places taken now (by `user`; None: by everybody)."""
+        with self._lock:
+            return self._total[kind] if user is None else self._held.get((kind, user), 0)
+
+    def begin(self, what: tuple[str, ...]) -> threading.Event:
+        """A cancel flag for a call (`what`: what it is, whose and of which line); the older
+        call of the same `what` still running is told to end."""
         cancel = threading.Event()
         with self._lock:
-            old = self._running.get(user)
-            self._running[user] = cancel
+            old = self._running.get(what)
+            self._running[what] = cancel
         if old is not None:
             old.set()
         return cancel
 
-    def end(self, user: str, cancel: threading.Event) -> None:
+    def end(self, what: tuple[str, ...], cancel: threading.Event) -> None:
         with self._lock:
-            if self._running.get(user) is cancel:
-                del self._running[user]
+            if self._running.get(what) is cancel:
+                del self._running[what]
 
-    def running(self, user: str) -> bool:
+    def running(self, what: tuple[str, ...]) -> bool:
         with self._lock:
-            return user in self._running
+            return what in self._running
+
+    def flush_due(self, key: str) -> bool:
+        """May a download write what the line collected (the block not sealed yet) first?
+        At most once in FLUSH_EVERY_S per line: a client that downloads again and again
+        must not cut the line's blocks small (they take more room, the history then covers
+        less time). The store seals a block every second anyway."""
+        now = time.monotonic()
+        with self._lock:
+            last = self._flushed.get(key)
+            if last is not None and now - last < FLUSH_EVERY_S:
+                return False
+            self._flushed[key] = now
+            return True
+
+    async def chain_head(self, key: str, st: Any) -> Any:
+        """The store's chain head for a raw archive, taken (which seals the block) at most
+        once in FLUSH_EVERY_S per line; a head a few seconds old is as good an anchor."""
+        now = time.monotonic()
+        with self._lock:
+            kept = self._heads.get(key)
+        if kept is not None and now - kept[0] < FLUSH_EVERY_S:
+            return kept[1]
+        head = await asyncio.wrap_future(st.chain_head())
+        with self._lock:
+            self._heads[key] = (time.monotonic(), head)
+            self._flushed[key] = time.monotonic()
+        return head
+
+    def close(self) -> None:
+        for pool in self.pools.values():
+            pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _busy() -> JSONResponse:
+    return JSONResponse({"error": "busy", "detail": "too many traffic history calls run now "
+                         "(yours or everybody's): try again in a moment"},
+                        status_code=429, headers={"Retry-After": "2"})
+
+
+def _dumps(obj: Any) -> bytes:
+    """JSON as JSONResponse writes it."""
+    return json.dumps(obj, ensure_ascii=False, allow_nan=False, indent=None,
+                      separators=(",", ":")).encode("utf-8")
 
 
 def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str, Any],
             cursor: Optional[str], limit: int, order: str, budget_s: float,
-            cancel: Optional[threading.Event] = None) -> dict[str, Any]:
-    """reader.events(), with a way to end it early (`cancel`): blocking."""
+            cancel: Optional[threading.Event] = None,
+            size_of: Optional[Callable[[Any], int]] = None,
+            max_bytes: Optional[int] = None) -> dict[str, Any]:
+    """reader.events() with a way to end it early (`cancel`, looked at every block and
+    every event): blocking. With size_of, the page also ends once the events add up to
+    max_bytes (the answer's size, about)."""
     scan = _Scan()
     out: list = []
     full = cancelled = False
+    total = 0
     it = reader.iter_events(start, end, cursor=cursor, order=order, scan=scan,
-                            deadline=time.monotonic() + budget_s, **flt)
+                            deadline=time.monotonic() + budget_s, cancel=cancel, **flt)
     try:
         for ev in it:
             out.append(ev)
-            if len(out) >= limit:
+            if size_of is not None:
+                total += size_of(ev)
+            if len(out) >= limit or (max_bytes is not None and total >= max_bytes):
                 full = True
                 break
             if cancel is not None and cancel.is_set():
@@ -232,6 +353,8 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
                 break
     finally:
         it.close()
+    if not full and cancel is not None and cancel.is_set():
+        cancelled = True
     if full or (cancelled and out):
         nxt: Optional[str] = str(out[-1].no)
     elif (scan.stopped or cancelled) and scan.last is not None:
@@ -241,15 +364,20 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
     else:
         nxt = None
     return {"events": out, "next": nxt, "complete": not (full or scan.stopped or cancelled),
-            "last": scan.last, "cancelled": cancelled}
+            "last": scan.last, "cancelled": cancelled, "full": full}
 
 
 class _Pull:
-    """A blocking iterator pulled from the event loop piece by piece (asyncio.to_thread),
-    closed in its thread when the download ends early (a client that went away)."""
+    """A blocking iterator pulled from the event loop piece by piece (in the history's
+    download threads). stop() tells it to end (its cancel flag: the exporters look at it
+    every block) and closes it in a worker thread, never on the event loop (closing a raw
+    archive waits for its thread)."""
 
-    def __init__(self, it: Iterator[bytes]) -> None:
+    def __init__(self, it: Iterator[bytes], cancel: Optional[threading.Event] = None,
+                 pool: Optional[ThreadPoolExecutor] = None) -> None:
         self.it = it
+        self.cancel = cancel if cancel is not None else threading.Event()
+        self.pool = pool
         self.lock = threading.Lock()
         self.stopped = False
 
@@ -263,17 +391,19 @@ class _Pull:
                 return None
 
     def stop(self) -> None:
+        if self.stopped:
+            return
         self.stopped = True
-        if self.lock.acquire(blocking=False):
-            try:
-                _close(self.it)
-            finally:
-                self.lock.release()
-        else:   # (a piece is being made in a worker thread: closed once it is done)
+        self.cancel.set()
+        try:
+            if self.pool is None:
+                raise RuntimeError("no pool")
+            self.pool.submit(self._close_later)
+        except RuntimeError:   # (no pool, or it is shut down)
             threading.Thread(target=self._close_later, daemon=True).start()
 
     def _close_later(self) -> None:
-        with self.lock:
+        with self.lock:   # (once the piece being made, if any, is done)
             _close(self.it)
 
 
@@ -286,16 +416,44 @@ def _close(it: Any) -> None:
             pass
 
 
-async def _stream(it: Iterator[bytes]) -> AsyncIterator[bytes]:
-    pull = _Pull(it)
-    try:
-        while True:
-            piece = await asyncio.to_thread(pull.next)
-            if piece is None:
-                break
-            yield piece
-    finally:
-        pull.stop()
+class _Download(StreamingResponse):
+    """A download made piece by piece in the history's download threads. However it ends
+    (done, failed, the client gone, even before its first piece), the making is told to
+    stop and its place is given back (on_end)."""
+
+    def __init__(self, pull: _Pull, work: Work, on_end: Callable[[], None],
+                 **kw: Any) -> None:
+        self._pull = pull
+        self._work = work
+        self._on_end: Optional[Callable[[], None]] = on_end
+        super().__init__(self._pieces(), **kw)
+
+    async def _pieces(self) -> AsyncIterator[bytes]:
+        try:
+            while True:
+                piece = await self._work.run("download", self._pull.next)
+                if piece is None:
+                    break
+                yield piece
+        finally:
+            self._pull.stop()
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._pull.stop()
+            on_end, self._on_end = self._on_end, None
+            if on_end is not None:
+                on_end()
+
+
+def _head_answer(media_type: str, headers: dict[str, str]) -> Response:
+    """A HEAD of a download: its headers, no body made (and no length: a GET streams)."""
+    resp = Response(media_type=media_type, headers=headers)
+    if "content-length" in resp.headers:
+        del resp.headers["content-length"]
+    return resp
 
 
 def _disposition(filename: str) -> str:
@@ -402,7 +560,7 @@ class HistoryCalls:
 
     def __init__(self, state: AppState) -> None:
         self.state = state
-        self.searches = _Searches()
+        self.work = Work()
         self._verify_locks: dict[str, asyncio.Lock] = {}
         self._verified: dict[str, tuple[float, dict[str, Any]]] = {}
 
@@ -499,9 +657,19 @@ class HistoryCalls:
         except ValueError as e:
             return _error(400, "validation", str(e))
         reader = self.history.reader(key)
-        page = await asyncio.to_thread(reader.sessions, start, end, cursor, limit)
-        return JSONResponse({"sessions": [session_view(s) for s in page["sessions"]],
-                             "next": page["next"]})
+
+        def answer() -> bytes:
+            page = reader.sessions(start, end, cursor, limit)
+            return _dumps({"sessions": [session_view(s) for s in page["sessions"]],
+                           "next": page["next"]})
+
+        if not await self.work.enter("read", who.user):
+            return _busy()
+        try:
+            body = await self.work.run("read", answer)
+        finally:
+            self.work.leave("read", who.user)
+        return Response(body, media_type="application/json")
 
     async def events(self, request: Request, who: Who) -> Response:
         key, line = await self._line_or_404(request)
@@ -520,54 +688,34 @@ class HistoryCalls:
             modbus = _modbus_on(self.state, request, key) and who.content
         except ValueError as e:
             return _error(400, "validation", str(e))
-        searching = _searches_content(flt)
-        if searching and not who.content:
+        if _searches_content(flt) and not who.content:
             return _forbidden_content(who)
         reader = self.history.reader(key)
+        encoding = str(line.get("encoding") or "utf-8")
+        # (no flush: the newest page shows the blocks written, a second old at most; a
+        # client that polls must not cut the line's blocks small)
+        what = ("events", who.user, key)
+        cancel = self.work.begin(what)   # (this user's older page of the line ends)
         try:
-            await asyncio.to_thread(reader._filter, flt.get("session"), flt.get("direction"),
-                                    flt.get("types"), flt.get("text"), flt.get("hex"),
-                                    flt.get("can_id"), flt.get("can_mask"))
-        except ValueError as e:
+            if not await self.work.enter("read", who.user):
+                return _busy()
+            try:
+                job = asyncio.ensure_future(self.work.run(
+                    "read", events_answer, reader, flt, start, end, cursor, limit, order,
+                    who.content, text, modbus, encoding, cancel))
+                while not job.done():
+                    await asyncio.wait({job}, timeout=0.25)
+                    if not job.done() and await request.is_disconnected():
+                        cancel.set()   # (the client went away: the page ends)
+                body = job.result()
+            finally:
+                self.work.leave("read", who.user)
+        except ValueError as e:   # (a filter that is no filter)
             return _error(400, "validation", str(e))
-        st = self.history.store(key)
-        if st is not None and order == "desc" and cursor is None:
-            # (the newest page: what was collected in the last second too)
-            await asyncio.wrap_future(st.flush())
-        cancel = self.searches.begin(who.user) if searching else threading.Event()
-        try:
-            task = asyncio.ensure_future(asyncio.to_thread(
-                page_of, reader, start, end, flt, cursor, limit, order, SCAN_BUDGET_S, cancel))
-            while not task.done():
-                await asyncio.wait({task}, timeout=0.25)
-                if not task.done() and await request.is_disconnected():
-                    cancel.set()   # (the client went away: the search ends)
-            page = task.result()
         finally:
-            if searching:
-                self.searches.end(who.user, cancel)
-        evs = page["events"]
-        decoded: dict[int, list[dict[str, Any]]] = {}
-        if modbus and evs:
-            dec = ModbusDecoder(tcp=True)
-            for ev in sorted(evs, key=lambda e: e.no):
-                dec.feed(ev)
-            decoded = dec.decoded
-        encoding = line.get("encoding", "utf-8")
-        table = await asyncio.to_thread(reader.session_table) if evs else {}
-        out = []
-        for ev in evs:
-            d = ev.to_dict(content=who.content)
-            if text and ev.type in R.DATA_TYPES and ev.type not in R.CAN_TYPES:
-                d["text"] = hx.text_of(ev.data, encoding)
-            if ev.no in decoded:
-                d["modbus"] = decoded[ev.no]
-            out.append(d)
-        sessions = {str(sid): _session_brief(table[sid]) for sid in
-                    sorted({ev.sid for ev in evs if ev.sid and ev.sid in table})}
-        return JSONResponse({"events": out, "next": page["next"], "complete": page["complete"],
-                             "last": page["last"], "cancelled": page["cancelled"],
-                             "content": who.content, "sessions": sessions})
+            self.work.end(what, cancel)
+            cancel.set()   # (a page still being made when the call ends early stops)
+        return Response(body, media_type="application/json")
 
     # ------------------------------------------------------------ downloads, verify
     async def export(self, request: Request, who: Who) -> Response:
@@ -591,47 +739,130 @@ class HistoryCalls:
         if (info.content or _searches_content(flt)) and not who.content:
             return _forbidden_content(who)
         reader = self.history.reader(key)
-        st = self.history.store(key)
-        head = None
-        if st is not None:   # (what was collected in the last second too)
-            await asyncio.wrap_future(st.flush())
-            if fmt == "raw":
-                head = await asyncio.wrap_future(st.chain_head())
         from ...config import node_label
+        cancel = threading.Event()
+        opts: dict[str, Any] = dict(
+            key=key, label=line["label"], encoding=line.get("encoding", "utf-8"),
+            modbus=modbus, content=content, utc=utc, node=node_label(self.state.config.admin_ui),
+            cancel=cancel, tmp_dir=self.state.data_dir)
+        media = hx.media_type(fmt, gzip)
+        headers = {"Content-Disposition": _disposition(hx.filename(line["label"], fmt, start,
+                                                                   end, gzip)),
+                   "X-Content-Type-Options": "nosniff"}
+
+        def made(head: Any = None) -> Iterator[bytes]:
+            # (checks the format, the filters and the range: nothing is read yet)
+            return hx.iter_export(reader, fmt, start, end, flt, gzip, head=head, **opts)
+
+        head_only = request.method == "HEAD"
+        kind = "read" if head_only else "download"
+        if not await self.work.enter(kind, who.user):
+            return _busy()
+        handed = False
         try:
-            pieces = hx.iter_export(reader, fmt, start, end, flt, gzip, key=key,
-                                    label=line["label"], encoding=line.get("encoding", "utf-8"),
-                                    modbus=modbus, content=content, utc=utc, head=head,
-                                    node=node_label(self.state.config.admin_ui))
+            if head_only:   # (what a GET would answer, but nothing made and no audit)
+                await self.work.run(kind, made)
+                return _head_answer(media, headers)
+            head = None
+            st = self.history.store(key)
+            if st is not None and info.content:   # (a session list: what was written)
+                if fmt == "raw":
+                    head = await self.work.chain_head(key, st)
+                elif self.work.flush_due(key):   # (what was collected in the last second)
+                    await asyncio.wrap_future(st.flush())
+            pieces = await self.work.run(kind, made, head)
+            span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
+            shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
+            self._audit(who, "history_export",
+                        f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
+                        + (f" [{shown}]" if shown else ""))
+            pull = _Pull(pieces, cancel, self.work.pools["download"])
+            handed = True
+            return _Download(pull, self.work, lambda: self.work.leave(kind, who.user),
+                             media_type=media, headers=headers)
         except hx.FormatUnavailable as e:
             return _error(501, "unavailable", str(e))
         except ValueError as e:
             return _error(400, "validation", str(e))
-        span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
-        shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
-        self._audit(who, "history_export",
-                    f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
-                    + (f" [{shown}]" if shown else ""))
-        name = hx.filename(line["label"], fmt, start, end, gzip)
-        return StreamingResponse(_stream(pieces), media_type=hx.media_type(fmt, gzip),
-                                 headers={"Content-Disposition": _disposition(name),
-                                          "X-Content-Type-Options": "nosniff"})
+        except OSError as e:   # (storage.LowSpace: no room for a BLF file being made)
+            return _error(507, "insufficient_storage", str(e))
+        finally:
+            if not handed:
+                self.work.leave(kind, who.user)
 
     async def verify(self, request: Request, who: Who) -> Response:
         key, line = await self._line_or_404(request)
         if line is None:
             return _error(404, "not_found")
-        lock = self._verify_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            last = self._verified.get(key)
-            if last is not None and time.monotonic() - last[0] < VERIFY_FRESH_S:
-                result = last[1]
-            else:
-                result = await self.history.verify(key)
-                self._verified[key] = (time.monotonic(), result)
-                if result.get("status") == "broken":
-                    note_broken(self.state, key, line.get("label", key), result)
+        if not await self.work.enter("read", who.user):
+            return _busy()
+        try:
+            lock = self._verify_locks.setdefault(key, asyncio.Lock())
+            async with lock:   # (one check of a line at a time, for everybody)
+                last = self._verified.get(key)
+                if last is not None and time.monotonic() - last[0] < VERIFY_FRESH_S:
+                    result = last[1]
+                else:
+                    result = await self.history.verify(key, executor=self.work.pools["read"])
+                    self._verified[key] = (time.monotonic(), result)
+                    if result.get("status") == "broken":
+                        note_broken(self.state, key, line.get("label", key), result)
+        finally:
+            self.work.leave("read", who.user)
         return JSONResponse(result)
+
+
+def events_answer(reader: Any, flt: dict[str, Any], start: Optional[int], end: Optional[int],
+                  cursor: Optional[str], limit: int, order: str, content: bool, text: bool,
+                  modbus: bool, encoding: str, cancel: threading.Event) -> bytes:
+    """A page of events as the answer's JSON (blocking: in a worker thread, with all of
+    its decoding, text and JSON, never on the event loop). The page ends at `limit`
+    events, after SCAN_BUDGET_S of reading, when `cancel` is set, or once the answer comes
+    to about PAGE_BYTES ("next" says where to go on). Records longer than a few Modbus
+    ADUs are not decoded (ModbusDecoder.MAX_EVENT). Raises ValueError for a filter that
+    is no filter."""
+    reader._filter(flt.get("session"), flt.get("direction"), flt.get("types"),
+                   flt.get("text"), flt.get("hex"), flt.get("can_id"), flt.get("can_mask"))
+
+    def size_of(ev: Any) -> int:   # (what an event adds to the answer, about)
+        if not ev.is_data:
+            return 120 + 2 * len(ev.payload)
+        return 120 + (len(ev.payload) * (5 if text else 2) if content else 0)
+
+    page = page_of(reader, start, end, flt, cursor, limit, order, SCAN_BUDGET_S, cancel,
+                   size_of, PAGE_BYTES)
+    evs = page["events"]
+    decoded: dict[int, list[dict[str, Any]]] = {}
+    if modbus and content and evs:
+        dec = ModbusDecoder(tcp=True)
+        for ev in sorted(evs, key=lambda e: e.no):
+            dec.feed(ev)
+        decoded = dec.decoded
+    known = reader.session_info({ev.sid for ev in evs if ev.sid})
+    parts: list[bytes] = []
+    size = 0
+    nxt, complete, full = page["next"], page["complete"], page["full"]
+    for n, ev in enumerate(evs):
+        d = ev.to_dict(content=content)
+        if not content:
+            d.pop("meta", None)   # (a gateway's unit id, a point's name: not for a viewer)
+        if text and content and ev.type in R.DATA_TYPES and ev.type not in R.CAN_TYPES:
+            d["text"] = hx.text_of(ev.data, encoding)
+        if ev.no in decoded:
+            d["modbus"] = decoded[ev.no]
+        part = _dumps(d)   # (one event at a time: no long hold of the GIL)
+        if parts and size + len(part) > PAGE_BYTES:   # (the estimate fell short: cut here)
+            nxt, complete, full = str(evs[n - 1].no), False, True
+            evs = evs[:n]
+            break
+        parts.append(part)
+        size += len(part)
+    sessions = {str(sid): _session_brief(known[sid])
+                for sid in sorted({ev.sid for ev in evs if ev.sid in known})}
+    tail = _dumps({"next": nxt, "complete": complete, "last": page["last"],
+                   "cancelled": page["cancelled"], "full": full, "content": content,
+                   "sessions": sessions})
+    return b'{"events":[' + b",".join(parts) + b"]," + tail[1:]
 
 
 def note_broken(state: AppState, key: str, label: str, result: dict[str, Any]) -> None:
@@ -685,9 +916,27 @@ def _ui_endpoint(ctx: Ctx, handler: Handler, role: str) -> Callable[..., Any]:
     return endpoint
 
 
+_CALLS_LOCK = threading.Lock()
+
+
+def calls_of(state: AppState) -> HistoryCalls:
+    """The one HistoryCalls of `state` (kept on it): the REST API and the web UI share its
+    threads, its limits, its running pages and its chain checks."""
+    with _CALLS_LOCK:
+        calls = getattr(state, "_history_calls", None)
+        if calls is None:
+            calls = HistoryCalls(state)
+            state._history_calls = calls  # type: ignore[attr-defined]
+            try:
+                weakref.finalize(state, calls.work.close)   # (its threads end with the state)
+            except TypeError:   # (a stand-in state that takes no weak reference: tests)
+                pass
+        return calls
+
+
 def api_routes(state: AppState) -> list[Route]:
     """The REST API's history calls (build_api_routes takes them in)."""
-    calls = HistoryCalls(state)
+    calls = calls_of(state)
     return [Route(API_BASE + path, _api_endpoint(getattr(calls, name), role),
                   methods=[method]) for method, path, role, name in CALLS]
 
@@ -711,7 +960,7 @@ def history_context(state: AppState, request: Request, key: str, label: str) -> 
 def ui_routes(ctx: Ctx) -> list[BaseRoute]:
     """The web UI's history calls (/api/history/...) and the History pages."""
     state = ctx.state
-    calls = HistoryCalls(state)
+    calls = calls_of(state)
 
     async def history_page(request: Request) -> Response:
         """GET /history/<key>: a line's History tab on a page of its own (a deleted line's
@@ -876,13 +1125,19 @@ def openapi_schemas() -> dict[str, Any]:
             "next": {"type": "string", "nullable": True,
                      "description": "the cursor that goes on in the same order"},
             "complete": {"type": "boolean", "description": "false: the page was cut short "
-                                                           "(limit, the scan's time budget, "
-                                                           "a newer search of the same "
-                                                           "user): go on with next"},
+                                                           "(limit, about 8 MB, the scan's "
+                                                           "time budget, a newer page of the "
+                                                           "same user and line): go on with "
+                                                           "next"},
             "last": {"type": "integer", "nullable": True,
                      "description": "the record number the scan got to (a tail goes on "
                                     "after it with order=asc)"},
-            "cancelled": {"type": "boolean"}, "content": {"type": "boolean"},
+            "cancelled": {"type": "boolean", "description": "true: ended by a newer page "
+                                                            "of the same user and line, or "
+                                                            "the client went away"},
+            "full": {"type": "boolean", "description": "true: the page ended at its limit "
+                                                       "or at about 8 MB of answer"},
+            "content": {"type": "boolean"},
             "sessions": {"type": "object", "description": "the page's sessions: sid -> "
                                                           "kind, user, peer, role, open"}}},
         "HistoryEvent": event,
@@ -932,6 +1187,15 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     roles = (" A viewer token gets no traffic (no hex, text, modbus, can_id; a search in "
              "the traffic is 403); operator and admin tokens and the scope History: read "
              "(a token that reaches the history calls only) do.")
+    busy = {"description": "busy: too many traffic history calls run now (a user's 2 reads "
+                           "and 2 downloads, everybody's 8 and 4); try again after "
+                           "Retry-After", "content": {"application/json": {"schema": {
+                               "$ref": "#/components/schemas/Error"}}}}
+
+    def limited(o: dict[str, Any]) -> dict[str, Any]:
+        o["responses"]["429"] = busy
+        return o
+
     return {
         "/history": {"get": op("Every line's traffic history: size, limit, coverage, chain",
                                ("200", "HistoryLines", "the lines"),
@@ -961,12 +1225,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                       description="Body {\"mb\": N}, {\"off\": true} or {} (the default "
                                   "size). Lowering it drops the oldest segments." + never)},
         "/history/{key}/sessions": {
-            "get": op("The sessions of a line (who, from where, when, how much)",
-                      ("200", "HistorySessions", "newest first"), "BadRequest", "NotFound",
-                      parameters=[key, *times, q("cursor", "a next of the page before"),
-                                  q("limit", "1..10000 (100)", "integer")])},
+            "get": limited(op("The sessions of a line (who, from where, when, how much)",
+                              ("200", "HistorySessions", "newest first"), "BadRequest",
+                              "NotFound",
+                              parameters=[key, *times, q("cursor", "a next of the page before"),
+                                          q("limit", "1..10000 (100)", "integer")]))},
         "/history/{key}/events": {
-            "get": op("The events of a line, filtered, a page at a time",
+            "get": limited(op("The events of a line, filtered, a page at a time",
                       ("200", "HistoryEvents", "a page"), "BadRequest", "NotFound",
                       operator=True,
                       parameters=[key, *times, *filters,
@@ -977,9 +1242,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                             "encoding)", "boolean"),
                                   q("modbus", "1: Modbus decoded (a Modbus gateway: on "
                                               "unless 0)", "boolean")],
-                      description="A search in the traffic (q, qhex, can_id) reads for at "
-                                  "most 3 s per page: complete false and next say where to "
-                                  "go on. One search per user at a time." + roles)},
+                      description="A page reads for at most 3 s and answers about 8 MB at "
+                                  "most: complete false and next say where to go on. A "
+                                  "user's newer page of the same line ends the older one "
+                                  "(cancelled true). The newest page shows what was written, "
+                                  "a second old at most." + roles))},
         "/history/{key}/export": {
             "get": {**op("Download a line's history (filtered range, streamed)",
                          ("200", "HistoryLines", "the file"), "BadRequest", "NotFound",
@@ -994,9 +1261,15 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                      q("content", "text: hex, text or both"),
                                      q("modbus", "1: Modbus decoded (text, csv, jsonl)",
                                        "boolean")],
-                         description="Audited (api_history_export). The session lists are "
-                                     "for every token; the others hold the traffic." + roles
-                                     + " 501 unavailable: BLF without python-can."),
+                         description="Audited (api_history_export; HEAD answers the "
+                                     "headers, makes nothing and is not audited). The "
+                                     "session lists are for every token; the others hold "
+                                     "the traffic." + roles + " A download that can't be "
+                                     "made whole breaks off (the connection ends without "
+                                     "the end of the body). BLF is made whole before its "
+                                     "first byte: at most 500000 records (400 for more); "
+                                     "501 unavailable: BLF without python-can; 507: no room "
+                                     "on the data disk for it."),
                     "responses": {"200": {"description": "the file", "content": {
                         "application/octet-stream": {"schema": {"type": "string",
                                                                 "format": "binary"}}}},
@@ -1004,14 +1277,20 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "401": {"$ref": "#/components/responses/Unauthorized"},
                         "403": {"$ref": "#/components/responses/Forbidden"},
                         "404": {"$ref": "#/components/responses/NotFound"},
+                        "429": busy,
+                        "507": {"description": "no room on the data disk for a BLF file",
+                                "content": {"application/json": {"schema": {
+                                    "$ref": "#/components/schemas/Error"}}}},
                         "503": {"$ref": "#/components/responses/SetupIncomplete"}}}},
         "/history/{key}/verify": {
-            "get": op("Check a line's hash chain", ("200", "HistoryVerify", "the result"),
-                      "NotFound", parameters=[key],
+            "get": limited(op("Check a line's hash chain", ("200", "HistoryVerify",
+                                                            "the result"),
+                              "NotFound", parameters=[key],
                       description="Recomputes the chain from the manifest's anchor through "
                                   "every segment and checks the newest chain head in the "
                                   "audit log: edits and removals, also of the newest "
-                                  "segments, are found. It is no protection against root.")},
+                                  "segments, are found. It is no protection against "
+                                  "root."))},
     }
 
 
