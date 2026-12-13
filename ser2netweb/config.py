@@ -111,15 +111,44 @@ _MAPPING_ID = re.compile(r"[A-Za-z0-9_]{1,64}")
 # device names Windows reserves, with any extension too (logs/NUL.log is the NUL device)
 _WINDOWS_DEVICE_NAME = re.compile(r"(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])")
 _WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+# a full path on Windows: a drive's (C:\…, C:/…), or two separators and then a server and
+# a share (\\server\share…, //server/share…, \\?\UNC\server\share…, \\?\C:\…, \\.\…).
+# Written out rather than ntpath.isabs, whose answer changed with Python's version:
+# 3.10 says no for a share's root (\\server\share), up to 3.12 it says yes for \x and /x
+# (a path on the current drive) and \??\…, 3.13 says no to them; \x, /x, C:x and \??\…
+# are none here.
+_WINDOWS_FULL_PATH = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]")
+
+
+def full_path(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` a full path of this system (`windows`: Windows', else POSIX's)? On Windows
+    a drive's path or a share's (_WINDOWS_FULL_PATH), elsewhere one that begins with "/".
+    The same answer on every Python (os.path.isabs / ntpath.isabs are not asked: their
+    answer changed with the version). What the archive's folder destinations and the
+    update folders take."""
+    if windows:
+        return _WINDOWS_FULL_PATH.match(path) is not None
+    return path.startswith("/")
+
+
+def elsewhere_folder(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` no full path of this system but one of a system a config.json may come
+    from (a Windows path on Linux, a POSIX one on Windows, \\x as Python before 3.13 took
+    it on Windows)? Such an update folder is kept in config.json and not used here."""
+    if not path or len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
+        return False
+    return not full_path(path, windows) and (full_path(path, not windows)
+                                             or path[:1] in ("\\", "/"))
 
 
 def archive_folder_problem(folder: str, service_account: bool,
                            windows: bool = os.name == "nt") -> Optional[str]:
     """Why a folder archive destination's path can't be used (None when it can): a full
-    path of this system (C:\\x is none on Linux); on Windows only a drive's path without
-    "authenticate as the service account" (a UNC path, \\\\?\\UNC\\…, \\??\\UNC\\… make Windows
-    sign in to a server as this computer's account)."""
-    if not folder or not (ntpath.isabs(folder) if windows else posixpath.isabs(folder)):
+    path of this system (full_path: C:\\x is none on Linux, /x none on Windows); on Windows
+    only a drive's path without "authenticate as the service account" (a UNC path,
+    \\\\?\\UNC\\…, \\\\?\\C:\\… make Windows sign in to a server as this computer's account,
+    or name one)."""
+    if not folder or not full_path(folder, windows):
         return _("The folder is a full path of this computer (/mnt/archive, "
                  "D:\\archive, \\\\server\\share\\folder).")
     if windows and not service_account and not _WINDOWS_DRIVE_PATH.match(folder):
@@ -3526,15 +3555,16 @@ _UPDATE_NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 
 
-def update_folder_problem(path: Any) -> Optional[str]:
-    """Why `path` can't be an update folder (None when it can): an absolute path of this
-    system (a Windows share \\\\server\\share\\... too), without control characters."""
+def update_folder_problem(path: Any, windows: bool = os.name == "nt") -> Optional[str]:
+    """Why `path` can't be an update folder (None when it can): a full path of this system
+    (full_path; on Windows a drive's or a share's, \\\\server\\share\\... too, the same on
+    every Python), without control characters."""
     if not isinstance(path, str) or not path.strip():
         return _("An update folder needs a path.")
     path = path.strip()
     if len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
         return _("The update folder {0} is not a usable path.").format(_shown(path))
-    if not (os.path.isabs(path) or ntpath.isabs(path) or posixpath.isabs(path)):
+    if not full_path(path, windows):
         return _("The update folder {0} is not an absolute path.").format(_shown(path))
     return None
 
@@ -3677,6 +3707,12 @@ class UpdateSettings:
     # (3.5.0; a release before it notes them as unknown and leaves them out when it saves)
     ring: str = "main"
     ring_wait_days: int = 0
+    # folder sources of another system (elsewhere_folder: a config.json copied over from
+    # Windows, say): not used here, written back to config.json as they were, each at its
+    # place in the list (elsewhere_at: its index there; none: after the others), so a
+    # config copied back or read by another release keeps them, in their order
+    elsewhere: list[dict[str, str]] = field(default_factory=list)
+    elsewhere_at: list[int] = field(default_factory=list)
 
     @property
     def active(self) -> bool:
@@ -3699,7 +3735,8 @@ class UpdateSettings:
         d = dict(d)
         raw_sources, raw_window = d.get("sources"), d.get("window")
         u = UpdateSettings(**_read_fields(UpdateSettings, d, notes, path,
-                                          skip=("sources", "window")))
+                                          skip=("sources", "window", "elsewhere",
+                                                "elsewhere_at")))
         mode = u.mode.strip().lower()
         if mode not in UPDATE_MODES:
             said.append(f"{path}mode {_shown(u.mode)} is not one of {_choices(UPDATE_MODES)}: "
@@ -3714,7 +3751,8 @@ class UpdateSettings:
                         f"hours: {used} is used")
             u.check_every_h = used
         if "sources" in d:
-            u.sources = _update_sources(raw_sources, path, notes, said)
+            u.sources = _update_sources(raw_sources, path, notes, said, u.elsewhere,
+                                        u.elsewhere_at)
         if "window" in d:
             u.window = _update_window(raw_window, path, notes, said)
         ring = u.ring.strip().lower()
@@ -3733,7 +3771,7 @@ class UpdateSettings:
         return u
 
     def to_dict(self) -> dict[str, Any]:
-        return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
+        return {"mode": self.mode, "sources": self.written_sources(),
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
                 "require_github_match": self.require_github_match,
                 "allow_peer_install": self.allow_peer_install,
@@ -3741,6 +3779,15 @@ class UpdateSettings:
                 **({"ring": self.ring} if self.ring != "main" else {}),
                 **({"ring_wait_days": self.ring_wait_days} if self.ring_wait_days != 0
                    else {})}
+
+    def written_sources(self) -> list[dict[str, str]]:
+        """updates.sources as config.json gets it: the sources, and another system's
+        folders (elsewhere) back at their places."""
+        out: list[dict[str, str]] = [s.to_dict() for s in self.sources]
+        for i, entry in enumerate(self.elsewhere):
+            at = self.elsewhere_at[i] if i < len(self.elsewhere_at) else len(out)
+            out.insert(min(max(at, 0), len(out)), dict(entry))
+        return out
 
     def validate(self) -> None:
         if self.mode not in UPDATE_MODES:
@@ -3777,11 +3824,15 @@ class UpdateSettings:
         self.window.validate()
 
 
-def _update_sources(raw: Any, path: str, notes: list[FieldNote],
-                    said: list[str]) -> list[UpdateSource]:
+def _update_sources(raw: Any, path: str, notes: list[FieldNote], said: list[str],
+                    elsewhere: Optional[list[dict[str, str]]] = None,
+                    elsewhere_at: Optional[list[int]] = None) -> list[UpdateSource]:
     """updates.sources from config.json: the usable entries, in order; a note for each one
-    left out. Unreadable as a whole: none (nothing is contacted then; Settings -> Updates
-    says so), never GitHub in its place."""
+    left out. A folder of another system (elsewhere_folder) goes to `elsewhere` instead:
+    not used, but kept in config.json. Unreadable as a whole: none (nothing is contacted
+    then; Settings -> Updates says so), never GitHub in its place."""
+    elsewhere = [] if elsewhere is None else elsewhere
+    elsewhere_at = [] if elsewhere_at is None else elsewhere_at
     where = f"{path}sources"
     if isinstance(raw, (str, dict)):
         raw = [raw]
@@ -3811,6 +3862,13 @@ def _update_sources(raw: Any, path: str, notes: list[FieldNote],
                                               else ""} if own else {}))
         with i18n.english():  # (the log's language)
             problem = source.problem()
+        if problem and kind == "folder" and elsewhere_folder(source.path):
+            if source.to_dict() not in elsewhere and len(elsewhere) < UPDATE_SOURCES_MAX:
+                elsewhere_at.append(len(out) + len(elsewhere))   # (its place as written)
+                elsewhere.append(source.to_dict())
+            said.append(f"{at}: {problem.rstrip('.')} on this computer: not used, kept in "
+                        "config.json (a folder of another system)")
+            continue
         if problem:
             said.append(f"{at}: {problem.rstrip('.')}: left out")
             continue

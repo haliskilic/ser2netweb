@@ -188,6 +188,21 @@ def test_api_and_pages():
             assert u.window.days == ["mon"] and u.require_github_match is False, u
             st, _h, page = a.call("GET", "/settings", headers={"Cookie": admin})
             assert "Update settings saved." in page and "Checked less than a minute ago" in page
+            # a folder of another system (a configuration copied over): not used, said on
+            # the page, and kept in config.json when the form is saved again
+            other = "C:\\updates" if os.name != "nt" else "/srv/updates"
+            a.state.config.updates.elsewhere = [{"kind": "folder", "path": other}]
+            a.loop.run_until_complete(a.state.write_config())
+            st, _h, page = a.call("GET", "/settings", headers={"Cookie": admin})
+            assert 'id="update-elsewhere"' in page and other in page.split(
+                'id="update-elsewhere"', 1)[1].split("</div>", 1)[0], page[-800:]
+            st, h, _ = a.call("POST", "/settings/updates", headers={"Cookie": admin},
+                              fields=dict(good, then="", updates_check_every_h="12"))
+            assert st == 303, st
+            u = a.state.store.load().updates
+            assert u.elsewhere == [{"kind": "folder", "path": other}] and \
+                u.check_every_h == 12, u
+            assert [s.kind for s in u.sources] == ["folder", "github"], u
             a.state.updates._manual_at = 0.0
             st, h, _ = a.call("POST", "/settings/updates/check", headers={"Cookie": admin},
                               fields={"_csrf": CSRF})

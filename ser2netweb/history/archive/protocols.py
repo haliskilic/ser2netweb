@@ -443,7 +443,7 @@ class FolderDestination(_Blocking):
         base = self._base()
         if sys.platform == "win32" and not getattr(self.dest, "service_account", False) \
                 and not re.match(r"[A-Za-z]:[\\/]", base):
-            # (a UNC path, \\?\UNC\..., \??\UNC\...: Windows signs in there as this
+            # (a UNC path, \\?\UNC\..., \\?\C:\...: Windows signs in there as this
             # computer's account)
             raise UploadError("a path that is no drive's (a UNC path) signs in as this "
                               "computer's service account: tick “authenticate as the "
