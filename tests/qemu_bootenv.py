@@ -9,7 +9,13 @@ command and a line left typed at the console are neither repeated nor run by the
 first keys (Ctrl-U and a blank line), values with backslashes written by A and read back
 exactly (also after a power cycle) and refused for B, a server stop during a write's
 rollback leaves the mapping marked (no saveenv after the "restart" until a reset), and a
-value of several lines whose later line reads serial#=... is not the board's serial#; an
+value of several lines whose later line reads serial#=... is not the board's serial#; the
+third review's: every save counted by its return code (saveenv && echo <nonce>), a board
+that runs a colleague's silent command is not reset (asked or not, within a minute of the
+colleague's input), a continuation prompt someone left is left with Ctrl-C, a stop in the
+middle of a line is rolled back by a reset after a resync, a hidden ".name" variable is
+read (printenv -a) and kept by an exact apply, and after the environment's flash sector
+is erased a reset that shows "bad CRC, using default environment" stops a saving job; an
 exact apply; and everything read again after a power cycle (QEMU started anew on the same
 flash image, where U-Boot keeps its environment).
 
@@ -114,6 +120,9 @@ def config(pty: str) -> dict:
                               "reboot_verify": False}},
         "rf": {"vars": {"s2n_rf": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
         "bsb": {"vars": {"s2n_bsb": "a\\b"}, "options": {**OPTIONS, "method": "B"}},
+        "chars": {"vars": {f"s2n_c{i}": f"value-{i}" for i in range(6)},
+                  "options": {**OPTIONS, "method": "B", "char_delay_ms": 60,
+                              "reboot_verify": False}},
     }
     return {"users": [{"username": "admin", "password_hash": hash_password("qemu-pw-1"),
                        "role": "admin", "pwd_version": 1}],
@@ -196,6 +205,16 @@ class Run:
             raise AssertionError(f"{name}: {status['state']} (it should have failed)")
         return res
 
+    async def term(self, text: str, linger: float = 1.0) -> None:
+        """A colleague's terminal: a TCP client of the mapping types `text` and leaves."""
+        port = self.a.state.config.get_mapping("qemu").network.port
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(text.encode())
+        await writer.drain()
+        await asyncio.sleep(linger)
+        writer.close()
+        await asyncio.sleep(0.5)
+
     async def console(self, text: str, eol: str = "cr") -> None:
         """What a colleague does at the console (#207's commands: POST /console/run)."""
         st, out = await self.call("POST", "/console/run?wait=30",
@@ -243,6 +262,7 @@ async def scenario(r: Run, restart) -> None:
     b = await r.job("apply-A", "POST", "/mappings/qemu/bootenv/apply",
                     {"profile": "a", "values": {"tag": r.tag}})
     assert b["method"] == "A" and b["persistent"] and b["reboot"]["ok"], b
+    assert b["save_check"] == "return code", b   # (saveenv && echo <nonce>)
     b = await r.job("apply-B", "POST", "/mappings/qemu/bootenv/apply", {"profile": "b"})
     assert b["method"] == "B" and b["persistent"] and b["reboot"]["ok"], b
     b = await r.job("set", "PUT", "/mappings/qemu/bootenv/s2n_one", {"value": "1 2 3"})
@@ -281,6 +301,7 @@ async def scenario(r: Run, restart) -> None:
     b = await r.job("pull-after-rollback", "GET", "/mappings/qemu/bootenv")
     assert not any(k.startswith("s2n_slow") for k in b["vars"]), b["vars"]
     await second_review(r, restart)
+    await third_review(r)
     b = await r.job("exact-A", "POST", "/mappings/qemu/bootenv/apply",
                     {"profile": "exact", "mode": "exact", "method": "A"})
     assert b["persistent"] and b["reboot"]["ok"], b
@@ -293,8 +314,10 @@ async def scenario(r: Run, restart) -> None:
     assert v.get("a_keep") == "it's" and all(v.get(k) == val for k, val in IDENTITY.items()), v
     left = sorted(set(v) - {"bootdelay", "s2n_exact", "bootcmd", "s2n_keep", "a_keep",
                             "ethaddr", "serial#", "stdin", "baudrate", "stdout", "stderr",
-                            "ver", "fdtcontroladdr", "filesize", "fileaddr", "ethact"})
+                            "ver", "fdtcontroladdr", "filesize", "fileaddr", "ethact",
+                            ".s2n_hidden"})
     assert not left, f"exact left {left}"
+    assert v.get(".s2n_hidden") == "secret", v   # (left by the exact apply, by design)
     # a value of several lines (made in RAM with mw.b and env import, as a script might)
     # whose later line reads serial#=...: U-Boot's printenv escapes it, so it is no variable
     data = b"s2n_ml=first\\\nserial#=FAKE\n"
@@ -306,11 +329,63 @@ async def scenario(r: Run, restart) -> None:
     v = b["vars"]
     assert v.get("s2n_ml") == "first\nserial#=FAKE" and "s2n_ml" in b["multiline"], v
     assert b["identity"].get("serial#") == IDENTITY["serial#"], b["identity"]
+    # the environment's flash sector erased: the next reset shows "bad CRC, using default
+    # environment" — the stored environment was not loaded, and no job saves over it
+    await r.term("protect off 0x4000000 +0x40000; erase 0x4000000 +0x40000\r", linger=4)
+    res = await r.failing("reset-first-bad-crc", "POST", "/mappings/qemu/bootenv/apply",
+                          {"profile": "rf", "reset_first": True, "reset": True})
+    assert res["reason"] == "precheck" and "default environment" in res["detail"], res
+    assert r.a.state.bootenv.dirty_of("qemu")["state"] == "default_env"
 
 
 ML_ADDR = 0x40600000
 BACKSLASHES = {"s2n_q_bs": "a\\b\\\\c", "s2n_q_bs_end": "ends with \\",
                "s2n_q_bs_semi": "x\\;reset"}
+
+
+async def third_review(r: Run) -> None:
+    """The third review's cases on real U-Boot (module docstring)."""
+    # a colleague's silent command (sleep polls for Ctrl-C only, as sf erase does): the
+    # board does not answer, and no job resets it — not asked, nor asked within a minute
+    t0 = time.monotonic()
+    await r.term("sleep 20\r", linger=0.5)
+    res = await r.failing("busy-not-asked", "POST", "/mappings/qemu/bootenv/apply",
+                          {"profile": "rf"})
+    assert res["reason"] == "no_answer" and "nothing was reset" in res["detail"], res
+    res = await r.failing("busy-asked", "POST", "/mappings/qemu/bootenv/apply",
+                          {"profile": "rf", "reset": True})
+    assert res["reason"] == "no_answer" and "the console was used" in res["detail"], res
+    await asyncio.sleep(max(0.0, 22 - (time.monotonic() - t0)))
+    b = await r.job("pull-after-sleep", "GET", "/mappings/qemu/bootenv")
+    assert "s2n_rf_x" not in b["vars"], b["vars"]
+    # an open quote someone left: Ctrl-C leaves the continuation, the half line not run
+    await r.term("setenv s2n_q 'abc\r")
+    b = await r.job("pull-after-open-quote", "GET", "/mappings/qemu/bootenv")
+    assert "s2n_q" not in b["vars"], b["vars"]
+    # a stop in the middle of a line: resync (Ctrl-C), then the rollback's reset
+    st, out = await r.call("POST", "/mappings/qemu/bootenv/apply",
+                           {"profile": "chars", "reset": True})
+    assert st in (200, 202), (st, out)
+    job = r.a.state.sequences.get(out["job"])
+    end = time.monotonic() + 120
+    while (job.progress or {}).get("done", 0) < 2:
+        assert time.monotonic() < end, job.progress
+        await asyncio.sleep(0.05)
+    await asyncio.sleep(0.6)   # (inside the third line)
+    await r.call("POST", f"/bootenv/jobs/{out['job']}/stop")
+    while job.running:
+        assert time.monotonic() < end + 120
+        await asyncio.sleep(0.2)
+    bo = (job.result or {}).get("bootenv") or {}
+    r.steps.append({"step": "stopped-mid-line", "state": job.state, "seconds": 0,
+                    "method": "B", "rollback": bo.get("rollback")})
+    assert job.state == "stopped" and bo.get("rollback") == "reset", job.result
+    b = await r.job("pull-after-mid-line", "GET", "/mappings/qemu/bootenv")
+    assert not any(re.fullmatch(r"s2n_c\d", k) for k in b["vars"]), b["vars"]
+    # a hidden variable (".name"): read with printenv -a, never written or deleted
+    await r.term("setenv .s2n_hidden secret; saveenv\r", linger=4)
+    b = await r.job("pull-hidden", "GET", "/mappings/qemu/bootenv")
+    assert b["vars"].get(".s2n_hidden") == "secret" and ".s2n_hidden" in b["unsafe"], b
 
 
 async def second_review(r: Run, restart) -> None:
