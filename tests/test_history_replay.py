@@ -30,7 +30,6 @@ Run: python3 tests/test_history_replay.py
 from __future__ import annotations
 
 import asyncio
-import concurrent.futures
 import contextlib
 import gc
 import json
@@ -700,9 +699,18 @@ def run_rereview(a: App, tls: bool) -> None:
     flush(rr)
     first_ns = [e.ts for e in events(a, rr) if e.type == R.FROM_DEVICE][-1]
 
-    class NoDefault(concurrent.futures.ThreadPoolExecutor):
-        def submit(self, *_a, **_kw):
-            raise AssertionError("a replay used asyncio's default executor")
+    # (where the history is read and the index built: the threads' names; asyncio's default
+    # executor is left alone, the rest of the app uses it meanwhile)
+    where: set[str] = set()
+    real_take, real_build = replay_mod._Source._take, replay_mod.ReplyIndex.build
+
+    def take(it):
+        where.add(threading.current_thread().name.rpartition("_")[0])
+        return real_take(it)
+
+    def build(self, folder, spec, cancel=None):
+        where.add(threading.current_thread().name.rpartition("_")[0])
+        return real_build(self, folder, spec, cancel)
 
     async def shared() -> replay_mod.ReplayJob:
         job = await replays.start(replay_mod.ReplaySpec.of(rr, {
@@ -719,13 +727,12 @@ def run_rereview(a: App, tls: bool) -> None:
         got = await asyncio.gather(*(client() for _ in range(4)))
         assert all(got), got
         return job
-    loop.set_default_executor(NoDefault(1))
-    try:
+    with mock.patch.object(replay_mod._Source, "_take", staticmethod(take)), \
+            mock.patch.object(replay_mod.ReplyIndex, "build", build):
         job = loop.run_until_complete(shared())
         idx_job = loop.run_until_complete(replays.start(
             replay_mod.ReplaySpec.of(mapping_key(A), {"mode": "reply"}), user="op"))
-    finally:
-        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(4))
+    assert where == {"replay-read", "replay-index"}, where
     src = job.source
     assert job.loops >= 8 and src.complete and src.reads <= 2, (job.loops, src.reads)
     assert replays.memory == src.cached + idx_job.index.size > 0, replays.memory
@@ -970,18 +977,28 @@ def run_rereview(a: App, tls: bool) -> None:
         print("binding: TLS SKIPPED (no openssl)")
 
 
+def _folder_now(folder: str) -> str:
+    """The files of a line's folder and their sizes (for a test that stalls)."""
+    try:
+        return ", ".join(f"{n} {os.path.getsize(os.path.join(folder, n))}"
+                         for n in sorted(os.listdir(folder)))
+    except OSError as e:
+        return repr(e)
+
+
 def _threads_now() -> str:
-    """What the replays' threads do now (for a test that stalls)."""
+    """What the replays' threads do now, compact (run_all shows a test's last 2000 chars)."""
     import sys as _sys
     import traceback
     pool = replay_mod._POOL[0] if replay_mod._POOL else None
-    out = [f"read pool queue {pool._work_queue.qsize() if pool else None}"]
+    out = [f"queue {pool._work_queue.qsize() if pool else None}"]
     frames = _sys._current_frames()
     for t in threading.enumerate():
-        if t.name.startswith(("replay-", "history")) and t.ident in frames:
-            stack = "".join(traceback.format_stack(frames[t.ident], limit=6))
-            out.append(f"--- {t.name}:\n{stack}")
-    return "\n".join(out)
+        if t.name.startswith("replay-") and t.ident in frames:
+            inner = traceback.extract_stack(frames[t.ident])[-4:]
+            out.append(t.name + ": " + " < ".join(
+                f"{os.path.basename(f.filename)}:{f.lineno} {f.name}" for f in reversed(inner)))
+    return "; ".join(out)
 
 
 def run_round4(a: App, tls: bool) -> None:
@@ -1163,9 +1180,14 @@ def run_round4(a: App, tls: bool) -> None:
                         break
                     got += len(data)
             except asyncio.TimeoutError:
-                raise AssertionError(f"a client got {got} of {want} B: {job.to_dict()}, "
-                                     f"reads {job.source.reads if job.source else None}; "
-                                     f"{_threads_now()}") from None
+                src = job.source
+                raise AssertionError(
+                    f"a client got {got} of {want} B; job sent {job.sent}, clients "
+                    f"{len(job.clients)}, from {job.spec.from_ns} to {job.spec.to_ns}; "
+                    f"source reads {src.reads if src else None}, loading "
+                    f"{src._loading is not None if src else None}, reader "
+                    f"{src._reader is not None if src else None}; folder "
+                    f"{_folder_now(job.folder)}; {_threads_now()}") from None
             finally:
                 w.close()
             return got
