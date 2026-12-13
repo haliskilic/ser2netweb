@@ -9,6 +9,7 @@ anonymous pseudo-user (see auth.anonymous_user) and role checks still apply.
 """
 from __future__ import annotations
 
+import asyncio
 import functools
 import hashlib
 import os
@@ -219,12 +220,75 @@ async def _answer(app: ASGIApp, request: Request, scope: Scope, receive: Receive
         raise
 
 
+def _has_body(scope: Scope) -> bool:
+    """Does the request carry a body (a length above 0, or chunked)?"""
+    for k, v in scope.get("headers") or ():
+        if k == b"content-length":
+            return v.strip() not in (b"", b"0")
+        if k == b"transfer-encoding":
+            return True
+    return False
+
+
+async def until_gone(run: Callable[[Receive, Send], Awaitable[None]], scope: Scope,
+                     receive: Receive, send: Send) -> None:
+    """Handle a request (`run(receive, send)`); once its answer has begun, a client that
+    goes away before the answer's end ends it: the handling is cancelled, so a streamed
+    answer's generator closes and its finally blocks run (a CAN bus's live pcapng stream
+    lets go of its session, a history download of its place). Starlette 1.x does this for
+    a StreamingResponse itself; Starlette before it (0.46, Debian 13) doesn't with an ASGI
+    2.4 server, and a quiet stream went on for a client long gone. BaseHTTPMiddleware,
+    which GuardMiddleware was up to 3.5, did it for every answer. The watch reads `receive`
+    only once the answer has begun and the handler has had the request's body; a
+    disconnect after the answer's last byte (a background task's time) is no reason."""
+    head, body = asyncio.Event(), asyncio.Event()
+    flags = {"done": False, "gone": False}
+    if not _has_body(scope):
+        body.set()
+
+    async def recv() -> Message:
+        message = await receive()
+        if message["type"] != "http.request" or not message.get("more_body"):
+            body.set()
+        return message
+
+    async def snd(message: Message) -> None:
+        if message["type"] == "http.response.start":
+            head.set()
+        elif message["type"] == "http.response.body" and not message.get("more_body"):
+            flags["done"] = True
+        await send(message)
+
+    task = asyncio.ensure_future(run(recv, snd))
+
+    async def watch() -> None:
+        await head.wait()
+        await body.wait()   # (the handler had the body: what comes now is its end, or none)
+        while not flags["done"]:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                if not flags["done"]:
+                    flags["gone"] = True
+                    task.cancel()
+                return
+
+    watcher = asyncio.ensure_future(watch())
+    try:
+        await task
+    except asyncio.CancelledError:
+        if not flags["gone"]:   # (this request's own handling was cancelled)
+            raise
+    finally:
+        watcher.cancel()
+
+
 class GuardMiddleware:
     """Single gate: cross-site refusal + CSRF + setup-redirect + session auth + security
     headers + csrf cookie. A pure ASGI middleware: the handler's answer goes to the client
     as it is made, and one that fails on the way (a streamed download) aborts the
     connection instead of ending as if it were complete (what Starlette's
-    BaseHTTPMiddleware, which this was up to 3.5, does with a body that raises)."""
+    BaseHTTPMiddleware, which this was up to 3.5, does with a body that raises); a client
+    that goes away before its answer ends ends the handling (until_gone)."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
@@ -234,7 +298,8 @@ class GuardMiddleware:
         if scope["type"] != "http":   # (WebSockets check in their handler, lifespan)
             await self.app(scope, receive, send)
             return
-        await self.dispatch(Request(scope, receive), scope, receive, send)
+        await until_gone(lambda rcv, snd: self.dispatch(Request(scope, rcv), scope, rcv, snd),
+                         scope, receive, send)
 
     def _cross_site_note(self, state: AppState) -> netguard.LogEvery:
         """Refused cross-site requests are logged at most once a minute."""

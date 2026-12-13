@@ -153,7 +153,91 @@ def test_other_answers(srv) -> None:
           "a body over the limit, each with the security headers  OK")
 
 
+def test_client_gone() -> None:
+    """until_gone: a client that goes away before an answer's end ends the handling (a
+    quiet stream that sends nothing would never notice otherwise: Starlette 0.46 with an
+    ASGI 2.4 server); not after the answer's end (a background task), not before the head
+    or while the handler takes the body; a cancel from outside still goes through."""
+    import asyncio
+
+    from ser2netweb.web.server import until_gone
+
+    def scope(body: bool = False) -> dict:
+        return {"type": "http", "method": "POST" if body else "GET",
+                "headers": [(b"content-length", b"5")] if body else []}
+
+    async def case(handler, body=False, gone_after=0.2):
+        msgs: asyncio.Queue = asyncio.Queue()
+        if body:
+            msgs.put_nowait({"type": "http.request", "body": b"hello", "more_body": False})
+        else:
+            msgs.put_nowait({"type": "http.request", "body": b"", "more_body": False})
+
+        async def receive():
+            return await msgs.get()
+
+        sent: list = []
+
+        async def send(m):
+            sent.append(m)
+
+        async def leave():
+            await asyncio.sleep(gone_after)
+            msgs.put_nowait({"type": "http.disconnect"})
+        leaver = asyncio.ensure_future(leave())
+        try:
+            await asyncio.wait_for(until_gone(handler, scope(body), receive, send), 5)
+        finally:
+            leaver.cancel()
+        return sent
+
+    ended: list = []
+
+    async def quiet(receive, send):   # (a live stream with nothing to send)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        try:
+            await asyncio.sleep(3600)
+        finally:
+            ended.append("closed")
+
+    async def background(receive, send):   # (the answer whole, then a background task)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok", "more_body": False})
+        await asyncio.sleep(0.5)   # (the client left meanwhile)
+        ended.append("background done")
+
+    async def reads_body(receive, send):
+        await asyncio.sleep(0.1)
+        got = await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": got["body"], "more_body": False})
+        ended.append("echoed")
+
+    async def main_() -> None:
+        sent = await case(quiet)
+        assert ended == ["closed"] and sent[0]["status"] == 200, (ended, sent)
+        await case(background, gone_after=0.1)
+        assert ended[-1] == "background done", ended
+        sent = await case(reads_body, body=True, gone_after=0.6)
+        assert ended[-1] == "echoed" and sent[-1]["body"] == b"hello", (ended, sent)
+        outer = asyncio.ensure_future(case(quiet, gone_after=3600))
+        await asyncio.sleep(0.2)
+        outer.cancel()
+        try:
+            await outer
+            raise AssertionError("a cancel from outside goes through")
+        except asyncio.CancelledError:
+            pass
+        assert ended[-1] == "closed", ended
+
+    asyncio.run(main_())
+    print("a client gone before an answer's end ends its handling (a quiet stream too), not "
+          "after its end (a background task), not while the handler takes the body; a cancel "
+          "from outside goes through  OK")
+
+
 def main() -> None:
+    test_client_gone()
     srv = Server({"users": [{"username": "admin", "role": "admin", "pwd_version": 1,
                              "password_hash": auth.hash_password("abort-test-pass-1")}],
                   "api_token_hash": auth.hash_token(TOKEN), "api_token_role": "operator",
