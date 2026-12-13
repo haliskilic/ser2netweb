@@ -421,7 +421,8 @@ def test_pages_and_notice(a, sessions):
     finally:
         storage.space = saved
     fit = page.split('id="history-notice-fit">', 1)[1].split("</p>", 1)[0]
-    assert "short" in fit and "300 MB free now" in fit and "below 256 MB free" in fit, fit
+    # (the history's own floor on a 1 GB disk: the shared 256 MB + its 64 MB minimum margin)
+    assert "short" in fit and "300 MB free now" in fit and "below 320 MB free" in fit, fit
     assert fit in settings_page, "the same sentence and numbers as Settings"
     st, page, _ = ui(a, view, "GET", "/")
     assert 'id="history-notice"' not in page
