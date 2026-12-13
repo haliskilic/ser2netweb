@@ -22,17 +22,21 @@ audited (history_export / api_history_export: the line, the format, the range an
 filters), and so are the settings and deletions (HistoryManager).
 
 What bounds the work (Work, one per AppState for both): an events page reads at most
-SCAN_BUDGET_S seconds and answers about PAGE_BYTES at most (the answer says where to go on:
-"next", "complete": false); a user's newer events page of a line ends the older one, and a
-page whose client went away ends too. Reads and downloads run in the history's own few
-threads (never on the event loop, never in the default pool), at most USER_READS /
-USER_DOWNLOADS per user and ALL_READS / ALL_DOWNLOADS for everybody (else 429). Reading never
-seals the block a line is collecting; a download does at most once in FLUSH_EVERY_S. A
-download that can't be made whole breaks off (GuardMiddleware lets the error end the
-connection), and one whose client went away stops at the next block."""
+SCAN_BUDGET_S seconds and holds and answers about PAGE_BYTES at most (the answer says where to
+go on: "next", "complete": false; a viewer's page keeps no payload); a user's newer events page
+of a line ends the older one, and a page whose client went away ends too. Reads and downloads
+run in the history's own few threads (never on the event loop, never in the default pool), at
+most USER_READS / USER_DOWNLOADS per user and ALL_READS / ALL_DOWNLOADS for everybody (else
+429), DOWNLOADS_RESERVED of the downloads' places for operators and admins only, a viewer's
+session lists in places of their own (USER_LISTS / ALL_LISTS). Reading never seals the block a
+line is collecting; a download does at most once in FLUSH_EVERY_S. A download that can't be
+made whole breaks off (GuardMiddleware lets the error end the connection), so does one whose
+client takes less than SLOW_RATE for SLOW_WINDOW_S, and one whose client went away stops at
+the next block."""
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import threading
@@ -75,6 +79,11 @@ USER_READS = 2            # events / sessions pages and chain checks a user runs
 ALL_READS = 8             # ... all users together
 USER_DOWNLOADS = 2        # downloads a user makes at a time
 ALL_DOWNLOADS = 4         # ... all users together (a download thread each)
+DOWNLOADS_RESERVED = 1    # ... of them only for operators and admins (not History: read)
+USER_LISTS = 1            # session-list downloads of a viewer at a time (their own places:
+ALL_LISTS = 2             # ... never the operators'), all viewers together
+SLOW_RATE = 1024          # a download whose client takes less than this (bytes/s) ...
+SLOW_WINDOW_S = 60.0      # ... for this long (the time spent waiting on it) is broken off
 SLOT_WAIT_S = 3.0         # how long a call waits for a place before it answers 429
 PAGE_BYTES = 8 * 1024 * 1024   # an events page's answer at most, about (then cut: "next")
 FLUSH_EVERY_S = 5.0       # a download writes the block its line collects at most this often
@@ -207,8 +216,12 @@ class Work:
     API and the web UI share it (calls_of). Reads (events and sessions pages, chain checks)
     and downloads each have HISTORY_THREADS threads of their own, never the default pool
     that opens serial ports and saves config.json. A user runs at most USER_READS reads and
-    USER_DOWNLOADS downloads at a time, all users together ALL_READS and ALL_DOWNLOADS; a
-    call waits SLOT_WAIT_S for a place, else it answers 429. A newer events page of a user
+    USER_DOWNLOADS downloads at a time, all users together ALL_READS and ALL_DOWNLOADS
+    (DOWNLOADS_RESERVED of those only for operators and admins); a viewer's session-list
+    downloads have places of their own ("list": USER_LISTS, ALL_LISTS), so viewers never
+    hold the operators' places. A download holds its place until it is sent, so one whose
+    client reads slower than SLOW_RATE for SLOW_WINDOW_S is broken off (_Meter). A call
+    waits SLOT_WAIT_S for a place, else it answers 429. A newer events page of a user
     on a line ends the older one still running (begin / end): that one answers with what
     it found so far and where to go on."""
 
@@ -217,20 +230,25 @@ class Work:
                                                thread_name_prefix=f"history-{kind}")
                       for kind in ("read", "download")}
         self.limits = {"read": (USER_READS, ALL_READS),
-                       "download": (USER_DOWNLOADS, ALL_DOWNLOADS)}
+                       "download": (USER_DOWNLOADS, ALL_DOWNLOADS),
+                       "list": (USER_LISTS, ALL_LISTS)}
         self._lock = threading.Lock()
         self._held: dict[tuple[str, str], int] = {}
-        self._total = {"read": 0, "download": 0}
+        self._total = {"read": 0, "download": 0, "list": 0}
         self._running: dict[tuple[str, ...], threading.Event] = {}
         self._flushed: dict[str, float] = {}
         self._heads: dict[str, tuple[float, Any]] = {}
 
     async def run(self, kind: str, fn: Callable[..., Any], *args: Any) -> Any:
-        """fn(*args) in the history's `kind` threads ("read", "download")."""
-        return await asyncio.get_running_loop().run_in_executor(self.pools[kind], fn, *args)
+        """fn(*args) in the history's threads for `kind` ("read"; "download" and "list"
+        share the download threads)."""
+        pool = self.pools["read" if kind == "read" else "download"]
+        return await asyncio.get_running_loop().run_in_executor(pool, fn, *args)
 
-    def _take(self, kind: str, user: str) -> bool:
+    def _take(self, kind: str, user: str, privileged: bool = False) -> bool:
         per_user, everybody = self.limits[kind]
+        if kind == "download" and not privileged:   # (the place kept for operators)
+            everybody -= DOWNLOADS_RESERVED
         with self._lock:
             if self._total[kind] >= everybody or self._held.get((kind, user), 0) >= per_user:
                 return False
@@ -238,11 +256,13 @@ class Work:
             self._total[kind] += 1
             return True
 
-    async def enter(self, kind: str, user: str, wait_s: float = SLOT_WAIT_S) -> bool:
+    async def enter(self, kind: str, user: str, wait_s: float = SLOT_WAIT_S,
+                    privileged: bool = False) -> bool:
         """A place for a call of `user` (False: none came free in wait_s); leave() gives
-        it back."""
+        it back. `privileged`: an operator's or admin's (a download may take the place
+        kept for them)."""
         deadline = time.monotonic() + wait_s
-        while not self._take(kind, user):
+        while not self._take(kind, user, privileged):
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(0.05)
@@ -295,14 +315,18 @@ class Work:
             self._flushed[key] = now
             return True
 
-    async def chain_head(self, key: str, st: Any) -> Any:
+    async def chain_head(self, key: str, st: Any,
+                         before: Optional[Callable[[], Awaitable[None]]] = None) -> Any:
         """The store's chain head for a raw archive, taken (which seals the block) at most
-        once in FLUSH_EVERY_S per line; a head a few seconds old is as good an anchor."""
+        once in FLUSH_EVERY_S per line; a head a few seconds old is as good an anchor.
+        `before`: awaited first when a new head is taken."""
         now = time.monotonic()
         with self._lock:
             kept = self._heads.get(key)
         if kept is not None and now - kept[0] < FLUSH_EVERY_S:
             return kept[1]
+        if before is not None:
+            await before()
         head = await asyncio.wrap_future(st.chain_head())
         with self._lock:
             self._heads[key] = (time.monotonic(), head)
@@ -326,14 +350,28 @@ def _dumps(obj: Any) -> bytes:
                       separators=(",", ":")).encode("utf-8")
 
 
+class _Brief:
+    """What a page keeps of an event its caller may not see the content of: the event as
+    the answer has it (to_dict without content, no meta), not its payload."""
+
+    __slots__ = ("no", "sid", "d")
+
+    def __init__(self, ev: Any) -> None:
+        self.no, self.sid = ev.no, ev.sid
+        self.d = ev.to_dict(content=False)
+        self.d.pop("meta", None)   # (a gateway's unit id, a point's name: not for a viewer)
+
+
 def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str, Any],
             cursor: Optional[str], limit: int, order: str, budget_s: float,
             cancel: Optional[threading.Event] = None,
             size_of: Optional[Callable[[Any], int]] = None,
-            max_bytes: Optional[int] = None) -> dict[str, Any]:
+            max_bytes: Optional[int] = None,
+            keep: Optional[Callable[[Any], Any]] = None) -> dict[str, Any]:
     """reader.events() with a way to end it early (`cancel`, looked at every block and
     every event): blocking. With size_of, the page also ends once the events add up to
-    max_bytes (the answer's size, about)."""
+    max_bytes (what the page holds and answers, about). `keep`: what the page holds of an
+    event (default the event)."""
     scan = _Scan()
     out: list = []
     full = cancelled = False
@@ -342,9 +380,9 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
                             deadline=time.monotonic() + budget_s, cancel=cancel, **flt)
     try:
         for ev in it:
-            out.append(ev)
             if size_of is not None:
                 total += size_of(ev)
+            out.append(ev if keep is None else keep(ev))
             if len(out) >= limit or (max_bytes is not None and total >= max_bytes):
                 full = True
                 break
@@ -416,6 +454,35 @@ def _close(it: Any) -> None:
             pass
 
 
+class SlowClient(Exception):
+    """A download's client read slower than SLOW_RATE for SLOW_WINDOW_S."""
+
+
+class _Meter:
+    """How fast a download's client takes it: each piece may wait on the client for what
+    is left of an allowance of SLOW_WINDOW_S, which every byte taken refills by
+    1 / SLOW_RATE s (at most back to SLOW_WINDOW_S). The time spent making pieces doesn't
+    count, only the time spent waiting on the client (once its buffers are full)."""
+
+    def __init__(self) -> None:
+        self.allow = SLOW_WINDOW_S
+        self.sent = 0
+
+    async def send(self, send: Callable[[Any], Awaitable[None]], message: Any) -> None:
+        if self.allow <= 0:
+            raise SlowClient(f"the client took less than {SLOW_RATE} bytes/s for "
+                             f"{SLOW_WINDOW_S:.0f} s")
+        n = len(message.get("body") or b"")
+        t0 = time.monotonic()
+        try:
+            await asyncio.wait_for(send(message), self.allow)
+        except asyncio.TimeoutError:
+            raise SlowClient(f"the client took less than {SLOW_RATE} bytes/s for "
+                             f"{SLOW_WINDOW_S:.0f} s") from None
+        self.sent += n
+        self.allow = min(SLOW_WINDOW_S, self.allow - (time.monotonic() - t0) + n / SLOW_RATE)
+
+
 class _Download(StreamingResponse):
     """A download made piece by piece in the history's download threads. However it ends
     (done, failed, the client gone, even before its first piece), the making is told to
@@ -439,8 +506,15 @@ class _Download(StreamingResponse):
             self._pull.stop()
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        meter = _Meter()
+
+        async def metered(message: Any) -> None:
+            if message.get("type") == "http.response.body" and message.get("body"):
+                await meter.send(send, message)
+            else:
+                await send(message)
         try:
-            await super().__call__(scope, receive, send)
+            await super().__call__(scope, receive, metered)
         finally:
             self._pull.stop()
             on_end, self._on_end = self._on_end, None
@@ -566,6 +640,9 @@ class HistoryCalls:
         self.work = Work()
         self._verify_locks: dict[str, asyncio.Lock] = {}
         self._verified: dict[str, tuple[float, dict[str, Any]]] = {}
+        # what was last said of a line's broken chain (all.log, history_broken): said again
+        # only when that changes, however often somebody checks
+        self._noted: dict[str, Optional[tuple[Any, Any]]] = {}
 
     @property
     def history(self) -> Any:
@@ -576,6 +653,15 @@ class HistoryCalls:
         key = str(request.path_params.get("key", ""))
         line = await (find_line if full else quick_line)(self.state, key)
         return key, line
+
+    async def _settle(self, key: str) -> None:
+        """What the line's capture holds back still (its last fraction of a second) handed
+        to the store (HistoryManager.settle, where the manager has it)."""
+        settle = getattr(self.history, "settle", None)
+        if settle is not None:
+            done = settle(key)
+            if inspect.isawaitable(done):
+                await done
 
     def _audit(self, who: Who, action: str, detail: str) -> None:
         self.state.audit(who.ip, ("api_" if who.rest else "") + action, detail, user=who.label)
@@ -758,8 +844,11 @@ class HistoryCalls:
             return hx.iter_export(reader, fmt, start, end, flt, gzip, head=head, **opts)
 
         head_only = request.method == "HEAD"
-        kind = "read" if head_only else "download"
-        if not await self.work.enter(kind, who.user):
+        # (a HEAD a read's place; a viewer's session list a place of the viewers' own; the
+        # place kept for operators and admins only theirs)
+        kind = "read" if head_only else "download" if who.content else "list"
+        privileged = who.rank >= ROLE_RANK["operator"]
+        if not await self.work.enter(kind, who.user, privileged=privileged):
             return _busy()
         handed = False
         try:
@@ -770,8 +859,9 @@ class HistoryCalls:
             st = self.history.store(key)
             if st is not None and info.content:   # (a session list: what was written)
                 if fmt == "raw":
-                    head = await self.work.chain_head(key, st)
+                    head = await self.work.chain_head(key, st, lambda: self._settle(key))
                 elif self.work.flush_due(key):   # (what was collected in the last second)
+                    await self._settle(key)
                     await asyncio.wrap_future(st.flush())
             pieces = await self.work.run(kind, made, head)
             span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
@@ -808,8 +898,11 @@ class HistoryCalls:
                 else:
                     result = await self.history.verify(key, executor=self.work.pools["read"])
                     self._verified[key] = (time.monotonic(), result)
-                    if result.get("status") == "broken":
+                    said = ((result.get("broken_at"), result.get("problem"))
+                            if result.get("status") == "broken" else None)
+                    if said is not None and self._noted.get(key) != said:
                         note_broken(self.state, key, line.get("label", key), result)
+                    self._noted[key] = said
         finally:
             self.work.leave("read", who.user)
         return JSONResponse(result)
@@ -820,20 +913,23 @@ def events_answer(reader: Any, flt: dict[str, Any], start: Optional[int], end: O
                   modbus: bool, encoding: str, cancel: threading.Event) -> bytes:
     """A page of events as the answer's JSON (blocking: in a worker thread, with all of
     its decoding, text and JSON, never on the event loop). The page ends at `limit`
-    events, after SCAN_BUDGET_S of reading, when `cancel` is set, or once the answer comes
-    to about PAGE_BYTES ("next" says where to go on). Records longer than a few Modbus
+    events, after SCAN_BUDGET_S of reading, when `cancel` is set, or once what it holds and
+    answers comes to about PAGE_BYTES ("next" says where to go on); a page without the
+    content (a viewer's) keeps no payload, only what it answers. Records longer than a few Modbus
     ADUs are not decoded (ModbusDecoder.MAX_EVENT). Raises ValueError for a filter that
     is no filter."""
     reader._filter(flt.get("session"), flt.get("direction"), flt.get("types"),
                    flt.get("text"), flt.get("hex"), flt.get("can_id"), flt.get("can_mask"))
 
-    def size_of(ev: Any) -> int:   # (what an event adds to the answer, about)
+    def size_of(ev: Any) -> int:
+        # (what an event adds to the page, held and answered, about: with the content its
+        # payload as hex (and text); without it the event is kept as _Brief, no payload)
         if not ev.is_data:
             return 120 + 2 * len(ev.payload)
         return 120 + (len(ev.payload) * (5 if text else 2) if content else 0)
 
     page = page_of(reader, start, end, flt, cursor, limit, order, SCAN_BUDGET_S, cancel,
-                   size_of, PAGE_BYTES)
+                   size_of, PAGE_BYTES, None if content else _Brief)
     evs = page["events"]
     decoded: dict[int, list[dict[str, Any]]] = {}
     if modbus and content and evs:
@@ -846,10 +942,12 @@ def events_answer(reader: Any, flt: dict[str, Any], start: Optional[int], end: O
     size = 0
     nxt, complete, full = page["next"], page["complete"], page["full"]
     for n, ev in enumerate(evs):
-        d = ev.to_dict(content=content)
         if not content:
-            d.pop("meta", None)   # (a gateway's unit id, a point's name: not for a viewer)
-        if text and content and ev.type in R.DATA_TYPES and ev.type not in R.CAN_TYPES:
+            parts.append(_dumps(ev.d))
+            size += len(parts[-1])
+            continue
+        d = ev.to_dict(content=True)
+        if text and ev.type in R.DATA_TYPES and ev.type not in R.CAN_TYPES:
             d["text"] = hx.text_of(ev.data, encoding)
         if ev.no in decoded:
             d["modbus"] = decoded[ev.no]
