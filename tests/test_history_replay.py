@@ -16,18 +16,32 @@ traffic written into a mapping's line:
     stopped it), replay_start / replay_stop / replay_end audit records;
   * refusals: a viewer (token or session) may list but not start or stop; nothing to
     replay, a deleted mapping, another mapping's port, too many at once; invalid input;
-  * the web UI's Replay box: the form for operators only, the list, start and stop.
+  * the web UI's Replay box: the form for operators only, the list, start and stop;
+  * the review's and the re-review's regressions (run_review, run_rereview): the loop is
+    never kept (timed speed 0, a looped chunk, a crafted reply index), memory (one reader
+    per job, a shared and counted cache, small readers, Modbus requests unanswered, the
+    same answer kept once), the replays' own threads, matching (two requests in one read,
+    a shorter request that begins a longer one, unmatched counted once), half-closed
+    clients, Modbus broadcasts, where it listens (connect-out, disabled server, an admin's
+    bind keeping TLS), the end on a mapping change, at most 8 at once.
 
 Run: python3 tests/test_history_replay.py
 """
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import gc
 import json
 import os
+import shutil
+import ssl
 import struct
+import subprocess
 import sys
+import tempfile
 import time
+import tracemalloc
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -47,15 +61,28 @@ CSRF = "hist-replay-csrf"
 OP_T, VIEW_T = "s2n_replay-op", "s2n_replay-view"
 A, B, G = "a00000000001", "b00000000001", "c00000000001"
 OUT, ONE = "d00000000001", "e00000000001"   # a connect-out mapping, one with 1 connection
+RR, G2, O2, TL = "f00000000001", "f00000000002", "f00000000003", "f00000000004"
 ADMIN_T = "s2n_replay-admin"
 
 
-def config() -> dict:
+def tls_files(tmp: str) -> tuple[str, str] | None:
+    """A self-signed certificate and its key (None without openssl)."""
+    if not shutil.which("openssl"):
+        return None
+    cert, key = os.path.join(tmp, "cert.pem"), os.path.join(tmp, "key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout",
+                    key, "-out", cert, "-days", "1", "-subj", "/CN=localhost"], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return cert, key
+
+
+def config(tls: tuple[str, str] | None = None) -> dict:
     users = [{"username": u, "password_hash": hash_password(PW), "role": r, "pwd_version": 1}
              for u, r in (("op", "operator"), ("view", "viewer"))]
 
+    # (enabled: a server mapping's replay listens as it does; a disabled one's is local)
     def m(mid, name, **net):
-        return {"id": mid, "name": name, "enabled": False,
+        return {"id": mid, "name": name, "enabled": True,
                 "serial": {"port": f"/dev/s2n-replay-{mid}"},
                 "network": {"bind_ip": "127.0.0.1", "port": free_port(), "max_connections": 4,
                             **net}}
@@ -70,12 +97,18 @@ def config() -> dict:
             "mappings": [m(A, "alpha"), m(B, "beta", allowed_client_ips=["10.9.9.9"]),
                          {**m(G, "gw", protocol="modbus"),
                           "options": {"modbus_unit_map": {"9": 1}}},
-                         {**m(OUT, "out"), "network": {
+                         {**m(OUT, "out"), "enabled": False, "network": {
                              "mode": "client", "remote_host": "10.1.2.3", "remote_port": 5000,
                              "bind_ip": "0.0.0.0"}},
                          {**m(ONE, "one"), "network": {
                              "bind_ip": "127.0.0.1", "port": free_port(),
-                             "max_connections": 1}}]}
+                             "max_connections": 1}},
+                         m(RR, "rr", max_connections=8),
+                         m(G2, "gw2", protocol="modbus"),
+                         {**m(O2, "out2"), "enabled": False, "network": {
+                             "mode": "client", "remote_host": "10.1.2.3",
+                             "remote_port": 5000}}]
+            + ([m(TL, "tls", tls=True, tls_cert=tls[0], tls_key=tls[1])] if tls else [])}
 
 
 class Client:
@@ -157,15 +190,21 @@ def write_traffic(a: App) -> dict:
 
 
 def test_replay() -> None:
-    with App(config()) as a:
-        a.loop.run_until_complete(a.state.write_config())
-        a.loop.run_until_complete(a.state.history.start())
-        try:
-            run(a)
-            run_review(a)
-        finally:
-            a.loop.run_until_complete(a.state.replays.close())
-            a.loop.run_until_complete(a.state.history.close())
+    tmp = tempfile.mkdtemp(prefix="s2n-replay-tls-")
+    tls = tls_files(tmp)
+    try:
+        with App(config(tls)) as a:
+            a.loop.run_until_complete(a.state.write_config())
+            a.loop.run_until_complete(a.state.history.start())
+            try:
+                run(a)
+                run_review(a)
+                run_rereview(a, tls is not None)
+            finally:
+                a.loop.run_until_complete(a.state.replays.close())
+                a.loop.run_until_complete(a.state.history.close())
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def run(a: App) -> None:
@@ -279,7 +318,12 @@ def run(a: App) -> None:
     assert len(starts) == 4 and all(e.attrs["user"] == "api-token:robot" for e in starts), starts
     assert len(ends) == 4 and all(e.attrs["why"] == "stopped" and
                                   e.attrs["user"] == "api-token:robot" for e in ends), ends
-    assert len(clients) == 3 and clients[0].attrs["peer"].startswith("127.0.0.1:"), clients
+    assert len(clients) == 3, clients
+    # (no port, address or client address in the line's events: viewers read them; the
+    # audit log and the operators' jobs list have the port, the app log the clients)
+    for e in starts + ends + clients:
+        assert not {"port", "address", "peer"} & set(e.attrs), e.attrs
+    assert any("client 127.0.0.1:" in line for line in a.lines), a.lines[-20:]
     log = audit(a)
     assert log.count("replay_start") == 5 and log.count("replay_stop") == 5, log[-2000:]
     print("replay-start / -client / -end events, replay_start / replay_stop audited  OK")
@@ -452,7 +496,7 @@ def run_review(a: App) -> None:
         return await probe, got
     assert st == 201, job
     worst, got = loop.run_until_complete(looped(job["port"]))
-    assert worst < 0.1 and 0 < got <= 8 * 200, (worst, got)   # (a pass takes 10 ms at least)
+    assert worst < 0.1 and 0 < got <= 8 * 20, (worst, got)   # (a pass takes 100 ms at least)
     robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
     print("timed: the loop is never kept (speed 0, 40000 chunks; loop on one chunk)  OK")
 
@@ -559,10 +603,9 @@ def run_review(a: App) -> None:
     print("modbus: frame by frame, an unanswered request stays unanswered  OK")
 
     # ---- the reply index counts its memory and stops at its cap; an answer is capped
-    with mock.patch.object(replay_mod, "INDEX_MAX_BYTES", 20_000):
-        idx = replay_mod.ReplyIndex(False).build(
-            os.path.join(a.state.history.folder, one), replay_mod.ReplaySpec(key=one))
-    assert idx.truncated and idx.size <= 20_000 and 0 < len(idx) < 302, (idx.size, len(idx))
+    idx = replay_mod.ReplyIndex(False, 200_000).build(   # (its budget: 200 KB)
+        os.path.join(a.state.history.folder, one), replay_mod.ReplaySpec(key=one))
+    assert idx.truncated and idx.size <= 200_000 and 0 < len(idx) < 302, (idx.size, len(idx))
     print("reply: the index counts its memory and stops at its cap  OK")
 
     # ---- where it listens: a connect-out mapping on 127.0.0.1 only; an admin's explicit
@@ -626,6 +669,290 @@ def run_review(a: App) -> None:
     assert len(started) == replay_mod.REPLAYS_MAX and len(busy) == 20 - len(started), res
     loop.run_until_complete(a.state.replays.close())
     print("at most 8 replays, also for starts at once  OK")
+
+
+def run_rereview(a: App, tls: bool) -> None:
+    """The regressions of the re-review of PR #210, through the app's own replays."""
+    loop = a.loop
+    robot, root = Client(a, token=OP_T), Client(a, token=ADMIN_T)
+    rr, g2, o2 = mapping_key(RR), mapping_key(G2), mapping_key(O2)
+    rline = a.state.history.line(rr)
+    replays = a.state.replays
+
+    def flush(key: str) -> None:
+        a.state.history.store(key).flush().result(30)
+
+    # ---- timed, looped on a short range: one reader for the job, the range read from
+    # the history once and shared by its clients and passes; nothing on asyncio's default
+    # executor; the memory it kept counted and given back
+    rline.from_device(b"tick\r\n")
+    flush(rr)
+    first_ns = [e.ts for e in events(a, rr) if e.type == R.FROM_DEVICE][-1]
+
+    class NoDefault(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, *_a, **_kw):
+            raise AssertionError("a replay used asyncio's default executor")
+
+    async def shared() -> replay_mod.ReplayJob:
+        job = await replays.start(replay_mod.ReplaySpec.of(rr, {
+            "mode": "timed", "speed": 1, "loop": True, "from": first_ns, "to": first_ns}),
+            user="op")
+
+        async def client() -> int:
+            r, w = await asyncio.open_connection("127.0.0.1", job.port)
+            got, end = 0, time.monotonic() + 1.0
+            while time.monotonic() < end:
+                got += len(await asyncio.wait_for(r.read(1 << 16), 5))
+            w.close()
+            return got
+        got = await asyncio.gather(*(client() for _ in range(4)))
+        assert all(got), got
+        return job
+    loop.set_default_executor(NoDefault(1))
+    try:
+        job = loop.run_until_complete(shared())
+        idx_job = loop.run_until_complete(replays.start(
+            replay_mod.ReplaySpec.of(mapping_key(A), {"mode": "reply"}), user="op"))
+    finally:
+        loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(4))
+    src = job.source
+    assert job.loops >= 8 and src.complete and src.reads <= 2, (job.loops, src.reads)
+    assert replays.memory == src.cached + idx_job.index.size > 0, replays.memory
+    loop.run_until_complete(replays.stop(job.id))
+    loop.run_until_complete(replays.stop(idx_job.id))
+    assert replays.memory == 0, replays.memory
+    print("timed loop: one reader, read once and shared, off the default executor; the "
+          "memory counted and given back  OK")
+
+    # ---- a timed client streams with a small reader: about a block and a batch, not the
+    # reader's whole block cache
+    n = 60_000
+    for i in range(n):
+        rline.from_device(b"%07d\n" % i)
+    flush(rr)
+
+    async def stream_all() -> int:
+        job = await replays.start(replay_mod.ReplaySpec.of(rr, {"mode": "timed", "speed": 0}),
+                                  user="op")
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        gc.collect()
+        tracemalloc.start()
+        base = tracemalloc.get_traced_memory()[0]
+        got = 0
+        while got < 8 * n:
+            got += len(await asyncio.wait_for(r.read(1 << 16), 30))
+        held = tracemalloc.get_traced_memory()[0] - base
+        tracemalloc.stop()
+        w.close()
+        await replays.stop(job.id)
+        return held
+    with mock.patch.object(replay_mod, "TIMED_CACHE_MAX", 64 * 1024):
+        held = loop.run_until_complete(stream_all())
+    assert held < 4 * 1024 * 1024, held
+    print(f"timed: a client streams holding {held / 1e6:.1f} MB  OK")
+
+    # ---- speed 0: what is due goes in one write (not one per recorded chunk)
+    writes = []
+    real = replay_mod.ReplayJob._write
+
+    def counted(self, client, data):
+        writes.append(len(data))
+        real(self, client, data)
+
+    async def fast() -> None:
+        job = await replays.start(replay_mod.ReplaySpec.of(rr, {"mode": "timed", "speed": 0,
+                                                                "from": first_ns + 1}),
+                                  user="op")
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        got = 0
+        while got < 8 * n:
+            got += len(await asyncio.wait_for(r.read(1 << 16), 30))
+        w.close()
+        await replays.stop(job.id)
+    with mock.patch.object(replay_mod.ReplayJob, "_write", counted):
+        loop.run_until_complete(fast())
+    assert sum(writes) == 8 * n and len(writes) <= 8 * n // 1024, len(writes)
+    print(f"timed speed 0: {n} chunks in {len(writes)} writes  OK")
+
+    # ---- a timed client that half-closes its sending side still gets the stream
+    async def half_close() -> bytes:
+        job = await replays.start(replay_mod.ReplaySpec.of(rr, {
+            "mode": "timed", "speed": 0, "from": first_ns, "to": first_ns}), user="op")
+        r, w = await asyncio.open_connection("127.0.0.1", job.port)
+        w.write_eof()                     # (as `nc -N host port < /dev/null`)
+        try:
+            return await asyncio.wait_for(r.readexactly(6), 5)
+        finally:
+            w.close()
+            await replays.stop(job.id)
+    assert loop.run_until_complete(half_close()) == b"tick\r\n"
+    print("timed: a client that half-closes gets the stream  OK")
+
+    # ---- reply: linear on a crafted index (64 requests of 4 KB with one 4095-byte prefix),
+    # the job's unmatched count right; a shorter request that begins a longer one waits for
+    # it; answers in their recorded order, the same answer kept once
+    sid = rline.open_session("raw", "10.0.0.7:1")
+    for j in range(64):
+        rline.to_device(sid, b"A" * 4095 + bytes([0x80 + j]))
+        rline.from_device(b"OK%d" % j)
+    for ask, answer in ((b"AT", b"SHORT\r\n"), (b"AT\r", b"LONG\r\n")):
+        rline.to_device(sid, ask)
+        rline.from_device(answer)
+        time.sleep(0.06)
+    for answer in (b"V1", b"V1", b"V1", b"V2"):
+        rline.to_device(sid, b"POLL?")
+        rline.from_device(answer)
+        time.sleep(0.06)
+    rline.close_session(sid)
+    flush(rr)
+    st, job = robot.call("POST", f"/api/v1/history/{rr}/replay",
+                         {"mode": "reply", "session": sid})
+    assert st == 201 and job["recorded"]["requests"] == 67, job
+    index = replays.get(job["id"]).index
+    polled = index.answers[b"POLL?"]
+    assert polled.unique == [b"V1", b"V2"] and list(polled.runs) == [3, 1], polled.unique
+
+    async def crafted(port: int) -> float:
+        stop = asyncio.Event()
+        probe = asyncio.create_task(lag_probe(stop))
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        for _ in range(64):
+            w.write(b"A" * 4096)
+            await w.drain()
+        w.write_eof()
+        assert await asyncio.wait_for(r.read(), 30) == b""   # (nothing it sent is recorded)
+        w.close()
+        stop.set()
+        return await probe
+    t0 = time.monotonic()
+    worst = loop.run_until_complete(crafted(job["port"]))
+    took = time.monotonic() - t0
+    assert worst < 0.1 and took < 20, (worst, took)
+    st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
+    assert one["unmatched"] == 64 * 4096 and one["answered"] == 0, one
+
+    async def prefixes(port: int) -> list[bytes]:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        out = []
+        w.write(b"AT")
+        await w.drain()
+        await asyncio.sleep(0.05)
+        w.write(b"\r")                    # (the rest of the longer request)
+        out.append(await read_until(r, 6))
+        w.write(b"AT")                    # (alone: answered once REQUEST_GAP_S passed)
+        out.append(await read_until(r, 7))
+        for _ in range(5):
+            w.write(b"POLL?")
+            out.append(await read_until(r, 2))
+        w.write(b"zzzzzzzzzz")
+        await w.drain()
+        await asyncio.sleep(0.1)
+        w.close()
+        return out
+    got = loop.run_until_complete(prefixes(job["port"]))
+    assert got == [b"LONG\r\n", b"SHORT\r\n", b"V1", b"V1", b"V1", b"V2", b"V1"], got
+    loop.run_until_complete(asyncio.sleep(0.1))
+    st, one = robot.call("GET", f"/api/v1/jobs/{job['id']}")
+    assert one["unmatched"] == 64 * 4096 + 10, one
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    # (one request answered the same many times: one answer kept)
+    sid = rline.open_session("raw", "10.0.0.8:1")
+    for _ in range(3000):
+        rline.to_device(sid, b"\x01\x03\x00\x00\x00\x01\x84\x0a")
+        rline.from_device(b"\x01\x03\x02\x00\x2a\x38\x5b")
+    rline.close_session(sid)
+    flush(rr)
+    idx = replay_mod.ReplyIndex(False).build(os.path.join(a.state.history.folder, rr),
+                                             replay_mod.ReplaySpec(key=rr, session=sid))
+    same = idx.answers[b"\x01\x03\x00\x00\x00\x01\x84\x0a"]
+    assert len(same.unique) == 1 and list(same.runs) == [3000] and idx.size < 4096, idx.size
+    print(f"reply: linear on a crafted index (worst stall {worst * 1000:.0f} ms), unmatched "
+          f"counted once, a shorter request waits for a longer one, answers in order and "
+          f"each kept once  OK")
+
+    # ---- Modbus: unanswered requests hold nothing while the index is built; a broadcast
+    # write is answered with its echo, as the gateway does, a broadcast read with 0x0B
+    gline = a.state.history.line(g2)
+    read = modbus.read_pdu(3, 0, 1)
+    for s in range(3):
+        m = gline.open_session("modbus-tcp", f"10.0.1.{s}:5020")
+        for tid in range(20_000):
+            gline.to_device(m, modbus.rtu_wrap(2, read), unit=2, tid=tid)   # (offline)
+        gline.close_session(m)
+    m = gline.open_session("modbus-tcp", "10.0.1.9:5020")
+    gline.to_device(m, modbus.rtu_wrap(3, read), unit=3, tid=1)
+    gline.from_device(modbus.rtu_wrap(3, b"\x03\x02\x00\x2a"), m, unit=3, tid=1)
+    gline.close_session(m)
+    flush(g2)
+    gc.collect()
+    tracemalloc.start()
+    idx = replay_mod.ReplyIndex(True).build(os.path.join(a.state.history.folder, g2),
+                                            replay_mod.ReplaySpec(key=g2))
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert len(idx) == 1 and peak < 8 * 1024 * 1024, (len(idx), peak)
+    st, job = robot.call("POST", f"/api/v1/history/{g2}/replay", {"mode": "reply"})
+    assert st == 201, job
+
+    async def broadcast(port: int) -> tuple[bytes, bytes]:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        write = modbus.write_single_coil_pdu(5, True)
+        w.write(modbus.build_tcp_adu(7, 0, write) + modbus.build_tcp_adu(8, 0, read))
+        await w.drain()
+        one = await read_until(r, 7 + len(write))
+        two = await read_until(r, 9)
+        w.close()
+        return one, two
+    one, two = loop.run_until_complete(broadcast(job["port"]))
+    assert one == modbus.build_tcp_adu(7, 0, modbus.write_single_coil_pdu(5, True)), one
+    assert two == modbus.build_tcp_adu(8, 0, bytes([0x83, modbus.GATEWAY_TARGET_FAILED])), two
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    print(f"modbus: unanswered requests hold nothing (build peak {peak / 1e6:.1f} MB); a "
+          f"broadcast write gets its echo  OK")
+
+    # ---- an operator gets no network port by editing a connect-out mapping into a
+    # disabled server; once it is enabled, the replay ends and a new one listens like it
+    oline = a.state.history.line(o2)
+    oline.from_device(b"hello o2")
+    flush(o2)
+    st, body = robot.call("PATCH", f"/api/v1/mappings/{O2}",
+                          {"network": {"mode": "server", "bind_ip": "127.0.0.1",
+                                       "port": free_port()}})
+    assert st == 200 and body.get("enabled") is not True, body
+    st, job = robot.call("POST", f"/api/v1/history/{o2}/replay", {})
+    assert st == 201 and job["local"] is True, job
+    st, body = robot.call("PATCH", f"/api/v1/mappings/{O2}", {"enabled": True})
+    assert st == 200, body
+    loop.run_until_complete(asyncio.sleep(1.5))
+    j = replays.get(job["id"])
+    assert j.state == "ended" and j.why == "mapping changed", j.to_dict()
+    st, job = robot.call("POST", f"/api/v1/history/{o2}/replay", {})
+    assert st == 201 and job["local"] is False, job
+    robot.call("DELETE", f"/api/v1/jobs/{job['id']}")
+    print("binding: a disabled server mapping's replay is local; enabled, as the mapping  OK")
+
+    # ---- an admin's explicit bind keeps a TLS mapping's TLS
+    if tls:
+        tkey = mapping_key(TL)
+        a.state.history.line(tkey).from_device(b"secret over tls")
+        flush(tkey)
+        st, job = root.call("POST", f"/api/v1/history/{tkey}/replay",
+                            {"bind": "127.0.0.1", "allowed": ["127.0.0.1"]})
+        assert st == 201 and job["explicit"] is True, job
+
+        async def over_tls(port: int) -> bytes:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            r, w = await asyncio.open_connection("127.0.0.1", port, ssl=ctx)
+            got = await read_until(r, 15)
+            w.close()
+            return got
+        assert loop.run_until_complete(over_tls(job["port"])) == b"secret over tls"
+        root.call("DELETE", f"/api/v1/jobs/{job['id']}")
+        print("binding: an admin's explicit bind keeps the mapping's TLS  OK")
+    else:
+        print("binding: TLS SKIPPED (no openssl)")
 
 
 def test_parse_time() -> None:

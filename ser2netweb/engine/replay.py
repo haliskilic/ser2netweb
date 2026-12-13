@@ -4,43 +4,58 @@ A replay job opens a temporary TCP port where ser2netweb plays the recorded devi
 a time range (or one session) of a mapping's history; nothing goes to a real serial port.
 
 Where it listens (`binding`):
-  * a mapping that listens itself (a TCP server, a UDP mapping without a fixed reply
-    address): as that mapping does (its bind IP, both address families when it takes them,
-    its allowed_client_ips; a TCP server's TLS certificate);
+  * an enabled mapping that listens itself (a TCP server, a UDP mapping without a fixed
+    reply address): as that mapping does (its bind IP, both address families when it takes
+    them, its allowed_client_ips; a TCP server's TLS certificate);
   * a mapping that does not (connect-out, a UDP mapping with a reply address, a serial
-    pair), and a deleted mapping's history (kept until an admin deletes it): 127.0.0.1 only;
-  * either way an admin may give an explicit bind address AND allowed client IPs instead.
+    pair, a disabled one), and a deleted mapping's history (kept until an admin deletes
+    it): 127.0.0.1 only;
+  * either way an admin may give an explicit bind address AND allowed client IPs instead
+    (a TLS server mapping's replay keeps its TLS then).
 The job ends when the mapping is deleted or what it listens like changes (address,
-allow-list, TLS), when a mapping is set to its port, once no client has been connected for
-`idle_s`, and after `max_s` at the latest (REPLAY_MAX_S: 24 h). At most CLIENTS_MAX clients
-(and the mapping's max_connections) at once; at most REPLAYS_MAX replays on a node.
+allow-list, TLS, enabled), when a mapping is set to its port, once no client has been
+connected for `idle_s`, and after `max_s` at the latest (REPLAY_MAX_S: 24 h). At most
+CLIENTS_MAX clients (and the mapping's max_connections) at once; at most REPLAYS_MAX replays
+on a node, whose indexes and caches share MEMORY_MAX. The history is read on READ_THREADS
+threads of the replays' own (not asyncio's default executor). The line's events say nothing
+of the port, its address or the clients' addresses (viewers read them): the audit log and
+the operators' jobs list have the port, the app log the clients.
 
 Modes:
   timed    each client gets the device side as recorded (FROM_DEVICE; a serial pair's
-           A>B) from the start, streamed from the history in batches (nothing is loaded
-           whole): on a monotonic schedule of the recorded times divided by `speed` (0: as
-           fast as possible), again and again with `loop` (a pass takes LOOP_PASS_MIN_S at
-           least). It yields to the event loop every YIELD_BYTES and waits for the client
-           to take what was sent (backpressure); a client that leaves during a recorded gap
-           is let go at once. What a client sends is dropped.
+           A>B) from the start, on a monotonic schedule of the recorded times divided by
+           `speed` (0: as fast as possible; what is due goes in one write), again and again
+           with `loop` (a pass takes LOOP_PASS_MIN_S at least). The range is fixed when the
+           job starts. One reader per job (_Source): the batches from the start of the
+           range are kept for all its clients and passes up to TIMED_CACHE_MAX (counted in
+           MEMORY_MAX), past that each client reads on with an iterator of its own. It yields
+           to the event loop every YIELD_BYTES and waits for the client to take what was sent
+           (backpressure). What a client sends is dropped; a client that closes its sending
+           side (a half-close) still gets the stream and no longer counts against the max
+           connections; a client that is gone is let go when the connection is lost (at the
+           next write at the latest).
   reply    request/response, for polled protocols, from an index built off the event loop
-           (at most INDEX_MAX_BYTES of estimated memory). Raw lines: what went to the device
-           from one session, its chunks less than REQUEST_JOIN_S apart and up to the
-           device's first answer, is a request (at most REQUEST_MAX bytes; the last chunk
-           alone is a request too), the device's answer what came back before the next
-           request or a silence of ANSWER_GAP_S (at most ANSWER_MAX bytes). A request with
-           no answer is left out, never glued to the next one. A client's bytes are matched
-           at the start of what it sent, in linear time (a dict of the requests' first
-           HEAD_MAX bytes, at most CANDIDATES_MAX requests each, compared in place): the
-           longest recorded request there is answered with its next recorded answer (round
-           and round), then the next one; bytes no request starts with are skipped in one
-           step; the start of a longer request waits REQUEST_GAP_S for the rest; a client
-           that sends UNMATCHED_MAX bytes that match nothing is let go. Modbus gateway lines
+           (at most INDEX_MAX_BYTES of estimated memory, and what MEMORY_MAX has left). Raw
+           lines: what went to the device from one session, its chunks less than
+           REQUEST_JOIN_S apart and up to the device's first answer, is a request (at most
+           REQUEST_MAX bytes; the last chunk alone is a request too), the device's answer
+           what came back before the next request or a silence of ANSWER_GAP_S (at most
+           ANSWER_MAX bytes). A request with no answer is left out, never glued to the next
+           one. The answers to a request are kept each once, with the order they came in
+           (runs): it gets its next recorded answer, round and round. A client's bytes are
+           matched in linear time (_Matcher: an Aho-Corasick automaton of the requests over
+           every byte once): at the first place not taken yet, the longest recorded request
+           that starts there is answered once no longer one can still grow there (a request
+           that can't grow at once; the start of a longer one waits REQUEST_GAP_S for the
+           rest), then the next; bytes no request starts with are skipped; a client that
+           sends UNMATCHED_MAX bytes that match nothing is let go. Modbus gateway lines
            speak Modbus/TCP: each recorded request (its unit as the master sent it, the
-           PDU) is paired with the reply that went to the same session and transaction, a
-           request without one (an offline unit, a broadcast, a timeout) stays unanswered;
-           a client's request gets the recorded reply's PDU under its own transaction id,
-           one never recorded exception 0x0B.
+           PDU) is paired with the reply that went to the same session and transaction
+           (one transaction at a time is on the bus: the request waiting is the last one),
+           a request without one (an offline unit, a broadcast, a timeout) stays
+           unanswered; a client's request gets the recorded reply's PDU under its own
+           transaction id, a broadcast write its echo (as the gateway answers it), one never
+           recorded exception 0x0B.
 
 ReplayManager (state.replays) runs the jobs: start, stop and the automatic end are audited
 (replay_start / replay_stop / replay_end) and LINE_EVENTs of the line (replay-start,
@@ -48,10 +63,12 @@ replay-client, replay-end); a finished job keeps only its summary.
 """
 from __future__ import annotations
 
+import array
 import asyncio
-import bisect
 import collections
+import concurrent.futures
 import contextlib
+import dataclasses
 import datetime
 import ipaddress
 import os
@@ -60,7 +77,7 @@ import secrets
 import socket
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, Sequence
 
 from ..config import (ConfigError, MappingConfig, client_networks, host_port, modbus_unit_map,
                       udp_peer_address)
@@ -84,21 +101,32 @@ SPEED_RANGE = (0.01, 1000.0)
 FINISHED_KEPT = 50              # finished jobs listed (their summaries)
 MODES = ("timed", "reply")
 CHUNK = 4096
-# timed: what is fetched from the history at a time, how often the playback yields, the
-# shortest pass of a loop
+MB = 1024 * 1024
+# memory: the replays' indexes and timed caches on a node in all (a replay starts with at
+# least MEMORY_MIN of it free); the history is read on READ_THREADS threads of their own,
+# with READER_CACHE_BLOCKS decoded blocks per reader
+MEMORY_MAX = 64 * MB
+MEMORY_MIN = 1 * MB
+READ_THREADS = 2
+READER_CACHE_BLOCKS = 2
+# timed: what is fetched from the history at a time, what is kept of it for the job's
+# clients and passes, how often the playback yields, the shortest pass of a loop
 BATCH_RECORDS = 512
 BATCH_BYTES = 256 * 1024
+TIMED_CACHE_MAX = 8 * MB
+RECORD_COST = 100               # estimated memory of a kept (time, bytes) beyond its data
 YIELD_BYTES = 64 * 1024
-LOOP_PASS_MIN_S = 0.01
+LOOP_PASS_MIN_S = 0.1
 # reply: the index
-INDEX_MAX_BYTES = 32 * 1024 * 1024
+INDEX_MAX_BYTES = 32 * MB
 ENTRY_COST = 160                # estimated memory of a stored bytes object beyond its data
+NODE_COST = 140                 # ... of a node of the requests' automaton (measured)
+RUN_COST = 8                    # ... of a run in an answer's cycle
 REQUEST_MAX = 4096
 ANSWER_MAX = 64 * 1024
 REQUEST_JOIN_S = 0.05
 ANSWER_GAP_S = 1.0
-HEAD_MAX = 8
-CANDIDATES_MAX = 64
+OUTPUTS_MAX = 16                # requests that end at one place looked at (the longest first)
 # reply: per client
 REQUEST_GAP_S = 0.2
 UNMATCHED_MAX = 1024 * 1024
@@ -240,41 +268,132 @@ def _device_side(ev: R.Event) -> Optional[bool]:
 
 
 _DATA_TYPES = ("to_device", "from_device", "pair")
+_DEVICE_TYPES = ("from_device", "pair")
+_POOL: list[concurrent.futures.ThreadPoolExecutor] = []
 
 
-class _Stream:
-    """The device side of a range, read from the history in batches in a worker thread
-    (timed playback; nothing is held beyond one batch)."""
+async def _off_loop(fn: Any, *args: Any) -> Any:
+    """fn(*args) on the replays' own threads (READ_THREADS: the reads of every replay,
+    out of the way of asyncio's default executor that the rest of the app uses)."""
+    if not _POOL:
+        _POOL.append(concurrent.futures.ThreadPoolExecutor(
+            READ_THREADS, thread_name_prefix="replay-read"))
+    return await asyncio.get_running_loop().run_in_executor(_POOL[0], fn, *args)
 
-    def __init__(self, folder: str, spec: ReplaySpec) -> None:
-        self.folder, self.spec = folder, spec
+
+def _reader(folder: str) -> HistoryReader:
+    reader = HistoryReader(folder)
+    reader.CACHE_BLOCKS = READER_CACHE_BLOCKS   # (this reader's own: a few decoded blocks)
+    return reader
+
+
+class _Source:
+    """The device side of a timed replay's range for all of the job's clients: one
+    HistoryReader (a small block cache), read in batches on the replays' threads. The
+    batches from the start of the range are kept for the job's clients and later passes,
+    up to TIMED_CACHE_MAX (counted in the replays' memory budget): each is read from the
+    history once, by whichever client needs it first while the others wait for it, so a
+    short range is read once for all clients and passes. Past the cache a client reads on
+    with an iterator of its own (about one block and one batch at a time)."""
+
+    def __init__(self, folder: str, spec: ReplaySpec, budget: "ReplayManager") -> None:
+        self.folder, self.spec, self.budget = folder, spec, budget
         self._reader: Optional[HistoryReader] = None
-        self._it: Any = None
+        self.cache: list[tuple[list[tuple[int, bytes]], int]] = []  # (batch, its last no)
+        self.cached = 0             # memory counted for the cache
+        self.complete = False       # the cache holds the whole range
+        self.caching = True         # (False once the next batch would not fit)
+        self.reads = 0              # batches read from the history
+        self.closed = False
+        self._it: Any = None        # the iterator the cache is read on with
+        self._loading: Optional[asyncio.Future] = None   # the next batch being read for it
 
-    def _next(self) -> list[tuple[int, bytes]]:
+    def _iterator(self, after: Optional[int]) -> Any:
         if self._reader is None:
-            self._reader = HistoryReader(self.folder)
-            self._it = self._reader.iter_events(self.spec.from_ns, self.spec.to_ns,
-                                                session=self.spec.session,
-                                                types=("from_device", "pair"))
+            self._reader = _reader(self.folder)
+        return self._reader.iter_events(self.spec.from_ns, self.spec.to_ns,
+                                        session=self.spec.session, types=_DEVICE_TYPES,
+                                        cursor=None if after is None else str(after))
+
+    @staticmethod
+    def _take(it: Any) -> tuple[list[tuple[int, bytes]], Optional[int]]:
         out: list[tuple[int, bytes]] = []
         size = 0
-        for ev in self._it:
+        last: Optional[int] = None
+        for ev in it:
+            last = ev.no
             if _device_side(ev) and ev.data:
                 out.append((ev.ts, ev.data))
                 size += len(ev.data)
                 if len(out) >= BATCH_RECORDS or size >= BATCH_BYTES:
                     break
-        return out
+        return out, last
 
-    async def batches(self):
-        while True:
-            batch = await asyncio.to_thread(self._next)
+    async def _load(self) -> None:
+        """The next batch into the cache (or: the range is all in it, or it would not fit);
+        a client that comes while it is read waits for it."""
+        if self._loading is not None:
+            await asyncio.shield(self._loading)
+            return
+        fut = self._loading = asyncio.get_running_loop().create_future()
+        it, self._it = self._it, None   # (this load's while it reads: never read twice)
+        try:
+            if it is None:
+                it = await _off_loop(self._iterator, self.cache[-1][1] if self.cache else None)
+            batch, last = await _off_loop(self._take, it)
+            self.reads += 1
+            if self.closed:
+                return
+            if not batch:
+                self.complete = True
+                return
+            cost = sum(len(d) for _t, d in batch) + len(batch) * RECORD_COST
+            if self.cached + cost <= TIMED_CACHE_MAX and self.budget.reserve(cost):
+                self.cache.append((batch, last if last is not None else -1))
+                self.cached += cost
+                self._it = it
+            else:
+                self.caching = False   # (the clients read on with iterators of their own)
+        finally:
+            self._loading = None
+            if not fut.done():
+                fut.set_result(None)
+
+    async def batches(self) -> AsyncIterator[list[tuple[int, bytes]]]:
+        """One pass over the range, batch by batch."""
+        k = 0
+        after: Optional[int] = None
+        it: Any = None
+        while not self.closed:
+            if it is None:
+                if k < len(self.cache):
+                    batch, after = self.cache[k]
+                    k += 1
+                    yield batch
+                    continue
+                if self.complete:
+                    return
+                if self.caching:
+                    await self._load()
+                    continue
+                it = await _off_loop(self._iterator, after)
+            batch, last = await _off_loop(self._take, it)
+            self.reads += 1
             if not batch:
                 return
+            after = last
             yield batch
 
-    def close(self) -> None:
+    def drop(self) -> None:
+        """At the job's end (on the event loop): the cache goes, its memory is given back."""
+        self.closed = True
+        self.budget.release(self.cached)
+        self.cached = 0
+        self.cache = []
+        self._it = None
+
+    def close_reader(self) -> None:
+        """... and the reader (blocking)."""
         reader, self._reader = self._reader, None
         if reader is not None:
             reader.close()
@@ -284,11 +403,11 @@ def probe(folder: str, spec: ReplaySpec) -> tuple[Optional[int], Optional[int]]:
     """Timed: the times of the first and the last device-side record of the range (None,
     None: nothing to play). Blocking; reads a block or two at each end."""
     found: list[Optional[int]] = []
-    with HistoryReader(folder) as reader:
+    with _reader(folder) as reader:
         for order in ("asc", "desc"):
             ts = None
             for ev in reader.iter_events(spec.from_ns, spec.to_ns, session=spec.session,
-                                         types=("from_device", "pair"), order=order):
+                                         types=_DEVICE_TYPES, order=order):
                 if _device_side(ev) and ev.data:
                     ts = ev.ts
                     break
@@ -298,16 +417,65 @@ def probe(folder: str, spec: ReplaySpec) -> tuple[Optional[int], Optional[int]]:
     return found[0], found[1]
 
 
+class _Answers:
+    """The answers recorded to one request: each different one kept once, and the order
+    they came in as runs (which one, how many times in a row), played round and round."""
+
+    __slots__ = ("unique", "where", "idx", "runs")
+
+    def __init__(self) -> None:
+        self.unique: list[bytes] = []
+        self.where: Optional[dict[bytes, int]] = {}   # (while the index is built)
+        self.idx = array.array("I")
+        self.runs = array.array("I")
+
+    def cost(self, answer: bytes) -> int:
+        """The estimated memory add(answer) takes."""
+        i = self.where.get(answer) if self.where is not None else None
+        cost = 0 if i is not None else len(answer) + 2 * ENTRY_COST
+        if i is None or not self.idx or self.idx[-1] != i:
+            cost += RUN_COST
+        return cost
+
+    def add(self, answer: bytes) -> None:
+        assert self.where is not None  # noqa: S101 - (only while it is built)
+        i = self.where.get(answer)
+        if i is None:
+            i = self.where[answer] = len(self.unique)
+            self.unique.append(answer)
+        if self.idx and self.idx[-1] == i:
+            self.runs[-1] += 1
+        else:
+            self.idx.append(i)
+            self.runs.append(1)
+
+    def count(self) -> int:
+        return sum(self.runs)
+
+
 class ReplyIndex:
     """Reply mode: the recorded requests and their answers (see the module docstring).
-    Built in a worker thread (build()); matched on the event loop (match())."""
+    Built in a worker thread (build()); matched on the event loop (_Matcher for raw lines,
+    by key for Modbus). Raw lines' requests are the patterns of an Aho-Corasick automaton
+    (goto: node << 8 | byte -> node; depth, term: the request ending at a node or -1,
+    fail; dlink: the next node on the fail chain where a request ends; grow: the deepest
+    node on the fail chain, itself included, that has a child: where a request may still
+    grow), built as the requests come (its nodes count in `size`) and finished by
+    _finish_raw()."""
 
-    def __init__(self, modbus_tcp: bool) -> None:
+    def __init__(self, modbus_tcp: bool, budget: int = INDEX_MAX_BYTES) -> None:
         self.modbus_tcp = modbus_tcp
-        self.answers: dict[Any, list[bytes]] = {}   # request (bytes / (unit, pdu)) -> answers
-        self.heads: dict[bytes, list[bytes]] = {}   # raw: first HEAD_MAX bytes -> requests
-        self.head_lens: list[int] = []
-        self.sorted: list[bytes] = []               # raw: the requests, sorted (prefix test)
+        self.budget = budget
+        self.answers: dict[Any, _Answers] = {}      # request (bytes / (unit, pdu)) -> answers
+        self.pats: list[bytes] = []                 # raw: the requests by their number
+        self.goto: dict[int, int] = {}
+        self.depth = array.array("i", [0])
+        self.term = array.array("i", [-1])
+        self.fail = array.array("i")
+        self.dlink = array.array("i")
+        self.grow = array.array("i")
+        self._parent: Optional[array.array] = array.array("i", [0])   # (while it is built)
+        self._byte: Optional[array.array] = array.array("B", [0])
         self.longest = 0
         self.first_bytes: Optional[re.Pattern] = None
         self.size = 0                               # estimated memory
@@ -319,25 +487,56 @@ class ReplyIndex:
         return len(self.answers)
 
     # ---- building
+    def _new_nodes(self, pat: bytes) -> int:
+        node, goto = 0, self.goto
+        for i, b in enumerate(pat):
+            nxt = goto.get(node << 8 | b)
+            if nxt is None:
+                return len(pat) - i
+            node = nxt
+        return 0
+
+    def _insert(self, pat: bytes) -> None:
+        node, goto, depth, term = 0, self.goto, self.depth, self.term
+        parent, byte = self._parent, self._byte
+        assert parent is not None and byte is not None  # noqa: S101 - (while it is built)
+        for b in pat:
+            k = node << 8 | b
+            nxt = goto.get(k)
+            if nxt is None:
+                nxt = goto[k] = len(depth)
+                depth.append(depth[node] + 1)
+                term.append(-1)
+                parent.append(node)
+                byte.append(b)
+            node = nxt
+        term[node] = len(self.pats)
+        self.pats.append(pat)
+        self.longest = max(self.longest, len(pat))
+
     def _add(self, key: Any, answer: bytes) -> bool:
         known = self.answers.get(key)
-        cost = len(answer) + ENTRY_COST
-        if known is None:
-            # (the key, its list of answers, and for a raw request its head entry and its
-            # place in the sorted list: _finish_raw)
-            cost += (len(key) if isinstance(key, bytes) else len(key[1])) + 3 * ENTRY_COST + 8
-        if self.size + cost > INDEX_MAX_BYTES:
+        if known is not None:
+            cost = known.cost(answer)
+        else:
+            cost = len(answer) + 3 * ENTRY_COST + RUN_COST
+            if self.modbus_tcp:
+                cost += len(key[1]) + 2 * ENTRY_COST
+            else:
+                cost += len(key) + 2 * ENTRY_COST + self._new_nodes(key) * NODE_COST
+        if self.size + cost > self.budget:
             self.truncated = True
             return False
         self.size += cost
         if known is None:
-            self.answers[key] = [answer]
-        else:
-            known.append(answer)
+            known = self.answers[key] = _Answers()
+            if not self.modbus_tcp:
+                self._insert(key)
+        known.add(answer)
         return True
 
     def build(self, folder: str, spec: ReplaySpec) -> "ReplyIndex":
-        with HistoryReader(folder) as reader:
+        with _reader(folder) as reader:
             events = reader.iter_events(spec.from_ns, spec.to_ns, session=spec.session,
                                         types=_DATA_TYPES)
             if self.modbus_tcp:
@@ -346,6 +545,8 @@ class ReplyIndex:
                 self._pair_raw(events)
         if not self.modbus_tcp:
             self._finish_raw()
+        for answers in self.answers.values():
+            answers.where = None
         return self
 
     def _pair_raw(self, events: Any) -> None:
@@ -394,7 +595,10 @@ class ReplyIndex:
         commit()
 
     def _pair_modbus(self, events: Any) -> None:
-        pending: dict[tuple, tuple[int, bytes]] = {}
+        # The gateway puts one transaction at a time on the bus and records a late reply
+        # as dropped: only the last request can be answered. So one request is waiting at a
+        # time ((session, tid, key)); a reply of that session and transaction answers it.
+        waiting: Optional[tuple[int, Any, tuple]] = None
         for ev in events:
             if ev.type not in (R.TO_DEVICE, R.FROM_DEVICE) or not ev.data:
                 continue
@@ -406,61 +610,144 @@ class ReplyIndex:
                 unit, pdu = modbus.rtu_unwrap(ev.data)
             except ValueError:
                 continue
-            where = (ev.sid, meta.get("tid"))
             if ev.type == R.TO_DEVICE:
                 given = meta.get("unit")
-                pending[where] = (given if isinstance(given, int) else unit, pdu)
-            elif not meta.get("dropped"):
-                key = pending.pop(where, None)
-                if key is not None and not self._add(key, pdu):
+                waiting = (ev.sid, meta.get("tid"),
+                           (given if isinstance(given, int) else unit, pdu))
+            elif not meta.get("dropped") and waiting is not None and \
+                    waiting[0] == ev.sid and waiting[1] == meta.get("tid"):
+                key, waiting = waiting[2], None
+                if not self._add(key, pdu):
                     return
 
     def _finish_raw(self) -> None:
-        for req in self.answers:
-            head = req[:HEAD_MAX]
-            cands = self.heads.setdefault(head, [])
-            if len(cands) < CANDIDATES_MAX:
-                cands.append(req)
-            else:
-                self.truncated = True
-            self.longest = max(self.longest, len(req))
-        for cands in self.heads.values():
-            cands.sort(key=len, reverse=True)
-        self.head_lens = sorted({len(h) for h in self.heads}, reverse=True)
-        self.sorted = sorted(self.answers)
-        firsts = {r[0] for r in self.answers if r}
+        goto, depth, term = self.goto, self.depth, self.term
+        parent, byte = self._parent, self._byte
+        assert parent is not None and byte is not None  # noqa: S101 - (once)
+        n = len(depth)
+        fail = self.fail = array.array("i", bytes(4 * n))
+        dlink = self.dlink = array.array("i", bytes(4 * n))
+        grow = self.grow = array.array("i", bytes(4 * n))
+        parents = array.array("B", bytes(n))   # (has a child)
+        for k in goto:
+            parents[k >> 8] = 1
+        # the nodes by depth (a counting sort: a node's fail is found from its parent's,
+        # which is shallower)
+        starts = array.array("i", bytes(4 * (self.longest + 2)))
+        for d in depth:
+            starts[d + 1] += 1
+        for d in range(1, len(starts)):
+            starts[d] += starts[d - 1]
+        order = array.array("i", bytes(4 * n))
+        for node in range(n):
+            d = depth[node]
+            order[starts[d]] = node
+            starts[d] += 1
+        for child in order:
+            if not child:
+                continue
+            up, b = parent[child], byte[child]
+            f = 0
+            if up:
+                f = fail[up]
+                while f and (f << 8 | b) not in goto:
+                    f = fail[f]
+                f = goto.get(f << 8 | b, 0)
+            fail[child] = f
+            dlink[child] = f if term[f] >= 0 else dlink[f]
+            grow[child] = child if parents[child] else grow[f]
+        self._parent = self._byte = None
+        firsts = sorted(k & 0xFF for k in goto if not k >> 8)
         if firsts:
             self.first_bytes = re.compile(b"[" + b"".join(
-                re.escape(bytes((b,))) for b in sorted(firsts)) + b"]")
+                re.escape(bytes((b,))) for b in firsts) + b"]")
 
-    # ---- matching (raw)
-    def at(self, buf: bytearray, i: int) -> Optional[bytes]:
-        """The longest recorded request that buf holds whole from i, or None."""
-        n = len(buf)
-        for k in self.head_lens:
-            if i + k > n:
+
+class _Matcher:
+    """A reply-mode client's bytes as they come (raw lines): the index's automaton runs over
+    every byte once (Aho-Corasick), and each place is decided once no recorded request
+    that starts there can still grow: at the first place not taken yet, the longest
+    recorded request that starts there is answered (and its bytes taken), a place where
+    none starts is skipped. Linear in what the client sends: a byte costs one transition
+    (amortized) and at most OUTPUTS_MAX looks at the requests that end there."""
+
+    __slots__ = ("index", "state", "pos", "cursor", "found", "unmatched")
+
+    def __init__(self, index: ReplyIndex) -> None:
+        self.index = index
+        self.state = 0
+        self.pos = 0                    # bytes taken in all
+        self.cursor = 0                 # the first place not decided yet
+        self.found: dict[int, int] = {}  # place -> the longest request found to start there
+        self.unmatched = 0              # bytes no request took
+
+    @property
+    def waiting(self) -> bool:
+        """A request that starts in what came may still grow (more of it may come)."""
+        return self.cursor < self.pos
+
+    def feed(self, data: bytes, out: list[int]) -> None:
+        """The client's next bytes: the numbers of the requests to answer go to `out`."""
+        ix = self.index
+        goto, fail, depth, term, dlink, grow = ix.goto, ix.fail, ix.depth, ix.term, \
+            ix.dlink, ix.grow
+        first = ix.first_bytes
+        state, pos, cursor, found = self.state, self.pos, self.cursor, self.found
+        i, n = 0, len(data)
+        while i < n:
+            if not state:   # (nothing pending: on to where a request can begin, in one step)
+                m = first.search(data, i) if first is not None else None
+                j = m.start() if m is not None else n
+                if j > i:
+                    self.unmatched += j - i
+                    pos += j - i
+                    cursor = pos
+                    i = j
+                    continue
+            b = data[i]
+            while state and (state << 8 | b) not in goto:
+                state = fail[state]
+            state = goto.get(state << 8 | b, 0)
+            # the requests that end here, the longest first: each the longest known so
+            # far that starts at its place
+            v = state if term[state] >= 0 else dlink[state]
+            looked = 0
+            while v and looked < OUTPUTS_MAX:
+                s = pos - depth[v] + 1
+                if s >= cursor:
+                    found[s] = term[v]
+                v = dlink[v]
+                looked += 1
+            pos += 1
+            i += 1
+            # (a place before where a request may still grow is decided: a request that
+            # is complete and can't grow is answered at once)
+            cursor = self._decide(pos - depth[grow[state]], cursor, out)
+        self.state, self.pos, self.cursor = state, pos, cursor
+
+    def _decide(self, upto: int, cursor: int, out: list[int]) -> int:
+        """Decide the places before `upto` (no request that starts there can grow)."""
+        found, pats = self.found, self.index.pats
+        while cursor < upto:
+            pid = found.pop(cursor, None)
+            if pid is None:
+                self.unmatched += 1
+                cursor += 1
                 continue
-            cands = self.heads.get(bytes(buf[i:i + k]))
-            if not cands:
-                continue
-            for req in cands:            # (longest first)
-                if i + len(req) <= n and buf.startswith(req, i):
-                    return req
-        return None
+            out.append(pid)
+            end = cursor + len(pats[pid])
+            if found:
+                for s in range(cursor + 1, end):
+                    found.pop(s, None)
+            cursor = end
+        return cursor
 
-    def could_start(self, rest: bytes) -> bool:
-        """Is `rest` the start of a recorded request longer than it?"""
-        j = bisect.bisect_left(self.sorted, rest)
-        return j < len(self.sorted) and len(self.sorted[j]) > len(rest) and \
-            self.sorted[j].startswith(rest)
-
-    def skip_to(self, buf: bytearray, i: int) -> int:
-        """The first position after i where a recorded request could begin (len(buf):
-        none)."""
-        if self.first_bytes is None:
-            return len(buf)
-        m = self.first_bytes.search(buf, i + 1)
-        return m.start() if m else len(buf)
+    def finish(self, out: list[int]) -> None:
+        """What waits for more is taken as it is (REQUEST_GAP_S passed, the client is
+        done sending): decided now, and matching starts afresh."""
+        self.cursor = self._decide(self.pos, self.cursor, out)
+        self.state = 0
+        self.found.clear()
 
 
 # ---------------------------------------------------------------------------- binding
@@ -478,10 +765,11 @@ class Binding:
 
 
 def _listens(m: MappingConfig) -> bool:
-    """Does the mapping listen itself (a TCP server; a UDP mapping without a fixed reply
-    address)?"""
+    """Does the mapping listen itself (an enabled TCP server; an enabled UDP mapping without
+    a fixed reply address)? A disabled one does not: its replay is local like a connect-out
+    mapping's (so editing a mapping into a disabled server gives no network port)."""
     net = m.network
-    if m.kind != "net":
+    if m.kind != "net" or not m.enabled:
         return False
     if net.mode == "server":
         return True
@@ -499,13 +787,27 @@ def _net_print(net: NetworkSettings) -> tuple:
             net.udp_peer_host, net.udp_peer_port)
 
 
+def _tls(m: Optional[MappingConfig]) -> bool:
+    return m is not None and m.kind == "net" and m.network.mode == "server" and \
+        bool(m.network.tls)
+
+
+def _tls_print(m: Optional[MappingConfig]) -> tuple:
+    if not _tls(m):
+        return ()
+    assert m is not None  # noqa: S101 - (_tls)
+    net = m.network
+    return (net.tls_cert, net.tls_key, net.tls_client_ca)
+
+
 def binding(m: Optional[MappingConfig], spec: ReplaySpec) -> Binding:
     """See the module docstring. Raises ConfigError (TLS files that can't be used)."""
     exists = m is not None
-    if spec.bind:
+    if spec.bind:   # (a TLS server mapping's replay keeps its TLS)
         nets = parse_nets(spec.allowed)
-        return Binding([spec.bind], lambda ip: ip_in_nets(ip, nets), None, spec.bind, False,
-                       ("explicit", exists))
+        ssl = server_ssl(m.network) if m is not None and _tls(m) else None
+        return Binding([spec.bind], lambda ip: ip_in_nets(ip, nets), ssl, spec.bind, False,
+                       ("explicit", exists, _tls_print(m)))
     if m is not None and _listens(m):
         net = m.network
         policy = AccessPolicy(net)
@@ -518,7 +820,7 @@ def binding(m: Optional[MappingConfig], spec: ReplaySpec) -> Binding:
 
 def _fingerprint(m: Optional[MappingConfig], spec: ReplaySpec) -> tuple:
     if spec.bind:
-        return ("explicit", m is not None)
+        return ("explicit", m is not None, _tls_print(m))
     if m is not None and _listens(m):
         return ("mapping", _net_print(m.network))
     return ("local", m is not None)
@@ -526,13 +828,20 @@ def _fingerprint(m: Optional[MappingConfig], spec: ReplaySpec) -> tuple:
 
 # ---------------------------------------------------------------------------- the job
 class _Client:
-    __slots__ = ("writer", "peer", "sent", "position", "loops")
+    """A client of a replay. `done_sending`: it closed its sending side (a half-close, as
+    `nc -N` and `socat -u` do, or its whole connection: told apart only by the next write);
+    a timed client goes on getting the stream then, and no longer counts against the
+    replay's max connections."""
+
+    __slots__ = ("writer", "peer", "sent", "position", "loops", "done_sending", "lost")
 
     def __init__(self, writer: asyncio.StreamWriter, peer: str) -> None:
         self.writer, self.peer = writer, peer
         self.sent = 0
         self.position: Optional[int] = None
         self.loops = 0
+        self.done_sending = False
+        self.lost: Optional[asyncio.Future] = None   # (timed: done when the connection is)
 
     def abort(self) -> None:
         with contextlib.suppress(Exception):
@@ -545,9 +854,11 @@ class ReplayJob:
     def __init__(self, manager: "ReplayManager", spec: ReplaySpec,
                  mapping: Optional[MappingConfig], user: str, *, name: str = "",
                  modbus_tcp: bool = False, index: Optional[ReplyIndex] = None,
-                 span: tuple[Optional[int], Optional[int]] = (None, None)) -> None:
+                 span: tuple[Optional[int], Optional[int]] = (None, None),
+                 reserved: int = 0) -> None:
         """`mapping`: None for a deleted mapping's history (`name`: its label, `modbus_tcp`:
-        it was a Modbus gateway)."""
+        it was a Modbus gateway). `reserved`: the memory counted for it in the manager's
+        budget (its index), given back at its end."""
         self.id = secrets.token_hex(8)
         self.manager = manager
         self.spec = spec
@@ -559,6 +870,8 @@ class ReplayJob:
             getattr(manager.state, "history", None) is not None else ""
         self.index = index
         self.first_ns, self.end_ns = span
+        self._reserved = reserved
+        self.source = _Source(self.folder, spec, manager) if spec.mode == "timed" else None
         self.recorded = {"requests": len(index) if index is not None else None,
                          "bytes": index.size if index is not None else None,
                          "truncated": bool(index is not None and index.truncated),
@@ -591,7 +904,7 @@ class ReplayJob:
         self.local = self.binding.local
         self._max_clients = CLIENTS_MAX if mapping is None or spec.bind else \
             max(1, min(int(mapping.network.max_connections or 1), CLIENTS_MAX))
-        self._next: dict[Any, int] = collections.defaultdict(int)  # answers given
+        self._next: dict[Any, tuple[int, int]] = {}   # answers given: (run, in it)
 
     # ---- life
     async def open(self) -> None:
@@ -636,8 +949,15 @@ class ReplayJob:
                 await asyncio.wait_for(self._server.wait_closed(), 5)
         self.index = None            # (a finished job keeps its summary only)
         self._next.clear()
+        self.manager.release(self._reserved)
+        self._reserved = 0
+        if self.source is not None:
+            self.source.drop()
+            with contextlib.suppress(Exception):
+                await _off_loop(self.source.close_reader)
+        # (the line's events say nothing of the port: viewers read them; the audit log has it)
         mapping_event(self.manager.state, self.mapping_id, "replay-end", user, job=self.id,
-                      why=why, port=self.port, clients=self.served, bytes=self.sent)
+                      why=why, clients=self.served, bytes=self.sent)
         self.manager.ended(self, user)
         return True
 
@@ -674,15 +994,19 @@ class ReplayJob:
         ip, port = netguard.peer_address(writer)
         label = netguard.client_label(ip, port)
         allowed = self.binding.allowed
-        if self.state != "running" or len(self.clients) >= self._max_clients or (
-                allowed is not None and not allowed(ip)):
+        active = sum(1 for c in self.clients if not c.done_sending)
+        if self.state != "running" or active >= self._max_clients or \
+                len(self.clients) >= 2 * CLIENTS_MAX or (allowed is not None and
+                                                         not allowed(ip)):
             writer.close()
             return
         client = _Client(writer, label)
         self.clients.add(client)
         self.served += 1
+        self.manager.log(f"{self.id}: client {label}")
+        # (its address stays out of the line's events, as the port does: viewers read them)
         mapping_event(self.manager.state, self.mapping_id, "replay-client", job=self.id,
-                      peer=label)
+                      clients=len(self.clients))
         try:
             if self.spec.mode == "timed":
                 await self._play(client, reader)
@@ -708,98 +1032,107 @@ class ReplayJob:
         self.sent += len(data)
 
     async def _play(self, client: _Client, reader: asyncio.StreamReader) -> None:
-        gone = asyncio.ensure_future(_discard(reader))  # (what it sends is dropped)
+        source = self.source
+        if source is None:
+            return
+        listening = asyncio.ensure_future(self._listen(client, reader))
+        client.lost = asyncio.ensure_future(client.writer.wait_closed())
         loop = asyncio.get_running_loop()
         speed = self.spec.speed
         try:
             while True:
                 start = loop.time()
                 first: Optional[int] = None
+                out: list[bytes] = []       # (what is due now goes in one write)
                 pending = 0
-                stream = _Stream(self.folder, self.spec)
-                try:
-                    async for batch in stream.batches():
-                        for ts, data in batch:
-                            if gone.done() or client.writer.is_closing():
-                                return
-                            if first is None:
-                                first = ts
-                            if speed:
-                                wait = start + max(0, ts - first) / 1e9 / speed - loop.time()
-                                if wait > 0.0005:
-                                    if pending:
-                                        await client.writer.drain()
-                                        pending = 0
-                                    if await _wait_or_gone(gone, wait):
-                                        return
-                            self._write(client, data)
-                            client.position = ts
-                            pending += len(data)
-                            if pending >= YIELD_BYTES:  # (always yields, and backpressure)
-                                await client.writer.drain()
-                                await asyncio.sleep(0)
-                                pending = 0
-                        await client.writer.drain()
-                        await asyncio.sleep(0)
-                        pending = 0
-                finally:
-                    await asyncio.to_thread(stream.close)
+                async for batch in source.batches():
+                    for ts, data in batch:
+                        if client.writer.is_closing():
+                            return
+                        if first is None:   # (the schedule starts with the first record)
+                            first, start = ts, loop.time()
+                        if speed:
+                            wait = start + max(0, ts - first) / 1e9 / speed - loop.time()
+                            if wait > 0.0005:
+                                if out:
+                                    self._write(client, b"".join(out))
+                                    out, pending = [], 0
+                                    await client.writer.drain()
+                                if await self._gone(client, wait):
+                                    return
+                        out.append(data)
+                        pending += len(data)
+                        client.position = ts
+                        if pending >= YIELD_BYTES:  # (always yields, and backpressure)
+                            self._write(client, b"".join(out))
+                            out, pending = [], 0
+                            await client.writer.drain()
+                            await asyncio.sleep(0)
+                    if out:
+                        self._write(client, b"".join(out))
+                        out, pending = [], 0
+                    await client.writer.drain()
+                    await asyncio.sleep(0)
                 client.loops += 1
                 self.loops += 1
                 self.reached = 1.0
                 if not self.spec.loop:
                     break
-                if await _wait_or_gone(gone, max(0.0, start + LOOP_PASS_MIN_S - loop.time())):
+                if await self._gone(client, max(0.0, start + LOOP_PASS_MIN_S - loop.time())):
                     return
-            await gone  # played: the connection stays until the client closes it
+            # played: the connection stays until the client closes it
+            while not client.writer.is_closing() and not client.done_sending:
+                await self._gone(client, 1.0)
         finally:
-            gone.cancel()
-            with contextlib.suppress(BaseException):
-                await gone
+            for task in (listening, client.lost):
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
+
+    async def _listen(self, client: _Client, reader: asyncio.StreamReader) -> None:
+        """A timed client: what it sends is dropped; its end of sending is noted."""
+        with contextlib.suppress(Exception):
+            while await reader.read(CHUNK):
+                pass
+        client.done_sending = True
+
+    @staticmethod
+    async def _gone(client: _Client, seconds: float) -> bool:
+        """Wait `seconds` (also 0: a yield); True when the connection is lost meanwhile (a
+        client that only stopped sending is not gone: the next write tells)."""
+        if client.writer.is_closing() or client.lost is None or client.lost.done():
+            return True
+        await asyncio.wait({client.lost}, timeout=seconds)
+        return client.writer.is_closing() or client.lost.done()
 
     async def _answer(self, client: _Client, reader: asyncio.StreamReader) -> None:
         index = self.index
         if index is None:
             return
-        buf = bytearray()
-        unmatched = 0
+        matcher = _Matcher(index)
+        pats = index.pats
         while True:
-            final = False
+            final = done = False
             try:
                 data = await asyncio.wait_for(reader.read(CHUNK),
-                                              REQUEST_GAP_S if buf else None)
+                                              REQUEST_GAP_S if matcher.waiting else None)
             except asyncio.TimeoutError:
                 data, final = b"", True   # (what waits for more is taken as it is)
             else:
-                if not data:
-                    return
-            buf += data
-            i, n = 0, len(buf)
-            while i < n:
-                if index.first_bytes is None or not index.first_bytes.match(buf, i):
-                    j = index.skip_to(buf, i)   # (a run no request starts in: one step)
-                    unmatched += j - i
-                    i = j
-                    continue
-                req = index.at(buf, i)
-                # what is left may still grow into a longer request (only the last
-                # `longest` bytes can: what is copied here is bounded by REQUEST_MAX)
-                longer = not final and n - i < index.longest and \
-                    index.could_start(bytes(buf[i:]))
-                if req is not None and not longer:
-                    self._write(client, self._pick(req))
-                    self.answered += 1
-                    i += len(req)
-                    continue
-                if longer:
-                    break  # (more of it may come: REQUEST_GAP_S)
-                i += 1
-                unmatched += 1
-            del buf[:i]
-            self.unmatched += unmatched
-            if unmatched >= UNMATCHED_MAX:
-                return  # (a client that sends what was never recorded is let go)
+                done = final = not data
+            before = matcher.unmatched
+            hits: list[int] = []
+            if data:
+                matcher.feed(data, hits)
+            if final:
+                matcher.finish(hits)
+            for pid in hits:
+                self._write(client, self._pick(pats[pid]))
+            self.answered += len(hits)
+            self.unmatched += matcher.unmatched - before
             await client.writer.drain()
+            if done or matcher.unmatched >= UNMATCHED_MAX:
+                return  # (done sending; or one that sends what was never recorded: let go)
             await asyncio.sleep(0)
 
     async def _answer_modbus(self, client: _Client, reader: asyncio.StreamReader) -> None:
@@ -826,6 +1159,11 @@ class ReplayJob:
                 if key in index.answers:
                     rpdu = self._pick(key)
                     self.answered += 1
+                elif unit == modbus.BROADCAST:
+                    # (as the gateway: a write's echo, what each slave would answer it;
+                    # nothing answers a broadcast read)
+                    rpdu = modbus.broadcast_reply(pdu) or modbus.exception_pdu(
+                        pdu[0] if pdu else 0, modbus.GATEWAY_TARGET_FAILED)
                 else:
                     rpdu = modbus.exception_pdu(pdu[0] if pdu else 0,
                                                 modbus.GATEWAY_TARGET_FAILED)
@@ -835,11 +1173,17 @@ class ReplayJob:
             await asyncio.sleep(0)
 
     def _pick(self, key: Any) -> bytes:
-        """The next recorded answer to a request (round and round)."""
-        answers = self.index.answers[key] if self.index is not None else [b""]
-        i = self._next[key] % len(answers)
-        self._next[key] = i + 1
-        return answers[i]
+        """The next recorded answer to a request (in the recorded order, round and round)."""
+        answers = self.index.answers.get(key) if self.index is not None else None
+        if answers is None or not answers.idx:
+            return b""
+        run, k = self._next.get(key, (0, 0))
+        out = answers.unique[answers.idx[run]]
+        k += 1
+        if k >= answers.runs[run]:
+            run, k = (run + 1) % len(answers.idx), 0
+        self._next[key] = (run, k)
+        return out
 
     # ---- what the pages and the REST API show
     def progress(self, client: _Client) -> Optional[float]:
@@ -879,19 +1223,6 @@ class ReplayJob:
         return out
 
 
-async def _discard(reader: asyncio.StreamReader) -> None:
-    while await reader.read(CHUNK):
-        pass
-
-
-async def _wait_or_gone(gone: asyncio.Future, seconds: float) -> bool:
-    """Wait `seconds` (also 0: a yield); True when the client left meanwhile."""
-    if gone.done():
-        return True
-    done, _pending = await asyncio.wait({gone}, timeout=seconds)
-    return bool(done)
-
-
 def _free_port() -> int:
     """A port free on IPv4 and IPv6 alike right now, for a listener on both wildcards (a
     port 0 there would give each its own)."""
@@ -912,7 +1243,7 @@ def _free_port() -> int:
 def _gone_line(folder: str) -> tuple[str, bool]:
     """A deleted mapping's history: its label (manifest.json), and whether it was a Modbus
     gateway (its sessions were Modbus/TCP masters). Blocking."""
-    with HistoryReader(folder) as reader:
+    with _reader(folder) as reader:
         label = str((reader.manifest() or {}).get("label") or "")
         kinds = {s.get("kind") for s in reader.session_table().values()}
     return label, "modbus-tcp" in kinds
@@ -927,9 +1258,23 @@ class ReplayManager:
         self.jobs: dict[str, ReplayJob] = {}
         self.finished: collections.deque = collections.deque(maxlen=FINISHED_KEPT)
         self._starting = 0      # starts under way (they hold a place under REPLAYS_MAX)
+        self.memory = 0         # of MEMORY_MAX: the replays' indexes and timed caches
 
     def log(self, msg: str) -> None:
         self.state.log(f"replay: {msg}")
+
+    # ---- the memory budget (on the event loop's thread, also from a timed replay's reads)
+    def free(self) -> int:
+        return max(0, MEMORY_MAX - self.memory)
+
+    def reserve(self, n: int) -> bool:
+        if self.memory + n > MEMORY_MAX:
+            return False
+        self.memory += n
+        return True
+
+    def release(self, n: int) -> None:
+        self.memory = max(0, self.memory - n)
 
     def running(self) -> list[ReplayJob]:
         return [j for j in self.jobs.values() if j.state != "ended"]
@@ -1016,31 +1361,51 @@ class ReplayManager:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(asyncio.wrap_future(store.flush()), 10)
         label, was_modbus = "", False
+        if self.free() < MEMORY_MIN:
+            raise ReplayRefused("busy", _("The replays running take the memory set aside for "
+                                          "them: stop one first."))
+        # (the index's room is taken before it is built: starts at once can't overdraw it)
+        budget = min(INDEX_MAX_BYTES, self.free()) if spec.mode == "reply" else 0
+        self.reserve(budget)
+        kept = 0
         try:
-            if m is None:
-                label, was_modbus = await asyncio.to_thread(_gone_line, folder)
-            modbus_tcp = was_modbus if m is None else (
-                m.kind == "net" and m.network.protocol == "modbus")
-            index: Optional[ReplyIndex] = None
-            span: tuple[Optional[int], Optional[int]] = (None, None)
-            if spec.mode == "reply":
-                index = await asyncio.to_thread(ReplyIndex(modbus_tcp).build, folder, spec)
-                empty = not index.answers
-            else:
-                span = await asyncio.to_thread(probe, folder, spec)
-                empty = span[0] is None
-        except OSError as e:
-            raise ReplayRefused("empty", _("The history can't be read: {0}").format(e)) \
-                from None
-        if empty:
-            raise ReplayRefused("empty", _("Nothing to replay: the history has no traffic of "
-                                           "the device side there."))
+            try:
+                if m is None:
+                    label, was_modbus = await _off_loop(_gone_line, folder)
+                modbus_tcp = was_modbus if m is None else (
+                    m.kind == "net" and m.network.protocol == "modbus")
+                index: Optional[ReplyIndex] = None
+                span: tuple[Optional[int], Optional[int]] = (None, None)
+                if spec.mode == "reply":
+                    index = await _off_loop(ReplyIndex(modbus_tcp, budget).build, folder, spec)
+                    empty = not index.answers
+                else:
+                    span = await _off_loop(probe, folder, spec)
+                    empty = span[0] is None
+                    if not empty and spec.to_ns is None:   # (what is played stays the same)
+                        spec = dataclasses.replace(spec, to_ns=span[1])
+            except OSError as e:
+                raise ReplayRefused("empty", _("The history can't be read: {0}").format(e)) \
+                    from None
+            if empty:
+                raise ReplayRefused("empty", _("Nothing to replay: the history has no traffic "
+                                               "of the device side there."))
+            kept = index.size if index is not None else 0
+            try:
+                job = ReplayJob(self, spec, m, user, name=label, modbus_tcp=modbus_tcp,
+                                index=index, span=span, reserved=kept)
+            except ConfigError as e:  # (its TLS files)
+                raise ReplayRefused("port", str(e)) from None
+        except BaseException:
+            kept = 0
+            raise
+        finally:
+            self.release(budget - kept)
         try:
-            job = ReplayJob(self, spec, m, user, name=label, modbus_tcp=modbus_tcp,
-                            index=index, span=span)
-        except ConfigError as e:  # (its TLS files)
-            raise ReplayRefused("port", str(e)) from None
-        await job.open()
+            await job.open()
+        except BaseException:
+            self.release(kept)
+            raise
         self.jobs[job.id] = job
         what = (f"{job.name} ({spec.key}{', deleted' if job.deleted else ''}): {spec.mode}, "
                 f"on {job.address}"
@@ -1048,10 +1413,12 @@ class ReplayManager:
                 + (f", session {spec.session}" if spec.session is not None else ""))
         self.log(f"started {job.id}: {what}" + (f" by {user}" if user else ""))
         self.state.audit(ip, "replay_start", what, user=user)
+        # (no port or address in the line's events: viewers read them; the audit log and
+        # the jobs list for operators have them)
         mapping_event(self.state, job.mapping_id, "replay-start", user, job=job.id,
-                      mode=spec.mode, speed=spec.speed, loop=spec.loop, port=job.port,
-                      address=job.address, local=job.local, session=spec.session,
-                      from_ns=spec.from_ns, to_ns=spec.to_ns, requests=job.recorded["requests"],
+                      mode=spec.mode, speed=spec.speed, loop=spec.loop, local=job.local,
+                      explicit=bool(spec.bind), session=spec.session, from_ns=spec.from_ns,
+                      to_ns=spec.to_ns, requests=job.recorded["requests"],
                       truncated=job.recorded["truncated"])
         return job
 
