@@ -170,10 +170,12 @@ itself.
   confirmed by an admin), an FTPS or HTTPS (WebDAV, S3-compatible) server (certificate
   checked), an SMB share (encrypted), or — only with *I trust this network* — plain FTP,
   unencrypted SMB or `http://`, where anyone on the way can read it. With *The configuration
-  backups too* a destination also receives `config.json` each time it changes: the accounts'
-  password hashes, the API tokens' hashes, the other secrets in it (the destinations'
-  credentials too), **only encrypted** with the admin's backup passphrase (AES-256-GCM; only
-  the key it gives is kept, never the passphrase). Where the data then is (and whether
+  backups too* a destination also receives `config.json` each time it changes (without the
+  session key, as a downloaded backup): the accounts' password hashes, the API tokens'
+  hashes, the other secrets in it (the destinations' credentials too), **only encrypted** to a
+  key pair the admin's backup passphrase gives (X25519, AES-256-GCM; only its public key is
+  kept on the node, so nothing there — nor in a copy of the data folder or a downloaded
+  backup — decrypts a backup, only the passphrase does). Where the data then is (and whether
   abroad) is up to the destination you choose. Every change of a destination is in the
   audit log; the notifications *archive_failing* and *archive_behind* name the destination
   and the line, no traffic.
@@ -419,8 +421,11 @@ başka hiçbiri varsayılan olarak açık değildir.
   SMB'ye ya da `http://` adresine gider; bu sonuncularda yoldaki herkes onu okuyabilir.
   *Yapılandırma yedekleri de* ile bir hedef, her değiştiğinde `config.json`'u da alır:
   hesapların parola özetleri, API token'larının özetleri, içindeki diğer sırlar (hedeflerin
-  kimlik bilgileri de) — **yalnızca şifrelenmiş olarak**, adminin yedek parolasıyla
-  (AES-256-GCM; parola değil, yalnızca ondan türetilen anahtar saklanır). Verinin bundan sonra
+  kimlik bilgileri de; indirilen bir yedekte olduğu gibi oturum anahtarı olmadan) —
+  **yalnızca şifrelenmiş olarak**, adminin yedek parolasının verdiği anahtar çiftine (X25519,
+  AES-256-GCM; düğümde yalnızca açık anahtarı saklanır, bu yüzden oradaki hiçbir şey — ne veri
+  klasörünün bir kopyası ne de indirilen bir yedek — bir yedeğin şifresini çözemez, yalnızca
+  parola çözebilir). Verinin bundan sonra
   nerede (ve yurt dışında olup olmadığı) seçtiğiniz hedefe bağlıdır. Bir hedefin her
   değişikliği denetim kaydındadır; *archive_failing* ve *archive_behind* bildirimleri hedefi ve
   hattı bildirir, trafiği değil.
