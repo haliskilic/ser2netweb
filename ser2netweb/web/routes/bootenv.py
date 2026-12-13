@@ -939,52 +939,86 @@ class BootenvCalls:
                     "{wait_max_s:g} s waiting".format(**queue))
         return JSONResponse({"reset_queue": queue})
 
+    def _power_key(self, request: Request) -> tuple[str, str]:
+        """The record's key (a mapping id — also of a mapping deleted since) and a name."""
+        mid = str(request.path_params.get("mid") or "")
+        m = self.state.config.get_mapping(mid)
+        record = self.state.bootenv.power.store.get(mid) or {}
+        return mid, (m.name if m else record.get("mapping_name") or mid)
+
     async def power_on_retry(self, request: Request, who: Who) -> Response:
-        """An admin: a mapping's kept power-on request sent again now, made from its
-        profile as it is now; the answer of that try (at most 60 s waited for)."""
-        m = self._mapping(request)
-        if m is None:
-            return self._no(who, "mapping")
-        env = self.state.bootenv
-        if env.power.store.get(m.id) is None:
+        """An admin: a kept power-on request sent again now (its pinned request), or —
+        {"use_current": true} — the profile's current request used instead (old and new
+        target in the answer and the audit); the answer of that try (at most 60 s waited
+        for). Refused (409) while its reset's job still sends it."""
+        mid, name = self._power_key(request)
+        power = self.state.bootenv.power
+        if power.store.get(mid) is None:
             return self._no(who, "power-on request")
-        self._audit(who, "bootenv_power_on_retry", m.name)
-        outcome: dict[str, Any] = {"mapping": m.id}
+        body: dict[str, Any] = {}
+        if (await request.body()).strip():
+            body, bad = await _json(request)
+            if bad is not None:
+                return bad
+        outcome: dict[str, Any] = {"mapping": mid}
         try:
-            status = await asyncio.wait_for(env.power.retry(m.id), 60)
+            if body.get("use_current") is True:
+                old, new = await power.adopt(mid)
+                outcome.update({"retargeted": {"from": old, "to": new}})
+                self._audit(who, "bootenv_power_on_retarget",
+                            f"{name}: the profile's current power-on request is used: {old} "
+                            f"→ {new}")
+            status = await asyncio.wait_for(power.retry(mid, {"ip": who.ip,
+                                                              "user": who.label}), 60)
             outcome.update({"sent": True, "status": status})
+        except powermod.PowerOnBusy as e:
+            return _error(409, "busy", str(e))
         except (powermod.PowerOnFailed, KeyError) as e:
             outcome.update({"sent": False, "error": str(e)})
         except asyncio.TimeoutError:
-            outcome.update({"sent": False, "error": "no answer within 60 s (it goes on)"})
-        outcome["power_on_pending"] = env.power_pending(m.id, True)
+            outcome.update({"sent": False, "error": "no answer within 60 s: it is retried in "
+                                                    "the background"})
+        self._audit(who, "bootenv_power_on_retry", f"{name}: " + (
+            f"answered HTTP {outcome['status']}" if outcome.get("sent") else
+            f"not answered ({outcome.get('error', '')})"))
+        outcome["power_on_pending"] = self.state.bootenv.power_pending(mid, True)
         return JSONResponse(outcome)
 
     async def power_on_cancel(self, request: Request, who: Who) -> Response:
         """An admin checked the board's power: its kept power-on request is dropped (the
-        mapping is no longer blocked)."""
-        m = self._mapping(request)
-        if m is None:
-            return self._no(who, "mapping")
+        mapping is no longer blocked). Refused (409) while its reset's job still sends it,
+        or when ?token= is not the record's (a newer one came meanwhile)."""
+        mid, name = self._power_key(request)
         try:
-            done = self.state.bootenv.power.cancel(m.id)
+            done = await self.state.bootenv.power.cancel(mid, request.query_params.get(
+                "token", ""))
+        except powermod.PowerOnBusy as e:
+            return _error(409, "busy", str(e))
         except OSError as e:
             return _error(500, "not_saved", f"the power-on store could not be written: {e}")
         if not done:
             return self._no(who, "power-on request")
-        self._audit(who, "bootenv_power_on_cancel", f"{m.name}: an admin checked the board's "
+        self._audit(who, "bootenv_power_on_cancel", f"{name}: an admin checked the board's "
                                                     "power")
-        return JSONResponse({"mapping": m.id, "power_on_pending": None, "cancelled": True})
+        return JSONResponse({"mapping": mid, "power_on_pending": None, "cancelled": True})
 
     async def power_unreadable_ack(self, request: Request, who: Who) -> Response:
-        """An admin checked the boards' power after power-on.json could not be read: jobs
-        run again (the bad file stays aside)."""
+        """An admin checked the boards' power after power-on.json could not be parsed: the
+        bad files are marked acknowledged (the alarm goes, also for the next start); the
+        records read from them stay listed until each is sent or cancelled. A file that
+        can't be read at all is not acknowledged here: it is read again until it can be."""
         store = self.state.bootenv.power.store
         if not store.unreadable:
             return self._no(who, "alarm")
-        why, store.unreadable = store.unreadable, ""
-        self._audit(who, "bootenv_power_unreadable_ack", why)
-        return JSONResponse({"power_store_unreadable": ""})
+        if store.transient:
+            return _error(409, "busy", "power-on.json can't be read at all (permissions, an "
+                                       "I/O error): it is read again every 30 s; fix the "
+                                       "file's access first")
+        why = store.unreadable
+        files = await asyncio.to_thread(store.acknowledge)
+        self._audit(who, "bootenv_power_unreadable_ack", f"{why} (acknowledged: "
+                                                         f"{', '.join(files) or '-'})")
+        return JSONResponse({"power_store_unreadable": store.unreadable, "acknowledged": files})
 
     async def preview(self, request: Request, who: Who) -> Response:
         """The variables a profile writes with these values (nothing is sent)."""
@@ -1035,7 +1069,7 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("PUT", "/mappings/{mid}/bootenv/default", "config", "default_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/default", "config", "default_delete", 0),
     ("DELETE", "/mappings/{mid}/bootenv/dirty", "config", "dirty_clear", 0),
-    ("POST", "/mappings/{mid}/bootenv/power-on", "config", "power_on_retry", 0),
+    ("POST", "/mappings/{mid}/bootenv/power-on", "config", "power_on_retry", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/power-on", "config", "power_on_cancel", 0),
     ("POST", "/mappings/{mid}/bootenv/apply", "operator", "apply", TEXT_MAX),
     ("POST", "/mappings/{mid}/bootenv/factory", "admin", "factory", TEXT_MAX),
@@ -1391,16 +1425,27 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        ("200", "BootenvSettings", "{mapping, sent, status | error, "
                                                   "power_on_pending}"),
                        "NotFound", write=True, parameters=[p("mid")],
+                       body={"required": False,
+                             "content": {"application/json": {"schema": o()}}},
                        description="A two-step reset's power-on request not answered yet is "
-                                   "made from the profile as it is now and sent at once (the "
-                                   "answer of that try, at most 60 s; it is retried in the "
-                                   "background anyway)." + cfg),
+                                   "sent again at once — the request pinned when the board "
+                                   "was switched off (a header-only change of the profile, a "
+                                   "rotated token, is used by itself). {\"use_current\": "
+                                   "true}: the profile's current request is used instead "
+                                   "(answer and audit: the old and the new target). The "
+                                   "answer of that try, at most 60 s (it is retried in the "
+                                   "background anyway); 409 while the reset's own job still "
+                                   "sends it. A mapping deleted since still has its id "
+                                   "here." + cfg),
             "delete": op("Cancel a kept power-on request", ("200", "BootenvSettings",
                                                            "{mapping, power_on_pending: null, "
                                                            "cancelled}"),
                          "NotFound", write=True, parameters=[p("mid")],
                          description="After checking the board's power: the request is "
-                                     "dropped and the mapping no longer blocked." + cfg)},
+                                     "dropped and the mapping no longer blocked. ?token= the "
+                                     "record's token as shown (409 when a newer one came); "
+                                     "409 while the reset's own job still sends it (stopping "
+                                     "that job sends it too)." + cfg)},
         "/mappings/{mid}/bootenv/apply": {
             "post": {**op("Apply a profile, a text or the default environment", started,
                           "BadRequest", "NotFound", "Conflict", write=True,

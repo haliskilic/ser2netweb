@@ -3548,7 +3548,9 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  # (ser2netweb/bootenv/power.py)
                  "board_power_off")
 # (a saved events list is kept as it is: these are what a config without one gets)
-NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
+NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back",
+                         # (a safety one: also sent where device_lost is ticked, notify.py)
+                         "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
 

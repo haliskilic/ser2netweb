@@ -4156,10 +4156,8 @@
   "Reset queue": "Sıfırlama kuyruğu",
   "Seconds between requests": "İstekler arası saniye",
   "reset queue: {0} ahead": "sıfırlama kuyruğu: önünde {0}",
-  "ALARM: {0}. A board may have been left powered off by a two-step reset; no bootloader environment job runs until an admin has checked the boards’ power and acknowledged it.": "ALARM: {0}. İki adımlı bir sıfırlama bir kartı güçsüz bırakmış olabilir; bir yönetici kartların gücünü denetleyip onaylayana kadar hiçbir önyükleyici ortamı işi çalışmaz.",
   "Acknowledge that every board reset by a two-step webhook has power again?": "İki adımlı bir webhook ile sıfırlanan her kartın yeniden gücü olduğunu onaylıyor musunuz?",
   "Answered HTTP {0}.": "HTTP {0} ile yanıtlandı.",
-  "Board may be powered off (a two-step webhook reset’s power-on request failed; it is retried until it is answered or an admin cancels it — or the power-on store could not be read)": "Kartın gücü kapalı olabilir (iki adımlı bir webhook sıfırlamasının güç açma isteği başarısız oldu; yanıtlanana ya da bir yönetici iptal edene kadar yeniden denenir — ya da güç açma kaydı okunamadı)",
   "Cancel it (I checked the board’s power)": "İptal et (kartın gücünü denetledim)",
   "Drop this power-on request? Do it only after checking that the board has power: nothing will power it on.": "Bu güç açma isteği bırakılsın mı? Bunu yalnızca kartın gücü olduğunu denetledikten sonra yapın: onu başka hiçbir şey açmayacak.",
   "I checked the boards’ power": "Kartların gücünü denetledim",
@@ -4171,5 +4169,13 @@
   "being sent": "gönderiliyor",
   "board may be powered off": "kartın gücü kapalı olabilir",
   "is needed for this webhook reset": "bu webhook sıfırlaması için gerekli",
-  "{0}: a two-step reset’s power-on request is not answered yet ({1}; tries: {2}): the board may be powered off. It is retried in the background, sent before the next job on this mapping, and at the next start.": "{0}: iki adımlı bir sıfırlamanın güç açma isteği henüz yanıtlanmadı ({1}; deneme: {2}): kartın gücü kapalı olabilir. Arka planda yeniden denenir, bu eşlemedeki bir sonraki işten önce ve bir sonraki başlangıçta gönderilir."
+  "{0}: a two-step reset’s power-on request is not answered yet ({1}; tries: {2}): the board may be powered off. It is retried in the background, sent before the next job on this mapping, and at the next start.": "{0}: iki adımlı bir sıfırlamanın güç açma isteği henüz yanıtlanmadı ({1}; deneme: {2}): kartın gücü kapalı olabilir. Arka planda yeniden denenir, bu eşlemedeki bir sonraki işten önce ve bir sonraki başlangıçta gönderilir.",
+  "(Its mapping was deleted: it stays until an admin cancels it.)": "(Eşlemesi silindi: bir yönetici iptal edene kadar kalır.)",
+  "ALARM: {0}. A board may have been left powered off by a two-step reset; no job that can reset a board by webhook runs until an admin has checked the boards’ power and acknowledged it.": "ALARM: {0}. İki adımlı bir sıfırlama bir kartı güçsüz bırakmış olabilir; bir yönetici kartların gücünü denetleyip onaylayana kadar bir kartı webhook ile sıfırlayabilecek hiçbir iş çalışmaz.",
+  "Board may be powered off (a two-step webhook reset’s power-on request failed; it is retried until it is answered or an admin cancels it — or the power-on store could not be read; also sent where “Serial device lost” is ticked)": "Kartın gücü kapalı olabilir (iki adımlı bir webhook sıfırlamasının güç açma isteği başarısız oldu; yanıtlanana ya da bir yönetici iptal edene kadar yeniden denenir — ya da güç açma kaydı okunamadı; “Seri cihaz kayboldu” işaretli olan yerlere de gönderilir)",
+  "Send the power-on request the profile resolves to now instead of the one pinned at the power-off? Target then: {0}, now: {1}. Do it only if the board is now on that outlet.": "Güç kapatmada sabitlenen istek yerine profilin şimdi çözüldüğü güç açma isteği gönderilsin mi? O zamanki hedef: {0}, şimdiki: {1}. Bunu yalnızca kart artık o prizdeyse yapın.",
+  "The kept request is the one pinned when the board was switched off; {0}.": "Saklanan istek, kartın gücü kapatıldığında sabitlenen istektir; {0}.",
+  "Use the profile’s current request": "Profilin şimdiki isteğini kullan",
+  "{0}: a power-on request read from {1} (a power-on store that could not be parsed) waits for an admin: send it or cancel it after checking the board’s power.": "{0}: {1} dosyasından (ayrıştırılamayan bir güç açma kaydı) okunan bir güç açma isteği bir yöneticiyi bekliyor: kartın gücünü denetledikten sonra gönderin ya da iptal edin.",
+  "{0}: a two-step reset is in progress (powered off since {1}): its job sends the power-on request when its wait ends.": "{0}: iki adımlı bir sıfırlama sürüyor ({1} zamanından beri güçsüz): işi, beklemesi bitince güç açma isteğini gönderir."
 }

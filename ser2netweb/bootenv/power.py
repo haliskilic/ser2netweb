@@ -1,43 +1,59 @@
 """A board is never left powered off (#221): the power-on requests of two-step webhook
-resets, from the record kept before the power-off request goes out until the power-on
+resets, from the record written before the power-off request goes out until the power-on
 request is answered with success.
 
-**The record.** Before a two-step reset (service.py's _Run.webhook_reset) sends its
-power-off request, it writes a record to resetq.PowerOnStore (one read-modify-write under
-one lock: concurrent resets never lose each other's records): the mapping, the profile's
-name, the parameter values the reset used (an admin's), the outlet (a digest of the
-resolved URLs: resetq.outlet_of), the job. No URL and no header: the power-on request is
-made from the *current* profile when it is sent, so an admin's fix of a profile (a new
-token, a moved PDU) is what is sent, and an old secret never goes to an old host. A
-profile that is gone or has no power-on webhook any more can't be sent: the record stays
-until an admin cancels it.
+**The record — pinned.** Before a two-step reset (service.py's _Run.webhook_reset) sends
+its power-off request it writes a record to resetq.PowerOnStore (one read-modify-write
+under one lock, off the event loop: concurrent resets never lose each other's records):
+the mapping, the profile the job applied (its name, as the job resolved it — never looked
+up by matching settings), the parameter values, the outlet (a digest of the resolved off
+and on URLs) and the power-on request itself, pinned as it was resolved (method, URL,
+body, the secret header line; power-on.json is owner-only, the same trust as config.json's
+credentials). Every try sends the pinned request: the outlet that was switched off is the
+one switched on. A try compares it with what the profile resolves to now (the same values):
+when only the header differs (a rotated token) the new header is adopted by itself; any
+other difference — another URL, body or method, a profile deleted or no longer two-step —
+keeps the pinned request and is shown (`current`), and an admin may explicitly use the
+profile's current request instead (adopt: old and new target shown, confirmed, audited).
 
 **Sending.** The reset's own power-on request goes once the board's own power-off request
-has *ended* (its future, whatever `in_flight` is: a power-on never overtakes its
-power-off), through the queue ahead of the other requests and never timed out there. One
-that fails (any answer but 2xx, no answer, no usable profile) is retried in the background
-with a growing interval (RETRY_FIRST_S, doubled each time, at most RETRY_MAX_S), without
-end, until it succeeds or an admin cancels it (cancel: "I checked the board's power");
-an admin may also have it sent again at once. Each failure is logged, said on the
-mapping's pane and the Bootloader page, and sent as the notification board_power_off. A
-record whose mapping was deleted is tried once more, then dropped (logged).
+has *ended* (its future, whatever `in_flight` is), through the queue ahead of the other
+requests and never timed out there. A record belongs to its reset's job (`owner`) until the
+job's first try ended: meanwhile an admin can neither send it again nor cancel it (the job
+sends it; stopping the job still sends it), and the pages say "reset in progress". A try
+that fails — any answer but 2xx, no answer, *any* error but a cancellation (a banner where
+HTTP was expected, TLS, …) — is retried in the background with a growing interval
+(RETRY_FIRST_S, doubled each time, at most RETRY_MAX_S), without end, until it succeeds or
+an admin cancels it; the retry loop runs under a supervisor that restarts it if it ever
+ends by an error. Failures are logged, shown on the mapping's pane and the Bootloader
+page, and notified as board_power_off (one notification per PDU, naming its boards). A
+record whose mapping was deleted stays (listed on the Bootloader page) until an admin
+cancels it.
 
-**Before a job.** A job on a mapping that has a record sends it first (or waits for the
-attempt under way) and does nothing else until it is answered; when it fails the job
-fails, saying why and how to clear it. A reset of the same outlet from another mapping
-waits for the outlet's lock (one reset of an outlet at a time, across mappings).
+**Outlets.** A job on a mapping whose profile (or default environment's) resets by webhook
+holds its outlet's lock for the whole job (OutletLocks), so a reset from another mapping
+that switches the same outlet (one board, two consoles) waits until it ended — never cuts
+the power while the other one writes or saves. A job's power-on requests (its own, or a
+kept one it waits for on that outlet) are delegated to it and so never wait for its lock.
 
-**Stops and starts.** At a server stop the queue's gap shrinks to resetq.STOP_GAP_S, every
-record is tried at once, and the stop waits for them (stop_budget: scaled to how many
-there are per PDU, at most STOP_MAX_S); whatever is not answered stays on disk and is sent
-first at the next start, before any job runs on its mapping. A store that can't be read
-is an alarm (unreadable): every bootloader environment job is refused, a notification
-goes out, until an admin acknowledges it after checking the boards' power.
+**Before a job.** A job sends the kept records of its mapping (and of its outlet) first
+and does nothing else until they are answered; when one fails the job fails, saying why
+and how to clear it. A stop ends the job's wait, never the request.
+
+**Stops and starts.** Once a server stop begins no new power-off goes out (the queue sends
+power-on requests only, and a reset about to switch off fails cleanly); the kept power-on
+requests go first, with the admin's gap when they fit the stop's time (else less), and get
+further tries until the stop's budget ends (stop_budget: scaled to them, at most
+STOP_MAX_S); whatever is not answered stays on disk and is sent first at the next start.
+A store that can't be parsed or read is an alarm (resetq.PowerOnStore: moved aside, or
+read again; persistent until acknowledged): jobs that can reset by webhook are refused,
+it is notified, and the records read from a bad file wait for an admin's review.
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
@@ -49,8 +65,18 @@ if TYPE_CHECKING:
 
 RETRY_FIRST_S = 5.0
 RETRY_MAX_S = 300.0
-STOP_MAX_S = 120.0        # a server stop waits for the power-on requests at most this long
+STOP_MAX_S = 120.0         # a server stop waits for the power-on requests at most this long
+STOP_RETRY_S = 1.0         # ... retrying a failed one this often meanwhile
+REREAD_S = 30.0            # a store that could not be read is read again this often
 EVENT = "board_power_off"  # the notification
+
+
+class PowerOnFailed(Exception):
+    """A power-on request got no success (its record stays: retried in the background)."""
+
+
+class PowerOnBusy(Exception):
+    """An admin's action on a record its reset's job still owns (the job sends it)."""
 
 
 def _next_try(at: float) -> Callable[[Optional[dict[str, Any]]], Optional[dict[str, Any]]]:
@@ -59,13 +85,66 @@ def _next_try(at: float) -> Callable[[Optional[dict[str, Any]]], Optional[dict[s
     return change
 
 
-class PowerOnFailed(Exception):
-    """A power-on request got no success (its record stays: retried in the background)."""
+class OutletLocks:
+    """One holder per outlet at a time (a job, or a background try), re-entrant for the
+    same holder; a holder may delegate a record's try to itself (it then runs at once).
+    Taking it is one synchronous step — nothing is held by a waiter that is cancelled."""
+
+    def __init__(self) -> None:
+        self._owner: dict[str, str] = {}
+        self._depth: dict[str, int] = {}
+        self._delegates: dict[str, set[str]] = {}
+        self._changed: dict[str, asyncio.Event] = {}
+
+    def holder(self, outlet: str) -> str:
+        return self._owner.get(outlet, "")
+
+    def _poke(self, outlet: str) -> None:
+        ev = self._changed.pop(outlet, None)
+        if ev is not None:
+            ev.set()
+
+    async def acquire(self, outlet: str, owner: str, key: str = "",
+                      race: Optional[Callable[[Any], Any]] = None) -> bool:
+        """Hold `outlet` (True), or False when its holder delegated `key` (run without
+        holding it). `race`: a job's stop ends the wait (StepFailed)."""
+        while True:
+            held = self._owner.get(outlet)
+            if held == owner:
+                self._depth[outlet] += 1
+                return True
+            if held is not None and key and key in self._delegates.get(outlet, set()):
+                return False
+            if held is None:
+                self._owner[outlet], self._depth[outlet] = owner, 1
+                return True
+            ev = self._changed.setdefault(outlet, asyncio.Event())
+            if race is not None:
+                await race(ev.wait())
+            else:
+                await ev.wait()
+
+    def release(self, outlet: str, owner: str) -> None:
+        if self._owner.get(outlet) != owner:
+            return
+        self._depth[outlet] -= 1
+        if self._depth[outlet] <= 0:
+            del self._owner[outlet], self._depth[outlet]
+            self._delegates.pop(outlet, None)
+            self._poke(outlet)
+
+    def delegate(self, outlet: str, key: str) -> None:
+        self._delegates.setdefault(outlet, set()).add(key)
+        self._poke(outlet)
+
+    def undelegate(self, outlet: str, key: str) -> None:
+        self._delegates.get(outlet, set()).discard(key)
 
 
 class _Attempt:
-    """How a record's next attempt goes: after the board's off request (`after`), within
-    the reset's outlet lock (`locked`), reporting its place in the queue (`position`)."""
+    """How a record's next try goes: after the board's off request (`after`), within the
+    reset's outlet lock (`locked`), reporting its place in the queue (`position`), on whose
+    behalf (`ctx`: the audit's ip and user)."""
 
     def __init__(self, after: Optional["asyncio.Future[int]"] = None, locked: bool = False,
                  position: Optional[Callable[[Optional[int]], None]] = None,
@@ -79,100 +158,152 @@ class PowerOns:
     def __init__(self, env: "BootEnv", store: resetq.PowerOnStore) -> None:
         self.env = env
         self.store = store
+        self.locks = OutletLocks()
         self._loops: dict[str, "asyncio.Task[None]"] = {}
         self._wake: dict[str, asyncio.Event] = {}
-        self._waiters: dict[str, list["asyncio.Future[int]"]] = {}
-        self._first: dict[str, _Attempt] = {}
-        self._outlets: dict[str, asyncio.Lock] = {}
+        # (each waiter is answered by the first try that starts after it came)
+        self._waiters: dict[str, list[tuple[int, "asyncio.Future[int]"]]] = {}
+        self._tries: dict[str, int] = {}
+        self._next: dict[str, _Attempt] = {}
+        self._owners: dict[str, str] = {}      # mapping → the job id that owns its record
+        self._reread: Optional["asyncio.Task[None]"] = None
         self.stopping = False
+        self._stop_until = 0.0
 
     # ---------------- looking
-    def outlet_lock(self, outlet: str) -> asyncio.Lock:
-        lock = self._outlets.get(outlet)
-        if lock is None:
-            lock = self._outlets[outlet] = asyncio.Lock()
-        return lock
-
     def pending(self, mid: str, admin: bool = False) -> Optional[dict[str, Any]]:
-        """A mapping's record as the pages show it (no secrets; the PDU's address for
-        admins only)."""
+        """A mapping's record as the pages show it (never the request: it holds secrets;
+        the PDUs' addresses for admins only)."""
         record = self.store.get(mid)
         if record is None:
             return None
+        state = record.get("state", "pending")
+        owned = mid in self._owners
+        current = record.get("current") or {}
         out = {"since": record.get("since"), "job": record.get("job", ""),
                "by": record.get("by", ""), "mapping_name": record.get("mapping_name") or mid,
                "profile": record.get("profile", ""), "tries": record.get("tries", 0),
                "error": record.get("error", ""), "next_try": record.get("next_try"),
-               "state": record.get("state", "pending"),
-               "sending": mid in self._loops or record.get("state") == "armed",
-               "off_status": record.get("off_status")}
+               "state": "in_progress" if owned else ("pending" if state == "armed" else state),
+               "owned": owned, "token": record.get("token", ""),
+               "off_status": record.get("off_status"),
+               "mapping_gone": self.env.state.config.get_mapping(mid) is None,
+               "current_differs": current.get("why", ""),
+               "review": record.get("review", "")}
         if admin:
             out["target"] = record.get("target", "")
+            out["current_target"] = current.get("target", "")
         return out
 
     def all_pending(self, admin: bool = False) -> dict[str, dict[str, Any]]:
         return {mid: p for mid in self.store.items() if (p := self.pending(mid, admin))}
 
     def busy(self) -> bool:
-        """Records kept or attempts under way (a server stop waits for them)."""
+        """Records kept or tries under way (a server stop waits for them)."""
         return bool(self.store.items() or self._loops)
+
+    def counts(self) -> dict[str, int]:
+        per: dict[str, int] = {}
+        for record in self.store.items().values():
+            if record.get("state") != "review":
+                target = record.get("target", "")
+                per[target] = per.get(target, 0) + 1
+        return per
 
     def stop_budget(self) -> float:
         """How long a server stop waits for the power-on requests: per PDU, a request and
-        the stop's gap each, at most STOP_MAX_S."""
-        per: dict[str, int] = {}
-        for record in self.store.items().values():
-            target = record.get("target", "")
-            per[target] = per.get(target, 0) + 1
+        the stop's gap each (resetq.stop_mode), at most STOP_MAX_S."""
+        per = self.counts()
         if not per:
             return 0.0
-        return min(STOP_MAX_S, 10.0 + max(per.values()) * (resetq.STOP_GAP_S + 3.0))
+        gap = float(sect.reset_queue(self.env.section)["gap_s"])
+        need = max(n * (min(gap, max(resetq.STOP_GAP_FLOOR_S, gap)) + 3.0)
+                   for n in per.values())
+        return min(STOP_MAX_S, 10.0 + need)
 
-    # ---------------- the request, from the current profile
-    def build_on(self, record: dict[str, Any]) -> resetq.HookRequest:
-        """The power-on request of `record`, made from its profile as it is now (raises
-        PowerOnFailed when it can't be made)."""
+    def records_for(self, mid: str, outlets: list[str]) -> list[str]:
+        """The records a job on `mid` waits for first: its own, and any for its outlets."""
+        out = []
+        for key, record in self.store.items().items():
+            if key == mid or (outlets and record.get("outlet") in outlets):
+                out.append(key)
+        return out
+
+    # ---------------- the request: pinned, compared with the current profile
+    def current_of(self, record: dict[str, Any]) -> tuple[Optional[list[resetq.HookRequest]],
+                                                           str]:
+        """What the record's profile resolves to now with its values ([off, on]), or None
+        and why not."""
         name = record.get("profile", "")
         item = self.env.profile(name) if name else None
         if item is None:
-            raise PowerOnFailed(f"its profile “{name}” is gone")
+            return None, f"its profile “{name}” is gone"
         item = sect.normalized(item)
         reset = (item.get("options") or {}).get("reset") or {}
         if reset.get("method") != "webhook" or reset.get("webhook_mode") != "two_step":
-            raise PowerOnFailed(f"its profile “{name}” has no two-step webhook reset any more")
+            return None, f"its profile “{name}” has no two-step webhook reset any more"
         try:
             reqs = resetq.build(reset, item.get("credentials") or {},
                                 dict(record.get("values") or {}))
         except (LookupError, ValueError) as e:
-            raise PowerOnFailed(f"its profile “{name}”: {e}") from None
-        return reqs[-1]
+            return None, f"its profile “{name}”: {e}"
+        return reqs, ""
 
-    # ---------------- sending
-    def arm(self, record: dict[str, Any]) -> None:
-        """Keep a reset's record before its off request goes out (raises OSError)."""
-        self.store.arm(record["mapping"], record)
+    def _compare(self, record: dict[str, Any]) -> tuple[resetq.HookRequest,
+                                                          Optional[dict[str, Any]]]:
+        """The request to send (the pinned one; a header-only difference adopted) and the
+        record's new `current` (None: the profile resolves to the pinned request)."""
+        pinned = resetq.HookRequest.from_dict(record.get("request") or {})
+        reqs, why = self.current_of(record)
+        if reqs is None:
+            return pinned, {"why": why, "target": ""}
+        cur = reqs[-1]
+        if (cur.method, cur.url, cur.body) != (pinned.method, pinned.url, pinned.body):
+            why = ("its profile now resolves to another request"
+                   + (f" (another PDU: {cur.target})" if cur.target != pinned.target else
+                      " (the same PDU, another URL, body or method)"))
+            return pinned, {"why": why, "target": cur.target}
+        if cur.header != pinned.header:   # (a rotated token: adopted by itself)
+            pinned = resetq.HookRequest(step=pinned.step, url=pinned.url,
+                                        method=pinned.method, body=pinned.body,
+                                        header=cur.header)
+        return pinned, None
 
-    def disarm(self, mid: str, token: str) -> None:
-        self.store.disarm(mid, token)
+    # ---------------- a reset's own record
+    async def arm(self, record: dict[str, Any], job_id: str) -> None:
+        """Keep a reset's record before its off request goes out (raises OSError); the
+        job owns it."""
+        self._owners[record["mapping"]] = job_id   # (before the write: no gap for admins)
+        try:
+            await asyncio.to_thread(self.store.arm, record["mapping"], record)
+        except BaseException:
+            self._owners.pop(record["mapping"], None)
+            raise
+
+    async def disown(self, mid: str, token: str, sent: bool) -> None:
+        """The reset gave up before (`sent` False: the record goes) or after its off went
+        out (the record stays, retried in the background)."""
+        self._owners.pop(mid, None)
+        if not sent:
+            await asyncio.to_thread(self.store.disarm, mid, token)
 
     def first(self, record: dict[str, Any], *, after: Optional["asyncio.Future[int]"],
               position: Optional[Callable[[Optional[int]], None]],
               ctx: dict[str, Any]) -> "asyncio.Future[int]":
         """A reset's own power-on request (within the reset's outlet lock), sent once the
         board's off request (`after`) has ended; its outcome. A failure goes on in the
-        background (retried) — the record stays."""
+        background — the record stays."""
         mid = record["mapping"]
-        with contextlib.suppress(OSError):
-            self.store.update(mid, lambda old: {**old, "state": "pending"}
-                              if old is not None and old.get("token") == record["token"]
-                              else old)
-        self._first[mid] = _Attempt(after=after, locked=True, position=position, ctx=ctx)
+        self._next[mid] = _Attempt(after=after, locked=True, position=position, ctx=ctx)
         return self._next_outcome(mid)
 
+    def release_owner(self, mid: str) -> None:
+        self._owners.pop(mid, None)
+
+    # ---------------- the retry loops
     def _next_outcome(self, mid: str) -> "asyncio.Future[int]":
-        """The outcome of `mid`'s next attempt (its loop started or woken)."""
         fut: asyncio.Future[int] = asyncio.get_running_loop().create_future()
-        self._waiters.setdefault(mid, []).append(fut)
+        self._waiters.setdefault(mid, []).append((self._tries.get(mid, 0) + 1, fut))
         self._ensure(mid)
         return fut
 
@@ -180,160 +311,303 @@ class PowerOns:
         task = self._loops.get(mid)
         if task is None or task.done():
             self._wake[mid] = asyncio.Event()
-            self._loops[mid] = asyncio.ensure_future(self._loop(mid))
+            task = asyncio.ensure_future(self._loop(mid))
+            self._loops[mid] = task
+            task.add_done_callback(functools.partial(self._supervise, mid))
         else:
             self._wake[mid].set()
 
+    def _supervise(self, mid: str, task: "asyncio.Task[None]") -> None:
+        """A loop that ended by an error is restarted (logged) while its record is kept."""
+        if self._loops.get(mid) is task:
+            del self._loops[mid]
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None:
+            return
+        self.env.state.log(f"bootloader environment: {mid}: the power-on retry loop ended by "
+                           f"an error ({type(error).__name__}: {error}); it is restarted")
+        self._resolve(mid, None, PowerOnFailed(f"{type(error).__name__}"), every=True)
+        if self.store.get(mid) is not None:
+            asyncio.get_running_loop().call_later(RETRY_FIRST_S, self._ensure, mid)
+
     def start_all(self) -> None:
-        """At a start (and an admin's retry of all): every record is sent, before any job
-        runs on its mapping (power_on_first waits for it)."""
-        for mid in self.store.items():
-            self._ensure(mid)
+        """At a start: every kept record is sent (an armed one was its job's: now the
+        background's), before any job runs on its mapping (before_job waits for it); one
+        under review waits for an admin."""
+        for mid, record in self.store.items().items():
+            if record.get("state") != "review":
+                self._ensure(mid)
+        if self.store.transient and self._reread is None:
+            self._reread = asyncio.ensure_future(self._read_again())
+
+    async def _read_again(self) -> None:
+        """A store that could not be read: tried again every REREAD_S until it can be."""
+        try:
+            while self.store.transient:
+                await asyncio.sleep(REREAD_S)
+                if await asyncio.to_thread(self.store.reload):
+                    self.env.state.log("bootloader environment: power-on.json could be read "
+                                       "again: its records are sent")
+                    self.start_all()
+        finally:
+            self._reread = None
 
     async def _loop(self, mid: str) -> None:
+        last_ok = 0
         try:
             while True:
                 record = self.store.get(mid)
                 if record is None:
-                    self._resolve(mid, None, PowerOnFailed("cancelled"))
+                    self._resolve(mid, last_ok, None if last_ok else
+                                  PowerOnFailed("cancelled by an admin"), every=True)
                     return
-                attempt = self._first.pop(mid, None) or _Attempt(ctx={"ip": "local"})
+                attempt = self._next.pop(mid, None)
+                if attempt is None and (mid in self._owners or record.get("state") == "review"):
+                    # (its job sends it, or an admin reviews it: looked at again when woken)
+                    wake = self._wake.setdefault(mid, asyncio.Event())
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(wake.wait(), RETRY_FIRST_S)
+                    wake.clear()
+                    continue
+                attempt = attempt or _Attempt(ctx={"ip": "local"})
+                n = self._tries[mid] = self._tries.get(mid, 0) + 1
                 try:
                     status = await self._attempt(mid, record, attempt)
-                except PowerOnFailed as e:
-                    self._resolve(mid, None, e)
-                    if self.env.state.config.get_mapping(mid) is None:
-                        # (the mapping is gone: tried once more, then dropped)
-                        self.store.disarm(mid)
-                        name = record.get("mapping_name") or mid
-                        self.env.state.log(f"bootloader environment: {name}: the mapping was "
-                                           "deleted; its power-on request is dropped after "
-                                           "one more try")
-                        return
-                    tries = int((self.store.get(mid) or {}).get("tries") or 1)
-                    delay = min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** max(0, tries - 1))
-                    with contextlib.suppress(OSError):
-                        self.store.update(mid, _next_try(time.time() + delay))
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:   # (any failure is a failed try: retried)
+                    self._resolve(mid, None, e if isinstance(e, PowerOnFailed)
+                                  else PowerOnFailed(f"{type(e).__name__}"), upto=n)
+                    if self.stopping:
+                        if time.monotonic() >= self._stop_until:
+                            return   # (the stop's time is up: kept for the next start)
+                        delay = STOP_RETRY_S
+                    else:
+                        tries = int((self.store.get(mid) or {}).get("tries") or 1)
+                        delay = min(RETRY_MAX_S, RETRY_FIRST_S * 2 ** max(0, tries - 1))
+                        with contextlib.suppress(OSError):
+                            await asyncio.to_thread(self.store.update, mid,
+                                                    _next_try(time.time() + delay))
                     wake = self._wake.setdefault(mid, asyncio.Event())
-                    if not self.stopping:
-                        with contextlib.suppress(asyncio.TimeoutError):
-                            await asyncio.wait_for(wake.wait(), delay)
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(wake.wait(), delay)
                     wake.clear()
-                    if self.stopping and not self._waiters.get(mid):
-                        return   # (at a stop: one try each; the rest stays for the start)
                     continue
-                self._resolve(mid, status, None)
+                last_ok = status
+                self._resolve(mid, status, None, upto=n)
+                if self._waiters.get(mid) and self.store.get(mid) is not None:
+                    continue   # (a newer record, or a waiter that came during the try)
+                self._resolve(mid, status, None, every=True)
                 return
         finally:
-            if self._loops.get(mid) is asyncio.current_task():
-                del self._loops[mid]
+            self._next.pop(mid, None)
+            if self._waiters.get(mid):
+                self._resolve(mid, None, PowerOnFailed("the try ended"), every=True)
 
-    def _resolve(self, mid: str, status: Optional[int], error: Optional[BaseException]
-                 ) -> None:
-        for fut in self._waiters.pop(mid, []):
+    def _resolve(self, mid: str, status: Optional[int], error: Optional[BaseException],
+                 upto: int = 0, every: bool = False) -> None:
+        """Answer the waiters whose first try was `upto` or before (`every`: all)."""
+        keep = []
+        for need, fut in self._waiters.pop(mid, []):
+            if not every and need > upto:
+                keep.append((need, fut))
+                continue
             if fut.done():
                 continue
             if error is not None:
                 fut.set_exception(error)
             else:
                 fut.set_result(int(status or 0))
+        if keep:
+            self._waiters[mid] = keep
 
     async def _attempt(self, mid: str, record: dict[str, Any], attempt: _Attempt) -> int:
-        """One try: after the board's off request ended, the request made from the current
-        profile, through the queue (ahead, never timed out), within the outlet's lock."""
+        """One try: after the board's off request ended, the pinned request (a rotated
+        header adopted), through the queue (ahead, never timed out), within the outlet's
+        lock (or the job's that delegated it)."""
         if attempt.after is not None:
             # (a power-on never overtakes its own power-off, whatever in_flight is)
             with contextlib.suppress(Exception):
                 await asyncio.shield(attempt.after)
         name = record.get("mapping_name") or mid
+        token = record.get("token", "")
+        req, current = self._compare(record)
+        if current != record.get("current") or req.header != (record.get("request") or {}).get(
+                "header", ""):
+            adopted = req.header != (record.get("request") or {}).get("header", "")
+
+            def change(old: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+                if old is None or old.get("token") != token:
+                    return old
+                new = {**old, "current": current}
+                if adopted:
+                    new["request"] = {**(old.get("request") or {}), "header": req.header}
+                return new
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(self.store.update, mid, change)
+            if adopted:
+                self.env.state.log(f"bootloader environment: {name}: the profile's new header "
+                                   "line is used for the kept power-on request (the same URL)")
         error = ""
         status = 0
+        outlet = record.get("outlet", "")
+        holder = f"power:{mid}"
+        held = False
+        ctx = {**attempt.ctx, "mapping": mid, "mapping_name": name,
+               "job": attempt.ctx.get("job") or record.get("job", "")}
         try:
-            req = self.build_on(record)
-        except PowerOnFailed as e:
-            error = str(e)
-        else:
-            lock = None if attempt.locked else self.outlet_lock(record.get("outlet", ""))
-            ctx = {**attempt.ctx, "mapping": mid, "mapping_name": name,
-                   "job": attempt.ctx.get("job") or record.get("job", "")}
-            try:
-                async with (lock if lock is not None else contextlib.nullcontext()):
-                    status = await self.env.resetq.run(req, position=attempt.position,
-                                                       context=ctx, priority=True)
-            except (OSError, ValueError) as e:
-                error = f"no answer ({type(e).__name__})"
-            finally:
-                if attempt.position is not None:
-                    attempt.position(None)
-            if not error and not 200 <= status < 300:
-                error = f"HTTP {status}"
-        token = record.get("token", "")
+            if not attempt.locked:
+                held = await self.locks.acquire(outlet, holder, key=mid)
+            status = await self.env.resetq.run(req, position=attempt.position, context=ctx,
+                                               priority=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:   # (no answer, a banner instead of HTTP, TLS…: a failed try)
+            error = f"no answer ({type(e).__name__})"
+        finally:
+            if held:
+                self.locks.release(outlet, holder)
+            if attempt.position is not None:
+                attempt.position(None)
+        if not error and not 200 <= status < 300:
+            error = f"HTTP {status}"
         if not error:
-            self.store.disarm(mid, token)
+            await asyncio.to_thread(self.store.disarm, mid, token)
             if int(record.get("tries") or 0):
                 self.env.state.log(f"bootloader environment: {name}: the power-on request "
                                    f"was answered (HTTP {status}) after "
                                    f"{record.get('tries')} failed tr(ies)")
             return status
+
+        def failed(old: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+            if old is None or old.get("token") != token:
+                return old
+            return {**old, "tries": int(old.get("tries") or 0) + 1, "error": error,
+                    "state": "pending" if old.get("state") == "armed" else old.get("state")}
         updated = None
         with contextlib.suppress(OSError):
-            updated = self.store.update(mid, lambda old: {
-                **old, "tries": int(old.get("tries") or 0) + 1, "error": error,
-                "state": "pending"} if old is not None and old.get("token") == token else old)
+            updated = await asyncio.to_thread(self.store.update, mid, failed)
         tries = int((updated or record).get("tries") or 1)
-        text = (f"the power-on request of a two-step reset failed ({error}): the board may be "
-                "powered off. It is sent again every few minutes until it is answered; an "
-                "admin can send it again or cancel it (the mapping's bootloader pane or the "
-                "Bootloader page) after checking the board's power")
-        self.env.state.log(f"bootloader environment: {name}: {text} (try {tries})")
-        notifier = getattr(self.env.state, "notifier", None)
-        if notifier is not None:
-            with contextlib.suppress(Exception):
-                notifier.emit(EVENT, f"power:{mid}", name, text,
-                              extra={"mapping_id": mid, "tries": tries, "error": error})
+        self.env.state.log(f"bootloader environment: {name}: the power-on request of a "
+                           f"two-step reset failed ({error}, try {tries}): the board may be "
+                           "powered off; it is retried until it is answered or an admin "
+                           "cancels it")
+        self._notify(record.get("target", ""), error)
         raise PowerOnFailed(error)
 
+    def _notify(self, target: str, error: str) -> None:
+        """One notification per PDU, naming its boards (the notifier's repeat interval
+        applies per PDU)."""
+        notifier = getattr(self.env.state, "notifier", None)
+        if notifier is None:
+            return
+        names = sorted({r.get("mapping_name") or k for k, r in self.store.items().items()
+                        if r.get("target") == target and r.get("tries")})
+        text = (f"{len(names) or 1} board(s) may be powered off ({', '.join(names[:10])}"
+                f"{'…' if len(names) > 10 else ''}): the power-on request of a two-step reset "
+                f"to {target} failed ({error}). It is retried until it is answered; an admin "
+                "can send it again or cancel it after checking the boards' power (the "
+                "Bootloader page)")
+        with contextlib.suppress(Exception):
+            notifier.emit(EVENT, f"power:{target}", target, text,
+                          extra={"target": target, "boards": names, "error": error})
+
     # ---------------- jobs, admins, stops
-    async def before_job(self, mid: str) -> Optional[int]:
-        """Before a job on `mid`: its record's request is sent now (or the attempt under
-        way waited for); None when it has none. Raises PowerOnFailed."""
-        if self.store.unreadable:
-            raise resetq.StoreUnreadable(self.store.unreadable)
-        if self.store.get(mid) is None:
-            return None
-        return await self._next_outcome(mid)
+    async def before_job(self, keys: list[str], outlets: list[str]) -> list[int]:
+        """Before a job: the records `keys` (its mapping's, its outlets') are sent now, or
+        the tries under way waited for — delegated to the job, which holds their outlets.
+        Raises PowerOnFailed (for one under review too)."""
+        out = []
+        for key in keys:
+            record = self.store.get(key)
+            if record is None:
+                continue
+            if record.get("state") == "review":
+                raise PowerOnFailed("it was read from a power-on store that could not be "
+                                    "parsed and waits for an admin's review (send or cancel "
+                                    "it on the Bootloader page)")
+            outlet = record.get("outlet", "")
+            if outlet in outlets:
+                self.locks.delegate(outlet, key)
+            try:
+                out.append(await self._next_outcome(key))
+            finally:
+                self.locks.undelegate(outlet, key)
+        return out
 
-    async def retry(self, mid: str) -> int:
-        """An admin: send it again now (from the current profile). Raises PowerOnFailed
-        (or KeyError: nothing kept)."""
-        if self.store.get(mid) is None:
+    async def retry(self, mid: str, ctx: dict[str, Any]) -> int:
+        """An admin: send it again now (on the admin's behalf in the audit). Raises
+        PowerOnBusy (its reset's job sends it), KeyError (nothing kept), PowerOnFailed."""
+        record = self.store.get(mid)
+        if record is None:
             raise KeyError(mid)
+        if mid in self._owners:
+            raise PowerOnBusy("the reset's job is sending it (its wait has not ended yet)")
+        if record.get("state") == "review":
+            await asyncio.to_thread(self.store.update, mid, lambda old: {
+                **old, "state": "pending"} if old else old)
+        self._next[mid] = _Attempt(ctx=ctx)
         return await self._next_outcome(mid)
 
-    def cancel(self, mid: str) -> bool:
-        """An admin checked the board's power: the record goes (its loop ends)."""
-        if self.store.get(mid) is None:
+    async def adopt(self, mid: str) -> tuple[str, str]:
+        """An admin: the profile's current request replaces the pinned one (old and new
+        target returned for the audit). Raises PowerOnBusy, KeyError, PowerOnFailed (the
+        profile resolves to nothing)."""
+        record = self.store.get(mid)
+        if record is None:
+            raise KeyError(mid)
+        if mid in self._owners:
+            raise PowerOnBusy("the reset's job is sending it (its wait has not ended yet)")
+        reqs, why = self.current_of(record)
+        if reqs is None:
+            raise PowerOnFailed(why)
+        old_target = record.get("target", "")
+        on = reqs[-1]
+        await asyncio.to_thread(self.store.update, mid, lambda old: {
+            **old, "request": on.to_dict(), "target": on.target,
+            "outlet": resetq.outlet_of(reqs), "current": None,
+            "state": "pending"} if old else old)
+        return old_target, on.target
+
+    async def cancel(self, mid: str, token: str = "") -> bool:
+        """An admin checked the board's power: the record goes (its loop ends). Raises
+        PowerOnBusy while its reset's job owns it, or when `token` is not the record's (a
+        newer one came meanwhile)."""
+        record = self.store.get(mid)
+        if record is None:
             return False
-        self.store.update(mid, lambda _old: None)
+        if mid in self._owners:
+            raise PowerOnBusy("a reset is under way: its power-on request goes when its wait "
+                              "ends (stopping the job sends it too)")
+        if token and record.get("token") != token:
+            raise PowerOnBusy("this power-on request was replaced meanwhile: look again")
+        await asyncio.to_thread(self.store.update, mid, lambda _old: None)
         wake = self._wake.get(mid)
         if wake is not None:
             wake.set()
         return True
 
     def begin_stop(self) -> None:
-        """A server stop: the queue's stop gap, and every record tried at once."""
+        """A server stop: no new power-off; the kept power-on requests go now, retried until
+        the stop's budget ends."""
         self.stopping = True
-        self.env.resetq.stop_mode()
+        self._stop_until = time.monotonic() + max(self.stop_budget(), 10.0)
+        self.env.resetq.stop_mode(self.counts(), max(self.stop_budget(), 10.0) - 10.0)
         for mid, record in self.store.items().items():
-            if record.get("state") != "armed":   # (an armed one: its job sends it)
+            if record.get("state") != "review" and mid not in self._owners:
                 self._ensure(mid)
 
     async def wait_all(self, limit: float = 0.0) -> None:
-        """At a server stop (after the jobs were stopped): the attempts under way, at most
-        stop_budget(); a record not answered stays for the next start."""
+        """At a server stop (after the jobs were stopped): the tries under way, at most the
+        stop's budget; a record not answered stays for the next start."""
         budget = limit or max(self.stop_budget(), 10.0)
-        for mid in self.store.items():   # (the jobs are stopped: every record now)
-            self._ensure(mid)
+        self._stop_until = max(self._stop_until, time.monotonic() + budget)
+        for mid, record in self.store.items().items():   # (the jobs are stopped now)
+            self._owners.pop(mid, None)
+            if record.get("state") != "review":
+                self._ensure(mid)
         tasks = [t for t in self._loops.values() if not t.done()]
         if not tasks:
             return
@@ -341,7 +615,7 @@ class PowerOns:
                            f"way: the stop waits for them (at most {budget:.0f} s)")
         with contextlib.suppress(asyncio.TimeoutError, Exception):
             await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), budget)
-        left = list(self.store.items())
+        left = [k for k, r in self.store.items().items() if r.get("state") != "review"]
         if left:
             self.env.state.log(f"bootloader environment: {len(left)} power-on request(s) not "
                                "answered at the stop: they are sent first at the next start")

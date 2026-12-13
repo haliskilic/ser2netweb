@@ -471,24 +471,42 @@
   // or cancels it (after checking the board's power)
   function powerLine(pw, mid, admin, done) {
     var box = el("div", "be-power");
-    var text = t("power_pending", "", pw.mapping_name || mid, pw.error || t("power_sending"), String(pw.tries || 0));
-    if (pw.next_try) text += " " + t("power_next", "", when(pw.next_try));
+    var name = pw.mapping_name || mid;
+    if (pw.state === "in_progress") {   // (a normal two-step reset: its job sends the on)
+      box.appendChild(el("p", "muted", t("power_in_progress", "", name, when(pw.since))));
+      return box;
+    }
+    var text = pw.state === "review" ? t("power_review", "", name, pw.review || "") :
+      t("power_pending", "", name, pw.error || t("power_sending"), String(pw.tries || 0));
+    if (pw.next_try && pw.state !== "review") text += " " + t("power_next", "", when(pw.next_try));
+    if (pw.mapping_gone) text += " " + t("power_gone");
     box.appendChild(el("p", "err", text));
+    if (pw.current_differs) box.appendChild(el("p", "muted", t("power_differs", "", pw.current_differs)));
     if (admin) {
       var res = el("span", "muted");
-      box.appendChild(row(btn(t("power_retry"), "", function () {
+      var acts = [btn(t("power_retry"), "", function () { send({}); })];
+      function send(body) {
         res.textContent = t("loading");
-        api("POST", "/mappings/" + enc(mid) + "/bootenv/power-on").then(function (r) {
+        api("POST", "/mappings/" + enc(mid) + "/bootenv/power-on", body).then(function (r) {
           res.textContent = !r.ok ? why(r) : (r.data.sent ? t("power_sent", "", r.data.status) : r.data.error);
-          if (r.ok && r.data.sent && done) done();
+          if (r.ok && done) done();
         });
-      }), btn(t("power_cancel"), "danger", function () {
+      }
+      if (pw.current_differs && pw.current_target !== undefined) {
+        acts.push(btn(t("power_use_current"), "", function () {
+          if (!window.confirm(t("q_power_use_current", "", pw.target || "?", pw.current_target || "?"))) return;
+          send({use_current: true});
+        }));
+      }
+      acts.push(btn(t("power_cancel"), "danger", function () {
         if (!window.confirm(t("q_power_cancel"))) return;
-        api("DELETE", "/mappings/" + enc(mid) + "/bootenv/power-on").then(function (r) {
+        api("DELETE", "/mappings/" + enc(mid) + "/bootenv/power-on?token=" + enc(pw.token || "")).then(function (r) {
           res.textContent = r.ok ? "" : why(r);
           if (r.ok && done) done();
         });
-      }), res));
+      }));
+      acts.push(res);
+      box.appendChild(row.apply(null, acts));
     }
     return box;
   }

@@ -664,7 +664,10 @@ class Notifier:
         # (a content rule switched off also goes to whoever gets its matches: else its alerts
         # would just stop)
         if not s.enabled or (event not in s.events and not (
-                event == "content_rule_off" and "content_match" in s.events)):
+                event == "content_rule_off" and "content_match" in s.events) and not (
+                # (a board that may be powered off: a safety notice, so it also goes where
+                # a lost serial device is reported — saved event lists predate it)
+                event == "board_power_off" and "device_lost" in s.events)):
             return False
         now = time.monotonic()
         last = self._last.get((event, key))

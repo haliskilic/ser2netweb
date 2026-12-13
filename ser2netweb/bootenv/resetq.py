@@ -15,8 +15,9 @@ first one goes out, so a reset whose power-on request can't be made never powers
 host, port — compared as written: one PDU by name and by address, or over http and https,
 is two targets): first in, first out, but a power-on request goes ahead of the others; at
 most `in_flight` requests at a time to a target (1) and `gap_s` seconds between a request
-to a target and the start and the end of the one before it (1 s; STOP_GAP_S at most while
-the server stops). A request other than a power-on that waited `wait_max_s` (300 s) fails
+to a target and the start and the end of the one before it (1 s). While the server stops,
+only power-on requests go out (stop_mode: the admin's gap when they fit the stop's time,
+else less, at least STOP_GAP_FLOOR_S). A request other than a power-on that waited `wait_max_s` (300 s) fails
 with QueueTimeout (nothing sent); a power-on request is never timed out. The settings are
 an admin's (config.json's bootenv.reset_queue, section.py), read again on every turn.
 Requests to different targets don't wait for each other. A request that was sent is never
@@ -24,10 +25,9 @@ cut off: a stop or a cancellation of the job that waits for it leaves it running
 future: `handle`), its end frees the target's slot, and every request's outcome is audited
 (target, step, status). Command and DTR/RTS resets don't use it.
 
-**Never left off** (power.py): before a two-step reset sends its off request, a record of
-its power-on request is written to PowerOnStore; the on request is queued only once the
-board's own off request has ended, and retried in the background until it is answered or
-an admin cancels it.
+**Never left off** (power.py): before a two-step reset sends its off request, its power-on
+request is pinned in PowerOnStore; it is queued only once the board's own off request has
+ended, and retried in the background until it is answered or an admin cancels it.
 """
 from __future__ import annotations
 
@@ -37,6 +37,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -49,11 +50,11 @@ from typing import Any, Callable, Optional
 from .profile import OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, webhook_body, webhook_url
 
 __all__ = ["OFF_S_DEFAULT", "OFF_S_MAX", "WEBHOOK_MODES", "HookRequest", "PowerOnStore",
-           "QueueTimeout", "ResetQueue", "StoreUnreadable", "build", "outlet_of", "record_of",
-           "send", "settings_of", "target_of"]
+           "QueueStopping", "QueueTimeout", "ResetQueue", "StoreUnreadable", "build",
+           "outlet_of", "record_of", "salvage", "send", "settings_of", "target_of"]
 STEPS = ("single", "off", "on")
 REQUEST_TIMEOUT_S = 10.0
-STOP_GAP_S = 0.2           # a server stop: the gap between requests at most
+STOP_GAP_FLOOR_S = 0.5     # a server stop: the power-on requests' gap when time is short
 QUEUE_DEFAULTS: dict[str, float] = {"in_flight": 1, "gap_s": 1.0, "wait_max_s": 300.0}
 QUEUE_LIMITS: dict[str, tuple[float, float]] = {"in_flight": (1, 16), "gap_s": (0, 60),
                                                 "wait_max_s": (5, 3600)}
@@ -69,6 +70,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class QueueTimeout(Exception):
     """A request waited longer than the queue's wait_max_s (nothing was sent)."""
+
+
+class QueueStopping(QueueTimeout):
+    """ser2netweb is stopping: no request but a power-on one goes out (nothing sent)."""
 
 
 @dataclass
@@ -204,24 +209,32 @@ class ResetQueue:
         self.audit = audit
         self.sender = sender
         self._targets: dict[str, _Target] = {}
-        self.stopping = False   # (a server stop: STOP_GAP_S between requests at most)
+        self.stopping = False   # (a server stop: power-on requests only, stop_gaps)
+        self.stop_gaps: dict[str, float] = {}
 
     def waiting(self) -> dict[str, dict[str, int]]:
         """Per target: requests sent and not answered, requests waiting."""
         return {k: {"running": t.running, "waiting": len(t.waiting)}
                 for k, t in self._targets.items() if t.running or t.waiting}
 
-    def stop_mode(self) -> None:
-        """A server stop: the gap shrinks to STOP_GAP_S (the power-on requests go out
-        before the process ends; they are ahead of the rest anyway)."""
+    def stop_mode(self, counts: dict[str, int], budget: float) -> None:
+        """A server stop: no request but a power-on one goes out any more (QueueStopping);
+        the power-on requests keep the admin's gap when `counts[target]` of them fit
+        `budget` seconds (about 3 s each besides the gap), else the largest gap that fits
+        (at least STOP_GAP_FLOOR_S, or the admin's own when it is smaller)."""
         self.stopping = True
+        gap = float(settings_of(self.settings())["gap_s"])
+        for target, n in counts.items():
+            if n and n * (gap + 3.0) > budget:
+                self.stop_gaps[target] = max(min(gap, STOP_GAP_FLOOR_S), budget / n - 3.0)
         for t in self._targets.values():
             t.poke()
 
-    def _conf(self) -> dict[str, float]:
+    def _conf(self, target: str, priority: bool) -> dict[str, float]:
         conf = settings_of(self.settings())
-        if self.stopping:
-            conf["gap_s"] = min(float(conf["gap_s"]), STOP_GAP_S)
+        if self.stopping and priority:   # (only where they would not fit the stop's time)
+            conf["gap_s"] = min(float(conf["gap_s"]),
+                                self.stop_gaps.get(target, float(conf["gap_s"])))
         return conf
 
     async def run(self, req: HookRequest, *,
@@ -245,7 +258,10 @@ class ResetQueue:
         shown = -1
         try:
             while True:
-                conf = self._conf()
+                if self.stopping and not priority:
+                    raise QueueStopping(f"ser2netweb is stopping: the {req.step} request was "
+                                        "not sent")
+                conf = self._conf(key, priority)
                 ahead = t.running + t.waiting.index(entry)
                 if position is not None and ahead != shown:
                     shown = ahead
@@ -306,53 +322,142 @@ class ResetQueue:
 
 
 class StoreUnreadable(Exception):
-    """power-on.json could not be read (it was moved aside; PowerOnStore.unreadable)."""
+    """power-on.json could not be read (PowerOnStore.unreadable says why)."""
+
+
+BAD_INFIX = ".bad-"          # power-on.json.bad-<time>: a file that could not be parsed
+ACK_SUFFIX = ".acknowledged"  # ... once an admin looked at it
 
 
 class PowerOnStore:
     """The power-on requests of two-step resets not answered yet, per mapping (module
-    docstring): one JSON file. Every change is one read-modify-write under one lock that
-    covers the map in memory and the file's atomic write (tmp, fsync, replace, the folder's
-    fsync), so changes from several threads never lose each other's records. A record
-    holds no URL and no header: the request is made from the current profile when it is
-    sent (power.py). A file that can't be read is moved aside (never overwritten) and
-    `unreadable` says why: an alarm until an admin acknowledges it."""
+    docstring): one JSON file, owner-only (it holds the pinned requests, secret header
+    included: the same trust as config.json's credentials). Every change is one
+    read-modify-write under one lock that covers the map in memory and the file's atomic
+    write (tmp, fsync, replace, the folder's fsync), so changes from several threads never
+    lose each other's records; callers on the event loop run them in a thread.
+
+    A file that can't be *parsed* is moved aside (power-on.json.bad-<time>, never
+    overwritten) and the records that can still be read from it are kept for an admin's
+    review (state "review": never sent by themselves); the alarm (`unreadable`) lasts — also
+    across restarts — while such a file is not acknowledged (acknowledge(): renamed
+    .acknowledged). A file that can't be *read* (permissions, an I/O error, no file handle
+    left) is never moved: the alarm says so, nothing is written over it (`transient`), and
+    reload() tries again."""
 
     def __init__(self, path: Optional[str]) -> None:
         self.path = path
         self._lock = threading.Lock()
         self._items: dict[str, dict[str, Any]] = {}
-        self.unreadable = ""          # why the file could not be read ("" when it could)
+        self.unreadable = ""     # why the alarm is on ("" when it is off)
+        self.transient = False   # the file is there but could not be read: never written
 
+    # ---------------- reading
     def load(self) -> dict[str, dict[str, Any]]:
+        """Read the file (at a start); the alarm from what can't be read or a bad file not
+        acknowledged yet."""
         with self._lock:
             if self.path is None:
                 return copy.deepcopy(self._items)
+            self.transient = False
+            reasons: list[str] = []
             try:
-                with open(self.path, encoding="utf-8") as fh:
-                    data = json.load(fh)
-                if not isinstance(data, dict) or not all(
-                        isinstance(k, str) and isinstance(v, dict) for k, v in data.items()):
-                    raise ValueError("not an object of records")
+                data = self._read(self.path)
             except FileNotFoundError:
                 data = {}
-            except (OSError, ValueError) as e:
-                aside = f"{self.path}.bad-{time.strftime('%Y%m%d-%H%M%S')}"
-                n = 1
-                while os.path.exists(aside):
-                    n += 1
-                    aside = f"{self.path}.bad-{time.strftime('%Y%m%d-%H%M%S')}-{n}"
-                try:
-                    os.replace(self.path, aside)
-                    where = f"moved aside as {os.path.basename(aside)}"
-                except OSError:
-                    where = "left as it is"
-                self.unreadable = f"{os.path.basename(self.path)} could not be read " \
-                                  f"({type(e).__name__}: {str(e)[:120]}; {where})"
+            except OSError as e:   # (EACCES, EIO, EMFILE…: read again, never moved)
+                self.transient = True
+                reasons.append(f"{os.path.basename(self.path)} could not be read "
+                               f"({type(e).__name__}: {e.strerror or e}); it is read again "
+                               "every 30 s and nothing is written over it")
                 data = {}
+            except ValueError as e:
+                aside = self._aside()
+                reasons.append(f"{os.path.basename(self.path)} could not be parsed "
+                               f"({type(e).__name__}: {str(e)[:120]}); moved aside as "
+                               f"{os.path.basename(aside)}")
+                data = {}
+            for bad in self.bad_files():
+                found = salvage(bad)
+                for key, record in found.items():
+                    if key not in data:
+                        data[key] = {**record, "state": "review",
+                                     "review": os.path.basename(bad)}
+                if not any(os.path.basename(bad) in r for r in reasons):
+                    reasons.append(f"{os.path.basename(bad)} (a power-on store that could not "
+                                   f"be parsed) is not acknowledged yet; {len(found)} "
+                                   "record(s) read from it wait for an admin's review")
             self._items = data
+            self.unreadable = "; ".join(reasons)
             return copy.deepcopy(data)
 
+    def reload(self) -> bool:
+        """After a read error: try again; True once it could be read (its records kept,
+        the alarm off unless a bad file is still not acknowledged)."""
+        if not self.transient:
+            return False
+        before = self.get_all_review()
+        self.load()
+        if self.transient:
+            return False
+        with self._lock:
+            for key, record in before.items():
+                self._items.setdefault(key, record)
+        return True
+
+    def get_all_review(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return {k: copy.deepcopy(v) for k, v in self._items.items()
+                    if v.get("state") == "review"}
+
+    @staticmethod
+    def _read(path: str) -> dict[str, dict[str, Any]]:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+        data = json.loads(text)
+        if not isinstance(data, dict) or not all(
+                isinstance(k, str) and isinstance(v, dict) for k, v in data.items()):
+            raise ValueError("not an object of records")
+        return data
+
+    def _aside(self) -> str:
+        path = str(self.path)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        aside = f"{path}{BAD_INFIX}{stamp}"
+        n = 1
+        while os.path.exists(aside) or os.path.exists(aside + ACK_SUFFIX):
+            n += 1
+            aside = f"{path}{BAD_INFIX}{stamp}-{n}"
+        with contextlib.suppress(OSError):
+            os.replace(path, aside)
+        return aside
+
+    def bad_files(self) -> list[str]:
+        """The files moved aside that an admin has not acknowledged yet."""
+        if self.path is None:
+            return []
+        folder, base = os.path.split(self.path)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            return []
+        return [os.path.join(folder, n) for n in names
+                if n.startswith(base + BAD_INFIX) and not n.endswith(ACK_SUFFIX)]
+
+    def acknowledge(self) -> list[str]:
+        """An admin looked at the bad files (and the records under review): they are
+        renamed .acknowledged; the alarm goes off unless the file can't be read at all."""
+        done = []
+        for bad in self.bad_files():
+            with contextlib.suppress(OSError):
+                os.replace(bad, bad + ACK_SUFFIX)
+                done.append(os.path.basename(bad))
+        with self._lock:
+            if not self.transient:
+                self.unreadable = ""
+        return done
+
+    # ---------------- the records
     def get(self, key: str) -> Optional[dict[str, Any]]:
         with self._lock:
             item = self._items.get(key)
@@ -367,7 +472,7 @@ class PowerOnStore:
                ) -> Optional[dict[str, Any]]:
         """`change(record or None)` → the new record (None: removed), written: one
         read-modify-write under the lock. Raises OSError when it can't be written (then
-        nothing changed)."""
+        nothing changed) — always while the file could not be read (transient)."""
         with self._lock:
             old = copy.deepcopy(self._items.get(key))
             new = change(old)
@@ -398,6 +503,9 @@ class PowerOnStore:
     def _write(self, items: dict[str, dict[str, Any]]) -> None:
         if self.path is None:
             return
+        if self.transient:
+            raise OSError("the power-on store could not be read, so nothing is written "
+                          "over it")
         folder = os.path.dirname(self.path)
         os.makedirs(folder, exist_ok=True)
         if not items:
@@ -419,6 +527,34 @@ class PowerOnStore:
                 os.close(dfd)
 
 
+def salvage(path: str) -> dict[str, dict[str, Any]]:
+    """The records that can still be read from a power-on store that could not be parsed
+    (a cut-off write keeps the ones before the cut): each `"<key>": {…}` that decodes to a
+    record with a pinned request."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        return {}
+    try:
+        whole = json.loads(text)
+        if isinstance(whole, dict):
+            return {k: v for k, v in whole.items()
+                    if isinstance(k, str) and isinstance(v, dict) and v.get("request")}
+    except ValueError:
+        pass
+    out: dict[str, dict[str, Any]] = {}
+    decoder = json.JSONDecoder()
+    for m in re.finditer(r'"([A-Za-z0-9_]{1,64})"\s*:\s*\{', text):
+        try:
+            value, _end = decoder.raw_decode(text, m.end() - 1)
+        except ValueError:
+            continue
+        if isinstance(value, dict) and isinstance(value.get("request"), dict):
+            out[m.group(1)] = value
+    return out
+
+
 def outlet_of(reqs: list[HookRequest]) -> str:
     """Which outlet a reset switches: its requests' resolved URLs (a digest: they hold
     secrets). Two mappings whose resets resolve alike switch the same outlet."""
@@ -427,10 +563,13 @@ def outlet_of(reqs: list[HookRequest]) -> str:
 
 
 def record_of(*, mapping: str, mapping_name: str, profile: str, values: dict[str, str],
-              outlet: str, target: str, job: str, by: str) -> dict[str, Any]:
-    """A two-step reset's power-on record, kept before its power-off request goes out
-    (state "armed": its job sends it; "pending": the background does)."""
+              on: HookRequest, outlet: str, job: str, by: str) -> dict[str, Any]:
+    """A two-step reset's power-on record, written before its power-off request goes out
+    (state "armed": its job sends it; "pending": the background does; "review": found in a
+    file that could not be parsed, an admin decides). The power-on request is pinned as it
+    was resolved then (secret header included); the profile is the one the job applied."""
     return {"token": uuid.uuid4().hex, "state": "armed", "mapping": mapping,
             "mapping_name": mapping_name, "profile": profile, "values": dict(values),
-            "outlet": outlet, "target": target, "since": time.time(), "job": job, "by": by,
-            "tries": 0, "error": "", "off_status": None, "next_try": None}
+            "request": on.to_dict(), "outlet": outlet, "target": on.target,
+            "since": time.time(), "job": job, "by": by, "tries": 0, "error": "",
+            "off_status": None, "next_try": None, "current": None}
