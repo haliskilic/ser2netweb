@@ -82,7 +82,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 # asyncio.TaskGroup and exception groups are native on Python 3.11+. On 3.10 we
 # use the pure-Python backports (bundled in vendor/wheels: taskgroup +
@@ -2423,11 +2423,12 @@ class _UdpBridge(asyncio.DatagramProtocol):
         self._target_addrs: set = set()  # where the targets are sent (as the socket needs)
         self._queue: list[tuple[_Sender, bytes]] = []  # (its sender, the datagram)
         self._queued = 0  # bytes waiting: queued, or being written by run()
-        # the traffic history sessions of the senders, by "ip:port" (_Sender), the one
+        # the traffic history sessions of the senders, by their address as the socket
+        # gives it (its "ip:port" label is made once, for a new one: _Sender), the one
         # heard from longest ago first; each ends after UDP_SESSION_IDLE_S without a
         # datagram (the peer timeout, when shorter); the shared one of the senders past
         # UDP_NEW_SESSIONS_PER_S
-        self._senders: collections.OrderedDict[str, _Sender] = collections.OrderedDict()
+        self._senders: collections.OrderedDict[Any, _Sender] = collections.OrderedDict()
         self._many: Optional[_Sender] = None
         self._new_since = 0.0   # the second in which ...
         self._new_count = 0     # ... this many senders got a session of their own
@@ -2520,12 +2521,11 @@ class _UdpBridge(asyncio.DatagramProtocol):
     def _sender(self, addr) -> "_Sender":
         """A datagram's sender (its history session made with its first datagram; past
         UDP_NEW_SESSIONS_PER_S new ones a second, the shared one). O(1) a datagram."""
-        label = _udp_label(addr)
-        sender = self._senders.get(label)
+        sender = self._senders.get(addr)
         now = time.monotonic()
         if sender is not None:
             sender.last = now
-            self._senders.move_to_end(label)
+            self._senders.move_to_end(addr)
             return sender
         r = self.runner
         if now - self._new_since >= 1.0:
@@ -2543,15 +2543,15 @@ class _UdpBridge(asyncio.DatagramProtocol):
         if len(self._senders) >= UDP_SESSIONS_MAX:  # the one quiet the longest makes room
             self._end_sender(next(iter(self._senders)), "too many senders")
         ip = str(addr[0])
-        sender = self._senders[label] = _Sender(Session(
-            r.history, "udp", label,
+        sender = self._senders[addr] = _Sender(Session(
+            r.history, "udp", _udp_label(addr),
             may_write=not r.mapping.network.read_only and r._access.may_write(ip)), now)
         return sender
 
-    def _end_sender(self, label: str, reason: str) -> None:
+    def _end_sender(self, addr: Any, reason: str) -> None:
         """A sender's session ends: at once, or once what it queued is written (its
         counters are right then)."""
-        sender = self._senders.pop(label, None)
+        sender = self._senders.pop(addr, None)
         if sender is None:
             return
         self._let_go(sender, reason)
@@ -2566,10 +2566,10 @@ class _UdpBridge(asyncio.DatagramProtocol):
         now = time.monotonic()
         why = f"no datagram for {fmt_duration(self._idle)}"
         while self._senders:   # (the one heard from longest ago first)
-            label, sender = next(iter(self._senders.items()))
+            addr, sender = next(iter(self._senders.items()))
             if now - sender.last < self._idle:
                 break
-            self._end_sender(label, why)
+            self._end_sender(addr, why)
         many = self._many
         if many is not None and now - many.last >= self._idle:
             self._many = None
@@ -2578,8 +2578,8 @@ class _UdpBridge(asyncio.DatagramProtocol):
     def close_sessions(self, reason: str) -> None:
         """The mapping stops: every sender's session ends (also those of senders let go
         whose datagrams were still queued)."""
-        for label in list(self._senders):
-            self._end_sender(label, reason)
+        for addr in list(self._senders):
+            self._end_sender(addr, reason)
         many, self._many = self._many, None
         if many is not None:
             self._let_go(many, reason)

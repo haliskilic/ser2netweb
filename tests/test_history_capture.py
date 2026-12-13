@@ -582,6 +582,46 @@ async def _wired(a: App, port: int) -> None:
             assert not [e for e in evs if e.is_data and b"secret" in e.payload], evs
             later = [e for e in evs if e.type == R.TO_DEVICE]
             assert [e.data for e in later] == [b"LATER\r\n"] and later[0].sid == after, later
+            # what the Recorder holds goes first before a chain head is taken (the files
+            # have it at once, the Recorder not flushed by the test)
+            await send(b"X-HEAD\r\n")
+            await hist.chain_head(key)
+            with HistoryReader(os.path.join(hist.folder, key)) as reader:
+                assert [e for e in reader.iter_events() if e.type == R.TO_DEVICE
+                        and e.data == b"X-HEAD\r\n"], "the chain head missed what was sent"
+            # a backup restore that turns the history off right after traffic, and on: the
+            # traffic first; history-on the new store's first record; a watcher's session
+            # (the console that only shows what comes) resumed there too, its close says
+            # since when
+            await send(b"BEFORE-RESTORE\r\n")
+            async with hist.changing(user="admin", why="backup x"):
+                async with a.state.edit_config():
+                    a.state.config.history.lines[key] = {"off": True}
+            watcher = capture.Session(capture.line_of(a.state, key), "console",
+                                      "10.0.0.5:1", "op", "operator")
+            assert watcher.sid == 0
+            async with hist.changing(user="admin", why="backup y"):
+                async with a.state.edit_config():
+                    a.state.config.history.lines.pop(key, None)
+            watcher.received(5)
+            await send(b"AFTER-RESTORE\r\n")
+            watcher.close("closed")
+            evs = _wired_events(a, key)
+            rows = [e.data if e.type == R.TO_DEVICE else
+                    ("open", e.attrs.get("kind")) if e.type == R.SESSION_OPEN else
+                    ("close", e.attrs.get("kind"), "resumed_at" in e.attrs)
+                    if e.type == R.SESSION_CLOSE else e.attrs.get("what") for e in evs
+                    if e.type in (R.TO_DEVICE, R.SESSION_OPEN, R.SESSION_CLOSE,
+                                  R.LINE_EVENT)]
+            on = len(rows) - 1 - rows[::-1].index("history-on")
+            assert rows.index(b"BEFORE-RESTORE\r\n") < rows.index("history-off") < on, rows
+            assert [r for r in rows[on + 1:] if isinstance(r, tuple)][:2] == \
+                [("open", "console"), ("open", "raw")] or \
+                [r for r in rows[on + 1:] if isinstance(r, tuple)][:2] == \
+                [("open", "raw"), ("open", "console")], rows[on:]
+            assert all(not isinstance(r, tuple) or r[0] != "open" for r in rows[on - 1:on]), \
+                rows                                       # (nothing of it before)
+            assert ("close", None, True) in rows[on:], rows[on:]   # (resumed_at)
         finally:
             w.close()
             await a.state.supervisor.stop_all()
@@ -623,7 +663,29 @@ async def t_refusal_summary() -> None:
         assert len(refused) == 2 and refused[0].attrs["why"] == "allow-list", refused
         assert refused[1].attrs["held"] == 5 and refused[1].attrs["addresses"] == 1 and \
             refused[1].attrs["why"] == "held back", refused[1].attrs
-        print("refusals: those held back are said when the minute is over  OK")
+        # one address that retries, under the line's cap: its repeats are said on time too
+        hist2 = Hist()
+        try:
+            with mock.patch.object(capture.RefusalLimiter, "PER_MINUTE", 100), \
+                    mock.patch.object(capture.RefusalLimiter, "EVERY_S", 0.3), \
+                    mock.patch.object(capture.RepeatGate, "__init__",
+                                      _gate_every(0.3)):
+                m = mapping(free_port(), allowed_client_ips=["10.9.9.9"])
+                async with running(m, device, hist2) as runner:
+                    for _ in range(6):
+                        r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
+                        await until_closed(r)
+                        w.close()
+                    await asyncio.sleep(0.5)
+                    evs = hist2.events()
+            refused = line_events(evs, "refused")
+            assert len(refused) == 2 and refused[1].attrs.get("repeated") == 5 and \
+                refused[1].attrs.get("repeats") == {"127.0.0.1 allow-list": 5}, \
+                [e.attrs for e in refused]
+        finally:
+            hist2.close()
+        print("refusals: those held back, by the line's cap and per address, are said when "
+              "the minute is over  OK")
     finally:
         await device.close()
         hist.close()
@@ -648,6 +710,18 @@ async def t_udp_many() -> None:
             await until(lambda: len(device.heard) == 5 * n)
             udp = runner._udp
             assert len(udp._senders) <= bridge.UDP_NEW_SESSIONS_PER_S * 2, len(udp._senders)
+            # a known sender's datagrams make no label (an address parse) each
+            labels = []
+            real_label = bridge._udp_label
+
+            def counted(addr):
+                labels.append(addr)
+                return real_label(addr)
+            with mock.patch.object(bridge, "_udp_label", counted):
+                for _ in range(50):
+                    socks[0].sendto(b"k", ("127.0.0.1", port))
+                await until(lambda: len(device.heard) == 5 * n + 50)
+            assert len(labels) <= 1, len(labels)   # (the peer changing to it: once)
             for s in socks:
                 s.close()
         evs = hist.events()
@@ -659,7 +733,8 @@ async def t_udp_many() -> None:
         closed = {e.sid: e.attrs for e in of(evs, R.SESSION_CLOSE)}
         assert closed[many[0].sid]["datagrams"] == n - len(own), closed[many[0].sid]
         got = b"".join(e.data for e in evs if e.type == R.TO_DEVICE)
-        assert sorted(got.split(b";")[:-1]) == [b"d%03d" % i for i in range(n)], got
+        assert sorted(got.replace(b"k", b"").split(b";")[:-1]) == \
+            [b"d%03d" % i for i in range(n)], got
         print("udp: new senders past the rate share one session (counted), all recorded  OK")
     finally:
         await device.close()
@@ -691,6 +766,17 @@ def t_batch_near_budget() -> None:
         print("capture stopgap: near the budget only what does not fit is lost  OK")
     finally:
         hist.close()
+
+
+def _gate_every(every_s: float):
+    """RepeatGate.__init__ with its interval set (the runners make theirs with the
+    limiter's)."""
+    real = capture.RepeatGate.__init__
+
+    def init(self, *_a, **kw):
+        kw.pop("every_s", None)
+        real(self, every_s, **kw)
+    return init
 
 
 def t_refusal_limit() -> None:

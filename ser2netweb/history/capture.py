@@ -372,11 +372,13 @@ class Session:
     Its session id is that of the line's store at hand: opened when the party comes if the
     line has a store then, else (no store yet: the history turned on later, a slow start;
     or the store was replaced since: the history off and on again) with the first record
-    it is asked for (`sid`), with its attributes and resumed=true. So what a party sends
-    is never recorded as session 0, ser2netweb's own."""
+    it is asked for (`sid`, also for what it only received: a watcher), with its
+    attributes and resumed=true. So what a party sends is never recorded as session 0,
+    ser2netweb's own. The close of a resumed session has `resumed_at` (wall-clock ns): its
+    counters count from the connection's start, its records from then."""
 
     __slots__ = ("line", "kind", "peer", "user", "role", "attrs", "bytes_in", "bytes_out",
-                 "closed", "_sid", "_store", "_tries")
+                 "closed", "_sid", "_store", "_tries", "_resumed_at")
 
     def __init__(self, line: Any, kind: str, peer: str = "", user: str = "",
                  role: str = "", **attrs: Any) -> None:
@@ -388,6 +390,7 @@ class Session:
         self._sid = 0
         self._store: Any = None
         self._tries = 0
+        self._resumed_at = 0
         self._open()
 
     def _open(self) -> None:
@@ -397,6 +400,7 @@ class Session:
             self._sid = 0
         else:
             extra: dict[str, Any] = {"resumed": True} if self._tries else {}
+            self._resumed_at = time.time_ns() if self._tries else 0
             if not isinstance(self.line, Recorder):   # (a Recorder adds them itself)
                 extra.update(actor_fields(self.user))
             self._sid = self.line.open_session(self.kind, self.peer, self.user, self.role,
@@ -416,7 +420,11 @@ class Session:
         self.line.to_device(self.sid, data, **meta)
 
     def received(self, n: int) -> None:
+        """What the session got (counted; a watcher's session is opened in a store that
+        came since, as a sender's is)."""
         self.bytes_out += n
+        if not self.closed and getattr(self.line, "store", None) is not self._store:
+            self._open()
 
     def event(self, what: str, user: str = "", **details: Any) -> None:
         self.line.event(what, user, self.sid, **details)
@@ -428,8 +436,10 @@ class Session:
             return
         self.closed = True
         if self._sid and getattr(self.line, "store", None) is self._store:
-            self.line.close_session(self._sid, reason, **(counters or {
-                "bytes_in": self.bytes_in, "bytes_out": self.bytes_out}))
+            given = dict(counters or {"bytes_in": self.bytes_in, "bytes_out": self.bytes_out})
+            if self._resumed_at:
+                given["resumed_at"] = self._resumed_at
+            self.line.close_session(self._sid, reason, **given)
 
 
 class RepeatGate:
@@ -454,6 +464,14 @@ class RepeatGate:
         self._seen[key] = [now, 0]
         return held
 
+    def take_held(self) -> list[tuple[Any, int]]:
+        """The keys held back since they were last let through, with how many (most
+        first); counted as said."""
+        out = [(k, e[1]) for k, e in self._seen.items() if e[1]]
+        for k, _n in out:
+            self._seen[k][1] = 0
+        return sorted(out, key=lambda kn: -kn[1])
+
 
 class RefusalLimiter:
     """The refusals of one line (connections, datagrams, writes turned away), as LINE_EVENTs:
@@ -465,12 +483,15 @@ class RefusalLimiter:
     (repeated: held back for its key; held / addresses: held back by the line's cap).
 
     `summary(details)`: called when the minute in which some were held back is over and no
-    refusal has said so since (a scan that stopped): what to record then (held, addresses;
-    on the event loop of the refusals, when they came on one)."""
+    refusal has said so since (a scan that stopped; one address that stopped retrying):
+    what to record then (held, addresses: by the line's cap; repeated: by the per-address
+    gate in all, repeats: the REPEATS_SHOWN keys held most, "ip why" -> count; on the event
+    loop of the refusals, when they came on one)."""
 
     PER_MINUTE = 20
     EVERY_S = 60.0
     ADDRESSES_MAX = 4096    # distinct addresses counted while held back
+    REPEATS_SHOWN = 10
 
     def __init__(self, per_minute: Optional[int] = None, every_s: Optional[float] = None,
                  summary: Optional[Any] = None) -> None:
@@ -493,14 +514,11 @@ class RefusalLimiter:
             self._held += 1
             if len(self._addresses) < self.ADDRESSES_MAX:
                 self._addresses.add(key[0] if isinstance(key, tuple) else key)
-            if self._summary is not None and self._timer is None:
-                loop = asyncio_running_loop()
-                if loop is not None:
-                    self._timer = loop.call_later(
-                        max(0.0, self._window + self._every - now) + 0.01, self._say)
+            self._arm(now)
             return None
         repeated = self.gate(key)
         if repeated is None:
+            self._arm(now)
             return None
         self._used += 1
         out: dict[str, int] = {"repeated": repeated} if repeated else {}
@@ -514,11 +532,26 @@ class RefusalLimiter:
         self._addresses.clear()
         return out
 
+    def _arm(self, now: float) -> None:
+        if self._summary is not None and self._timer is None:
+            loop = asyncio_running_loop()
+            if loop is not None:
+                self._timer = loop.call_later(
+                    max(0.0, self._window + self._every - now) + 0.01, self._say)
+
     def _say(self) -> None:
         """The minute is over: what was held back since the last record is recorded."""
         self._timer = None
-        if self._held and self._summary is not None:
-            details = self._take_held()
+        if self._summary is None:
+            return
+        details: dict[str, Any] = self._take_held() if self._held else {}
+        repeats = self.gate.take_held()
+        if repeats:
+            details["repeated"] = sum(n for _k, n in repeats)
+            details["repeats"] = {
+                " ".join(str(p) for p in k) if isinstance(k, tuple) else str(k): n
+                for k, n in repeats[:self.REPEATS_SHOWN]}
+        if details:
             try:
                 self._summary(details)
             except Exception:  # (a line that is gone: nothing to record into)
