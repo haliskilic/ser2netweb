@@ -1616,12 +1616,12 @@ paylaşır.
   - `POST /api/v1/history/m-<id>/replay`, gövde `{"from": …, "to": …, "session": 3,
     "mode": "timed", "speed": 1, "loop": false, "port": 0, "idle_s": 600, "max_s": 3600}`
     (hepsi isteğe bağlı; zamanlar RFC 3339 ya da epoch ns; `mode` `timed` ya da `reply`;
-    bir yönetici anahtarı `"bind"` ve `"allowed"` ekleyebilir): 201 iş, `port` ve `address`
-    ile; 400 geçersiz, 403 yönetici anahtarı olmadan `bind`, 404 böyle bir eşleme yok, 409
-    `busy`, `empty` (orada oynatılacak bir şey yok), `port`;
-  - `GET /api/v1/jobs` (`?line=m-<id>`): çalışan ve biten son 50 oynatma (izleyici anahtarı
-    port ve adres almaz); `GET /api/v1/jobs/{id}`: biri, her istemcinin ilerlemesiyle;
-    `DELETE /api/v1/jobs/{id}`: durdurur.
+    bir yönetici anahtarı `"bind"` ve `"allowed"` ekleyebilir): 201 oynatma, `port` ve
+    `address` ile; 400 geçersiz, 403 yönetici anahtarı olmadan `bind`, 404 böyle bir eşleme
+    yok, 409 `busy`, `empty` (orada oynatılacak bir şey yok), `port`;
+  - `GET /api/v1/replays` (`?line=m-<id>`): çalışan ve biten son 50 oynatma (izleyici
+    anahtarı port ve adres almaz); `GET /api/v1/replays/{id}`: biri, her istemcinin
+    ilerlemesiyle; `POST /api/v1/replays/{id}/stop`: durdurur.
 - **Kayıt:** denetim kaydında `replay_start` (adresiyle), `replay_stop` (kullanıcıyla) ve
   `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti); hattın kendi
   geçmişinde port, adresi ve istemcilerin adresleri olmadan `replay-start`, `replay-client`,
@@ -2166,12 +2166,13 @@ duruyor"). Durdurmanın geri kalanıyla yan yana sürerler — saveenv yanıtın
 önce onu alır (en fazla 30 sn; o zamana kadar yanıt vermeyen bir saveenv işiyle birlikte
 kesilir ve kartı işaretli kalır), sonra işler, eşlemeler ve portlar durur — ve o zamana kadar
 yanıtlanmayanlar en sonda son bir bekleme alır: PDU başına her biri için yaklaşık 3 sn ve
-yöneticinin aralığı, artı 10 sn, en fazla 2 dakika. Buna sığıyorlarsa yöneticinin aralığını,
+yöneticinin aralığı, artı 10 sn, en fazla 110 sn. Buna sığıyorlarsa yöneticinin aralığını,
 sığmıyorlarsa daha kısasını (en az 0,5 sn) kullanırlar. İki bekleme de durdurmanın geri
 kalanının 20 sn'sinin üstüne eklenir (ondan önce 5 sn HTTP durdurması), böylece hiçbiri onu
 kısaltmaz; bu, birkaç düzine kart için yeterli süredir. Gelen systemd unit'leri
 `TimeoutStopSec=180`, `docker-compose.yml` ise `stop_grace_period: 180s` (`docker run
---stop-timeout 180`) ayarlar ve iki beklemeyi de karşılar; Windows, durdurma ilerlediğini
+--stop-timeout 180`) ayarlar ve iki beklemeyi de, trafik geçmişinin kendi 4 sn'siyle birlikte
+11 sn payla (en fazla 169 sn) karşılar; Windows, durdurma ilerlediğini
 bildirdikçe bekler. Durdurmayı daha erken öldüren bir servis yöneticisi (systemd'nin
 varsayılan 90 sn'si, Docker'ın 10 sn'si) kalanları diskte bırakır. Yanıtlanmayan her şey
 diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş çalışmadan önce
@@ -2443,7 +2444,8 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
   **veri** ve yönü (cihaza: gönderen oturumla; cihazdan: her istemciye ya da Modbus ağ
   geçidinin yanıtları gibi birine); alınan her **CAN çerçevesi** ve gönderilen her biri
   oturumu ve sonucuyla; **hat olayları**; **boşluklar** (kaydedilemeyen trafik ve nedeni) ve
-  sistem saatinin sıçramaları. Oturum numaraları yeniden başlatmalarda sürer; #0 oturumu
+  sistem saatinin sıçramaları (Linux'ta ser2netweb dururken yapılanlar da: aynı açılışta bir
+  sonraki başlangıç bulur). Oturum numaraları yeniden başlatmalarda sürer; #0 oturumu
   cihaz tarafıdır.
 - **Diskte:** `data/history/<hat>/` (`m-<eşleme kimliği>`, `c-<hat kimliği>`): bağımsız
   sıkıştırılmış bloklardan oluşan, zaman dizinli 4 MB'lık segmentler ve `manifest.json`.

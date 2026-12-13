@@ -64,7 +64,7 @@ from .pool import WriterPool
 from .reader import (HistoryReader, anchor_text, anchors_digest_text, anchors_log,
                      chained_lines, line_hash, parse_anchors_digest, reset_text, write_archive)
 from .segment import read_manifest, while_busy, write_manifest
-from .store import HistoryStore
+from .store import HistoryStore, _fsync_dir
 
 MB = 1024 * 1024
 SYNC_S = 2.0
@@ -460,8 +460,12 @@ class HistoryManager:
 
     def _rewrite_anchors(self, what: str) -> None:
         """(under _anchors_lock) anchors.log written anew: the newest head of each line, a
-        chain from the start; beside it first, recorded, then renamed over it (a start after
-        a stop in between finishes the rename). Raises OSError."""
+        chain from the start; beside it first (anchors.log.new, its name synced too), then
+        recorded (the audit log synced), then renamed over it and the folder synced. A power
+        cut at any point leaves a pair that agrees: before the record, the old file and its
+        record (the .new is not looked at); after it, the .new and its record, and the next
+        start finishes the rename (_read_anchors). Renaming before the record would leave
+        the new file with the old record: a false anchors_problem. Raises OSError."""
         path = self._anchors_path()
         os.makedirs(self.folder, mode=0o700, exist_ok=True)
         heads = [anchor_text(h) for _k, h in sorted(self._anchors.items())]
@@ -471,9 +475,14 @@ class HistoryManager:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
+        _fsync_dir(self.folder)   # (the .new is there before the record says so)
         self._log_state = (len(heads), last, len(data))
         self._audit_anchors(what)
+        with contextlib.suppress(OSError):   # (the record is on disk before the rename)
+            with open(self.state.audit_path, "ab") as fh:
+                os.fsync(fh.fileno())
         while_busy(os.replace, path + ".new", path)
+        _fsync_dir(self.folder)
 
     def _audit_anchors(self, what: str) -> None:
         state = self._log_state

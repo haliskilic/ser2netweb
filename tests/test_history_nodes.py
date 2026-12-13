@@ -372,6 +372,14 @@ def test_openapi_and_scope():
     assert auth.scopes_allow(("fleet-monitor", "history-read"), "GET", "/api/v1/status")
     assert auth.scopes_allow(("fleet-monitor", "history-read"), "GET", "/api/v1/history")
     assert not auth.scopes_allow(("fleet-monitor", "history-read"), "GET", "/api/v1/mappings")
+    # the replays of the history (/api/v1/replays, 3.6.0) are no scope's, alone or together:
+    # their port gives the recorded traffic to whoever connects (operator and admin tokens)
+    every = tuple(auth.SCOPE_LABELS)
+    for method, path in (("GET", "/api/v1/replays"), ("GET", "/api/v1/replays/r1"),
+                         ("POST", "/api/v1/replays/r1/stop"),
+                         ("POST", f"/api/v1/history/{K}/replay")):
+        assert not auth.scopes_allow(every, method, path), (method, path)
+        assert not any(allow(s, method, path) for s in every), (method, path)
     print("OpenAPI describes every call of the other nodes' history and the tokens with "
           "scopes; /info: history-fleet; History: read reaches those reading calls only  OK")
 

@@ -1559,12 +1559,12 @@ once, and their indexes and what they keep in memory share 64 MB.
   - `POST /api/v1/history/m-<id>/replay`, body `{"from": …, "to": …, "session": 3,
     "mode": "timed", "speed": 1, "loop": false, "port": 0, "idle_s": 600, "max_s": 3600}`
     (all optional; times in RFC 3339 or epoch ns; `mode` `timed` or `reply`; an admin
-    token may add `"bind"` and `"allowed"`): 201 the job, with its `port` and `address`;
-    400 invalid, 403 `bind` without an admin token, 404 no such mapping, 409 `busy`,
-    `empty` (nothing to replay there), `port`;
-  - `GET /api/v1/jobs` (`?line=m-<id>`): the replays running and the last 50 ended (a viewer
-    token gets no port or address); `GET /api/v1/jobs/{id}`: one, with each client's
-    progress; `DELETE /api/v1/jobs/{id}`: stop it.
+    token may add `"bind"` and `"allowed"`): 201 the replay, with its `port` and
+    `address`; 400 invalid, 403 `bind` without an admin token, 404 no such mapping, 409
+    `busy`, `empty` (nothing to replay there), `port`;
+  - `GET /api/v1/replays` (`?line=m-<id>`): the replays running and the last 50 ended (a
+    viewer token gets no port or address); `GET /api/v1/replays/{id}`: one, with each
+    client's progress; `POST /api/v1/replays/{id}/stop`: stop it.
 - **Recorded:** `replay_start` (with the address), `replay_stop` (by the user) and
   `replay_end` (idle, time limit, the mapping deleted or changed) in the audit log;
   `replay-start`, `replay-client`, `replay-end` in the line's own history, without the port,
@@ -2098,12 +2098,13 @@ fails cleanly: "ser2netweb is stopping"). They go on beside the rest of the stop
 that wait for saveenv's answer get it first (at most 30 s; one that has not answered by
 then is cut off with its job, and its board stays marked), then the jobs, the mappings and
 the ports stop — and the ones not answered by then get a last wait at the very end: per
-PDU about 3 s and the admin's gap each, plus 10 s, at most 2 minutes. They keep the admin's
+PDU about 3 s and the admin's gap each, plus 10 s, at most 110 s. They keep the admin's
 gap when they fit that and a shorter one (at least 0.5 s) when they don't. Both waits come
 on top of the 20 s the rest of the stop has (5 s of HTTP stop before it), so neither cuts
 it short; that is time enough for several dozen boards. The shipped systemd units set
 `TimeoutStopSec=180` and `docker-compose.yml` `stop_grace_period: 180s` (`docker run
---stop-timeout 180`), which cover both waits; Windows waits as long as the stop reports
+--stop-timeout 180`), which cover both waits and the traffic history's own 4 s with 11 s to
+spare (169 s at most); Windows waits as long as the stop reports
 progress. A service manager that kills the stop sooner (systemd's default 90 s, Docker's
 10 s) leaves the rest on disk. Whatever is not answered stays on disk and goes first at the
 next start, before any job runs on its mapping. A `power-on.json` that can't be **parsed**
@@ -2362,8 +2363,9 @@ timed captures and CAN recordings, which stay as they are.
   direction (to the device with the session that sent it, from the device to every client
   or, as the Modbus gateway's replies, to one); every **CAN frame** received, and each one
   sent with its session and result; **line events**; **gaps** (traffic that could not be
-  recorded, and why) and steps of the system clock. Session numbers go on across restarts;
-  session #0 is the device side.
+  recorded, and why) and steps of the system clock (on Linux also one made while
+  ser2netweb was stopped, found at the next start within the same boot). Session numbers
+  go on across restarts; session #0 is the device side.
 - **On disk:** `data/history/<line>/` (`m-<mapping id>`, `c-<bus id>`): segments of 4 MB of
   independently compressed blocks with a time index, and `manifest.json`. Writing never holds
   up the traffic: it is queued, and what does not fit (a disk far too slow) becomes a gap

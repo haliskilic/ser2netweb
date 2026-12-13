@@ -836,7 +836,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
-        # a mapping's traffic history replayed as a virtual device, its jobs (routes/replay.py)
+        # a mapping's traffic history replayed as a virtual device, /replays (routes/replay.py)
         *replay_routes.api_routes(state),
         # the traffic history's archive destinations (routes/archive.py; before the
         # history's /history/{key})
@@ -1521,6 +1521,8 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "updates page's /fleet/... calls, tokens with a "
                                             "scope, `ring` in GET /updates in every mode, "
                                             "`name`, `id` and `caller` here, "
+                                            "`history-replay` (1.10.0): POST "
+                                            "/history/{key}/replay and /replays, "
                                             "`traffic-history` (1.10.0): the /history/... "
                                             "calls and the token scope History: read, "
                                             "`history-archive` (1.10.0): the "

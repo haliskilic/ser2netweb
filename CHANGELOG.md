@@ -280,7 +280,8 @@ one without a fleet scope stops working there - none gets more than it had.
   units — also the packages', the NixOS module's and the snap's — set `TimeoutStopSec=180`
   (systemd's default is 90 s). A stop is still done in seconds; it takes longer only while a
   bootloader job waits for saveenv's answer (up to 30 s) or power-on requests of two-step
-  webhook resets are still unanswered (up to 2 minutes, at its very end). An existing compose
+  webhook resets are still unanswered (up to 110 s, at its very end; was 2 minutes, so the
+  longest stop, 169 s with the traffic history's close, stays 11 s under it). An existing compose
   file or `docker run` keeps its 30 s until it is changed: power-on requests cut off then are
   sent first at the next start.
 

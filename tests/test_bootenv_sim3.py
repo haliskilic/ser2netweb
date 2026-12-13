@@ -229,7 +229,7 @@ def test_final_check():
         finally:
             servicemod.STOP_SAVE_S = keep
             bootenv._saving.pop("df", None)
-        assert bootenv.save_wait_budget() == 0 and powermod.STOP_MAX_S == 120
+        assert bootenv.save_wait_budget() == 0 and powermod.STOP_MAX_S == 110
     print("final check: an unknown save keeps its RAM copy (no reset until acknowledged, the "
           "retry stores it), quiet media, a failure text over the return code, marks cleared "
           "only by the same board, a stop while saveenv is typed, last writers across a "

@@ -82,7 +82,7 @@ RETRY_MAX_S = 300.0
 # answered by the end get a last wait (stop_budget): per PDU a request (about 3 s) and the
 # admin's gap each, plus STOP_MIN_S, at most STOP_MAX_S
 STOP_MIN_S = 10.0
-STOP_MAX_S = 120.0
+STOP_MAX_S = 110.0         # (runtime: the longest stop stays 10 s under the 180 s)
 OUTLET_WAIT_S = 60.0       # a background try waits this long at most for its outlet
 STOP_RETRY_S = 1.0         # ... retrying a failed one this often meanwhile
 REREAD_S = 30.0            # a store that could not be read is read again this often

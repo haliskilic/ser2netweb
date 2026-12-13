@@ -1,8 +1,9 @@
 """Replay of a mapping's traffic history as a virtual device (#205; engine/replay.py).
 
 REST API (feature `history-replay`): POST /api/v1/history/{key}/replay starts one (an
-operator or admin token), the jobs it makes are under /api/v1/jobs (GET the list or one,
-DELETE stops one; the collection other jobs share later: "kind" tells them apart).
+operator or admin token); the replays are under /api/v1/replays (GET the list or one;
+POST /api/v1/replays/{jid}/stop stops one, the same call as the console's and the
+bootloader environment's jobs and a CAN bus's replays).
 
 For the web UI, a self-contained piece the History tab includes (hx-get, hx-trigger load):
   GET  /api/history/{key}/replay     the Replay box: the form (operators and admins; a
@@ -164,16 +165,14 @@ def api_routes(state: AppState) -> list[Route]:
         except ReplayRefused as e:
             return JSONResponse({"error": e.code, "detail": str(e)}, status_code=_status(e))
         return JSONResponse(job.to_dict(), status_code=201,
-                            headers={"Location": f"{API_PREFIX}/jobs/{job.id}"})
+                            headers={"Location": f"{API_PREFIX}/replays/{job.id}"})
 
-    async def jobs(request: Request) -> Response:
-        kind, line = request.query_params.get("kind"), request.query_params.get("line")
-        if kind not in (None, "", "replay"):
-            return JSONResponse({"jobs": []})
-        return JSONResponse({"jobs": state.replays.list(line or None,
-                                                        content=_operator(request, state))})
+    async def replays(request: Request) -> Response:
+        line = request.query_params.get("line")
+        return JSONResponse({"replays": state.replays.list(line or None,
+                                                           content=_operator(request, state))})
 
-    async def job(request: Request) -> Response:
+    async def replay(request: Request) -> Response:
         found = state.replays.get(request.path_params["jid"])
         if found is None:
             return JSONResponse({"error": "not_found"}, status_code=404)
@@ -189,17 +188,17 @@ def api_routes(state: AppState) -> list[Route]:
     return [
         Route(f"{API_PREFIX}/history/{{key}}/replay", start, methods=["POST"],
               max_body_size=64 * 1024),
-        Route(f"{API_PREFIX}/jobs", jobs, methods=["GET"]),
-        Route(f"{API_PREFIX}/jobs/{{jid}}", job, methods=["GET"]),
-        Route(f"{API_PREFIX}/jobs/{{jid}}", stop, methods=["DELETE"]),
+        Route(f"{API_PREFIX}/replays", replays, methods=["GET"]),
+        Route(f"{API_PREFIX}/replays/{{jid}}", replay, methods=["GET"]),
+        Route(f"{API_PREFIX}/replays/{{jid}}/stop", stop, methods=["POST"]),
     ]
 
 
 def openapi_schemas() -> dict[str, Any]:
-    job = {
+    replay = {
         "type": "object",
-        "description": "A job (feature `history-replay`): a replay of a mapping's traffic "
-                       "history as a virtual device (kind replay).",
+        "description": "A replay (feature `history-replay`) of a mapping's traffic history "
+                       "as a virtual device (kind replay).",
         "properties": {
             "id": {"type": "string"}, "kind": {"type": "string", "enum": ["replay"]},
             "line": {"type": "string", "description": "m-<mapping id>"},
@@ -232,9 +231,9 @@ def openapi_schemas() -> dict[str, Any]:
             "recorded": {"type": "object"},
             "progress": {"type": "number", "nullable": True},
         }}
-    return {"Job": job,
-            "Jobs": {"type": "object", "properties": {"jobs": {
-                "type": "array", "items": {"$ref": "#/components/schemas/Job"}}}}}
+    return {"Replay": replay,
+            "Replays": {"type": "object", "properties": {"replays": {
+                "type": "array", "items": {"$ref": "#/components/schemas/Replay"}}}}}
 
 
 def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
@@ -260,7 +259,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     return {
         "/history/{key}/replay": {"parameters": [key], "post": op(
             "Replay a range or a session of a mapping's history as a virtual device",
-            ("201", "Job", "the job"), "BadRequest", "NotFound", "Conflict", write=True,
+            ("201", "Replay", "the replay"), "BadRequest", "NotFound", "Conflict",
+            write=True,
             body=body,
             description="A temporary TCP port (bound as the mapping's listener, its "
                         "allowed client IPs, at most 24 h, closed when idle) where "
@@ -270,16 +270,15 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "serial pair) and a deleted mapping's history replay on 127.0.0.1 "
                         "only, unless an admin gives `bind` and `allowed`. 403 forbidden "
                         "(bind without an admin token); 409 busy, empty, port.")},
-        "/jobs": {"get": op("The jobs (replays): running and recent", ("200", "Jobs", "the "
-                                                                                 "jobs"),
-                            parameters=[{"name": "kind", "in": "query", "required": False,
-                                         "schema": {"type": "string"}},
-                                        {"name": "line", "in": "query", "required": False,
-                                         "schema": {"type": "string"}}])},
-        "/jobs/{jid}": {"parameters": [jid],
-                        "get": op("A job", ("200", "Job", "the job"), "NotFound"),
-                        "delete": op("Stop a job", ("200", "Job", "the job"), "NotFound",
-                                     write=True)},
+        "/replays": {"get": op(
+            "The replays of the traffic history: running and the last 50 ended",
+            ("200", "Replays", "the replays, newest first"),
+            parameters=[{"name": "line", "in": "query", "required": False,
+                         "schema": {"type": "string"}, "description": "m-<mapping id>"}])},
+        "/replays/{jid}": {"parameters": [jid],
+                           "get": op("A replay", ("200", "Replay", "the replay"), "NotFound")},
+        "/replays/{jid}/stop": {"parameters": [jid], "post": op(
+            "Stop a replay", ("200", "Replay", "the replay"), "NotFound", write=True)},
     }
 
 

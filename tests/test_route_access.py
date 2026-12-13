@@ -224,11 +224,11 @@ ROUTES = {
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
     # ---- routes/replay.py: a mapping's traffic history replayed as a virtual device, and
-    #      the jobs (an operator token starts and stops one; any token lists them)
+    #      the replays (an operator token starts and stops one; any token lists them)
     ("POST", "/api/v1/history/{key}/replay"): (TOKEN_WRITE, NONE),
-    ("GET", "/api/v1/jobs"): (TOKEN_READ, NONE),
-    ("GET", "/api/v1/jobs/{jid}"): (TOKEN_READ, NONE),
-    ("DELETE", "/api/v1/jobs/{jid}"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/replays"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/replays/{jid}"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/replays/{jid}/stop"): (TOKEN_WRITE, NONE),
     # this node's tokens with scopes, their scopes changed in place (an admin's token)
     ("GET", "/api/v1/scoped-tokens"): (TOKEN_ADMIN_READ, NONE),
     ("PATCH", "/api/v1/scoped-tokens/{tid}"): (TOKEN_NONE, NONE),   # (credentials: a session)

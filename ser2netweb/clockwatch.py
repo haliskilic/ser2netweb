@@ -78,6 +78,23 @@ def steady() -> float:
     return float(_read_reference())
 
 
+_boot: Optional[str] = None
+
+
+def boot_id() -> str:
+    """This boot's id where the system tells it (Linux: /proc/sys/kernel/random/boot_id),
+    else "". steady() counts from the boot, so two of its readings compare only when they
+    were taken in the same boot (the traffic history across a restart)."""
+    global _boot
+    if _boot is None:
+        try:
+            with open("/proc/sys/kernel/random/boot_id", encoding="ascii") as fh:
+                _boot = fh.read(64).strip()
+        except (OSError, ValueError):
+            _boot = ""
+    return _boot
+
+
 def describe(step: float, now: float) -> str:
     """'set forward by 3600.0 s (it now reads 2026-11-13 13:00:00+03:00)' (English: the
     log, the audit log, the trace note and the notification)."""
