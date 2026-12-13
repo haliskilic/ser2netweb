@@ -112,8 +112,9 @@ _SAVE_DEFAULTS = re.compile(r"(?i)using default environment")
 _SAVE_DONE = re.compile(r"(?i)\b(?:OK|done)\.?$")
 # (before 2018.03: the last line of a NOR flash's or a redundant SPI flash's save, or a
 # medium that prints nothing at all)
-_SAVE_QUIET = re.compile(r"(?i)^(?:(?:Un-)?Protected \d+ sectors?|Valid environment: \d+|"
-                         r"Saving Environment to [^.\n]*\.\.\.)$")
+# (an answer with nothing after "Saving Environment to ..." — a 2016 EEPROM, NVRAM or
+# DataFlash prints nothing on failure either — proves nothing: "unknown" without the nonce)
+_SAVE_QUIET = re.compile(r"(?i)^(?:(?:Un-)?Protected \d+ sectors?|Valid environment: \d+)$")
 _SAVE_NOISE = re.compile(r"(?i)^(?:Skipping bad block|Erasing at 0x)")
 _VERSION = re.compile(r"U-Boot(?: SPL)?\s+(\d{4})\.(\d{2})[^\r\n]*")
 _HELP_LINE = re.compile(r"(?m)^\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*-\s")
@@ -200,7 +201,8 @@ class Console:
         self.default_env_seen = False   # the last reset's boot: "using default environment"
         self.was_reset = False          # this job reset the board (its RAM is the stored one)
         self.ram_replaced = False       # saveenv's answer: U-Boot set its default environment
-        self.save_mark = -1             # inbox position before the saveenv line
+        self.save_mark = -1             # inbox position before the saveenv line, once sent
+        self.save_line = -1             # the same, from its first character on
         self.save_nonce = ""
         self.encoding = encoding
         self.custom = custom
@@ -297,15 +299,19 @@ class Console:
         return inbox.since(start)
 
     async def cmd(self, line: str, timeout: Optional[float] = None, *, echo: Optional[bool] = None,
-                  errors: bool = True, secret: bool = False) -> str:
+                  errors: bool = True, secret: bool = False,
+                  sent: Optional[Callable[[], None]] = None) -> str:
         """Send a command line and wait for the prompt; its output (the echo and the
-        prompt left out). U-Boot's error texts fail it (StepFailed "device")."""
+        prompt left out). U-Boot's error texts fail it (StepFailed "device"). `sent()` is
+        called once the line's end went out (the board runs it from then on)."""
         self._cap, self._capped = [], 0
         try:
             if echo is None:   # (a shell's line editor wraps a long line's echo)
                 echo = self.mode != "linux" and bool(self.o.get("echo", True))
             await self.s.send_line(line, self.eol, encoding=self.encoding, secret=secret,
                                    echo=echo)
+            if sent is not None:
+                sent()
             await self.wait_prompt(timeout or self.timeout)
             text = "".join(self._cap)
         finally:
@@ -388,6 +394,17 @@ class Console:
         await self.quiet(0.3, 2.0)
         if not await self.find_prompt():
             raise StepFailed("prompt", "no prompt after Ctrl-C")
+
+    async def save_entered(self) -> bool:
+        """After a stop while the saveenv line was sent: did its end reach the board (its
+        echo ends in a line break, or more came) — saveenv runs — or was it cut off while
+        typed (nothing runs; the caller clears the half line)?"""
+        if self.save_mark >= 0:
+            return True
+        if self.save_line < 0:
+            return False
+        seen = _norm(await self.quiet(QUIET_S, 2.0, self.save_line))
+        return "\n" in seen
 
     async def _poke(self) -> str:
         """Ctrl-U (kill line), then a blank line: U-Boot runs an empty command (which also
@@ -477,13 +494,16 @@ class Console:
                       "storage could not be read): its stored environment was not loaded")
 
     async def reset_board(self) -> None:
-        """Reset the board the profile's way (at a U-Boot prompt without a reset in the
-        profile: its reset command)."""
+        """Reset the board the profile's way: its reset command, a DTR/RTS pulse or a
+        webhook — never without one (the default "none": an admin sets it)."""
         r = self.o.get("reset") or {}
         how = r.get("method", "none")
+        if how == "none":   # (no reset unless an admin set one in the profile)
+            raise StepFailed("reset", "the profile has no reset: an admin sets one (the "
+                                      "board's reset command, a DTR/RTS pulse or a webhook)")
         self.s.wait_mark = self.s.inbox.end   # (the autoboot text that comes after it)
-        if how in ("command", "none"):
-            command = (r.get("command") or "reset") if how == "command" else "reset"
+        if how == "command":
+            command = r.get("command") or "reset"
             self.note(f"reset: “{command}”")
             await self.s.send_line(command, self.eol, encoding=self.encoding)
         elif how in ("dtr", "rts"):
@@ -936,8 +956,12 @@ class Console:
         self.save_nonce = secrets.token_hex(4) if probe.parser == "hush" else ""
         line = (f"saveenv && echo s2n-saved-{self.save_nonce}" if self.save_nonce
                 else "saveenv")
-        self.save_mark = self.s.inbox.end
-        out = await self.cmd(line, timeout=SAVE_TIMEOUT_S, errors=False, echo=True)
+        # (save_mark only once the line's end went out: a stop while it is typed is a stop
+        # before saveenv — the half line is cleared, nothing waits for an answer)
+        self.save_mark = -1
+        mark = self.save_line = self.s.inbox.end
+        out = await self.cmd(line, timeout=SAVE_TIMEOUT_S, errors=False, echo=True,
+                             sent=lambda: setattr(self, "save_mark", mark))
         return self.save_verdict(out, probe)
 
     async def save_after_stop(self, probe: Probe) -> tuple[bool, str, str]:
@@ -965,12 +989,13 @@ class Console:
             self.ram_replaced = True
             raise StepFailed("save", f"saveenv failed, and U-Boot replaced its RAM environment "
                                      f"with its default one: {text[:300]}")
-        if confirmed:
+        if confirmed and verdict != "failed":   # (a failure text vetoes the nonce)
             return True, text, "ok" + (f": {note}" if note else "")
-        if verdict == "nowhere":
+        if verdict == "nowhere" and not confirmed:
             return False, text, "ok"
         if confirmed is False or verdict == "failed":
-            raise StepFailed("save", "saveenv failed" + (" (it returned an error)"
-                                                         if confirmed is False else "")
-                             + f": {text[:300] or 'it printed nothing'}")
+            raise StepFailed("save", "saveenv failed" + (
+                " (it returned an error)" if confirmed is False else
+                " (it printed a failure, although it returned success)" if confirmed else "")
+                + f": {text[:300] or 'it printed nothing'}")
         return True, text, verdict + (f": {note}" if note else "")

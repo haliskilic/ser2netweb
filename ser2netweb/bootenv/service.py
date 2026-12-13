@@ -19,16 +19,21 @@ The mapping is marked dirty (kept on disk, written before the first change to th
 RAM environment: a crash, a kill or a power cut of the server leaves it too) for as long
 as the board's RAM environment may hold changes that are not stored. The mark goes when
 saveenv stored them, when they were rolled back (and checked), when a job reset the board
-or found it running Linux, or when an admin cleared it; while it is there no job runs
+or found it running Linux (each of these only on evidence about the same board: its
+serial# / ethaddr, clear_for), or when an admin cleared it; while it is there no job runs
 saveenv on the mapping (it would store those changes too), also after a restart. A job
 that fails or is stopped after its first RAM change and before saveenv was sent is rolled
 back: the board is reset when the profile has a way to (RAM is then the stored
 environment), else what differs from the backup is put back; a stop of the server (the
 job cancelled) leaves the mark. A job that sent saveenv and did not get its answer says
-the stored environment is unknown and how to recover (never "nothing was stored"); one
+the stored environment is unknown and how to recover (never "nothing was stored"): its
+RAM holds the only good copy, so its mark ("save_unknown") stops every reset of this
+feature's on that board — asked for, silent, a reset first, a rollback's — until it is
+stored or someone acknowledges the loss (ack_unsaved), and every later job says so. One
 whose saveenv stored it and that failed later (the check after a reset) says so. While a
 job waits for saveenv's answer the mapping is not restarted (wait_saved): closing the
-port drops DTR and RTS, which reset a board wired for it.
+port drops DTR and RTS, which reset a board wired for it. No job resets a board unless
+an admin set a reset in the profile (none by default: a preview in 3.6.0).
 
 Who may do what is the web layer's (web/routes/bootenv.py); this trusts its caller.
 """
@@ -58,7 +63,7 @@ from ..sequences.regexwork import POOL as REGEX_POOL
 from ..sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable, check_params
 from . import envtext
 from . import section as sect
-from .device import Console
+from .device import KILL_LINE, Console
 from .plan import Plan, Probe, make_plan, verify
 from .profile import (default_options, params_of, parse_profile, resolve_values, resolved_vars)
 from .snapshots import Snapshots, identity_of
@@ -74,6 +79,9 @@ CLAIM_WAIT_S = 600.0             # a bulk by serial#: for every board's identity
 SAVE_HOLD_S = 90.0               # a mapping's restart waits this long for saveenv's answer
 STOP_SAVE_S = 30.0               # a server stop, for every saveenv under way
 QUIET_RESET_S = 60.0             # no reset within this long of someone's input
+UNSAVED = ("saveenv's outcome on this board is unknown (it was sent and did not report "
+           "success), so its RAM environment may be the only good copy: do not reset — run "
+           "a pull, or retry saveenv (the apply again, or saveenv at the console)")
 SCOPE_ROLE = "bootenv-apply"     # (the role of a scoped token's Who: web/routes/bootenv.py)
 BULKS_KEEP = 50
 CSV_MAX_BYTES = 1024 * 1024
@@ -256,8 +264,12 @@ class BootEnv:
         info = self._info(mid, job, detail, state, identity)
         own = self._dirty.get(mid)
         try:
-            if own is not None and same_board(own.get("identity"), identity) is False:
-                # (another board's mark on this mapping: kept beside, under its slot)
+            named = own is not None and any((own.get("identity") or {}).get(k)
+                                            for k in ("serial#", "ethaddr"))
+            if own is not None and named and same_board(own.get("identity"),
+                                                        identity) is not True:
+                # (another board's mark on this mapping — or one that names a board this
+                # mark can't be matched with: kept beside, under its slot, never lost)
                 slot = hashlib.sha256(json.dumps(own.get("identity"), sort_keys=True)
                                     .encode()).hexdigest()[:12]
                 await self._write_mark(f"{mid}@{slot}", own)
@@ -270,8 +282,10 @@ class BootEnv:
         self._dirty[mid] = info
         if state == "writing":
             return
-        job.transcript.add("note", "this mapping is marked dirty: no saveenv until the board "
-                                   "is reset")
+        job.transcript.add("note", "this board is marked: saveenv's outcome is unknown — no "
+                                   "reset of this feature's until it is stored"
+                           if state == "save_unknown" else
+                           "this mapping is marked dirty: no saveenv until the board is reset")
         self.state.log(f"bootloader environment: {mid}: the board's RAM environment is "
                        f"changed and not stored ({detail[:200]})")
 
@@ -283,10 +297,10 @@ class BootEnv:
             await self._write_mark(mid, dict(info))
 
     def mark_now(self, mid: str, job: Job, detail: str,
-                 identity: Optional[dict[str, str]] = None) -> None:
+                 identity: Optional[dict[str, str]] = None, state: str = "left") -> None:
         """mark_dirty without waiting (a job being cancelled: its own mark is on disk
         already, this tells why)."""
-        info = self._info(mid, job, detail, "left", identity)
+        info = self._info(mid, job, detail, state, identity)
         self._dirty[mid] = info
         if self.snapshots is not None:
             with contextlib.suppress(OSError, ValueError):
@@ -321,12 +335,23 @@ class BootEnv:
         return done
 
     async def clear_for(self, mid: str, identity: Optional[dict[str, str]], why: str) -> bool:
-        """The marks that concern this board (concerns): its environment was stored, put
-        back or reset."""
+        """The marks this board's environment being stored, put back or reset clears: only
+        on evidence about the same board — a mark that names it (serial# / ethaddr), or a
+        mark on this mapping that names no board. A mark that names another board, or any
+        board while this one is not known, stays."""
         done = False
-        for key, info in self.concerns(mid, identity):
-            done = await self._drop(key, why, quiet=info.get("state") == "writing") or done
+        for key, info in list(self._dirty.items()):
+            named = any((info.get("identity") or {}).get(k) for k in ("serial#", "ethaddr"))
+            here = info.get("mapping", key.split("@")[0]) == mid
+            if same_board(info.get("identity"), identity) is True or (here and not named):
+                done = await self._drop(key, why, quiet=info.get("state") == "writing") or done
         return done
+
+    def unsaved(self, mid: str, identity: Optional[dict[str, str]]) -> Optional[dict[str, Any]]:
+        """A mark that says saveenv's outcome on this board is unknown (its RAM environment
+        may be the only good copy), if any concerns it."""
+        return next((i for _k, i in self.concerns(mid, identity)
+                     if i.get("state") == "save_unknown"), None)
 
     async def wait_saved(self, mid: str) -> None:
         """Before a mapping's runner stops (engine/supervisor.py): while a job on it waits
@@ -340,6 +365,11 @@ class BootEnv:
                        "the mapping stops when it came")
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(done.wait(), SAVE_HOLD_S)
+
+    def save_wait_budget(self) -> float:
+        """How long a server stop may wait for saveenv answers (runtime.stop_engine adds it
+        to its own limit)."""
+        return STOP_SAVE_S if self._saving else 0.0
 
     async def wait_all_saved(self, limit: float = 0.0) -> None:
         """At a server stop (AppState.stop_engine, before the jobs are stopped): every job
@@ -435,16 +465,17 @@ class BootEnv:
         return self.state.sequences.start_custom(mid, title, body, who, options=self._options(item),
                                                  kind=KIND, params=params or {})
 
-    def start_pull(self, mid: str, who: Who, *, profile: str = "", reset: bool = False) -> Job:
+    def start_pull(self, mid: str, who: Who, *, profile: str = "", reset: bool = False,
+                   ack_unsaved: bool = False) -> Job:
         """Read the board's environment into a snapshot (kind "pull"); the board is reset
-        (when it shows no prompt) only when `reset`."""
+        (when it shows no prompt) only when `reset` (and _Run.may_reset allows it)."""
         try:
             item = self.connection_profile(mid, profile)
         except LookupError as e:
             raise JobRefused("invalid", str(e)) from None
 
         async def body(session: Session, job: Job) -> dict[str, Any]:
-            run = _Run(self, session, job, item, {}, reset=reset)
+            run = _Run(self, session, job, item, {}, reset=reset, ack_unsaved=ack_unsaved)
             return await run.guard(run.pull)
 
         return self._start(mid, "Read the bootloader environment", who, body, item)
@@ -456,7 +487,8 @@ class BootEnv:
                           ram_addr: str = "", expect: Optional[dict[str, str]] = None,
                           bulk: str = "", by_serial: Optional[dict[str, dict[str, str]]] = None,
                           title: str = "", reset_first: bool = False,
-                          claims: Optional[Claims] = None) -> Job:
+                          claims: Optional[Claims] = None, ack_unsaved: bool = False,
+                          new_board: bool = False) -> Job:
         """Apply (module docstring). Raises JobRefused, SequenceError, LookupError."""
         self._mapping(mid)
         if by_serial is not None:   # (the values come with the board's serial#)
@@ -480,7 +512,8 @@ class BootEnv:
                                 "bulk": bulk, "reset_first": reset_first}
 
         async def body(session: Session, job: Job) -> dict[str, Any]:
-            run = _Run(self, session, job, item, vals, reset=reset, claims=claims)
+            run = _Run(self, session, job, item, vals, reset=reset, claims=claims,
+                       ack_unsaved=ack_unsaved, new_board=new_board)
             return await run.guard(lambda: run.apply(wanted, **args))
 
         job = self._start(mid, title, who, body, item, params=vals)
@@ -490,7 +523,7 @@ class BootEnv:
 
     def start_var(self, mid: str, who: Who, name: str, value: Optional[str] = None, *,
                   op: str = "get", save: bool = True, force: bool = False, profile: str = "",
-                  reset: Optional[bool] = None) -> Job:
+                  reset: Optional[bool] = None, ack_unsaved: bool = False) -> Job:
         """One variable: get, set (`value`) or delete. The name is strict
         (envtext.safe_name) and a read never types it (it is picked from printenv)."""
         if not envtext.safe_name(name):
@@ -503,7 +536,8 @@ class BootEnv:
             raise JobRefused("invalid", str(e)) from None
         if op == "get":
             async def body(session: Session, job: Job) -> dict[str, Any]:
-                run = _Run(self, session, job, item, {}, reset=bool(reset))
+                run = _Run(self, session, job, item, {}, reset=bool(reset),
+                           ack_unsaved=ack_unsaved)
                 return await run.guard(lambda: run.get(name))
             return self._start(mid, f"Read {name}", who, body, item)
         wanted = {name: value if op == "set" and value is not None else ""}
@@ -513,7 +547,7 @@ class BootEnv:
         title = f"Set {name}" if op == "set" else f"Delete {name}"
 
         async def body2(session: Session, job: Job) -> dict[str, Any]:
-            run = _Run(self, session, job, item, {}, reset=reset)
+            run = _Run(self, session, job, item, {}, reset=reset, ack_unsaved=ack_unsaved)
             return await run.guard(lambda: run.apply(wanted, mode="merge", method="auto",
                                                      save=save, force=force, single=True))
         return self._start(mid, title, who, body2, item)
@@ -684,7 +718,8 @@ class _Run:
 
     def __init__(self, env: BootEnv, session: Session, job: Job, item: dict[str, Any],
                  values: dict[str, str], *, reset: Optional[bool] = None,
-                 claims: Optional[Claims] = None) -> None:
+                 claims: Optional[Claims] = None, ack_unsaved: bool = False,
+                 new_board: bool = False) -> None:
         self.env, self.s, self.job = env, session, job
         self.item = item
         self.options = copy.deepcopy(item.get("options") or default_options())
@@ -713,6 +748,9 @@ class _Run:
         self.plan: Optional[Plan] = None
         self.prior_dirty: Optional[dict[str, Any]] = None   # (the mark before this job's)
         self.identity: Optional[dict[str, str]] = None      # (the board's, from the backup)
+        self.ack_unsaved = ack_unsaved   # (a reset may lose a RAM copy saveenv left unknown)
+        self.new_board = new_board       # (an admin: a never-saved board's "bad CRC" is fine)
+        self.resynced = False
         job.steps_total = len(STEPS)
 
     def step(self, name: str, **progress: Any) -> None:
@@ -748,6 +786,11 @@ class _Run:
         nobody else may be using the board. A board that does not answer may be running
         someone's command: only when this job was asked to (reset true), nobody is
         connected, and nobody sent it anything for QUIET_RESET_S."""
+        unsaved = self.env.unsaved(self.job.mapping_id, self.identity)
+        if unsaved is not None and not self.ack_unsaved:
+            # (a failed or unanswered saveenv: no reset of this feature's, asked or not,
+            # until someone acknowledges that the RAM copy may be lost)
+            return False, False, UNSAVED + "; acknowledge (ack_unsaved: true) to reset anyway"
         busy, idle, who = self._others()
         if busy:
             why = "someone else uses the board (" + ", ".join(busy[:3]) + ")"
@@ -793,9 +836,17 @@ class _Run:
             if not self.cancelled:
                 with contextlib.suppress(Exception):
                     con = self._fresh()
-                    if self.extra is not None and con.logged_in:
+                    if self.extra is not None and con.logged_in and not self.resynced:
                         await con.resync()   # (the stop may have cut a line off)
                     await con.logout()
+            if self.out.get("save_sent") and not self.out.get("stored"):
+                # (saveenv may still run on the board: the quiet window starts now)
+                runner = self.env.state.supervisor.get_runner(self.job.mapping_id)
+                inputs = getattr(runner, "inputs", None)
+                if isinstance(inputs, dict):
+                    key = f"saveenv unanswered (job {self.job.id})"
+                    inputs.pop(key, None)
+                    inputs[key] = time.monotonic()
             if self.extra is not None:
                 with contextlib.suppress(Exception):
                     await self.extra.close()
@@ -811,9 +862,11 @@ class _Run:
             detail = ("ser2netweb stopped while the job was " + (
                 "waiting for saveenv's answer (the stored environment is unknown)"
                 if o.get("save_sent") else "writing or rolling back the RAM environment"))
-            o.update({"dirty": True, "note": detail + ": reset the board before saving"})
+            o.update({"dirty": True, "note": detail + (
+                f": {UNSAVED}" if o.get("save_sent") else ": reset the board before saving")})
             self.job.transcript.add("note", detail + ": this mapping stays marked dirty")
-            self.env.mark_now(self.job.mapping_id, self.job, detail, self.identity)
+            self.env.mark_now(self.job.mapping_id, self.job, detail, self.identity,
+                              state="save_unknown" if o.get("save_sent") else "left")
 
     def _fresh(self) -> Console:
         """The console on a session that is not stopped (a stopped job still rolls back
@@ -863,21 +916,17 @@ class _Run:
             return
         if o.get("save_sent"):
             o["storage"] = "unknown"
-            if o.get("save_unknown"):
-                o["note"] = ("saveenv's answer is not one known as success or failure: the "
-                             "stored environment is unknown. Its RAM environment is as "
-                             "intended — run saveenv at the console and read its answer, or "
-                             "reset the board to see what is stored (that loses the RAM "
-                             f"copy); the backup snapshot{snap} holds what it had.")
-            else:
-                o["note"] = ("saveenv was sent and did not report success: the stored "
-                             "environment may be changed or erased. Do not reset or power off "
-                             "the board: its RAM environment is as intended — run saveenv at "
-                             "the console (the mapping stays marked as having unsaved changes "
-                             "until it is stored or an admin clears the mark), or restore the "
-                             f"backup snapshot{snap}.")
-            await self.env.mark_dirty(mid, self.job, "saveenv did not report success (stored "
-                                      "environment unknown)", identity=self.identity)
+            o["note"] = (("saveenv's answer is not one known as success or failure"
+                          if o.get("save_unknown") else
+                          "saveenv was sent and did not report success")
+                         + ": the stored environment is unknown (changed or erased?). Do not "
+                         "reset or power off the board: its RAM environment is the intended "
+                         "one and may be the only good copy — run a pull to see it, or retry "
+                         "saveenv (the apply again, or saveenv at the console); no job of "
+                         "this feature resets the board until then (unless acknowledged); the "
+                         f"backup snapshot{snap} holds what it had.")
+            await self.env.mark_dirty(mid, self.job, "saveenv did not report success: "
+                                      + UNSAVED, state="save_unknown", identity=self.identity)
             return
         if o.get("c_written"):
             o["storage"] = "unknown"
@@ -903,6 +952,7 @@ class _Run:
             # (back to a clean prompt first: a stop may have cut this job's line off, or
             # left an open quote — nothing else runs, the job was typing)
             await asyncio.wait_for(con.resync(), 30)
+            self.resynced = True
             if con.can_reset() and con.mode == "uboot" and self.reset_ok:
                 con.note("rollback: reset the board (its RAM environment is then the stored "
                          "one)")
@@ -931,8 +981,7 @@ class _Run:
             o["rolled_back"] = True
             if self.prior_dirty is not None:   # (as it was: an earlier job's changes stay)
                 await self.env.put_mark(mid, self.prior_dirty)
-            else:
-                await self.env.clear_dirty(mid, "the RAM environment was put back")
+            else:   # (this board's marks only: another board's stays — F2)
                 await self.env.clear_for(mid, self.identity, "the RAM environment was put back")
             o["rollback"] = "restored"
             o["note"] = ("nothing was stored, and the RAM environment was put back as it "
@@ -961,8 +1010,11 @@ class _Run:
                 self.out["warnings"].append(text)
             await self.env.mark_dirty(mid, self.job, "U-Boot started with its default "
                                       "environment (the stored one was not loaded): do not "
-                                      "save; restore a snapshot", state="default_env")
-        else:
+                                      "save; restore a snapshot", state="default_env",
+                                      identity=self.identity)
+        elif self.identity is not None:
+            # (before the backup read the board is not known: the marks are cleared then,
+            # with its identity — never another board's)
             await self.env.clear_for(mid, self.identity, "the board was reset")
 
     async def _reach(self, want: str = "uboot") -> str:
@@ -976,9 +1028,17 @@ class _Run:
         if mode == "login":
             await self.con.login()
             mode = "linux"
-        if mode == "linux":   # (U-Boot's RAM environment is gone with its boot)
-            await self.env.clear_dirty(self.job.mapping_id, "the board runs Linux")
+        # (a board that runs Linux: its U-Boot RAM environment is gone — its marks are
+        # cleared once its identity is read, linux_read)
         return mode
+
+    async def linux_read(self, env: envtext.EnvText) -> None:
+        """A board found running Linux (fw_printenv read): the marks for this board — by
+        its identity, or naming none on this mapping — go (its U-Boot RAM environment is
+        gone with that boot)."""
+        if self.con.mode == "linux":
+            await self.env.clear_for(self.job.mapping_id, identity_of(env.vars),
+                                     "the board runs Linux")
 
     async def pull(self) -> dict[str, Any]:
         self.out["op"] = "pull"
@@ -989,6 +1049,10 @@ class _Run:
             version = await self._version()
         self.step("backup")
         env = await self.con.read_env()
+        await self.linux_read(env)
+        unsaved = self.env.unsaved(self.job.mapping_id, identity_of(env.vars))
+        if unsaved is not None:
+            self.out["warnings"].append(UNSAVED)
         snap = await self.env.snapshot(self.job.mapping_id, "pull", env, self.job, version)
         if env.default_shown:
             self.out["warnings"].append("fw_printenv shows a default environment (bad CRC, or "
@@ -1012,6 +1076,8 @@ class _Run:
     async def get(self, name: str) -> dict[str, Any]:
         self.out["op"] = "get"
         await self._reach("any")
+        if self.env.unsaved(self.job.mapping_id, None) is not None:
+            self.out["warnings"].append(UNSAVED)
         self.step("backup")
         value = await self.con.get_var(name)
         self.out.update({"name": name, "value": value})
@@ -1051,7 +1117,11 @@ class _Run:
         if reset_first and self.con.mode == "uboot":
             if not self.con.can_reset():
                 raise StepFailed("precheck", "a reset first was asked for, but the profile "
-                                             "has no way to reset the board")
+                                             "has no way to reset the board (an admin sets "
+                                             "one)")
+            if self.env.unsaved(mid, None) is not None and not self.ack_unsaved:
+                raise StepFailed("precheck", "no reset first: " + UNSAVED + "; acknowledge "
+                                             "(ack_unsaved: true) to reset anyway")
             self.con.note("reset first, as asked")
             await self.con.reset_and_stop()
             self.con.prompt = o.get("prompt") or ""
@@ -1070,6 +1140,11 @@ class _Run:
         self.out["backup"] = snap["id"] if snap else None
         self.out["identity"] = identity_of(before.vars, probe.version)
         self.identity = dict(self.out["identity"])
+        await self.linux_read(before)
+        if self.env.unsaved(mid, self.identity) is not None:
+            self.out["warnings"].append(UNSAVED)
+            if not self.ack_unsaved:
+                self.reset_ok = False   # (no rollback or reboot reset either)
         if self.con.print_all is False:
             self.out["warnings"].append("this printenv has no -a: variables whose name starts "
                                         "with “.” are not read (nor kept by a factory reset)")
@@ -1114,13 +1189,19 @@ class _Run:
                 + _board_text(info.get("identity")) + "): this board ("
                 + (_board_text(self.identity) or "?") + ") is not concerned, the mark is kept "
                 "for that board")
-        concerned = self.env.concerns(mid, self.identity)
+        # (an unknown save's mark doesn't stop a saving job: retrying saveenv is its remedy
+        # — RAM was verified as intended before that saveenv)
+        concerned = [(k, i) for k, i in self.env.concerns(mid, self.identity)
+                     if i.get("state") != "save_unknown"]
+        passed = force or self.new_board
         if concerned and do_save and plan.method != "C":
             key, dirty = concerned[0]
             where = dirty.get("mapping", key.split("@")[0])
-            if force and all(i.get("state") == "default_env" for _k, i in concerned):
-                self.out["warnings"].append("forced past the mark: U-Boot had started with "
-                                            "its default environment")
+            if passed and all(i.get("state") == "default_env" for _k, i in concerned):
+                self.out["warnings"].append("past the mark: U-Boot had started with its "
+                                            "default environment (" + (
+                                                "a new board, as an admin said" if
+                                                self.new_board else "forced") + ")")
             elif dirty.get("state") == "default_env":
                 plan.problem("dirty", "U-Boot started with its default environment on this "
                                       "board (bad CRC: its stored environment was not "
@@ -1133,7 +1214,7 @@ class _Run:
                                          "moved" if where != mid else "") + "): saving now "
                                       "would store that too — reset the board first (ask for "
                                       "a reset first), or an admin clears the mark")
-        if self.con.default_env_seen and do_save and plan.method != "C" and not force \
+        if self.con.default_env_seen and do_save and plan.method != "C" and not passed \
                 and not concerned:
             plan.problem("dirty", "U-Boot started with its default environment after the "
                                   "reset (bad CRC: its stored environment was not loaded): "
@@ -1173,14 +1254,7 @@ class _Run:
             await self._protected(plan, probe, mode)
         self.step("verify")
         after = await self.con.read_env(probe.size[0] if probe.size else 128 * 1024)
-        mismatch = verify(plan, after.vars)
-        if plan.intended is not None and plan.method != "C":
-            # (every variable, not only the plan's: nothing else may be stored with it)
-            ignore = list(o.get("volatile") or [])
-            listed = {m["name"] for m in mismatch}
-            mismatch += [{"name": d["name"], "want": d["b"], "have": d["a"]}
-                         for d in envtext.diff(after.vars, plan.intended, ignore=ignore)
-                         if d["name"] not in listed and d["name"] not in before.unwritable]
+        mismatch = self._mismatch(plan, after)
         self.out["verify"] = {"ok": not mismatch, "mismatch": mismatch}
         if mismatch:
             names = ", ".join(m["name"] for m in mismatch[:5])
@@ -1212,7 +1286,11 @@ class _Run:
                                         ignore=list(o.get("volatile") or []))
         if (o.get("reboot_verify") if reboot_verify is None else reboot_verify) \
                 and persistent and plan.method != "C":
-            await self._reboot_verify(plan)
+            if self.con.can_reset():
+                await self._reboot_verify(plan)
+            else:   # (no reset unless an admin set one in the profile)
+                self.out["warnings"].append("not checked after a reset: the profile has no "
+                                            "reset (an admin sets one)")
         n = len(plan.sets) + len(plan.deletes) + len(plan.protected_sets)
         detail = (f"{n} variable(s) written with method {plan.method}"
                   + (", stored" if persistent else ", not stored")
@@ -1220,6 +1298,20 @@ class _Run:
         if reached == "linux" and plan.method == "C":
             detail += " (from Linux)"
         return {"detail": detail, "bootenv": self.out}
+
+    def _mismatch(self, plan: Plan, after: envtext.EnvText) -> list[dict[str, Any]]:
+        """What the board holds that was not meant: the plan's variables, and (but for
+        method C) every other one against the whole environment intended."""
+        mismatch = verify(plan, after.vars)
+        if plan.intended is not None and plan.method != "C":
+            # (every variable, not only the plan's: nothing else may be stored with it)
+            ignore = list(self.options.get("volatile") or [])
+            listed = {m["name"] for m in mismatch}
+            unwritable = self.backup.unwritable if self.backup is not None else set()
+            mismatch += [{"name": d["name"], "want": d["b"], "have": d["a"]}
+                         for d in envtext.diff(after.vars, plan.intended, ignore=ignore)
+                         if d["name"] not in listed and d["name"] not in unwritable]
+        return mismatch
 
     async def _claim(self, serial: str) -> None:
         """A bulk by serial#: wait until every board read its identity (the bulk's gate is
@@ -1272,7 +1364,7 @@ class _Run:
                 return persistent, text
             self.con.note(f"saveenv failed ({first[:120]}): reading back, then once more")
             after = await self.con.read_env(probe.size[0] if probe.size else 128 * 1024)
-            if verify(plan, after.vars):
+            if self._mismatch(plan, after):   # (all of it, as before the first saveenv)
                 self.out["ram_replaced"] = True
                 raise StepFailed("save", f"{first}; the RAM environment is not what was meant "
                                          "any more (U-Boot replaced it?)")
@@ -1295,8 +1387,17 @@ class _Run:
         try:
             return await self.con.save(probe)
         except StepFailed as e:
-            if self.s.failure is None or self.con.save_mark < 0:
+            if self.s.failure is None:
                 raise
+            con = self._fresh()
+            if not await con.save_entered():
+                # (stopped while the saveenv line was typed: it never ran — its half line
+                # is cleared, and the job rolls back as a stop before saveenv)
+                self.out["save_sent"] = False
+                with contextlib.suppress(Exception):
+                    await con.s.send(KILL_LINE, "Ctrl-U")
+                raise
+            con.save_mark = max(con.save_mark, con.save_line)
             # stopped while saveenv ran (a user, the server): a stop can't undo a flash
             # write — its answer is still waited for, then the stop goes on
             stop = e

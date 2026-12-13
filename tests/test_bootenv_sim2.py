@@ -325,7 +325,8 @@ def test_third_review():
         res = r.failed(r.apply("fs", "p4"), "save")
         b = res["bootenv"]
         assert b["storage"] == "unknown" and b.get("save_unknown") and sims["fs"].saves == 1, b
-        assert "reset the board to see" in b["note"] and bootenv.dirty_of("fs"), b
+        assert "Do not reset" in b["note"] and "run a pull" in b["note"], b
+        assert bootenv.dirty_of("fs")["state"] == "save_unknown", b
         # ---- T5: saveenv set U-Boot's default environment (a failed SPI probe): never
         # retried, never "run saveenv" advice
         res = r.failed(r.apply("sf", "p4"), "save")

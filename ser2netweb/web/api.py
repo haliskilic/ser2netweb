@@ -54,6 +54,8 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "console-sequences", "change-history", "content-alerts",
                 "bootloader-env")
+# (features that are a preview: they work and are tested, and may still change)
+API_PREVIEW = ("bootloader-env",)
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -766,6 +768,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
+                             "preview": list(API_PREVIEW),
                              "name": config.node_label(state.config.admin_ui),
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
@@ -1272,6 +1275,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "api": {"type": "string", "description": "this API's version (info.version)"},
             "features": {"type": "array", "items": {"type": "string"},
                          "description": "what it offers beyond 1.0.0"},
+            "preview": {"type": "array", "items": {"type": "string"},
+                        "description": "those of the features that are a preview: they work "
+                                       "and are tested, and may still change (1.10.0)"},
             "name": {"type": "string", "description": "this node's name (API 1.9.0)"},
             "id": {"type": "string", "description": "this node's id (instance_id; 1.9.0)"},
             "caller": {"type": "object", "description": "the calling token (1.9.0): its "

@@ -1595,6 +1595,15 @@ def test_bootenv_pane():
     page = env.get_template("bootenv.html")
     head = "".join(page.blocks["head"](page.new_context({"request": None})))
     assert "/static/bootenv.js?v=" in head
+    # a preview (3.6.0): the page and the pane carry the badge and the note to the guide
+    texts = json.loads(html.unescape(texts.group(1)))
+    assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
+        "/docs/GUIDE.md#bootloader-environment"), texts
+    assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
+    assert "data-be-preview" in env.loader.get_source(env, "bootenv.html")[0]
+    assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
+    tr = json.load(open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
+    assert tr["Preview"] == "Önizleme"
     print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
           "the console's button and pane with the commands panel only  OK")
 

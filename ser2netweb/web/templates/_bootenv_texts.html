@@ -1,6 +1,9 @@
 {#- The texts static/bootenv.js writes (the Bootloader page and the console's bootloader
     pane), in the page's language. #}
 <div hidden data-bootenv-i18n="{{ {
+  'preview': _('Preview'),
+  'preview_note': _('validated on U-Boot in QEMU; real boards pending'),
+  'guide_url': source_url ~ '/blob/main/docs/' ~ ('tr/REHBER.md#önyükleyici-ortamı' if (request is defined and request and request.state.lang == 'tr') else 'GUIDE.md#bootloader-environment'),
   'loading': _('Loading…'),
   'failed': _('That did not work (HTTP {0}).'),
   'none': _('none yet'),
@@ -105,6 +108,8 @@
   'dirty': _('An earlier job left this board’s RAM environment changed and not stored: no job saves it until the board is reset (ask for a reset first). {0}'),
   'dirty_clear': _('The board was reset: clear the mark'),
   'reset_first': _('Reset the board first'),
+  'ack_unsaved': _('A reset may lose what saveenv left unstored in RAM (I accept)'),
+  'new_board': _('New board: its first boot’s “bad CRC” is expected'),
   'r_regex': _('a regular expression was too slow on the device’s output or is not valid'),
   'r_regex_unavailable': _('regular expressions could not be run: their worker process ended or did not start'),
   'mappings': _('Mappings'),

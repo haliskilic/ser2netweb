@@ -238,9 +238,21 @@
     pane.hidden = false;
     pane.innerHTML = "";
     var head = el("div", "cmds-head");
-    head.appendChild(el("h4", "", t("title_pane", "", P.name)));
+    var h = el("h4", "", t("title_pane", "", P.name) + " ");
+    var badge = el("span", "tag tag-warn be-preview", t("preview"));
+    badge.setAttribute("data-be-preview", "");
+    h.appendChild(badge);
+    head.appendChild(h);
     head.appendChild(btn(t("close"), "", function () { pane.hidden = true; pane.innerHTML = ""; }));
     pane.appendChild(head);
+    // (a preview: what it was checked against, and the guide)
+    var note = el("p", "muted be-preview-note");
+    var link = el("a", "", t("preview_note"));
+    link.href = t("guide_url");
+    link.target = "_blank";
+    link.rel = "noopener";
+    note.appendChild(link);
+    pane.appendChild(note);
     pane.appendChild(row(btn(t("pull"), "primary", pull), btn(t("compare_default"), "", compareDefault),
                          btn(t("to_default"), "", toDefault), btn(t("apply"), "", applyForm),
                          btn(t("one_var"), "", varForm), btn(t("bulk"), "", bulkForm)));
@@ -313,6 +325,8 @@
                            ["C", t("method_C")]], "auto");
       var reboot = check(t("reboot_verify")), nosave = check(t("no_save")), force = check(t("force"));
       var first = check(t("reset_first"));
+      // (a reset may lose a RAM copy an unknown saveenv left; a new board's "bad CRC")
+      var ack = check(t("ack_unsaved")), fresh_board = check(t("new_board"));
       var paramsBox = el("div");
       var params = null;
       function load() {
@@ -326,6 +340,7 @@
       box.appendChild(row(field(t("profile"), pick), field(t("mode"), mode), field(t("method"), method)));
       box.appendChild(paramsBox);
       box.appendChild(row(reboot.label, first.label, nosave.label, P.admin ? force.label : null));
+      box.appendChild(row(ack.label, P.admin ? fresh_board.label : null));
       load();
       var go = btn(t("start"), "primary", function () {
         go.disabled = true;
@@ -334,6 +349,8 @@
         if (nosave.box.checked) body.save = false;
         if (force.box.checked) body.force = true;
         if (first.box.checked) body.reset_first = true;
+        if (ack.box.checked) body.ack_unsaved = true;
+        if (fresh_board.box.checked) body.new_board = true;
         var res = el("div");
         box.appendChild(res);
         api("POST", "/mappings/" + enc(P.mid) + "/bootenv/" + (mode.value === "factory" ? "factory" : "apply"), body)

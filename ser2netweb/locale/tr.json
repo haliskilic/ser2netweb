@@ -4143,5 +4143,8 @@
   "a JSON body must be valid JSON, its parameters inside its strings (such as \"{0}\")": "JSON gövde geçerli JSON olmalı, parametreleri metinlerinin içinde (\"{0}\" gibi)",
   "needs a fixed host: parameters can only be in its path or query": "sabit bir ana bilgisayar gerekir: parametreler yalnızca yolunda ya da sorgusunda olabilir",
   "Mapping “{0}”: a bootloader environment job is running ({1}).": "“{0}” eşlemesi: bir önyükleyici ortamı işi çalışıyor ({1}).",
-  "the board does not answer (busy?): nothing was reset": "kart yanıt vermiyor (meşgul mü?): hiçbir şey sıfırlanmadı"
+  "the board does not answer (busy?): nothing was reset": "kart yanıt vermiyor (meşgul mü?): hiçbir şey sıfırlanmadı",
+  "validated on U-Boot in QEMU; real boards pending": "QEMU'da U-Boot ile doğrulandı; gerçek kartlarla denenmesi bekleniyor",
+  "A reset may lose what saveenv left unstored in RAM (I accept)": "Bir sıfırlama, saveenv'in saklayamadan RAM'de bıraktığını kaybettirebilir (kabul ediyorum)",
+  "New board: its first boot’s “bad CRC” is expected": "Yeni kart: ilk açılışındaki “bad CRC” beklenen bir durum"
 }

@@ -173,8 +173,12 @@ def _checks(a, sims):
 
     # ---- /info, OpenAPI
     st, h, text = a.call("GET", "/api/v1/info", headers=op.headers)
-    assert "bootloader-env" in json.loads(text)["features"]
+    info = json.loads(text)
+    # (a preview in 3.6.0: the feature flag stays, /info's "preview" names it)
+    assert "bootloader-env" in info["features"] and info["preview"] == ["bootloader-env"]
+    assert set(info["preview"]) <= set(info["features"])
     st, h, text = a.call("GET", "/api/v1/openapi.json", headers=op.headers)
+    assert "preview" in json.loads(text)["components"]["schemas"]["Info"]["properties"]
     paths = json.loads(text)["paths"]
     for p in ("/bootenv/profiles", "/mappings/{mid}/bootenv", "/mappings/{mid}/bootenv/apply",
               "/mappings/{mid}/bootenv/{name}", "/bootenv/apply-bulk", "/bootenv/jobs/{jid}"):
@@ -410,6 +414,14 @@ def _checks(a, sims):
     st, h, page = a.call("GET", "/bootenv", headers=ui_op.headers)
     assert st == 200 and 'id="bootenv-page"' in page and "data-bootenv-i18n" in page
     assert 'href="/bootenv"' in page
+    # (a preview: the badge, the note and the guide's section, in the page's language)
+    assert "data-be-preview" in page and ">Preview<" in page, page[:2000]
+    assert "validated on U-Boot in QEMU; real boards pending" in page
+    assert "/blob/main/docs/GUIDE.md#bootloader-environment" in page
+    st, h, page = a.call("GET", "/bootenv", headers={
+        **ui_op.headers, "Cookie": ui_op.headers["Cookie"].replace("ser2net_lang=en",
+                                                                    "ser2net_lang=tr")})
+    assert ">Önizleme<" in page and "tr/REHBER.md#önyükleyici-ortamı" in page, page[:2000]
     st, h, page = a.call("GET", "/bootenv", headers=ui_view.headers)
     assert st == 403
     st, h, page = a.call("GET", f"/api/mappings/{A}/console-view", headers=ui_op.headers)

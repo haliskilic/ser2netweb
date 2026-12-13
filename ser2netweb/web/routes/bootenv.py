@@ -465,14 +465,15 @@ class BootenvCalls:
         q = request.query_params
         try:
             reset = bool_field(q.get("reset"))
+            ack = bool(bool_field(q.get("ack_unsaved")))
         except ValueError:
-            return _error(400, "validation", "reset: true or false")
+            return _error(400, "validation", "reset and ack_unsaved: true or false")
         bad = self._profile_param(who, m.id, q.get("profile", ""))
         if bad is not None:
             return bad
         try:   # (a read resets the board only when asked to)
             job = self.state.bootenv.start_pull(m.id, who, profile=q.get("profile", ""),
-                                                reset=bool(reset))
+                                                reset=bool(reset), ack_unsaved=ack)
         except JobRefused as e:
             return self._refused(who, e)
         return await self._job_answer(request, who, job)
@@ -593,15 +594,19 @@ class BootenvCalls:
                               + ", ".join(sect.IDENTITY_KEYS) + " values", path="expect")
         try:
             reset_first = bool(bool_field(fields.get("reset_first")))
+            ack_unsaved = bool(bool_field(fields.get("ack_unsaved")))
+            new_board = bool(bool_field(fields.get("new_board")))
         except ValueError:
-            return {}, _error(400, "validation", "reset_first: true or false")
-        needs_admin = force or bool(ram) or source.kind == "file" or (
+            return {}, _error(400, "validation", "reset_first, ack_unsaved and new_board: true "
+                                                 "or false")
+        needs_admin = force or new_board or bool(ram) or source.kind == "file" or (
             source.kind != "default" and mode != "merge")
         if needs_admin and not _admin(who):
             return {}, self._forbidden(who, "admin")
         return {"mode": mode, "method": method, "force": force, "save": save,
                 "reset": reset, "reboot_verify": reboot, "ram_addr": ram,
-                "expect": expect, "reset_first": reset_first}, None
+                "expect": expect, "reset_first": reset_first, "ack_unsaved": ack_unsaved,
+                "new_board": new_board}, None
 
     async def apply(self, request: Request, who: Who) -> Response:
         m = self._mapping(request)
@@ -732,8 +737,10 @@ class BootenvCalls:
             save = bool_field(body.get("save", q.get("save")))
             force = bool(bool_field(body.get("force", q.get("force"))))
             reset = bool_field(body.get("reset", q.get("reset")))
+            ack = bool(bool_field(body.get("ack_unsaved", q.get("ack_unsaved"))))
         except ValueError:
-            return _error(400, "validation", "save, force and reset are true or false")
+            return _error(400, "validation", "save, force, reset and ack_unsaved are true or "
+                                             "false")
         if force and not _admin(who):
             return self._forbidden(who, "admin")
         profile = str(body.get("profile", q.get("profile", "")) or "")
@@ -743,7 +750,8 @@ class BootenvCalls:
         try:
             job = self.state.bootenv.start_var(m.id, who, name, body.get("value"), op=op,
                                                save=save is not False, force=force,
-                                               profile=profile, reset=reset)
+                                               profile=profile, reset=reset,
+                                               ack_unsaved=ack)
         except JobRefused as e:
             return self._refused(who, e)
         return await self._job_answer(request, who, job)
@@ -1093,11 +1101,17 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     apply_text = (
         "Apply to the board. JSON {\"profile\": name, \"values\": {param: value}, \"mode\": "
         "merge|exact|factory, \"method\": auto|A|B|C, \"verify\": \"reboot\" (also reset and "
-        "read it again), \"save\": false (no saveenv), \"reset\": true | false (absent: "
-        "reset only when no network client is connected to the mapping), \"reset_first\": "
-        "true (reset before anything: clears an unsaved-changes mark), \"force\": true "
-        "(env default -f, setenv -f on protected variables), \"ram_addr\", \"expect\": "
-        "{\"serial#\": ...}}; or the environment itself: {\"text\" | \"vars\"} in JSON, a "
+        "read it again; needs a reset in the profile), \"save\": false (no saveenv), "
+        "\"reset\": true | false (a reset is made only with the reset an admin set in the "
+        "profile — none by default; absent: only a board whose prompt answers but is not "
+        "the bootloader's, when nobody is connected and nobody used the console for 60 s; "
+        "true: also a board that does not answer, on the same conditions), \"reset_first\": "
+        "true (reset before anything: clears an unsaved-changes mark of this board), "
+        "\"ack_unsaved\": true (a reset may lose a RAM copy a failed or unanswered saveenv "
+        "left: without it no reset is made then), \"new_board\": true (an admin: a "
+        "never-saved board's \"bad CRC, using default environment\" is no reason to stop), "
+        "\"force\": true (env default -f, setenv -f on protected variables), \"ram_addr\", "
+        "\"expect\": {\"serial#\": ...}}; or the environment itself: {\"text\" | \"vars\"} in JSON, a "
         "multipart form with `file` (and the fields), or a text/plain body (the fields as "
         "query parameters): name=value lines as fw_printenv prints them, or as U-Boot's "
         "printenv and `env export -t` do (format=export), written exactly as they are (a "
@@ -1217,7 +1231,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "get": op("Read the board's environment (a job; a snapshot)", started, "NotFound",
                       "Conflict", operator=True, parameters=[p("mid"), wait_q, profile_q],
                       description="The same as POST .../bootenv/pull. reset=true: reset "
-                                  "the board when it shows no prompt (default: never)." + who)},
+                                  "a board that does not answer — with the profile's reset "
+                                  "(none by default), when nobody is connected and nobody "
+                                  "used the console for 60 s, and not after a saveenv whose "
+                                  "outcome is unknown unless ack_unsaved=true (default: "
+                                  "never)." + who)},
         "/mappings/{mid}/bootenv/pull": {
             "post": op("Read the board's environment (a job; a snapshot)", started,
                        "NotFound", "Conflict", write=True,

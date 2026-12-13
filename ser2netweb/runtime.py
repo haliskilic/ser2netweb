@@ -479,12 +479,15 @@ UI_RETRY_MAX_S = 30.0
 async def stop_engine(state: AppState) -> None:
     """state.stop_engine(), for at most SHUTDOWN_ENGINE_TIMEOUT_S: the mappings stop side
     by side within their own budget (Supervisor.stop_all), so this only cuts off what
-    still hangs after that, and says so."""
+    still hangs after that, and says so. A bootloader environment job that waits for
+    saveenv's answer gets its wait on top (bootenv.save_wait_budget), so the steps after
+    it still run."""
+    bootenv = getattr(state, "bootenv", None)
+    limit = SHUTDOWN_ENGINE_TIMEOUT_S + (bootenv.save_wait_budget() if bootenv else 0.0)
     try:
-        await asyncio.wait_for(state.stop_engine(), timeout=SHUTDOWN_ENGINE_TIMEOUT_S)
+        await asyncio.wait_for(state.stop_engine(), timeout=limit)
     except asyncio.TimeoutError:
-        state.log(f"shutting down: still not done after {SHUTDOWN_ENGINE_TIMEOUT_S:g} s, "
-                  "exiting anyway")
+        state.log(f"shutting down: still not done after {limit:g} s, exiting anyway")
 
 
 def service_main(config_path: str, name: str = "ser2netweb") -> int:

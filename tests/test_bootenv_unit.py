@@ -460,7 +460,8 @@ def test_rereview():
         "Saving Environment to SPI Flash...\nSF: Detected n25q128a13 with page size 256 "
         "Bytes, erase size 64 KiB, total 16 MiB\nErasing SPI flash...Writing to SPI flash..."
         "done\nValid environment: 2": "ok",
-        "Saving Environment to EEPROM...": "ok",
+        # (a quiet medium: its failure prints nothing either — unknown without the nonce)
+        "Saving Environment to EEPROM...": "unknown",
         "Saving Environment to NAND...\nErasing NAND...\n\rSkipping bad block at  0x00400000"
         "\n\rErasing at 0x4e0000 -- 100% complete.\nWriting to NAND... OK": "ok",
         "Saving Environment to NAND...\nErasing NAND...\nWriting to NAND... FAILED!": "failed",
@@ -558,6 +559,42 @@ def test_rereview():
           "printenv, a mark's board and slots, an unreadable mark  OK")
 
 
+def test_preview_defaults():
+    """3.6.0 ships the feature as a preview: no board reset unless an admin sets one (new
+    and existing profiles, the mappings' default environments), /info names it a preview;
+    a mark's clearing needs the same board; saveenv's quiet answers prove nothing."""
+    import asyncio
+    from ser2netweb.bootenv.device import Console, StepFailed, saveenv_answer
+    from ser2netweb.bootenv.service import same_board
+    from ser2netweb.web.api import API_FEATURES, API_PREVIEW
+    assert profile.default_options()["reset"]["method"] == "none"
+    for raw in ({"vars": {}}, {"vars": {}, "options": {}},
+                {"vars": {}, "options": {"reset": {}}}):
+        item, _w = profile.parse_profile(raw)
+        assert item["options"]["reset"]["method"] == "none", raw
+    item, _w = profile.parse_profile({"vars": {}, "options": {"reset": {"method": "dtr"}}})
+    assert item["options"]["reset"]["method"] == "dtr"   # (an admin's explicit setting)
+    con = Console.__new__(Console)
+    con.o = profile.default_options()
+    assert not con.can_reset()
+    try:
+        asyncio.run(con.reset_board())
+    except StepFailed as e:
+        assert e.reason == "reset" and "an admin sets one" in e.detail, e.detail
+    else:
+        raise AssertionError("reset_board ran without a reset in the profile")
+    assert set(API_PREVIEW) == {"bootloader-env"} and set(API_PREVIEW) <= set(API_FEATURES)
+    # (a mark is the same board's only by serial# / ethaddr; nothing to compare: unknown)
+    assert same_board({"serial#": "A"}, {"serial#": "A", "ethaddr": "x"}) is True
+    assert same_board({"serial#": "A"}, {"serial#": "B"}) is False
+    assert same_board({"serial#": "A"}, None) is None and same_board({}, {}) is None
+    for text in ("Saving Environment to EEPROM...", "Saving Environment to NVRAM...",
+                 "Saving Environment to dataflash..."):
+        assert saveenv_answer(text)[0] == "unknown", text
+    print("preview: no reset by default (none unless an admin sets one), /info's preview, "
+          "same-board marks, quiet saveenv answers unknown  OK")
+
+
 def main():
     test_envtext()
     test_names_values()
@@ -567,6 +604,7 @@ def main():
     test_csv()
     test_section()
     test_rereview()
+    test_preview_defaults()
 
 
 if __name__ == "__main__":

@@ -9,11 +9,13 @@
 {% endblock %}
 {% block main %}
 <section class="panel" id="bootenv-page" data-admin="{{ '1' if is_admin else '0' }}">
+  {%- set be_guide = source_url ~ "/blob/main/docs/" ~ ("tr/REHBER.md#önyükleyici-ortamı" if (request is defined and request and request.state.lang == "tr") else "GUIDE.md#bootloader-environment") %}
   <div class="panel-head">
-    <h2>{{ _("Bootloader environment") }}</h2>
+    <h2>{{ _("Bootloader environment") }} <span class="tag tag-warn be-preview" data-be-preview>{{ _("Preview") }}</span></h2>
     <div class="actions">{% if is_admin %}<button type="button" class="btn sm primary" data-be-new>{{ _("New profile…") }}</button>{% endif %}</div>
   </div>
   <p class="muted mb-sm">{{ _("Profiles are named lists of U-Boot (or other bootloader) variables with parameters such as {ipaddr}. On a mapping’s console, “Bootloader…” reads the board’s environment, compares it with the mapping’s default, and applies a profile: it reaches the prompt (a reset and the autoboot stop if needed), keeps a backup, checks everything first, writes with loady + env import, setenv lines or fw_setenv, reads it back and only then saves. Nothing is stored before saveenv.") }}</p>
+  <p class="muted mb-sm be-preview-note"><a href="{{ be_guide }}" target="_blank" rel="noopener">{{ _("validated on U-Boot in QEMU; real boards pending") }}</a></p>
   <p class="cmds-msg muted" data-be-msg role="status"></p>
   <section class="be-section"><h3>{{ _("Profiles") }}</h3><div data-be="profiles"><p class="muted">{{ _("Loading…") }}</p></div></section>
   <section class="be-section be-editor" data-be="editor" hidden></section>

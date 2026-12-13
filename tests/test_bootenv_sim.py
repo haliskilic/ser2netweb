@@ -317,9 +317,17 @@ def test_reset_keyed_reboot():
             assert "webhook answered HTTP 204" in text and url not in text
             # reset by the board's reset command (at the bootloader's prompt, for the reboot
             # verify) and a no-prompt board without a reset: a clear failure
+            # (no reset by default: a reboot verify without one is not made, nothing typed)
             r.add_profile("plain", {"vars": {"bootdelay": "1", "x": "y"},
                                     "options": {**FAST, "reboot_verify": True}})
+            assert prof.parse_profile({"vars": {}})[0]["options"]["reset"]["method"] == "none"
             out = r.ok(r.apply("b", "plain"), 60)
+            assert "reboot" not in out and "reset" not in sims["b"].commands_run, out
+            assert any("no reset" in w for w in out["warnings"]), out
+            r.add_profile("plainr", {"vars": {"bootdelay": "1", "x": "z"},
+                                     "options": {**FAST, "reboot_verify": True,
+                                                 "reset": {"method": "command"}}})
+            out = r.ok(r.apply("b", "plainr"), 60)
             assert out["reboot"]["ok"] and "reset" in sims["b"].commands_run
             sims["b"].state = "kernel"
             res = r.failed(r.apply("b", "plain", reset=True), "no_answer")
