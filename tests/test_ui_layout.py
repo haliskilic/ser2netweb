@@ -1604,10 +1604,12 @@ def main():
                          "replay": "() => document.querySelector('[data-rp-list] .job-item')"
                                    " && document.querySelector('[data-rp-files]"
                                    " option:not([value=\"\"])')",
-                         # (the traffic history's tab: its sessions asked for and shown)
+                         # (the traffic history's tab: its sessions asked for and shown; a
+                         # session row may say "Replay…" itself, the CAN replay being there)
                          "history": "() => { const b = document.querySelector('#panel-history"
-                                    " [data-h-sessions]'); return b && b.textContent"
-                                    " && !b.textContent.includes('…'); }"}[tab]
+                                    " [data-h-sessions]'); return b && (b.querySelector("
+                                    "'tr.history-session') || b.textContent"
+                                    " && !b.textContent.includes('…')); }"}[tab]
                 page.wait_for_function(ready, timeout=20000)
                 if tab == "signals":   # a plot of a signal's recent values
                     page.locator("[data-sig-body] tr input[type=checkbox]").first.check()
@@ -1660,7 +1662,8 @@ def main():
                     for tab, bid in (("signals", CAN_IDS[0]), ("simulation", CAN_IDS[1]),
                                      ("tools", CAN_IDS[0]), ("diagnosis", CAN_IDS[0]),
                                      ("bittiming", CAN_IDS[0]), ("recording", CAN_IDS[0]),
-                                     ("replay", CAN_IDS[0]), ("history", CAN_IDS[0])):
+                                     ("history", CAN_IDS[0]), ("replay", CAN_IDS[0])):
+                        # (Replay last: its "Replay from the history…" opens the dialog next)
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
                     # replay from the traffic history: its dialog, opened from the Replay tab
