@@ -1846,13 +1846,13 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 
 | Tür | Nereye | Notlar |
 |---|---|---|
-| Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz (dışarı çıkan bir sembolik bağlantı reddedilir). Bir UNC yolu için **Hizmet hesabıyla kimlik doğrula** işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin |
-| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda onaylanana kadar reddedilir (ve bu söylenir). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır) |
+| Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz: hiçbir klasör bir sembolik bağlantı (ya da bir Windows junction'ı) üzerinden oluşturulmaz, geçici bir adda bırakılmış bir bağlantı ya da ikinci bir sabit bağlantı reddedilir. Windows'ta yalnızca bir sürücü yolu (`D:\arsiv`) **Hizmet hesabıyla kimlik doğrula** olmadan kullanılabilir; bir UNC yolu (`\\?\UNC\…`, `\??\UNC\…` da) için işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin |
+| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
 | FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
 | FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
-| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`) |
+| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`) |
 | WebDAV | bir `https://` klasörü (Nextcloud, ownCloud, bir NAS) | TLS üzerinden temel kimlik doğrulama; MKCOL, PUT, üzerine yazmayan MOVE |
-| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün |
+| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün |
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
 
@@ -1862,7 +1862,8 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   `data/history/.archive-tmp` içinde hazırlanır ve yazılırken gzip ile sıkıştırılır; geçmişin
   saklandığı haliyle en fazla 256 MB'ını ve yazıldığı haliyle en fazla 256 MB tutar (orada
   kesilen bir dışa aktarım sonraki dosyada sürer). Veri diskini (diğer hedeflerin dosyalarıyla
-  birlikte) boş alan tabanının altına indiremez: arşivleme hiçbir zaman geçmişe yer açmak için
+  birlikte) geçmişin kayıt sildiği düzeyin (boş alan tabanı ve üstündeki pay) altına
+  indiremez: arşivleme hiçbir zaman geçmişe yer açmak için
   kayıt sildirmez; yer yoksa tur başarısız olur ve ne kadar boş olduğunu söyler. Bir BLF dosyası
   en fazla 500 000 kayıt tutar (gönderilmeden önce bütün olarak hazırlanır; kalanı sonraki
   dosyaya gider). Dosyalar arşivin kendi iş parçacıklarında hazırlanır ve gönderilir; Geçmiş
@@ -1874,9 +1875,12 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   sonraki denetimde bir yedek gönderir.
 - **Boşluk yok, çakışma yok:** bir hedef her hat için aldığı son kaydın numarasını ve hattın
   geçmişinin kimliğini tutar (`data/history/archive.json`) ve her yükleme hemen onun ardından
-  başlar, yeniden başlatmadan sonra da. Bir dosya gönderilmeden önce adı, kayıtları ve
+  başlar, yeniden başlatmadan sonra da. Bir dosyanın her denemesinden önce adı, kayıtları ve
   SHA-256'sı da oraya yazılır: kaybolan bir yanıttan ya da bir çökmeden sonraki tur dosyayı
-  yerinde bulur (boyutu tutarsa) ve onu yeniden göndermek yerine tamamlar. Yeniden başlayan bir
+  yerinde bulur (boyutu tam tutarsa) ve onu yeniden göndermek yerine tamamlar; boyutu
+  söylemeyen bir sunucuya dosya yeniden gönderilir (bir boşluk yerine bir kopya). Bozulup
+  yeniden yazılan bir `manifest.json` aynı geçmiştir (segmentleri aynıdır), hiçbir şey iki kez
+  gönderilmez. Yeniden başlayan bir
   geçmiş — geçmişi silinip yeniden açılan bir hat, geri yüklenen bir yapılandırmanın geri
   getirdiği bir eşleme ya da CAN hattı kimliği, kaybolan bir geçmiş klasörü: kayıt
   numaraları yeniden başlar — ilk kaydından itibaren gönderilir ve sonraki dosya bunu söyler
@@ -1884,14 +1888,19 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   (böylece `ser2netweb history verify` her zip'i tek başına doğrular). Bir hedefin biçimini
   değiştirmek aynı kayıttan devam eder (metinden sonra ham arşiv, değişikliğin düştüğü
   segmenti bütün olarak gönderir).
-- **Her hat kendi başına:** başarısız olan bir hat (hedefin reddettiği bir klasör, dolu bir
-  kota) diğerlerini durdurmaz: hedef *bazı hatlar başarısız* durumunu hat ve nedeniyle
-  gösterir ve o hat için art arda üçüncü başarısızlıktan itibaren *archive_failing* gönderir.
+- **Her hat kendi başına:** neden ne olursa olsun başarısız olan bir hat (hedefin reddettiği
+  bir klasör, dolu bir kota, paketi eksik bir biçim) diğerlerini durdurmaz: hedef *bazı hatlar
+  başarısız* durumunu hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
+  itibaren *archive_failing* gönderir. Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
+  5 … 30 dakika; sayfa ne zaman yeniden deneneceğini söyler, *Şimdi yükle* hemen dener),
+  böylece her denetimde yeniden hazırlanmaz. BLF için `python-can` gerekir: o yoksa biçim
+  hedef kaydedilirken reddedilir.
   Geçmişin okunamadığı için tamamlanamayan bir dosya (bozuk bir blok, hazırlanırken silinen
   bir segment) hiç gönderilmez: hat o turda başarısız olur, yerini korur ve sonraki tur
   dosyayı yeniden hazırlar.
-- **Ulaşılamayan bir hedef** 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada
-  bir yeniden denenir (*Bağlantıyı sına* ve bir değişiklik hemen dener); art arda üçüncü
+- **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) 30 sn, 1, 2, 5, 10, 20
+  dakika sonra ve ardından her 30 dakikada bir yeniden denenir (*Bağlantıyı sına* ve bir
+  değişiklik hemen dener; geri alınan bir saat zamanlamayı bekletmez); art arda üçüncü
   başarısızlıktan itibaren *archive_failing* bildirimini gönderir. En eski kayıtları gitmek
   üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
   boyutuna iki segmentten az kalmış) *archive_behind* gönderir. Bir hattın gönderilmeden
@@ -1911,7 +1920,8 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   hiçbir dosyayı silmez ya da üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin
   boyutunu sınırda tutmak hedefe kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi).
   Başarısız bir denemenin bıraktığı geçici dosyanın üzerine aynı dosyanın sonraki denemesi
-  yazar.
+  yazar; adının alınmış olduğu anlaşılan bir geçici dosya silinir (yalnızca belirtecinin
+  işaretlediği, bu düğümün kendi geçici dosyaları silinir).
 - **Dosya adları:** şu alanlarla bir şablon: `{node}` (bu düğümün adı), `{host}`, `{line}`
   (eşlemenin ya da hattın adı), `{line_id}`, `{port}` (seri port, `ttyUSB0`, ya da CAN kanalı),
   `{tcp}` (bir eşlemenin TCP portu), `{kind}` (`mapping` ya da `can`), `{date}` (`2026-12-13`),
@@ -1931,17 +1941,30 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   Parola bir anahtar çiftine dönüştürülür (scrypt, X25519) ve ser2netweb **yalnızca açık
   anahtarı** saklar: her yedek ona şifrelenir (her biri için yeni bir X25519 anahtarı,
   HKDF-SHA256, AES-256-GCM; `age` gibi) ve `{node}/config/{node}_config_<UTC tarih>_<UTC
-  saat>.json.enc` olarak (`.sha256`'sıyla) gönderilir. Ne bu düğüm ne de yapılandırmasının bir
-  kopyası (`config.json`, `backups/`, indirilen bir yedek) bir yedeğin şifresini çözebilir:
-  yalnızca parola çözebilir. Onu güvenli bir yerde saklayın. Birini okumak için:
+  saat>.json.enc` olarak (anahtarları adlandıran ama hiçbirini tutmayan `.sha256`'sıyla)
+  gönderilir. Ne bu düğüm ne de yapılandırmasının bir kopyası (`config.json`, `backups/`,
+  indirilen bir yedek) bir yedeğin şifresini çözebilir: yalnızca parola çözebilir. Her yedek
+  ayrıca **bu düğümün kurtarma anahtarıyla mühürlenir** (ilk parolayla oluşturulan 32 rastgele
+  bayt, `config.json`'da diğer sırları gibi tutulur; yeni bir parola onu korur): AES anahtarı
+  ortak sırdan *ve* kurtarma anahtarından türetilir, başlığın tamamı da bağlanır. Böylece bir
+  hedefteki yedekleri okuyabilen biri (her başlık açık anahtarı gösterir) çözülebilen bir yedek
+  üretemez; bunu yalnızca o `config.json`'a sahip bir düğüm yapabilir. Çözmek için ikisi de
+  gerekir, parola ve kurtarma anahtarı:
 
   ```bash
-  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # parolayı sorar
-  ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt
+  ser2netweb backup decrypt DOSYA.json.enc                   # düğümde: config.json'ında anahtar var
+  ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt \
+      --recovery-key-file kurtarma.txt                       # başka her yerde
+  ser2netweb backup recovery-key                             # bu düğümün kurtarma anahtarını gösterir
   ```
 
-  Parolayı değiştirmek yapılandırmayı yeni anahtarla yeniden gönderir; kaldırmak her hedefin
-  yedeklerini durdurur.
+  **Düğümün kaybolacağı gün için** parolayı ve kurtarma anahtarını yedeklerden ayrı, güvenli
+  bir yerde saklayın (bir parola yöneticisi, mühürlü bir zarf): ikisi olmadan kimse,
+  ser2netweb de, bir yedeği okuyamaz. *Kurtarma anahtarını göster* (sayfada, parola yazıldıktan
+  sonra; denetim kaydına `archive_recovery_key` olarak girer) ya da düğümde
+  `ser2netweb backup recovery-key` onu gösterir. Parolayı değiştirmek yapılandırmayı yeni
+  anahtarla yeniden gönderir; kaldırmak her hedefin yedeklerini durdurur (ve kurtarma
+  anahtarını unutur: sonraki bir parola yenisini oluşturur).
 - **Kimlik bilgileri** (parolalar, özel anahtarlar ve parolaları, S3 gizli anahtarları)
   `config.json`'da oradaki diğer sırlar gibi tutulur; hiçbir sayfada gösterilmez, REST API
   tarafından yanıtlanmaz (biri belirlenmişse `********`; birini boş bırakan bir form ya da PUT
@@ -1950,10 +1973,11 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   *Hizmet hesabıyla kimlik doğrula* değiştiğinde — formda, REST API'de ya da formun
   *Bağlantıyı sına*'sında — saklanan her sır yeniden yazılmalıdır. *Bağlantıyı sına* bağlanır,
   oturum açar ve klasörü denetler (yoksa oluşturur; hiçbir dosya yazmaz); her admin için
-  dakikada en fazla 6 sınama. Bir hedefin her değişikliği, her sınama, onaylanan bir ana makine
-  anahtarı, parola ve *Şimdi yükle* denetim kaydındadır (`archive_add`, `archive_change`,
-  `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
-  `archive_upload`).
+  dakikada en fazla 6 sınama. Onaylanmış bir SFTP ana makine anahtarı değiştiğinde de sırlar
+  yeniden yazılmalıdır. Bir hedefin her değişikliği, her sınama, onaylanan bir ana makine
+  anahtarı, parola, gösterilen kurtarma anahtarı ve *Şimdi yükle* denetim kaydındadır
+  (`archive_add`, `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
+  `archive_passphrase`, `archive_recovery_key`, `archive_upload`).
 - **Metrikler:** hedef başına `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
@@ -2278,7 +2302,9 @@ anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
 `PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar;
 `POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`);
 `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
-kaldırır), parola hiçbir zaman yanıtlanmaz.
+kaldırır), parola hiçbir zaman yanıtlanmaz; `POST /history/archive/recovery-key`
+`{"passphrase": "…"}` yedek parolası için kurtarma anahtarını (`recovery_key`) yanıtlar.
+Başarısız bir hattın kendi bekleme süresi durumunda `line_next_try` olarak bulunur.
 
 ---
 
