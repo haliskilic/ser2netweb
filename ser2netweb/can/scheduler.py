@@ -173,6 +173,9 @@ class SchedulerHost(Protocol):
                    generated: bool) -> Optional[str]: ...
 
     def tx_outcomes(self, outcomes: list[TxOutcome]) -> None: ...
+    # (a host with handles_handing true gets tx_outcomes(outcomes, handed=[sids]) for
+    # results of frames taken out of the adapter's list, and gives the scheduler's
+    # handed() back itself, for those and for tx_estimated's entries)
 
     def tx_estimated(self, entries: list[Pending]) -> None: ...
 
@@ -213,6 +216,9 @@ class TxScheduler:
         self._cv = threading.Condition()
         self._queues: dict[int, _Queue] = {}
         self._in_flight: deque[Pending] = deque()
+        # sid -> frames taken out of _in_flight whose result the host has not had yet
+        # (counted in close_session's frames in flight)
+        self._handing: dict[int, int] = {}
         self._jobs: dict[str, _Job] = {}
         self._backend: Optional[CanBackend] = None
         self._confirms = True
@@ -259,10 +265,11 @@ class TxScheduler:
 
     def detach(self, error: str = "adapter-missing") -> None:
         """The adapter is gone: what was in it failed; queued frames wait (until max_age)."""
+        taken: list[int] = []
         with self._cv:
             self._backend = None
-            out = self._fail_in_flight_locked(error)
-        self._emit(out)
+            out = self._fail_in_flight_locked(error, taken)
+        self._emit_taken(out, taken)
 
     def pause(self, reason: str) -> None:
         with self._cv:
@@ -320,8 +327,38 @@ class TxScheduler:
             q = self._queues.pop(sid, None)
             for job_id in [j.id for j in self._jobs.values() if j.session.id == sid]:
                 del self._jobs[job_id]
-            in_flight = sum(1 for p in self._in_flight if p.sid == sid)
+            in_flight = sum(1 for p in self._in_flight if p.sid == sid) + \
+                self._handing.get(sid, 0)
             return (list(q.items) if q is not None else []), in_flight
+
+    def handed(self, sids: Any) -> None:
+        """The host has the results of these sessions' frames taken out of the adapter's
+        list (one sid per frame)."""
+        with self._cv:
+            handing = self._handing
+            for sid in sids:
+                n = handing.get(sid, 0) - 1
+                if n > 0:
+                    handing[sid] = n
+                else:
+                    handing.pop(sid, None)
+
+    def _taking(self, p: Pending, taken: list[int]) -> None:
+        """(under _cv) A frame taken out of _in_flight whose result goes out later."""
+        self._handing[p.sid] = self._handing.get(p.sid, 0) + 1
+        taken.append(p.sid)
+
+    def _emit_taken(self, outcomes: list[TxOutcome], taken: list[int]) -> None:
+        """Results that include frames taken out of the adapter's list (`taken`: their
+        sids): the host hands them on and gives handed() back (under its delivery lock,
+        so a session's close counts each such frame once)."""
+        if getattr(self._host, "handles_handing", False):
+            if outcomes or taken:
+                self._host.tx_outcomes(outcomes, handed=taken)  # type: ignore[call-arg]
+            return
+        self._emit(outcomes)
+        if taken:
+            self.handed(taken)
 
     def refuse_queued(self, code: str, keep_user: Optional[str] = None) -> int:
         """Fails every queued frame (of every user but `keep_user`) with `code`: the
@@ -388,15 +425,17 @@ class TxScheduler:
 
     def fail_in_flight(self, error: str) -> None:
         """What is inside the adapter will not come back (bus-off, reconfigured)."""
+        taken: list[int] = []
         with self._cv:
-            out = self._fail_in_flight_locked(error)
+            out = self._fail_in_flight_locked(error, taken)
             self._cv.notify_all()
-        self._emit(out)
+        self._emit_taken(out, taken)
 
     def flush(self, in_flight: bool = True) -> int:
         """Fails everything queued (and, when the adapter's queue was flushed too,
         everything in flight) with `flushed`; the stuck state ends."""
         out: list[TxOutcome] = []
+        taken: list[int] = []
         changed = False
         with self._cv:
             for q in self._queues.values():
@@ -409,6 +448,7 @@ class TxScheduler:
                 while self._in_flight:
                     p = self._in_flight.popleft()
                     self._done(p, now)
+                    self._taking(p, taken)
                     if p.job is not None:   # (a periodic job's beat: counted too)
                         self._flush_dropped += 1
                     out.append(p.outcome("flushed"))
@@ -418,7 +458,7 @@ class TxScheduler:
             count = sum(1 for o in out if not o.job) + dropped
             self.flushed += count
             self._cv.notify_all()
-        self._emit(out)
+        self._emit_taken(out, taken)
         if changed:
             self._host.tx_state_changed()
         return count
@@ -539,13 +579,14 @@ class TxScheduler:
             if p.job.pending is p:
                 p.job.pending = None
 
-    def _fail_in_flight_locked(self, error: str) -> list[TxOutcome]:
+    def _fail_in_flight_locked(self, error: str, taken: list[int]) -> list[TxOutcome]:
         out = []
         now = _now_ns()
         flushing = "flush" in self._paused
         while self._in_flight:
             p = self._in_flight.popleft()
             self._done(p, now)
+            self._taking(p, taken)
             if flushing:   # (the adapter went down and up for a flush: dropped by it)
                 self._flush_dropped += 1
                 out.append(p.outcome("flushed"))
@@ -593,6 +634,8 @@ class TxScheduler:
                 self._emit(out)
                 if estimated:
                     self._host.tx_estimated(estimated)
+                    if not getattr(self._host, "handles_handing", False):
+                        self.handed(p.sid for p in estimated)
                 if changed:
                     self._host.tx_state_changed()
             except Exception:  # a host callback must not end transmission for good
@@ -686,6 +729,7 @@ class TxScheduler:
         while self._in_flight and self._in_flight[0].done_ns <= now:
             p = self._in_flight.popleft()
             self._done(p, now)
+            self._handing[p.sid] = self._handing.get(p.sid, 0) + 1   # (until tx_estimated)
             self.sent += 1
             if p.job is not None:
                 p.job.sent += 1

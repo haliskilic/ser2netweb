@@ -25,10 +25,13 @@ The frames are read from the history as they are played (a history may be gigaby
 start counts nothing up front (the block index gives an estimate for the progress, exact
 after the first loop), a stop is looked at while records are read, and the frames of one
 loop are kept for the next ones, compactly, up to LOOP_CACHE_BYTES (a larger range is read
-again every loop, and known to be so after the first). Steps of the wall clock the history
-recorded (CLOCK records) are taken out of the times, decided by each record's time (a frame
-received before a step but written after it keeps its own; _Steps), so a timed replay
-neither waits for a step forward nor bursts at a step back. A remote request
+again every loop, and known to be so after the first). Where a frame lies in time across a
+step of the wall clock is the history engine's to say (one mechanism for every line): a
+record with a steady stamp (Event.mono_ns; the CAN feed hands each frame over with the
+difference between the wall clock and the steady clock when the hub got it) is timed by that
+stamp, so a step forward is no pause, a step back no burst, also two steps or the first
+clock sync of a computer without a clock (days, years); a record without one is timed by
+its recorded time (where the two meet, the second goes on from the first). A remote request
 is sent with the DLC the history kept for it (length 0 in a history written before it kept
 one).
 
@@ -63,7 +66,7 @@ PREVIEW_S = 3.0        # how long a preview counts at most
 PREVIEW_IDS = 20       # identifiers a preview names (the most frequent)
 FLUSH_S = 5.0          # how long the start waits for the store to write what it collected
 LOOP_CACHE_BYTES = 8 << 20   # a loop's frames kept for the next loops, at most (compact,
-                             # about 26 bytes per classic frame: ~300 000; more: read again)
+                             # 26 bytes per classic frame: ~320 000; more: read again)
 STOP_EVERY = 256       # records read between two looks at a stop
 _DIRECTIONS = ("all", "rx", "tx")
 _FILE_KEYS = ("bus", "format")   # ReplaySpec's keys a history has no use for
@@ -179,16 +182,19 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
     """("rx" | "tx" | "skip", frame) of the CAN records of the history the spec picks (its
     range, session and direction; record numbers up to `until_no`), oldest first. "skip":
     a record the replay leaves out (a frame that did not reach the bus, the other
-    direction); the frame's seq is the record number, its ts the record's time with the
-    wall clock's steps (CLOCK records) since the first record taken out. `deadline`
+    direction); the frame's seq is the record number, its ts the time it is played at:
+    the record's steady stamp where the history has one (Event.mono_ns, on the scale of
+    the first frame's time), else its recorded time (see the module docstring). `deadline`
     (time.monotonic()): it stops then and sets stopped[0]; `stop()` true: it stops (a
     replay that was stopped)."""
     want_rx = spec.direction in ("all", "rx")
     want_tx = spec.direction in ("all", "tx")
-    steps = _Steps()
+    k: Optional[int] = None      # a time = steady stamp + k (records with one) ...
+    d: Optional[int] = None      # ... = recorded time + d (records without)
+    last: Optional[int] = None   # the time of the frame before
     n = 0
     for ev in reader.iter_events(spec.from_ns, to_ns, session=spec.session or None,
-                                 types=("can_rx", "can_tx", "clock")):
+                                 types=("can_rx", "can_tx")):
         if ev.no > until_no:
             return
         n += 1
@@ -199,15 +205,21 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
                 if stopped is not None:
                     stopped[0] = True
                 return
-        if ev.type == R.CLOCK:
-            steps.add(ev.attrs, ev.ts)
-            continue
         can_id = ev.can_id
         if can_id is None:
             continue
+        mono = getattr(ev, "mono_ns", None)
+        if mono is not None:
+            if k is None:
+                k, d = (ev.ts if last is None else last) - mono, None
+            t = mono + k
+        else:
+            if d is None:
+                d, k = (0 if last is None else last - ev.ts), None
+            t = ev.ts + d
+        last = t
         data = ev.data
-        f = Frame(ev.no, ev.ts - steps.shift(ev.ts), 0, can_id, ev.can_flags,
-                  record_length(ev, data), data, 0)
+        f = Frame(ev.no, t, 0, can_id, ev.can_flags, record_length(ev, data), data, 0)
         if ev.type == R.CAN_TX:
             if ev.can_result != "ok" or not want_tx or (spec.session and ev.sid != spec.session):
                 yield "skip", f
@@ -215,48 +227,6 @@ def history_frames(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
             yield "tx", f
         else:
             yield ("rx" if want_rx else "skip"), f
-
-
-_CROSS_NS = 1_000_000_000   # (_Steps: how close to the middle of a step back counts as past it)
-
-
-class _Steps:
-    """The wall clock's steps of a range (its CLOCK records: wall_ns, the time after the
-    step when the store noticed it, and step_ns), and how much of them a record's time
-    holds. A record after a CLOCK record may still carry a time from before that step: a
-    frame received before it and handed over later (the CAN feed gathers frames, a full
-    memory budget holds them; control records keep the time they happened). So a step is
-    taken out of a record's time only when that time lies on the step's later side: for a
-    step forward, after the middle of the jump (wall_ns - step/2); for a step back, before
-    the middle of the jump back (wall_ns + |step|/2) until the records after the step come
-    within _CROSS_NS of that time (then the times before the step are long past: every
-    later record counts). A step smaller than twice that may misplace a late frame by at
-    most the step."""
-
-    def __init__(self) -> None:
-        self._steps: list[list[int]] = []    # [wall_ns, step_ns, its later side reached]
-
-    def add(self, attrs: dict[str, Any], ts: int) -> None:
-        """A CLOCK record's attrs (and its own time: wall_ns when it has none)."""
-        step, wall = attrs.get("step_ns"), attrs.get("wall_ns", ts)
-        if isinstance(step, int) and not isinstance(step, bool) and step and \
-                isinstance(wall, int) and not isinstance(wall, bool):
-            self._steps.append([wall, step, 0])
-
-    def shift(self, ts: int) -> int:
-        out = 0
-        for st in self._steps:
-            wall, step, reached = st
-            if step > 0:
-                if ts >= wall - step // 2:
-                    out += step
-            else:
-                middle = wall - step // 2   # (wall + |step| / 2)
-                if reached or ts <= middle:
-                    out += step
-                    if ts >= middle - _CROSS_NS:   # (the records after the step reach the
-                        st[2] = 1                  # middle: from now on every one counts)
-        return out
 
 
 def estimate_records(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
@@ -287,8 +257,9 @@ def estimate_records(reader: Any, spec: HistoryReplaySpec, *, until_no: int,
 
 
 class _LoopCache:
-    """One loop's frames, compactly (arrays and one bytearray, about 26 bytes per classic
-    frame instead of ~290 as tuples), up to LOOP_CACHE_BYTES."""
+    """One loop's frames, compactly (arrays and one bytearray, 26 bytes per classic frame
+    instead of ~290 as tuples), up to LOOP_CACHE_BYTES; the later loops read it in place
+    (no copy of it per loop)."""
 
     def size(self) -> int:
         """Its bytes (the arrays and the data)."""
@@ -297,10 +268,10 @@ class _LoopCache:
 
     def __init__(self) -> None:
         self.offsets = array("q")
-        self.ids = array("L")
+        self.ids = array("I")
         self.flags = array("B")
         self.lengths = array("B")
-        self.ends = array("L")       # where each frame's data ends in `data`
+        self.ends = array("I")       # where each frame's data ends in `data`
         self.data = bytearray()
 
     def add(self, offset: int, req: Any) -> bool:
@@ -318,12 +289,12 @@ class _LoopCache:
 
     def items(self, max_age_ns: int) -> Iterator[tuple[int, TxRequest]]:
         start = 0
-        data = bytes(self.data)
-        for k, offset in enumerate(self.offsets):
-            end = self.ends[k]
-            yield offset, TxRequest(0, self.ids[k], self.flags[k], self.lengths[k],
-                                    data[start:end], 0, max_age_ns)
-            start = end
+        with memoryview(self.data) as data:   # (no add() after the first loop)
+            for k, offset in enumerate(self.offsets):
+                end = self.ends[k]
+                yield offset, TxRequest(0, self.ids[k], self.flags[k], self.lengths[k],
+                                        bytes(data[start:end]), 0, max_age_ns)
+                start = end
 
 
 class HistoryReplayJob(ReplayJob):

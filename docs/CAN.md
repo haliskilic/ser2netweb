@@ -1013,15 +1013,16 @@ on vs off, `tests/test_can_history_load.py`): at 1 Mbit/s full load (9000 classi
 8 bytes per second, 30 s) every frame was recorded, about 56 KB/s went to disk (6.3 bytes per
 frame, compressed 3 : 1), and ser2netweb took about 6 % more of one CPU core. When
 ser2netweb itself sends (9000 frames/s from a session), every echo was recorded and the
-history's queue stayed below 500 frames. The history's threads let the GIL go at least every
-few milliseconds of their own CPU time (p99 under 5 ms in those runs), so the hub's reader
-waits for them at most that long. How long a frame then takes to reach a session depends on
-how busy the computer is: in the median it was the same with and without the history (about
-0.5 ms); the 99th percentile varied from run to run far more than the history changed it on
-a loaded machine (several tens of milliseconds, with or without it), and it grows with the
-history when many busy Python threads share a heavily loaded computer. 100 MB keep about 30
-minutes of a bus at full load, about five hours of one at 10 % load: give a busy bus more
-(its History tab).
+history's queue peaked at 450 to 700 frames (17 runs). The history's threads let the GIL go
+after about a millisecond of their own CPU time while they keep up (not while they are
+behind); a single step of theirs (a block's compression, a garbage collection) can still take
+several milliseconds, more on a loaded computer. How long a frame takes to reach a session
+depends on how busy the computer is: in the median it was the same with and without the
+history (about 0.5 ms); the 99th percentile varied from run to run far more than the history
+changed it on a loaded machine (from a few to over a hundred milliseconds, with or without
+it), and it grows with the history when many busy Python threads share a heavily loaded
+computer. 100 MB keep about 30 minutes of a bus at full load, about five hours of one at
+10 % load: give a busy bus more (its History tab).
 
 **Replay from the history** (operators, as for replaying a recording): a time range, or one
 session, of the bus's history sent to the bus again, through the same replay as a log file's
@@ -1040,8 +1041,10 @@ range ends when the replay starts: its own frames, which the history records too
 played again in a later loop. The frames are read from the history as they go (the card's
 frame count is an upper estimate until the first loop is over; *Stop* ends it at once, also in
 a large range; with several loops, one loop's frames are kept for the next ones when they fit
-in 8 MB, about 250 000 classic frames, else every loop reads the history again), and steps of the computer's clock recorded in the history are taken out of the
-times (a step forward is no pause, a step back no burst); `from` and `to` are the recorded
+in 8 MB, about 320 000 classic frames, else every loop reads the history again). The
+replay is timed by the steady-clock stamps the history keeps with the frames, so a step of
+the computer's clock (forward, back, the first time synchronisation of a computer without a
+battery-backed clock) is neither a pause nor a burst; `from` and `to` are the recorded
 times. As fast as possible, the gap between loops is kept and the card's lag is how long
 after it was handed over a frame was on the bus. The replay is in the bus's history (replay-start / replay-end with the range or session, by whom) and
 in the audit log (`can_history_replay`, `can_job_start`, `can_job_end`).

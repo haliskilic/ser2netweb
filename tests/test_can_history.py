@@ -88,6 +88,12 @@ def _wait(predicate, timeout=5.0):
     return True
 
 
+def _plain(attrs):
+    """A control record's attrs without the engine's own (steady stamp, a given time it
+    bounded): what the CAN lane wrote."""
+    return {k: v for k, v in attrs.items() if k not in ("mono_ns", "ts_given")}
+
+
 class Rec:
     """A CAN line's history store in a temporary folder and the Line handle on it."""
 
@@ -114,7 +120,7 @@ class Rec:
         return list(self.reader().iter_events(**kw))
 
     def line_events(self, what=None):
-        return [e.attrs for e in self.events(types=["line_event"])
+        return [_plain(e.attrs) for e in self.events(types=["line_event"])
                 if what is None or e.attrs.get("what") == what]
 
     def frames(self, **kw):
@@ -369,7 +375,7 @@ def test_gap_when_the_queue_overflows():
         gated.gate.set()
         # (a burst that ends there: found when the queue is empty, up to the newest frame)
         assert _wait(lambda: feed.recorded + feed.lost == 400, 10), feed.describe()
-        gaps = [e.attrs for e in rec.events(types=["gap"])]
+        gaps = [_plain(e.attrs) for e in rec.events(types=["gap"])]
         assert gaps == [{"why": "hub-queue-full", "frames": 250, "first_seq": 101,
                          "last_seq": 350}], gaps
         got = _counters(rec)
@@ -389,7 +395,7 @@ def test_gap_when_the_queue_overflows():
         hub._handle([RawRx(1_800_000_000_000_000_000, 0, 0x101, 0, 1, b"x", False, 7)])
         assert _wait(lambda: any(g.attrs.get("why") == "adapter-dropped"
                                  for g in rec.events(types=["gap"])), 5)
-        gaps = [e.attrs for e in rec.events(types=["gap"])]
+        gaps = [_plain(e.attrs) for e in rec.events(types=["gap"])]
         assert gaps[-1] == {"why": "adapter-dropped", "frames": 7}, gaps
         middle = gaps[1]
         assert middle["why"] == "hub-queue-full" and middle["first_seq"] == 501, gaps
@@ -1076,32 +1082,28 @@ def test_transmit_results_handed_over_in_runs():
         line = _TakeAll()
         feed = BusHistory(_NoHub(), line)
         pending = feed._pending
+        runs = 0
+        prev = None
         for i in range(n):
             f = Frame(i + 1, i, 0, 0x100, 0, 1, b"\x01", 0)
-            pending.append(("tx", 1, f, "ok", 1) if i % every == 0 else f)
-        stop = threading.Event()
-
-        def spin():
-            x = 0
-            while not stop.is_set():
-                x += 1
-        busy = threading.Thread(target=spin)
-        busy.start()
-        try:
-            t0 = time.perf_counter()
-            feed._offer()
-            took = time.perf_counter() - t0
-        finally:
-            stop.set()
-            busy.join()
+            item = ("tx", 1, f, "ok", 1) if i % every == 0 else f
+            pending.append(item)
+            kind = type(item) is tuple
+            runs += kind is not prev
+            prev = kind
+        t0 = time.perf_counter()
+        feed._offer()
+        took = time.perf_counter() - t0
         tx = n // every + (1 if n % every else 0)
         assert (line.tx, line.rx, len(pending)) == (tx, n - tx, 0), (line.tx, line.rx)
-        assert tx / took >= 10_000, f"{tx / took:.0f} transmit results/s with a busy thread"
-        if every == 1:   # (runs of transmit results: one call per OFFER_TX of them)
-            assert line.calls <= n // 128 + 2, line.calls
-    print("transmit results go to the line in runs: >= 10 000 per second with another busy "
-          "thread in the process  OK")
-
+        if every == 1:   # (one call per OFFER_TX transmit results)
+            assert line.calls == -(-n // 128), line.calls
+        else:            # (one call per run: never one per transmit result in a run)
+            assert line.calls == runs, (line.calls, runs)
+        print(f"  {tx} transmit results among {n} items: {line.calls} hand-overs "
+              f"({tx / took:.0f} results/s here, for information)")
+    print("transmit results go to the line in runs: one hand-over per run (at most 128 "
+          "results), whatever the timer's resolution  OK")
 
 class _BigSink:
     def __init__(self):
@@ -1165,52 +1167,126 @@ def test_refusal_after_the_close_is_not_its_frame():
           "frame the close waits for  OK")
 
 
-def test_clock_steps_decided_by_time():
-    from ser2netweb.can.history_replay import _Steps
-    for step_s in (-3600, 3600):
-        step = step_s * 10**9
-        off = [0]
-        d = tempfile.mkdtemp(prefix="s2n_can_clk_")
-        pool = WriterPool(threads=1)
-        st = HistoryStore(os.path.join(d, "c-x"), "c-x", limit=64 << 20, kind="can", pool=pool,
-                          wall_ns=lambda: time.time_ns() + off[0])
-        t0 = time.time_ns()
+class _StampLine:
+    """A line that takes frames and results with offset_ns and records what it got."""
+    recording = True
+    store = None
 
-        def frames(first, ts0):
-            return [Frame(first + i, ts0 + i * 1_000_000, 0, 0x100 + first + i, 0, 1,
-                          bytes([i]), 0) for i in range(10)]
-        try:
-            st.offer_can_rx(frames(0, t0))                       # before the step
-            st.flush().result(10)
-            time.sleep(0.05)
-            off[0] = step                                       # the wall clock steps
-            st.offer_can_rx(frames(10, t0 + 10_000_000))        # received before, written after
-            st.flush().result(10)
-            st.offer_can_rx(frames(20, t0 + 20_000_000 + step))  # received after it
-            st.flush().result(10)
-            st.close()
-            r = HistoryReader(os.path.join(d, "c-x"))
-            assert any(e.type == R.CLOCK for e in r.iter_events(types=["clock"]))
-            spec = HistoryReplaySpec.from_dict({"from": t0 - 2 * abs(step) - 10**9})
-            out = list(history_frames(r, spec, until_no=10**9, to_ns=time.time_ns() + abs(step)))
-            assert len(out) == 30, len(out)
-            first = out[0][1].ts
-            offsets = [(f.ts - first) / 1e9 for _k, f in out]
-            assert max(offsets) < 0.1 and min(offsets) >= 0, (step_s, offsets)
-        finally:
-            pool.stop()
-            shutil.rmtree(d, ignore_errors=True)
-    # a step back: records long after it reach the times before it again, and still count
-    steps = _Steps()
-    w = 10_000 * 10**9
-    steps.add({"wall_ns": w, "step_ns": -100 * 10**9}, w)
-    assert steps.shift(w + 100 * 10**9) == 0          # a late frame from before the step
-    assert steps.shift(w + 1 * 10**9) == -100 * 10**9   # after it
-    assert steps.shift(w + 49 * 10**9) == -100 * 10**9  # ... reaching the middle
-    assert steps.shift(w + 70 * 10**9) == -100 * 10**9  # ... and past it: still after the step
-    print("replay: a step of the wall clock is decided by each record's time (a frame received "
-          "before it but written after it keeps its own)  OK")
+    def __init__(self):
+        self.got = []
 
+    def offer_can_rx(self, frames, *, offset_ns=None):
+        self.got.append(("rx", list(frames), offset_ns))
+        return True
+
+    def offer_can_tx_many(self, items, *, offset_ns=None):
+        self.got.append(("tx", [f for _sid, f, _r in items], offset_ns))
+        return True
+
+    def event(self, what, user="", sid=0, *, ts=None, **details):
+        self.got.append(("event", what, ts, details.get("mono_ns")))
+
+    def open_session(self, *a, ts=None, **attrs):
+        return 0
+
+    def close_session(self, *a, **kw):
+        pass
+
+    def lost(self, *a, **kw):
+        pass
+
+
+def test_feed_hands_over_steady_stamps():
+    year = 365 * 86400 * 10**9
+    hour = 3600 * 10**9
+    clock = {"steady": 10**12, "off": 1_700_000_000 * 10**9}
+    line = _StampLine()
+    feed = BusHistory(_NoHub(), line, wall_ns=lambda: clock["steady"] + clock["off"],
+                      steady_ns=lambda: clock["steady"])
+    seq = [0]
+    taken = []   # (frame, the steady time it was taken at)
+
+    def batch(n):
+        out = []
+        for _ in range(n):
+            seq[0] += 1
+            clock["steady"] += 1_000_000
+            f = Frame(seq[0], clock["steady"] + clock["off"], 0, 0x100, 0, 1, b"\x01", 0)
+            out.append(f)
+            taken.append((f, clock["steady"]))
+        feed.frames(out)
+
+    batch(3)
+    clock["off"] += 3 * year          # the first clock sync of a computer without a clock
+    batch(3)
+    clock["off"] -= hour              # a step back ...
+    batch(2)
+    clock["off"] += hour              # ... and one forward again
+    batch(2)
+    clock["off"] += 30_000_000        # (a slew: no new hand-over for 30 ms)
+    batch(2)
+    clock["steady"] += 1_000_000
+    feed.outcomes([TxOutcome(5, 0, "expired", "", 0, clock["steady"] + clock["off"], 0,
+                             0x200, 0, b"\x02", False, 1)])
+    taken_tx = clock["steady"]
+    feed.event("flush", user="op")
+    event_at = (clock["steady"] + clock["off"], clock["steady"])
+    feed._drain()                     # (everything handed over after the last step)
+    rx = [g for g in line.got if g[0] == "rx"]
+    assert [len(g[1]) for g in rx] == [3, 3, 2, 4], [len(g[1]) for g in rx]
+    steady_of = {f.seq: t for f, t in taken}
+    for _k, frames, offset in rx:   # (exact, but for the 30 ms slew inside the last run)
+        for f in frames:
+            assert 0 <= f.ts - offset - steady_of[f.seq] <= 30_000_000, (f, offset)
+    for _k, frames, offset in rx[:3]:
+        assert [f.ts - offset for f in frames] == [steady_of[f.seq] for f in frames]
+    tx = [g for g in line.got if g[0] == "tx"]
+    assert len(tx) == 1 and 0 <= tx[0][1][0].ts - tx[0][2] - taken_tx <= 30_000_000, tx
+    ev = [g for g in line.got if g[0] == "event"]
+    assert ev == [("event", "flush", event_at[0], event_at[1])], ev
+    print("the feed hands frames and results over with wall - steady of when the hub got "
+          "them (a run never spans a step: two opposite steps, a jump of years), sessions "
+          "and events with their steady time  OK")
+
+
+class _Stamped(Event):
+    """A CAN event with the steady stamp the history engine gives it (Event.mono_ns)."""
+    __slots__ = ("_mono",)
+
+    def __init__(self, no, ts, rtype, payload, mono):
+        super().__init__(no, ts, rtype, 0, payload)
+        self._mono = mono
+
+    @property
+    def mono_ns(self):
+        return self._mono
+
+
+def test_replay_timed_by_steady_stamps():
+    year = 365 * 86400 * 10**9
+    hour = 3600 * 10**9
+    wall0, steady0 = 1_700_000_000 * 10**9, 5 * 10**12
+    # offsets (wall - steady) as the clock was: set, +3 years, -1 h, +1 h; a late frame
+    offs = [0, 0, 3 * year, 3 * year, 3 * year - hour, 3 * year, 3 * year, 3 * year]
+    evs = []
+    for i, off in enumerate(offs):
+        mono = steady0 + i * 10_000_000
+        evs.append(_Stamped(i + 1, wall0 + off + i * 10_000_000, R.CAN_RX,
+                            R.can_payload(0x100 + i, 0, bytes([i])), mono))
+    late = evs[6]   # (received before the last step, handed over after it: its own stamp)
+    evs[6] = _Stamped(7, wall0 + 3 * year - hour + 6 * 10_000_000, R.CAN_RX,
+                      late.payload, late.mono_ns)
+    # records without a stamp (written before the history kept them) go on from the last
+    evs.append(Event(9, wall0 + 3 * year + 80_000_000 + 999 * hour, R.CAN_RX, 0,
+                     R.can_payload(0x1FF, 0, b"\x09")))
+    evs.append(Event(10, wall0 + 3 * year + 90_000_000 + 999 * hour, R.CAN_RX, 0,
+                     R.can_payload(0x1FF, 0, b"\x0a")))
+    got = list(history_frames(_Events(evs), HistoryReplaySpec.from_dict({"from": 1}),
+                              until_no=99, to_ns=None))
+    times = [f.ts - got[0][1].ts for _k, f in got]
+    assert times == [i * 10_000_000 for i in range(8)] + [70_000_000, 80_000_000], times
+    print("replay: timed by the steady stamps the history keeps (two opposite steps, a jump "
+          "of years, a late frame); records without one go on from the last  OK")
 
 def test_loop_cache_is_bounded():
     from ser2netweb.can.history_replay import LOOP_CACHE_BYTES, _LoopCache
@@ -1304,6 +1380,94 @@ def test_close_waiting_when_the_store_is_replaced():
           "session's  OK")
 
 
+def test_close_counts_results_on_their_way():
+    from ser2netweb.can.scheduler import Pending, TxScheduler
+
+    class Host:   # (without handles_handing: the scheduler gives handed() back itself)
+        log = LOG
+
+        def __init__(self):
+            self.during = []
+
+        def tx_outcomes(self, outcomes):
+            # a close right now, between the take and the hand-over, counts them
+            self.during.append(sched.close_session(7)[1])
+
+    sched = TxScheduler(Host())
+    now = time.time_ns()
+    for i in range(3):
+        sched._in_flight.append(Pending(7, TxRequest(0, 0x100 + i, 0, 1, b"\x01", 0, 0),
+                                        now + 10**9, None, now))
+    sched.fail_in_flight("bus-off")
+    assert sched._host.during == [3], sched._host.during
+    assert sched.close_session(7)[1] == 0 and not sched._handing
+    # the hub hands such results to the history and gives handed() back under its lock
+    bus = Bus("hist-r5")
+    try:
+        s, _sink = bus.session("alice")
+        with bus.hub.sched._cv:
+            for i in range(2):
+                bus.hub.sched._in_flight.append(Pending(
+                    s.id, TxRequest(0, 0x300 + i, 0, 1, b"\x03", 0, 0), now + 10**9, None,
+                    now))
+        bus.hub.sched.fail_in_flight("bus-off")
+        assert not bus.hub.sched._handing
+        assert _wait(lambda: len([e for e in bus.rec.events(types=["can_tx"])
+                                  if e.can_result == "failed"]) == 2, 5)
+    finally:
+        bus.close()
+    print("a close while failed frames are on their way to the history counts them in "
+          "flight (the hub hands them over and says so under its delivery lock)  OK")
+
+
+def test_loop_cache_read_in_place():
+    import tracemalloc
+    from ser2netweb.can.history_replay import _LoopCache
+    cache = _LoopCache()
+    for n in range(100_000):
+        assert cache.add(n * 1000, TxRequest(0, 0x100, 0, 8, n.to_bytes(8, "little"), 0, 0))
+    assert cache.ids.itemsize == cache.ends.itemsize == 4   # (26 B a classic frame)
+    tracemalloc.start()
+    try:
+        it = cache.items(0)
+        first = [next(it) for _ in range(10)]
+        _cur, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert first[3][1].data == (3).to_bytes(8, "little")
+    assert peak < len(cache.data) // 4, (peak, len(cache.data))
+    print(f"replay loop cache: read in place every loop ({peak} B to begin, "
+          f"{len(cache.data)} B of data)  OK")
+
+
+def test_closed_sessions_drop_their_store():
+    rec = Rec()
+    hub = CanHub(_cfg("hist-r8"), log=LOG)
+    feed = BusHistory(hub, rec.line)
+    hub.history = feed
+    feed.start()
+    try:
+        for i in range(5):
+            s = hub.open_session("api", f"u{i}", "operator", "", True, None)
+            hub.close_session(s, "bye")
+        assert feed.sync(5)
+        store2 = HistoryStore(rec.folder + "-2", "c-y", limit=8 << 20, kind="can",
+                              pool=rec.pool)
+        rec.line.store = store2
+        hub.open_session("api", "late", "operator", "", True, None)
+        assert feed.sync(5)
+        assert feed._store is store2
+        entries = list(feed._closed_sessions.values())
+        assert len(entries) == 5 and all(type(e[2]) is int for e in entries), entries
+        assert not any(e[2] is rec.store for e in entries)
+        store2.close()
+    finally:
+        feed.stop()
+        rec.line.store = rec.store
+        rec.close()
+    print("closed sessions keep the generation of their store, not the store  OK")
+
+
 class _Events:
     def __init__(self, events):
         self.events = events
@@ -1312,7 +1476,7 @@ class _Events:
         return iter(self.events)
 
 
-def test_replay_takes_clock_steps_out_and_bad_times_refused():
+def test_replay_bad_times_refused():
     t0 = 1_800_000_000 * 10**9
     hour = 3600 * 10**9
     evs = [Event(1, t0, R.CAN_RX, 0, R.can_payload(0x100, 0, b"\x01")),
@@ -1320,8 +1484,8 @@ def test_replay_takes_clock_steps_out_and_bad_times_refused():
            Event(3, t0 + hour + 2_000_000, R.CAN_RX, 0, R.can_payload(0x101, 0, b"\x02"))]
     got = list(history_frames(_Events(evs), HistoryReplaySpec.from_dict({"from": 1}),
                               until_no=10, to_ns=None))
-    assert [k for k, _f in got] == ["rx", "rx"]
-    assert got[1][1].ts - got[0][1].ts == 2_000_000, got
+    assert [k for k, _f in got] == ["rx", "rx"]   # (no stamps: the recorded times)
+    assert got[1][1].ts - got[0][1].ts == hour + 2_000_000, got
     for bad in ("0001-01-01T00:00:00", "0001-01-01T00:00:00Z", "1969-12-31T23:59:59Z"):
         try:
             parse_time(bad, "from")
@@ -1332,8 +1496,7 @@ def test_replay_takes_clock_steps_out_and_bad_times_refused():
         parse_time("9999-12-31T23:59:59", "from")
     except JobError as e:
         assert e.code == "bad-request"
-    print("replay: a step of the wall clock is taken out of the times; a time the platform "
-          "can't convert is a bad request  OK")
+    print("replay: a time the platform can't convert is a bad request  OK")
 
 
 # ---------------------------------------------------------------------------- vcan
@@ -1407,16 +1570,20 @@ def main():
     test_asap_keeps_the_gap_between_loops()
     test_periodic_beats_that_fail_are_recorded()
     test_transmit_results_held_like_frames()
-    test_replay_takes_clock_steps_out_and_bad_times_refused()
+    test_replay_bad_times_refused()
     test_remote_requests_keep_their_length()
     test_transmit_results_handed_over_in_runs()
     test_closed_sessions_keep_no_buffers()
     test_refusal_after_the_close_is_not_its_frame()
-    test_clock_steps_decided_by_time()
+    test_feed_hands_over_steady_stamps()
+    test_replay_timed_by_steady_stamps()
     test_loop_cache_is_bounded()
     test_job_limit_before_the_history_is_read()
     test_link_reading_without_change_keeps_gathering()
     test_close_waiting_when_the_store_is_replaced()
+    test_close_counts_results_on_their_way()
+    test_loop_cache_read_in_place()
+    test_closed_sessions_drop_their_store()
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0")
     if not have:
         why = "not Linux" if not sys.platform.startswith("linux") else \

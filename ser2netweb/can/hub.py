@@ -1043,9 +1043,23 @@ class CanHub:
             return "raw-dlc-off"
         return None
 
-    def tx_outcomes(self, outcomes: list[TxOutcome]) -> None:
+    # the scheduler's results of frames it took out of the adapter's list come with
+    # handed= (and tx_estimated's): the hub hands them to the history and gives handed()
+    # back under the delivery lock, so a session's close counts each of them once
+    handles_handing = True
+
+    def tx_outcomes(self, outcomes: list[TxOutcome], handed: Optional[list[int]] = None,
+                    history: bool = True) -> None:
+        """Results of the transmit path: to the history (`history` false: _handle gave
+        them already), the sessions' counters and their sinks."""
         hist = self.history
-        if hist is not None:
+        if handed is not None:
+            with self._deliver_lock:
+                if hist is not None and outcomes:
+                    hist.outcomes(outcomes)
+                if handed:
+                    self.sched.handed(handed)
+        elif history and hist is not None:
             hist.outcomes(outcomes)
         sessions = self._sessions
         for o in outcomes:
@@ -1347,6 +1361,12 @@ class CanHub:
             hist = self.history
             if hist is not None and (frames or below):
                 hist.frames(frames, below)
+            # (under the same lock as their frames: a session's close counts them in flight
+            # or finds them queued for the history, never neither)
+            if hist is not None and outcomes:
+                hist.outcomes(outcomes)
+            if estimated is not None:
+                self.sched.handed(p.sid for p in estimated if p is not None)
         if new_link is not None:
             self._note_error_frame(*new_link)
         if bus_off:
@@ -1356,7 +1376,7 @@ class CanHub:
         elif restarted:
             self.sched.resume("bus-off")
         if outcomes:
-            self.tx_outcomes(outcomes)
+            self.tx_outcomes(outcomes, history=False)
         if unstuck:
             self._state_event()
 

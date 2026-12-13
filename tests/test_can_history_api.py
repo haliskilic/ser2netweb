@@ -44,8 +44,8 @@ def _events(srv: Server, bid: str, **kw) -> list:
 
 
 def _line(srv: Server, bid: str, what: str) -> list[dict]:
-    return [e.attrs for e in _events(srv, bid, types=["line_event"])
-            if e.attrs.get("what") == what]
+    return [{k: v for k, v in e.attrs.items() if k not in ("mono_ns", "ts_given")}
+            for e in _events(srv, bid, types=["line_event"]) if e.attrs.get("what") == what]
 
 
 def _audit(srv: Server) -> str:
@@ -175,7 +175,8 @@ def _scenario(srv: Server) -> None:
 
 
 def _events_whats(srv: Server, bid: str) -> list[dict]:
-    return [e.attrs for e in _events(srv, bid, types=["line_event"])]
+    return [{k: v for k, v in e.attrs.items() if k not in ("mono_ns", "ts_given")}
+            for e in _events(srv, bid, types=["line_event"])]
 
 
 def out_id(api: Api) -> str:

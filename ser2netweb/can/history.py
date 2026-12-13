@@ -56,7 +56,15 @@ memory budget has no room (its writers are behind), the thread holds the frames 
 transmit results and offers them again (smaller parts first, then every RETRY_S), so its
 own queue fills up first and the ring covers what it then drops. Frames and transmit
 results are handed over in runs (offer_can_rx, offer_can_tx_many), and the thread lets the
-GIL go after BREATHE_EVERY_S of work in a row (not while it is behind).
+GIL go after BREATHE_EVERY_S of its own CPU time (not while it is behind).
+
+Steady stamps: where a record is placed in time across a step of the wall clock is the
+history engine's (one mechanism for every line). The feed gives it what it needs: with
+every hand-over of frames or transmit results the difference between the wall clock and the
+steady clock (clockwatch.steady) when the hub got them (offset_ns: a frame's steady stamp is
+its ts - offset_ns; a run never mixes frames from both sides of a step), and with every
+session and event the steady clock when it happened (mono_ns, next to ts). A line without
+offset_ns in its signature gets the frames without it.
 
 A line whose history is off (or not open yet) takes nothing. A session already open when
 the history comes on is opened in it when it next does something (SESSION_OPEN with
@@ -65,12 +73,14 @@ when the line's store is replaced (history switched off and on again).
 """
 from __future__ import annotations
 
+import inspect
 import logging
 import threading
 import time
 from collections import OrderedDict, deque
 from typing import TYPE_CHECKING, Any, Iterable, NamedTuple, Optional
 
+from .. import clockwatch
 from .frame import F_TX, fmt_id
 
 if TYPE_CHECKING:
@@ -95,14 +105,46 @@ REFUSED_EACH = 20        # refusals of one session recorded one by one per REFUS
 REFUSED_S = 1.0          # ... the rest counted into one tx-refused event
 CLOSE_GRACE_S = 1.0      # a closed session's SESSION_CLOSE waits this long for its frames
 CLOSED_KEPT = 4096       # closed sessions whose identity is kept (late echoes; ~200 B each)
-BREATHE_EVERY_S = 0.001  # the thread works this long in a row at most, then lets the GIL go
-BREATHE_S = 0.0001       # ... for this long (unless it is behind)
+BREATHE_EVERY_S = 0.001  # the thread's own CPU time in a row at most, then it lets the GIL
+BREATHE_S = 0.0001       # go for this long (unless it is behind)
+OFFSET_STEP_NS = 100_000_000   # a change of wall - steady this large starts new hand-overs
 
 # the queue's items (the first element of each tuple)
 _FRAMES, _TX, _OPEN, _CLOSE, _EVENT, _SYNC = range(6)
 
 # the hub's states the adapter event leaves out (bus-start / bus-stop say so)
 _QUIET_STATES = frozenset({"starting", "stopped"})
+
+
+def _steady_ns() -> int:
+    """The steady clock the history engine stamps with (clockwatch.steady), in ns."""
+    return int(clockwatch.steady() * 1e9)
+
+
+_TAKES: dict[tuple[Any, str], bool] = {}
+
+
+def _takes(fn: Any, name: str) -> bool:
+    """Whether a line's method has the keyword parameter `name` (cached per function)."""
+    key = (getattr(fn, "__func__", fn), name)
+    known = _TAKES.get(key)
+    if known is None:
+        try:
+            known = name in inspect.signature(fn).parameters
+        except (TypeError, ValueError):
+            known = False
+        _TAKES[key] = known
+    return known
+
+
+class _Offset:
+    """In the frames held for the line: the frames after it were taken with this
+    wall - steady difference (a step of the wall clock lies before them)."""
+
+    __slots__ = ("ns",)
+
+    def __init__(self, ns: int) -> None:
+        self.ns = ns
 
 
 class _Who(NamedTuple):
@@ -130,7 +172,7 @@ class _Refused:
     """One session's refusals in the current REFUSED_S window."""
 
     __slots__ = ("start", "each", "held", "codes", "first_id", "last_id", "first_ts",
-                 "last_ts")
+                 "last_ts", "last_off")
 
     def __init__(self, start: float) -> None:
         self.start = start
@@ -139,6 +181,7 @@ class _Refused:
         self.codes: dict[str, int] = {}
         self.first_id = self.last_id = 0
         self.first_ts = self.last_ts = 0
+        self.last_off: Optional[int] = None   # wall - steady at the last one
 
     def summary(self) -> dict[str, Any]:
         return {"count": self.held, "refusals": dict(self.codes),
@@ -159,12 +202,16 @@ def tx_result(result: str) -> str:
 
 class BusHistory:
     """The history feed of one hub (see the module docstring). `line`: the bus's
-    history.manager.Line (or anything with its methods); `queue_frames`: for tests."""
+    history.manager.Line (or anything with its methods); `queue_frames`, `wall_ns`,
+    `steady_ns`: for tests."""
 
     def __init__(self, hub: Any, line: Any, *, queue_frames: int = QUEUE_FRAMES,
-                 log: Optional[logging.Logger] = None) -> None:
+                 log: Optional[logging.Logger] = None,
+                 wall_ns: Any = time.time_ns, steady_ns: Any = _steady_ns) -> None:
         self.hub = hub
         self.line = line
+        self._wall = wall_ns
+        self._steady = steady_ns
         self.queue_frames = max(1, int(queue_frames))
         self.log = log or LOG
         self._q: deque[tuple[Any, ...]] = deque()
@@ -190,12 +237,17 @@ class BusHistory:
         self._pending: list[Any] = []
         self._sids: dict[int, int] = {}          # hub session id -> history session id
         self._open: dict[int, Session] = {}      # the hub's open sessions
-        # closed sessions: hub sid -> [_Who, history sid, the store it is in]
+        # closed sessions: hub sid -> [_Who, history sid, the generation of the store it
+        # is in] (no store object: a replaced store is not kept alive by them)
         self._closed_sessions: OrderedDict[int, list[Any]] = OrderedDict()
-        self._slice_end = 0.0      # _breathe(): when the thread lets the GIL go next
+        self._slice_end = 0.0      # _breathe(): the thread's CPU time it lets the GIL go at
+        self._off_in: Optional[int] = None    # wall - steady of the frames held last
+        self._marks = 0            # _Offset items in _pending (not frames: not in _held)
+        self._off_out: Optional[int] = None   # ... of the frames handed to the line next
         # closes waiting for frames still in the adapter: hub sid -> its close
         self._closing: dict[int, dict[str, Any]] = {}
         self._store: Any = getattr(line, "store", None)
+        self._gen = 0              # the generation of the line's store (+1 when replaced)
         self._give_up = 0.0        # stopping: monotonic time held frames are given up
         # what it did (for the hub's status)
         self.recorded = 0          # frames handed to the line while it recorded
@@ -256,6 +308,7 @@ class BusHistory:
         echoes; with the hub's delivery lock held, so in the order of their sequence
         numbers), and how many frames the adapter dropped before them."""
         n = len(frames)
+        off = self._wall() - self._steady()
         with self._mu:
             if self._closed:
                 return
@@ -265,7 +318,7 @@ class BusHistory:
                     return
                 frames, n = [], 0
             self._queued += n
-            self._q.append((_FRAMES, frames, dropped))
+            self._q.append((_FRAMES, frames, dropped, off))
         if not self._wake.is_set():
             self._wake.set()
 
@@ -273,7 +326,8 @@ class BusHistory:
         """The results of the hub's transmit path; those that did not reach the bus become
         CAN_TX records (the others are the echoes frames() has); refusals within bounds
         (see the module docstring)."""
-        now = time.time_ns()
+        now = self._wall()
+        off = now - self._steady()
         summaries: list[tuple[int, dict[str, Any]]] = []
         with self._mu:
             if self._closed:
@@ -287,18 +341,18 @@ class BusHistory:
                         continue
                     codes = self._refusals.setdefault(o.sid, {})
                     codes[o.result] = codes.get(o.result, 0) + 1
-                    if not self._count_refused(o.sid, o.result, tx, summaries):
+                    if not self._count_refused(o.sid, o.result, tx, off, summaries):
                         continue
                 self._queued += 1
-                self._q.append((_TX, o.sid, tx, o.result))
+                self._q.append((_TX, o.sid, tx, o.result, off))
             for sid, details in summaries:
-                self._q.append((_EVENT, "tx-refused", "", sid, details, now))
+                self._q.append((_EVENT, "tx-refused", "", sid, details, now, now - off))
         if summaries:
             self._urgent.set()
         if not self._wake.is_set():
             self._wake.set()
 
-    def _count_refused(self, sid: int, code: str, tx: _Tx,
+    def _count_refused(self, sid: int, code: str, tx: _Tx, off: int,
                        summaries: list[tuple[int, dict[str, Any]]]) -> bool:
         """(under _mu) Whether this refusal is recorded on its own; else it is counted in
         its session's window (a window that ended goes into `summaries`)."""
@@ -315,16 +369,16 @@ class BusHistory:
             w.first_id, w.first_ts = tx.can_id, tx.ts
         w.held += 1
         w.codes[code] = w.codes.get(code, 0) + 1
-        w.last_id, w.last_ts = tx.can_id, tx.ts
+        w.last_id, w.last_ts, w.last_off = tx.can_id, tx.ts, off
         return False
 
     def session_open(self, s: Session) -> None:
-        self._put((_OPEN, s, time.time_ns()))
+        self._put((_OPEN, s, self._wall(), self._steady()))
 
     def session_close(self, s: Session, reason: str = "", in_flight: int = 0) -> None:
         """The session closed; `in_flight`: its frames still in the adapter (their echoes
         or failures come later, and the close is written after them)."""
-        ts = time.time_ns()
+        ts, mono = self._wall(), self._steady()
         lost = getattr(s.sink, "lost", None)
         counters: dict[str, Any] = {
             "frames_in": s.rx_frames, "frames_out": s.tx_ok, "refused": s.tx_refused,
@@ -335,21 +389,21 @@ class BusHistory:
                 return
             w = self._refused.pop(s.id, None)
             if w is not None and w.held:
-                self._q.append((_EVENT, "tx-refused", "", s.id, w.summary(), ts))
+                self._q.append((_EVENT, "tx-refused", "", s.id, w.summary(), ts, mono))
             refusals = self._refusals.pop(s.id, None)
             if refusals:
                 counters["refusals"] = refusals
             self._gone[s.id] = None
             while len(self._gone) > CLOSED_KEPT:
                 self._gone.popitem(last=False)
-            self._q.append((_CLOSE, s, reason or "closed", counters, in_flight, ts))
+            self._q.append((_CLOSE, s, reason or "closed", counters, in_flight, ts, mono))
         self._urgent.set()
         if not self._wake.is_set():
             self._wake.set()
 
     def event(self, what: str, user: str = "", hub_sid: int = 0, **details: Any) -> None:
         """A LINE_EVENT of the bus: what happened, by whom (and which hub session did it)."""
-        self._put((_EVENT, what, user, hub_sid, details, time.time_ns()))
+        self._put((_EVENT, what, user, hub_sid, details, self._wall(), self._steady()))
 
     def link(self, link: LinkInfo) -> None:
         """The link as the hub reads it now (twice a second, and after an error frame):
@@ -365,15 +419,15 @@ class BusHistory:
             before = self._restarts
             if restarts is not None:
                 self._restarts = restarts
-            now = time.time_ns()
+            now, mono = self._wall(), self._steady()
             queued = False
             if state != previous and state != "unknown":
                 self._q.append((_EVENT, "bus-state", "", 0, {
-                    "state": state, "previous": previous, "tec": tec, "rec": rec}, now))
+                    "state": state, "previous": previous, "tec": tec, "rec": rec}, now, mono))
                 queued = True
             if restarts is not None and before is not None and restarts > before:
                 self._q.append((_EVENT, "bus-restarted", "", 0, {
-                    "restarts": restarts, "count": restarts - before}, now))
+                    "restarts": restarts, "count": restarts - before}, now, mono))
                 queued = True
         if queued:   # (a reading that changed nothing leaves the frames gathering)
             self._urgent.set()
@@ -390,7 +444,8 @@ class BusHistory:
                 return
             self._adapter = (state, error)
             self._q.append((_EVENT, "adapter", "", 0, {"state": state, "error": error,
-                                                       **details}, time.time_ns()))
+                                                       **details}, self._wall(),
+                            self._steady()))
         self._urgent.set()
         if not self._wake.is_set():
             self._wake.set()
@@ -411,7 +466,7 @@ class BusHistory:
             if not self._urgent.is_set():   # (only frames so far: let more of them gather)
                 self._urgent.wait(GATHER_S)
             self._urgent.clear()
-            self._slice_end = time.perf_counter() + BREATHE_EVERY_S
+            self._slice_end = time.thread_time() + BREATHE_EVERY_S
             try:
                 self._drain()
                 self._expire()
@@ -447,42 +502,54 @@ class BusHistory:
             if kind == _FRAMES or not n & 15:   # (a batch of frames is up to 256 of them)
                 self._breathe()
             if kind == _FRAMES:
-                _k, frames, dropped = item
+                _k, frames, dropped, off = item
                 with self._mu:
                     self._queued -= len(frames)
                 if dropped:
                     self._gap(dropped, "adapter-dropped")
                 if frames:
+                    self._mark(off)
                     self._take(frames)
-                self._held = len(self._pending)
+                self._held = len(self._pending) - self._marks
                 continue
             if kind == _TX:
-                _k, hub_sid, tx, result = item
+                _k, hub_sid, tx, result, off = item
                 with self._mu:
                     self._queued -= 1
+                self._mark(off)
                 self._check_store()
                 self._add_tx(hub_sid, tx, tx_result(result))
-                self._held = len(self._pending)
+                self._held = len(self._pending) - self._marks
                 continue
             self._offer()   # (what came before goes first)
             self._check_store()
             if kind == _OPEN:
-                _k, s, ts = item
+                _k, s, ts, mono = item
                 self._open[s.id] = s
                 if self.recording:
-                    self._open_in_line(s, ts=ts)
+                    self._open_in_line(s, ts=ts, mono=mono)
             elif kind == _CLOSE:
-                _k, s, reason, counters, in_flight, ts = item
-                self._close(s, reason, counters, in_flight, ts)
+                _k, s, reason, counters, in_flight, ts, mono = item
+                self._close(s, reason, counters, in_flight, ts, mono)
             elif kind == _EVENT:
-                _k, what, user, hub_sid, details, ts = item
+                _k, what, user, hub_sid, details, ts, mono = item
                 self.line.event(what, user, self._sid(hub_sid) if hub_sid else 0, ts=ts,
-                                **details)
+                                mono_ns=mono, **details)
             elif kind == _SYNC:
                 self._catch_up()
                 self._offer()
                 item[1].set()
         self._offer()
+
+    def _mark(self, off: int) -> None:
+        """The frames and results held next were taken with wall - steady `off`: a marker
+        before them when that changed (a step of the wall clock), so that no hand-over
+        mixes the two sides."""
+        cur = self._off_in
+        if cur is None or abs(off - cur) >= OFFSET_STEP_NS:
+            self._off_in = off
+            self._pending.append(_Offset(off))
+            self._marks += 1
 
     def _take(self, frames: list[Any]) -> None:
         """A batch in order of the sequence numbers: what the feed had already (from the
@@ -525,15 +592,26 @@ class BusHistory:
             return
         line = self.line
         offer_rx = getattr(line, "offer_can_rx", None)
+        rx_off = offer_rx is not None and _takes(offer_rx, "offset_ns")
         size = OFFER_FRAMES
         n_all = len(pending)
         i = 0
+        marks = self._marks   # (those left behind i, at the end)
         try:
             while i < n_all:
-                is_tx = type(pending[i]) is tuple
+                first = type(pending[i])
+                if first is _Offset:
+                    self._off_out = pending[i].ns
+                    i += 1
+                    marks -= 1
+                    continue
+                is_tx = first is tuple
                 j = i + 1
                 end = min(n_all, i + (min(size, OFFER_TX) if is_tx else size))
-                while j < end and (type(pending[j]) is tuple) is is_tx:
+                while j < end:
+                    kind = type(pending[j])
+                    if kind is _Offset or (kind is tuple) is not is_tx:
+                        break
                     j += 1
                 run = pending[i:j]
                 if is_tx:
@@ -541,6 +619,8 @@ class BusHistory:
                 elif offer_rx is None:
                     line.can_rx(run)
                     taken = len(run)
+                elif rx_off and self._off_out is not None:
+                    taken = len(run) if offer_rx(run, offset_ns=self._off_out) else 0
                 else:
                     taken = len(run) if offer_rx(run) else 0
                 if taken:
@@ -550,26 +630,27 @@ class BusHistory:
                         for item in run[:taken]:
                             self._tx_done(item[4], item[3])
                     i += taken
-                    self._held = n_all - i
+                    self._held = n_all - i - marks
                     self._breathe()
                     continue
                 if size > OFFER_MIN:
                     size = max(OFFER_MIN, size // 4)   # (a smaller run may fit)
                     continue
                 if self._closed and time.monotonic() >= self._give_up:
-                    rest = pending[i:]
-                    i = n_all
+                    rest = [x for x in pending[i:] if type(x) is not _Offset]
+                    i, marks = n_all, 0
                     seqs = [x.seq for x in rest if type(x) is not tuple] + \
                            [getattr(x[2], "seq", 0) for x in rest if type(x) is tuple]
                     seqs = [q for q in seqs if q]
                     self._gap(len(rest), "history-busy", min(seqs) if seqs else 0,
                               max(seqs) if seqs else 0, offer=False)
                     break
-                self._held = n_all - i
+                self._held = n_all - i - marks
                 time.sleep(RETRY_S)
         finally:
             del pending[:i]
-            self._held = len(pending)
+            self._marks = marks
+            self._held = len(pending) - marks
 
     def _offer_tx(self, run: list[Any]) -> int:
         """A run of CAN_TX items to the line: how many it took (all or none in one call;
@@ -578,6 +659,8 @@ class BusHistory:
         line = self.line
         many = getattr(line, "offer_can_tx_many", None)
         if many is not None:
+            if self._off_out is not None and _takes(many, "offset_ns"):
+                return len(items) if many(items, offset_ns=self._off_out) else 0
             return len(items) if many(items) else 0
         one = getattr(line, "offer_can_tx", None)
         if one is None:
@@ -592,13 +675,14 @@ class BusHistory:
         return k
 
     def _breathe(self) -> None:
-        """After BREATHE_EVERY_S of work in a row, sleep BREATHE_S: the GIL goes to the
-        threads that wait for it (the hub's reader). Not while the thread is behind."""
-        now = time.perf_counter()
+        """After BREATHE_EVERY_S of the thread's own CPU time (time spent waiting for the
+        GIL does not count), sleep BREATHE_S: the GIL goes to the threads that wait for it
+        (the hub's reader). Not while the thread is behind. (Windows counts a thread's CPU
+        time in timer ticks of about 15.6 ms: it breathes that often there.)"""
+        now = time.thread_time()
         if now >= self._slice_end:
             if self._queued + self._held < self.queue_frames // 4:
                 time.sleep(BREATHE_S)
-                now = time.perf_counter()
             self._slice_end = now + BREATHE_EVERY_S
 
     def _fill(self, after: int, upto: int) -> None:
@@ -644,20 +728,22 @@ class BusHistory:
     def _flush_refused(self, everything: bool = False) -> None:
         """The tx-refused events of windows that ended (`everything`: of all)."""
         mono = time.monotonic()
-        out: list[tuple[int, dict[str, Any]]] = []
+        out: list[tuple[int, dict[str, Any], Optional[int]]] = []
         with self._mu:
             for sid in list(self._refused):
                 w = self._refused[sid]
                 if everything or mono - w.start >= REFUSED_S:
                     del self._refused[sid]
                     if w.held:
-                        out.append((sid, w.summary()))
+                        out.append((sid, w.summary(), w.last_off))
         if out:
             self._offer()
             self._check_store()
-            for sid, details in out:
-                self.line.event("tx-refused", "", self._sid(sid),
-                                ts=details.get("last_ts") or None, **details)
+            for sid, details, off in out:
+                ts = details.get("last_ts") or None
+                steady = ts - off if ts and off is not None else None
+                self.line.event("tx-refused", "", self._sid(sid), ts=ts, mono_ns=steady,
+                                **details)
 
     # ---------------------------------------------------------------- sessions
     def _check_store(self) -> None:
@@ -666,6 +752,7 @@ class BusHistory:
         store = getattr(self.line, "store", None)
         if store is not self._store:
             self._store = store
+            self._gen += 1
             self._sids.clear()
             for s in self._open.values():
                 s.history_sid = 0
@@ -683,8 +770,8 @@ class BusHistory:
         gone = self._closed_sessions.get(hub_sid)
         if gone is None:
             return 0
-        s, hsid, store = gone
-        if hsid and store is self._store:
+        s, hsid, gen = gone
+        if hsid and gen == self._gen:
             return int(hsid)
         if not self.recording:
             return 0
@@ -693,14 +780,16 @@ class BusHistory:
         hsid = self._open_in_line(s, late=True, keep=False)
         if hsid:
             self.line.close_session(hsid, "closed", after_close=True)
-            gone[1], gone[2] = hsid, self._store
+            gone[1], gone[2] = hsid, self._gen
         return hsid
 
     def _open_in_line(self, s: Session, late: bool = False, ts: Optional[int] = None,
-                      keep: bool = True) -> int:
+                      keep: bool = True, mono: Optional[int] = None) -> int:
         attrs: dict[str, Any] = {"may_tx": s.may_tx, "hub_session": s.id}
         if late:
             attrs.update(late=True, since=int(s.opened * 1e9))
+        if mono is not None:
+            attrs["mono_ns"] = mono   # (the steady clock when it opened: see the docstring)
         hsid = int(self.line.open_session(s.kind, s.peer, s.user, s.role, ts=ts, **attrs)
                    or 0)
         if hsid and keep:
@@ -709,18 +798,18 @@ class BusHistory:
         return hsid
 
     def _close(self, s: Session, reason: str, counters: dict[str, Any], in_flight: int,
-               ts: int) -> None:
+               ts: int, mono: Optional[int] = None) -> None:
         hsid = self._sid(s.id)
         self._sids.pop(s.id, None)
         self._open.pop(s.id, None)
         who = _Who(s.id, s.kind, s.peer, s.user, s.role, s.may_tx, s.opened)
-        self._closed_sessions[s.id] = [who, hsid, self._store]
+        self._closed_sessions[s.id] = [who, hsid, self._gen]
         while len(self._closed_sessions) > CLOSED_KEPT:
             self._closed_sessions.popitem(last=False)
         if not hsid:
             return
         close = {"hsid": hsid, "reason": reason, "counters": counters, "ts": ts,
-                 "left": in_flight, "ok": 0, "failed": 0, "store": self._store,
+                 "mono": mono, "left": in_flight, "ok": 0, "failed": 0, "gen": self._gen,
                  "deadline": time.monotonic() + CLOSE_GRACE_S}
         if in_flight > 0:
             self._closing[s.id] = close   # (written when its frames are in, _tx_done)
@@ -738,7 +827,8 @@ class BusHistory:
             self._write_close(close, offer=False)   # (from _offer: its frames are in)
 
     def _write_close(self, close: dict[str, Any], offer: bool = True) -> None:
-        if close["store"] is not getattr(self.line, "store", None):
+        self._check_store()
+        if close["gen"] != self._gen:
             return   # (the store it was opened in is gone: it closed the session itself)
         counters = dict(close["counters"])
         counters["frames_out"] = counters.get("frames_out", 0) + close["ok"]
@@ -747,6 +837,8 @@ class BusHistory:
             counters["in_flight"] = close["left"]   # (still in the adapter at the grace end)
         if offer:
             self._offer()
+        if close["mono"] is not None:
+            counters["mono_ns"] = close["mono"]
         self.line.close_session(close["hsid"], close["reason"], ts=close["ts"], **counters)
 
     def _expire(self) -> None:
