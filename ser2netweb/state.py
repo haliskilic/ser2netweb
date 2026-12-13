@@ -52,6 +52,8 @@ from .engine.portlist import PortWatcher
 from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
+from .bootenv import section as bootenv_section
+from .bootenv.service import BootEnv
 from .sequences import library as console_library
 from .sequences.jobs import Jobs
 from .signins import SignIns
@@ -776,6 +778,8 @@ class AppState:
         self.clockwatch = clockwatch.ClockWatch(clockwatch.Reporter(self))
         # the console's commands, sequences and file transfers (ser2netweb/sequences/)
         self.sequences = Jobs(self)
+        # a board's bootloader environment, on those jobs (ser2netweb/bootenv/)
+        self.bootenv = BootEnv(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
         self.started_mono = time.monotonic()  # the same for how long it runs (uptime)
@@ -1512,10 +1516,12 @@ class AppState:
                 # with it, in the same save; so do its saved console commands, and those of
                 # a mapping that is gone from the live and the saved configuration
                 self.config.prune_personal_tokens()
-                console_library.prune(
-                    self.config.console_library,
-                    {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings},
-                    {u.username for u in self.config.users})
+                mapping_ids = {m.id for m in self.config.mappings} | \
+                    {m.id for m in self.saved.mappings}
+                console_library.prune(self.config.console_library, mapping_ids,
+                                      {u.username for u in self.config.users})
+                # (and a gone mapping's default bootloader environment)
+                bootenv_section.prune(self.config.bootenv, mapping_ids)
             except BaseException:
                 undo()
                 raise
@@ -1569,6 +1575,7 @@ class AppState:
         self.can.prune_files()
         self.sequences.prune_transfers()  # (uploads a file transfer did not get to send)
         await self.sequences.load()  # (the console jobs kept on disk; interrupted ones)
+        await self.bootenv.load()  # (the snapshots of mappings that are gone)
         await self.captures.end_overdue()  # (before any of them is traced again)
         await self.ports.start()
         await self.supervisor.start_all(self.config)
@@ -1599,6 +1606,9 @@ class AppState:
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
+        # (a bootloader environment job waiting for saveenv's answer gets it first, at most
+        # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
+        await self.bootenv.wait_all_saved()
         await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
         await self.updates.stop()
         await self.captures.stop()

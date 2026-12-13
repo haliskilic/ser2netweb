@@ -928,7 +928,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "api_token_create", f"{name}:{role}" + (f":{days}d" if days else ""))
         # shown once, on the page the redirect leads to (from the flash: never in a URL)
         shown_role = {"fleet-monitor": _("Fleet: monitor"),
-                      "fleet-update": _("Fleet: monitor and update")}.get(role, role)
+                      "fleet-update": _("Fleet: monitor and update"),
+                      "bootenv-apply": _("Bootloader: apply")}.get(role, role)
         return _done(request, "api-token", new_api_token=token, ok=_(
             "New API token '{0}' (role: {1}). Copy it now — it is not shown again.").format(
                 name, shown_role))

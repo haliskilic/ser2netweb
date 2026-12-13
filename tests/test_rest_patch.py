@@ -99,7 +99,9 @@ def test_spec():
                                         or rel.startswith("/can/timelines")
                                         or rel.startswith("/console")
                                         or rel == "/updates/rollout"
-                                        or rel in ("/fleet/nodes", "/fleet/actions")),\
+                                        or rel in ("/fleet/nodes", "/fleet/actions")
+                                        # (the bootloader environment's GETs: operators)
+                                        or "/bootenv" in rel),\
                 (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":

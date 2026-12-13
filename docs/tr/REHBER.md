@@ -43,6 +43,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Konsol komutları ve diziler](#konsol-komutları-ve-diziler)
 - [Değişiklik geçmişi](#değişiklik-geçmişi)
 - [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
+- [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
@@ -1850,6 +1851,241 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   form ve REST API onu nedeniyle reddeder. 3.6.0'dan önceki bir sürüm `config.json`'u
   kaydederken kuralları atar; kuralı olmayan bir eşleme eskisi gibi yazılır.
 
+## Önyükleyici ortamı
+
+> **Önizleme (3.6.0).** Çalışır ve sınanmıştır, yine de değişebilir. **Sınananlar:**
+> Debian'ın U-Boot 2019.07, 2021.01, 2023.01, 2024.01 ve 2025.01 sürümleri QEMU'da (CI'da:
+> okuma, üç yazma yöntemi, saveenv'in başarısı ve başarısızlığı, durdurmalar, bozuk bir
+> kayıtlı kopya) ve bir U-Boot benzetimi (hush ve basit ayrıştırıcı, ortam ve sürüm başına
+> saveenv yanıtları, Linux ve `fw_setenv`, özel profiller, meşgul kartlar, yer değiştirmiş
+> adaptörler). **Henüz sınanmayanlar:** gerçek kartlar ve üretici U-Boot'ları (başka
+> ortamlar, başka istemler ve yanıtlar). **Otomatik sıfırlama kapalıdır:** bir yönetici
+> ayarlayana kadar profilin sıfırlaması *yok*tur. Gördüklerinizi bildirin — işin dökümü
+> (Önyükleyici sayfasında *İşler*; gizli değerler `******` görünür), kart ve U-Boot sürümü —
+> bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
+> `bootloader-env` özelliği `preview` altında da listelenir.
+
+Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
+CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
+ya da REST API'den. [Konsol dizilerinin](#konsol-komutları-ve-diziler) üzerine kuruludur: her
+işlem, çalışırken portu tek başına tutan, denetim kaydına geçen ve dökümü saklanan bir iştir.
+
+**Nerede:** bir eşlemenin konsolunda **Önyükleyici…** düğmesi (operatörler ve yöneticiler,
+cihaza yazan bir konsol) bir bölme açar: **Karttan oku**, **Varsayılanla karşılaştır**,
+**Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…** ve **Birkaç kart…**.
+**Önyükleyici** sayfası (üst çubuk) profilleri, kartlardan okunan anlık görüntüleri
+(görüntüle, ikisini karşılaştır, profil olarak kaydet), eşlemelerin varsayılan ortamlarını
+ve son işleri tutar.
+
+**Profiller**, `{ipaddr}` ya da `{serial}` gibi parametreler içerebilen (türleri ve
+denetimleri dizilerdeki gibi) adlandırılmış değişken listeleridir (`ad=değer`; `ad=`
+değişkeni siler). `${loadaddr}` U-Boot'un kendi değişken başvurusudur ve olduğu gibi kalır;
+`{{ad}}`, `{ad}` metninin kendisidir. Bir profil elle yazılır, bir metinden içe aktarılır
+(`fw_printenv` çıktısı olduğu gibi; U-Boot'un `printenv`'i — son satırından,
+"Environment size"dan tanınır — ve `env export -t` ters eğik çizgiyi `\\` olarak kaçışlar:
+ikincisi export biçimini ister) ya da bir anlık görüntüden veya
+bir metinden kaydedilir — o zaman değerleri tam olarak yazdıklarını anlatır (süslü
+parantezleri `{{…}}` olarak yazılır); olduğu gibi uygulanan bir metnin ya da dosyanın
+parametresi yoktur. Seçenekleri karta nasıl
+ulaşılacağını ve nasıl yazılacağını söyler: yöntem, yöntem A için RAM adresi (varsayılan
+`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, komut
+istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
+`setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16), sıfırlama
+(**yok — varsayılan: hiçbir iş kartı sıfırlamaz**; ya da bir yöneticinin ayarladığı kartın
+sıfırlama komutu, kutupluluğu ve süresiyle bir **DTR ya da RTS darbesi**, ya da bir
+**webhook** — açılıp kapatılabilen bir priz; *Önce kartı sıfırla*, `reset: true` ve
+sıfırlamadan sonraki denetim bunlardan birini ister), otomatik açılış metni ve nasıl durdurulacağı
+(bir tuş ya da `AUTOBOOT_KEYED`'in durdurma metni) ve Linux çalıştıran bir kart için oturum
+açma ile `fw_printenv` / `fw_setenv` komutları. **Gizli alanlar** — otomatik açılışı durduran
+metin, Linux parolası, webhook'un URL'si ve başlık satırı — diğer parolalar gibi
+`config.json`'da (`bootenv.profiles.<ad>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
+REST API'de ve değişiklik geçmişinde REDACTED; boş bırakılan alan kayıtlı olanı korur).
+Webhook'un gövdesi gizli bir alan değildir ve operatörler onu görür: bir prizin API anahtarını
+başlık satırına ya da URL'ye koyun. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
+asla şemasında ya da ana bilgisayarında) ve gövdesindeki parametreler **eşlemenin varsayılan
+ortamının değerleridir** — bir yöneticinin; asla bir operatörün değil, o hangi prizin
+açılıp kapanacağını seçerdi —; URL'de URL kodlu, bir JSON gövdede JSON metni olarak
+(parametreleri metinlerinin içinde olmalı), başka bir gövdede URL kodlu yazılır. İşin
+dökümü durdurma metnini ve parolayı `******` olarak gösterir; trafik geçmişi baytları
+gönderildiği gibi kaydeder.
+
+**Bir uygulama sırasıyla şunları yapar** (her adım işin ilerlemesinde görünür):
+1. **Komut istemine ulaşma:** önce dinlenir — yazdırmayı sürdüren bir kart (açılış, flash
+   yazımı) rahat bırakılır ve ona hiçbir şey gönderilmez — sonra **Ctrl-U** (birinin konsolda
+   yazıp bıraktığı satır silinir, çalıştırılmaz) ve bir **boşluk satırı** (boş bir komut).
+   Asla tek başına Enter gönderilmez: U-Boot onu "son komutu yinele" diye okur (`run`, `sf`,
+   `nand`, `env`, `tftpboot` … yinelenir) — bir oturum açma isteminde hariç. Ctrl-C yalnızca
+   hiçbir şeyin çalışamayacağı yerde gönderilir: bir hush devam isteminde (`> `, birinin
+   bıraktığı açık bir tırnak; yarım satır silinir, çalıştırılmaz) ve işin kendi satırı yarıda
+   kesildikten sonra (bir geri alma bir şey yazmadan önce). **Yanıt vermeyen bir kart
+   sıfırlanmaz:** birinin komutunu çalıştırıyor olabilir (`sf erase`, `mmc write` yalnızca
+   Ctrl-C'yi yoklar), bu yüzden iş durur ("kart yanıt vermiyor"); ancak sıfırlaması istenmişse
+   (`reset: true`), profilin bir sıfırlaması varsa, kimse bağlı değilse ve 60 saniyedir —
+   bitmiş bir oturumdan da, eşleme yeniden başlatılmadan önce de — karta kimse bir şey
+   göndermemişse sıfırlar ve bunu sıfırlamadan önce söyler. İstemi yanıt veren
+   ama yöntem A ya da B seçildiği hâlde Linux çalıştıran bir kart profilin yoluyla sıfırlanır
+   (bir okuma yalnızca istenirse; bir uygulama, kartı başka biri kullanmıyorsa ya da son 60
+   saniyede ona bir şey göndermemişse, `reset: false` değilse); sonra otomatik açılış metni
+   yakalanır, durdurma tuşu ya da metni gönderilir ve açılış metni okunur: "bad CRC, using
+   default environment", kayıtlı ortamın yüklenmediğini söyler — bir yönetici zorlamadıkça
+   hiçbir iş onun üzerine kaydetmez (eşleme işaretlenir); bir anlık görüntüyü geri yükleyin.
+2. **Yoklama:** `version`, `help` (env import, env default, loady, loadx, crc32, saveenv),
+   ayrıştırıcı (hush ya da basit olanı), ortamın boyutu ve sınırı, `bdinfo` (DRAM, relocaddr,
+   yığın).
+3. **Yedek:** `printenv -a` (adı "." ile başlayan değişkenler de — `.flags`, `.callbacks`;
+   -a yoksa bir uyarıyla düz `printenv`), kartın kimliğiyle (serial#, ethaddr, board, sürüm)
+   bir **anlık görüntü** olarak saklanır; geri yüklemek, o anlık görüntünün tam kipte
+   uygulanmasıdır. Bu gizli değişkenler asla yazılmaz ya da silinmez (tam kip onları bırakır,
+   fabrika sıfırlaması siler: yedekte vardırlar).
+   U-Boot ortamını kaçışlı yazdırır (ters eğik çizgiyi `\\`, satır sonunu satırın sonunda
+   bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
+   satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur.
+4. **Denetimler**, hiçbir şey yazılmadan önce: uygulamadan sonraki ortam boyutu, kartın
+   kimliği (beklenen bir `serial#`), korunan ve bir kez yazılabilen değişkenler, RAM adresinin
+   DRAM içinde ve U-Boot'un kendi belleğinin altında olması (yöntem A yalnızca DRAM biliniyorsa
+   ya da yöneticinin verdiği sabit bir adresle), bir `setenv` satırının taşıyabileceği değerler
+   (tek tırnak, basit ayrıştırıcıda art arda boşluklar, satır uzunluğu), geri yazılması gereken
+   her korunan değer (fabrika sıfırlaması `ethaddr` ve `serial#` dahil hepsini siler),
+   `baudrate` (değiştirmek konsolu kaybettirir: yalnızca zorlanarak) ve Linux'ta varsayılan
+   ortamını gösteren bir `fw_printenv` ("bad CRC": zorlanmadıkça reddedilir). Başarısız bir
+   denetim hiçbir şey yazmaz.
+5. **Yazma**, kendiliğinden seçilen ya da sabitlenen yöntemle: **A** — metnin RAM adresine
+   `loady` ile (YMODEM; yoksa `loadx` = XMODEM) gönderilmesi, `crc32`'nin bizimkiyle
+   karşılaştırılması, gerçek boyutla `env import -t`; **B** — her değişken için bir `setenv`
+   satırı, ayrıştırıcıya göre kaçışlanmış, hızı ayarlı ve yansıması her zaman denetlenmiş;
+   **C** — kart Linux çalıştırıyor ve otomatik açılışı durdurulmuyor: betik konsoldan base64
+   kodlu bir here-document ile gider (hiçbir değer baytı kabuğa ulaşmaz), `cksum`'u denetlenir,
+   ardından `fw_setenv -s`; geçici dosya silinir ve işin açtığı oturum kapatılır. Kendiliğinden seçimde kartta
+   `env import`, loady ve güvenli bir RAM adresi varsa A, yoksa B alınır; Linux'ta bulunan
+   bir kart C alır.
+6. **Hepsinin geri okunması** ve amaçlananla karşılaştırma — yalnızca profilinkiler değil,
+   her değişken: bir fark burada, `saveenv`'den önce durdurur.
+7. **`saveenv`**: hush'ta `saveenv && echo s2n-saved-<nonce>` olarak gönderilir ve
+   yalnızca nonce geri gelince kaydedilmiş sayılır — saveenv'in kendi dönüş kodu (başarısız
+   her kaydetme, hiçbir şey yazdırmayanlar da, başarısızlık döner). Yanıtı da U-Boot'un
+   kaynaklarının her ortam ve sürüm için yazdırdığı gibi okunur (2018.03 ve sonrası OK ya da
+   `Failed (n)` ile biter; eskileri ortamın kendi satırlarıyla — NOR flash'ın "Protected 1
+   sectors"ı, yedekli bir SPI flash'ın "Valid environment: 2"si; "No MMC card found", "**
+   Bad device" başarısızlıktır — nonce geri gelse de; bir NAND'ın "Skipping bad block"u
+   değildir). Basit ayrıştırıcıda (`&&` yok) yalnızca yanıt karar verir; bilinen bir başarı
+   ya da başarısızlık olmayan bir yanıt kayıtlı ortamın **bilinmediği** anlamına gelir (asla
+   "kaydedildi" değil) — "Saving Environment to …"dan sonra hiçbir şey gelmemesi de (bir
+   EEPROM, NVRAM ya da DataFlash başarısızlıkta da bir şey yazdırmaz). Bir başarısızlık,
+   bütün ortamın yeniden okunmasının (yalnızca profilinkiler değil, her değişken amaçlandığı
+   gibi mi) ardından bir kez daha denenir — saveenv'in yanıtı U-Boot'un varsayılan ortamına
+   düştüğünü söylüyorsa değil (başarısız bir SPI flash yoklaması: o zaman asla kaydetmeyin,
+   sıfırlayın), RAM'deki ortam değişmişse de değil. Kalıcı ortamı olmayan bir kart
+   "uygulandı, kalıcı değil" gösterir. İstenirse **sıfırlayıp yeniden denetleme** (kayıtlı
+   kopya bir sıfırlamadan sonra geri okunur; U-Boot o zaman "bad CRC" derse kayıtlı kopya
+   bozuktur). saveenv çalışırken gelen bir durdurma onu kesmez: yanıtı beklenir; satırı
+   daha yazılırken gelen bir durdurma satırı siler (Ctrl-U) ve geri alır — saveenv hiç
+   çalışmadı, hiçbir şey beklenmez. Bir iş onu beklerken eşleme yeniden başlatılmaz, bir
+   sunucu durdurması (işleri durdurmadan önce, en çok 30 saniye; kendi 20 saniyelik sınırı
+   bu bekleme kadar uzar) bekler ve bir güncelleme çalışan her önyükleyici işini bekler
+   (bağlantı noktasını kapatmak DTR ve RTS'yi düşürür; buna göre kablolanmış bir kartı
+   sıfırlar).
+
+**`saveenv`'den önce hiçbir şey kalıcı olmaz ve bir başarısızlık geri alınır:** bir iş
+kartın RAM'deki ortamını ilk kez değiştirmeden önce o eşlemedeki kart diskte
+**kaydedilmemiş değişiklikleri var** diye işaretlenir (konsolun bölmesinde görünür; işaret
+kartın serial# ve ethaddr'ını tutar, böylece başka bir bağlantı noktasına geçmiş bir kart —
+başka sırayla geri gelen USB adaptörleri — yine tanınır, işaretli eşlemedeki başka bir kart
+da engellenmez); işaret, `saveenv` onları kaydettiğinde ya da iş onları geri aldığında
+gider. Okunamayan bir işaret dosyası da işaret sayılır. Bir iş ilk değişikliğinden sonra
+başarısız olursa ya da durdurulursa kart sıfırlanır (profilin bir yolu varsa ve iş buna
+izinliyse) ya da değişenler yedekten geri konur (bir değişken yalnızca yedek onun olmadığını
+kanıtlıyorsa silinir) ve denetlenir. Bu yapılamazsa — ya da ser2netweb arada durur, çöker
+ya da elektriği kesilirse — işaret kalır, yeniden başlatmadan sonra da: kart sıfırlanana
+kadar orada hiçbir iş `saveenv` çalıştırmaz — o değişiklikleri de kaydederdi —; işaret,
+kartı sıfırlayan bir işle (*Önce kartı sıfırla*, `"reset_first": true`), kart Linux
+çalışırken bulunduğunda ya da bir yönetici kartı sıfırladıktan sonra kaldırdığında gider.
+Bir işareti yalnızca **aynı kart** hakkındaki kanıt kaldırır: serial# ya da ethaddr'ı (ikisi
+de olmayan bir kart için eşlemesi). Başka bir kartın sıfırlanması, geri alınması ya da
+Linux'ta okunması — işaretli eşlemede ya da başka yerde — onu bırakır.
+
+`saveenv` gönderilmiş ve başarı bildirilmemişse (bir flash hatası, bir zaman aşımı, bir
+durdurma, hiçbir şey kanıtlamayan bir yanıt) kayıtlı ortam **bilinmez** ve doğru olduğu
+bilinen tek kopya kartın RAM'indedir. İş, o karttaki sonraki her iş ve her ret bunu söyler:
+**kartı sıfırlamayın ya da kapatmayın — bir okuma (pull) yapın ya da `saveenv`'i yineleyin**
+(yeniden uygulayın: önce geri okuma denetlenir; ya da konsoldan `saveenv`). Kaydedilene
+kadar hiçbir iş o kartı sıfırlamaz — ne önce sıfırlama, ne istenen bir sıfırlama, ne bir
+geri almanınki — biri kaybı kabul etmedikçe: *Bir sıfırlama, saveenv'in saklayamadan
+RAM'de bıraktığını kaybettirebilir*, `"ack_unsaved": true`. Kaydetmek (başarılı olan
+herhangi bir işin saveenv'i) işareti kaldırır; bir yönetici de kaldırabilir. Tek ortam
+kopyası olan bir kartta `saveenv` *sırasında* elektrik kesilirse U-Boot varsayılan
+ortamıyla açılır ("bad CRC"): yedek anlık görüntüyü geri yükleyin; yedekli (redundant)
+ortamlar güvenlidir.
+
+Ortamı hiç kaydedilmemiş **yeni bir kart** "bad CRC, using default environment" ile açılır
+— bozuk bir kopyayla aynı metin, bu yüzden iş orada durur. Yeni bir kart olduğunu bilen bir
+yönetici *Yeni kart*ı işaretler (`"new_board": true`): iş o zaman profili U-Boot'un
+varsayılan ortamının üzerine kaydeder (bir uyarı bunu söyler).
+
+**Karta ne ulaşır:** değişken adları harf, rakam ve `_ . : / + @ % , # -` karakterlerinden
+oluşur (`setenv`'in bayrak, `env import`'un yorum diye okuyacağı `-` ya da `#` ile başlamaz)
+ve her komut satırında tırnak içinde yazılır; tek bir değişken bütün `printenv`'den okunur,
+asla bir komutta adlandırılmaz; değerler hiçbir denetim karakteri (Ctrl-C, Esc, satır sonu)
+içermez; ters eğik çizgi ya da tek tırnak içeren bir değeri yalnızca yöntem A (env import)
+yazar — U-Boot'un ayrıştırıcıları ters eğik çizgiyi tek tırnak içinde de okur —; özel bir
+profilin tırnaklaması, şablonlarının sürdüğü komut satırı içindir — `single` (tek tırnak ya
+da ters eğik çizgi yok), `double` (`\ " $` ve ters tırnak kaçışlanır, `!` yok),
+`backslash`, `none` (yalnızca düz değerler) — ve değerleri asla `-` ile başlamaz (şablonun
+komutuna bir seçenek olurdu), bir `none` değerinin hiçbir sözcüğü de `-` ile başlamaz;
+sıfırlama komutu parametresiz sabit bir komuttur; bir
+sıfırlama webhook'unun yönlendirmesi izlenmez.
+
+**Kipler:** **birleştir** (yalnızca listelenen değişkenler değişir), **tam** (diğerleri
+silinir; korunanlar ve U-Boot'un çalışırken ayarladıkları — `ver`, `stdout`, `filesize`,
+`baudrate` … — hariç), **fabrika** (`env default -a`, ardından üzerine profil). **Korunan
+değişkenler** — `ethaddr`, `eth*addr`, `serial#` ve profilin kendi listesindekiler — fabrika
+dahil her kipte önce okunur ve sonra geri yazılır; kartta zaten olan birine profilin verdiği
+değer yazılmaz (bir uyarı bunu söyler), bir yönetici işi **zorlamadıkça**; zorlama fabrika
+sıfırlamasını da `env default -f -a` yapar. Değişkeni olmayan bir kart onu alır (yeni bir
+kartın `{mac}` ile MAC adresi gibi).
+
+**Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye bir profil, o kartın
+parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam), RAM adresini ve
+beklenen `serial#`'ı atar (Önyükleyici sayfası → *Varsayılan ortamlar*). **Varsayılan ortama
+dön** onu uygular; operatörler bunu yöneticinin seçtiği kiple çalıştırabilir.
+*Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını gösterir.
+
+**Birkaç kart:** tek bir profil (ya da her kartın varsayılan ortamı) birçok eşlemede birden;
+kart başına değerler bir tablodan ya da satırları **eşlemeye** (kimlik ya da ad) veya kartın
+**serial#**'ına göre anahtarlanan bir CSV'den — bu durumda her kart bildirdiği serial#'ın
+satırını alır, satırı olmayan kart yazmadan önce durur; kartların hiçbiri yazmadan önce
+hepsi serial#'larını okur (en çok 10 dakika; işi başlamadan biten bir kart beklenmez) ve
+aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
+
+**Kim ne yapabilir:**
+
+| | izleyici | operatör | yönetici |
+|---|---|---|---|
+| Profilleri (gizli alanlar olmadan) ve anlık görüntüleri görmek | – | evet | evet |
+| Bir kartı okumak, karşılaştırmak | – | evet | evet |
+| Kayıtlı bir profili birleştir kipinde, tek değişkeni, varsayılan ortamı uygulamak | – | evet | evet |
+| Tam ya da fabrika kipi, zorlama, RAM adresi, kayıtlı profil olmayan bir ortam | – | – | evet |
+| Profiller, varsayılan ortamlar, anlık görüntü silmek | – | – | evet |
+
+**Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
+yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her kipte bir yöneticinin yaptığı
+gibi uygular — hazırlık (provisioning) betikleri için; profilleri ya da varsayılanları
+düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan ortama verdiği kimliğe eklenir,
+onun yerine geçmez; bir operatör yalnızca eşlemenin varsayılan ortamının bağlantı
+ayarlarını (sıfırlama, webhook, oturum açma) kullanır.
+
+**Saklanan:** profiller ve varsayılan ortamlar `config.json`'ın `bootenv` bölümünde (hemen
+yazılır, canlı bir ayar değildir; 3.6.0'dan eski bir sürüm onu ilk kaydında düşürür), anlık
+görüntüler veri klasörünün `bootenv/<eşleme>/` klasöründe (eşleme başına son 100), işler
+konsolunkilerle birlikte (`jobs/`). Denetim kayıtları: her iş için `bootenv_job` /
+`bootenv_job_end`, `bootenv_profile_add` / `_update` / `_delete`, `bootenv_default_set` /
+`_clear`, `bootenv_snapshot_delete`, `bootenv_bulk` (REST API'den `api_` ile).
+
+**Denendiği yerler:** tuhaf durumlar için bir U-Boot benzetimi (env import yok, basit
+ayrıştırıcı, crc32 yok, saveenv yok, bir kez yazılabilen değişkenler, anahtarlı otomatik
+açılış, taşma, kaybolan karakterler) ve CI'da QEMU'nun 32 ve 64 bit Arm makineleri için
+Debian'ın 2019.07, 2021.01, 2023.01, 2024.01 ve 2025.01 U-Boot derlemeleri
+(`.github/workflows/bootenv-qemu.yml`).
+
 ## CAN hatları
 
 ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
@@ -2175,7 +2411,11 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates`, `/updates/install` ve
 `/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
-orada çalışmaz olurlar.
+orada çalışmaz olurlar. Üçüncü bir kapsam (3.6.0), **Önyükleyici: uygula**
+(`bootenv-apply`), yalnızca [önyükleyici ortamı](#önyükleyici-ortamı) çağrılarına
+(`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her kipte bir
+yöneticinin yaptığı gibi uygular; 3.6.0 öncesi bir sürüm böyle bir token'ı yok sayar (orada
+çalışmaz olur).
 
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](#konsol-komutları-ve-diziler)): operator ya da admin token'ı gerekir (viewer
@@ -2218,6 +2458,44 @@ curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfer
 `POST /console/transfers` `protocol` olarak `xmodem`, `xmodem-1k` ya da `ymodem` ve gövde
 olarak dosyayı (ya da `file` parçalı bir multipart form: YMODEM için birden çok) alır, en
 fazla 64 MB; `POST /console/transfers/<iş kimliği>/cancel` onu iptal eder.
+
+**Önyükleyici ortamı** (API 1.10.0, özellik `bootloader-env` — bir **önizleme**: `GET
+/info` onu `"preview"` altında da listeler; [kullanıcı tarafı](#önyükleyici-ortamı)): operatör ya da yönetici token'ları veya
+`bootenv-apply` kapsamlı bir token. Profiller: `GET/POST /bootenv/profiles`,
+`GET/PUT/DELETE /bootenv/profiles/<ad>` (gizli alanlar REDACTED; REDACTED gönderen bir `PUT`
+onları korur; `POST`'ta `"text"` ya da `"from_snapshot"`; yöneticiler). Bir kart: `GET
+/mappings/<id>/bootenv` (ya da `POST .../bootenv/pull`) onu bir anlık görüntüye okur,
+`GET/PUT/DELETE /mappings/<id>/bootenv/<ad>` (ya da `.../bootenv/vars/<ad>`; katı bir ad
+olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir değişken,
+`POST /mappings/<id>/bootenv/apply` bir profil (`{"profile", "values", "mode":
+merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
+"reset": true | false, "reset_first": true, "ack_unsaved": true, "new_board": true
+(yöneticiler), "force": true, "ram_addr", "expect": {"serial#": ...}}`; bir sıfırlama
+profilde ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra `ack_unsaved`
+olmadan yapılmaz), bir metin —
+`file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
+ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda bağlantı ayarları
+kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
+eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
+`GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
+görüntüyle farkı ve `dirty`); `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
+sıfırlandıktan sonra kaydedilmemiş değişiklik işaretini kaldırır. Anlık görüntüler: `GET /bootenv/snapshots[?mapping=]`, `GET/DELETE
+/bootenv/snapshots/<id>`; `POST /bootenv/diff` iki tarafı karşılaştırır (`{"snapshot"}`,
+`{"latest": eşleme}`, `{"profile"}`, `{"default": eşleme}`, `{"vars"}`, `{"text"}`). Birçok
+kart: `POST /bootenv/apply-bulk` (`targets`, `mappings` ya da `mapping` veya `serial#` ile
+anahtarlanan bir `csv`). Karta yönelik her işlem `202 {"job", "status_url", "status"}` ile
+yanıt verir (`?wait=N` ile iş bittiyse 200, en çok 60 sn); `GET /bootenv/jobs/<id>` adımları
+ve `result.bootenv`'i (yöntem, plan, yoklama, önceki ve sonraki anlık görüntüler, geri
+okumanın farklarıyla `verify`, `persistent`, uyarılar) verir; `.../transcript` ve
+`.../stop` konsol işlerindeki gibidir.
+```bash
+# hazırlık: bootenv-apply kapsamlı bir token ile bir metni tam kipte uygula
+curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
+  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# bir kartı varsayılan ortamına döndür (operatör token'ı)
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+```
 
 ---
 

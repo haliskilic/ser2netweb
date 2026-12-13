@@ -7,6 +7,8 @@
   <script src="{{ base }}/static/xterm-addon-fit.js?v={{ asset_version }}" defer></script>
   {#- the console's commands panel (_console_commands.html) #}
   <script src="{{ base }}/static/console-commands.js?v={{ asset_version }}" defer></script>
+  {#- the console's bootloader pane (_console.html) #}
+  <script src="{{ base }}/static/bootenv.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
 {% if update_result %}

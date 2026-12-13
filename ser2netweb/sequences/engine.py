@@ -620,7 +620,7 @@ class Session:
             self.transcript.add("note", f"echo {got[:len(text)]!r} is not {text!r}"
                                 + (": erased, sending it again" if attempt == 1 else ""))
             # (erase what was typed: not what else the device printed meanwhile)
-            await self.write_paced(b"\b" * len(text))
+            await self.write_paced(b"\b" * len(line))   # (bytes: a line editor counts them)
             await self.delay(ECHO_SETTLE_S)
         raise StepFailed("echo", f"the device echoed {got[:len(text) + 20]!r} instead of "
                                  f"{text!r}")

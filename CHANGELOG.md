@@ -66,6 +66,43 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   only). The rules are mapping settings, live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
+- **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
+  [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
+  and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the
+  board's identity), compared with a profile, another snapshot or the mapping's **default
+  environment**, and written: profiles with parameters (`{ipaddr}`), applied in merge, exact
+  or factory (`env default -a`) mode, single variables, many boards at once with values per
+  mapping or per the board's `serial#`, or a **text file applied in one go** from the REST
+  API (`?wait=` up to 60 s). Each apply reaches the prompt (a reset by the board's command,
+  a DTR / RTS pulse or a webhook, then the autoboot stop, also a keyed one), probes the
+  board, keeps a backup, checks size, identity, write-once and protected variables and the
+  RAM address first, writes with **loady + crc32 + env import**, **setenv** lines escaped
+  for hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux (base64
+  through the console), reads it all back and only then runs `saveenv`: nothing is stored
+  before, a failed or stopped write is rolled back (a reset, or the values put back; else the
+  mapping is marked — on disk before the first change, so also when the server stops or
+  crashes mid-way — and no job saves its environment until the board is reset), and
+  `saveenv` counts as stored only on its return code (`saveenv && echo <nonce>` on hush;
+  on the simple parser a known answer, else "storage unknown"), a failure is tried again
+  and reported as "storage unknown" with how to recover, and a server stop, a restart or an
+  update waits for its answer. A job never starts with a bare Enter (U-Boot would repeat
+  the last command): Ctrl-U and a blank line; it never resets a board that does not answer
+  (it may run someone's command) unless asked to and nobody used the console for a minute;
+  after a reset that shows "bad CRC, using default environment" nothing is saved over the
+  stored environment. Hidden variables (".name") are read with `printenv -a`. `ethaddr`, `serial#` and the profile's protected variables are written back in
+  every mode; forcing is an admin's flag. Names and values that a command line would read
+  (`;`, `$`, a leading `-`, control characters, backslashes on a setenv line) never reach a
+  board; the reset webhook takes an admin's values only.
+  Operators read, compare, apply saved profiles in merge mode and return a board to its
+  default; exact / factory mode, profiles and defaults are an admin's, and a new API token
+  scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in every
+  mode and reach nothing else. Profiles' secret fields (the stop string, the Linux password,
+  the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env` (listed
+  under `preview` in `GET /api/v1/info`); tested against a U-Boot simulator and, in CI,
+  Debian's U-Boot 2019.07–2025.01 in QEMU — real boards and vendor U-Boots not yet, so it
+  ships as a preview (marked on its pages) and automatic board resets are off until an
+  admin sets a profile's reset. After a `saveenv` that did not report success no job resets
+  the board until it is stored or someone acknowledges the loss of its RAM copy.
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**

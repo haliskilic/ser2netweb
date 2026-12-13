@@ -115,6 +115,7 @@ READ_CHUNK = 4096
 # device / bytes written to it (serial<->serial bridge: port A -> B / B -> A)
 FROM_DEVICE = 0
 TO_DEVICE = 1
+INPUTS_KEPT = 32         # MappingRunner.inputs: the writers remembered (who wrote last)
 CLIENT_QUEUE_MAX = 2048  # outbound chunks buffered per client before it's dropped
 # UDP can't make a sender wait, so a UDP mapping's datagrams wait for its serial port in a
 # queue of at most this many bytes, written like a TCP client's data (drain() keeps the
@@ -1193,6 +1194,11 @@ class MappingRunner:
         # a command sequence or file transfer that alone writes now (hold_writers), and what
         # waits for it to end (unless_held)
         self._hold: Optional[WriterHold] = None
+        # who wrote to the device last (source -> time.monotonic(), newest last, at most
+        # INPUTS_KEPT; not the poll string): a feature that might reset the board asks how
+        # long it has been idle, leaving out its own writes (bootenv: no reset while
+        # someone may have a command running)
+        self.inputs: dict[str, float] = {}
         self._deferred: dict = {}    # fn -> what it does (for the log), in order
         self._after_hold: set[asyncio.Future] = set()   # (deferred work under way)
         co = mapping.options.closeon
@@ -1708,6 +1714,11 @@ class MappingRunner:
         self._feed_traffic(TO_DEVICE, data)
         w.write(data)
         self.status.bytes_out += len(data)
+        if source != "poll string":
+            self.inputs.pop(source, None)
+            self.inputs[source] = time.monotonic()
+            while len(self.inputs) > INPUTS_KEPT:
+                del self.inputs[next(iter(self.inputs))]
         await w.drain()
         return True
 

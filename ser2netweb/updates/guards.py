@@ -102,6 +102,18 @@ def busy(state: Any, live: bool = True) -> list[str]:
                 running = False
             if running:
                 out.append(_("Mapping “{0}”: a timed capture is running.").format(m.name))
+    bootenv = getattr(state, "bootenv", None)
+    if bootenv is not None:
+        # (a restart in the middle of a bootloader environment job would cut its board off
+        # in the middle of a write or of saveenv)
+        try:
+            jobs = [s for s in bootenv.listing() if s.get("state") in ("queued", "running")]
+        except Exception:
+            jobs = []
+        for s in jobs:
+            out.append(_("Mapping “{0}”: a bootloader environment job is running ({1}).")
+                       .format(s.get("mapping_name") or s.get("mapping") or "?",
+                               s.get("title") or "?"))
     now = time.monotonic()
     for item in list((getattr(state, "pending_imports", None) or {}).values()):
         if isinstance(item, dict) and now - float(item.get("created") or 0.0) <= IMPORT_WAIT_S:
