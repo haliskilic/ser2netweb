@@ -806,8 +806,9 @@ async def t_recorder() -> None:
         rec.from_device(b"x" * rec.BATCH_BYTES)
         assert rec._timer is None and not rec._buf
         # from another thread: to the line at once
-        await asyncio.to_thread(rec.to_device, 9, b"thread")
-        assert [e.sid for e in batched.events() if e.payload == b"thread"] == [9]
+        sid = rec.open_session("raw", "10.0.0.2:1")   # (a sid the store handed out)
+        await asyncio.to_thread(rec.to_device, sid, b"thread")
+        assert [e.sid for e in batched.events() if e.payload == b"thread"] == [sid]
     finally:
         direct.close()
         batched.close()

@@ -2653,7 +2653,9 @@ class _UdpBridge(asyncio.DatagramProtocol):
         buffer stays at its high-water mark and the queue holds at most UDP_BACKLOG_MAX.
         With a peer timeout, also forgets a sender that went quiet."""
         r = self.runner
-        while True:
+        # (the mapping stopping ends the loop also when Python 3.10 / 3.11's wait_for
+        # swallowed the cancel that came with a wake-up)
+        while not r._stop.is_set():
             if self.timeout or self._senders or self._many is not None:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), timeout=1.0)
@@ -2662,7 +2664,7 @@ class _UdpBridge(asyncio.DatagramProtocol):
             else:
                 await self._wake.wait()
             self._wake.clear()
-            if not self._queue:
+            if not self._queue or r._stop.is_set():
                 continue
             queued, self._queue = self._queue, []
             # what one sender sent in a row goes in one write (in its session's name)

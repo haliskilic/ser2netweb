@@ -1120,6 +1120,8 @@ def run_round4(a: App, tls: bool) -> None:
         writes[id(client)] = writes.get(id(client), 0) + 1
         real_write(self, client, data)
 
+    want = sum(len(e.data) for e in events(a, tr) if e.type == R.FROM_DEVICE)
+
     async def dense() -> tuple[float, list[int]]:
         job = await replays.start(replay_mod.ReplaySpec.of(tr, {
             "mode": "timed", "speed": 1, "from": t_first}), user="op")
@@ -1136,9 +1138,18 @@ def run_round4(a: App, tls: bool) -> None:
         async def client() -> int:
             r, w = await asyncio.open_connection("127.0.0.1", job.port)
             got = 0
-            while got < 4 * 1500:
-                got += len(await asyncio.wait_for(r.read(1 << 16), 10))
-            w.close()
+            try:
+                while got < want:
+                    data = await asyncio.wait_for(r.read(1 << 16), 10)
+                    if not data:
+                        break
+                    got += len(data)
+            except asyncio.TimeoutError:
+                raise AssertionError(f"a client got {got} of {want} B: {job.to_dict()}, "
+                                     f"reads {job.source.reads if job.source else None}") \
+                    from None
+            finally:
+                w.close()
             return got
         m = asyncio.ensure_future(meter())
         await asyncio.sleep(0.5)
@@ -1153,7 +1164,8 @@ def run_round4(a: App, tls: bool) -> None:
         return busy / idle, got
     with mock.patch.object(replay_mod.ReplayJob, "_write", counted):
         rate, got = loop.run_until_complete(dense())
-    assert got == [4 * 1500] * 8 and len(writes) == 8, (got, len(writes))
+    assert want == 4 * 1500 and got == [want] * 8 and len(writes) == 8, \
+        (want, got, len(writes))
     assert max(writes.values()) <= 1500 // 4, writes
     print(f"timed: 8 clients of a 1 ms stream, {max(writes.values())} writes each for 1500 "
           f"chunks, the loop at {rate * 100:.0f} % of its idle work rate  OK")
