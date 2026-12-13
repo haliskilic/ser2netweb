@@ -78,7 +78,8 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   token is picked up by itself; another target only by an admin's explicit choice); it goes
   once the board's own power-off ended, ahead in the queue and never timed out, whatever
   happens (a stop, a failure, a server stop — which sends no new power-off and waits for
-  the kept power-ons —; else first at the next start); one not answered is retried in the
+  the kept power-ons first, ending a running reset's wait, within Docker's 30 s —; else
+  first at the next start); one not answered is retried in the
   background until it is or an admin cancels it, notified as *Board may be powered off* (on
   by default), and blocks only its own mapping's and outlet's jobs. A job on a mapping whose
   profile resets by webhook holds its outlet for its whole run (one board, two consoles).

@@ -1936,20 +1936,29 @@ gider. Sıfırlamaları aynı prizi açıp kapatan (çözülmüş URL'leri aynı
 kart) iki eşleme birbirine karışmaz: profili — ya da varsayılan ortamının profili — webhook
 ile sıfırlayan bir eşlemedeki iş o prizi **tüm çalışması boyunca** tutar; böylece öteki
 eşlemedeki iş o bitene kadar bekler ("aynı prizi açıp kapatan bir eşlemedeki başka bir iş
-çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez.
+çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez. (Profilleri hiç webhook ile
+sıfırlamayan bir konsol hiçbir şey tutmaz: iki konsolun eşlemesine de PDU'lu profili verin, en
+azından varsayılan ortamları olarak.)
 
 **Bir kart asla güçsüz bırakılmaz.** Güç kapatma isteği gitmeden önce veri klasörüne bir
 kayıt yazılır (`bootenv/power-on.json`, atomik olarak, olay döngüsünün dışında, yalnızca
-ser2netweb'in hesabı okuyabilir; aynı anda birçok sıfırlama birbirinin kaydını kaybettirmez).
+ser2netweb'in hesabının okuyabildiği bir klasörde — Windows'ta da; aynı anda birçok sıfırlama
+birbirinin kaydını kaybettirmez ve bir okuyucu asla bir disk yazımını beklemez).
 Eşlemeyi, işin uyguladığı profili ve parametre değerlerini, ayrıca güç açma isteğini
 çözüldüğü gibi **sabitlenmiş** olarak tutar — yöntem, URL, gövde ve başlık satırı
 (`config.json`'daki gizli bilgilerle aynı güven) —; böylece gücü kapatılan priz açılır. Her
-deneme onu profilin şimdi çözüldüğü istekle karşılaştırır: yalnızca başlık satırı farklıysa
-(yenilenmiş bir token) yenisi kendiliğinden kullanılır; başka her fark — başka bir URL, gövde
-ya da yöntem, silinmiş ya da artık iki adımlı olmayan bir profil — sabitlenmiş isteği tutar
-ve bunu bölmede ve sayfada söyler; bir yönetici açıkça **profilin şimdiki isteğini
-kullanabilir** (eski ve yeni hedef gösterilir, yönetici onaylar; `{"use_current": true}` ile
-`POST /api/v1/mappings/<id>/bootenv/power-on`, iki hedefle birlikte denetim kaydına geçer).
+deneme onu profilin şimdi çözüldüğü istekle karşılaştırır: yalnızca başlık satırının değeri
+farklıysa (yenilenmiş bir token) yenisi kendiliğinden kullanılır; başka her fark — başka bir
+URL, gövde ya da yöntem, başka bir başlık adı ya da isteği başka yere yönlendirebilecek bir
+başlık (`Host`, `Forwarded`, `X-Forwarded-*`), silinmiş ya da artık iki adımlı olmayan bir
+profil — sabitlenmiş isteği tutar ve bunu bölmede ve sayfada söyler (PDU'nun adresi yalnızca
+yöneticilere); bir yönetici açıkça **profilin şimdiki isteğini kullanabilir**: pencere iki
+isteği tam gösterir — yöntem, URL (sorgu değerleri gizlenmiş) ve gövde —, yönetici onaylar ve
+kayıt ya da profil sayfa onları gösterdiğinden beri değiştiyse sunucu reddeder (409, "yeniden
+bakın") (`{"use_current": true, "token": …, "expect": …}` ile — bir yöneticinin `GET`'inin
+verdiği gibi — `POST /api/v1/mappings/<id>/bootenv/power-on`; iki hedefle denetim kaydına
+geçer). Eski isteğin o sırada süren bir denemesi yeniden hedeflenen kaydı asla silmez: yeni
+istek ardından gönderilir ve yöneticinin aldığı yanıt onun yanıtıdır.
 
 Güç açma isteği, kartın kendi güç kapatma isteği *bittikten* sonra gider — aynı anda iki
 isteğe izin verilse de —, ne olursa olsun: kapatma başarısız oldu (bir ret, 4xx, kartın büyük
@@ -1968,28 +1977,35 @@ günlüğe yazılır, eşlemenin önyükleyici bölmesinde ve Önyükleyici sayf
 verir; varsayılan olarak açık, *Seri cihaz kayboldu* işaretli olan yerlere de gönderilir)
 bildirimi olarak gönderilir; orada bir yönetici onu hemen **yeniden gönderebilir** ya da kartın
 gücünü denetledikten sonra **iptal edebilir** (`POST` / `DELETE
-/api/v1/mappings/<id>/bootenv/power-on`, iptal gösterilen `token` ile; ikisi de yöneticinin
-adı ve sonucuyla denetim kaydına geçer). O zamana kadar o eşlemedeki (ya da onun prizindeki)
-bir sonraki iş onu önce gönderir ve yanıtlanana kadar başka bir şey yapmaz — bir durdurma
-işin beklemesini bitirir, isteği değil — ve güç geri geldiyse iş kartın açılışını bir
-sıfırlamadan sonraki gibi yakalar; işin reddi nedenini ve nasıl temizleneceğini söyler.
+/api/v1/mappings/<id>/bootenv/power-on`, iptal gösterilen `token`'ı ister; ikisi de
+yöneticinin adı ve sonucuyla denetim kaydına geçer). O zamana kadar o eşlemedeki (ya da onun
+prizindeki) bir sonraki iş onu önce gönderir ve yanıtlanana kadar başka bir şey yapmaz — bir
+durdurma işin beklemesini bitirir, isteği değil — ve güç geri geldiyse iş kartın açılışını
+bir sıfırlamadan sonraki gibi yakalar; işin reddi nedenini, kaydın kimin olduğunu (belki aynı
+prizdeki başka bir eşlemenin) ve nasıl temizleneceğini söyler. Bir arka plan denemesi, çalışan
+bir işin tuttuğu bir prizi en fazla bir dakika bekler (sonra başarısız bir denemedir, yeniden
+denenir).
 Silinmiş bir eşlemenin kaydı bir yönetici iptal edene kadar kalır (Önyükleyici sayfasında
 listelenir, yeniden denenir).
 
-Bir **sunucu durdurmasında** yeni bir güç kapatma gitmez (bir kartı kapatmak üzere olan bir
-sıfırlama temiz biçimde başarısız olur: "ser2netweb duruyor"); saklanan güç açma istekleri
-hemen gider — durdurmanın süresine sığıyorlarsa yöneticinin aralığıyla, sığmıyorlarsa daha
-kısasıyla (en az 0,5 sn) — ve durdurmanın süresi bitene kadar yeniden denenir: 10 sn artı en
-yoğun PDU'ya giden istek başına yaklaşık 3 sn ve aralık, en fazla 2 dakika (ser2netweb'i daha
-erken sonlandıran bir hizmet yöneticisi ya da konteyner bunu kısaltır: Docker varsayılan
-olarak 30 sn verir). Yanıtlanmayan her şey diskte kalır ve bir sonraki başlangıçta, eşlemesinde
-herhangi bir iş çalışmadan önce gönderilir. **Ayrıştırılamayan** bir `power-on.json` bir
-**alarmdır**: kenara taşınır (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe
-yazılır ve bildirilir; içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için
-listelenir (her biri kartı denetledikten sonra gönderilir ya da iptal edilir); bir yönetici
-kartların gücünü denetleyip onaylayana kadar (Önyükleyici sayfası, `DELETE
-/api/v1/bootenv/power-on/unreadable`) bir kartı webhook ile sıfırlayabilecek işler
-reddedilir — yeniden başlatmadan sonra da. **Okunamayan** biri (izinleri, bir G/Ç hatası)
+Bir **sunucu durdurmasında** güç açma istekleri önce gider: `off_s` beklemesindeki bir
+sıfırlama onu hemen bitirir ve güç açma isteğini gönderir (güçsüz kalınan sürenin kısalması,
+güçsüz bırakılan bir karttan iyidir), saklananlar gönderilir ve yeni bir güç kapatma gitmez
+(bir kartı kapatmak üzere olan bir sıfırlama temiz biçimde başarısız olur: "ser2netweb
+duruyor"). Sığıyorlarsa yöneticinin aralığını, sığmıyorlarsa daha kısasını (en az 0,5 sn)
+kullanırlar ve — saveenv yanıtını bekleyen işlerle yan yana — en fazla 12 sn yeniden
+denenirler; sonra işler durdurulur; böylece tüm durdurma Docker'ın 30 sn'si içinde kalır
+(`docker-compose.yml`'deki `stop_grace_period`: 5 sn HTTP durdurması, geri kalanı için 20 sn).
+O zamana kadar yanıt vermeyen bir saveenv işiyle birlikte kesilir (kartı işaretli kalır).
+Yanıtlanmayan her şey diskte kalır ve bir sonraki başlangıçta, eşlemesinde herhangi bir iş
+çalışmadan önce gönderilir. **Ayrıştırılamayan** bir `power-on.json` bir **alarmdır**: kenara
+taşınır (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
+içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için geri yazılır (her biri kartı
+denetledikten sonra gönderilir ya da iptal edilir — yeniden başlatmalarda kalırlar, işlenmiş
+olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Önyükleyici
+sayfası, `DELETE /api/v1/bootenv/power-on/unreadable`; bozuk kopya saklanır, başlık satırları
+boşaltılır) bir kartı webhook ile sıfırlayabilecek işler reddedilir — yeniden başlatmadan
+sonra da. **Okunamayan** biri (izinleri, bir G/Ç hatası)
 asla taşınmaz ve üzerine yazılmaz: alarm bunu söyler ve 30 sn'de bir yeniden okunur. Her
 webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım, hedef, HTTP durumu
 ve kimin adına). Komut ve DTR / RTS sıfırlamaları kuyruğu kullanmaz; webhook istekleri asla

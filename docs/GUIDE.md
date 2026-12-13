@@ -1871,21 +1871,29 @@ whose resets switch the same outlet (the same resolved URLs: one board with two 
 never get in each other's way: a job on a mapping whose profile — or default environment's
 profile — resets by webhook holds that outlet for its **whole run**, so a job on the other
 mapping waits until it ended ("another job on a mapping that switches the same outlet is
-running") and can't cut the power while the first one writes or saves.
+running") and can't cut the power while the first one writes or saves. (A console whose
+profiles never reset by webhook holds nothing: give both consoles' mappings the profile
+with the PDU, or at least as their default environment.)
 
 **A board is never left powered off.** Before the power-off request goes out, a record is
-written to the data folder (`bootenv/power-on.json`, atomically, off the event loop, readable
-by ser2netweb's account only; several resets at once never lose each other's records). It
+written to the data folder (`bootenv/power-on.json`, atomically, off the event loop, in a
+folder only ser2netweb's account can read — on Windows too; several resets at once never
+lose each other's records, and a reader never waits for a disk write). It
 holds the mapping, the profile the job applied and its parameter values, and the power-on
 request **pinned** as it was resolved — method, URL, body and the header line (the same
 trust as `config.json`'s credentials) —, so the outlet that was switched off is the one
 switched on. Each try compares it with what the profile resolves to now: when only the
-header line differs (a rotated token) the new one is used by itself; any other difference —
-another URL, body or method, a profile deleted or no longer two-step — keeps the pinned
-request and says so on the pane and the page, and an admin may explicitly **use the
-profile's current request** instead (the old and the new target are shown, the admin
-confirms; `POST /api/v1/mappings/<id>/bootenv/power-on` with `{"use_current": true}`,
-audited with both targets).
+header line's value differs (a rotated token) the new one is used by itself; any other
+difference — another URL, body or method, another header name, or a header that can route
+the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a profile deleted or no longer
+two-step — keeps the pinned request and says so on the pane and the page (the PDU's address
+for admins only), and an admin may explicitly **use the profile's current request** instead:
+the dialog shows both requests in full — method, URL (its query values masked) and body —,
+the admin confirms, and the server refuses (409, "look again") when the record or the
+profile changed since the page showed them (`POST /api/v1/mappings/<id>/bootenv/power-on`
+with `{"use_current": true, "token": …, "expect": …}` as an admin's `GET` gave them; audited
+with both targets). A try of the older request still under way then never removes the
+re-targeted record: the new request is sent next, and the admin's answer is its answer.
 
 The power-on request goes once the board's own power-off request has *ended* — also when
 two requests at a time are allowed — whatever happens next: the off failed (a refusal, 4xx,
@@ -1903,26 +1911,32 @@ on the mapping's bootloader pane and the Bootloader page, and sent as the notifi
 *Board may be powered off* (`board_power_off`: one per PDU, naming its boards; on by
 default, and also sent where *Serial device lost* is ticked), where an admin can **send it
 again** now or **cancel** it after checking the board's power (`POST` / `DELETE
-/api/v1/mappings/<id>/bootenv/power-on`, the cancel with the `token` shown, both audited
+/api/v1/mappings/<id>/bootenv/power-on`, the cancel needs the `token` shown; both audited
 with the admin's name and the outcome). Until then the next job on that mapping (or on its
 outlet) sends it first and does nothing else until it is answered — a stop ends the job's
 wait, not the request — and once it restored power the job catches the board's boot as
-after a reset; the job's refusal says why and how to clear it. The record of a mapping that
+after a reset; the job's refusal says why, whose record it is (another mapping's on the
+same outlet, maybe) and how to clear it. A background try waits at most a minute for an
+outlet a running job holds (then it is a failed try, retried). The record of a mapping that
 was deleted stays (listed on the Bootloader page, retried) until an admin cancels it.
 
-At a **server stop** no new power-off goes out (a reset about to switch a board off fails
-cleanly: "ser2netweb is stopping"); the kept power-on requests go at once, with the admin's
-gap when they fit the stop's time and a shorter one (at least 0.5 s) when they don't, and
-are tried again until the stop's time ends — 10 s plus about 3 s and the gap per request to
-the busiest PDU, at most 2 minutes (a service manager or container that kills ser2netweb
-sooner cuts that short: Docker gives 30 s by default). Whatever is not answered stays on
-disk and goes first at the next start, before any job runs on its mapping. A
-`power-on.json` that can't be **parsed** is an **alarm**: it is moved aside
-(`power-on.json.bad-<time>`, never overwritten), logged and notified; the records that can
-still be read from it are listed for an admin's review (send or cancel each, after checking
-the board); jobs that can reset a board by webhook are refused until an admin has checked
-the boards' power and acknowledged it (the Bootloader page, `DELETE
-/api/v1/bootenv/power-on/unreadable`) — also after a restart. One that can't be **read**
+At a **server stop** the power-on requests go first: a reset still in its `off_s` wait ends
+it at once and sends its power-on (a shorter time without power beats a board left off),
+the kept ones are sent, and no new power-off goes out (a reset about to switch a board off
+fails cleanly: "ser2netweb is stopping"). They keep the admin's gap when they fit and a
+shorter one (at least 0.5 s) when they don't, and are tried again — side by side with the
+jobs that wait for saveenv's answer — for at most 12 s; then the jobs are stopped, so the
+whole stop stays inside Docker's 30 s (`stop_grace_period` in `docker-compose.yml`: 5 s of
+HTTP stop, 20 s for the rest). A saveenv that has not answered by then is cut off with its
+job (its board stays marked). Whatever is not answered stays on disk and goes first at the
+next start, before any job runs on its mapping. A `power-on.json` that can't be **parsed**
+is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritten), logged
+and notified; the records that can still be read from it are written back for an admin's
+review (send or cancel each, after checking the board — they survive restarts, and one that
+was handled does not come back); jobs that can reset a board by webhook are refused until an
+admin has checked the boards' power and acknowledged it (the Bootloader page, `DELETE
+/api/v1/bootenv/power-on/unreadable`; the bad copy is kept, its header lines blanked) —
+also after a restart. One that can't be **read**
 (its permissions, an I/O error) is never moved or written over: the alarm says so and it is
 read again every 30 s. Every webhook request is in the audit log (`bootenv_reset_request`:
 the mapping, the step, the target, the HTTP status and on whose behalf). Command and DTR /
