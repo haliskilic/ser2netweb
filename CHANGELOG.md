@@ -66,6 +66,25 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   only). The rules are mapping settings, live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
+- **Bootloader resets by webhook in one or two steps, through a queue per PDU** (#221,
+  [guide](docs/GUIDE.md#bootloader-environment)): a profile's webhook reset is one request
+  (a PDU's power-cycle call) or two — power off, a wait (`off_s`, default 5 s), power on —
+  each with its own URL (a secret), method and body, the parameters an admin's only. Every
+  request waits in a queue per target (scheme, host, port): one at a time and a second apart
+  by default (an admin's settings on the Bootloader page, `GET/PUT /api/v1/bootenv/settings`),
+  with the job's place in it in its progress; one waiting longer than 300 s fails the reset.
+  A board is never left powered off: the power-on request is pinned on disk before the power
+  off goes out (owner-only), so the outlet switched off is the one switched on (a rotated
+  token is picked up by itself; another target only by an admin's explicit choice); it goes
+  once the board's own power-off ended, ahead in the queue and never timed out, whatever
+  happens (a stop, a failure, a server stop — which sends no new power-off, sends the kept
+  power-ons first, ending a running reset's wait, and gives the ones still unanswered a last
+  wait at its very end, up to 2 minutes with the admin's gap —; else first at the next
+  start); one not answered is retried in the background until it is or an admin cancels
+  it, notified as *Board may be powered off* (on by default), and blocks only its own
+  mapping's and outlet's jobs. A job on a mapping whose profile resets by webhook holds its
+  outlet for its whole run (one board, two consoles). Every request is audited. Command and
+  DTR / RTS resets are unchanged.
 - **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
   [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
   and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the
@@ -103,6 +122,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   ships as a preview (marked on its pages) and automatic board resets are off until an
   admin sets a profile's reset. After a `saveenv` that did not report success no job resets
   the board until it is stored or someone acknowledges the loss of its RAM copy.
+
+### Changed
+- **Docker and systemd give a stop up to 3 minutes** (#221): `docker-compose.yml`'s
+  `stop_grace_period` is 180 s (was 30 s; `docker run --stop-timeout 180`), and the systemd
+  units — also the packages', the NixOS module's and the snap's — set `TimeoutStopSec=180`
+  (systemd's default is 90 s). A stop is still done in seconds; it takes longer only while a
+  bootloader job waits for saveenv's answer (up to 30 s) or power-on requests of two-step
+  webhook resets are still unanswered (up to 2 minutes, at its very end). An existing compose
+  file or `docker run` keeps its 30 s until it is changed: power-on requests cut off then are
+  sent first at the next start.
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**

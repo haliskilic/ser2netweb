@@ -114,6 +114,15 @@ def busy(state: Any, live: bool = True) -> list[str]:
             out.append(_("Mapping “{0}”: a bootloader environment job is running ({1}).")
                        .format(s.get("mapping_name") or s.get("mapping") or "?",
                                s.get("title") or "?"))
+        # (a two-step reset's power-on request not answered yet: its board may be off)
+        try:
+            pending = bootenv.power.all_pending()
+        except Exception:
+            pending = {}
+        for mid, p in pending.items():
+            out.append(_("Mapping “{0}”: a power-on request of a two-step reset is not "
+                         "answered yet (the board may be powered off).")
+                       .format(p.get("mapping_name") or mid))
     now = time.monotonic()
     for item in list((getattr(state, "pending_imports", None) or {}).values()):
         if isinstance(item, dict) and now - float(item.get("created") or 0.0) <= IMPORT_WAIT_S:

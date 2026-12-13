@@ -23,7 +23,8 @@ and after this job's own line was cut off (resync: a stop, before the rollback t
 anything). The last line the board printed is its prompt (learnt; the profile may name
 it). A board that runs Linux when its bootloader is wanted is reset by the profile's way —
 its reset command at the prompt, a DTR or RTS pulse (polarity and length), a webhook (a
-power switch) — when the job may reset it (service.py decides); a board that does not
+power switch: one request or power off and on, through the reset queue per PDU —
+service.py and resetq.py send it) — when the job may reset it (service.py decides); a board that does not
 answer at all may be running a command (a flash write) and is reset only when the job was
 asked to and nobody used the console for a while (silent_reset), else the job stops. After
 a reset the autoboot text is caught and the stop key (or the keyed stop string, a secret)
@@ -62,9 +63,7 @@ import base64
 import contextlib
 import re
 import secrets
-import urllib.error
-import urllib.request
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from ..sequences import xmodem
 from ..sequences.engine import Regex, Session, StepFailed, regex_failed
@@ -73,7 +72,7 @@ from . import envtext
 from .envtext import EnvText
 from .escape import Unescapable, custom_value, setenv_line
 from .plan import UNDELETABLE, Plan, Probe
-from .profile import AUTOBOOT_DEFAULT, BOARD_TMP, webhook_body, webhook_url
+from .profile import AUTOBOOT_DEFAULT, BOARD_TMP
 
 # U-Boot's answers that mean a command did not do what it was asked
 ERRORS = re.compile(r"## Error|## Can't|Can't overwrite|Can't delete|Unknown command|"
@@ -133,7 +132,6 @@ LISTEN_S = 0.6            # before the first key: the board must be quiet this l
 BUSY_S = 4.0              # ... within this long, else it is busy (printing) and left alone
 SETTLE_S = 0.03           # after a prompt: no more output this long
 PROMPT_TRIES = 3
-WEBHOOK_TIMEOUT_S = 10.0
 SAVE_TIMEOUT_S = 60.0
 CAPTURE_MAX = 2 * envtext.TEXT_MAX_BYTES   # characters one command's output may have
 B64_LINE = 76
@@ -175,13 +173,6 @@ def saveenv_answer(out: str, has_saveenv: bool = True) -> tuple[str, str]:
     return "unknown", note
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    """A webhook's redirect is not followed (its header line, a secret, would go along)."""
-
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None
-
-
 class Console:
     """A bootloader's (or Linux shell's) prompt on a Session (module docstring)."""
 
@@ -195,8 +186,10 @@ class Console:
         self.cred = credentials
         self.values = values
         # (the reset webhook's parameters: an admin's values, never an operator's —
-        # service.py picks them)
+        # service.py picks them; the webhook reset itself is service.py's, through the
+        # reset queue: resetq.py)
         self.hook_values = dict(hook_values or {})
+        self.webhook_reset: Optional[Callable[[], Awaitable[None]]] = None
         self.print_all: Optional[bool] = None   # printenv -a (help printenv lists -a)
         self.default_env_seen = False   # the last reset's boot: "using default environment"
         self.was_reset = False          # this job reset the board (its RAM is the stored one)
@@ -520,52 +513,12 @@ class Console:
             finally:   # (never left held in reset, also when the job is stopped)
                 setter(**{how: not active})
         elif how == "webhook":
-            status = await self._webhook()
-            self.note(f"reset: the webhook answered HTTP {status}")
+            if self.webhook_reset is None:
+                raise StepFailed("reset", "a webhook reset needs the reset queue")
+            await self.webhook_reset()
         settle = float(r.get("settle_s") or 0)
         if settle:
             await self.s.delay(settle)
-
-    async def _webhook(self) -> int:
-        r = self.o.get("reset") or {}
-        if not self.cred.get("webhook_url", ""):
-            raise StepFailed("reset", "the profile's reset webhook has no URL")
-        # (parameters: an admin's values only, URL-encoded in the URL's path and query —
-        # never in its scheme or host, profile.parse_credentials — and JSON strings in a
-        # JSON body, so the secret header goes to the admin's host only)
-        try:
-            url = webhook_url(self.cred.get("webhook_url", ""), self.hook_values)
-            body = webhook_body(r.get("webhook_body") or "", self.hook_values).encode("utf-8")
-        except (LookupError, ValueError) as e:
-            raise StepFailed("reset", f"the reset webhook: {e}") from None
-        method = r.get("webhook_method") or "POST"
-        # (an admin's http(s) URL: profile.parse_credentials checks the scheme)
-        req = urllib.request.Request(url, data=body if method != "GET" else None,  # noqa: S310
-                                     method=method)
-        req.add_header("User-Agent", "ser2netweb-bootenv")
-        if body and method != "GET":
-            req.add_header("Content-Type", "application/json" if body[:1] in (b"{", b"[")
-                           else "text/plain")
-        header = self.cred.get("webhook_header", "")
-        if header:
-            k, _, v = header.partition(":")
-            req.add_unredirected_header(k.strip(), v.strip())
-        opener = urllib.request.build_opener(_NoRedirect)
-
-        def call() -> int:
-            try:
-                with opener.open(req, timeout=WEBHOOK_TIMEOUT_S) as resp:
-                    return int(resp.status)
-            except urllib.error.HTTPError as e:
-                return int(e.code)
-        try:
-            status = await self.s.race(asyncio.to_thread(call), timeout=WEBHOOK_TIMEOUT_S + 2)
-        except (OSError, ValueError, asyncio.TimeoutError) as e:
-            raise StepFailed("reset", f"the reset webhook failed: {type(e).__name__}") from None
-        if not 200 <= status < 300:
-            raise StepFailed("reset", f"the reset webhook answered HTTP {status}"
-                             + (" (a redirect is not followed)" if 300 <= status < 400 else ""))
-        return status
 
     async def warm_up(self) -> None:
         """Start the regex worker before a reset when the profile has its own autoboot
@@ -599,6 +552,19 @@ class Console:
                     await self.s.race(ev.wait(), timeout=left)
         finally:
             inbox.unsubscribe(ev)
+
+    async def catch_boot(self, start: int) -> None:
+        """After power came back (a kept power-on request answered): the boot since inbox
+        position `start` is caught as after a reset — the autoboot stopped, the boot text
+        looked at; the RAM environment is the stored one."""
+        self.s.wait_mark = start
+        self.logged_in = False
+        self.was_reset = True
+        await self.stop_autoboot()
+        self.default_env_seen = bool(_DEFAULT_ENV.search(self.s.inbox.since(start)))
+        if self.default_env_seen:
+            self.note("U-Boot started with its default environment (bad CRC, or its "
+                      "storage could not be read): its stored environment was not loaded")
 
     async def stop_autoboot(self) -> None:
         """Wait for the autoboot text and stop it (the key, or the keyed stop string)."""

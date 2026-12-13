@@ -466,8 +466,10 @@ _as_service = False  # set by service_main so _serve can log the service-only wa
 _service_name = ""   # (and the service's name, for the Settings page's hints)
 
 # The most a stop takes (only a device, broker or client that stops answering makes it
-# take long): the admin UI's responses still under way, then everything else. The Docker
-# compose file gives the container 30 s (stop_grace_period) before it is killed.
+# take long): the admin UI's responses still under way, then everything else — and on top
+# of that the bootloader environment's waits (bootenv.save_wait_budget: up to 30 s for a
+# saveenv answer, up to 120 s for power-on requests). docker-compose.yml's
+# stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it.
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
 # The admin UI's address can't be used at start-up (another program has the port, or the
@@ -479,9 +481,10 @@ UI_RETRY_MAX_S = 30.0
 async def stop_engine(state: AppState) -> None:
     """state.stop_engine(), for at most SHUTDOWN_ENGINE_TIMEOUT_S: the mappings stop side
     by side within their own budget (Supervisor.stop_all), so this only cuts off what
-    still hangs after that, and says so. A bootloader environment job that waits for
-    saveenv's answer gets its wait on top (bootenv.save_wait_budget), so the steps after
-    it still run."""
+    still hangs after that, and says so. The bootloader environment's waits come on top
+    (bootenv.save_wait_budget: a job's saveenv answer before the jobs stop, the power-on
+    requests of two-step resets not answered yet at the very end), so the steps between
+    them keep their own time."""
     bootenv = getattr(state, "bootenv", None)
     limit = SHUTDOWN_ENGINE_TIMEOUT_S + (bootenv.save_wait_budget() if bootenv else 0.0)
     try:

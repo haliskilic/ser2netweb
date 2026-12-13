@@ -9,6 +9,7 @@ board. Kept in config.json's "bootenv" section (section.py) under its name:
      "options": {...},                      # OPTIONS (defaults filled in)
      "custom": {...},                       # type custom: CUSTOM (templates)
      "credentials": {"stop_string": "", "login_password": "", "webhook_url": "",
+                     "webhook_off_url": "", "webhook_on_url": "",
                      "webhook_header": ""}} # secret: never shown (REDACTED when set)
 
 Parameters: {name} in a value is replaced by the value given when it runs
@@ -17,12 +18,16 @@ pattern). A U-Boot variable reference ${name} is no parameter, nor is {name} whe
 parameter has that name: both stay as they are; {{name}} is the text {name} (a snapshot
 or a text saved as a profile is written so: its braces are no parameters). A text or a
 file applied as it is has no parameters at all. The reset command takes none; the reset
-webhook's URL (its path and query, never its scheme or host) and body take the mapping's
-default environment's values (an admin's), URL-encoded in the URL, JSON strings in a JSON
-body (whose parameters must be inside its strings), URL-encoded in another body.
+webhook's URLs (their path and query, never their scheme or host) and bodies take the
+mapping's default environment's values (an admin's), URL-encoded in a URL, JSON strings in
+a JSON body (whose parameters must be inside its strings), URL-encoded in another body.
+A webhook reset is one request (reset.webhook_mode "single": webhook_url, webhook_method,
+webhook_body) or two (two_step: a power-off request — webhook_off_url, off_method,
+off_body —, off_s seconds, then a power-on request — webhook_on_url, on_method, on_body),
+sent through the reset queue (resetq.py).
 
 The credentials are the profile's secrets — the keyed autoboot stop string
-(AUTOBOOT_KEYED), the Linux login's password (method C), the reset webhook's URL and an
+(AUTOBOOT_KEYED), the Linux login's password (method C), the reset webhooks' URLs and an
 extra header line (a token): views and exports show REDACTED for a set one, and the change
 history masks the whole "credentials" object (its name says it holds secrets). A change
 that sends REDACTED (or leaves one out) keeps the stored value, "" clears it. What the
@@ -51,8 +56,14 @@ TYPES = ("uboot", "custom")
 METHODS = ("auto", "A", "B", "C")
 MODES = ("merge", "exact", "factory")
 RESETS = ("none", "command", "dtr", "rts", "webhook")
+WEBHOOK_MODES = ("single", "two_step")   # one request, or power off, a wait, power on
+WEBHOOK_METHODS = ("POST", "GET", "PUT")
+OFF_S_DEFAULT = 5.0                      # a two-step reset: the board's time without power
+OFF_S_MAX = 300.0
 STOP_KEYS = ("space", "enter", "ctrl-c", "text")
-CREDENTIALS = ("stop_string", "login_password", "webhook_url", "webhook_header")
+CREDENTIALS = ("stop_string", "login_password", "webhook_url", "webhook_off_url",
+               "webhook_on_url", "webhook_header")
+HOOK_URLS = ("webhook_url", "webhook_off_url", "webhook_on_url")
 PROFILES_MAX = 200
 PARAMS_MAX = 32
 DESCRIPTION_MAX = 500
@@ -82,7 +93,9 @@ OPTIONS: dict[str, Any] = {
     "reboot_verify": False,     # reset, read it again and compare
     "autoboot": {"regex": AUTOBOOT_DEFAULT, "key": "space", "timeout_s": 30},
     "reset": {"method": "none", "command": "reset", "active": True, "pulse_ms": 200,
-              "webhook_method": "POST", "webhook_body": "", "settle_s": 0},
+              "webhook_mode": "single", "webhook_method": "POST", "webhook_body": "",
+              "off_method": "POST", "off_body": "", "on_method": "POST", "on_body": "",
+              "off_s": OFF_S_DEFAULT, "settle_s": 0},
     "linux": {"user": "root", "shell_prompt": "", "sudo": False,
               "fw_printenv": "fw_printenv", "fw_setenv": "fw_setenv", "tmp_dir": BOARD_TMP},
 }
@@ -218,18 +231,25 @@ def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
                   "command": _command(r, rp),
                   "active": _flag(r, "active", rp, True),
                   "pulse_ms": int(_num(r, "pulse_ms", rp, 200, 10, 10000)),
+                  "webhook_mode": _choice(r, "webhook_mode", rp, "single", WEBHOOK_MODES),
                   "webhook_method": _choice(r, "webhook_method", rp, "POST",
-                                            ("POST", "GET", "PUT")),
+                                            WEBHOOK_METHODS),
                   "webhook_body": _text(r, "webhook_body", rp, "", 2000),
+                  "off_method": _choice(r, "off_method", rp, "POST", WEBHOOK_METHODS),
+                  "off_body": _text(r, "off_body", rp, "", 2000),
+                  "on_method": _choice(r, "on_method", rp, "POST", WEBHOOK_METHODS),
+                  "on_body": _text(r, "on_body", rp, "", 2000),
+                  "off_s": _num(r, "off_s", rp, OFF_S_DEFAULT, 0, OFF_S_MAX),
                   "settle_s": _num(r, "settle_s", rp, 0, 0, 120)}
-    body = o["reset"]["webhook_body"]
-    if body.lstrip()[:1] in ("{", "["):
-        try:
-            json.loads(body)
-        except ValueError:
-            raise SequenceError(f"{rp}webhook_body", _(
-                "a JSON body must be valid JSON, its parameters inside its strings (such "
-                "as \"{0}\")").format("{outlet}")) from None
+    for key in ("webhook_body", "off_body", "on_body"):
+        body = o["reset"][key]
+        if body.lstrip()[:1] in ("{", "["):
+            try:
+                json.loads(body)
+            except ValueError:
+                raise SequenceError(f"{rp}{key}", _(
+                    "a JSON body must be valid JSON, its parameters inside its strings (such "
+                    "as \"{0}\")").format("{outlet}")) from None
     lx = _obj(d.get("linux") or {}, f"{p}linux")
     _keys(lx, set(OPTIONS["linux"]), f"{p}linux")
     lp = f"{p}linux."
@@ -337,13 +357,14 @@ def parse_credentials(raw: Any, old: Optional[dict[str, str]],
             raise SequenceError(f"{path}.{key}", _("must be text of at most {0} characters "
                                                    "on one line").format(SECRET_MAX))
         out[key] = value
-    if out["webhook_url"] and not re.match(r"https?://", out["webhook_url"], re.I):
-        raise SequenceError(f"{path}.webhook_url", _("must be an http:// or https:// URL"))
-    if out["webhook_url"]:
-        netloc = urllib.parse.urlsplit(out["webhook_url"]).netloc
-        if "{" in netloc or "}" in netloc or not netloc:
-            raise SequenceError(f"{path}.webhook_url", _(
-                "needs a fixed host: parameters can only be in its path or query"))
+    for key in HOOK_URLS:
+        if out[key] and not re.match(r"https?://", out[key], re.I):
+            raise SequenceError(f"{path}.{key}", _("must be an http:// or https:// URL"))
+        if out[key]:
+            netloc = urllib.parse.urlsplit(out[key]).netloc
+            if "{" in netloc or "}" in netloc or not netloc:
+                raise SequenceError(f"{path}.{key}", _(
+                    "needs a fixed host: parameters can only be in its path or query"))
     if out["webhook_header"] and ":" not in out["webhook_header"]:
         raise SequenceError(f"{path}.webhook_header", _("must be a header line such as "
                                                         "“Authorization: Bearer …”"))
@@ -403,6 +424,14 @@ def parse_profile(raw: Any, old: Optional[dict[str, Any]] = None,
     unused = names - used
     if unused:
         warnings.append(f"parameters not used in any value: {', '.join(sorted(unused))}")
+    reset = out["options"]["reset"]
+    if reset["method"] == "webhook":   # (a webhook reset without its URLs could not run)
+        needed = (("webhook_off_url", "webhook_on_url") if reset["webhook_mode"] == "two_step"
+                  else ("webhook_url",))
+        for key in needed:
+            if not out["credentials"].get(key):
+                raise SequenceError(f"{p}credentials.{key}", _(
+                    "is needed for this webhook reset"))
     if out["options"]["method"] == "C" and kind == "custom":
         raise SequenceError(f"{p}options.method", _("a custom profile writes with its "
                                                     "templates (method B)"))
@@ -413,7 +442,8 @@ def _templates(profile: dict[str, Any]) -> list[str]:
     o = profile.get("options") or {}
     r = o.get("reset") or {}
     c = profile.get("credentials") or {}
-    return [r.get("command", ""), r.get("webhook_body", ""), c.get("webhook_url", "")]
+    return [r.get("command", ""), r.get("webhook_body", ""), r.get("off_body", ""),
+            r.get("on_body", ""), *(c.get(k, "") for k in HOOK_URLS)]
 
 
 # ------------------------------------------------------------------ parameters

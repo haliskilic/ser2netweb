@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from unittest import mock
 
@@ -180,7 +181,8 @@ def _checks(a, sims):
     st, h, text = a.call("GET", "/api/v1/openapi.json", headers=op.headers)
     assert "preview" in json.loads(text)["components"]["schemas"]["Info"]["properties"]
     paths = json.loads(text)["paths"]
-    for p in ("/bootenv/profiles", "/mappings/{mid}/bootenv", "/mappings/{mid}/bootenv/apply",
+    for p in ("/bootenv/profiles", "/bootenv/settings", "/mappings/{mid}/bootenv",
+              "/mappings/{mid}/bootenv/apply",
               "/mappings/{mid}/bootenv/{name}", "/bootenv/apply-bulk", "/bootenv/jobs/{jid}"):
         assert p in paths, p
 
@@ -298,6 +300,137 @@ def _checks(a, sims):
                           raw=b"x=1\n", headers={"Content-Type": "text/plain"})
     assert st == 403
 
+    # ---- the reset queue's settings (#221): operators read them, admins change them
+    st, out = op.call("GET", "/bootenv/settings")
+    assert st == 200 and out["reset_queue"] == {"in_flight": 1, "gap_s": 1.0,
+                                                "wait_max_s": 300.0}, out
+    assert out["power_on_pending"] == {} and "queue" not in out, out
+    for client in (op, scoped):
+        st, out = client.call("PUT", "/bootenv/settings", {"reset_queue": {"gap_s": 2}})
+        assert st == 403, (st, out)
+    st, out = admin.call("PUT", "/bootenv/settings", {"reset_queue": {"gap_s": 99}})
+    assert st == 400 and "gap_s" in json.dumps(out), out
+    st, out = admin.call("PUT", "/bootenv/settings", {"queue": {}})
+    assert st == 400, out
+    for bad in ([], 0, False, "", None):   # (only a missing key means the defaults)
+        st, out = admin.call("PUT", "/bootenv/settings", {"reset_queue": bad})
+        assert st == 400, (bad, st, out)
+    st, out = admin.call("PUT", "/bootenv/settings",
+                         {"reset_queue": {"in_flight": 2, "gap_s": 0.5}})
+    assert st == 200 and out["reset_queue"] == {"in_flight": 2, "gap_s": 0.5,
+                                                "wait_max_s": 300.0}, out
+    st, out = ui_admin.call("GET", "/bootenv/settings")
+    assert st == 200 and out["reset_queue"]["in_flight"] == 2 and out["queue"] == {}, out
+    with open(os.path.join(a.tmp, "config.json"), encoding="utf-8") as fh:
+        assert json.load(fh)["bootenv"]["reset_queue"]["gap_s"] == 0.5
+    st, out = admin.call("PUT", "/bootenv/settings", {"reset_queue": {}})
+    assert st == 200 and out["reset_queue"]["in_flight"] == 1
+    with open(os.path.join(a.tmp, "config.json"), encoding="utf-8") as fh:
+        assert "reset_queue" not in json.load(fh).get("bootenv", {})   # (the defaults)
+    # the two-step webhooks' URLs are secrets: REDACTED, kept when sent back
+    st, out = admin.call("POST", "/bootenv/profiles", {
+        "name": "pdu2", "vars": {"x": "1"},
+        "options": {"reset": {"method": "webhook", "webhook_mode": "two_step"}},
+        "credentials": {"webhook_off_url": "http://pdu.lan/off?key=sekret",
+                        "webhook_on_url": "http://pdu.lan/on?key=sekret"}})
+    assert st in (200, 201), out
+    st, out = op.call("GET", "/bootenv/profiles/pdu2")
+    assert out["credentials"]["webhook_off_url"] == "********" and "sekret" not in \
+        json.dumps(out), out
+    st, out = admin.call("PUT", "/bootenv/profiles/pdu2", {**out, "description": "x"})
+    assert st == 200 and a.state.config.bootenv["profiles"]["pdu2"]["credentials"][
+        "webhook_on_url"].endswith("sekret"), out
+    st, out = admin.call("POST", "/bootenv/profiles", {
+        "name": "pdu3", "vars": {}, "credentials": {"webhook_on_url": "http://{h}/on"}})
+    assert st == 400 and "fixed host" in json.dumps(out), out
+    st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
+    assert out["power_on_pending"] is None, out
+    # a kept power-on request (#222 review H3): operators see it without the PDU's
+    # address; admins send it again or cancel it (audited); none: 404
+    from ser2netweb.bootenv import resetq
+    for method in ("POST", "DELETE"):
+        st, out = admin.call(method, f"/mappings/{B}/bootenv/power-on")
+        assert st == 404, (method, st, out)
+        st, out = op.call(method, f"/mappings/{B}/bootenv/power-on")
+        assert st == 403, (method, st, out)
+    a.state.bootenv.power.store.arm(B, resetq.record_of(
+        mapping=B, mapping_name="b", profile="pdu2", values={}, outlet="o",
+        on=resetq.HookRequest(step="on", url="http://pdu.lan/on?key=sekret", method="POST",
+                              body="", header="X-Key: sekret"), job="j", by="admin"))
+    st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
+    assert out["power_on_pending"]["profile"] == "pdu2" and "target" not in \
+        out["power_on_pending"], out
+    st, out = admin.call("GET", "/bootenv/settings")
+    assert out["power_on_pending"][B]["target"] == "http://pdu.lan:80", out
+    st, out = op.call("GET", "/bootenv/settings")
+    assert "target" not in out["power_on_pending"][B], out
+    assert "sekret" not in json.dumps(out), out   # (the pinned request is never shown)
+    # (a newer record came meanwhile: the token shown is not the record's — refused)
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token=stale")
+    assert st == 409, out
+    # (a reset's own job still owns it: refused, with why)
+    token = a.state.bootenv.power.store.get(B)["token"]
+    a.state.bootenv.power._owners[B] = "job-x"
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on")
+    assert st == 409 and "job" in json.dumps(out), out
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={token}")
+    assert st == 409, out
+    del a.state.bootenv.power._owners[B]
+    # (#222 third review L8: the token is needed; use_current is a JSON boolean and needs
+    # the token and the digest the page showed)
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on")
+    assert st == 400 and "token" in json.dumps(out), out
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on", {"use_current": "true"})
+    assert st == 400, out
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on", {"use_current": True})
+    assert st == 400 and "expect" in json.dumps(out), out
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on",
+                         {"use_current": True, "token": "stale", "expect": "x"})
+    assert st == 409 and "replaced" in json.dumps(out), out
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={token}")
+    assert st == 200 and out["cancelled"] and a.state.bootenv.power_pending(B) is None, out
+    # a deleted mapping's record stays listed and can be cancelled by its id
+    a.state.bootenv.power.store.arm("gone_map", {**resetq.record_of(
+        mapping="gone_map", mapping_name="old board", profile="pdu2", values={},
+        outlet="o", on=resetq.HookRequest(step="on", url="http://pdu.lan/on", method="POST",
+                                          body=""), job="j", by="admin"), "state": "pending"})
+    st, out = admin.call("GET", "/bootenv/settings")
+    assert out["power_on_pending"]["gone_map"]["mapping_gone"] is True, out
+    gone_token = a.state.bootenv.power.store.get("gone_map")["token"]
+    st, out = admin.call("DELETE", f"/mappings/gone_map/bootenv/power-on?token={gone_token}")
+    assert st == 200 and out["cancelled"], out
+    # (#222's verification V-2: a key in the URL's path never reaches a view; the requests
+    # are shown — the PDU and a URL fingerprint — only when a re-target is offered; N-b: a
+    # stale confirmation's 409 carries what is there now)
+    a.state.bootenv.power.store.arm("pk", {**resetq.record_of(
+        mapping="pk", mapping_name="pk", profile="pdu2", values={}, outlet="o",
+        on=resetq.HookRequest(step="on", url="http://pdu.lan/api/webhook/OLD-pathkey",
+                              method="POST", body=""), job="j", by="admin"),
+        "state": "pending"})
+    st, out = admin.call("GET", "/bootenv/settings")
+    seen = out["power_on_pending"]["pk"]
+    assert seen["current_digest"] and seen["request_shown"]["url"] == "http://pdu.lan:80/…" \
+        == seen["current_shown"]["url"], seen
+    assert "pathkey" not in json.dumps(out) and "sekret" not in json.dumps(out), out
+    st, out = admin.call("POST", "/mappings/pk/bootenv/power-on",
+                         {"use_current": True, "token": seen["token"], "expect": "x"})
+    assert st == 409 and out["error"] == "changed", out
+    assert out["power_on_pending"]["current_digest"] == seen["current_digest"], out
+    assert "pathkey" not in json.dumps(out), out
+    st, out = admin.call("DELETE", f"/mappings/pk/bootenv/power-on?token={seen['token']}")
+    assert st == 200 and out["cancelled"], out
+    admin.call("DELETE", "/bootenv/profiles/pdu2")
+    # an unreadable power-on store: an alarm an admin acknowledges (audited)
+    st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")
+    assert st == 404, out
+    a.state.bootenv.power.store.unreadable = "power-on.json could not be read (test)"
+    st, out = op.call("GET", "/bootenv/settings")
+    assert "could not be read" in out["power_store_unreadable"], out
+    st, out = op.call("DELETE", "/bootenv/power-on/unreadable")
+    assert st == 403, out
+    st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")
+    assert st == 200 and not a.state.bootenv.power.store.unreadable, out
+
     # ---- the default environment
     st, out = op.call("POST", f"/mappings/{B}/bootenv/apply", {})
     assert st == 404 and "default environment" in out["detail"]
@@ -406,7 +539,8 @@ def _checks(a, sims):
     st, out = op.call("GET", "/bootenv/jobs/0000000000000000")
     assert st == 404
     log = audit(a)
-    for action in ("api_bootenv_profile_add", "api_bootenv_job_end", "bootenv_profile_add",
+    for action in ("api_bootenv_power_on_cancel", "api_bootenv_power_unreadable_ack",
+                   "api_bootenv_profile_add", "api_bootenv_job_end", "bootenv_profile_add",
                    "api_bootenv_default_set", "bootenv_bulk"):
         assert action in log, action
 

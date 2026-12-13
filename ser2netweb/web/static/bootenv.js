@@ -196,6 +196,8 @@
         if (running && pr.phase) {
           text += " · " + t("phase", "", t("ph_" + pr.phase, pr.phase));
           if (pr.total) text += " (" + (pr.done || pr.bytes || 0) + "/" + pr.total + ")";
+          // (a webhook reset waiting in the reset queue for its PDU)
+          if (typeof pr.queue === "number" && pr.queue > 0) text += " · " + t("queue_pos", "", pr.queue);
         }
         line.textContent = text;
         stop.hidden = !running;
@@ -269,6 +271,9 @@
       if (!r.ok) { P.info.appendChild(el("p", "err", why(r))); return; }
       var d = r.data;
       P.def = d.default;
+      if (d.power_on_pending) {   // (a two-step reset's power-on request not answered)
+        P.info.appendChild(powerLine(d.power_on_pending, P.mid, P.admin, function () { showDefault(withDiff); }));
+      }
       if (d.dirty) {
         var warn = el("p", "warn", t("dirty", "", d.dirty.detail || ""));
         P.info.appendChild(warn);
@@ -459,7 +464,101 @@
     loadProfiles();
     loadSnapshots();
     loadDefaults();
+    loadSettings();
     loadJobs();
+  }
+  // a kept power-on request: what failed, when it is tried again; an admin sends it again
+  // or cancels it (after checking the board's power)
+  function powerLine(pw, mid, admin, done) {
+    var box = el("div", "be-power");
+    var name = pw.mapping_name || mid;
+    if (pw.state === "in_progress") {   // (a normal two-step reset: its job sends the on)
+      box.appendChild(el("p", "muted", t("power_in_progress", "", name, when(pw.since))));
+      return box;
+    }
+    var text = pw.state === "review" ? t("power_review", "", name, pw.review || "") :
+      t("power_pending", "", name, pw.error || t("power_sending"), String(pw.tries || 0));
+    if (pw.next_try && pw.state !== "review") text += " " + t("power_next", "", when(pw.next_try));
+    if (pw.mapping_gone) text += " " + t("power_gone");
+    box.appendChild(el("p", "err", text));
+    if (pw.current_differs) box.appendChild(el("p", "muted", t("power_differs", "", pw.current_differs)));
+    if (admin) {
+      var res = el("span", "muted");
+      var acts = [btn(t("power_retry"), "", function () { send({}); })];
+      function send(body) {
+        res.textContent = t("loading");
+        api("POST", "/mappings/" + enc(mid) + "/bootenv/power-on", body).then(function (r) {
+          res.textContent = !r.ok ? why(r) : (r.data.sent ? t("power_sent", "", r.data.status) : r.data.error);
+          // (409 "changed": what is there now, so confirming again can succeed)
+          var fresh = !r.ok && r.data && r.data.power_on_pending, k;
+          if (fresh) {
+            for (k in pw) if (Object.prototype.hasOwnProperty.call(pw, k)) delete pw[k];
+            for (k in fresh) if (Object.prototype.hasOwnProperty.call(fresh, k)) pw[k] = fresh[k];
+          }
+          if (r.ok && done) done();
+        });
+      }
+      if (pw.current_differs && pw.current_digest) {   // (admins: what they confirm)
+        acts.push(btn(t("power_use_current"), "", function () {
+          var was = pw.request_shown || {}, now = pw.current_shown || {};
+          function line(x) {   // (the PDU and a fingerprint of the URL: never its path or query)
+            return (x.method || "") + " " + (x.url || "?") + (x.url_mark ? " #" + x.url_mark : "") +
+              (x.body ? "\n" + x.body : "");
+          }
+          if (!window.confirm(t("q_power_use_current", "", line(was), line(now)))) return;
+          // (bound to what was shown: the server refuses when the record or profile changed)
+          send({use_current: true, token: pw.token, expect: pw.current_digest});
+        }));
+      }
+      acts.push(btn(t("power_cancel"), "danger", function () {
+        if (!window.confirm(t("q_power_cancel"))) return;
+        api("DELETE", "/mappings/" + enc(mid) + "/bootenv/power-on?token=" + enc(pw.token || "")).then(function (r) {
+          res.textContent = r.ok ? "" : why(r);
+          if (r.ok && done) done();
+        });
+      }));
+      acts.push(res);
+      box.appendChild(row.apply(null, acts));
+    }
+    return box;
+  }
+  // the webhook resets' queue per PDU (an admin's settings; operators see them)
+  function loadSettings() {
+    var box = section("settings");
+    if (!box) return;
+    api("GET", "/bootenv/settings").then(function (r) {
+      box.innerHTML = "";
+      if (!r.ok) { box.appendChild(el("p", "err", why(r))); return; }
+      var q = r.data.reset_queue;
+      var inflight = input("number", String(q.in_flight), {min: "1", max: "16", step: "1"});
+      var gap = input("number", String(q.gap_s), {min: "0", max: "60", step: "0.1"});
+      var waitMax = input("number", String(q.wait_max_s), {min: "5", max: "3600", step: "1"});
+      [inflight, gap, waitMax].forEach(function (c) { c.disabled = !G.admin; });
+      box.appendChild(el("p", "muted", t("queue_intro")));
+      box.appendChild(row(field(t("queue_in_flight"), inflight), field(t("queue_gap"), gap),
+                          field(t("queue_wait_max"), waitMax)));
+      if (r.data.power_store_unreadable) {   // (an alarm: every job refused until an admin says so)
+        box.appendChild(el("p", "err", t("power_unreadable", "", r.data.power_store_unreadable)));
+        if (G.admin) box.appendChild(row(btn(t("power_ack"), "danger", function () {
+          if (!window.confirm(t("q_power_ack"))) return;
+          api("DELETE", "/bootenv/power-on/unreadable").then(function () { loadSettings(); });
+        })));
+      }
+      var pending = r.data.power_on_pending || {};
+      Object.keys(pending).forEach(function (mid) {
+        box.appendChild(powerLine(pending[mid] || {}, mid, G.admin, loadSettings));
+      });
+      var res = el("p");
+      if (G.admin) box.appendChild(row(btn(t("save"), "primary", function () {
+        var body = {reset_queue: {in_flight: Number(inflight.value), gap_s: Number(gap.value),
+                                  wait_max_s: Number(waitMax.value)}};
+        api("PUT", "/bootenv/settings", body).then(function (r2) {
+          res.className = r2.ok ? "" : "err";
+          res.textContent = r2.ok ? t("saved") : why(r2);
+        });
+      })));
+      box.appendChild(res);
+    });
   }
   function say(text, bad) {
     if (!G || !G.msg) return;
@@ -531,6 +630,7 @@
     box.appendChild(field(t("vars_text"), vars));
     box.appendChild(field(t("params_json"), params));
     box.appendChild(field(t("options_json"), options));
+    box.appendChild(el("p", "muted", t("reset_hint")));
     var customField = field(t("custom_json"), custom);
     box.appendChild(customField);
     function shown() { customField.hidden = type.value !== "custom"; }
@@ -539,9 +639,10 @@
     var secrets = {};
     if (G.admin) {
       box.appendChild(el("h4", "", t("credentials")));
-      ["stop_string", "login_password", "webhook_url", "webhook_header"].forEach(function (k) {
+      ["stop_string", "login_password", "webhook_url", "webhook_off_url", "webhook_on_url",
+       "webhook_header"].forEach(function (k) {
         var set = p && p.credentials && p.credentials[k];
-        var i = input(k === "webhook_url" || k === "webhook_header" ? "text" : "password", "",
+        var i = input(k.indexOf("webhook_") === 0 ? "text" : "password", "",
                       {placeholder: set ? t("is_set") : "", autocomplete: "off"});
         secrets[k] = i;
         box.appendChild(field(t("cred_" + k), i));

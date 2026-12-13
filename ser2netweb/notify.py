@@ -113,6 +113,7 @@ def title(event: str) -> str:
         "can_alert_cleared": _("CAN bus alert over"),
         "content_match": _("traffic content matched"),
         "content_rule_off": _("content rule switched off"),
+        "board_power_off": _("board may be powered off"),
         "update_available": _("new ser2netweb release"),
         "update_installed": _("ser2netweb updated"),
         "update_failed": _("ser2netweb update failed"),
@@ -663,7 +664,10 @@ class Notifier:
         # (a content rule switched off also goes to whoever gets its matches: else its alerts
         # would just stop)
         if not s.enabled or (event not in s.events and not (
-                event == "content_rule_off" and "content_match" in s.events)):
+                event == "content_rule_off" and "content_match" in s.events) and not (
+                # (a board that may be powered off: a safety notice, so it also goes where
+                # a lost serial device is reported — saved event lists predate it)
+                event == "board_power_off" and "device_lost" in s.events)):
             return False
         now = time.monotonic()
         last = self._last.get((event, key))

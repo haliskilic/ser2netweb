@@ -30,6 +30,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
 from ...bootenv import envtext
+from ...bootenv import power as powermod
 from ...bootenv import section as sect
 from ...bootenv.profile import (DEFAULT_VOLATILE, METHODS, MODES, NAME, PROFILES_MAX,
                                 literal, parse_profile, parse_vars, resolve_values,
@@ -110,13 +111,18 @@ class BootenvCalls:
     def _no(self, who: Who, what: str) -> JSONResponse:
         rest = {"mapping": "no mapping has this id", "profile": "no profile has this name",
                 "snapshot": "no snapshot has this id", "job": "no bootloader job has this id",
-                "default": "this mapping has no default environment"}
+                "default": "this mapping has no default environment",
+                "power-on request": "this mapping has no kept power-on request",
+                "alarm": "the power-on store was read (nothing to acknowledge)"}
         ui = {"mapping": _("No such mapping (it may have been deleted)."),
               "profile": _("No such profile (it may have been deleted)."),
               "snapshot": _("No such snapshot (it may have been deleted)."),
               "job": _("No such job (finished jobs are kept for a while)."),
               "default": _("This mapping has no default environment: an admin assigns one on "
-                           "the Bootloader page.")}
+                           "the Bootloader page."),
+              "power-on request": _("This mapping has no power-on request waiting (it may "
+                                    "have been answered meanwhile)."),
+              "alarm": _("There is nothing to acknowledge: the power-on store was read.")}
         return _error(404, "not_found", rest[what] if who.rest else ui[what])
 
     def _refused(self, who: Who, e: JobRefused) -> JSONResponse:
@@ -398,7 +404,9 @@ class BootenvCalls:
         latest = await asyncio.to_thread(store.latest, m.id) if store is not None else None
         out: dict[str, Any] = {"mapping": m.id, "name": m.name, "default": d, "latest": None,
                                "diff": None, "problem": self._default_problem(d) if d else "",
-                               "dirty": self.state.bootenv.dirty_of(m.id)}
+                               "dirty": self.state.bootenv.dirty_of(m.id),
+                               "power_on_pending": self.state.bootenv.power_pending(
+                                   m.id, _real_admin(who))}
         if latest is not None:
             out["latest"] = {k: v for k, v in latest.items() if k != "vars"}
         if d is not None and latest is not None and not out["problem"]:
@@ -897,6 +905,140 @@ class BootenvCalls:
                         "default_mode": d.get("mode") if d else None})
         return JSONResponse({"mappings": out})
 
+    async def settings_get(self, request: Request, who: Who) -> Response:
+        """The bootloader environment's settings (the webhook resets' queue per PDU), the
+        requests under way per target (admins see the targets) and the mappings whose
+        power-on request is still pending."""
+        env = self.state.bootenv
+        out: dict[str, Any] = {"reset_queue": sect.reset_queue(self._section()),
+                               "power_on_pending": env.power.all_pending(_real_admin(who)),
+                               "power_store_unreadable": env.power.store.unreadable}
+        if _real_admin(who):
+            out["queue"] = env.resetq.waiting()
+        return JSONResponse(out)
+
+    async def settings_put(self, request: Request, who: Who) -> Response:
+        """An admin's settings: {"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}."""
+        body, bad = await _json(request)
+        if bad is not None:
+            return bad
+        unknown = sorted(set(body) - {"reset_queue"})
+        if unknown:
+            return _error(400, "validation", f"unknown fields: {', '.join(unknown)}")
+        try:   # (only a missing key means the defaults; anything but an object is refused)
+            queue = sect.parse_reset_queue(body.get("reset_queue", {}))
+        except SequenceError as e:
+            return _invalid(e)
+        try:
+            async with self.state.edit_config():
+                self._section()["reset_queue"] = queue
+        except ConfigError as e:
+            return _not_saved(e)
+        self._audit(who, "bootenv_settings_set",
+                    "reset queue: {in_flight} at a time per PDU, {gap_s:g} s apart, at most "
+                    "{wait_max_s:g} s waiting".format(**queue))
+        return JSONResponse({"reset_queue": queue})
+
+    def _power_key(self, request: Request) -> tuple[str, str]:
+        """The record's key (a mapping id — also of a mapping deleted since) and a name."""
+        mid = str(request.path_params.get("mid") or "")
+        m = self.state.config.get_mapping(mid)
+        record = self.state.bootenv.power.store.get(mid) or {}
+        return mid, (m.name if m else record.get("mapping_name") or mid)
+
+    async def power_on_retry(self, request: Request, who: Who) -> Response:
+        """An admin: a kept power-on request sent again now (its pinned request), or —
+        {"use_current": true} — the profile's current request used instead (old and new
+        target in the answer and the audit); the answer of that try (at most 60 s waited
+        for). Refused (409) while its reset's job still sends it."""
+        mid, name = self._power_key(request)
+        power = self.state.bootenv.power
+        if power.store.get(mid) is None:
+            return self._no(who, "power-on request")
+        body: dict[str, Any] = {}
+        if (await request.body()).strip():
+            body, bad = await _json(request)
+            if bad is not None:
+                return bad
+        use = body.get("use_current", False)
+        if not isinstance(use, bool):
+            return _error(400, "validation", "use_current: true or false", path="use_current")
+        if use and not (isinstance(body.get("token"), str) and isinstance(body.get("expect"),
+                                                                          str)):
+            return _error(400, "validation", "use_current needs the token and the expect "
+                                             "digest the page showed (GET …/bootenv/default "
+                                             "or /bootenv/settings, as an admin)")
+        outcome: dict[str, Any] = {"mapping": mid}
+        try:
+            if use:
+                old, new = await power.adopt(mid, body["token"], body["expect"])
+                outcome.update({"retargeted": {"from": old, "to": new}})
+                self._audit(who, "bootenv_power_on_retarget",
+                            f"{name}: the profile's current power-on request is used: {old} "
+                            f"→ {new}")
+            status = await asyncio.wait_for(power.retry(mid, {"ip": who.ip,
+                                                              "user": who.label}), 60)
+            outcome.update({"sent": True, "status": status})
+        except powermod.PowerOnBusy as e:
+            return _error(409, "busy", str(e))
+        except powermod.PowerOnStale as e:   # (what is there now, to confirm again)
+            return _error(409, "changed", str(e),
+                          power_on_pending=self.state.bootenv.power_pending(mid, True))
+        except (powermod.PowerOnFailed, KeyError) as e:
+            outcome.update({"sent": False, "error": str(e)})
+        except asyncio.TimeoutError:
+            outcome.update({"sent": False, "error": "no answer within 60 s: it is retried in "
+                                                    "the background"})
+        self._audit(who, "bootenv_power_on_retry", f"{name}: " + (
+            f"answered HTTP {outcome['status']}" if outcome.get("sent") else
+            f"not answered ({outcome.get('error', '')})"))
+        outcome["power_on_pending"] = self.state.bootenv.power_pending(mid, True)
+        return JSONResponse(outcome)
+
+    async def power_on_cancel(self, request: Request, who: Who) -> Response:
+        """An admin checked the board's power: its kept power-on request is dropped (the
+        mapping is no longer blocked). Refused (409) while its reset's job still sends it,
+        or when ?token= is not the record's (a newer one came meanwhile)."""
+        mid, name = self._power_key(request)
+        token = request.query_params.get("token", "")
+        if self.state.bootenv.power.store.get(mid) is None:
+            return self._no(who, "power-on request")
+        if not token:
+            return _error(400, "validation", "token: the record's token as the page showed it "
+                                             "(GET …/bootenv/default or /bootenv/settings)",
+                          path="token")
+        try:
+            done = await self.state.bootenv.power.cancel(mid, token)
+        except powermod.PowerOnBusy as e:
+            return _error(409, "busy", str(e))
+        except powermod.PowerOnStale as e:
+            return _error(409, "changed", str(e))
+        except OSError as e:
+            return _error(500, "not_saved", f"the power-on store could not be written: {e}")
+        if not done:
+            return self._no(who, "power-on request")
+        self._audit(who, "bootenv_power_on_cancel", f"{name}: an admin checked the board's "
+                                                    "power")
+        return JSONResponse({"mapping": mid, "power_on_pending": None, "cancelled": True})
+
+    async def power_unreadable_ack(self, request: Request, who: Who) -> Response:
+        """An admin checked the boards' power after power-on.json could not be parsed: the
+        bad files are marked acknowledged (the alarm goes, also for the next start); the
+        records read from them stay listed until each is sent or cancelled. A file that
+        can't be read at all is not acknowledged here: it is read again until it can be."""
+        store = self.state.bootenv.power.store
+        if not store.unreadable:
+            return self._no(who, "alarm")
+        if store.transient:
+            return _error(409, "busy", "power-on.json can't be read at all (permissions, an "
+                                       "I/O error): it is read again every 30 s; fix the "
+                                       "file's access first")
+        why = store.unreadable
+        files = await asyncio.to_thread(store.acknowledge)
+        self._audit(who, "bootenv_power_unreadable_ack", f"{why} (acknowledged: "
+                                                         f"{', '.join(files) or '-'})")
+        return JSONResponse({"power_store_unreadable": store.unreadable, "acknowledged": files})
+
     async def preview(self, request: Request, who: Who) -> Response:
         """The variables a profile writes with these values (nothing is sent)."""
         body, bad = await _json(request)
@@ -930,6 +1072,9 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("DELETE", "/bootenv/snapshots/{sid}", "config", "snapshot_delete", 0),
     ("POST", "/bootenv/diff", "operator", "diff", JSON_MAX),
     ("GET", "/bootenv/defaults", "operator", "defaults_list", 0),
+    ("GET", "/bootenv/settings", "operator", "settings_get", 0),
+    ("PUT", "/bootenv/settings", "config", "settings_put", JSON_MAX),
+    ("DELETE", "/bootenv/power-on/unreadable", "config", "power_unreadable_ack", 0),
     ("GET", "/bootenv/mappings", "operator", "mappings", 0),
     ("POST", "/bootenv/apply-bulk", "operator", "bulk", JSON_MAX),
     ("GET", "/bootenv/jobs", "operator", "jobs_list", 0),
@@ -943,6 +1088,8 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("PUT", "/mappings/{mid}/bootenv/default", "config", "default_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/default", "config", "default_delete", 0),
     ("DELETE", "/mappings/{mid}/bootenv/dirty", "config", "dirty_clear", 0),
+    ("POST", "/mappings/{mid}/bootenv/power-on", "config", "power_on_retry", JSON_MAX),
+    ("DELETE", "/mappings/{mid}/bootenv/power-on", "config", "power_on_cancel", 0),
     ("POST", "/mappings/{mid}/bootenv/apply", "operator", "apply", TEXT_MAX),
     ("POST", "/mappings/{mid}/bootenv/factory", "admin", "factory", TEXT_MAX),
     ("POST", "/mappings/{mid}/bootenv/vars/{name}/read", "operator", "var_read", JSON_MAX),
@@ -1047,7 +1194,16 @@ def openapi_schemas() -> dict[str, Any]:
             "settle_s}, linux {user, shell_prompt, sudo, fw_printenv, fw_setenv, tmp_dir}), "
             "`custom` (type custom: set, delete, save, read, read_regex, factory, quote, "
             "errors), `credentials` (stop_string, login_password, webhook_url, "
-            "webhook_header: REDACTED when set; sending REDACTED keeps one, \"\" clears it). "
+            "webhook_off_url, webhook_on_url, webhook_header: REDACTED when set; sending "
+            "REDACTED keeps one, \"\" clears it). A webhook reset (options.reset: method "
+            "webhook) is one request (webhook_mode single: webhook_url, webhook_method, "
+            "webhook_body) or two (two_step: webhook_off_url, off_method, off_body, then "
+            "off_s seconds — 0–300, default 5 —, then webhook_on_url, on_method, on_body), "
+            "each through the reset queue per PDU (GET /bootenv/settings); the power-on "
+            "request is sent once the board's own power-off request has ended, ahead in the "
+            "queue and never timed out there, whatever happens after the off went out, made "
+            "from the profile as it is then, and retried in the background until it is "
+            "answered or an admin cancels it (POST / DELETE .../bootenv/power-on). "
             "On POST also `text` (an environment's text instead of vars) or `from_snapshot`.",
             name=s, type={"type": "string", "enum": ["uboot", "custom"]}, description=s,
             vars=o, params=a, options=o, custom=o, credentials=o, problem=s, used_by=a),
@@ -1075,6 +1231,17 @@ def openapi_schemas() -> dict[str, Any]:
         "BootenvDirty": obj("The unsaved-changes mark of a mapping, cleared: whether there "
                             "was one", mapping=s, dirty={"type": "object", "nullable": True},
                             cleared={"type": "boolean"}),
+        "BootenvSettings": obj(
+            "The bootloader environment's settings: the webhook resets' queue per PDU "
+            "(target: scheme, host, port) — in_flight requests at a time to a target (1–16, "
+            "default 1), gap_s seconds between requests to it (0–60, default 1), wait_max_s "
+            "a request may wait before its reset fails (5–3600, default 300); GET also has "
+            "power_on_pending (mapping: {since, job, target, tries, error}: a two-step "
+            "reset's power-on request not answered yet) and, for admins, queue (target: "
+            "{running, waiting})",
+            reset_queue=obj("The queue's settings", in_flight={"type": "integer"},
+                            gap_s={"type": "number"}, wait_max_s={"type": "number"}),
+            power_on_pending=o, queue=o),
     }
 
 
@@ -1170,6 +1337,23 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                    "name} | {\"default\": mapping} | {\"vars\": {...}} | "
                                    "{\"text\": \"...\"}. U-Boot's runtime variables (ver, "
                                    "stdout, filesize, ...) are left out." + who)},
+        "/bootenv/settings": {
+            "get": op("The bootloader environment's settings (the reset queue)",
+                      ("200", "BootenvSettings", "{reset_queue, power_on_pending, queue}"),
+                      operator=True, description=who.strip()),
+            "put": op("Change the bootloader environment's settings",
+                      ("200", "BootenvSettings", "{reset_queue}"), "BadRequest", write=True,
+                      body=json_body, description="Body {\"reset_queue\": {\"in_flight\", "
+                                                  "\"gap_s\", \"wait_max_s\"}} (a key left "
+                                                  "out: its default)." + cfg)},
+        "/bootenv/power-on/unreadable": {
+            "delete": op("Acknowledge an unreadable power-on store",
+                         ("200", "BootenvSettings", "{power_store_unreadable: \"\"}"),
+                         "NotFound", write=True,
+                         description="power-on.json (the kept power-on requests of two-step "
+                                     "resets) could not be read: it was moved aside and every "
+                                     "bootloader environment job is refused until an admin has "
+                                     "checked the boards' power and says so here." + cfg)},
         "/bootenv/defaults": {
             "get": op("The mappings' default environments", ("200", "BootenvDiff",
                                                             "{mappings: [{mapping, name, "
@@ -1242,7 +1426,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        parameters=[p("mid"), wait_q, profile_q], description=who.strip())},
         "/mappings/{mid}/bootenv/default": {
             "get": op("The mapping's default environment and how its board differs",
-                      ("200", "BootenvDefault", "{default, latest (snapshot), diff}"),
+                      ("200", "BootenvDefault", "{default, latest (snapshot), diff, dirty, "
+                                                "power_on_pending}"),
                       "NotFound", operator=True, parameters=[p("mid")],
                       description=who.strip()),
             "put": op("Assign the mapping's default environment", ("200", "BootenvDefault",
@@ -1254,6 +1439,42 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                                       "{mapping, default}"),
                          "NotFound", write=True, parameters=[p("mid")],
                          description=cfg.strip())},
+        "/mappings/{mid}/bootenv/power-on": {
+            "post": op("Send a kept power-on request again now",
+                       ("200", "BootenvSettings", "{mapping, sent, status | error, "
+                                                  "power_on_pending}"),
+                       "NotFound", write=True, parameters=[p("mid")],
+                       body={"required": False,
+                             "content": {"application/json": {"schema": o()}}},
+                       description="A two-step reset's power-on request not answered yet is "
+                                   "sent again at once — the request pinned when the board "
+                                   "was switched off (a header-only change of the profile, a "
+                                   "rotated token, is used by itself — not a Host or "
+                                   "Forwarded line). {\"use_current\": true, \"token\": the "
+                                   "record's token, \"expect\": its current_digest} — both as "
+                                   "an admin's GET showed them, which has current_digest, "
+                                   "request_shown and current_shown (method, the PDU's "
+                                   "address with a fingerprint of the URL — never its path or "
+                                   "query —, body) only while the profile resolves to another "
+                                   "request: the profile's current request is used instead "
+                                   "(answer and audit: the old and the new target; a try of "
+                                   "the older request under way never removes it); 409 "
+                                   "\"changed\" when either changed since, with "
+                                   "power_on_pending as it is now, to confirm again. The "
+                                   "answer of that try, at most 60 s (it is retried in the "
+                                   "background anyway); 409 while the reset's own job still "
+                                   "sends it. A mapping deleted since still has its id "
+                                   "here." + cfg),
+            "delete": op("Cancel a kept power-on request", ("200", "BootenvSettings",
+                                                           "{mapping, power_on_pending: null, "
+                                                           "cancelled}"),
+                         "NotFound", write=True, parameters=[p("mid")],
+                         description="After checking the board's power: the request is "
+                                     "dropped and the mapping no longer blocked. ?token= "
+                                     "(needed) the record's token as shown (409 when a newer "
+                                     "one came); "
+                                     "409 while the reset's own job still sends it (stopping "
+                                     "that job sends it too)." + cfg)},
         "/mappings/{mid}/bootenv/apply": {
             "post": {**op("Apply a profile, a text or the default environment", started,
                           "BadRequest", "NotFound", "Conflict", write=True,

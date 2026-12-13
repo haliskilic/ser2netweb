@@ -8,7 +8,8 @@ pseudo-terminals; skipped on Windows.
     retrying saveenv (the apply again) stores it and clears the mark;
   * F2: a mark is cleared only on evidence about the same board: a reset first or a pull of
     another board on the marked mapping (U-Boot, or Linux) leaves the moved board's mark;
-  * F3: a server stop's limit grows by the saveenv wait, so the steps after it still run;
+  * F3: a server stop's limit grows by the saveenv wait and the power-on requests'
+    tail (the last step), so the engine's own steps keep their time;
   * F4: a stop while the saveenv line is typed clears the line, rolls back, and does not
     wait for an answer that can't come;
   * F5: who wrote to the board last outlives a restart of the mapping;
@@ -200,31 +201,35 @@ def test_final_check():
         assert "reboot" not in out and "reset" not in sims["df"].commands_run, out
         res = r.failed(r.apply("df", "nores", reset=True, reset_first=True), "precheck")
         assert "an admin sets one" in res["detail"], res
-        # ---- F3: the server stop's limit grows by the saveenv wait
-        logs = []
+        # ---- F3 (as #222's verification set it): a server stop's limit grows by the
+        # saveenv wait (30 s, before the jobs stop) and by the power-on requests' tail (at
+        # the very end, after the mappings and ports stopped) — the engine keeps its own 20 s
+        import inspect
 
-        class FakeState:
-            async def stop_engine(self):
-                await asyncio.sleep(0.4)
-
-            def log(self, text):
-                logs.append(text)
-        fake = FakeState()
-        fake.bootenv = bootenv
-        keep = runtime.SHUTDOWN_ENGINE_TIMEOUT_S
-        runtime.SHUTDOWN_ENGINE_TIMEOUT_S = 0.2
+        from ser2netweb.bootenv import power as powermod
+        from ser2netweb.bootenv import service as servicemod
+        from ser2netweb.state import AppState
+        assert servicemod.STOP_SAVE_S == 30
+        assert runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S <= 28
+        src = inspect.getsource(AppState.stop_engine)
+        order = ["bootenv.power.begin_stop", "bootenv.wait_stop_first", "sequences.stop_all",
+                 "supervisor.stop_all", "ports.stop", "bootenv.wait_power_on"]
+        at = [src.index(s) for s in order]
+        assert at == sorted(at), list(zip(order, at))
+        assert src.count("wait_power_on") == 1 and src.rstrip().endswith(
+            "await self.bootenv.wait_power_on()"), src[-300:]
+        keep = servicemod.STOP_SAVE_S
+        servicemod.STOP_SAVE_S = 0.5
+        bootenv._saving["df"] = asyncio.Event()   # (a saveenv that never answers)
         try:
-            r.run(runtime.stop_engine(fake))
-            assert logs and "exiting anyway" in logs[0], logs   # (nothing saving: cut off)
-            logs.clear()
-            bootenv._saving["df"] = asyncio.Event()
-            assert bootenv.save_wait_budget() > 0
-            r.run(runtime.stop_engine(fake))
-            assert not logs, logs   # (not cut off: the save wait is on top)
+            assert bootenv.save_wait_budget() == 0.5   # (no power-on request kept)
+            t0 = time.monotonic()
+            r.run(bootenv.wait_stop_first())
+            assert 0.4 <= time.monotonic() - t0 < 2, time.monotonic() - t0
         finally:
-            runtime.SHUTDOWN_ENGINE_TIMEOUT_S = keep
+            servicemod.STOP_SAVE_S = keep
             bootenv._saving.pop("df", None)
-        assert bootenv.save_wait_budget() == 0
+        assert bootenv.save_wait_budget() == 0 and powermod.STOP_MAX_S == 120
     print("final check: an unknown save keeps its RAM copy (no reset until acknowledged, the "
           "retry stores it), quiet media, a failure text over the return code, marks cleared "
           "only by the same board, a stop while saveenv is typed, last writers across a "

@@ -1595,6 +1595,9 @@ class AppState:
     async def stop_engine(self) -> None:
         note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
         changes.halt_background(self)  # (the change history's summaries: stop at once)
+        # (the power-on requests of two-step resets go first, beside all that follows:
+        # every reset in its off_s wait sends its own at once, the kept ones are tried)
+        self.bootenv.power.begin_stop()
         for task in (self._maint_task, self._requests_task):
             if task is not None:
                 task.cancel()
@@ -1608,7 +1611,7 @@ class AppState:
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
         # (a bootloader environment job waiting for saveenv's answer gets it first, at most
         # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
-        await self.bootenv.wait_all_saved()
+        await self.bootenv.wait_stop_first()
         await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
         await self.updates.stop()
         await self.captures.stop()
@@ -1620,3 +1623,8 @@ class AppState:
         await self.supervisor.stop_all()
         await self.ports.stop()
         await changes.stop_background(self)   # (halted above: its thread is done by now)
+        # (last: the power-on requests not answered yet get their tail — scaled to how many
+        # are left and the admin's gap, at most bootenv.power.STOP_MAX_S; runtime adds it
+        # to the engine's limit, so nothing above is cut short for it. A service manager
+        # that kills the stop sooner leaves the ones not answered for the next start)
+        await self.bootenv.wait_power_on()

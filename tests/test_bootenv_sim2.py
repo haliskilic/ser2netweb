@@ -385,7 +385,7 @@ def test_third_review():
         assert st["state"] == "stopped" and b.get("stored") and b["storage"] == "reported", b
         assert sims["stop"].stored["bootdelay"] == "4" and not bootenv.dirty_of("stop")
         src = inspect.getsource(AppState.stop_engine)
-        assert src.index("bootenv.wait_all_saved") < src.index("sequences.stop_all"), src
+        assert src.index("bootenv.wait_stop_first") < src.index("sequences.stop_all"), src
         # ---- T6: the mark is the board's: the boards' adapters come back swapped
         r.add_profile("half", {"vars": {"bootcmd": "HALF"}, "options": reset})
         r.ok(r.apply("ma", "half", save=False))
