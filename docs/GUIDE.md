@@ -1663,9 +1663,14 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   CR or an LF ends a line, so `^` and `$` are a line's start and end, and no match spans
   two lines. A line is searched once it is complete: when its line end comes. What the
   device sends is also searched when it gets no new traffic for a second (a prompt without a
-  line end, such as `login:`, is found that way); what is sent to the device only at its
-  line end (a typed command takes effect on Enter, so a pause in typing is no line end; on
-  a serial-to-serial bridge both ports are devices). A line is never searched while it is
+  line end, such as `login:`, is found that way); what is sent to the device when it gets
+  none for 5 seconds (past a pause in typing, so a typed command is searched on Enter, but a
+  command sent without a line end, by MQTT or a poll string, is found too; on a
+  serial-to-serial bridge both ports are devices and get the 1-second look). The pauses are
+  measured on the monotonic clock: a step of the system clock changes nothing. A typed
+  command is best caught with a rule for *What is sent to the device*: the device's echo is
+  what the device sends, and a *Both directions* rule may see it at a pause in typing. A
+  line is never searched while it is
   still arriving, so `OK$` does not match the `status OK` of `status OK, but degraded` and
   `TEMP=(\d+)` reports `TEMP=123`, not `TEMP=1`. A device's line that pauses for more than a
   second in the middle is searched at the pause: a match that reaches the pause is counted
@@ -1682,21 +1687,25 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   of ser2netweb its share of the processor (in the tests, 20 text rules over a 1 MB backlog
   kept the event loop's network round trips within about 1.5 times their usual time). If it
   can't keep up (more than 1 MB waiting for a mapping), the rest is left out, the mapping's
-  log says how many bytes were not looked at, and nothing is matched across that gap (a
-  device's line in progress is searched first).
+  log says how many bytes were not looked at, and nothing is matched across that gap (the
+  lines in progress, both directions, are searched first; so are they when the mapping
+  restarts).
 - **Regular expressions run in a process of their own:** Python's regular expressions have
   no time limit, and one can take time out of all proportion to the line. So they run in a
   separate process that ser2netweb starts while a mapping has a regular expression rule,
   fed by a thread of its own in pieces, the mappings taking turns: a slow expression on one
   mapping's backlog holds up neither the text and hex rules nor, beyond a piece, the other
   mappings' regular expressions (more than 1 MB waiting for one mapping's regular
-  expressions is not searched by them, and its log says how much). Each search there (lines
-  of up to 1024 characters together, or 1024 characters of a longer line) may take 100 ms
-  of processor time. A search that takes longer is stopped and its lines skipped, the
+  expressions is not searched by them, and its log says how much); a piece already queued
+  is searched with the rules the mapping has then (none once it is disabled). Each search
+  there (lines of up to 1024 characters together, or 1024 characters of a longer line) may
+  take 100 ms of processor time. Lines searched together that take longer are searched again
+  one by one; a line (or window) whose own search takes longer is stopped and skipped, the
   rule's other lines are searched, and the mapping's log says so; after three such searches
-  in a batch the rest of the batch is not searched for the rule (the log says how much). A
-  batch with such a search is a strike; a rule with three strikes within 10 minutes is
-  **switched off**: it is written
+  in a batch the rest of the batch is not searched for the rule (the log says how much). What
+  an earlier look at a line searched already is not searched again. A batch with such a
+  search is a strike, but one line gives one strike, however often it is looked at; a rule
+  with three strikes within 10 minutes is **switched off**: it is written
   disabled in the mapping (live and in its default in `config.json`, so it stays off after
   a restart), with when and why (`disabled_reason`, shown in the form: *Switched off by
   ser2netweb: …*), the mapping's log says so, and the notification **Content rule switched
@@ -1715,15 +1724,19 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
   again.
   Switch the rule on again (tick *On*) once its expression is fixed. When a rule is saved
   (the form, the REST API, a cluster node's edit), each regular expression that is new (or
-  changed, or switched on) is first run over test texts of 1024 characters (the most one
-  search reads) in a worker of its own: one whose search there takes longer than a second,
-  twice, is **refused** (ten times the limit: it would be switched off at once), as is one
-  that doesn't compile or matches an empty text (it would match every line). One that took
-  more than 100 ms there, or more than 25 ms, is warned about (traffic like the test text
-  would switch it off, or might on a slower or busier machine). These times are this
-  machine's: the same pattern takes several times as long on a Raspberry Pi as on a PC. A
-  rule already stored is never tested again, so it doesn't hold up an edit of something
-  else. The shapes known to take long are **warned about** but taken (the save's notice, the
+  changed, or switched on) is first run over test texts of up to 1024 characters (the most
+  one search reads; runs of the pattern's own characters too) in a worker of its own: one
+  whose search there takes longer than a second, twice, is **refused** (ten times the limit:
+  it would be switched off at once), as is one whose test the worker could not finish (held
+  up twice) and one that doesn't compile or matches an empty text (it would match every
+  line). One that took more than 100 ms there, or more than 25 ms, is warned about (traffic
+  like the test text would switch it off, or might on a slower or busier machine). These
+  times are this machine's: the same pattern takes several times as long on a Raspberry Pi
+  as on a PC. The test of one edit takes at most 5 seconds, and runs before the edit takes
+  the configuration's lock, so no other change waits for it; a regular expression it could
+  not get to in that time is refused (save fewer new ones at a time). A rule already stored
+  is never tested again, so it doesn't hold up an edit of something else; an import or a
+  restored backup is not tested either (the strikes at run time switch a slow rule off). The shapes known to take long are **warned about** but taken (the save's notice, the
   REST answer's `warnings`): a repeated
   group with a repeat inside (`(a+)+`, `(\w+\s)*`: write `[\w\s]+`), alternatives inside a
   repeat that can begin alike (`(a|a)*`), two repeats that can take the same characters and
@@ -1732,11 +1745,15 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
 - **How often:** a rule notifies at most once per its interval; the matches in between are
   counted, and the next notification says how many there were (`more_matches`). The content
   notifications have a queue and a limit of their own, 10 a minute for the node, shared
-  fairly: one rule sends at most 3 a minute, and the rules that notified in the last 10
-  minutes share 6 of the 10, so a rule that rarely matches (a `PANIC` rule) finds room
-  however many chatty rules match. A notification held back by the limit (the mapping's log
-  says so, at most once a minute per rule), or one that could not be queued, doesn't start
-  the rule's interval: its matches are counted in its next one. The other events keep their
+  fairly: the rules that notified in the last 10 minutes share 6 of the 10, each at most its
+  part (and 3 a minute), and a rule that didn't (a rare alert, such as a `PANIC` rule) may
+  use all 10. A notification the limit holds back waits; its match is written to the
+  mapping's log at once. The waiting ones are tried again every tenth of a second or so, the
+  rule whose last notification is the oldest first, and go out as soon as there is room,
+  with the matches meanwhile counted in them: a rare alert waits at most until the minute's
+  first notifications have aged out (longer only when more rare alerts than the limit come
+  at once), and a regular rule is not starved by chatty ones. One that could not be queued
+  waits the same way. The other events keep their
   own limit, 20 a minute, and *Content rule switched off* goes with them: however many rules
   match, a lost device, a link going down or a rule switched off is neither held up nor left
   out for them.

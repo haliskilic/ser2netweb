@@ -40,13 +40,16 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   `rule`, `direction`, `matched_at`, `excerpt`, `more_matches`, …); Slack, Discord and
   Teams get the excerpt as plain text (no pings, no masked links, no formatting). The
   matches a rule's interval holds back are counted in its next notification; the content
-  notifications have a queue and a limit of their own (10 a minute, shared fairly: 3 for one
-  rule, 6 for the rules that notified lately, so a rare alert always finds room), so they
-  never hold up or use up the device and link events'. The rules run off the event loop on
+  notifications have a queue and a limit of their own (10 a minute, shared fairly: the rules
+  that notified lately share 6, each its part; one held back waits, its match logged at once,
+  and goes out as soon as there is room, the longest unnotified rule first, so a rare alert
+  goes out within a minute), so they never hold up or use up the device and link events'.
+  The rules run off the event loop on
   what the mapping's runner hands to its monitors, find a pattern split over several reads,
   match text line by line in the mapping's console text encoding — a line once it is
-  complete (what the device sends also after a second without traffic: a prompt), never
-  while it is still arriving — and hex in the raw bytes; text and hex rules search each
+  complete (also after a pause without traffic: a second for what the device sends, a
+  prompt; five seconds for what is sent to it), never while it is still arriving — and hex
+  in the raw bytes; text and hex rules search each
   batch in C code. **Regular expressions run in a separate process**, fed by a thread of
   their own with the mappings taking turns, where each search (at most 1024 characters) may
   take 100 ms of processor time; a rule over it in three batches within 10 minutes is

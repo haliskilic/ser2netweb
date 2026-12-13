@@ -1725,9 +1725,13 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur ve hiçbir eşleşme iki
   satıra yayılmaz. Bir satır tamamlandığında, yani satır sonu geldiğinde aranır. Cihazın
   gönderdikleri ayrıca bir saniye yeni trafik gelmezse de aranır (satır sonu olmayan bir
-  istem, `login:` gibi, böyle bulunur); cihaza gönderilenler yalnızca satır sonunda (yazılan
-  bir komut Enter ile etkili olur, yani yazarken verilen bir ara satır sonu değildir;
-  seriden seriye bir köprüde iki port da cihazdır). Bir satır hâlâ gelirken asla aranmaz;
+  istem, `login:` gibi, böyle bulunur); cihaza gönderilenler 5 saniye yeni trafik gelmezse
+  (yazarken verilen bir aranın ötesinde: yazılan bir komut Enter'da aranır, ama MQTT ya da
+  sorgu dizesiyle satır sonu olmadan gönderilen bir komut da bulunur; seriden seriye bir
+  köprüde iki port da cihazdır ve 1 saniyelik bakışı alır). Aralar monoton saatle ölçülür:
+  sistem saatinin bir sıçraması hiçbir şeyi değiştirmez. Yazılan bir komutu en iyi *Cihaza
+  gönderilenler* kuralı yakalar: cihazın yankısı cihazın gönderdiğidir ve bir *İki yön*
+  kuralı onu yazarken verilen bir arada görebilir. Bir satır hâlâ gelirken asla aranmaz;
   yani `OK$`, `status OK, but degraded` satırının `status OK` kısmıyla eşleşmez ve
   `TEMP=(\d+)` `TEMP=1` değil `TEMP=123` bildirir. Cihazın ortasında bir saniyeden uzun
   duraklayan bir satırı duraklamada aranır: duraklamaya kadar uzanan bir eşleşme o zaman
@@ -1745,20 +1749,23 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   döngüsünün ağ gidiş-dönüşlerini olağan sürelerinin yaklaşık 1,5 katı içinde tuttu).
   Yetişemezse (bir eşleme için 1 MB'tan fazlası beklerse) gerisi atlanır, eşlemenin log'u
   kaç baytın bakılmadan geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme
-  çıkmaz (cihazın yarım kalan satırı önce aranır).
+  çıkmaz (iki yönün de yarım kalan satırları önce aranır; eşleme yeniden başlarken de).
 - **Düzenli ifadeler kendi süreçlerinde çalışır:** Python'un düzenli ifadelerinin süre sınırı
   yoktur ve biri satırla hiç orantısız uzun sürebilir. Bu yüzden ser2netweb'in, bir
   eşlemenin düzenli ifade kuralı olduğu sürece başlattığı ayrı bir süreçte çalışırlar;
   süreci kendi iş parçacığı parça parça besler, eşlemeler sırayla: bir eşlemenin
   birikimindeki yavaş bir ifade ne metin ve hex kurallarını ne de, bir parçadan fazla,
   diğer eşlemelerin düzenli ifadelerini bekletir (bir eşlemenin düzenli ifadelerini 1 MB'tan
-  fazlası beklerse o kısım onlarca aranmaz ve log'u ne kadar olduğunu söyler). Oradaki her
-  arama (1024 karaktere kadar satırlar birlikte ya da daha uzun bir satırın 1024 karakteri)
-  100 ms işlemci süresi alabilir. Daha uzun süren bir arama durdurulur ve satırları atlanır,
-  kuralın diğer satırları aranır ve eşlemenin log'u bunu söyler; bir toplu işte böyle üç
-  aramadan sonra toplu işin geri kalanı o kural için aranmaz (log ne kadar olduğunu söyler).
-  Böyle bir arama olan toplu iş bir ihlaldir; 10 dakika içinde üç ihlali olan bir kural
-  **kapatılır**: eşlemede devre dışı olarak
+  fazlası beklerse o kısım onlarca aranmaz ve log'u ne kadar olduğunu söyler); kuyruktaki bir
+  parça o anda eşlemenin sahip olduğu kurallarla aranır (eşleme kapatılmışsa hiçbiriyle).
+  Oradaki her arama (1024 karaktere kadar satırlar birlikte ya da daha uzun bir satırın 1024
+  karakteri) 100 ms işlemci süresi alabilir. Birlikte aranıp daha uzun süren satırlar tek
+  tek yeniden aranır; kendi araması daha uzun süren bir satır (ya da pencere) durdurulur ve
+  atlanır, kuralın diğer satırları aranır ve eşlemenin log'u bunu söyler; bir toplu işte
+  böyle üç aramadan sonra toplu işin geri kalanı o kural için aranmaz (log ne kadar olduğunu
+  söyler). Bir satıra daha önceki bir bakışın aradığı yer yeniden aranmaz. Böyle bir arama
+  olan toplu iş bir ihlaldir, ama bir satır, kaç kez bakılırsa bakılsın tek bir ihlal verir;
+  10 dakika içinde üç ihlali olan bir kural **kapatılır**: eşlemede devre dışı olarak
   yazılır (canlıda ve `config.json`'daki varsayılanında, yani yeniden başlatmadan sonra da
   kapalı kalır), ne zaman ve neden kapatıldığıyla birlikte (`disabled_reason`, formda
   gösterilir: *ser2netweb tarafından kapatıldı: …*); eşlemenin log'u bunu söyler ve
@@ -1777,14 +1784,19 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   sürümün süreci programın açtığı dosyalardan çalışır, onları yeniden açmaz. İfadesi düzeltilen
   kuralı yeniden açın (*Açık*'ı işaretleyin). Bir kural kaydedilirken (form, REST API, bir
   küme düğümünün düzenlemesi) yeni (ya da değişmiş ya da yeniden açılmış) her düzenli ifade
-  önce kendi işçisinde 1024 karakterlik (bir aramanın en fazla okuduğu) deneme metinleri
-  üzerinde çalıştırılır: orada bir araması iki kez bir saniyeden uzun süren ifade
-  **reddedilir** (sınırın on katı: hemen kapatılırdı); derlenmeyen ya da boş metinle eşleşen
-  ifade de (her satırla eşleşirdi). Orada 100 ms'den ya da 25 ms'den uzun süren için uyarılır
-  (deneme metni gibi bir trafik onu kapatır ya da daha yavaş veya daha yoğun bir makinede
-  kapatabilir). Bu süreler bu makinenindir: aynı desen bir Raspberry Pi'de bir PC'dekinin
-  birkaç katı sürer. Saklı bir kural yeniden denenmez, yani başka bir şeyin düzenlenmesini
-  bekletmez. Uzun sürdüğü bilinen
+  önce kendi işçisinde 1024 karaktere kadar (bir aramanın en fazla okuduğu; desenin kendi
+  karakterlerinden diziler de) deneme metinleri üzerinde çalıştırılır: orada bir araması iki
+  kez bir saniyeden uzun süren ifade **reddedilir** (sınırın on katı: hemen kapatılırdı);
+  işçinin denemesini bitiremediği (iki kez bekletildiği) ifade de, derlenmeyen ya da boş
+  metinle eşleşen ifade de (her satırla eşleşirdi). Orada 100 ms'den ya da 25 ms'den uzun
+  süren için uyarılır (deneme metni gibi bir trafik onu kapatır ya da daha yavaş veya daha
+  yoğun bir makinede kapatabilir). Bu süreler bu makinenindir: aynı desen bir Raspberry
+  Pi'de bir PC'dekinin birkaç katı sürer. Bir düzenlemenin denemesi en fazla 5 saniye sürer
+  ve düzenleme yapılandırmanın kilidini almadan önce çalışır, yani başka hiçbir değişiklik
+  onu beklemez; bu sürede sıra gelmeyen bir düzenli ifade reddedilir (bir kerede daha az
+  yeni ifade kaydedin). Saklı bir kural yeniden denenmez, yani başka bir şeyin
+  düzenlenmesini bekletmez; bir içe aktarma ya da geri yüklenen bir yedek de denenmez (yavaş
+  bir kuralı çalışırken alınan ihlaller kapatır). Uzun sürdüğü bilinen
   biçimler için **uyarılır** ama kabul edilir (kaydın
   bildirimi, REST yanıtının `warnings` alanı): içinde tekrar olan tekrarlı bir grup
   (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen
@@ -1794,11 +1806,15 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
 - **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
   sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). İçerik
   bildirimlerinin kendi kuyruğu ve kendi sınırı vardır, düğüm için dakikada 10, adilce
-  paylaşılır: bir kural dakikada en fazla 3 gönderir ve son 10 dakikada bildirim göndermiş
-  kurallar 10'un 6'sını paylaşır; böylece seyrek eşleşen bir kural (bir `PANIC` kuralı), kaç
-  geveze kural eşleşirse eşleşsin yer bulur. Sınırın beklettiği (eşlemenin log'u bunu bir
-  kural için dakikada en fazla bir kez söyler) ya da kuyruğa alınamayan bir bildirim kuralın
-  aralığını başlatmaz: eşleşmeleri sonraki bildiriminde sayılır. Diğer olaylar kendi
+  paylaşılır: son 10 dakikada bildirim göndermiş kurallar 10'un 6'sını paylaşır, her biri en
+  fazla kendi payını (ve dakikada 3), göndermemiş bir kural (seyrek bir uyarı, bir `PANIC`
+  kuralı gibi) 10'un hepsini kullanabilir. Sınırın beklettiği bir bildirim bekler; eşleşmesi
+  hemen eşlemenin log'una yazılır. Bekleyenler saniyenin onda biri kadar arayla yeniden
+  denenir, son bildirimi en eski olan kural önce, ve yer açılır açılmaz gider, aradaki
+  eşleşmeler içinde sayılır: seyrek bir uyarı en fazla dakikanın ilk bildirimleri eskiyene
+  kadar bekler (aynı anda sınırdan fazla seyrek uyarı gelirse daha uzun) ve geveze kurallar
+  düzenli bir kuralı aç bırakmaz. Kuyruğa alınamayan bir bildirim de böyle bekler. Diğer
+  olaylar kendi
   sınırlarını korur, dakikada 20, ve *İçerik kuralı kapatıldı* onlarla gider: kaç kural
   eşleşirse eşleşsin, kaybolan bir cihaz, kopan bir bağlantı ya da kapatılan bir kural onlar
   yüzünden ne bekler ne atlanır.
