@@ -91,7 +91,7 @@ def _wait(predicate, timeout=5.0):
 def _plain(attrs):
     """A control record's attrs without the engine's own (steady stamp, a given time it
     bounded): what the CAN lane wrote."""
-    return {k: v for k, v in attrs.items() if k not in ("mono_ns", "ts_given")}
+    return {k: v for k, v in attrs.items() if k not in ("mono_ns", "ts_given", "mono_given")}
 
 
 class Rec:
