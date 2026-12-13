@@ -312,6 +312,9 @@ def _checks(a, sims):
     assert st == 400 and "gap_s" in json.dumps(out), out
     st, out = admin.call("PUT", "/bootenv/settings", {"queue": {}})
     assert st == 400, out
+    for bad in ([], 0, False, "", None):   # (only a missing key means the defaults)
+        st, out = admin.call("PUT", "/bootenv/settings", {"reset_queue": bad})
+        assert st == 400, (bad, st, out)
     st, out = admin.call("PUT", "/bootenv/settings",
                          {"reset_queue": {"in_flight": 2, "gap_s": 0.5}})
     assert st == 200 and out["reset_queue"] == {"in_flight": 2, "gap_s": 0.5,
@@ -340,9 +343,39 @@ def _checks(a, sims):
     st, out = admin.call("POST", "/bootenv/profiles", {
         "name": "pdu3", "vars": {}, "credentials": {"webhook_on_url": "http://{h}/on"}})
     assert st == 400 and "fixed host" in json.dumps(out), out
-    admin.call("DELETE", "/bootenv/profiles/pdu2")
     st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
     assert out["power_on_pending"] is None, out
+    # a kept power-on request (#222 review H3): operators see it without the PDU's
+    # address; admins send it again or cancel it (audited); none: 404
+    from ser2netweb.bootenv import resetq
+    for method in ("POST", "DELETE"):
+        st, out = admin.call(method, f"/mappings/{B}/bootenv/power-on")
+        assert st == 404, (method, st, out)
+        st, out = op.call(method, f"/mappings/{B}/bootenv/power-on")
+        assert st == 403, (method, st, out)
+    a.state.bootenv.power.store.arm(B, resetq.record_of(
+        mapping=B, mapping_name="b", profile="pdu2", values={}, outlet="o",
+        target="http://pdu.lan:80", job="j", by="admin"))
+    st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
+    assert out["power_on_pending"]["profile"] == "pdu2" and "target" not in \
+        out["power_on_pending"], out
+    st, out = admin.call("GET", "/bootenv/settings")
+    assert out["power_on_pending"][B]["target"] == "http://pdu.lan:80", out
+    st, out = op.call("GET", "/bootenv/settings")
+    assert "target" not in out["power_on_pending"][B], out
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on")
+    assert st == 200 and out["cancelled"] and a.state.bootenv.power_pending(B) is None, out
+    admin.call("DELETE", "/bootenv/profiles/pdu2")
+    # an unreadable power-on store: an alarm an admin acknowledges (audited)
+    st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")
+    assert st == 404, out
+    a.state.bootenv.power.store.unreadable = "power-on.json could not be read (test)"
+    st, out = op.call("GET", "/bootenv/settings")
+    assert "could not be read" in out["power_store_unreadable"], out
+    st, out = op.call("DELETE", "/bootenv/power-on/unreadable")
+    assert st == 403, out
+    st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")
+    assert st == 200 and not a.state.bootenv.power.store.unreadable, out
 
     # ---- the default environment
     st, out = op.call("POST", f"/mappings/{B}/bootenv/apply", {})
@@ -452,7 +485,8 @@ def _checks(a, sims):
     st, out = op.call("GET", "/bootenv/jobs/0000000000000000")
     assert st == 404
     log = audit(a)
-    for action in ("api_bootenv_profile_add", "api_bootenv_job_end", "bootenv_profile_add",
+    for action in ("api_bootenv_power_on_cancel", "api_bootenv_power_unreadable_ack",
+                   "api_bootenv_profile_add", "api_bootenv_job_end", "bootenv_profile_add",
                    "api_bootenv_default_set", "bootenv_bulk"):
         assert action in log, action
 
