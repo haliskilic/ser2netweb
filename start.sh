@@ -11,7 +11,7 @@ new_enough() {
 }
 
 PY=""
-for candidate in python3 python3.14 python3.13 python3.12 python3.11 python3.10 python; do
+for candidate in python3 python3.15 python3.14 python3.13 python3.12 python3.11 python3.10 python; do
     if new_enough "$candidate"; then
         PY=$candidate
         break
@@ -19,7 +19,7 @@ for candidate in python3 python3.14 python3.13 python3.12 python3.11 python3.10 
 done
 if [ -z "$PY" ]; then
     found=$(command -v python3 python 2>/dev/null | tr '\n' ' ' || true)
-    echo "[ser2netweb] Python 3.10+ not found (tried python3, python3.14 ... python3.10, python;" \
+    echo "[ser2netweb] Python 3.10+ not found (tried python3, python3.15 ... python3.10, python;" \
          "found: ${found:-none})." >&2
     echo "          Install a newer Python (RHEL / AlmaLinux / Rocky: sudo dnf install" \
          "python3.11), or use the standalone binary." >&2

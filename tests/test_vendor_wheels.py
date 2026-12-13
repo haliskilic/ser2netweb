@@ -1,6 +1,6 @@
 """vendor/wheels/ must match requirements.txt (the offline install set).
 
-For every pinned requirement and every Python 3.10–3.14 × Linux/Windows combination
+For every pinned requirement and every Python 3.10–3.15 × Linux/Windows combination
 its markers select, a compatible wheel of exactly that version must be bundled; and
 no wheel may be left over from an old pin. Every wheel's sha256 is in
 vendor/wheels/SHA256SUMS, the repacked pure-Python fallback rebuilds byte for byte from
@@ -162,4 +162,4 @@ if __name__ == "__main__":
     test_repack_reproducible()
     test_pypi_comparison()
     test_bootstrap_checks_digests()
-    print("PASS: vendor/wheels matches requirements.txt for Python 3.10-3.14 on Linux + Windows")
+    print("PASS: vendor/wheels matches requirements.txt for Python 3.10-3.15 on Linux + Windows")

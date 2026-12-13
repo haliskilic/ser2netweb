@@ -731,7 +731,7 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 ### Packaging and platforms
 
 - **Deployment:** official **Docker** image + `docker-compose`; **systemd** unit;
-  Linux+Windows × Python 3.10–3.14 **CI** (GitHub Actions).
+  Linux+Windows × Python 3.10–3.15 **CI** (GitHub Actions).
 - **Fully offline:** the required dependencies are bundled as wheels, so no internet is
   needed (the optional ones: see *Offline install*; the standalone binary has them all).
 
@@ -744,7 +744,7 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   install to `./lib` on first run (offline), on any OS and CPU. An older `python3` (RHEL /
   AlmaLinux / Rocky 8 and 9) is refused with a message: install a newer one
   (`sudo dnf install python3.11`; `./start.sh` picks it up) or use the standalone binary.
-  CI tests 3.10–3.14; a Python past its end of life (3.10) stays supported until a
+  CI tests 3.10–3.15; a Python past its end of life (3.10) stays supported until a
   dependency pinned for it has a known vulnerability no release for it fixes, announced
   one minor release ahead ([CONTRIBUTING → Python versions](../CONTRIBUTING.md#python-versions)).
 - Linux: membership in the serial devices' group to **open** serial ports (listing ports
@@ -992,7 +992,7 @@ Windows service (`--install-service` refuses), and it has no systemd unit of its
 
 ### Homebrew (macOS, Linux)
 The tap `haliskilic/tap` has a formula that builds ser2netweb from the release's source into
-a virtual environment of Homebrew's Python 3.14, with every component the binaries carry
+a virtual environment of Homebrew's Python 3.15, with every component the binaries carry
 (MQTT, LDAP, OIDC; `cryptography` from Homebrew's own formula):
 ```bash
 brew trust haliskilic/tap                 # once: Homebrew loads another tap's formulae once trusted
@@ -1112,7 +1112,7 @@ value.
 
 ### Offline install (no-internet machine)
 Dependencies live in `vendor/wheels/`; `ser2netweb.py` installs them to `./lib` on first
-launch (`pip install --no-index`). No internet needed. The set covers Python 3.10–3.14 on
+launch (`pip install --no-index`). No internet needed. The set covers Python 3.10–3.15 on
 every OS and CPU: everything but psutil is pure Python, and psutil (the network interface
 list) is bundled for Linux x86_64 and Windows x64. Elsewhere — ARM Linux (32- and 64-bit
 Raspberry Pi OS), macOS, Alpine/musl, Windows on ARM or a 32-bit Windows Python — the first

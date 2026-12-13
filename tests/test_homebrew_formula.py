@@ -10,7 +10,7 @@
   * it refuses what it can't vouch for: a dependency the lock doesn't pin or pins at a
     version outside the requirement, an sdist whose sha256 the lock doesn't record, a
     pre-release tag, a tarball of another version;
-  * the formula: the tag's tarball and its sha256, python@3.14 (the newest Python every CI
+  * the formula: the tag's tarball and its sha256, python@3.15 (the newest Python every CI
     test leg runs), the service on <var>/ser2netweb, a test that checks --version, --about's
     Build: line (Homebrew's from the version that knows it) and /healthz.
 
@@ -93,16 +93,17 @@ def fake_pypi(requires=REQUIRES, digest=None):
 
 def test_markers():
     env = dict(mf.ENVIRONMENTS[0], extra="")
-    holds = ['python_version >= "3.11"', 'python_version < "3.15"', 'python_full_version >= "3.14"',
+    holds = ['python_version >= "3.11"', 'python_version < "3.16"', 'python_full_version >= "3.14"',
              'platform_python_implementation != "PyPy"', 'implementation_name != "PyPy"',
              'sys_platform != "win32" and (sys_platform != "cygwin" and os_name == "posix")',
-             '"3.11" <= python_version', "python_version == '3.14'", 'python_version == "3.*"',
+             '"3.11" <= python_version', "python_version == '3.15'", 'python_version == "3.*"',
              'python_version ~= "3.10"', 'sys_platform in "darwin linux"',
              'extra == "x" or python_version > "3.9"']
-    fails = ['python_version < "3.11"', 'platform_system == "Windows"', 'os_name == "nt"',
+    fails = ['python_version < "3.11"', 'python_version < "3.15"', 'platform_system == "Windows"',
+             'os_name == "nt"',
              'extra == "dev"', 'extra == "trio" and python_version > "3"',
              '(os_name == "nt" and implementation_name != "pypy") and extra == "dev"',
-             'python_version ~= "3.15.0"', 'sys_platform not in "darwin linux"']
+             'python_version ~= "3.16.0"', 'sys_platform not in "darwin linux"']
     for m in holds:
         assert mf.marker_holds(m, env), m
     for m in fails:
@@ -119,7 +120,7 @@ def test_markers():
                          ('sys_platform == "linux"', True), ('platform_machine == "arm64"', True)):
         assert mf.needed(marker) is want, marker
     print(f"markers: {len(holds) + len(fails)} as package metadata writes them, the "
-          "environments of the formula (macOS and Linux, Python 3.14)  OK")
+          f"environments of the formula (macOS and Linux, Python {mf.PYTHON})  OK")
 
 
 def test_requirements():
@@ -183,7 +184,7 @@ def test_resolve():
     fails("the lock has", requires=dict(REQUIRES, click=["idna>=9"]))
     fails("is not one requirements-lock.txt records", digest=lambda n: "f" * 64)
     print(f"resources: the {len(WANT)} packages ser2netweb needs on macOS / Linux with Python "
-          "3.14, at the lock's versions and hashes; cryptography from its formula  OK")
+          f"{mf.PYTHON}, at the lock's versions and hashes; cryptography from its formula  OK")
 
 
 def _tarball(version: str = __version__) -> bytes:
@@ -255,7 +256,7 @@ def test_formula():
         assert "is version" in str(e), e
     else:
         raise AssertionError("another version's tarball")
-    print("the formula: the tag's tarball and sha256, python@3.14, the resources, "
+    print(f"the formula: the tag's tarball and sha256, python@{mf.PYTHON}, the resources, "
           "cryptography's formula, the service, the test  OK")
 
 
