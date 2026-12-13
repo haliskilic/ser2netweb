@@ -23,6 +23,7 @@ from starlette.responses import HTMLResponse, PlainTextResponse, Response
 
 from ...config import ROLE_RANK
 from ...explain import explain
+from ...history.capture import Actor
 from ...i18n import _
 from .. import auth, proxy
 
@@ -251,6 +252,21 @@ async def read_form(request: Request, **limits: int) -> ImmutableMultiDict[str, 
 
 def current_user(request: HTTPConnection) -> User | None:
     return getattr(request.state, "user", None)
+
+
+def acting_user(request: HTTPConnection) -> Actor:
+    """Who acts, for the traffic history's sessions and line events (capture.Actor: the
+    name and how it acts): a REST API call's token (api-token:<name>, "api-token" for the
+    token of api_token_hash; auth token), else the signed-in user ("(no login)" for an
+    open-access visitor; auth local, ldap, oidc or anonymous). A cluster peer's call names
+    its node's user with history.capture.peer_user()."""
+    token = getattr(request.state, "api_token", None)
+    if token is not None:
+        return Actor(token.audit_label, "token")
+    if proxy.route_path(request).startswith("/api/v1/"):   # (also under a public URL's path)
+        return Actor("api-token", "token")
+    user = current_user(request)
+    return Actor(Ctx.actor(request), (user.source or "local") if user is not None else "")
 
 
 def csrf_failed() -> PlainTextResponse:

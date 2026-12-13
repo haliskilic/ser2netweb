@@ -8,6 +8,10 @@ avoids address-in-use / port races.
 The port pools (engine/pool.py) run next to the mappings: start_all starts them after the
 mappings, stop_all stops them first, apply_pools brings them in line with a changed config.
 
+Each runner records into its mapping's traffic history (``history``: capture.MappingLines,
+the line handle of the mapping, which stays the same when a runner is replaced): the line's
+store is opened before the runner starts, so what its start records is kept.
+
 A mapping whose listener can't take its address (netguard.BindError: the port is in use,
 or the address is not on this machine yet, as at boot before DHCP) stays in state "error"
 and is started again after a backoff (up to BIND_RETRY_MAX_S between tries), for as long
@@ -71,20 +75,22 @@ class Runner(Protocol):
 
     def discard_traffic_monitor(self, mon: Any) -> None: ...
 
-    # the browser console typing to the device; False when nothing was written
-    async def serial_write(self, data: bytes) -> bool: ...
+    # the browser console typing to the device (`sid`: its traffic history session);
+    # False when nothing was written
+    async def serial_write(self, data: bytes, sid: int = 0) -> bool: ...
 
 
 def make_runner(mapping: MappingConfig, logger, trace_dir: Optional[str] = None,
-                state_dir: Optional[str] = None) -> Runner:
+                state_dir: Optional[str] = None, history: Any = None) -> Runner:
     """Pick the runner for a mapping: the Modbus RTU<->TCP gateway when the network
     protocol is 'modbus', otherwise the transparent serial<->network bridge. ``state_dir``:
-    the data folder, where a runner keeps state across restarts (None: in memory only)."""
+    the data folder, where a runner keeps state across restarts (None: in memory only);
+    ``history``: the mapping's traffic history line (None: nothing is recorded)."""
     if mapping.kind == "net" and mapping.network.protocol == "modbus":
         from .modbus_gateway import ModbusGatewayRunner
         return ModbusGatewayRunner(mapping, logger=logger, trace_dir=trace_dir,
-                                   state_dir=state_dir)
-    return MappingRunner(mapping, logger=logger, trace_dir=trace_dir)
+                                   state_dir=state_dir, history=history)
+    return MappingRunner(mapping, logger=logger, trace_dir=trace_dir, history=history)
 
 
 class _Unbuildable:
@@ -116,14 +122,15 @@ class _Unbuildable:
     add_traffic_monitor = add_monitor
     discard_traffic_monitor = discard_monitor
 
-    async def serial_write(self, data: bytes) -> None:
-        pass
+    async def serial_write(self, data: bytes, sid: int = 0) -> bool:
+        return False
 
 
 def _build_runner(mapping: MappingConfig, logger, trace_dir: Optional[str],
-                  state_dir: Optional[str] = None):
-    try:
-        return make_runner(mapping, logger, trace_dir, state_dir)
+                  state_dir: Optional[str] = None, *, history: Any = None):
+    try:   # (the history by keyword, only with one: a stand-in, a test's, takes 4)
+        return make_runner(mapping, logger, trace_dir, state_dir,
+                           **({"history": history} if history is not None else {}))
     except Exception as e:  # only this mapping is down
         return _Unbuildable(e)
 
@@ -153,8 +160,10 @@ class Supervisor:
                  logger_factory: Optional[Callable[[MappingConfig], Callable[[str], None]]] = None,
                  trace_dir: Optional[str] = None,
                  lookup: Optional[Callable[[str], Optional[MappingConfig]]] = None,
-                 state_dir: Optional[str] = None):
+                 state_dir: Optional[str] = None, history: Any = None):
         self._runners: dict[str, Runner] = {}
+        # the mappings' traffic history lines (history.capture.MappingLines; None: none)
+        self.history = history
         self.trace_dir = trace_dir  # data/traces: the only place traces are written
         self.state_dir = state_dir  # data/: what runners keep across restarts (Sparkplug bdSeq)
         self._order: list[str] = []
@@ -205,6 +214,11 @@ class Supervisor:
             entry[1] -= 1
             if not entry[1]:  # nobody holds or waits for it
                 del self._turns[mapping_id]
+
+    def _line(self, mapping: MappingConfig) -> dict[str, Any]:
+        """The keyword that gives a runner its traffic history line ({} without a history:
+        a stand-in for _build_runner, a test's, is called as before)."""
+        return {"history": self.history.line(mapping.id)} if self.history is not None else {}
 
     def _current(self, mapping: MappingConfig) -> Optional[MappingConfig]:
         """The mapping's config when its turn has come: None once it was deleted."""
@@ -283,7 +297,7 @@ class Supervisor:
         """Register a non-running runner so status is queryable for disabled mappings."""
         if mapping.id not in self._runners:
             r = _build_runner(mapping, self._logger_factory(mapping), self.trace_dir,
-                              self.state_dir)
+                              self.state_dir, **self._line(mapping))
             r.status.state = "stopped"
             self._runners[mapping.id] = r
             if mapping.id not in self._order:
@@ -322,7 +336,8 @@ class Supervisor:
             return False, "the mapping was deleted meanwhile"
 
         log = self._logger_factory(mapping)
-        runner = _build_runner(mapping, log, self.trace_dir, self.state_dir)
+        runner = _build_runner(mapping, log, self.trace_dir, self.state_dir,
+                               **self._line(mapping))
         if mapping.id not in self._order:
             self._order.append(mapping.id)
         self._runners[mapping.id] = runner
@@ -342,6 +357,8 @@ class Supervisor:
             # a stored URL port fails the start once, instead of retrying it forever
             for side in mapping.serial_sides():
                 serial_io.refuse_url(side.port)
+            if self.history is not None:  # (its line's store first: the start is recorded)
+                await self.history.ready(mapping.id)
             await runner.start()
             return True, "started"
         except Exception as e:

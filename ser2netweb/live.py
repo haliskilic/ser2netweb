@@ -101,6 +101,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .config import AppConfig, ConfigError, MappingConfig, mqtt_clashes
+from .history.capture import Later
 from .i18n import _
 
 if TYPE_CHECKING:
@@ -474,9 +475,45 @@ def _record(state: AppState, op: str, outcome: Outcome, everything: bool, ip: st
         state.audit(ip, f"{prefix}{d.kind}_{op}", f"{d.name} ({d.change})", user=user)
 
 
+def _line_events(state: AppState, op: str, done: list[Done], user: str,
+                 everything: bool, events: Later) -> list[Done]:
+    """The LINE_EVENT (save-default / revert, by `user`) in the traffic history of each
+    mapping and CAN bus done that has an open line now, into `events` (called under
+    config_lock, its store taken before a revert takes away a line that existed live only;
+    written once the change is kept); the others are returned, for _later_events once their
+    line is open (a revert that brings a deleted one back)."""
+    what = "save-default" if op == "save_default" else "revert"
+    history = getattr(state, "history", None)
+    if history is None:   # (a stand-in state without one)
+        return []
+    later = []
+    for d in done:
+        key = ("m-" if d.kind == MAPPING else "c-") + d.id
+        if history.store(key) is None:
+            later.append(d)
+        else:
+            events.add(key, what, user, change=d.change, all=everything)
+    return later
+
+
+async def _later_events(state: AppState, op: str, done: list[Done], user: str,
+                        everything: bool) -> None:
+    for d in done:
+        key = ("m-" if d.kind == MAPPING else "c-") + d.id
+        if await asyncio.to_thread(state.history.exists, key):
+            await state.history.ensure(key)
+    later = Later(state)
+    _line_events(state, op, done, user, everything, later)
+    later.emit()
+
+
 async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
-                       ip: str = "local", user: str = "", api: bool = False) -> Outcome:
-    """Make the live version of these ids their default (see the module docstring)."""
+                       ip: str = "local", user: str = "", api: bool = False,
+                       actor: Any = None) -> Outcome:
+    """Make the live version of these ids their default (see the module docstring).
+    `actor`: who did it in the traffic history (history.capture.Actor; `user` when None)."""
+    actor = user if actor is None else actor
+    events = Later(state)   # (written once config.json has the change)
     outcome = Outcome()
     gone_maps: list[str] = []
     gone_buses: list[str] = []
@@ -504,9 +541,13 @@ async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (),
             # and what an edit is held to, next to the rest of config.json
             _edit_check(disk, [state.saved.get_mapping(i) for i in todo_maps]
                         + [state.saved.get_can_bus(i) for i in todo_buses])
+            # (a deletion made for good has no open line any more: nothing recorded there)
+            _line_events(state, "save_default", outcome.changed, actor,
+                         mappings is None and can_buses is None, events)
         gone_maps = [i for i in todo_maps if changes.mappings[i] == REMOVED]
         gone_buses = [i for i in todo_buses if changes.can_buses[i] == REMOVED]
     outcome.saved, outcome.backed_up = edit.saved, edit.backed_up
+    events.emit()
     # deleted for good now: their files go, as a delete's did before
     for mid in gone_maps:
         state.delete_mapping_log(mid)
@@ -522,14 +563,19 @@ async def save_default(state: AppState, mappings: Ids = (), can_buses: Ids = (),
 
 
 async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
-                 ip: str = "local", user: str = "", api: bool = False) -> Outcome:
-    """Put these ids back to their default (see the module docstring)."""
+                 ip: str = "local", user: str = "", api: bool = False,
+                 actor: Any = None) -> Outcome:
+    """Put these ids back to their default (see the module docstring). `actor`: as for
+    save_default."""
+    actor = user if actor is None else actor
+    events = Later(state)   # (written once the change is kept)
     from . import reload  # (it imports what imports this module)
     outcome = Outcome()
     added_maps: list[str] = []
     added_buses: list[str] = []
     dbs: dict[str, set[str]] = {}
     before = None
+    later: list[Done] = []   # the lines a revert brings back: recorded once they are open
     async with state.edit_config():
         changes = live_changes(state)
         unknown_maps: list[str] = []
@@ -552,13 +598,19 @@ async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
             # and what an edit is held to, next to the rest of what runs
             _edit_check(state.config, [state.config.get_mapping(i) for i in todo_maps]
                         + [state.config.get_can_bus(i) for i in todo_buses])
+            later = _line_events(state, "revert", outcome.changed, actor,
+                                 mappings is None and can_buses is None, events)
         added_maps = [i for i in todo_maps if changes.mappings[i] == ADDED]
         added_buses = [i for i in todo_buses if changes.can_buses[i] == ADDED]
+    events.emit()
     if before is not None:
         # as a reload: what changed restarts, what is back starts, what is gone stops (and
         # a CAN bus whose adapter settings were set live starts afresh with the saved ones)
         applied = await reload.apply_changes(state, before)
         outcome.failed = applied.failed
+    if later:
+        await _later_events(state, "revert", later, actor,
+                            mappings is None and can_buses is None)
     # what existed live only is gone for good: its files go, as a delete's did before
     for mid in added_maps:
         state.delete_mapping_log(mid)
@@ -629,13 +681,17 @@ def rebase_problem(state: AppState, config: AppConfig) -> str:
 
 
 def rebase(state: AppState, mappings: list[MappingConfig],
-           can_buses: list[CanBusConfig], *, check: bool = True) -> list[tuple[str, str]]:
+           can_buses: list[CanBusConfig], *, check: bool = True,
+           events: Optional[Later] = None, actor: Any = "",
+           via: str = "") -> list[tuple[str, str]]:
     """New defaults (a reload, a backup restore; config_lock held): the saved layer becomes
     deep copies of these lists, and the live lists are rebased onto them (rebased). Raises
     ConfigError (rebase_problem) and changes nothing when the live configuration would not
     validate then (check=False: the caller checked that already). Returns (MAPPING or
     CAN_BUS, id) of each one deleted live that the new defaults don't have either: gone for
-    good, its files are for delete_dropped once the change is kept."""
+    good, its files are for delete_dropped once the change is kept. `events`: gets a
+    LINE_EVENT live-change (by `actor`, via: reload | restore) for each mapping whose live
+    version this changes, adds or removes (written by the caller once it is kept)."""
     changes = live_changes(state)
     live_maps, live_buses = rebased(state, mappings, can_buses)
     if check:
@@ -649,6 +705,14 @@ def rebase(state: AppState, mappings: list[MappingConfig],
                   if c == REMOVED and i not in new_buses])
     state.saved.mappings[:] = copy.deepcopy(mappings)
     state.saved.can_buses[:] = copy.deepcopy(can_buses)
+    if events is not None:
+        was = {m.id: m.to_dict() for m in state.config.mappings}
+        now = {m.id: m.to_dict() for m in live_maps}
+        for mid in sorted(set(was) | set(now)):
+            change = ("added" if mid not in was else "removed" if mid not in now else
+                      "changed" if was[mid] != now[mid] else "")
+            if change:
+                events.add(f"m-{mid}", "live-change", actor, change=change, via=via)
     state.config.mappings[:] = live_maps
     state.config.can_buses[:] = live_buses
     return dropped

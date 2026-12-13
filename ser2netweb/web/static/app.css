@@ -521,3 +521,5 @@ tr.live-removed td.col-name > span:first-child { text-decoration: line-through; 
    where the column is narrow */
 .btn-group.live-actions { flex-wrap: wrap; justify-content: flex-end; }
 .row-actions .live-actions .btn { white-space: normal; text-align: center; }
+/* the Replay box of a History tab (_replay.html): its number fields stay narrow */
+.replay input[type=number] { width: 7rem; }

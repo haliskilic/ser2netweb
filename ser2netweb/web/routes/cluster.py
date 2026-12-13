@@ -34,6 +34,7 @@ from ...config import (
     ConfigError, MappingConfig, host_port, mapping_revision, node_label, peer_host, trace_file_name,
 )
 from ...engine import netinfo, portlist
+from ...history.capture import peer_user
 from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
@@ -678,7 +679,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         mid, action = form.get("mapping_id", ""), form.get("action", "")
         if action not in ("start", "stop", "restart"):
             return _peer_json(a, {"error": "bad_action"}, 400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, peer_user(_peer_actor(a, form)))
         if not res.found:
             return _peer_json(a, {"error": "Mapping not found"}, 404)
         if res.error is not None:  # not saved, nothing changed: the controlling node says why
@@ -760,7 +761,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny:
             return deny
         form = await read_form(request)
-        ok, msg, saved = await ops.save_mapping_from_form(state, form)
+        ok, msg, saved = await ops.save_mapping_from_form(state, form,
+                                                          peer_user(_peer_actor(a, form)))
         if not ok or saved is None:
             return _peer_json(a, {"ok": False, "error": msg}, 400)
         ip = client_ip(request)
@@ -772,7 +774,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if form.get("save_default") == "1":
             try:
                 await live.save_default(state, mappings=[saved.id], can_buses=(), ip=ip,
-                                        user=actor)
+                                        user=actor, actor=peer_user(actor))
                 out["saved"] = True   # (it is the default now: config.json may have it so)
             except (live.UnknownIds, ConfigError) as e:
                 out["save_error"] = ops.live_refusal(e)
@@ -798,7 +800,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=client_ip(request),
-                               user=_peer_actor(a, form))
+                               user=_peer_actor(a, form), actor=peer_user(_peer_actor(a, form)))
         except (live.UnknownIds, ConfigError) as e:
             return _peer_json(a, {"ok": False, "error": ops.live_refusal(e)}, 400)
         done = outcome.mappings[0] if outcome.mappings else None

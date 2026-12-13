@@ -29,7 +29,7 @@ from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
 from . import (can, can_pages, can_record, cluster, console, fleet, login, mappings,
-               settings, system, totp)
+               replay, settings, system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 
@@ -86,6 +86,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *cluster.routes(ctx),
         # the Fleet updates page (/fleet) and its fragments
         *fleet.routes(ctx),
+        # a mapping's traffic history replayed as a virtual device (the History tab's box)
+        *replay.routes(ctx),
         *system.routes(ctx),
         Mount("/static", app=StaticAssets(static_dir, str(templates.env.globals["asset_version"])),
               name="static"),

@@ -44,7 +44,7 @@ from ...config import (REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, _coer
 from ... import live
 from ...i18n import _
 from .. import proxy
-from .common import Ctx, client_ip, current_user
+from .common import Ctx, acting_user, client_ip, current_user
 
 if TYPE_CHECKING:
     from starlette.requests import HTTPConnection, Request
@@ -615,7 +615,7 @@ class CanCalls:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(self.state, mappings=(), can_buses=[bid], ip=c.ip,
-                               user=c.label, api=c.rest)
+                               user=c.label, api=c.rest, actor=acting_user(request))
         except live.UnknownIds:
             return _not_found(c)
         except ConfigError as e:

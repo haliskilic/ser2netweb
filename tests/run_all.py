@@ -288,6 +288,10 @@ PORTABLE = [
     "test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
     "test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
     "test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
+    "test_history_capture.py",  # what serial/network lines record: sessions, data, events
+    "test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
+    "test_history_events.py",   # line events with the acting user, the lines' wiring
+    "test_history_replay.py",   # a line's history replayed as a virtual device (#205)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
@@ -299,6 +303,7 @@ SOCAT = [
     "test_options_engine.py",
     "test_access_priority.py",
     "test_fullduplex.py",
+    "test_history_perf.py",     # 24 full-duplex bridges, history off vs on (PTYs)
     "test_v2_transports.py",
     "test_tls_bridge.py",
     "test_v2_console.py",

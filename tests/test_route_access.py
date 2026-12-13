@@ -203,6 +203,12 @@ ROUTES = {
     ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
+    # ---- routes/replay.py: a mapping's traffic history replayed as a virtual device, and
+    #      the jobs (an operator token starts and stops one; any token lists them)
+    ("POST", "/api/v1/history/{key}/replay"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/jobs"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/jobs/{jid}"): (TOKEN_READ, NONE),
+    ("DELETE", "/api/v1/jobs/{jid}"): (TOKEN_WRITE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -461,6 +467,11 @@ ROUTES = {
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
     ("POST", "/api/cluster/rollout/stop"): (ADMIN, HEADER),
+    # ---- routes/replay.py: the History tab's Replay box (the form and Stop: operators)
+    ("GET", "/api/history/{key}/replay"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/replays"): (VIEWER, NONE),
+    ("POST", "/api/history/{key}/replay"): (OPERATOR, HEADER),
+    ("POST", "/api/replays/{jid}/stop"): (OPERATOR, HEADER),
     # ---- routes/system.py ----
     ("GET", "/lang/{code}"): (PUBLIC, NONE),
     ("GET", "/healthz"): (PUBLIC, NONE),
@@ -630,7 +641,8 @@ VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
-          "version": "9.9.9", "nid": "0000000000000000"}
+          "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
+          "jid": "0000000000000000"}
 
 
 def probe_path(method: str, path: str) -> str:

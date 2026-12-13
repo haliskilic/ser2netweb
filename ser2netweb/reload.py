@@ -241,7 +241,7 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     (applied, one line saying what happened or why nothing did)."""
     sdnotify.reloading()
     try:
-        ok, message = await _reload(state)
+        ok, message = await _reload(state, user or source)
     except Exception as e:  # a bug: say so, and keep serving
         ok, message = False, f"reload failed: {type(e).__name__}: {e}"
         state.log(f"ERROR: config.json reload ({source}) failed: {e!r}")
@@ -262,8 +262,10 @@ async def reload_config(state, source: str, actor_ip: str = "local",
     return ok, text
 
 
-async def _reload(state) -> tuple[bool, str]:
+async def _reload(state, user: str = "") -> tuple[bool, str]:
+    from .history.capture import Later   # (the mappings' lines: live-change, via reload)
     cur = state.config
+    events = Later(state)
     async with state.config_lock:
         try:
             text, seen = await asyncio.to_thread(state.store.read_current)
@@ -315,10 +317,12 @@ async def _reload(state) -> tuple[bool, str]:
             state.log(note)
         before = capture(cur)
         _copy_into(cur, new)
-        dropped = live.rebase(state, new.mappings, new.can_buses, check=False)  # (checked)
+        dropped = live.rebase(state, new.mappings, new.can_buses, check=False,  # (checked)
+                              events=events, actor=user, via="reload")
         cur.tolerated = {**still, **live_still}
         state.store.note_read(seen)  # in use now: a save no longer replaces an outside edit
         state.store.replaced_edit = None
+    events.emit()
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)
     notes = []
