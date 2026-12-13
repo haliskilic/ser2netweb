@@ -20,9 +20,15 @@ Checked:
     sizes would delete history) unless "also restore traffic-history settings" is ticked;
     then a smaller size is recorded like an admin's change: a LINE_EVENT and a MARK by the
     admin in the line, audit records naming the backup; the preview offers the box;
-  * chain heads: written to the audit log (history_anchor) on request, hourly and at
-    close; read back at start; verify() checks the line against the newest one, so the
-    newest segments removed while ser2netweb was stopped are found;
+  * chain heads: appended to anchors.log on request (only those that moved), hourly and at
+    close, with one audit record of its length and SHA-256; read back at start, and a
+    change to anchors.log found against the audit record; verify() checks the line against
+    the newest one, so the newest segments, or all of a line's files, removed while
+    ser2netweb was stopped are found; deleting a line's history resets its head, so a
+    folder made again is not checked against the old one;
+  * readers: kept for the lines read last, idle ones let go, made without a look at a file;
+  * close: traffic still queued when its time is nearly up is counted (a GAP "shutdown")
+    and the segment closed with its footer; a closed pool takes no store;
   * the engine: start_engine opens the stores before the mappings start, stop_engine
     closes them after the mappings and CAN buses have stopped.
 
@@ -30,6 +36,7 @@ Run: python3 tests/test_history_manager.py
 """
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -37,15 +44,19 @@ import random
 import shutil
 import sys
 import tempfile
+import threading
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ser2netweb import storage
 from ser2netweb.config import (HISTORY_MB_MAX, AppConfig, ConfigError, ConfigStore,
                                HistorySettings, history_line_entry, history_mb)
+from ser2netweb.history import manager as manager_module
 from ser2netweb.history import records as R
-from ser2netweb.history.manager import bus_key, mapping_key
-from ser2netweb.history.reader import HistoryReader, parse_anchor
+from ser2netweb.history.manager import READERS_MAX, bus_key, mapping_key
+from ser2netweb.history.reader import HistoryReader, read_anchors
+from ser2netweb.history.store import HistoryStore
 from ser2netweb.history.segment import list_segments, read_manifest
 from ser2netweb.state import AppState
 from ser2netweb.web import auth
@@ -78,6 +89,9 @@ def plain(attrs: dict) -> dict:
     return {k: v for k, v in attrs.items() if k != "mono_ns"}
 
 
+MB = 1024 * 1024
+
+
 class Env:
     def __init__(self, config: dict) -> None:
         self.dir = tempfile.mkdtemp(prefix="s2n_hist_mgr_")
@@ -99,7 +113,9 @@ class Env:
             return list(r.iter_events(**kw))
 
     def audit(self) -> list:
-        return [r for r in self.state.read_audit() if r["action"].startswith("history")]
+        """The admin's history records (not the chain heads' bookkeeping)."""
+        return [r for r in self.state.read_audit() if r["action"].startswith("history")
+                and r["action"] != "history_anchors"]
 
     def close(self) -> None:
         self.run(self.state.history.close())
@@ -144,6 +160,15 @@ def test_settings_section():
         assert part in notes, (part, notes)
     cfg = AppConfig.from_dict({"history": ["nope"]})
     assert cfg.history == HistorySettings() and "is not an object" in cfg.load_notes[0]
+    # not a number JSON can hold, or one past any float (NaN, Infinity, 1e400): the default,
+    # with a note (never a traceback at start-up)
+    for weird in ('NaN', 'Infinity', '-Infinity', '1e400'):
+        cfg = AppConfig.from_dict(json.loads(
+            f'{{"history": {{"default_mb": {weird}, "lines": {{"{mapping_key(A)}": '
+            f'{{"mb": {weird}}}}}}}}}'))
+        assert cfg.history.default_mb == 100, (weird, cfg.history)
+        assert cfg.history.lines == {mapping_key(A): {"mb": 100}}, (weird, cfg.history)
+        assert len(cfg.load_notes) == 2, cfg.load_notes
     # the edit helpers and validate()
     assert history_mb("40") == 40 and history_mb(HISTORY_MB_MAX) == HISTORY_MB_MAX
     for bad in (0, HISTORY_MB_MAX + 1, 1.5, True, "x", None):
@@ -205,8 +230,9 @@ def test_lines_follow_the_configuration():
     st, h = env.state, env.state.history
     try:
         early = h.line(mapping_key(A))
-        assert not early.recording and early.open_session("raw") == 0
-        early.to_device(1, b"nobody records this")   # (no store yet: nothing happens)
+        # no store yet: not attributed (never ser2netweb's own sid 0), nothing recorded
+        assert not early.recording and early.open_session("raw") == R.SID_UNATTRIBUTED
+        early.to_device(1, b"nobody records this")
         env.run(h.start())
         assert sorted(h._stores) == [bus_key("lab"), mapping_key(A)]
         assert h.store(mapping_key(B)) is None and early.recording
@@ -418,11 +444,16 @@ def test_backup_restore_keeps_the_history_settings():
           "is a LINE_EVENT and MARK by the admin, and audit records naming the backup  OK")
 
 
-def test_chain_heads_in_the_audit_log():
+def test_chain_heads():
     # fixed port: the mapping is disabled, nothing listens
     env = Env({"mappings": [mapping(A, "PLC-1", 24131)],
                "history": {"lines": {mapping_key(A): {"mb": 1}}}})
     h, key = env.state.history, mapping_key(A)
+    path = os.path.join(h.folder, "anchors.log")
+
+    def digests() -> list:
+        return [r["detail"] for r in env.state.read_audit() if r["action"] == "history_anchors"]
+
     try:
         env.run(h.start())
         line = h.line(key)
@@ -430,35 +461,187 @@ def test_chain_heads_in_the_audit_log():
         for _ in range(200):
             line.from_device(rng.randbytes(1500))
         assert env.run(h.write_anchors()) == 1
-
-        def audited() -> list:
-            return [parse_anchor(r["detail"]) for r in env.state.read_audit()
-                    if r["action"] == "history_anchor"]
-
-        assert audited() == [h.anchor(key)] and h.anchor(key)["key"] == key
+        # a head that did not move is not written again: no line, no audit record
+        assert env.run(h.write_anchors()) == 0
+        assert read_anchors(path) == {key: h.anchor(key)} and h.anchor(key)["key"] == key
+        assert len(digests()) == 1 and "anchors.log" in digests()[0], digests()
+        with open(path, "rb") as fh:
+            assert hashlib.sha256(fh.read()).hexdigest() in digests()[0]
+        assert not [r for r in env.state.read_audit() if r["action"] == "history_anchor"]
         assert env.run(h.verify(key))["anchor"] == "matched"
         assert {i["key"]: i for i in env.run(h.lines())}[key]["anchor"] == h.anchor(key)
         fresh = env.run(h.chain_head(key))
         assert fresh["seq"] >= h.anchor(key)["seq"] and fresh["records"] >= 200
-        env.run(h.close())   # the last chain head, at shutdown
-        heads = audited()
-        assert len(heads) == 2 and heads[0] == h.anchor(key), heads
-        final = heads[0]
+        line.from_device(b"one more")
+        env.run(h.close())   # the last chain head, at shutdown (it moved)
+        with open(path, encoding="utf-8") as fh:
+            assert len(fh.read().splitlines()) == 2
+        assert len(digests()) == 2
+        final = h.anchor(key)
         h._anchors.clear()
-        env.run(h.start())   # read back from the audit log
-        assert h.anchor(key) == final
+        env.run(h.start())   # read back from anchors.log, which matches the audit log
+        assert h.anchor(key) == final and h.anchors_problem == ""
         env.run(h.close())
         assert env.run(h.chain_head(key)) is None
         assert env.run(h.verify(key))["anchor"] == "matched"
+        # anchors.log emptied while stopped (with the newest segments, say): the audit log's
+        # record of it finds that
+        with open(path, "rb") as fh:
+            kept = fh.read()
+        with open(path, "wb") as fh:
+            fh.write(kept[:len(kept) // 2])
+        h._anchors.clear()
+        env.run(h.start())
+        assert "anchors.log" in h.anchors_problem, h.anchors_problem
+        v = env.run(h.verify(key))
+        assert v["anchors_log"] == "changed" and "anchors.log" in v["warning"], v
+        changed = [r for r in env.state.read_audit() if r["action"] == "history_anchors_changed"]
+        assert len(changed) == 1 and "anchors.log" in changed[0]["detail"], changed
+        env.run(h.close())
         segs = list_segments(os.path.join(h.folder, key))
         assert len(segs) >= 2, segs
         os.remove(segs[-1][1])   # (the newest segment, while ser2netweb is stopped)
         v = env.run(h.verify(key))
         assert not v["ok"] and "removed" in v["problem"], v
+        # every file of the line removed: broken too (not "empty")
+        for name in os.listdir(os.path.join(h.folder, key)):
+            os.remove(os.path.join(h.folder, key, name))
+        v = env.run(h.verify(key))
+        assert not v["ok"] and v["status"] == "broken" and "gone" in v["problem"], v
     finally:
         env.close()
-    print("chain heads: in the audit log on request and at close, read back at start; "
-          "verify finds the newest segment removed while stopped  OK")
+    print("chain heads: in anchors.log on request (only those that moved) and at close, one "
+          "audit record of its SHA-256; read back at start; anchors.log changed, the newest "
+          "segment or all files removed while stopped: found  OK")
+
+
+def test_anchors_log_written_again():
+    env = Env({"mappings": [mapping(A, "PLC-1", 24171)]})
+    h, key = env.state.history, mapping_key(A)
+    path = os.path.join(h.folder, "anchors.log")
+    real = manager_module.ANCHORS_MAX
+    manager_module.ANCHORS_MAX = 600
+    try:
+        env.run(h.start())
+        for i in range(8):
+            h.line(key).from_device(b"x %d" % i)
+            assert env.run(h.write_anchors()) == 1
+        with open(path, "rb") as fh:
+            data = fh.read()
+        assert len(data) <= 600 and read_anchors(path) == {key: h.anchor(key)}
+        last = [r["detail"] for r in env.state.read_audit() if r["action"] == "history_anchors"][0]
+        assert hashlib.sha256(data).hexdigest() in last, last
+        env.run(h.close())
+        # a stop between the audit record of a rewrite and its rename: the start finishes it
+        with open(path, "rb") as fh:
+            kept = fh.read()
+        new = kept + b"m-zz000000009 seq=1 size=80 records=1 chain=" + b"0" * 64 + b" ts=1\n"
+        with open(path + ".new", "wb") as fh:
+            fh.write(new)
+        h._audit_anchors("a rewrite", new)
+        h._anchors.clear()
+        env.run(h.start())
+        assert h.anchors_problem == "", h.anchors_problem
+        with open(path, "rb") as fh:
+            assert fh.read() == new
+        assert not os.path.exists(path + ".new") and h.anchor("m-zz000000009") is not None
+    finally:
+        manager_module.ANCHORS_MAX = real
+        env.close()
+    print("anchors.log past its size is written again with the newest heads (recorded first); "
+          "a start finishes a rewrite a stop cut short  OK")
+
+
+def test_delete_resets_the_chain_head():
+    # fixed port: the mapping is disabled, nothing listens
+    env = Env({"mappings": [mapping(A, "PLC-1", 24141)]})
+    h, key = env.state.history, mapping_key(A)
+    try:
+        env.run(h.start())
+        for i in range(300):
+            h.line(key).from_device(b"before %d " % i + bytes(200))
+        assert env.run(h.write_anchors()) == 1
+        old = h.anchor(key)
+        env.run(h.set_line(key, {"off": True}, user="admin"))
+        assert env.run(h.delete(key, user="admin")) == "deleted"
+        assert h.anchor(key) is None and key not in read_anchors(
+            os.path.join(h.folder, "anchors.log"))
+        env.run(h.close())
+        h._anchors.clear()
+        env.run(h.start())   # (a restart: the old head is not read back)
+        assert h.anchor(key) is None and h.anchors_problem == ""
+        env.run(h.set_line(key, {}, user="admin"))   # on again: a new folder, same key
+        h.line(key).from_device(b"after")
+        v = env.run(h.verify(key))
+        assert v["ok"] and v["anchor"] is None, v
+        with HistoryReader(os.path.join(h.folder, key)) as r:
+            assert r.verify(old)["status"] == "broken"   # (what the reset spares it)
+    finally:
+        env.close()
+    print("deleting a line's history resets its chain head (anchors.log): a folder made again "
+          "is not checked against the old one, also after a restart  OK")
+
+
+def test_readers_are_bounded():
+    env = Env({"mappings": [mapping(A, "PLC-1", 24151)]})
+    h = env.state.history
+    try:
+        keys = [mapping_key(f"a{n:011d}") for n in range(READERS_MAX + 3)]
+        for k in keys:
+            h.reader(k)
+        assert list(h._readers) == keys[-READERS_MAX:], list(h._readers)
+        h.reader(keys[-READERS_MAX])   # (used: the newest now)
+        assert list(h._readers)[-1] == keys[-READERS_MAX]
+        for r in h._readers.values():
+            r.used_at -= 10 ** 6
+        h.reader(keys[-1])
+        h._let_readers_go()
+        assert list(h._readers) == [keys[-1]], list(h._readers)
+        # a key whose "folder" is a file: no zip opened on the event loop, no exception
+        os.makedirs(h.folder, exist_ok=True)
+        with open(os.path.join(h.folder, mapping_key(B)), "wb") as fh:
+            fh.write(b"PK\x03\x04 not a zip")
+        r = h.reader(mapping_key(B))
+        assert r.verify()["status"] in ("empty", "broken")
+    finally:
+        env.close()
+    print("the manager keeps readers for the lines read last and lets idle ones go; a reader "
+          "is made without looking at a file  OK")
+
+
+def test_close_in_time_and_opens_after_close():
+    env = Env({"mappings": [mapping(A, "PLC-1", 24161)]})
+    h, key = env.state.history, mapping_key(A)
+    try:
+        env.run(h.start())
+        st = h.store(key)
+        entered, gate = threading.Event(), threading.Event()
+        st._job(lambda: (entered.set(), gate.wait(10)))   # (a writer that is slow)
+        assert entered.wait(10)
+        for i in range(50):
+            h.line(key).from_device(b"late %d" % i + bytes(1000))
+        threading.Timer(0.6, gate.set).start()   # (past its time for traffic: 0.2 s)
+        t0 = time.monotonic()
+        env.run(h.close(timeout=1.2))
+        assert time.monotonic() - t0 < 5
+        evs = env.events(key, types=list(R.NAMES.values()))
+        gaps = [plain(e.attrs) for e in evs if e.type == R.GAP]
+        assert gaps and gaps[-1]["why"] == "shutdown" and gaps[-1]["bytes"] > 0, gaps
+        v = env.run(h.verify(key))
+        assert v["ok"] and not v["open"], v   # (closed with its footer)
+        # the pool refuses stores once the manager closed it (one opened as it shut down)
+        try:
+            HistoryStore(os.path.join(h.folder, key), key, limit=MB, pool=h.pool)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("a store registered with a closed pool")
+        env.run(h.start())
+        assert h.store(key) is not None
+    finally:
+        env.close()
+    print("close: traffic still queued when its time is nearly up is counted (GAP shutdown), "
+          "the segment is closed with its footer; a closed pool takes no store  OK")
 
 
 def test_engine_starts_and_stops_it():
@@ -500,6 +683,10 @@ if __name__ == "__main__":
     test_lines_follow_the_configuration()
     test_settings_changes()
     test_backup_restore_keeps_the_history_settings()
-    test_chain_heads_in_the_audit_log()
+    test_chain_heads()
+    test_anchors_log_written_again()
+    test_delete_resets_the_chain_head()
+    test_readers_are_bounded()
+    test_close_in_time_and_opens_after_close()
     test_engine_starts_and_stops_it()
     print("\nPASS: the traffic history of every line and its settings")

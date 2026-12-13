@@ -13,9 +13,10 @@ record.
 
 For the capture points: ``state.history.line(key)`` is a Line, a handle that stays the same
 for the life of the AppState and forwards to the line's store while there is one (history
-on, opened); while there is none its calls do nothing (open_session returns 0). Calls only
-queue: from the event loop, the CAN hub's reader thread or any other thread. Keys:
-mapping_key(mapping id), bus_key(bus id).
+on, opened); while there is none its calls do nothing (open_session returns
+records.SID_UNATTRIBUTED: what is handed over with it is no session's, never ser2netweb's
+own sid 0). Calls only queue: from the event loop, the CAN hub's reader thread or any
+other thread. Keys: mapping_key(mapping id), bus_key(bus id).
 
 The manager looks at the configuration every SYNC_S seconds (and at once after its own
 changes and on sync()): new lines get a store (opened in a worker thread: it reads the
@@ -25,30 +26,44 @@ and the room-making at the free-space floor), closed with the manager; the folde
 without a store (deleted, or history off) take part in the room-making too (a deleted line
 keeps no segment for it, a live one keeps one).
 
-Every ANCHOR_S seconds and when the stores close, each line's chain head
-(HistoryStore.chain_head()) is written to the audit log (history_anchor, "<key> seq=N
-size=N records=N chain=<hex> ts=<ns>"); the newest one per line is read back at start.
-verify() checks the line against it, so removing the newest segments is found too;
-anchor() hands it out (for a file next to an uploaded archive).
+Every ANCHOR_S seconds and when the stores close, the chain head of each line whose head
+moved (HistoryStore.chain_head()) is appended to data/history/anchors.log ("<key> seq=N
+size=N records=N chain=<hex> ts=<ns>"), and one audit record (history_anchors) keeps the
+length and SHA-256 of anchors.log as it is then: the audit log stays small, and a change
+to anchors.log (a head removed or edited along with the newest segments) is found against
+it. Deleting a line's history appends a reset ("<key> reset ts=<ns> why=deleted"), so a
+folder made again later is not checked against a head of the one deleted. At start the
+newest head per line is read back (and anchors.log checked against the newest audit
+record: anchors_problem). verify() checks the line against its head, so removing the
+newest segments, or all of a line's files, is found too; anchor() hands it out (for a file
+next to an uploaded archive). No head is written when a store opens: that would take what
+is on disk after a restart, removals made while stopped included, as the truth.
+
+Readers (reader()) are kept for the READERS_MAX lines read last and let go after
+READER_IDLE_S without use; the blocks they decode share one cache (reader.CACHE_BYTES).
 """
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import copy
+import hashlib
 import os
+import re
 import shutil
 import sys
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from .. import storage
 from ..config import (ConfigError, HistorySettings, history_key_kind, history_line_entry,
                       history_mb, lock_down_dir)
 from ..i18n import _
+from . import records as R
 from .pool import WriterPool
-from .reader import HistoryReader, anchor_text, parse_anchor, write_archive
+from .reader import HistoryReader, anchor_text, read_anchors, reset_text, write_archive
 from .segment import read_manifest, write_manifest
 from .store import HistoryStore
 
@@ -56,8 +71,16 @@ MB = 1024 * 1024
 SYNC_S = 2.0
 OPEN_AT_ONCE = 4      # stores opened at the same time (each reads its newest segment)
 REMOVE_RETRY_S = 3.0  # Windows: a folder whose files a reader has open, tried again so long
-ANCHOR_S = 3600.0     # how often the chain heads go to the audit log
-ANCHOR_ACTION = "history_anchor"
+ANCHOR_S = 3600.0     # how often the chain heads that moved go to anchors.log
+ANCHORS = "anchors.log"
+ANCHORS_MAX = 4 * MB  # past this, anchors.log is written again with the newest heads only
+ANCHORS_ACTION = "history_anchors"
+HEAD_WAIT_S = 30.0    # a store's chain head is waited for this long (a slow disk)
+STORE_WAIT_S = 60.0   # ... and a flush or chain head a request needs
+CLOSE_S = 8.0         # close(): the stores have this long to write what is queued
+READERS_MAX = 8       # readers kept (the lines read last)
+READER_IDLE_S = 300.0  # a reader not used this long is let go
+_DIGEST = re.compile(r"anchors\.log (\d+) bytes sha256=([0-9a-f]{64})")
 
 
 def mapping_key(mapping_id: str) -> str:
@@ -96,13 +119,18 @@ def bus_settings(b: Any) -> dict[str, Any]:
 
 class Line:
     """A capture point's handle on one line's history (see the module docstring): the
-    HistoryStore API, forwarded to the line's store while it has one."""
+    HistoryStore API, forwarded to the line's store while it has one.
 
-    __slots__ = ("key", "store")
+    `settle`: set by a capture point that collects traffic before it hands it over
+    (history/capture.py: Recorder.flush); the manager calls it before it acts on the line's
+    store (a clear, a new size, history off, a close), so those come after that traffic."""
+
+    __slots__ = ("key", "store", "settle")
 
     def __init__(self, key: str) -> None:
         self.key = key
         self.store: Optional[HistoryStore] = None
+        self.settle: Optional[Callable[[], None]] = None
 
     @property
     def recording(self) -> bool:
@@ -110,15 +138,18 @@ class Line:
         return st is not None and st.recording
 
     def open_session(self, kind: str, peer: str = "", user: str = "", role: str = "", *,
-                     ts: Optional[int] = None, **attrs: Any) -> int:
+                     ts: Optional[int] = None, mono_ns: Optional[int] = None,
+                     **attrs: Any) -> int:
         st = self.store
-        return st.open_session(kind, peer, user, role, ts=ts, **attrs) if st is not None else 0
+        if st is None:
+            return R.SID_UNATTRIBUTED
+        return st.open_session(kind, peer, user, role, ts=ts, mono_ns=mono_ns, **attrs)
 
     def close_session(self, sid: int, reason: str = "", *, ts: Optional[int] = None,
-                      **counters: Any) -> None:
+                      mono_ns: Optional[int] = None, **counters: Any) -> None:
         st = self.store
         if st is not None:
-            st.close_session(sid, reason, ts=ts, **counters)
+            st.close_session(sid, reason, ts=ts, mono_ns=mono_ns, **counters)
 
     def to_device(self, sid: int, data: bytes, **meta: Any) -> None:
         st = self.store
@@ -135,44 +166,49 @@ class Line:
         if st is not None:
             st.pair(tag, data)
 
-    def data_batch(self, records: Any) -> None:
+    def data_batch(self, records: Any, mono_ns: Optional[int] = None) -> None:
         st = self.store
         if st is not None:
-            st.data_batch(records)
+            st.data_batch(records, mono_ns)
 
-    def can_rx(self, frames: Any) -> None:
+    def can_rx(self, frames: Any, mono_ns: Optional[int] = None) -> None:
         st = self.store
         if st is not None:
-            st.can_rx(frames)
+            st.can_rx(frames, mono_ns)
 
-    def offer_can_rx(self, frames: Any) -> bool:
+    def offer_can_rx(self, frames: Any, mono_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can_rx(frames) if st is not None else True
+        return st.offer_can_rx(frames, mono_ns) if st is not None else True
 
-    def can_tx(self, sid: int, frame: Any, result: str) -> None:
+    def offer_can(self, items: Any, mono_ns: Optional[int] = None) -> bool:
+        st = self.store
+        return st.offer_can(items, mono_ns) if st is not None else True
+
+    def can_tx(self, sid: int, frame: Any, result: str, mono_ns: Optional[int] = None) -> None:
         st = self.store
         if st is not None:
-            st.can_tx(sid, frame, result)
+            st.can_tx(sid, frame, result, mono_ns)
 
-    def offer_can_tx(self, sid: int, frame: Any, result: str) -> bool:
+    def offer_can_tx(self, sid: int, frame: Any, result: str,
+                     mono_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can_tx(sid, frame, result) if st is not None else True
+        return st.offer_can_tx(sid, frame, result, mono_ns) if st is not None else True
 
-    def offer_can_tx_many(self, items: Any) -> bool:
+    def offer_can_tx_many(self, items: Any, mono_ns: Optional[int] = None) -> bool:
         st = self.store
-        return st.offer_can_tx_many(items) if st is not None else True
+        return st.offer_can_tx_many(items, mono_ns) if st is not None else True
 
     def event(self, what: str, user: str = "", sid: int = 0, *, ts: Optional[int] = None,
-              **details: Any) -> None:
+              mono_ns: Optional[int] = None, **details: Any) -> None:
         st = self.store
         if st is not None:
-            st.event(what, user, sid, ts=ts, **details)
+            st.event(what, user, sid, ts=ts, mono_ns=mono_ns, **details)
 
     def lost(self, count: int, unit: str = "bytes", why: str = "", sid: int = 0, *,
-             ts: Optional[int] = None, **details: Any) -> None:
+             ts: Optional[int] = None, mono_ns: Optional[int] = None, **details: Any) -> None:
         st = self.store
         if st is not None:
-            st.lost(count, unit, why, sid, ts=ts, **details)
+            st.lost(count, unit, why, sid, ts=ts, mono_ns=mono_ns, **details)
 
     def set_settings(self, settings: dict[str, Any]) -> None:
         st = self.store
@@ -190,11 +226,16 @@ class HistoryManager:
         self._stores: dict[str, HistoryStore] = {}
         self._lines: dict[str, Line] = {}
         self._pushed: dict[str, Any] = {}      # key -> (label, settings) given to its store
-        self._readers: dict[str, HistoryReader] = {}
+        self._readers: collections.OrderedDict[str, HistoryReader] = collections.OrderedDict()
         self._readers_lock = threading.Lock()
         self._verified: dict[str, dict[str, Any]] = {}
-        self._anchors: dict[str, dict[str, Any]] = {}   # key -> the newest chain head audited
+        self._anchors: dict[str, dict[str, Any]] = {}   # key -> its newest chain head written
+        self._anchors_lock = threading.Lock()           # (anchors.log is appended under it)
+        self._written: dict[str, tuple[int, int, str]] = {}   # key -> its head last written
+        self.anchors_problem = ""   # anchors.log does not match the audit log's record of it
         self._anchor_due = 0.0
+        self._anchor_task: Optional[asyncio.Task] = None
+        self._closing: list[HistoryStore] = []   # stores close() closes (a second call waits)
         self.pool = WriterPool(log=state.log)
         self.pool.dormant = self._dormant
         self._present_keys: frozenset[str] = frozenset()   # (for the pool's threads)
@@ -212,39 +253,49 @@ class HistoryManager:
         """Open the store of every line whose history is on; mark the folders of lines
         that are gone as deleted; then follow the configuration."""
         self._closed = False
+        self.pool.reopen()
         present = set(self.present())
         self._present_keys = frozenset(present)
         await asyncio.to_thread(self._prepare, present)
         try:
-            self._anchors.update(await asyncio.to_thread(self._read_anchors))
-        except Exception as e:  # (the audit log can't be read: no anchor to check against)
-            self.state.log(f"history: the chain heads in the audit log can't be read: {e}")
+            await asyncio.to_thread(self._read_anchors)
+        except Exception as e:  # (no anchor to check against)
+            self.state.log(f"history: the chain heads in {ANCHORS} can't be read: {e}")
         await self.sync()
         self._anchor_due = time.monotonic() + ANCHOR_S
         self._task = asyncio.create_task(self._follow(), name="history-sync")
 
-    async def close(self) -> None:
-        """Close every store (sessions still open are closed "shutdown") and write their
-        last chain heads to the audit log."""
+    async def close(self, timeout: float = CLOSE_S) -> None:
+        """Close every store within `timeout` seconds (sessions still open are closed
+        "shutdown"; traffic that can't be written in time is counted, a GAP "shutdown")
+        and write their last chain heads to anchors.log. Called again (the engine's stop
+        ran out of time while it waited), it waits for the stores it was closing."""
         self._closed = True
-        task, self._task = self._task, None
-        if task is not None:
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-        stores = list(self._stores.values())
+        for name in ("_task", "_anchor_task"):
+            task = getattr(self, name)
+            setattr(self, name, None)
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+        for key in list(self._lines):
+            self._settle(key)
+        self._closing += self._stores.values()
         self._stores.clear()
         for line in self._lines.values():
             line.store = None
-        await asyncio.gather(*(asyncio.to_thread(st.close) for st in stores))
-        for st in stores:
-            if st.final_head is not None:
-                self._audit_anchor(st.final_head)
-        await asyncio.to_thread(self.pool.stop)
+        stores = list(self._closing)
+        await asyncio.gather(*(asyncio.to_thread(st.close, timeout) for st in stores))
+        heads = [st.final_head for st in stores if st.final_head is not None]
+        try:
+            await asyncio.to_thread(self._append_heads, heads)
+        except Exception as e:
+            self.state.log(f"history: the last chain heads were not written: {e}")
+        self._closing = []
+        await asyncio.to_thread(self.pool.close)
         with self._readers_lock:
-            readers, self._readers = list(self._readers.values()), {}
+            readers = list(self._readers.values())
+            self._readers.clear()
         for r in readers:
             r.close()
 
@@ -272,42 +323,138 @@ class HistoryManager:
             await asyncio.sleep(SYNC_S)
             try:
                 await self.sync()
-                if time.monotonic() >= self._anchor_due:
+                if time.monotonic() >= self._anchor_due and (
+                        self._anchor_task is None or self._anchor_task.done()):
                     self._anchor_due = time.monotonic() + ANCHOR_S
-                    await self.write_anchors()
+                    # (on its own: a store that is slow to answer holds up no sync)
+                    self._anchor_task = asyncio.create_task(self.write_anchors(),
+                                                            name="history-anchors")
+                self._let_readers_go()
             except Exception as e:  # never let the follower die
                 self.state.log(f"history: following the configuration failed: {e}")
 
     # ---------------------------------------------------------------- chain heads
-    def _read_anchors(self) -> dict[str, dict[str, Any]]:
-        """The newest history_anchor record per line in the audit log (blocking)."""
-        found: dict[str, dict[str, Any]] = {}
-        for record in self.state.read_audit():   # (newest first)
-            if record.get("action") != ANCHOR_ACTION:
-                continue
-            head = parse_anchor(record.get("detail", ""))
-            if head is not None and head["key"] not in found:
-                found[head["key"]] = head
-        return found
+    def _anchors_path(self) -> str:
+        return os.path.join(self.folder, ANCHORS)
 
-    def _audit_anchor(self, head: dict[str, Any]) -> None:
-        self._anchors[head["key"]] = head
-        self.state.audit("local", ANCHOR_ACTION, anchor_text(head))
+    def _read_anchors(self) -> None:
+        """The newest chain head per line from anchors.log, and whether anchors.log still
+        begins with what the newest audit record of it says it held (anchors_problem, for
+        the life of the process; an audit record history_anchors_changed keeps it); a
+        rewrite a stop cut short (anchors.log.new, recorded but not renamed yet) is
+        finished first (blocking)."""
+        path = self._anchors_path()
+        digest = None
+        for record in self.state.read_audit():   # (newest first)
+            if record.get("action") == ANCHORS_ACTION:
+                m = _DIGEST.search(record.get("detail", ""))
+                if m is not None:
+                    digest = (int(m[1]), m[2])
+                    break
+
+        def content(p: str) -> bytes:
+            try:
+                with open(p, "rb") as fh:
+                    return fh.read()
+            except FileNotFoundError:
+                return b""
+
+        def holds(data: bytes) -> bool:
+            return digest is None or (digest[0] <= len(data) and hashlib.sha256(
+                data[:digest[0]]).hexdigest() == digest[1])
+
+        data = content(path)
+        if not holds(data) and os.path.exists(path + ".new") and holds(content(path + ".new")):
+            os.replace(path + ".new", path)
+            data = content(path)
+        heads = read_anchors("", data.decode("utf-8", "replace"))
+        problem = ""
+        if digest is not None and not holds(data):
+            problem = (f"{ANCHORS} does not hold what the audit log's record of it says "
+                       f"({digest[0]} bytes, SHA-256 {digest[1][:16]}...): chain heads in it "
+                       "were changed or removed")
+            # (kept in the audit log: the next record of anchors.log is of what it holds now)
+            self.state.audit("local", ANCHORS_ACTION + "_changed", problem)
+        with self._anchors_lock:
+            self._anchors.update(heads)
+            self._written = {k: (h["seq"], h["size"], h["chain"]) for k, h in heads.items()}
+        self.anchors_problem = problem
+
+    def _append_heads(self, heads: list[dict[str, Any]]) -> int:
+        """Append the heads that moved since the last ones written to anchors.log (one
+        audit record says what it holds then); the number written (blocking)."""
+        with self._anchors_lock:
+            written = self._written
+            changed = [h for h in heads
+                       if written.get(h["key"]) != (h["seq"], h["size"], h["chain"])]
+            if not changed:
+                return 0
+            self._append_anchor_lines("".join(anchor_text(h) + "\n" for h in changed),
+                                      f"{len(changed)} chain head(s)")
+            for h in changed:
+                self._anchors[h["key"]] = h
+                written[h["key"]] = (h["seq"], h["size"], h["chain"])
+            return len(changed)
+
+    def _append_anchor_lines(self, text: str, what: str) -> None:
+        """(under _anchors_lock) Append to anchors.log (past ANCHORS_MAX: written again
+        with the newest head of each line, then `text`), synced, and the audit record of
+        its length and SHA-256. Raises OSError."""
+        path = self._anchors_path()
+        os.makedirs(self.folder, mode=0o700, exist_ok=True)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        if size + len(text) > ANCHORS_MAX:
+            # (written beside it, recorded, then renamed over it: a start after a stop in
+            # between finishes the rename, see _read_anchors)
+            data = ("".join(anchor_text(h) + "\n" for _k, h in sorted(self._anchors.items()))
+                    + text).encode("utf-8")
+            with open(path + ".new", "wb") as fh:
+                fh.write(data)
+                fh.flush()
+                os.fsync(fh.fileno())
+            self._audit_anchors(f"{what}, {ANCHORS} written again", data)
+            os.replace(path + ".new", path)
+            return
+        with open(path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        with open(path, "rb") as fh:
+            self._audit_anchors(what, fh.read())
+
+    def _audit_anchors(self, what: str, data: bytes) -> None:
+        self.state.audit("local", ANCHORS_ACTION, f"{what}: {ANCHORS} {len(data)} bytes "
+                                                  f"sha256={hashlib.sha256(data).hexdigest()}")
+
+    def _anchor_reset(self, key: str, why: str) -> None:
+        """A line's history was deleted: its chain heads no longer apply (blocking)."""
+        with self._anchors_lock:
+            self._anchors.pop(key, None)
+            self._written.pop(key, None)
+            self._append_anchor_lines(reset_text(key, time.time_ns(), why) + "\n",
+                                      f"{key} {why}")
 
     async def write_anchors(self) -> int:
-        """Write every open line's chain head to the audit log now (also hourly and at
-        close()); the number written."""
-        written = 0
-        for key, st in list(self._stores.items()):
+        """Append the chain head of every open line whose head moved to anchors.log now
+        (also hourly and at close()); the number written."""
+        async def head_of(key: str, st: HistoryStore) -> Optional[dict[str, Any]]:
             try:
-                head = await asyncio.wait_for(asyncio.wrap_future(st.chain_head()), 60)
+                return await asyncio.wait_for(asyncio.wrap_future(st.chain_head()),
+                                              HEAD_WAIT_S)
             except Exception as e:  # (paused, slow disk: the next hour tries again)
                 self.state.log(f"history {key}: no chain head written: {e!r}")
-                continue
-            if head:
-                self._audit_anchor(head)
-                written += 1
-        return written
+                return None
+
+        got = await asyncio.gather(*(head_of(k, st) for k, st in list(self._stores.items())))
+        heads = [h for h in got if h]
+        try:
+            return await asyncio.to_thread(self._append_heads, heads)
+        except OSError as e:
+            self.state.log(f"history: the chain heads were not written to {ANCHORS}: {e}")
+            return 0
 
     def anchor(self, key: str) -> Optional[dict[str, Any]]:
         """The newest chain head of the line written to the audit log ({"key", "seq",
@@ -321,7 +468,7 @@ class HistoryManager:
         st = self._stores.get(key)
         if st is None:
             return None
-        return await asyncio.wrap_future(st.chain_head())
+        return await asyncio.wait_for(asyncio.wrap_future(st.chain_head()), STORE_WAIT_S)
 
     def _dormant(self) -> list[tuple[str, bool]]:
         """For the pool's make_room (any thread): the line folders, each with whether its
@@ -395,6 +542,7 @@ class HistoryManager:
                 to_open.append((key, kind, label, settings, limit))
                 continue
             if st.limit != limit:
+                self._settle(key)
                 st.set_limit(limit)
             if self._pushed.get(key) != (label, settings):
                 self._pushed[key] = (label, settings)
@@ -420,8 +568,12 @@ class HistoryManager:
                                     label=label, kind=kind, settings=settings,
                                     log=self.state.log, pool=self.pool)
 
+        task = asyncio.ensure_future(asyncio.to_thread(make))
         try:
-            st = await asyncio.to_thread(make)
+            st = await asyncio.shield(task)
+        except asyncio.CancelledError:   # (close() as it opened: the store is closed after)
+            task.add_done_callback(_close_orphan)
+            raise
         except Exception as e:
             self.state.log(f"history {key}: can't be opened: {e}")
             return None
@@ -434,6 +586,7 @@ class HistoryManager:
         return st
 
     async def _close_store(self, key: str, deleted: bool) -> None:
+        self._settle(key)
         st = self._stores.pop(key, None)
         self._pushed.pop(key, None)
         line = self._lines.get(key)
@@ -447,16 +600,35 @@ class HistoryManager:
 
     # ---------------------------------------------------------------- reading
     def reader(self, key: str) -> HistoryReader:
-        """A reader of the line's folder (also a deleted line's). Raises ConfigError for a
-        key that is no line key."""
+        """A reader of the line's folder (also a deleted line's; no file is looked at here,
+        so it may be called on the event loop). The READERS_MAX read last are kept. Raises
+        ConfigError for a key that is no line key."""
         if history_key_kind(key) is None:
             raise ConfigError(_("{0} is not the traffic history key of a mapping or a CAN "
                                 "bus.").format(key))
+        gone = None
         with self._readers_lock:
             r = self._readers.get(key)
             if r is None:
-                r = self._readers[key] = HistoryReader(os.path.join(self.folder, key))
-            return r
+                r = self._readers[key] = HistoryReader(os.path.join(self.folder, key),
+                                                       folder=True)
+                if len(self._readers) > READERS_MAX:
+                    gone = self._readers.popitem(last=False)[1]
+            else:
+                self._readers.move_to_end(key)
+            r.used_at = time.monotonic()
+        if gone is not None:
+            gone.close()
+        return r
+
+    def _let_readers_go(self) -> None:
+        """Close the readers not used for READER_IDLE_S."""
+        idle = time.monotonic() - READER_IDLE_S
+        with self._readers_lock:
+            gone = [k for k, r in self._readers.items() if r.used_at < idle]
+            readers = [self._readers.pop(k) for k in gone]
+        for r in readers:
+            r.close()
 
     def exists(self, key: str) -> bool:
         """The line exists, or its folder does (blocking: a stat)."""
@@ -498,8 +670,9 @@ class HistoryManager:
                     item.update(used=u["used"], oldest=u["oldest"], newest=u["newest"],
                                 paused=u["paused"], error=u["error"])
                 elif key in on_disk:
-                    try:
-                        u = self.reader(key).usage()
+                    try:   # (a reader for this alone: the cached ones are the lines read)
+                        with HistoryReader(os.path.join(self.folder, key), folder=True) as r:
+                            u = r.usage()
                     except Exception:
                         u = {}
                     item.update(used=u.get("used", 0), oldest=u.get("oldest"),
@@ -531,14 +704,21 @@ class HistoryManager:
         return {"used": used, "planned": planned, "free": free, "total": total,
                 "floor": floor, "fits": planned <= room, "short": max(0, planned - room)}
 
-    async def verify(self, key: str) -> dict[str, Any]:
-        """HistoryReader.verify() of the line against its newest chain head in the audit
-        log (off the event loop); the result is kept for lines()."""
+    async def verify(self, key: str, executor: Any = None) -> dict[str, Any]:
+        """HistoryReader.verify() of the line against its newest chain head (anchors.log;
+        off the event loop: in `executor`, by default the loop's); the result is kept for
+        lines(). "anchors_log": "changed" (and a warning) when anchors.log does not match
+        the audit log's record of it."""
         reader = self.reader(key)
         st = self._stores.get(key)
         if st is not None:  # (what was anchored may still wait to be written)
-            await asyncio.wrap_future(st.flush())
-        result = await asyncio.to_thread(reader.verify, self._anchors.get(key))
+            await asyncio.wait_for(asyncio.wrap_future(st.flush()), STORE_WAIT_S)
+        result = await asyncio.get_running_loop().run_in_executor(
+            executor, reader.verify, self._anchors.get(key))
+        if self.anchors_problem:
+            result["anchors_log"] = "changed"
+            result["warning"] = "; ".join(w for w in (result.get("warning"),
+                                                      self.anchors_problem) if w)
         self._verified[key] = {**result, "at": time.time()}
         return result
 
@@ -550,7 +730,7 @@ class HistoryManager:
         st = self._stores.get(key)
         head = None
         if st is not None:
-            head = await asyncio.wrap_future(st.chain_head())
+            head = await asyncio.wait_for(asyncio.wrap_future(st.chain_head()), STORE_WAIT_S)
         return await asyncio.to_thread(write_archive, os.path.join(self.folder, key), out,
                                        from_ns, to_ns, head)
 
@@ -569,6 +749,7 @@ class HistoryManager:
             for key, st in list(self._stores.items()):
                 limit = self.limit(key)
                 if limit is not None and st.limit != limit:
+                    self._settle(key)
                     st.set_limit(limit, user)
             self.state.audit(ip, "history_default", f"{was} MB -> {value} MB", user)
             await self._sync()
@@ -595,6 +776,8 @@ class HistoryManager:
                 return
             limit = self.limit(key)
             st = self._stores.get(key)
+            if st is not None:
+                self._settle(key)
             if st is not None and limit is None:
                 st.event("history-off", user=user)
                 await self._close_store(key, deleted=False)
@@ -645,6 +828,8 @@ class HistoryManager:
                                  f"{key}: {_describe(was)} -> {_describe(now)}{note}", user)
         for key, st in list(self._stores.items()):
             limit = self.limit(key)
+            if limit is None or st.limit != limit:
+                self._settle(key)
             if limit is None:
                 st.event("history-off", user=user)
                 await self._close_store(key, deleted=False)
@@ -673,6 +858,7 @@ class HistoryManager:
             st = self._stores.get(key)
             folder = os.path.join(self.folder, key)
             if st is not None:
+                self._settle(key)
                 await asyncio.wrap_future(st.clear(user))
                 done = "cleared"
             else:
@@ -685,13 +871,16 @@ class HistoryManager:
                 if r is not None:
                     r.close()
                 await asyncio.to_thread(self._remove, folder)
+                try:   # (a folder made again later is not checked against its old heads)
+                    await asyncio.to_thread(self._anchor_reset, key, "deleted")
+                except OSError as e:
+                    self.state.log(f"history {key}: the reset of its chain heads was not "
+                                   f"written to {ANCHORS}: {e}")
                 if key not in self.present() and key in self.state.config.history.lines:
                     async with self.state.edit_config():
                         self.state.config.history.lines.pop(key, None)
                 done = "deleted"
             self._verified.pop(key, None)
-            if done == "deleted":
-                self._anchors.pop(key, None)
             label = st.label if st is not None else str(man.get("label") or key)
             self.state.audit(ip, "history_clear" if done == "cleared" else "history_delete",
                              f"{key} ({label})", user)
@@ -701,6 +890,25 @@ class HistoryManager:
     def _remove(self, folder: str) -> None:
         with self.pool.room_lock:
             _remove_tree(folder)
+
+    def _settle(self, key: str) -> None:
+        """What a capture point collected for the line (Line.settle) goes to its store now,
+        before the manager acts on it."""
+        line = self._lines.get(key)
+        settle = line.settle if line is not None else None
+        if settle is not None:
+            try:
+                settle()
+            except Exception as e:  # (never in the way of the manager's own work)
+                self.state.log(f"history {key}: what was collected can't be handed over: {e}")
+
+
+def _close_orphan(task: "asyncio.Future[HistoryStore]") -> None:
+    """A store opened while its manager closed: closed in a thread of its own."""
+    if task.cancelled() or task.exception() is not None:
+        return
+    threading.Thread(target=task.result().close, args=(CLOSE_S,), daemon=True,
+                     name="history-orphan-close").start()
 
 
 def _describe(entry: dict[str, Any]) -> str:
