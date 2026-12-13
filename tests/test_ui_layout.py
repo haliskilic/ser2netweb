@@ -366,9 +366,42 @@ def start_node(cfg, backup=False):
                            users=cfg["users"][:1]), fh)
     # output to a file, never an unread pipe (a full pipe blocks the server)
     log = open(os.path.join(tmp, "server.log"), "wb")
+    # (PYTHONFAULTHANDLER: a node's Python stacks on SIGABRT, for a failure's message)
     proc = subprocess.Popen([sys.executable, "ser2netweb.py", "--no-bootstrap", "--config", path],
-                            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                            env=dict(os.environ, PYTHONFAULTHANDLER="1"))
     return proc, tmp, log
+
+
+def stacks_of(proc, tmp):
+    """Linux: a node's Python stacks (faulthandler on SIGABRT: the node ends), the innermost
+    frames of each thread, compact; "" elsewhere."""
+    if not os.path.isdir(f"/proc/{proc.pid}"):
+        return ""
+    import signal
+    log = os.path.join(tmp, "server.log")
+    start = os.path.getsize(log)
+    proc.send_signal(signal.SIGABRT)
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
+    with open(log, "rb") as fh:
+        fh.seek(start)
+        dump = fh.read().decode("utf-8", "replace")
+    import re
+    out, frames = [], []
+    for line in dump.splitlines():
+        line = line.strip()
+        if line.startswith(("Thread 0x", "Current thread 0x")):
+            if frames:
+                out.append(" < ".join(frames[:4]))
+            frames = []
+        elif m := re.match(r'File "([^"]+)", line (\d+) in (\S+)', line):
+            frames.append(f"{os.path.basename(m.group(1))}:{m.group(2)} {m.group(3)}")
+    if frames:
+        out.append(" < ".join(frames[:4]))
+    return " | ".join(out)
 
 
 def live_checks(page, bad, active, row_button, press):
@@ -1944,6 +1977,7 @@ def main():
                                  f"{time.monotonic() - t_save:.1f} s, banner {banner!r}")
                     if banner and node_key:   # (the peer did not answer: what it does)
                         last_save += f"; the peer: {threads_of(nodes[1][0].pid)}"
+                        last_save += f"; its stacks: {stacks_of(nodes[1][0], nodes[1][1])}"
                     if saved.value.status != 200:
                         problems.append(f"{sink['name']} on {where}: saving it unchanged "
                                         f"answered {saved.value.status}")
