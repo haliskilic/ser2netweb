@@ -1155,7 +1155,13 @@ def run_round4(a: App, tls: bool) -> None:
         writes[id(client)] = writes.get(id(client), 0) + 1
         real_write(self, client, data)
 
-    want = sum(len(e.data) for e in events(a, tr) if e.type == R.FROM_DEVICE)
+    recorded = [e for e in events(a, tr) if e.type == R.FROM_DEVICE]
+    want = sum(len(e.data) for e in recorded)
+    # (writes: about one per slice of the playback, plus one per recorded gap longer than a
+    # slice; a coarse clock, Windows: 1 ms sleeps last ~15 ms, every chunk is its own slice)
+    tss = [e.ts for e in recorded]
+    gaps = sum(1 for x, y in zip(tss, tss[1:]) if y - x > replay_mod.SLICE_S * 1e9)
+    bound = int((tss[-1] - tss[0]) / 1e9 / replay_mod.SLICE_S * 1.5) + gaps + 20
 
     async def dense() -> tuple[float, list[int]]:
         job = await replays.start(replay_mod.ReplaySpec.of(tr, {
@@ -1183,6 +1189,7 @@ def run_round4(a: App, tls: bool) -> None:
                     got += len(data)
             except asyncio.TimeoutError:
                 src = job.source
+                print(f"STALL: {_threads_now()}", flush=True)   # (run_all shows stdout's end)
                 raise AssertionError(
                     f"a client got {got} of {want} B; job sent {job.sent}, clients "
                     f"{len(job.clients)}, from {job.spec.from_ns} to {job.spec.to_ns}; "
@@ -1208,7 +1215,9 @@ def run_round4(a: App, tls: bool) -> None:
         rate, got = loop.run_until_complete(dense())
     assert want == 4 * 1500 and got == [want] * 8 and len(writes) == 8, \
         (want, got, len(writes))
-    assert max(writes.values()) <= 1500 // 4, writes
+    assert max(writes.values()) <= min(bound, 1500), (writes, bound, gaps)
+    if gaps < 100:   # (chunks closer than a slice: far fewer writes than chunks)
+        assert max(writes.values()) <= 1500 // 4, (writes, bound, gaps)
     print(f"timed: 8 clients of a 1 ms stream, {max(writes.values())} writes each for 1500 "
           f"chunks, 1 ms timers at {rate * 100:.0f} % of their idle rate  OK")
 
