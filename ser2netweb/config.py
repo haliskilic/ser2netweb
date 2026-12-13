@@ -3150,7 +3150,8 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "can", "changes", "favicon.ico", "fleet", "healthz",
+RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
+                            "fleet", "healthz",
                             "lang", "licenses", "login", "logout", "metrics", "settings",
                             "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
