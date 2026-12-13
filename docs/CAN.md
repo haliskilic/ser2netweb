@@ -1032,7 +1032,8 @@ session, of the bus's history sent to the bus again, through the same replay as 
 (above): as the person who starts it, through the bus's transmit policy and locks, refused
 when the bus can't send and ended when that changes, listed with the other replays (*Replay*
 tab) and paused, stepped and stopped there. On the *Replay* tab, *Replay from the history…*
-(or on the History tab, a time range or a session → *Replay to the bus*): from and to (to:
+(or on the History tab, *Replay this range…* for the events shown, or *Replay…* on a
+session): from and to (to:
 empty for now), or a session number; the frames: all, received ones (`CAN_RX`: other nodes
 and other programs of this computer), or those ser2netweb's sessions sent (`ok`); a session
 alone sends its own frames. Speed 0.01 to 1000, *as fast as possible* (the recorded times

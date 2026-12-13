@@ -2609,10 +2609,14 @@ ser2netweb history verify plc.zip
 ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 ```
 
-`ser2netweb history verify <klasör | data/history | zip> [--anchor METİN]` bir hattı, her hattı
-ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre);
+`ser2netweb history verify <klasör | data/history | zip> [--anchor METİN] [--json]` bir hattı,
+her hattı ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başına göre;
+`--json` sonucu JSON olarak yazar; çıkış durumu 0 sağlam, 1 bozuk, 2 okunamıyor);
 `ser2netweb history export <klasör | zip> --format BİÇİM [--from --to --session --dir --type
---text --hex --can-id --can-mask --modbus --utc --gzip -o DOSYA]` her indirme biçimini yazar.
+--text --hex --can-id --can-mask --modbus --content hex|text|both --encoding KODLAMA --utc
+--gzip -o DOSYA]` her indirme biçimini yazar (`--content` ve `--encoding`: metin biçiminde
+baytlar onaltılık, metin ya da ikisi birden, ve metnin kodlaması, bir eşlemenin konsolundaki
+gibi).
 
 ### Arşiv hedefleri
 
@@ -2626,11 +2630,11 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 |---|---|---|
 | Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz: hiçbir klasör bir sembolik bağlantı (ya da bir Windows junction'ı) üzerinden oluşturulmaz, geçici bir adda bırakılmış bir bağlantı ya da ikinci bir sabit bağlantı reddedilir. Windows'ta yalnızca bir sürücü yolu (`D:\arsiv`) **Hizmet hesabıyla kimlik doğrula** olmadan kullanılabilir; bir UNC yolu (`\\?\UNC\…` da) için işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin. Sürücüsü ya da sunucusu olmayan bir yol (`\arsiv`, `/arsiv`) hiçbir Python sürümünde tam yol sayılmaz |
 | SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
-| FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
+| FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur; örtük FTPS (990 numaralı port) desteklenmez | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
 | FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
-| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`) |
+| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`). Şimdiye kadar yalnızca benzetimli bir sunucuya karşı denendi: gerçek Windows ve Samba sunucularıyla ilgili bildirimler memnuniyetle karşılanır |
 | WebDAV | bir `https://` klasörü (Nextcloud, ownCloud, bir NAS) | TLS üzerinden temel kimlik doğrulama; MKCOL, PUT, üzerine yazmayan MOVE |
-| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün |
+| S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün. Her dosya tek bir PUT ile gider (çok parçalı yükleme yok): deponun tek bir PUT için sınırı (AWS S3'te 5 GB) en büyük dosyadır |
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
 
@@ -2668,7 +2672,7 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   segmenti bütün olarak gönderir).
 - **Her hat kendi başına:** neden ne olursa olsun başarısız olan bir hat (hedefin reddettiği
   bir klasör, dolu bir kota, paketi eksik bir biçim) diğerlerini durdurmaz: hedef *bazı hatlar
-  başarısız* durumunu hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
+  başarısız* durumunu (REST API'de `state` `partial`) hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
   itibaren *archive_failing* gönderir (sürdüğü sürece en fazla günde bir kez). Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
   5 … 30 dakika): bu sırada yeniden hazırlanmaz, süre dolunca zamanlama ne olursa olsun kendi
   turu onu yeniden dener (sayfa ne zaman olacağını söyler; *Şimdi yükle* hemen dener). BLF için `python-can` gerekir: o yoksa biçim
@@ -4996,7 +5000,8 @@ klasörünü verin:
   [Trafik geçmişi](#trafik-geçmişi)): hat başına bir klasör (`m-<eşleme kimliği>`,
   `c-<hat kimliği>`), içinde segmentleri (`00000001.s2h`, ...) ve `manifest.json`; hattın
   boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
-  bildirimi okuduğunda `notice.json`; her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
+  bildirimi okuduğunda `notice.json`; her hattın zincir başı saatte bir `anchors.log`'da
+  (kendi başına bir hash zinciri, bkz. *Hash zinciri*); her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
   [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, onlardan biri için bir dosya
   hazırlanırken `.archive-tmp/`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
   özeldir.
@@ -5014,6 +5019,8 @@ klasörünü verin:
   gider.
 - `transfers/` — konsoldan bir XMODEM / YMODEM aktarımı için yüklenen dosya, gönderilene
   kadar (sonra, ve her açılışta silinir).
+- `bootenv/<eşleme kimliği>/` — [Önyükleyici ortamı](#önyükleyici-ortamı)'nın bir eşlemenin
+  kartından aldığı anlık görüntüler (eşleme başına son 100; 3.6.0).
 - `config.json`'daki `console_library` (3.6.0) konsolun kayıtlı komutlarını ve dizilerini
   tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
   API'nin gösterdiği gibi öğelerden oluşan bir liste

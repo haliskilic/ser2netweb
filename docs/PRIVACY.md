@@ -206,7 +206,7 @@ itself.
 | Settings → *Notifications* → *Leave out personal data* | addresses as their network, no account names, no traffic excerpts | off |
 | Settings → *Notifications* → *Send each recipient a message of their own* | one e-mail per recipient | off |
 | Settings → *Retention* | no log record, backup or trace older than that many days | off |
-| Settings → *Traffic history* → a line's size, or *off* (also on its History tab; admins) | a smaller history, or none, of that line's sessions and traffic (what it has stays until deleted there) | 100 MB per line, on |
+| Settings → *Traffic history* → a line's size, or *off* (also on its History tab; admins) | a smaller history, or none, of that line's sessions and traffic (what it has stays until deleted there). These settings are in `config.json`'s `history` section, which 3.5 and older drop at their first save: once 3.5 or older has saved a change and the node is upgraded again, every line records again with the default size, a line an admin had turned off too, until it is turned off again | 100 MB per line, on |
 | Settings → *Users* → *Remove LDAP / OIDC accounts not signed in for (days)* | unused directory accounts removed (never an admin, a local account or the last accounts) | off |
 | Settings → *Web UI access* → *Sign-in notice* | a notice (e.g. a privacy notice) on the sign-in page, with a link | none |
 | Settings → *Updates* → *Mode*: *Off: don’t check* | no update check: nothing is sent to GitHub | on (*Notify*: once a day) |
@@ -474,7 +474,7 @@ başka hiçbiri varsayılan olarak açık değildir.
 | Ayarlar → *Bildirimler* → *Kişisel verileri gönderme* | adresler ağlarıyla, hesap adları ve trafik alıntıları yok | kapalı |
 | Ayarlar → *Bildirimler* → *Her alıcıya ayrı bir mesaj gönder* | her alıcıya ayrı e-posta | kapalı |
 | Ayarlar → *Saklama süresi* | o kadar günden eski log kaydı, yedek ya da trace kalmaz | kapalı |
-| Ayarlar → *Trafik geçmişi* → bir hattın boyutu ya da *kapalı* (Geçmiş sekmesinde de; admin'ler) | o hattın oturumlarının ve trafiğinin daha küçük bir geçmişi ya da hiç geçmişi (kaydettikleri orada silinene kadar kalır) | hat başına 100 MB, açık |
+| Ayarlar → *Trafik geçmişi* → bir hattın boyutu ya da *kapalı* (Geçmiş sekmesinde de; admin'ler) | o hattın oturumlarının ve trafiğinin daha küçük bir geçmişi ya da hiç geçmişi (kaydettikleri orada silinene kadar kalır). Bu ayarlar `config.json`'ın `history` bölümündedir; 3.5 ve öncesi onu ilk kayıtta siler: 3.5 ya da öncesi bir değişiklik kaydettikten sonra düğüm yeniden yükseltildiğinde her hat, bir admin'in kapattığı bir hat da, yeniden kapatılana kadar varsayılan boyutla yeniden kaydeder | hat başına 100 MB, açık |
 | Ayarlar → *Kullanıcılar* → *Giriş yapılmayan LDAP / OIDC hesaplarını kaldırma süresi* | kullanılmayan dizin hesapları kaldırılır (bir admin, yerel bir hesap ya da son hesaplar hiçbir zaman) | kapalı |
 | Ayarlar → *Web arayüzü erişimi* → *Giriş bilgilendirmesi* | giriş sayfasında bir bildirim (ör. aydınlatma metni) ve bağlantısı | yok |
 | Ayarlar → *Güncellemeler* → *Mod*: *Kapalı: kontrol etme* | güncelleme kontrolü yok: GitHub'a hiçbir şey gönderilmez | açık (*Bildir*: günde bir kez) |
