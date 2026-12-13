@@ -369,13 +369,24 @@ def _checks(a, sims):
     st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token=stale")
     assert st == 409, out
     # (a reset's own job still owns it: refused, with why)
+    token = a.state.bootenv.power.store.get(B)["token"]
     a.state.bootenv.power._owners[B] = "job-x"
     st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on")
     assert st == 409 and "job" in json.dumps(out), out
-    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on")
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={token}")
     assert st == 409, out
     del a.state.bootenv.power._owners[B]
-    token = a.state.bootenv.power.store.get(B)["token"]
+    # (#222 third review L8: the token is needed; use_current is a JSON boolean and needs
+    # the token and the digest the page showed)
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on")
+    assert st == 400 and "token" in json.dumps(out), out
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on", {"use_current": "true"})
+    assert st == 400, out
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on", {"use_current": True})
+    assert st == 400 and "expect" in json.dumps(out), out
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on",
+                         {"use_current": True, "token": "stale", "expect": "x"})
+    assert st == 409 and "replaced" in json.dumps(out), out
     st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={token}")
     assert st == 200 and out["cancelled"] and a.state.bootenv.power_pending(B) is None, out
     # a deleted mapping's record stays listed and can be cancelled by its id
@@ -385,7 +396,8 @@ def _checks(a, sims):
                                           body=""), job="j", by="admin"), "state": "pending"})
     st, out = admin.call("GET", "/bootenv/settings")
     assert out["power_on_pending"]["gone_map"]["mapping_gone"] is True, out
-    st, out = admin.call("DELETE", "/mappings/gone_map/bootenv/power-on")
+    gone_token = a.state.bootenv.power.store.get("gone_map")["token"]
+    st, out = admin.call("DELETE", f"/mappings/gone_map/bootenv/power-on?token={gone_token}")
     assert st == 200 and out["cancelled"], out
     admin.call("DELETE", "/bootenv/profiles/pdu2")
     # an unreadable power-on store: an alarm an admin acknowledges (audited)

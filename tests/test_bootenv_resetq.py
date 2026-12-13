@@ -202,8 +202,11 @@ def test_requests_and_settings():
         got = bad.load()
         assert "could not be parsed" in bad.unreadable, bad.unreadable
         assert list(got) == ["m1"] and got["m1"]["state"] == "review", got
-        aside = [n for n in os.listdir(os.path.dirname(path)) if ".bad-" in n]
-        assert len(aside) == 1 and not os.path.exists(path), aside
+        aside = [n for n in os.listdir(os.path.dirname(path)) if ".bad-" in n
+                 and not n.endswith(".imported")]
+        assert len(aside) == 1, aside
+        # (the records read from it are written for review at once — third review L2)
+        assert json.load(open(path))["m1"]["state"] == "review"
         bad.arm("m2", record(2))
         with open(os.path.join(os.path.dirname(path), aside[0]), encoding="utf-8") as fh:
             assert fh.read() == cut   # (kept as it was)
@@ -228,6 +231,58 @@ def test_requests_and_settings():
             finally:
                 os.chmod(path, 0o600)
             assert locked.reload() and locked.get("m2") and not locked.unreadable
+    # #222 third review M4: the backoff never overflows; damaged counts are read as 0
+    from ser2netweb.bootenv import power as powermod
+    assert powermod.backoff(10_000) == powermod.RETRY_MAX_S == powermod.backoff(10**30)
+    assert powermod.backoff("3x") == powermod.RETRY_FIRST_S == powermod.backoff(None)
+    assert powermod.backoff(2) == 2 * powermod.RETRY_FIRST_S
+    bad = resetq.coerce({**record(9), "tries": "3x", "gen": "z", "next_try": "soon",
+                         "state": "weird", "values": ["no"]})
+    assert bad["tries"] == 0 and bad["gen"] == 1 and bad["next_try"] is None
+    assert bad["state"] == "pending" and bad["values"] == {}
+    assert resetq.coerce({"request": {"url": "ftp://x"}}) is None and resetq.coerce(3) is None
+    # third review L1: a reader never waits for a writer's fsync
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "bootenv", "power-on.json")
+        store = resetq.PowerOnStore(path)
+        store.arm("a", record(1))
+        slow = threading.Event()
+        real_fsync = os.fsync
+
+        def slow_fsync(fd):
+            slow.set()
+            time.sleep(0.6)
+            real_fsync(fd)
+        os.fsync = slow_fsync
+        try:
+            th = threading.Thread(target=store.arm, args=("b", record(2)))
+            th.start()
+            assert slow.wait(5)
+            t0 = time.monotonic()
+            assert store.get("a") is not None and store.get("b") is None   # (not yet)
+            assert time.monotonic() - t0 < 0.2, time.monotonic() - t0
+            th.join()
+        finally:
+            os.fsync = real_fsync
+        assert store.get("b") is not None
+        # third review L2: records read from a bad file are written for review at once;
+        # one that was handled does not come back; they outlive an acknowledgement
+        os.remove(path)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"m1": ' + json.dumps(record(1)) + ', "m2": ' + json.dumps(record(2))
+                     + ', "m3": {"tok')
+        first = resetq.PowerOnStore(path)
+        got = first.load()
+        assert sorted(got) == ["m1", "m2"] and json.load(open(path))["m1"]["state"] == "review"
+        assert first.disarm("m1")   # (an admin sent or cancelled it)
+        again = resetq.PowerOnStore(path)
+        assert sorted(again.load()) == ["m2"] and again.unreadable   # (not back; alarm on)
+        assert again.acknowledge() and not again.unreadable
+        later = resetq.PowerOnStore(path)
+        assert sorted(later.load()) == ["m2"] and not later.unreadable
+        acked = [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".acknowledged")]
+        with open(os.path.join(os.path.dirname(path), acked[0]), encoding="utf-8") as fh:
+            assert "s3cret" not in fh.read()   # (the acknowledged copy: no secret header)
     print("requests: two steps with their own URL, method and body; parameters encoded, "
           "never in a host; nothing made without the on; URLs needed; secrets REDACTED; "
           "settings; the power-on store (the request pinned, owner-only; concurrent arms "
@@ -766,7 +821,8 @@ def test_with_boards():
             res = r.failed(r.apply("tok", "plain"), "reset", 60)
             assert "HTTP 503" in res["detail"], res
             assert "is gone" in bootenv.power_pending("tok")["current_differs"]
-            assert r.run(bootenv.power.cancel("tok")) and bootenv.power_pending("tok") is None
+            tok = bootenv.power.store.get("tok")["token"]
+            assert r.run(bootenv.power.cancel("tok", tok)) and bootenv.power_pending("tok") is None
             pdu.status = 200
             r.ok(r.apply("tok", "plain"), 60)
             pdu.key = None
@@ -780,7 +836,8 @@ def test_with_boards():
             assert "could not be parsed" in bootenv.power.store.unreadable
             res = r.failed(r.apply("x1", "plain"), "reset", 60)   # (x1: a webhook default)
             assert "could not be parsed" in res["detail"] and "acknowledged" in res["detail"]
-            assert any(e[0] == "board_power_off" and e[1] == "power:unreadable" for e in notes)
+            assert any(e[0] == "board_power_off" and e[1] == "power:unreadable"
+                       and "can reset a board by webhook" in e[3] for e in notes), notes
             r.ok(r.apply("sv", "plain"), 60)   # (sv: no webhook reset anywhere — L-e)
             r.run(bootenv.load())   # (a restart: still on)
             assert "not acknowledged" in bootenv.power.store.unreadable

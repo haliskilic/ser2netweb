@@ -200,31 +200,26 @@ def test_final_check():
         assert "reboot" not in out and "reset" not in sims["df"].commands_run, out
         res = r.failed(r.apply("df", "nores", reset=True, reset_first=True), "precheck")
         assert "an admin sets one" in res["detail"], res
-        # ---- F3: the server stop's limit grows by the saveenv wait
-        logs = []
-
-        class FakeState:
-            async def stop_engine(self):
-                await asyncio.sleep(0.4)
-
-            def log(self, text):
-                logs.append(text)
-        fake = FakeState()
-        fake.bootenv = bootenv
-        keep = runtime.SHUTDOWN_ENGINE_TIMEOUT_S
-        runtime.SHUTDOWN_ENGINE_TIMEOUT_S = 0.2
+        # ---- F3 (as #222's third review set it): the server stop's saveenv wait fits
+        # inside the engine's own limit — side by side with the power-on requests, at
+        # most power.STOP_S — so nothing is added on top (the whole stop fits Docker's 30 s)
+        from ser2netweb.bootenv import power as powermod
+        from ser2netweb.sequences import jobs as jobsmod
+        # (power-ons + saveenv answers, the jobs' stop, a last power-on wait: in the engine's
+        # limit; the HTTP stop and the engine's together: in Docker's 30 s)
+        assert powermod.STOP_S + jobsmod.STOP_WAIT_S + 2 <= runtime.SHUTDOWN_ENGINE_TIMEOUT_S
+        assert runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S <= 28
+        keep = powermod.STOP_S
+        powermod.STOP_S = 0.5
+        bootenv._saving["df"] = asyncio.Event()   # (a saveenv that never answers)
         try:
-            r.run(runtime.stop_engine(fake))
-            assert logs and "exiting anyway" in logs[0], logs   # (nothing saving: cut off)
-            logs.clear()
-            bootenv._saving["df"] = asyncio.Event()
-            assert bootenv.save_wait_budget() > 0
-            r.run(runtime.stop_engine(fake))
-            assert not logs, logs   # (not cut off: the save wait is on top)
+            assert bootenv.save_wait_budget() == 0
+            t0 = time.monotonic()
+            r.run(bootenv.wait_stop_first())
+            assert 0.4 <= time.monotonic() - t0 < 2, time.monotonic() - t0
         finally:
-            runtime.SHUTDOWN_ENGINE_TIMEOUT_S = keep
+            powermod.STOP_S = keep
             bootenv._saving.pop("df", None)
-        assert bootenv.save_wait_budget() == 0
     print("final check: an unknown save keeps its RAM copy (no reset until acknowledged, the "
           "retry stores it), quiet media, a failure text over the return code, marks cleared "
           "only by the same board, a stop while saveenv is typed, last writers across a "

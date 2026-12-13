@@ -19,6 +19,8 @@ Run: python3 tests/test_bootenv_resetq2.py
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import socket
 import sys
@@ -95,7 +97,11 @@ def test_rereview():
                        "the difference seen")
             pdu.actions["/on/n6"] = lambda: (setattr(sims["n6"], "state", "prompt"),
                                              sims["n6"].say("\r\n=> "))
-            old, new = r.run(bootenv.power.adopt("n6"))
+            shown = bootenv.power_pending("n6", True)
+            assert shown["current_digest"] and shown["current_shown"]["url"].endswith("/on/n6")
+            assert "/on/n6" in shown["current_shown"]["url"] and "127.0.0.1" in \
+                shown["request_shown"]["url"]
+            old, new = r.run(bootenv.power.adopt("n6", shown["token"], shown["current_digest"]))
             assert old == f"http://127.0.0.1:{banner.port}" and new == resetq.target_of(pdu.url)
             assert r.run(bootenv.power.retry("n6", {"ip": "local"})) == 200
             assert pdu.outlet["n6"] == "on" and bootenv.power_pending("n6") is None
@@ -107,7 +113,7 @@ def test_rereview():
             wait_until(r, lambda: pdu.outlet.get("n1") == "off", 30, "the off")
             assert bootenv.power_pending("n1")["state"] == "in_progress"
             for action in (lambda: bootenv.power.retry("n1", {"ip": "local"}),
-                           lambda: bootenv.power.cancel("n1")):
+                           lambda: bootenv.power.cancel("n1", "")):
                 try:
                     r.run(action())
                 except powermod.PowerOnBusy as e:
@@ -192,11 +198,196 @@ def test_rereview():
           "power-off once a stop began  OK")
 
 
+def test_third_review():
+    """#222's third review: M1 the stop sends a running reset's power-on first (a 30 s
+    saveenv wait emulated), M2 a re-target racing an older try, M3 a stale confirmation,
+    L3 a Host header, L4 operators, L5 another mapping's record, L6 the folder, L7 a
+    bounded outlet wait."""
+    from ser2netweb.bootenv import power as powermod
+    from ser2netweb.bootenv.service import POWER_FILE, SNAP_DIR
+    from ser2netweb.sequences import jobs as jobsmod
+    names = ["m2", "m3", "h3", "s1", "s2", "l7", "st"]
+    sims = {n: UBootSim(env={"bootdelay": "1", "loadaddr": "0x40200000", "serial#": n.upper()},
+                        tick=0.02) for n in names}
+    with Rig(sims) as r:
+        bootenv = r.state.bootenv
+        r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.2})
+        pdu = Pdu(r, sims)
+        slow = Pdu(r, sims, delay={"on": 1.5, "off": 0.0})
+
+        async def kick():
+            bootenv.power.start_all()
+
+        def keep(mid, profile, url, header="X-Key: k9", state="pending"):
+            bootenv.power.store.arm(mid, {**resetq.record_of(
+                mapping=mid, mapping_name=mid, profile=profile, values={"n": mid},
+                outlet=f"o-{mid}", on=resetq.HookRequest(step="on", url=url, method="POST",
+                                                         body="", header=header),
+                job="j", by="admin"), "state": state})
+        try:
+            # ---- L6: the folder of the pinned requests is the owner's only
+            r.run(bootenv.load())
+            folder = os.path.join(r.state.data_dir, SNAP_DIR)
+            if os.name == "posix":
+                assert os.stat(folder).st_mode & 0o777 == 0o700, oct(os.stat(folder).st_mode)
+            # ---- M2: a re-target while an older try is in flight: the older answer does
+            # not remove the record; the new request goes, and the admin hears its answer
+            r.add_profile("m2p", two_step(pdu, off_s=1))   # (now: PDU "pdu", /on/m2)
+            keep("m2", "m2p", slow.url + "/on/m2")         # (pinned: the slow PDU)
+            r.run(kick())
+            wait_until(r, lambda: bootenv.resetq.waiting().get(
+                resetq.target_of(slow.url), {}).get("running", 0) >= 1, 20, "the older try")
+            shown = bootenv.power_pending("m2", True)
+            assert shown["current_digest"] and "another PDU" in shown["current_differs"]
+            old, new = r.run(bootenv.power.adopt("m2", shown["token"],
+                                                 shown["current_digest"]))
+            assert (old, new) == (resetq.target_of(slow.url), resetq.target_of(pdu.url))
+            status = r.run(bootenv.power.retry("m2", {"ip": "local", "user": "admin"}))
+            assert status == 200 and bootenv.power_pending("m2") is None
+            assert slow.paths("m2") == ["/on/m2"] and pdu.paths("m2") == ["/on/m2"], \
+                (slow.paths(), pdu.paths())
+            # ---- M3: a confirmation of what is no longer there: refused
+            pdu.status = 503
+            r.add_profile("m3p", two_step(pdu, off_s=1))
+            keep("m3", "m3p", slow.url + "/on/m3")
+            slow.status = 503
+            r.run(kick())
+            wait_until(r, lambda: (bootenv.power_pending("m3", True) or {}).get(
+                "current_digest"), 20, "the difference seen")
+            shown = bootenv.power_pending("m3", True)
+            moved = two_step(pdu, off_s=1)
+            moved["credentials"]["webhook_on_url"] = pdu.url + "/on/elsewhere-{n}"
+            r.add_profile("m3p", moved)   # (edited again after the page showed it)
+            for token, digest in ((shown["token"], shown["current_digest"]),
+                                  ("stale", shown["current_digest"])):
+                try:
+                    r.run(bootenv.power.adopt("m3", token, digest))
+                except powermod.PowerOnStale as e:
+                    assert "look again" in str(e)
+                else:
+                    raise AssertionError("a stale confirmation re-targeted")
+            assert bootenv.power.store.get("m3")["request"]["url"] == slow.url + "/on/m3"
+            r.run(bootenv.power.cancel("m3", shown["token"]))
+            pdu.status = slow.status = 200
+            # ---- L3 / L4: a Host header change is no rotated token; operators see no
+            # PDU address in any field
+            hp = two_step(pdu, off_s=1, header="Host: other-pdu.lan")
+            r.add_profile("h3p", hp)
+            pdu.status = 503
+            keep("h3", "h3p", pdu.url + "/on/h3", header="X-Key: k9")
+            r.run(kick())
+            wait_until(r, lambda: (bootenv.power_pending("h3") or {}).get("tries", 0) >= 1, 20,
+                       "a try")
+            assert [h["key"] for h in pdu.hits if h["path"] == "/on/h3"] == ["k9"]
+            seen = bootenv.power_pending("h3")
+            assert "another header line" in seen["current_differs"], seen
+            for field in ("target", "current_target", "request_shown", "current_shown",
+                          "current_digest"):
+                assert field not in seen, field
+            assert "127.0.0.1" not in json.dumps(seen), seen
+            r.run(bootenv.power.cancel("h3", seen["token"]))
+            # ---- L5: a job refused because of another mapping's record on its outlet
+            # names that mapping and its endpoint
+            r.add_profile("pair", two_step(pdu, off_s=1))
+            assign(r, "s1", "pair", "both")
+            assign(r, "s2", "pair", "both")
+            reqs = resetq.build(sect.normalized(r.state.config.bootenv["profiles"]["pair"])[
+                "options"]["reset"], r.state.config.bootenv["profiles"]["pair"]["credentials"],
+                {"n": "both"})
+            bootenv.power.store.arm("s1", {**resetq.record_of(
+                mapping="s1", mapping_name="s1", profile="pair", values={"n": "both"},
+                outlet=resetq.outlet_of(reqs), on=reqs[-1], job="j", by="admin"),
+                "state": "pending"})
+            r.add_profile("plain", {"vars": {"s2n": "x"}, "options": FAST})
+            res = r.failed(r.apply("s2", "plain"), "reset", 60)
+            assert "kept for mapping “s1”" in res["detail"], res
+            assert "/api/v1/mappings/s1/bootenv/power-on" in res["detail"], res
+            r.run(bootenv.power.cancel("s1", bootenv.power.store.get("s1")["token"]))
+            pdu.status = 200
+            # ---- L7: a background try waits for its outlet a bounded time, then fails
+            keep_wait = powermod.OUTLET_WAIT_S
+            powermod.OUTLET_WAIT_S = 0.5
+            try:
+                keep("l7", "pair", pdu.url + "/on/l7")
+
+                async def held():
+                    await bootenv.power.locks.acquire("o-l7", "job-elsewhere")
+                    bootenv.power.start_all()
+                r.run(held())
+                wait_until(r, lambda: "held by a running job" in (
+                    bootenv.power_pending("l7") or {}).get("error", ""), 20, "the bounded wait")
+                bootenv.power.locks.release("o-l7", "job-elsewhere")
+                wait_until(r, lambda: bootenv.power_pending("l7") is None, 30, "sent after all")
+            finally:
+                powermod.OUTLET_WAIT_S = keep_wait
+            # ---- M4: a record failing for days (10,000 tries) or with a damaged count: one
+            # try, then the capped wait — never an overflow and a restart storm
+            logs: list[str] = []
+            real_log = r.state.log
+            r.state.log = lambda text, *a, **k: (logs.append(text), real_log(text, *a, **k))
+            dead = socket.socket()
+            dead.bind(("127.0.0.1", 0))
+            port = dead.getsockname()[1]
+            dead.close()   # (nothing listens: refused)
+            for mid, tries in (("m4a", 10_000), ("m4b", "3x")):
+                keep(mid, "pair", f"http://127.0.0.1:{port}/on/{mid}")
+                bootenv.power.store.update(mid, lambda old, t=tries: {**old, "tries": t})
+            r.run(kick())
+            wait_until(r, lambda: resetq._int((bootenv.power.store.get("m4a") or {}).get(
+                "tries")) == 10_001, 20, "one try")
+            r.run(asyncio.sleep(3))
+            assert resetq._int(bootenv.power.store.get("m4a")["tries"]) == 10_001
+            assert resetq._int(bootenv.power.store.get("m4b")["tries"]) == 1   # (read as 0)
+            assert not any("ended by an error" in ln for ln in logs), logs[-3:]
+            nxt = bootenv.power.store.get("m4a")["next_try"]
+            assert nxt and nxt - time.time() > powermod.RETRY_MAX_S - 10, nxt
+            for mid in ("m4a", "m4b"):
+                r.run(bootenv.power.cancel(mid, bootenv.power.store.get(mid)["token"]))
+            r.state.log = real_log
+            # ---- M1: a server stop while one job waits for saveenv (emulated: 30 s) and
+            # another board is in its off_s wait: that board's power-on goes at once
+            r.add_profile("long", two_step(pdu, off_s=60))
+            assign(r, "st", "long")
+            job = r.apply("st", "long", values={"n": "st"}, reset=True, reset_first=True)
+            wait_until(r, lambda: pdu.outlet.get("st") == "off", 30, "the off")
+            bootenv._saving["other"] = asyncio.Event()   # (never answers)
+
+            async def server_stop():
+                t0 = time.monotonic()
+                bootenv.power.begin_stop()
+                await bootenv.wait_stop_first()
+                keep_stop = jobsmod.STOP_WAIT_S
+                jobsmod.STOP_WAIT_S = 0.5
+                try:
+                    await r.state.sequences.stop_all()
+                finally:
+                    jobsmod.STOP_WAIT_S = keep_stop
+                await bootenv.wait_power_on(2.0)
+                return t0, time.monotonic() - t0
+            t0, took = r.run(server_stop())
+            on = [h for h in pdu.hits if h["path"] == "/on/st"]
+            assert on and on[0]["start"] - t0 < 3, (on, t0)   # (not after the saveenv wait)
+            assert pdu.outlet["st"] == "on" and took <= powermod.STOP_S + 4, took
+            assert not job.running
+            bootenv._saving.pop("other", None)
+            assert not os.path.exists(os.path.join(folder, POWER_FILE)) or \
+                not bootenv.power.store.items()
+        finally:
+            pdu.close()
+            slow.close()
+    print("third review: a stop sends a reset's power-on at once (a saveenv wait beside it); "
+          "a re-target racing an older try still sends the new request; a stale "
+          "confirmation is refused; a Host header needs one; operators see no address; a "
+          "refusal names the record's mapping; the folder is the owner's; an outlet wait is "
+          "bounded  OK")
+
+
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
         print("skipped: needs POSIX pseudo-terminals")
         return
     test_rereview()
+    test_third_review()
 
 
 if __name__ == "__main__":
