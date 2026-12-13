@@ -6,27 +6,61 @@ name: Bootloader environment (QEMU U-Boot)
 # its serial console mapped through ser2netweb: tests/qemu_bootenv.py reads the
 # environment, writes it with method A (loady + crc32 + env import) and B (setenv lines),
 # checks it after a reset, runs a factory reset with protected variables written back and
-# an exact apply, refuses names a command line would read, rolls a stopped write back, and
-# reads it all again after a power cycle. Odd cases (no env import, the simple parser, no
-# crc32, keyed autoboot, ...) are tests/test_bootenv_sim.py's.
+# an exact apply, refuses names a command line would read, rolls a stopped write back,
+# checks that a colleague's console command is neither repeated nor a line left typed run,
+# writes and reads values with backslashes, stops the server in the middle of a write's
+# rollback (the mapping stays marked), reads a value of several lines, and reads it all
+# again after a power cycle. Odd cases (no env import, the simple parser, no crc32, keyed
+# autoboot, other media's saveenv answers, ...) are tests/test_bootenv_sim.py's.
 #
 # QEMU comes from a Debian 13 container (QEMU 10.0): Ubuntu 24.04's QEMU 8.2 times out
 # U-Boot's buffered writes to the pflash drive, so saveenv fails there whatever the job
-# does. The image and the packages are pinned by their digests.
+# does. The container image and the U-Boot packages are pinned by their digests;
+# qemu-system-arm and python3 come from the image's Debian 13 apt (signed by Debian, not
+# pinned), the Python packages from requirements.txt's pins.
 #
 # Not a merge condition yet: a workflow of its own (ci.yml's ci-ok doesn't need it), on pull
-# requests that touch the bootloader environment, the console sequences it builds on, or
-# the parts of the web layer the test drives, and by hand.
+# requests and pushes to main that touch the bootloader environment, the console sequences
+# it builds on, the engine and web layer the test drives or its harness; weekly (so main
+# doesn't regress unseen); and by hand.
 on:
   pull_request:
     paths:
       - "ser2netweb/bootenv/**"
       - "ser2netweb/sequences/**"
-      - "ser2netweb/web/routes/bootenv.py"
-      - "ser2netweb/web/auth.py"
+      - "ser2netweb/engine/**"
+      - "ser2netweb/workerproc.py"
+      - "ser2netweb/state.py"
       - "ser2netweb/config.py"
+      - "ser2netweb/web/api.py"
+      - "ser2netweb/web/auth.py"
+      - "ser2netweb/web/routes/bootenv.py"
+      - "ser2netweb/web/routes/console_seq.py"
+      - "requirements.txt"
       - "tests/qemu_bootenv.py"
+      - "tests/_asgi.py"
+      - "tests/_server.py"
       - ".github/workflows/bootenv-qemu.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ser2netweb/bootenv/**"
+      - "ser2netweb/sequences/**"
+      - "ser2netweb/engine/**"
+      - "ser2netweb/workerproc.py"
+      - "ser2netweb/state.py"
+      - "ser2netweb/config.py"
+      - "ser2netweb/web/api.py"
+      - "ser2netweb/web/auth.py"
+      - "ser2netweb/web/routes/bootenv.py"
+      - "ser2netweb/web/routes/console_seq.py"
+      - "requirements.txt"
+      - "tests/qemu_bootenv.py"
+      - "tests/_asgi.py"
+      - "tests/_server.py"
+      - ".github/workflows/bootenv-qemu.yml"
+  schedule:
+    - cron: "41 4 * * 1"
   workflow_dispatch:
 
 permissions:

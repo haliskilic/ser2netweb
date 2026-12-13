@@ -4,8 +4,14 @@ ser2netweb mapping: the bootloader environment read, written with method A (load
 and a protected value no setenv line can carry (written by import); names a command line
 would read refused before any job; a factory reset (real U-Boot's env default -a clears
 ethaddr and serial# too) with every protected variable written back; a write stopped
-half-way rolled back by a reset; an exact apply; and everything read again after a power
-cycle (QEMU started anew on the same flash image, where U-Boot keeps its environment).
+half-way rolled back by a reset; the second review's cases: a colleague's repeatable
+command and a line left typed at the console are neither repeated nor run by the jobs'
+first keys (Ctrl-U and a blank line), values with backslashes written by A and read back
+exactly (also after a power cycle) and refused for B, a server stop during a write's
+rollback leaves the mapping marked (no saveenv after the "restart" until a reset), and a
+value of several lines whose later line reads serial#=... is not the board's serial#; an
+exact apply; and everything read again after a power cycle (QEMU started anew on the same
+flash image, where U-Boot keeps its environment).
 
     python tests/qemu_bootenv.py --uboot /path/qemu_arm/u-boot.bin --arch arm \\
         --label 2023.01 --out out/
@@ -101,6 +107,13 @@ def config(pty: str) -> dict:
                              "reboot_verify": False}},
         "exact": {"vars": {"bootdelay": "2", "s2n_exact": "only me", "bootcmd": "echo s2n"},
                   "options": {**OPTIONS, "protected": PROTECTED}},
+        # (a write without a reset in the profile: its rollback puts values back, slowly)
+        "slowr": {"vars": {f"s2n_r{i}": str(i) for i in range(12)},
+                  "options": {**OPTIONS, "method": "B", "char_delay_ms": 40,
+                              "line_delay_ms": 200, "reset": {"method": "none"},
+                              "reboot_verify": False}},
+        "rf": {"vars": {"s2n_rf": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
+        "bsb": {"vars": {"s2n_bsb": "a\\b"}, "options": {**OPTIONS, "method": "B"}},
     }
     return {"users": [{"username": "admin", "password_hash": hash_password("qemu-pw-1"),
                        "role": "admin", "pwd_version": 1}],
@@ -162,6 +175,35 @@ class Run:
             raise AssertionError(f"{name}: {status['state']}: {res.get('reason')}: "
                                  f"{res.get('detail')}")
         return b
+
+    async def failing(self, name: str, method: str, path: str, body=None,
+                      token: str = TOKEN) -> dict:
+        """A job that must fail: its result (reason, detail, bootenv)."""
+        t0 = time.monotonic()
+        st, out = await self.call(method, path + ("&" if "?" in path else "?") + "wait=60", body,
+                                  token)
+        if st not in (200, 202):
+            raise AssertionError(f"{name}: HTTP {st} {out}")
+        status = out["status"]
+        while status.get("state") in ("queued", "running"):
+            assert time.monotonic() - t0 < 300, status
+            st, status = await self.call("GET", f"/bootenv/jobs/{out['job']}?wait=30")
+        res = status.get("result") or {}
+        self.steps.append({"step": name, "state": status["state"], "seconds":
+                           round(time.monotonic() - t0, 1), "method": None,
+                           "detail": res.get("detail")})
+        if status["state"] != "failed":
+            raise AssertionError(f"{name}: {status['state']} (it should have failed)")
+        return res
+
+    async def console(self, text: str, eol: str = "cr") -> None:
+        """What a colleague does at the console (#207's commands: POST /console/run)."""
+        st, out = await self.call("POST", "/console/run?wait=30",
+                                  {"mapping": "qemu", "command": {"name": "colleague",
+                                                                  "text": text, "eol": eol}},
+                                  token=ADMIN)
+        assert st in (200, 202), (st, out)
+        await asyncio.sleep(1)
 
     async def stop_half_way(self, name: str, body: dict, lines: int = 3) -> dict:
         """Start an apply, stop it once it wrote `lines` setenv lines; its final status."""
@@ -238,6 +280,7 @@ async def scenario(r: Run, restart) -> None:
                 {"value": "1"})
     b = await r.job("pull-after-rollback", "GET", "/mappings/qemu/bootenv")
     assert not any(k.startswith("s2n_slow") for k in b["vars"]), b["vars"]
+    await second_review(r, restart)
     b = await r.job("exact-A", "POST", "/mappings/qemu/bootenv/apply",
                     {"profile": "exact", "mode": "exact", "method": "A"})
     assert b["persistent"] and b["reboot"]["ok"], b
@@ -252,6 +295,89 @@ async def scenario(r: Run, restart) -> None:
                             "ethaddr", "serial#", "stdin", "baudrate", "stdout", "stderr",
                             "ver", "fdtcontroladdr", "filesize", "fileaddr", "ethact"})
     assert not left, f"exact left {left}"
+    # a value of several lines (made in RAM with mw.b and env import, as a script might)
+    # whose later line reads serial#=...: U-Boot's printenv escapes it, so it is no variable
+    data = b"s2n_ml=first\\\nserial#=FAKE\n"
+    for i in range(0, len(data), 8):
+        await r.console("; ".join(f"mw.b {ML_ADDR + i + j:x} {c:x}"
+                                  for j, c in enumerate(data[i:i + 8])))
+    await r.console(f"env import -t {ML_ADDR:x} {len(data):x}")
+    b = await r.job("pull-multi-line", "GET", "/mappings/qemu/bootenv")
+    v = b["vars"]
+    assert v.get("s2n_ml") == "first\nserial#=FAKE" and "s2n_ml" in b["multiline"], v
+    assert b["identity"].get("serial#") == IDENTITY["serial#"], b["identity"]
+
+
+ML_ADDR = 0x40600000
+BACKSLASHES = {"s2n_q_bs": "a\\b\\\\c", "s2n_q_bs_end": "ends with \\",
+               "s2n_q_bs_semi": "x\\;reset"}
+
+
+async def second_review(r: Run, restart) -> None:
+    """The second review's cases on real U-Boot (module docstring)."""
+    from ser2netweb.sequences import jobs as jobsmod
+    # a colleague's repeatable command and a line left typed: the jobs' first keys
+    # (Ctrl-U, a blank line) neither repeat nor run them
+    await r.console("env set s2n_cnt x$s2n_cnt")
+    await r.console("setenv s2n_half typed-not-entered", eol="none")
+    b = await r.job("pull-after-colleague", "GET", "/mappings/qemu/bootenv")
+    assert b["vars"].get("s2n_cnt") == "x" and "s2n_half" not in b["vars"], b["vars"]
+    await r.job("set-script", "PUT", "/mappings/qemu/bootenv/vars/s2n_mark",
+                {"value": "env set s2n_cnt3 x$s2n_cnt3"}, token=ADMIN)
+    await r.console("run s2n_mark")
+    b = await r.job("read-after-run", "GET", "/mappings/qemu/bootenv/vars/s2n_cnt3")
+    assert b["value"] == "x", b
+    # backslashes: written by A, read back exactly, also after a power cycle; B refuses
+    for name, value in BACKSLASHES.items():
+        b = await r.job(f"set-{name}", "PUT", f"/mappings/qemu/bootenv/vars/{name}",
+                        {"value": value})
+        assert b["method"] == "A", b
+        b = await r.job(f"get-{name}", "GET", f"/mappings/qemu/bootenv/vars/{name}")
+        assert b["value"] == value, (name, b["value"], value)
+    res = await r.failing("B-backslash", "POST", "/mappings/qemu/bootenv/apply",
+                          {"profile": "bsb"})
+    assert res["reason"] == "precheck" and "backslash" in res["detail"], res
+    await restart()
+    b = await r.job("pull-backslashes-after-power-cycle", "GET", "/mappings/qemu/bootenv")
+    for name, value in BACKSLASHES.items():
+        assert b["vars"].get(name) == value, (name, b["vars"].get(name), value)
+    assert "s2n_bsb" not in b["vars"], b["vars"]
+    # ser2netweb stops while a write (no reset in its profile) is rolled back: the mark
+    # written before the first RAM change stays; after the "restart" no job saves until
+    # a reset (asked for first)
+    a = r.a
+    st, out = await r.call("POST", "/mappings/qemu/bootenv/apply",
+                           {"profile": "slowr", "reset": False})
+    assert st in (200, 202), (st, out)
+    job = a.state.sequences.get(out["job"])
+    end = time.monotonic() + 120
+    while (job.progress or {}).get("done", 0) < 3:
+        assert time.monotonic() < end, job.progress
+        await asyncio.sleep(0.05)
+    assert (a.state.bootenv.snapshots.marks().get("qemu") or {}).get("state") == "writing"
+    keep = jobsmod.STOP_WAIT_S
+    jobsmod.STOP_WAIT_S = 0.3
+    try:
+        await a.state.sequences.stop_all()
+    finally:
+        jobsmod.STOP_WAIT_S = keep
+    assert job.state == "stopped" and "qemu" in a.state.bootenv.snapshots.marks(), job.result
+    await a.state.sequences.load()   # (what a start does)
+    a.state.bootenv._dirty = {}
+    await a.state.bootenv.load()
+    assert a.state.bootenv.dirty_of("qemu"), "the mark did not survive the restart"
+    r.steps.append({"step": "server-stop-marked", "state": "done", "seconds": 0,
+                    "method": "B"})
+    res = await r.failing("set-while-dirty", "PUT", "/mappings/qemu/bootenv/vars/s2n_y",
+                          {"value": "1"})
+    assert res["reason"] == "precheck" and "reset the board first" in res["detail"], res
+    b = await r.job("apply-reset-first", "POST", "/mappings/qemu/bootenv/apply",
+                    {"profile": "rf", "reset_first": True, "reset": True})
+    assert b["persistent"] and not a.state.bootenv.dirty_of("qemu"), b
+    b = await r.job("pull-after-reset-first", "GET", "/mappings/qemu/bootenv")
+    v = b["vars"]
+    assert not any(k.startswith("s2n_r") and k != "s2n_rf" for k in v), v
+    assert "s2n_y" not in v and v.get("s2n_rf") == "1", v
 
 
 def main() -> int:
@@ -285,6 +411,7 @@ def main() -> int:
             run = Run(a, args.out, tag)
 
             async def go() -> None:
+                await a.state.sequences.load()   # (as a start does)
                 await a.state.supervisor.start_all(a.state.config)
                 end = time.monotonic() + 20
                 while a.state.supervisor.get_runner("qemu").serial_instance is None:
