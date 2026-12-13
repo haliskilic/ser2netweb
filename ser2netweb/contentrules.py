@@ -4,19 +4,24 @@ the device sends, in what is sent to it, or in both.
 
 Text and regular expressions are matched in the traffic decoded with the mapping's console
 text encoding (bytes it can't decode read as U+FFFD), line by line: a line ends at a CR or
-an LF, so ^ and $ are its start and its end. A line is searched as it grows, so a prompt
-without a line end is found too, and each match is reported once. A line longer than
-LINE_MAX characters is searched in windows of LINE_MAX characters, STEP apart: a match of
-up to LINE_MAX - STEP characters is found wherever it is, and no search reads more than
-LINE_MAX characters. Hex bytes are found in the raw bytes. Patterns split over several
-reads are found either way (what came before is kept: the line, or the last bytes).
+an LF (each made an LF: normalize), so ^ and $ are its start and its end, and no match spans
+two lines. A line is searched when it is complete (Lines): once its line end came, once it
+stopped growing (a tick without new traffic: a prompt such as "login:" waits for no line
+end), or, while it grows past LINE_MAX characters, in parts (each beginning with the last
+LINE_MAX - STEP characters of the one before). A line is never searched while it is still
+arriving (OK$ is not matched by "status OK" of "status OK, but degraded"), and each match
+is reported once. A regular expression reads at most WINDOW characters per search: a line
+longer than that is searched in windows of WINDOW characters WINDOW_STEP apart, so a match
+of up to WINDOW - WINDOW_STEP characters is found wherever it is. Hex bytes are found in the raw bytes. Patterns split over
+several reads are found either way.
 
-Text and hex rules are searched with str.find / bytes.find (CPython's fastsearch: linear in
-the text for a pattern of bounded length, PATTERN_MAX characters or HEX_MAX bytes), in
-contentwatch's thread. Regular expressions have no such bound, and Python's re has no
-timeout and holds the GIL while it searches: they run in a process of their own
-(contentworker.py), where each search has LIMIT_S of processor time and a rule over it is
-switched off. An edit refuses an expression that doesn't compile or matches an empty text
+Text and hex rules are searched in contentwatch's thread with str.count / str.find and
+bytes.count / bytes.find over each batch (C code, linear in the text for a pattern of
+bounded length: PATTERN_MAX characters or HEX_MAX bytes), not line by line in Python.
+Regular expressions have no such bound, and Python's re has no timeout and holds the GIL
+while it searches: they run in a process of their own (contentworker.py), where one search
+of a line (or window) may take LIMIT_S of processor time; a rule whose searches take longer
+repeatedly is switched off. An edit refuses an expression that doesn't compile or matches an empty text
 (regex_problem: it would match every line), and one whose search takes longer than that on
 a test text (contentworker.probe); it warns about the shapes known to take time out of
 proportion to the line (regex_warning): a group repeated without bound around another
@@ -26,12 +31,12 @@ must still follow (".*a.*b", "\\w+\\d+x").
 """
 from __future__ import annotations
 
+import bisect
 import codecs
-import contextlib
 import importlib
 import re
 import string
-from typing import Any, Callable, ContextManager, Iterator, NamedTuple, Optional
+from typing import Any, NamedTuple, Optional
 
 from .i18n import _
 
@@ -41,11 +46,22 @@ RULES_MAX = 20             # rules of one mapping
 NAME_MAX = 64              # characters of a rule's name
 PATTERN_MAX = 256          # characters of a text or a regular expression
 HEX_MAX = 64               # bytes of a hex pattern
+HEX_TEXT_MAX = 5 * HEX_MAX  # ... and characters of its text ("0xFF " per byte)
+SAMPLES = 10               # matches of a rule per look given with their time and excerpt
+# the edit's probe (contentworker.Prober): a pattern's longest search of a probe text in
+# seconds, for the warning when it comes near LIMIT_S (WARN_PART of it)
+PROBED: dict[str, float] = {}
+PROBED_MAX = 512
+WARN_PART = 0.25
 INTERVAL_DEFAULT_S = 60    # at most one notification of a rule per this many seconds ...
 INTERVAL_RANGE_S = (1, 86400)
-LINE_MAX = 4096            # characters of a line a search reads at most
-STEP = LINE_MAX // 2       # ... and how far apart the windows of a longer one are
-LIMIT_S = 0.1              # a regex search taking more processor time switches its rule off
+LINE_MAX = 4096            # a line growing past this is searched in parts (Lines)
+STEP = LINE_MAX // 2       # ... and how much of a part the next one begins with
+WINDOW = 1024              # characters one regex search reads at most (contentworker)
+WINDOW_STEP = WINDOW // 2  # ... and how far apart the windows of a longer line are
+LIMIT_S = 0.1              # processor time one regex search of a line (or window) may take
+STRIKES = 3                # searches over it within STRIKE_WINDOW_S switch the rule off
+STRIKE_WINDOW_S = 600.0
 REASON_MAX = 300           # characters of why a rule was switched off (disabled_reason)
 EXCERPT_CHARS = 200        # text: what an excerpt shows of the line at most
 EXCERPT_CONTEXT = 16       # hex: bytes shown before and after the match
@@ -54,7 +70,6 @@ SIDES = {"from_device": (FROM_DEVICE,), "to_device": (TO_DEVICE,),
          "both": (FROM_DEVICE, TO_DEVICE)}
 DIRECTION_NAMES = {FROM_DEVICE: "from_device", TO_DEVICE: "to_device"}
 
-_LINE_END = re.compile(r"[\r\n]")
 _HEX_SEP = re.compile(r"[\s,:;-]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -80,6 +95,8 @@ def pattern_problem(match: str, pattern: Any) -> Optional[str]:
     if not isinstance(pattern, str) or not pattern:
         return _("it needs a pattern")
     if match == "hex":
+        if len(pattern) > HEX_TEXT_MAX:
+            return _("a hex pattern has at most {0} characters").format(HEX_TEXT_MAX)
         try:
             data = parse_hex(pattern)
         except ValueError as e:
@@ -357,13 +374,7 @@ def _first(items: list[_Item]) -> int:
     return bits
 
 
-# ---------------------------------------------------------------- matching
-class Hit(NamedTuple):
-    """What a matcher found in one feed: the first match's excerpt and how many matches."""
-    excerpt: str
-    matches: int
-
-
+# ---------------------------------------------------------------- lines and segments
 def printable(text: str) -> str:
     """`text` with each character that is not printable written as an escape (\\x1b,
     \\u200b), a tab as \\t: an excerpt must not hold control characters."""
@@ -372,15 +383,30 @@ def printable(text: str) -> str:
                    for ch in text)
 
 
-def text_excerpt(line: str, start: int, end: int) -> str:
-    """At most EXCERPT_CHARS characters of `line` around the match start..end ("…" where
-    the line goes on), printable."""
+def _cut(text: str, limit: int = EXCERPT_CHARS) -> str:
+    """At most `limit` characters of an excerpt already made printable ("…" at the end
+    where it was cut)."""
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def text_excerpt(line: str, start: int, end: int, before: bool = False,
+                 after: bool = False) -> str:
+    """At most EXCERPT_CHARS (+ the "…" markers) of `line` around the match start..end,
+    printable; "…" where the line goes on (`before` / `after`: it went on beyond `line`
+    too, a window of a longer line)."""
     lo, hi = 0, len(line)
     if hi > EXCERPT_CHARS:
         lo = max(0, start - EXCERPT_CHARS // 5)
         hi = min(len(line), lo + EXCERPT_CHARS)
         lo = max(0, hi - EXCERPT_CHARS)
-    return ("…" if lo else "") + printable(line[lo:hi]) + ("…" if hi < len(line) else "")
+    shown = printable(line[lo:hi])
+    pre, post = lo > 0 or before, hi < len(line) or after
+    if len(shown) > EXCERPT_CHARS:   # (escapes made it longer: cut it, the match kept in it)
+        at = len(printable(line[lo:start]))
+        s0 = max(0, min(at - EXCERPT_CHARS // 5, len(shown) - EXCERPT_CHARS))
+        pre, post = pre or s0 > 0, post or s0 + EXCERPT_CHARS < len(shown)
+        shown = shown[s0:s0 + EXCERPT_CHARS]
+    return ("…" if pre else "") + shown + ("…" if post else "")
 
 
 def hex_excerpt(buf: bytes, start: int, end: int) -> str:
@@ -389,147 +415,187 @@ def hex_excerpt(buf: bytes, start: int, end: int) -> str:
     lo, hi = max(0, start - EXCERPT_CONTEXT), min(len(buf), end + EXCERPT_CONTEXT)
     parts = [buf[lo:start].hex(" ").upper(), "[" + buf[start:end].hex(" ").upper() + "]",
              buf[end:hi].hex(" ").upper()]
-    return ("… " if lo else "") + " ".join(p for p in parts if p)
+    return _cut(("… " if lo else "") + " ".join(p for p in parts if p))
 
 
-class _Line:
-    """One direction of a text or regex rule: its line as far as it came."""
-    __slots__ = ("line", "pos", "cut")
-
-    def __init__(self) -> None:
-        self.line = ""
-        self.pos = 0       # where the next search begins: after the last match
-        self.cut = False   # the line's beginning was dropped (it is longer than LINE_MAX)
+def normalize(text: str) -> str:
+    """Every line end (CR LF, CR, LF) as LF."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def literal_spans(text: str) -> Callable[[str, int], Iterator[tuple[int, int]]]:
-    """The non-overlapping occurrences of `text` from a position on, by str.find (linear in
-    what is searched: CPython's fastsearch, with a pattern of at most PATTERN_MAX
-    characters)."""
-    n = len(text)
+class Segment(NamedTuple):
+    """Text of one direction that is searched now: complete lines (it ends with an LF), a
+    line that stopped growing (idle: its end counts as the line's end), or the stable part
+    of a line longer than LINE_MAX (`cut1`: it goes on). `cut0`: it begins inside a line
+    whose beginning was searched before; a match ending at or before `skip` was found
+    then. `marks`: (end offset, time ns) of the reads it came from, in order. `defer`: a
+    match ending in the last `defer` characters is left to the next segment, which begins
+    with them and more (a part of a long line: what goes on may change such a match), so
+    each match is counted once, by where it ends."""
+    text: str
+    cut0: bool
+    cut1: bool
+    skip: int
+    marks: tuple[tuple[int, int], ...]
+    defer: int = 0
 
-    def spans(subject: str, pos: int) -> Iterator[tuple[int, int]]:
-        i = subject.find(text, pos)
-        while i != -1:
-            yield i, i + n
-            i = subject.find(text, i + n)
-    return spans
+    @property
+    def last(self) -> int:
+        """Where a match counted in this segment ends at the latest."""
+        return len(self.text) - self.defer
+
+    def time_at(self, pos: int) -> int:
+        """When the traffic at `pos` came (time.time_ns() of its read)."""
+        at = bisect.bisect_right([end for end, _ts in self.marks], pos)
+        return self.marks[min(at, len(self.marks) - 1)][1] if self.marks else 0
+
+    def excerpt(self, start: int, end: int) -> str:
+        """The match's line (or the part of it in this segment) around it."""
+        lo = self.text.rfind("\n", 0, start) + 1
+        hi = self.text.find("\n", end)
+        hi = len(self.text) if hi < 0 else hi
+        return text_excerpt(self.text[lo:hi], start - lo, end - lo,
+                            before=self.cut0 and lo == 0,
+                            after=self.cut1 and hi == len(self.text))
 
 
-def regex_spans(regex: Any) -> Callable[[str, int], Iterator[tuple[int, int]]]:
-    """The matches of a compiled regular expression from a position on (no bound on what a
-    search may cost: run it in contentworker's process)."""
-    def spans(subject: str, pos: int) -> Iterator[tuple[int, int]]:
-        for m in regex.finditer(subject, pos):
-            yield m.start(), m.end()
-    return spans
+class Lines:
+    """One direction of a mapping's decoded traffic, cut into segments for the text and
+    regex rules (see the module docstring): a line is searched once it is complete (an
+    LF came), once it stopped growing (idle(), a tick without new traffic: a prompt), or,
+    while it grows past `window`, in parts (all but the last window - STEP characters,
+    which stay as the next part's beginning)."""
 
-
-class LineMatcher:
-    """A text or regular expression in the decoded traffic of the directions `sides` (see
-    the module docstring); `spans(subject, pos)` finds it (literal_spans, regex_spans).
-    feed() returns what it found, or None; `guard`: a context manager made for each search
-    (contentworker: its time limit)."""
-
-    def __init__(self, spans: Callable[[str, int], Iterator[tuple[int, int]]],
-                 sides: tuple[int, ...]) -> None:
-        self.spans = spans
-        self.sides = {d: _Line() for d in sides}
+    def __init__(self, window: int = LINE_MAX) -> None:
+        self.window = window
+        self.pending = ""            # the line so far (no LF in it)
+        self.marks: list[tuple[int, int]] = []
+        self.cut = False             # its beginning was dropped (a part was searched)
+        self.seen = 0                # characters of it searched already (idle, a part)
+        self.grew = False
 
     def reset(self) -> None:
-        for d in self.sides:
-            self.sides[d] = _Line()
+        self.__init__(self.window)   # type: ignore[misc]
 
-    def feed(self, direction: int, text: str,
-             guard: Optional[Callable[[], ContextManager[Any]]] = None) -> Optional[Hit]:
-        side = self.sides.get(direction)
-        if side is None or not text:
+    def _segment(self, n: int, cut1: bool, keep: int) -> Segment:
+        """pending[:n] as a segment; what is kept of pending from then on: pending[n -
+        keep:] (keep: the context a part of a long line leaves; the matches ending in its
+        second half are the next part's)."""
+        seg = Segment(self.pending[:n], self.cut, cut1, self.seen,
+                      tuple(self.marks[:bisect.bisect_left([e for e, _t in self.marks], n)
+                                       + 1]), keep // 2)
+        drop = n - keep
+        self.pending = self.pending[drop:]
+        self.marks = [(e - drop, t) for e, t in self.marks if e - drop > 0]
+        return seg
+
+    def feed(self, chunks: list[tuple[str, int]]) -> list[Segment]:
+        """The segments the new text (normalized: normalize) gives: (text, time ns) per
+        read."""
+        self.grew = False
+        parts, size = [self.pending], len(self.pending)
+        for text, ts in chunks:   # (joined once: a long batch of small reads stays linear)
+            if text:
+                parts.append(text)
+                size += len(text)
+                self.marks.append((size, ts))
+                self.grew = True
+        self.pending = "".join(parts)
+        out = []
+        k = self.pending.rfind("\n")
+        if k >= 0:
+            out.append(self._segment(k + 1, False, 0))
+            self.cut, self.seen = False, 0
+        if len(self.pending) > self.window:
+            keep = self.window - STEP
+            out.append(self._segment(len(self.pending), True, keep))
+            self.cut, self.seen = True, keep - keep // 2
+        return out
+
+    def idle(self) -> Optional[Segment]:
+        """The line so far, when it did not grow since the last look and has not all been
+        searched: its end counts as the line's end (a prompt). None else."""
+        if self.grew:
+            self.grew = False
             return None
-        first, count = "", 0
-        parts = _LINE_END.split(text)
-        for i, part in enumerate(parts):
-            for k in range(0, len(part), STEP):
-                side.line += part[k:k + STEP]
-                if len(side.line) > LINE_MAX:
-                    drop = len(side.line) - LINE_MAX
-                    side.line = side.line[drop:]
-                    side.pos = max(0, side.pos - drop)
-                    side.cut = True
-                with guard() if guard is not None else contextlib.nullcontext():
-                    excerpt, n = self._search(side)
-                if n:
-                    first = first or excerpt
-                    count += n
-            if i < len(parts) - 1:   # the line ended
-                side.line, side.pos, side.cut = "", 0, False
-        return Hit(first, count) if count else None
-
-    def _search(self, side: _Line) -> tuple[str, int]:
-        # a line whose beginning was dropped is searched behind a character that is no
-        # line start, so ^ doesn't match where it was cut
-        subject, offset = ("\0" + side.line, 1) if side.cut else (side.line, 0)
-        first, count = "", 0
-        for start, end in self.spans(subject, side.pos + offset):
-            start, end = start - offset, end - offset
-            if end == start:   # (an empty match: an edit refuses such an expression)
-                continue
-            count += 1
-            if not first:
-                first = text_excerpt(side.line, start, end)
-            side.pos = end
-        return first, count
+        if not self.pending or self.seen >= len(self.pending):
+            return None
+        seg = Segment(self.pending, self.cut, False, self.seen, tuple(self.marks))
+        self.seen = len(self.pending)
+        return seg
 
 
-class _Bytes:
-    __slots__ = ("tail", "free")
+class Found(NamedTuple):
+    """What a rule found in one look: how many matches, and the first `samples` of them
+    (time ns, excerpt), in order."""
+    total: int
+    samples: list[tuple[int, str]]
 
-    def __init__(self) -> None:
-        self.tail = b""    # the last bytes seen (the beginning of a match split over reads)
+
+def find_text(segs: list[Segment], pattern: str, samples: int) -> Found:
+    """A text rule in segments: str.count / str.find (C code: linear in the text for a
+    pattern of at most PATTERN_MAX characters), each occurrence once (none overlap; one
+    ending at or before a segment's `skip` was counted before, one ending after its `last`
+    is the next segment's)."""
+    count = 0
+    out: list[tuple[int, str]] = []
+    n = len(pattern)
+    for seg in segs:
+        text, last = seg.text, seg.last
+        new = text.count(pattern, 0, last)
+        if seg.skip:
+            new -= text.count(pattern, 0, seg.skip)
+        if new <= 0:
+            continue
+        count += new
+        i = text.find(pattern, max(0, seg.skip - n + 1), last)
+        while i != -1 and len(out) < samples:
+            if i + n > seg.skip:
+                out.append((seg.time_at(i), seg.excerpt(i, i + n)))
+            i = text.find(pattern, i + n, last)
+    return Found(count, out)
+
+
+class HexMatcher:
+    """Hex bytes in the raw traffic of one direction, by bytes.count / bytes.find (C code,
+    linear), also when they arrive split over reads (the last bytes are kept); each
+    occurrence once (they don't overlap)."""
+
+    def __init__(self, needle: bytes) -> None:
+        self.needle = needle
+        self.reset()
+
+    def reset(self) -> None:
+        self.tail = b""
         self.free = 0      # where in tail a match may begin: after the last one
 
-
-class BytesMatcher:
-    """Hex bytes in the raw traffic of the directions `sides`, by bytes.find (linear, as
-    literal_spans); each occurrence once (they don't overlap)."""
-
-    def __init__(self, needle: bytes, sides: tuple[int, ...]) -> None:
-        self.needle = needle
-        self.sides = {d: _Bytes() for d in sides}
-
-    def reset(self) -> None:
-        for d in self.sides:
-            self.sides[d] = _Bytes()
-
-    def feed(self, direction: int, data: bytes) -> Optional[Hit]:
-        side = self.sides.get(direction)
-        if side is None or not data:
-            return None
+    def feed(self, chunks: list[tuple[bytes, int]], samples: int) -> Found:
+        """(bytes, time ns) per read."""
+        data = b"".join(b for b, _t in chunks)
+        if not data:
+            return Found(0, [])
         n = len(self.needle)
-        buf = side.tail + data
-        start = max(side.free, len(side.tail) - (n - 1))
-        first, count, after = "", 0, start
-        i = buf.find(self.needle, start)
-        while i != -1:
-            count += 1
-            if not first:
-                first = hex_excerpt(buf, i, i + n)
+        buf = self.tail + data
+        marks, at = [], len(self.tail)
+        for b, ts in chunks:
+            at += len(b)
+            marks.append((at, ts))
+        start = max(self.free, len(self.tail) - (n - 1))
+        count = buf.count(self.needle, start)
+        out: list[tuple[int, str]] = []
+        after = start
+        i = buf.find(self.needle, start) if count else -1
+        while i != -1 and len(out) < samples:
+            k = bisect.bisect_right([e for e, _t in marks], i)
+            out.append((marks[min(k, len(marks) - 1)][1], hex_excerpt(buf, i, i + n)))
             after = i + n
             i = buf.find(self.needle, after)
+        if count > len(out):   # (the last occurrence's end: none may begin before it)
+            after = buf.rfind(self.needle) + n
         keep = buf[-max(n - 1, EXCERPT_CONTEXT):]
         cut = len(buf) - len(keep)
-        side.tail, side.free = keep, max(0, after - cut)
-        return Hit(first, count) if count else None
-
-
-def matcher(match: str, pattern: str, direction: str) -> Any:
-    """The matcher of a rule (its pattern checked: pattern_problem): text and hex for this
-    process, regex for contentworker's."""
-    sides = SIDES.get(direction, SIDES["from_device"])
-    if match == "hex":
-        return BytesMatcher(parse_hex(pattern), sides)
-    if match == "regex":
-        return LineMatcher(regex_spans(re.compile(pattern)), sides)
-    return LineMatcher(literal_spans(pattern), sides)
+        self.tail, self.free = keep, max(0, after - cut)
+        return Found(count, out)
 
 
 def decoder(encoding: str) -> Any:

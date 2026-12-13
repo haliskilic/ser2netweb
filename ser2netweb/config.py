@@ -1389,12 +1389,20 @@ def content_rule_warnings(rules: list[ContentRule]) -> list[str]:
     long (contentrules.regex_warning; in the UI's language): they are taken, and a search
     that does take longer than contentrules.LIMIT_S switches the rule off."""
     out = []
+    limit = f"{contentrules.LIMIT_S * 1000:g}"
     for i, rule in enumerate(rules):
         if rule.match == "regex" and isinstance(rule.pattern, str) and rule.enabled is True:
-            if warning := contentrules.regex_warning(rule.pattern):
+            took = contentrules.PROBED.get(rule.pattern, 0.0)   # (the edit's probe)
+            # (one over the limit is refused by the probe: the shape's warning then)
+            if contentrules.LIMIT_S * contentrules.WARN_PART < took < contentrules.LIMIT_S:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms, near the {1} ms a search may take: "
+                    "on a slower or busier machine the rule may be switched off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif warning := contentrules.regex_warning(rule.pattern):
                 out.append(content_rule_text(i, rule, warning + _(
                     " (if a search takes longer than {0} ms, the rule is switched off)").format(
-                        f"{contentrules.LIMIT_S * 1000:g}")))
+                        limit)))
     return out
 
 

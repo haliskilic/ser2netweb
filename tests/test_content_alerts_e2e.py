@@ -151,8 +151,8 @@ async def main():
         print("after a restart of the mapping (a new runner): still matched  OK")
 
         # a catastrophic regular expression (stored by hand: an edit refuses it) on a long
-        # line: the worker stops it, the rule is switched off, the bridge and the event loop
-        # go on, and the other rules keep matching
+        # line: the worker stops it (a strike each time, the third switches the rule off),
+        # the bridge and the event loop go on, and the other rules keep matching
         m.options.content_rules.insert(0, ContentRule(name="Bad", match="regex",
                                                       pattern="(a+)+$", min_interval_s=1))
         await asyncio.sleep(1.5)   # (CHECK_S, and the rules' interval)
@@ -160,10 +160,16 @@ async def main():
         await asyncio.sleep(0.2)
         lag = LoopLag()
         before = len(sent)
-        line = b"a" * 3000 + b"b\r\nALARM 8\r\n"
-        await asyncio.to_thread(device.write, line)
-        got = await asyncio.wait_for(reader.readexactly(len(line)), 5)
-        assert got == line, "the bridge passed the traffic on"
+        for k in (1, 2, 3):
+            line = b"a" * 3000 + b"b\r\nALARM " + str(7 + k).encode() + b"\r\n"
+            await asyncio.to_thread(device.write, line)
+            got = await asyncio.wait_for(reader.readexactly(len(line)), 5)
+            assert got == line, "the bridge passed the traffic on"
+            if k < 3:
+                assert await wait_for(lambda: sum(
+                    "content rule 1 (Bad): one search of a line took" in ln
+                    for ln in state.logs) >= k, 10), state.logs
+                assert m.options.content_rules[0].enabled is True
         assert await wait_for(lambda: m.options.content_rules[0].enabled is False, 10), \
             state.logs
         assert await wait_for(lambda: any(s[3]["rule"] == "Alarm" for s in sent[before:]),
@@ -172,9 +178,10 @@ async def main():
         assert worst < 0.25, f"the event loop was held up {worst:.2f} s"
         assert any(ln.startswith("[boiler] content rule 1 (Bad) was switched off: one search")
                    for ln in state.logs), state.logs
-        assert "one search took" in m.options.content_rules[0].disabled_reason
+        assert "one search of a line took" in m.options.content_rules[0].disabled_reason
         writer.close()
-        print(f"(a+)+$ on a 3000-character line: switched off by the worker, the TCP client "
+        print(f"(a+)+$ on a 3000-character line, three times: switched off by the worker, "
+              f"the TCP client "
               f"got the traffic, ALARM still matched, the event loop was held up "
               f"{worst * 1000:.0f} ms at most  OK")
     finally:

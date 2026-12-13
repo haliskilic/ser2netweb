@@ -914,17 +914,21 @@ _NOTES = {
                              "\"\" = its pattern.",
     ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
                               "syntax; refused when it doesn't compile, matches an empty text "
-                              "or takes more than 100 ms on a test text; a shape that can take "
-                              "very long, such as (a+)+ or .*a.*b, gets a `warnings` entry; it "
-                              "runs in a process of its own, and one whose search takes more "
-                              "than 100 ms of processor time is switched off); hex: bytes such as "
-                              "\"02 FF 10\". Text and regex are matched line by line (CR or LF "
-                              "ends a line; up to 4096 characters) in the mapping's "
+                              "or one search of a test text takes more than 100 ms; a shape "
+                              "that can take very long, such as (a+)+, or one whose test "
+                              "search came near 100 ms gets a `warnings` entry; it runs in a "
+                              "process of its own, one search reads at most 1024 characters, "
+                              "and a rule whose searches take more than 100 ms of processor "
+                              "time three times within 10 minutes is switched off); hex: "
+                              "bytes such as \"02 FF 10\". Text and regex are matched line by "
+                              "line (CR or LF ends a line; a line once it is complete or has "
+                              "stopped growing, such as a prompt) in the mapping's "
                               "console_encoding, hex in the raw bytes.",
     ("ContentRule", "disabled_reason"): "Why and when ser2netweb switched the rule off "
                                         "(enabled false; notification content_rule_off). "
                                         "Cleared when the rule is enabled again.",
-    ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes).",
+    ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes, written in "
+                                "at most 320 characters).",
     ("ContentRule", "direction"): "from_device: what the device sends; to_device: what is "
                                   "sent to it (a serialbridge mapping: what port A / port B "
                                   "sends); both.",
