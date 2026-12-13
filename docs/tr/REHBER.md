@@ -1853,6 +1853,18 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
 
 ## Önyükleyici ortamı
 
+> **Önizleme (3.6.0).** Çalışır ve sınanmıştır, yine de değişebilir. **Sınananlar:**
+> Debian'ın U-Boot 2019.07, 2021.01, 2023.01, 2024.01 ve 2025.01 sürümleri QEMU'da (CI'da:
+> okuma, üç yazma yöntemi, saveenv'in başarısı ve başarısızlığı, durdurmalar, bozuk bir
+> kayıtlı kopya) ve bir U-Boot benzetimi (hush ve basit ayrıştırıcı, ortam ve sürüm başına
+> saveenv yanıtları, Linux ve `fw_setenv`, özel profiller, meşgul kartlar, yer değiştirmiş
+> adaptörler). **Henüz sınanmayanlar:** gerçek kartlar ve üretici U-Boot'ları (başka
+> ortamlar, başka istemler ve yanıtlar). **Otomatik sıfırlama kapalıdır:** bir yönetici
+> ayarlayana kadar profilin sıfırlaması *yok*tur. Gördüklerinizi bildirin — işin dökümü
+> (Önyükleyici sayfasında *İşler*; gizli değerler `******` görünür), kart ve U-Boot sürümü —
+> bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
+> `bootloader-env` özelliği `preview` altında da listelenir.
+
 Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
 CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
 ya da REST API'den. [Konsol dizilerinin](#konsol-komutları-ve-diziler) üzerine kuruludur: her
@@ -1878,9 +1890,11 @@ parametresi yoktur. Seçenekleri karta nasıl
 ulaşılacağını ve nasıl yazılacağını söyler: yöntem, yöntem A için RAM adresi (varsayılan
 `${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, komut
 istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
-`setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16), sıfırlama (yok,
-kartın sıfırlama komutu, kutupluluğu ve süresiyle bir **DTR ya da RTS darbesi**, ya da bir
-**webhook** — açılıp kapatılabilen bir priz), otomatik açılış metni ve nasıl durdurulacağı
+`setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16), sıfırlama
+(**yok — varsayılan: hiçbir iş kartı sıfırlamaz**; ya da bir yöneticinin ayarladığı kartın
+sıfırlama komutu, kutupluluğu ve süresiyle bir **DTR ya da RTS darbesi**, ya da bir
+**webhook** — açılıp kapatılabilen bir priz; *Önce kartı sıfırla*, `reset: true` ve
+sıfırlamadan sonraki denetim bunlardan birini ister), otomatik açılış metni ve nasıl durdurulacağı
 (bir tuş ya da `AUTOBOOT_KEYED`'in durdurma metni) ve Linux çalıştıran bir kart için oturum
 açma ile `fw_printenv` / `fw_setenv` komutları. **Gizli alanlar** — otomatik açılışı durduran
 metin, Linux parolası, webhook'un URL'si ve başlık satırı — diğer parolalar gibi
@@ -1906,8 +1920,9 @@ gönderildiği gibi kaydeder.
    kesildikten sonra (bir geri alma bir şey yazmadan önce). **Yanıt vermeyen bir kart
    sıfırlanmaz:** birinin komutunu çalıştırıyor olabilir (`sf erase`, `mmc write` yalnızca
    Ctrl-C'yi yoklar), bu yüzden iş durur ("kart yanıt vermiyor"); ancak sıfırlaması istenmişse
-   (`reset: true`), kimse bağlı değilse ve 60 saniyedir — bitmiş bir oturumdan da — karta
-   kimse bir şey göndermemişse sıfırlar ve bunu sıfırlamadan önce söyler. İstemi yanıt veren
+   (`reset: true`), profilin bir sıfırlaması varsa, kimse bağlı değilse ve 60 saniyedir —
+   bitmiş bir oturumdan da, eşleme yeniden başlatılmadan önce de — karta kimse bir şey
+   göndermemişse sıfırlar ve bunu sıfırlamadan önce söyler. İstemi yanıt veren
    ama yöntem A ya da B seçildiği hâlde Linux çalıştıran bir kart profilin yoluyla sıfırlanır
    (bir okuma yalnızca istenirse; bir uygulama, kartı başka biri kullanmıyorsa ya da son 60
    saniyede ona bir şey göndermemişse, `reset: false` değilse); sonra otomatik açılış metni
@@ -1950,19 +1965,25 @@ gönderildiği gibi kaydeder.
    her kaydetme, hiçbir şey yazdırmayanlar da, başarısızlık döner). Yanıtı da U-Boot'un
    kaynaklarının her ortam ve sürüm için yazdırdığı gibi okunur (2018.03 ve sonrası OK ya da
    `Failed (n)` ile biter; eskileri ortamın kendi satırlarıyla — NOR flash'ın "Protected 1
-   sectors"ı, yedekli bir SPI flash'ın "Valid environment: 2"si, bir EEPROM için hiçbir şey;
-   "No MMC card found", "** Bad device" başarısızlıktır; bir NAND'ın "Skipping bad block"u
+   sectors"ı, yedekli bir SPI flash'ın "Valid environment: 2"si; "No MMC card found", "**
+   Bad device" başarısızlıktır — nonce geri gelse de; bir NAND'ın "Skipping bad block"u
    değildir). Basit ayrıştırıcıda (`&&` yok) yalnızca yanıt karar verir; bilinen bir başarı
    ya da başarısızlık olmayan bir yanıt kayıtlı ortamın **bilinmediği** anlamına gelir (asla
-   "kaydedildi" değil). Bir başarısızlık bir geri okumanın ardından bir kez daha denenir —
-   saveenv'in yanıtı U-Boot'un varsayılan ortamına düştüğünü söylüyorsa değil (başarısız bir
-   SPI flash yoklaması: o zaman asla kaydetmeyin, sıfırlayın). Kalıcı ortamı olmayan bir kart
+   "kaydedildi" değil) — "Saving Environment to …"dan sonra hiçbir şey gelmemesi de (bir
+   EEPROM, NVRAM ya da DataFlash başarısızlıkta da bir şey yazdırmaz). Bir başarısızlık,
+   bütün ortamın yeniden okunmasının (yalnızca profilinkiler değil, her değişken amaçlandığı
+   gibi mi) ardından bir kez daha denenir — saveenv'in yanıtı U-Boot'un varsayılan ortamına
+   düştüğünü söylüyorsa değil (başarısız bir SPI flash yoklaması: o zaman asla kaydetmeyin,
+   sıfırlayın), RAM'deki ortam değişmişse de değil. Kalıcı ortamı olmayan bir kart
    "uygulandı, kalıcı değil" gösterir. İstenirse **sıfırlayıp yeniden denetleme** (kayıtlı
    kopya bir sıfırlamadan sonra geri okunur; U-Boot o zaman "bad CRC" derse kayıtlı kopya
-   bozuktur). saveenv çalışırken gelen bir durdurma onu kesmez: yanıtı beklenir. Bir iş onu
-   beklerken eşleme yeniden başlatılmaz, bir sunucu durdurması (işleri durdurmadan önce, en
-   çok 30 saniye) bekler ve bir güncelleme çalışan her önyükleyici işini bekler (bağlantı
-   noktasını kapatmak DTR ve RTS'yi düşürür; buna göre kablolanmış bir kartı sıfırlar).
+   bozuktur). saveenv çalışırken gelen bir durdurma onu kesmez: yanıtı beklenir; satırı
+   daha yazılırken gelen bir durdurma satırı siler (Ctrl-U) ve geri alır — saveenv hiç
+   çalışmadı, hiçbir şey beklenmez. Bir iş onu beklerken eşleme yeniden başlatılmaz, bir
+   sunucu durdurması (işleri durdurmadan önce, en çok 30 saniye; kendi 20 saniyelik sınırı
+   bu bekleme kadar uzar) bekler ve bir güncelleme çalışan her önyükleyici işini bekler
+   (bağlantı noktasını kapatmak DTR ve RTS'yi düşürür; buna göre kablolanmış bir kartı
+   sıfırlar).
 
 **`saveenv`'den önce hiçbir şey kalıcı olmaz ve bir başarısızlık geri alınır:** bir iş
 kartın RAM'deki ortamını ilk kez değiştirmeden önce o eşlemedeki kart diskte
@@ -1978,13 +1999,27 @@ ya da elektriği kesilirse — işaret kalır, yeniden başlatmadan sonra da: ka
 kadar orada hiçbir iş `saveenv` çalıştırmaz — o değişiklikleri de kaydederdi —; işaret,
 kartı sıfırlayan bir işle (*Önce kartı sıfırla*, `"reset_first": true`), kart Linux
 çalışırken bulunduğunda ya da bir yönetici kartı sıfırladıktan sonra kaldırdığında gider.
+Bir işareti yalnızca **aynı kart** hakkındaki kanıt kaldırır: serial# ya da ethaddr'ı (ikisi
+de olmayan bir kart için eşlemesi). Başka bir kartın sıfırlanması, geri alınması ya da
+Linux'ta okunması — işaretli eşlemede ya da başka yerde — onu bırakır.
+
 `saveenv` gönderilmiş ve başarı bildirilmemişse (bir flash hatası, bir zaman aşımı, bir
-durdurma) iş kayıtlı ortamın **bilinmediğini** söyler: kartı sıfırlamayın ya da kapatmayın
-— RAM'deki ortamı doğrudur —, `saveenv`'i konsoldan çalıştırın (işaret, kaydedilene ya da
-bir yönetici kaldırana kadar kalır) ya da yedek anlık görüntüyü geri yükleyin.
-Tek ortam kopyası olan bir kartta `saveenv` *sırasında* elektrik kesilirse U-Boot varsayılan
+durdurma, hiçbir şey kanıtlamayan bir yanıt) kayıtlı ortam **bilinmez** ve doğru olduğu
+bilinen tek kopya kartın RAM'indedir. İş, o karttaki sonraki her iş ve her ret bunu söyler:
+**kartı sıfırlamayın ya da kapatmayın — bir okuma (pull) yapın ya da `saveenv`'i yineleyin**
+(yeniden uygulayın: önce geri okuma denetlenir; ya da konsoldan `saveenv`). Kaydedilene
+kadar hiçbir iş o kartı sıfırlamaz — ne önce sıfırlama, ne istenen bir sıfırlama, ne bir
+geri almanınki — biri kaybı kabul etmedikçe: *Bir sıfırlama, saveenv'in saklayamadan
+RAM'de bıraktığını kaybettirebilir*, `"ack_unsaved": true`. Kaydetmek (başarılı olan
+herhangi bir işin saveenv'i) işareti kaldırır; bir yönetici de kaldırabilir. Tek ortam
+kopyası olan bir kartta `saveenv` *sırasında* elektrik kesilirse U-Boot varsayılan
 ortamıyla açılır ("bad CRC"): yedek anlık görüntüyü geri yükleyin; yedekli (redundant)
 ortamlar güvenlidir.
+
+Ortamı hiç kaydedilmemiş **yeni bir kart** "bad CRC, using default environment" ile açılır
+— bozuk bir kopyayla aynı metin, bu yüzden iş orada durur. Yeni bir kart olduğunu bilen bir
+yönetici *Yeni kart*ı işaretler (`"new_board": true`): iş o zaman profili U-Boot'un
+varsayılan ortamının üzerine kaydeder (bir uyarı bunu söyler).
 
 **Karta ne ulaşır:** değişken adları harf, rakam ve `_ . : / + @ % , # -` karakterlerinden
 oluşur (`setenv`'in bayrak, `env import`'un yorum diye okuyacağı `-` ya da `#` ile başlamaz)
@@ -2424,8 +2459,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfer
 olarak dosyayı (ya da `file` parçalı bir multipart form: YMODEM için birden çok) alır, en
 fazla 64 MB; `POST /console/transfers/<iş kimliği>/cancel` onu iptal eder.
 
-**Önyükleyici ortamı** (API 1.10.0, özellik `bootloader-env`;
-[kullanıcı tarafı](#önyükleyici-ortamı)): operatör ya da yönetici token'ları veya
+**Önyükleyici ortamı** (API 1.10.0, özellik `bootloader-env` — bir **önizleme**: `GET
+/info` onu `"preview"` altında da listeler; [kullanıcı tarafı](#önyükleyici-ortamı)): operatör ya da yönetici token'ları veya
 `bootenv-apply` kapsamlı bir token. Profiller: `GET/POST /bootenv/profiles`,
 `GET/PUT/DELETE /bootenv/profiles/<ad>` (gizli alanlar REDACTED; REDACTED gönderen bir `PUT`
 onları korur; `POST`'ta `"text"` ya da `"from_snapshot"`; yöneticiler). Bir kart: `GET
@@ -2434,8 +2469,10 @@ onları korur; `POST`'ta `"text"` ya da `"from_snapshot"`; yöneticiler). Bir ka
 olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir değişken,
 `POST /mappings/<id>/bootenv/apply` bir profil (`{"profile", "values", "mode":
 merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
-"reset": true | false, "reset_first": true, "force": true, "ram_addr", "expect": {"serial#":
-...}}`), bir metin —
+"reset": true | false, "reset_first": true, "ack_unsaved": true, "new_board": true
+(yöneticiler), "force": true, "ram_addr", "expect": {"serial#": ...}}`; bir sıfırlama
+profilde ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra `ack_unsaved`
+olmadan yapılmaz), bir metin —
 `file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
 ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda bağlantı ayarları
 kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa

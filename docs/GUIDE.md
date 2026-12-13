@@ -1793,6 +1793,18 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
 
 ## Bootloader environment
 
+> **Preview (3.6.0).** It works and is tested, and may still change. **Tested:** Debian's
+> U-Boot 2019.07, 2021.01, 2023.01, 2024.01 and 2025.01 in QEMU (in CI: read, the three
+> write methods, saveenv's success and failure, stops, a damaged stored copy) and a U-Boot
+> simulator (hush and the simple parser, saveenv's answers per medium and version, Linux and
+> `fw_setenv`, custom profiles, busy boards, swapped adapters). **Not tested yet:** real
+> boards and vendor U-Boots (other media, other prompts and answers). **Automatic resets are
+> off:** a profile's reset is *none* until an admin sets one. Please report what you see —
+> the job's transcript (*Jobs* on the Bootloader page; secrets are shown as `******`), the
+> board and its U-Boot version — as an
+> [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
+> `bootloader-env` is also listed under `preview`.
+
 A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
 custom profile) is read, compared and written through its serial console, from the browser
 or the REST API. It builds on the [console sequences](#console-commands-and-sequences): every
@@ -1816,8 +1828,10 @@ backslash as `\\`: the latter needs the export format) or saved from a snapshot 
 for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
 protected variables, the prompt (learnt when empty), pauses per character and line, the echo
 check, the console's line limit (256) and word limit (16) for `setenv` lines, the reset
-(none, the board's reset command, a **DTR or RTS pulse** with its polarity and length, or a
-**webhook** — a switchable power outlet), the autoboot text and how it is stopped (a key,
+(**none — the default: no job resets the board**; or, set by an admin, the board's reset
+command, a **DTR or RTS pulse** with its polarity and length, or a **webhook** — a
+switchable power outlet; *Reset the board first*, `reset: true` and the check after a reset
+need one), the autoboot text and how it is stopped (a key,
 or the keyed stop string of `AUTOBOOT_KEYED`), and for a board that runs Linux the login and
 the `fw_printenv` / `fw_setenv` commands. **Secret fields** — the autoboot stop string, the
 Linux password, the webhook's URL and header line — are kept like the other passwords in
@@ -1842,9 +1856,10 @@ the bytes as they were sent.
    is dropped, not run) and after the job's own line was cut off (before a rollback types
    anything). **A board that does not answer is not reset:** it may be running someone's
    command (`sf erase`, `mmc write` poll only for Ctrl-C), so the job stops ("the board
-   does not answer"), unless it was asked to reset (`reset: true`), nobody is connected
-   and nobody sent the board anything for 60 seconds — also through a session that has
-   ended — and then it says so before it resets. A board whose prompt answers but runs
+   does not answer"), unless it was asked to reset (`reset: true`), the profile has a
+   reset, nobody is connected and nobody sent the board anything for 60 seconds — also
+   through a session that has ended, or before the mapping was restarted — and then it says
+   so before it resets. A board whose prompt answers but runs
    Linux while method A or B was chosen is reset the profile's way (a read only when asked
    to; an apply unless someone else uses the board or sent it something in the last 60
    seconds, or `reset` is false); then the autoboot text is caught, the stop key or string
@@ -1885,19 +1900,24 @@ the bytes as they were sent.
    returns failure, also those that print nothing). Its answer is read too, as U-Boot's
    sources print it for each medium and version (2018.03 and later end with OK or
    `Failed (n)`; older ones with the medium's own lines — NOR flash's "Protected 1
-   sectors", a redundant SPI flash's "Valid environment: 2", nothing for an EEPROM; "No MMC
-   card found", "** Bad device" are failures; a NAND's "Skipping bad block" is not). On the
-   simple parser (no `&&`) the answer alone decides, and one that is neither a known success
-   nor a failure means the stored environment is **unknown** (never "stored"). A failure is
-   tried once more after another read-back — not when saveenv's answer says U-Boot fell
-   back to its default environment (a failed SPI flash probe: then never save, reset).
+   sectors", a redundant SPI flash's "Valid environment: 2"; "No MMC card found", "** Bad
+   device" are failures — also when the nonce came back; a NAND's "Skipping bad block" is
+   not). On the simple parser (no `&&`) the answer alone decides, and one that is neither a
+   known success nor a failure means the stored environment is **unknown** (never
+   "stored") — so is nothing at all after "Saving Environment to …" (an EEPROM, NVRAM or
+   DataFlash prints nothing on failure either). A failure is tried once more after another
+   read-back of the whole environment (every variable as intended, not only the profile's)
+   — not when saveenv's answer says U-Boot fell back to its default environment (a failed
+   SPI flash probe: then never save, reset), nor when the RAM environment changed.
    A board without stored environment shows "applied, not persistent". Optionally **reset
    and check again** (the stored copy read back after a reset; when U-Boot then says "bad
    CRC", the stored copy is damaged). A stop while saveenv runs does not cut it off: its
-   answer is waited for. While a job waits for it, the mapping is not restarted, a server
-   stop waits (at most 30 seconds, before it stops the jobs) and an update waits for every
-   running bootloader job (closing the port drops DTR and RTS, which reset a board wired for
-   it).
+   answer is waited for; a stop while its line is still being typed clears the line
+   (Ctrl-U) and rolls back — saveenv never ran, nothing is waited for. While a job waits for
+   it, the mapping is not restarted, a server stop waits (at most 30 seconds, before it
+   stops the jobs; its own 20-second limit grows by that wait) and an update waits for
+   every running bootloader job (closing the port drops DTR and RTS, which reset a board
+   wired for it).
 
 **Nothing is stored before `saveenv`, and a failure is rolled back:** before a job first
 changes the board's RAM environment, the board on that mapping is marked on disk as having
@@ -1912,12 +1932,26 @@ When that can't be done — or ser2netweb stops, crashes or loses power in the m
 mark stays, also across a restart: no job runs `saveenv` there — it would store those
 changes too — until a job reset the board (*Reset the board first*, `"reset_first":
 true`), the board was found running Linux, or an admin clears the mark after resetting it.
-When `saveenv` was sent and did not report success (a flash error, a timeout, a stop), the
-job says the stored environment is **unknown**: do not reset or power off the board — its
-RAM environment is right — run `saveenv` at the console (the mark stays until it is stored
-or an admin clears it), or restore the backup snapshot. A power cut *during* `saveenv` on a board with a single environment copy makes
-U-Boot start with its default environment ("bad CRC"): restore the backup snapshot;
+Only evidence about **the same board** clears a mark: its serial# or ethaddr (or, for a
+board that has neither, its mapping). A reset, a rollback or a Linux read of another board
+— on the marked mapping or elsewhere — leaves it.
+
+When `saveenv` was sent and did not report success (a flash error, a timeout, a stop, an
+answer that proves nothing), the stored environment is **unknown** and the board's RAM
+holds the only copy known to be right. The job, every later job on that board and every
+refusal say so: **do not reset or power off the board — run a pull, or retry `saveenv`**
+(apply again: the read-back is checked first; or `saveenv` at the console). Until it is
+stored, no job resets that board — not a reset first, not one asked for, not a rollback's —
+unless someone acknowledges the loss: *A reset may lose what saveenv left unstored in RAM*,
+`"ack_unsaved": true`. Storing it (any job's saveenv that succeeds) clears the mark; so
+does an admin's. A power cut *during* `saveenv` on a board with a single environment copy
+makes U-Boot start with its default environment ("bad CRC"): restore the backup snapshot;
 redundant environments are safe.
+
+**A new board** whose environment was never saved starts with "bad CRC, using default
+environment" — the same text as a damaged copy, so a job stops there. An admin who knows it
+is a new board ticks *New board* (`"new_board": true`): the job then stores the profile over
+U-Boot's default environment (a warning says so).
 
 **What reaches the board:** variable names are letters, digits and `_ . : / + @ % , # -`
 (not starting with `-` or `#`, which `setenv` reads as a flag and `env import` as a
@@ -2331,8 +2365,8 @@ curl -H "Authorization: Bearer $TOKEN" "http://HOST:8080/api/v1/console/transfer
 the body (or a multipart form with `file` parts: several for YMODEM), 64 MB at most;
 `POST /console/transfers/<job id>/cancel` cancels it.
 
-**Bootloader environment** (API 1.10.0, feature `bootloader-env`;
-[the user side](#bootloader-environment)): operator or admin tokens, or one with the scope
+**Bootloader environment** (API 1.10.0, feature `bootloader-env` — a **preview**: `GET
+/info` lists it under `"preview"` too; [the user side](#bootloader-environment)): operator or admin tokens, or one with the scope
 `bootenv-apply`. Profiles: `GET/POST /bootenv/profiles`, `GET/PUT/DELETE
 /bootenv/profiles/<name>` (credentials REDACTED; a `PUT` that sends REDACTED keeps them;
 `POST` with `"text"` or `"from_snapshot"`; admins). A board: `GET
@@ -2342,7 +2376,9 @@ that is no strict name answers 400; the pages read with `POST .../vars/<name>/re
 variable,
 `POST /mappings/<id>/bootenv/apply` a profile (`{"profile", "values", "mode": merge | exact |
 factory, "method": auto | A | B | C, "verify": "reboot", "save": false, "reset": true |
-false, "reset_first": true, "force": true, "ram_addr", "expect": {"serial#": ...}}`), a
+false, "reset_first": true, "ack_unsaved": true, "new_board": true (admins), "force": true,
+"ram_addr", "expect": {"serial#": ...}}`; a reset needs one set in the profile, and none
+is made after an unknown `saveenv` without `ack_unsaved`), a
 text — a multipart form with
 `file` and the same fields, a `text/plain` body with them in the query, or `"text"` in
 JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose connection settings are used,

@@ -66,7 +66,7 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   only). The rules are mapping settings, live until saved as default. REST API
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
-- **Bootloader environment management for U-Boot and other bootloaders** (#201,
+- **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
   [guide](docs/GUIDE.md#bootloader-environment)): from a mapping's console (*Bootloader…*)
   and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the
   board's identity), compared with a profile, another snapshot or the mapping's **default
@@ -97,8 +97,12 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   default; exact / factory mode, profiles and defaults are an admin's, and a new API token
   scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in every
   mode and reach nothing else. Profiles' secret fields (the stop string, the Linux password,
-  the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env`; tested
-  against a U-Boot simulator and, in CI, Debian's U-Boot 2019.07–2025.01 in QEMU.
+  the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env` (listed
+  under `preview` in `GET /api/v1/info`); tested against a U-Boot simulator and, in CI,
+  Debian's U-Boot 2019.07–2025.01 in QEMU — real boards and vendor U-Boots not yet, so it
+  ships as a preview (marked on its pages) and automatic board resets are off until an
+  admin sets a profile's reset. After a `saveenv` that did not report success no job resets
+  the board until it is stored or someone acknowledges the loss of its RAM copy.
 
 ### Fixed
 - **Standalone builds: loading a CAN database no longer unpacks the whole program again.**
