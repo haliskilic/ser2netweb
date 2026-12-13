@@ -1722,30 +1722,43 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   fazla 320).
 - **Nasıl eşleşir:** metin ve düzenli ifadeler, eşlemenin *Konsol metin kodlaması* ile
   çözülen trafikte (çözülemeyen baytlar `�` olarak okunur) satır satır eşleştirilir: bir CR
-  ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur. Bir satır
-  tamamlandığında aranır: satır sonu geldiğinde ya da büyümesi durduğunda (saniyenin onda
-  biri kadar yeni trafik gelmezse: satır sonu olmayan bir istem, `login:` gibi, böyle
-  bulunur). Bir satır hâlâ gelirken asla aranmaz; yani `OK$`, `status OK, but degraded`
-  satırının `status OK` kısmıyla eşleşmez ve `TEMP=(\d+)` `TEMP=1` değil `TEMP=123`
-  bildirir; her eşleşme bir kez bildirilir. 4096 karakteri aşan bir satır gelirken parça
-  parça aranır. Bir düzenli ifade bir aramada en fazla 1024 karakter okur: daha uzun bir
-  satır 512 karakter arayla 1024 karakterlik pencerelerde aranır, böylece 512 karaktere
-  kadar bir eşleşme satırın her yerinde bulunur. Hex baytlar ham baytlarda eşleştirilir, her
-  geçişi bir kez. Birkaç okumaya bölünerek gelen bir desen de bulunur. Eşleştirme kendi iş
-  parçacığında çalışır ve gelenleri saniyede en fazla on kez okur; metin ve hex kuralları
-  her toplu işi Python'un metin aramasının C koduyla arar (uzunluğu sınırlı bir desen için
-  trafikle orantılı), böylece iş parçacığı ser2netweb'in geri kalanına işlemcideki payını
-  bırakır (testlerde 1 MB'lık bir birikim üzerindeki 20 metin kuralı olay döngüsünün ağ
-  gidiş-dönüşlerini %10'dan az yavaşlattı). Yetişemezse (bir eşleme için 1 MB'tan fazlası
-  beklerse) gerisi atlanır, eşlemenin log'u kaç baytın bakılmadan geçtiğini söyler ve o
-  boşluğun iki yanındaki baytlardan eşleşme çıkmaz.
+  ya da LF satırı bitirir, yani `^` ve `$` bir satırın başı ve sonudur ve hiçbir eşleşme iki
+  satıra yayılmaz. Bir satır tamamlandığında, yani satır sonu geldiğinde aranır. Cihazın
+  gönderdikleri ayrıca bir saniye yeni trafik gelmezse de aranır (satır sonu olmayan bir
+  istem, `login:` gibi, böyle bulunur); cihaza gönderilenler yalnızca satır sonunda (yazılan
+  bir komut Enter ile etkili olur, yani yazarken verilen bir ara satır sonu değildir;
+  seriden seriye bir köprüde iki port da cihazdır). Bir satır hâlâ gelirken asla aranmaz;
+  yani `OK$`, `status OK, but degraded` satırının `status OK` kısmıyla eşleşmez ve
+  `TEMP=(\d+)` `TEMP=1` değil `TEMP=123` bildirir. Cihazın ortasında bir saniyeden uzun
+  duraklayan bir satırı duraklamada aranır: duraklamaya kadar uzanan bir eşleşme o zaman
+  sayılır (alıntısı satırı duraklamaya kadar gösterir) ve satır sürünce yeniden sayılmaz;
+  her geçiş bir kez sayılır. 4096 karakteri aşan bir satır gelirken parça parça aranır. Bir
+  düzenli ifade bir aramada en fazla 1024 karakter okur: daha uzun bir satır 512 karakter
+  arayla 1024 karakterlik pencerelerde aranır, her pencere satırın çevresindeki birkaç
+  karakteri de görür (böylece `\b` ve geriye bakış pencere kenarında da çalışır) ve 512
+  karaktere kadar bir eşleşme satırın her yerinde bulunur. Hex baytlar ham baytlarda
+  eşleştirilir, her geçişi bir kez. Birkaç okumaya bölünerek gelen bir desen de bulunur.
+  Eşleştirme kendi iş parçacığında çalışır ve gelenleri saniyede en fazla on kez okur; metin
+  ve hex kuralları her toplu işi Python'un metin aramasının C koduyla arar (uzunluğu sınırlı
+  bir desen için trafikle orantılı), böylece iş parçacığı ser2netweb'in geri kalanına
+  işlemcideki payını bırakır (testlerde 1 MB'lık bir birikim üzerindeki 20 metin kuralı olay
+  döngüsünün ağ gidiş-dönüşlerini olağan sürelerinin yaklaşık 1,5 katı içinde tuttu).
+  Yetişemezse (bir eşleme için 1 MB'tan fazlası beklerse) gerisi atlanır, eşlemenin log'u
+  kaç baytın bakılmadan geçtiğini söyler ve o boşluğun iki yanındaki baytlardan eşleşme
+  çıkmaz (cihazın yarım kalan satırı önce aranır).
 - **Düzenli ifadeler kendi süreçlerinde çalışır:** Python'un düzenli ifadelerinin süre sınırı
   yoktur ve biri satırla hiç orantısız uzun sürebilir. Bu yüzden ser2netweb'in, bir
-  eşlemenin düzenli ifade kuralı olduğu sürece başlattığı ayrı bir süreçte, her eşlemenin
-  trafiğiyle toplu olarak beslenerek çalışırlar; oradaki her arama (bir satır ya da onun
-  1024 karakteri) 100 ms işlemci süresi alabilir. Daha uzun süren bir arama durdurulur,
-  eşlemenin log'u bunu söyler ve o toplu işin geri kalanı o kural için aranmaz. Aramaları 10
-  dakika içinde üç kez daha uzun süren bir kural **kapatılır**: eşlemede devre dışı olarak
+  eşlemenin düzenli ifade kuralı olduğu sürece başlattığı ayrı bir süreçte çalışırlar;
+  süreci kendi iş parçacığı parça parça besler, eşlemeler sırayla: bir eşlemenin
+  birikimindeki yavaş bir ifade ne metin ve hex kurallarını ne de, bir parçadan fazla,
+  diğer eşlemelerin düzenli ifadelerini bekletir (bir eşlemenin düzenli ifadelerini 1 MB'tan
+  fazlası beklerse o kısım onlarca aranmaz ve log'u ne kadar olduğunu söyler). Oradaki her
+  arama (1024 karaktere kadar satırlar birlikte ya da daha uzun bir satırın 1024 karakteri)
+  100 ms işlemci süresi alabilir. Daha uzun süren bir arama durdurulur ve satırları atlanır,
+  kuralın diğer satırları aranır ve eşlemenin log'u bunu söyler; bir toplu işte böyle üç
+  aramadan sonra toplu işin geri kalanı o kural için aranmaz (log ne kadar olduğunu söyler).
+  Böyle bir arama olan toplu iş bir ihlaldir; 10 dakika içinde üç ihlali olan bir kural
+  **kapatılır**: eşlemede devre dışı olarak
   yazılır (canlıda ve `config.json`'daki varsayılanında, yani yeniden başlatmadan sonra da
   kapalı kalır), ne zaman ve neden kapatıldığıyla birlikte (`disabled_reason`, formda
   gösterilir: *ser2netweb tarafından kapatıldı: …*); eşlemenin log'u bunu söyler ve
@@ -1755,17 +1768,23 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   ya da uyku kipine geçmiş bir makinenin beklettiği süreç kuralın suçu değildir (toplu işi
   yeni bir süreçte bir kez daha denenir, sonra atlanır ve log bunu söyler). Böyle bir
   zamanlayıcının olmadığı yerde (Windows) 5 saniye boyunca yanıt vermeyen bir arama süreci
-  sonlandırır; kural yeni bir süreçte bir kez daha denenir ve yine takılırsa bu üç kezden
-  biri sayılır. Toplu işin diğer kuralları yeni bir süreçte çalışır ve içindekini bulur.
+  sonlandırır; kural yeni bir süreçte bir kez daha denenir ve süreç işlemciyi meşgul ederken
+  yine takılırsa bu üç kezden biri sayılır (makinenin beklettiği bir süreç yukarıdaki gibi
+  atlanır). Toplu işin diğer kuralları yeni bir süreçte, başlaması ne kadar sürerse
+  beklenerek, çalışır ve içindekini bulur.
   Her iki durumda da diğer kurallar, veri ve web arayüzü devam eder. Düzenli ifade kuralı
   kalmadığında (ya da ser2netweb durduğunda) süreç kendiliğinden kapanır; standalone bir
   sürümün süreci programın açtığı dosyalardan çalışır, onları yeniden açmaz. İfadesi düzeltilen
   kuralı yeniden açın (*Açık*'ı işaretleyin). Bir kural kaydedilirken (form, REST API, bir
-  küme düğümünün düzenlemesi) her yeni düzenli ifade önce kendi işçisinde 1024 karakterlik
-  (bir aramanın en fazla okuduğu) deneme metinleri üzerinde çalıştırılır: orada araması
-  100 ms'den uzun süren ifade **reddedilir** (hemen kapatılırdı); derlenmeyen ya da boş
-  metinle eşleşen ifade de (her satırla eşleşirdi); orada 25 ms'den uzun süren için uyarılır
-  (daha yavaş ya da daha yoğun bir makinede sınıra yaklaşabilir). Uzun sürdüğü bilinen
+  küme düğümünün düzenlemesi) yeni (ya da değişmiş ya da yeniden açılmış) her düzenli ifade
+  önce kendi işçisinde 1024 karakterlik (bir aramanın en fazla okuduğu) deneme metinleri
+  üzerinde çalıştırılır: orada bir araması iki kez bir saniyeden uzun süren ifade
+  **reddedilir** (sınırın on katı: hemen kapatılırdı); derlenmeyen ya da boş metinle eşleşen
+  ifade de (her satırla eşleşirdi). Orada 100 ms'den ya da 25 ms'den uzun süren için uyarılır
+  (deneme metni gibi bir trafik onu kapatır ya da daha yavaş veya daha yoğun bir makinede
+  kapatabilir). Bu süreler bu makinenindir: aynı desen bir Raspberry Pi'de bir PC'dekinin
+  birkaç katı sürer. Saklı bir kural yeniden denenmez, yani başka bir şeyin düzenlenmesini
+  bekletmez. Uzun sürdüğü bilinen
   biçimler için **uyarılır** ama kabul edilir (kaydın
   bildirimi, REST yanıtının `warnings` alanı): içinde tekrar olan tekrarlı bir grup
   (`(a+)+`, `(\w+\s)*`: `[\w\s]+` yazın), bir tekrarın içinde aynı biçimde başlayabilen
@@ -1774,10 +1793,15 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
   gerekmez), bir geri başvuru (`\1`).
 - **Ne sıklıkla:** bir kural aralığı başına en fazla bir kez bildirir; aradaki eşleşmeler
   sayılır ve sonraki bildirim kaç tane olduğunu söyler (`more_matches`). İçerik
-  bildirimlerinin kendi kuyruğu ve kendi sınırı vardır, dakikada 10 (diğer olaylar kendi
-  sınırlarını korur, dakikada 20): kaç kural eşleşirse eşleşsin, kaybolan bir cihaz ya da
-  kopan bir bağlantı onlar yüzünden ne bekler ne atlanır. Bir sınır yüzünden atlanan bildirim
-  tekrar aralığı için gönderilmiş sayılmaz.
+  bildirimlerinin kendi kuyruğu ve kendi sınırı vardır, düğüm için dakikada 10, adilce
+  paylaşılır: bir kural dakikada en fazla 3 gönderir ve son 10 dakikada bildirim göndermiş
+  kurallar 10'un 6'sını paylaşır; böylece seyrek eşleşen bir kural (bir `PANIC` kuralı), kaç
+  geveze kural eşleşirse eşleşsin yer bulur. Sınırın beklettiği (eşlemenin log'u bunu bir
+  kural için dakikada en fazla bir kez söyler) ya da kuyruğa alınamayan bir bildirim kuralın
+  aralığını başlatmaz: eşleşmeleri sonraki bildiriminde sayılır. Diğer olaylar kendi
+  sınırlarını korur, dakikada 20, ve *İçerik kuralı kapatıldı* onlarla gider: kaç kural
+  eşleşirse eşleşsin, kaybolan bir cihaz, kopan bir bağlantı ya da kapatılan bir kural onlar
+  yüzünden ne bekler ne atlanır.
 - **Ne gönderilir:** başlık *ser2netweb `<düğüm>`: `<eşleme>` — trafik içeriği eşleşti*; metin
   kuralı, türünü, yönü, zamanı (milisaniyesiyle) ve alıntıyı verir — eşleşmenin çevresindeki
   satır (en fazla 200 karakter, kesildiği yerde `…`; kontrol karakterleri `\x1b` gibi) ya da
