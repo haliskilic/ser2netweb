@@ -6,7 +6,8 @@
     and Linux with the formula's Python (also the optional ones, and what they need by their
     metadata), at the lock's versions, with a sha256 the lock records; cryptography (and
     cffi / pycparser, which it brings) is the Homebrew formula's, a depends_on; nothing
-    Windows- or Python-3.10-only, nor the CAN buses' python-can / cantools (LEFT_OUT);
+    Windows- or Python-3.10-only, nor the CAN buses' python-can / cantools or the archive
+    destinations' asyncssh / smbprotocol (LEFT_OUT);
   * it refuses what it can't vouch for: a dependency the lock doesn't pin or pins at a
     version outside the requirement, an sdist whose sha256 the lock doesn't record, a
     pre-release tag, a tarball of another version;
@@ -228,9 +229,11 @@ def test_formula():
     assert f'    assert_equal "ser2netweb {tag[1:]}", shell_output("#{{bin}}/ser2netweb --version").strip\n' \
         in text
     assert '    assert_match "Build: Homebrew formula", about\n' in text, "this version knows it"
-    # every component in --about but the ones it leaves out (the CAN buses'), as cli.py names them
+    # every component in --about but the ones it leaves out (the CAN buses', the archive
+    # destinations'), as cli.py names them
     assert "    refute_match(/failed to import/, about)\n" in text
-    assert "    refute_match(/^  (?!(?:python-can|cantools) )\\S+ +not installed/, about)\n" \
+    assert ("    refute_match(/^  (?!(?:python-can|cantools|asyncssh|bcrypt|smbprotocol) )"
+            "\\S+ +not installed/, about)\n") \
         in text
     assert set(mf.ABOUT_NAMES) <= mf.LEFT_OUT
     about = re.findall(r'\("([\w-]+)", "[\w.]+"\)', _text("ser2netweb/cli.py").split(

@@ -661,7 +661,9 @@ def print_about() -> int:
                   ("starlette", "starlette"), ("uvicorn", "uvicorn"), ("anyio", "anyio"),
                   ("psutil", "psutil"), ("paho-mqtt", "paho.mqtt"), ("ldap3", "ldap3"), ("pyasn1", "pyasn1"),
                   ("authlib", "authlib"), ("cryptography", "cryptography"),
-                  ("python-can", "can"), ("cantools", "cantools"))
+                  ("python-can", "can"), ("cantools", "cantools"),
+                  # the archive destinations' (SFTP; bcrypt: its keys with a passphrase; SMB)
+                  ("asyncssh", "asyncssh"), ("bcrypt", "bcrypt"), ("smbprotocol", "smbprotocol"))
     width = max(len(dist) for dist, _module in components)
     for dist, module in components:
         mod, problem = optional.load(module, dist, module)
