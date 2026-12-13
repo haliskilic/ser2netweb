@@ -151,6 +151,9 @@
         {% endif %}
         </div>
         {% endif %}
+        {#- (3.6.0) its traffic history, read through this node: a signed-in user of any
+            role (a node before 3.6.0: its page says what it needs) #}
+        {% if not n.self and n.online and n.id and not peers_hidden %}<a class="btn sm" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" href="{{ base }}/history/nodes/{{ n.id|urlencode }}/m-{{ m.id|urlencode }}">{{ _("History") }}</a>{% endif %}
       </td>
     </tr>
     {% endfor %}

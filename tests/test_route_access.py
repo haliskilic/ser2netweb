@@ -20,8 +20,8 @@ made from another site:
                         make, refused by its handler) / no token at all (token-none: a
                         change only an admin's web session makes, under /api/...: the
                         traffic history's sizes and deletions, its archive destinations'
-                        changes, tests and uploads; refused by its handler for every token,
-                        an admin's too); never a session cookie
+                        changes, tests and uploads, a token's scopes; refused by its
+                        handler for every token, an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -117,6 +117,7 @@ ROUTES = {
     ("POST", "/settings/api-token/revoke"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens/revoke"): (ADMIN, FORM),
+    ("POST", "/settings/api-tokens/scopes"): (ADMIN, FORM),  # a token's scopes (3.6.0)
     # an account's own access tokens (an admin also revokes the others')
     ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
@@ -228,6 +229,19 @@ ROUTES = {
     ("GET", "/api/v1/jobs"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/jobs/{jid}"): (TOKEN_READ, NONE),
     ("DELETE", "/api/v1/jobs/{jid}"): (TOKEN_WRITE, NONE),
+    # this node's tokens with scopes, their scopes changed in place (an admin's token)
+    ("GET", "/api/v1/scoped-tokens"): (TOKEN_ADMIN_READ, NONE),
+    ("PATCH", "/api/v1/scoped-tokens/{tid}"): (TOKEN_NONE, NONE),   # (credentials: a session)
+    # ---- routes/history_nodes.py: the traffic history of every node through this one
+    #      (each node's rules and the token's role decide what of it, by the handler)
+    ("GET", "/api/v1/history/overview"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/search"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/sessions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/events"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/export"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/verify"): (TOKEN_READ, NONE),
     # ---- routes/history.py: the traffic history in the REST API (the traffic itself for
     #      operator and admin tokens and the scope History: read, by the handler); its
     #      sizes and deletions: an admin's web session only, no token
@@ -620,6 +634,20 @@ ROUTES = {
     # a Fleet updates page's Check now and Approve (3.5.0; signed only, the same way)
     ("POST", "/api/cluster/update/check"): (CLUSTER_KEY, NONE),
     ("POST", "/api/cluster/update/approve"): (CLUSTER_KEY, NONE),
+    # the traffic history read through another node (3.6.0; signed only)
+    ("POST", "/api/cluster/history"): (CLUSTER_KEY, NONE),
+    # ---- routes/history_nodes.py: every node's history through this one, the overview and
+    #      the session search (open-access visitors: this node only, by the handler)
+    ("GET", "/history"): (VIEWER, NONE),
+    ("GET", "/history/nodes/{node}/{key}"): (VIEWER, NONE),
+    ("GET", "/api/history/overview"): (VIEWER, NONE),
+    ("GET", "/api/history/search"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/sessions"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/events"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/export"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/verify"): (VIEWER, NONE),
     # ---- routes/history.py: a line's History tab (the traffic itself for operators and
     #      admins, by the handler), its own page, a mapping's panel; sizes and deletions
     #      for admins
@@ -660,6 +688,7 @@ ROUTES = {
     ("POST", "/api/fleet/remove"): (ADMIN, HEADER),
     ("POST", "/api/fleet/confirm"): (ADMIN, HEADER),
     ("POST", "/api/fleet/scan"): (ADMIN, HEADER),
+    ("PATCH", "/api/scoped-tokens/{tid}"): (ADMIN, HEADER),   # a token's scopes (3.6.0)
     ("GET", "/api/cluster/rollout"): (ADMIN, NONE),        # (its handler checks the CSRF header)
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
@@ -702,7 +731,8 @@ CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
                       "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
                       "/api/cluster/update", "/api/cluster/update/install",
-                      "/api/cluster/update/check", "/api/cluster/update/approve"}
+                      "/api/cluster/update/check", "/api/cluster/update/approve",
+                      "/api/cluster/history"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
 
@@ -844,7 +874,7 @@ PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-u
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
           "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
           "jid": "0000000000000000", "id": "00000000000000ff", "iid": "0000000000000000",
-          "sid": "000000000000"}
+          "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000"}
 
 
 def probe_path(method: str, path: str) -> str:

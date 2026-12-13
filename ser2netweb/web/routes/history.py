@@ -28,11 +28,12 @@ of a line ends the older one, and a page whose client went away ends too. Reads 
 run in the history's own few threads (never on the event loop, never in the default pool), at
 most USER_READS / USER_DOWNLOADS per user and ALL_READS / ALL_DOWNLOADS for everybody (else
 429), DOWNLOADS_RESERVED of the downloads' places for operators and admins only, a viewer's
-session lists in places of their own (USER_LISTS / ALL_LISTS). Reading never seals the block a
-line is collecting; a download does at most once in FLUSH_EVERY_S. A download that can't be
-made whole breaks off (GuardMiddleware lets the error end the connection), so does one whose
-client takes less than SLOW_RATE for SLOW_WINDOW_S, and one whose client went away stops at
-the next block."""
+session lists in places of their own (USER_LISTS / ALL_LISTS), all the calls of one History:
+read token together TOKEN_USERS times one user's places, under half of everybody's (acting()).
+Reading never seals the block a line is collecting; a download does at most once in
+FLUSH_EVERY_S. A download that can't be made whole breaks off (GuardMiddleware lets the error
+end the connection), so does one whose client takes less than SLOW_RATE for SLOW_WINDOW_S, and
+one whose client went away stops at the next block."""
 from __future__ import annotations
 
 import asyncio
@@ -43,8 +44,10 @@ import threading
 import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
+import urllib.parse
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
+from typing import (TYPE_CHECKING, Any, AsyncIterator, Awaitable, Callable, Iterator, NamedTuple,
+                    Optional)
 
 from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
@@ -59,7 +62,7 @@ from ...history.reader import PAGE_MAX, SCAN_BUDGET_S, _Scan
 from ...history.segment import read_manifest
 from ...i18n import _
 from ... import storage
-from .common import Ctx, client_ip, current_user
+from .common import Ctx, client_ip, current_user, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -87,6 +90,11 @@ SLOW_WINDOW_S = 60.0      # ... for this long (the time spent waiting on it) is 
 SLOT_WAIT_S = 3.0         # how long a call waits for a place before it answers 429
 PAGE_BYTES = 8 * 1024 * 1024   # an events page's answer at most, about (then cut: "next")
 FLUSH_EVERY_S = 5.0       # a download writes the block its line collects at most this often
+# (3.6.0) who reads through another node that holds a token for this one (its History
+# overview, routes/history_nodes.py): "<node>/<user>", percent-encoded - that node's claim,
+# recorded with a download as such (the token is what this node checks)
+ACTING_HEADER = "X-Ser2net-Acting-User"
+ACTING_MAX = 160
 _BOOL = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": False,
          "no": False, "off": False, "": False}
 
@@ -96,13 +104,14 @@ _BOOL = {"1": True, "true": True, "yes": True, "on": True, "0": False, "false": 
 class Who:
     """Who calls: `user` (an account, a token's audit name), `role`, `label` (the audit
     log's name for the call), `ip`, `rest` (the REST API, else the web UI), `scope` (a
-    token's scope, "" for none)."""
+    token's scope, "" for none), `scopes` (all of a token's scopes, 3.6.0)."""
     user: str
     role: str
     label: str
     ip: str
     rest: bool
     scope: str = ""
+    scopes: tuple[str, ...] = ()
 
     @property
     def rank(self) -> int:
@@ -111,7 +120,8 @@ class Who:
     @property
     def content(self) -> bool:
         """May it see the traffic itself (and search it, and download it)?"""
-        return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read"
+        return self.rank >= ROLE_RANK["operator"] or self.scope == "history-read" \
+            or "history-read" in self.scopes
 
     @property
     def admin_session(self) -> bool:
@@ -127,7 +137,8 @@ def who_of_token(request: Request) -> Who:
     if token is None:   # (no token: the gate let nothing through)
         return Who("api-token", "viewer", "api-token", ip, True)
     user = token.user if isinstance(token, PersonalToken) else token.audit_label
-    return Who(user, token.role, token.audit_label, ip, True, auth.token_scope(token))
+    return Who(user, token.role, token.audit_label, ip, True, auth.token_scope(token),
+               auth.token_scopes(token))
 
 
 def who_of_session(request: Request) -> Optional[Who]:
@@ -137,6 +148,45 @@ def who_of_session(request: Request) -> Optional[Who]:
     name = u.username if u.source != "anonymous" else f"(no login) {client_ip(request)}"
     label = u.username if u.source != "anonymous" else "(no login)"
     return Who(name, u.role, label, client_ip(request), False)
+
+
+def claimed_actor(request: Request, who: Who) -> str:
+    """The user another node says it reads for (ACTING_HEADER), made safe for the audit log
+    (plain_text: no control or format characters, at most ACTING_MAX); "" when it names none
+    or the caller is not another node's history token (a REST call with the scope History:
+    read, the only kind another node reads this history with)."""
+    if not (who.rest and ("history-read" in who.scopes or who.scope == "history-read")):
+        return ""
+    raw = urllib.parse.unquote((request.headers.get(ACTING_HEADER) or "")[:600],
+                               errors="replace")
+    return plain_text(raw, ACTING_MAX)
+
+
+TOKEN_USERS = 2   # a History: read token's calls: their places, in one user's (Work)
+
+
+class Place(NamedTuple):
+    """Whose call it is, for the history's places and running pages (Work, acting())."""
+    user: str
+    group: str = ""           # a History: read token: all of its calls together (Work._take)
+    privileged: bool = False  # an operator's or admin's: may take the download place kept
+    #                           for them (DOWNLOADS_RESERVED)
+
+
+def acting(request: Request, who: Who) -> Place:
+    """Whose call it is, for the history's places and running pages (Work). A History: read
+    token (the kind another node reads with, or a collector) is one group: all of its calls
+    together have at most TOKEN_USERS times one user's places, and never half of
+    everybody's or more. When another node reads with it for its users (claimed_actor),
+    each of them has a user's places and pages of their own ("<token>|<user>") within that
+    - the name is a claim, so it never adds up to more. An operator or admin (a session,
+    or a token without scopes) may take the download place kept for them, which no such
+    token takes."""
+    privileged = who.rank >= ROLE_RANK["operator"] and not who.scope and not who.scopes
+    if not (who.rest and ("history-read" in who.scopes or who.scope == "history-read")):
+        return Place(who.user, "", privileged)
+    claimed = claimed_actor(request, who)
+    return Place(f"{who.user}|{claimed}" if claimed else who.user, who.user, privileged)
 
 
 def _error(status: int, error: str, detail: str = "") -> JSONResponse:
@@ -245,36 +295,45 @@ class Work:
         pool = self.pools["read" if kind == "read" else "download"]
         return await asyncio.get_running_loop().run_in_executor(pool, fn, *args)
 
-    def _take(self, kind: str, user: str, privileged: bool = False) -> bool:
+    def _take(self, kind: str, user: str, group: str = "", privileged: bool = False) -> bool:
         per_user, everybody = self.limits[kind]
+        team = (kind, "\x00" + group)   # (a History: read token's calls together: acting())
+        # (a token's calls: TOKEN_USERS times one user's, less than half of everybody's)
+        team_max = max(1, min(per_user * TOKEN_USERS, everybody // 2))
         if kind == "download" and not privileged:   # (the place kept for operators)
             everybody -= DOWNLOADS_RESERVED
         with self._lock:
-            if self._total[kind] >= everybody or self._held.get((kind, user), 0) >= per_user:
+            if self._total[kind] >= everybody or self._held.get((kind, user), 0) >= per_user \
+                    or (group and self._held.get(team, 0) >= team_max):
                 return False
             self._held[(kind, user)] = self._held.get((kind, user), 0) + 1
+            if group:
+                self._held[team] = self._held.get(team, 0) + 1
             self._total[kind] += 1
             return True
 
-    async def enter(self, kind: str, user: str, wait_s: float = SLOT_WAIT_S,
-                    privileged: bool = False) -> bool:
+    async def enter(self, kind: str, user: str, group: str = "", privileged: bool = False,
+                    wait_s: float = SLOT_WAIT_S) -> bool:
         """A place for a call of `user` (False: none came free in wait_s); leave() gives
-        it back. `privileged`: an operator's or admin's (a download may take the place
-        kept for them)."""
+        it back. `group`: the History: read token whose call it is (acting()), all of
+        whose calls together have TOKEN_USERS times one user's places at most;
+        `privileged`: an operator's or admin's (a download may take the place kept for
+        them)."""
         deadline = time.monotonic() + wait_s
-        while not self._take(kind, user, privileged):
+        while not self._take(kind, user, group, privileged):
             if time.monotonic() >= deadline:
                 return False
             await asyncio.sleep(0.05)
         return True
 
-    def leave(self, kind: str, user: str) -> None:
+    def leave(self, kind: str, user: str, group: str = "", privileged: bool = False) -> None:
         with self._lock:
-            n = self._held.get((kind, user), 0) - 1
-            if n > 0:
-                self._held[(kind, user)] = n
-            else:
-                self._held.pop((kind, user), None)
+            for k in ((kind, user), (kind, "\x00" + group)) if group else ((kind, user),):
+                n = self._held.get(k, 0) - 1
+                if n > 0:
+                    self._held[k] = n
+                else:
+                    self._held.pop(k, None)
             self._total[kind] = max(0, self._total[kind] - 1)
 
     def held(self, kind: str, user: Optional[str] = None) -> int:
@@ -516,10 +575,16 @@ class _Download(StreamingResponse):
         try:
             await super().__call__(scope, receive, metered)
         finally:
-            self._pull.stop()
-            on_end, self._on_end = self._on_end, None
-            if on_end is not None:
-                on_end()
+            self.finish()
+
+    def finish(self) -> None:
+        """Its end, once: the making told to stop, its place given back - when it was
+        sent, or when another response passed its pieces on (routes/history_nodes.py: a
+        download for another node, framed) and ended."""
+        self._pull.stop()
+        on_end, self._on_end = self._on_end, None
+        if on_end is not None:
+            on_end()
 
 
 def _head_answer(media_type: str, headers: dict[str, str]) -> Response:
@@ -752,12 +817,12 @@ class HistoryCalls:
             return _dumps({"sessions": [session_view(s) for s in page["sessions"]],
                            "next": page["next"], "complete": page.get("complete", True)})
 
-        if not await self.work.enter("read", who.user):
+        if not await self.work.enter("read", *acting(request, who)):
             return _busy()
         try:
             body = await self.work.run("read", answer)
         finally:
-            self.work.leave("read", who.user)
+            self.work.leave("read", *acting(request, who))
         return Response(body, media_type="application/json")
 
     async def events(self, request: Request, who: Who) -> Response:
@@ -783,10 +848,10 @@ class HistoryCalls:
         encoding = str(line.get("encoding") or "utf-8")
         # (no flush: the newest page shows the blocks written, a second old at most; a
         # client that polls must not cut the line's blocks small)
-        what = ("events", who.user, key)
+        what = ("events", acting(request, who)[0], key)
         cancel = self.work.begin(what)   # (this user's older page of the line ends)
         try:
-            if not await self.work.enter("read", who.user):
+            if not await self.work.enter("read", *acting(request, who)):
                 return _busy()
             try:
                 job = asyncio.ensure_future(self.work.run(
@@ -798,7 +863,7 @@ class HistoryCalls:
                         cancel.set()   # (the client went away: the page ends)
                 body = job.result()
             finally:
-                self.work.leave("read", who.user)
+                self.work.leave("read", *acting(request, who))
         except ValueError as e:   # (a filter that is no filter)
             return _error(400, "validation", str(e))
         finally:
@@ -847,8 +912,8 @@ class HistoryCalls:
         # (a HEAD a read's place; a viewer's session list a place of the viewers' own; the
         # place kept for operators and admins only theirs)
         kind = "read" if head_only else "download" if who.content else "list"
-        privileged = who.rank >= ROLE_RANK["operator"]
-        if not await self.work.enter(kind, who.user, privileged=privileged):
+        slot = acting(request, who)
+        if not await self.work.enter(kind, *slot):
             return _busy()
         handed = False
         try:
@@ -866,12 +931,14 @@ class HistoryCalls:
             pieces = await self.work.run(kind, made, head)
             span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
             shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
-            self._audit(who, "history_export",
+            claimed = json.dumps(claimed_actor(request, who), ensure_ascii=False)[1:-1]
+            self._audit(who, "history_export",   # (the claim quoted: \" and \\ escaped)
                         f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
-                        + (f" [{shown}]" if shown else ""))
+                        + (f" [{shown}]" if shown else "")
+                        + (f' (claimed by the calling node: "{claimed}")' if claimed else ""))
             pull = _Pull(pieces, cancel, self.work.pools["download"])
             handed = True
-            return _Download(pull, self.work, lambda: self.work.leave(kind, who.user),
+            return _Download(pull, self.work, lambda: self.work.leave(kind, *slot),
                              media_type=media, headers=headers)
         except hx.FormatUnavailable as e:
             return _error(501, "unavailable", str(e))
@@ -881,13 +948,13 @@ class HistoryCalls:
             return _error(507, "insufficient_storage", str(e))
         finally:
             if not handed:
-                self.work.leave(kind, who.user)
+                self.work.leave(kind, *slot)
 
     async def verify(self, request: Request, who: Who) -> Response:
         key, line = await self._line_or_404(request)
         if line is None:
             return _error(404, "not_found")
-        if not await self.work.enter("read", who.user):
+        if not await self.work.enter("read", *acting(request, who)):
             return _busy()
         try:
             lock = self._verify_locks.setdefault(key, asyncio.Lock())
@@ -904,7 +971,7 @@ class HistoryCalls:
                         note_broken(self.state, key, line.get("label", key), result)
                     self._noted[key] = said
         finally:
-            self.work.leave("read", who.user)
+            self.work.leave("read", *acting(request, who))
         return JSONResponse(result)
 
 

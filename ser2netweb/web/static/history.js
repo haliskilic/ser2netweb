@@ -3,8 +3,9 @@
 // recording) and the downloads. One script for every place the tab is (_history.html:
 // the dashboard's mapping panel, the CAN bus page's History tab, /history/<key>). It calls
 // /api/history/<key>/... (ser2netweb/web/routes/history.py: the session cookie and, for a
-// change, the X-CSRF-Token header). Vanilla JS, no inline script (CSP); what comes from
-// the server goes into the page with textContent only.
+// change, the X-CSRF-Token header); a line of another node, read through this one, its
+// data-api path (/api/history/nodes/<node>/<key>: routes/history_nodes.py). Vanilla JS, no
+// inline script (CSP); what comes from the server goes into the page with textContent only.
 (function () {
   "use strict";
 
@@ -60,6 +61,7 @@
   function History(root) {
     this.root = root;
     this.key = root.getAttribute("data-key");
+    this.apiPath = root.getAttribute("data-api") || "/api/history/" + encodeURIComponent(this.key);
     this.kind = root.getAttribute("data-kind");
     this.content = root.getAttribute("data-content") === "1";
     this.admin = root.getAttribute("data-admin") === "1";
@@ -124,7 +126,7 @@
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = csrf();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(base() + "/api/history/" + encodeURIComponent(this.key) + path, {
+    return fetch(base() + this.apiPath + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (r) {
@@ -631,7 +633,7 @@
     this.notice("");
     return this.api("HEAD", path).then(function (r) {
       if (r.ok) {
-        window.location.href = base() + "/api/history/" + encodeURIComponent(self.key) + path;
+        window.location.href = base() + self.apiPath + path;
         return;
       }
       if (r.status === 429) { self.notice(self.t("busy"), "warn"); return; }

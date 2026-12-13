@@ -48,7 +48,8 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
 - [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
-- [Trafik geçmişi](#trafik-geçmişi)
+- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Geçmişe genel
+  bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
 - [Servis olarak çalıştırma](#servis-olarak-çalıştırma):
@@ -2523,7 +2524,8 @@ Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve ind
 iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
 denetimleri) ve 2 indirme, herkes için 8 ve 4; bu 4'ün biri operatörlere ve adminlere
 ayrılmıştır. Bir izleyicinin oturum listesi indirmelerinin kendi yerleri vardır (izleyici
-başına 1, tüm izleyiciler için 2), böylece bir operatörün yerini hiç tutmazlar. Bir indirme,
+başına 1, tüm izleyiciler için 2), böylece bir operatörün yerini hiç tutmazlar; bir Geçmiş:
+okuma token'ının tüm çağrıları birlikte en çok 4 okuma ve 2 indirme. Bir indirme,
 istemci hepsini alana kadar yerini tutar: istemcisi bir dakika boyunca 1 KB/sn'den azını alan
 bir indirme yarıda kesilir (web sunucusu da yaklaşık 10 saniye hiçbir şey almayan bir istemciyi
 keser: çok yavaş bir bağlantıda daha dar bir aralık ya da gzip seçin). Sınırların üstündeki bir
@@ -2756,6 +2758,64 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
 - **REST API:** `/api/v1/history/archive` (özellik `history-archive`): hedefleri ve
   durumlarını bir admin token'ıyla okuma; bir hedefi değiştirmek, sınamak ya da çalıştırmak
   yalnızca bir adminin web oturumuyla olur, hiçbir token yapamaz. Bkz. [REST API](#rest-api).
+
+### Diğer düğümler ve Geçmişe genel bakış
+
+Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
+okuyarak gösterir:
+
+- **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
+  **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):
+  oturumları, olayları, Doğrula ve indirmeleriyle. Bunlar hattın sahibi olan düğümden,
+  burada işlem yapan kullanıcıyı ve rolünü bildiren imzalı cluster istekleriyle (2.8'in ham
+  anahtarıyla asla) istenir; **o düğüm onlara kendi kurallarını uygular** — bir viewer orada
+  da trafik almaz — ve bir indirmeyi denetim kaydına `cluster-peer:<bu düğüm>/<kullanıcı>`
+  olarak yazar. Bağlantıya dikkat: düz HTTP sunan cluster düğümleri başka bir düğümün
+  hattının trafiğini (yazılan parolalar dahil), eşlemelerin ayarlarını zaten taşıdıkları gibi,
+  ağda açık metin olarak taşır — bunun önemli olduğu yerde cluster düğümlerinde *Admin TLS*'i
+  açın.
+- **Uzak düğümler** ([Filo güncellemeleri](#filo-güncellemeleri)'nde adres ve token'la
+  eklenenler): geçmişleri, bu düğümün onlar için tuttuğu token'la, onlar için onaylanan
+  sertifika üzerinden (düz HTTP yalnızca *Bu ağa güveniyorum* ile) ve **yalnızca o token'ın
+  orada Geçmiş: okuma kapsamı varsa** okunur (token'ı düğüm üretirken ekleme penceresinde
+  işaretleyin ya da sonra o düğümde token'a yerinde ekleyin: *Ayarlar → REST API token'ı →
+  Kapsamlar…*). Kapsamı olmayan bir token — 3.5'in *Filo güncellemeleri* için yapıştırılmış bir
+  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: genel bakış token'ın
+  geçmişi okuyamadığını söyler (ona orada kapsamı verin ya da düğümü yeniden kaydedin). Her
+  istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
+  o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
+  (`claimed by the calling node: "…"`; onun denetlediği token'dır ve yalnızca Geçmiş: okuma
+  kapsamlı bir token'ın beyanı yazılır) ve böyle her kullanıcıya okumaları ve indirmeleri
+  arasında kendi yerlerini ve kendi süren aramalarını verir — bir token'ın beyanlı ya da
+  beyansız tüm çağrıları birlikte token'ın yerleri kadar (4 okuma, 2 indirme: ad bir beyandır)
+  ve o düğümün operatörlerine ve adminlerine ayırdığı indirme yeri onlarda kalır.
+- **Bu düğüm de kendi kullanıcısının rolünü uygular**: buradaki bir viewer başka bir düğümün
+  trafiğini görmez (bayt yok, onlarda arama yok, yalnızca oturum listesi indirilir), token
+  okuyabilse bile; operatörler ve adminler (ve burada Geçmiş: okuma kapsamlı bir token) orada
+  olduğu gibi görür. Boyut ve silme düğümün kendisinde değiştirilir. Açık erişimli bir
+  ziyaretçi (oturum açmadan) yalnızca bu düğümün geçmişini görür. Diğer düğümlerin adresleri,
+  sürümleri ve hataları (*Filo güncellemeleri* sayfasının adminlere gösterdiği envanter:
+  değişen bir sertifika, reddedilen bir bağlantı, token'ın orada yapabildikleri) her yanıtta
+  burada da adminler içindir: diğerleri adlarını, durumlarını ve sade bir nedeni görür.
+- **İndirmeler geldikçe aktarılır**, burada asla bütün olarak tutulmaz: bir cluster
+  düğümünden, her parçası imzalı ve aktarılmadan önce denetlenen bir akış olarak
+  (değiştirilmiş bir parça asla aktarılmaz), uzak bir düğümden onun sabitlenmiş TLS'i
+  üzerinden, aynı biçimde canlı tutma çerçeveleriyle (dakikalarca bir şey bulamayan süzülmüş
+  bir indirme sürer). Yolda bozulan bir indirme — değiştirilmiş, kesilmiş, sahibi olan düğüm
+  yarıda hata vermiş — bozuk biter (tarayıcı başarısız olduğunu gösterir), asla tamamlanmış bir
+  dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
+  3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
+  (buradaki `history_export` düğümü adlandırır).
+- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve genel bakış
+  *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
+
+Üst çubuktaki **Geçmiş** (`/history`) **Geçmişe genel bakış**'tır: her düğümün — bu düğüm,
+cluster'ınkiler ve uzak düğümler — her hattı; düğümü, türü, sınırından kullanılan boyutu,
+kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
+yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
+adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
+adrese, kullanıcıya, türe ve zaman aralığına göre bulur — kim hangi hatta, nereden ve ne zaman
+konuştu, trafiğin kendisi asla — en yeniden başlayarak, her biri hattına bağlantılı.
 
 ### Metrikler ve bildirimler
 
@@ -3055,8 +3115,29 @@ orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (Histor
 yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;
 **Önyükleyici: uygula** (`bootenv-apply`) yalnızca [önyükleyici ortamı](#önyükleyici-ortamı)
 çağrılarına (`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her
-kipte bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm böyle token'ları atar
-(orada çalışmaz olurlar).
+kipte bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
+bir token'ı yok sayar (orada çalışmaz olur; aşağıya bakın).
+
+**Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretleyin)** rolü,
+işaretlenen kapsamlarla tek bir token üretir — örneğin bu düğümün güncellemelerini ve
+geçmişini gösteren başka bir düğüm için *Filo: izleme* ve *Geçmiş: okuma* —; token,
+kapsamlarından herhangi birinin ulaştığı yere ulaşır, başka hiçbir yere ulaşmaz. Bir token'ın
+kapsamları bir admin tarafından web arayüzünde yerinde değiştirilir (satırındaki
+**Kapsamlar…**; bir adminin oturumunun betikleri için `PATCH /api/scoped-tokens/{id}`
+`{"scopes": [...]}`, oturumun `X-CSRF-Token`'ıyla): onu kullanan her şey yeni token gerekmeden
+çalışmaya devam eder, denetim kaydında `api_token_scopes` vardır. Kapsamlar kimlik bilgisidir,
+bu yüzden **hiçbir API token'ı onları değiştiremez**, adminin token'ı da (`PATCH
+/api/v1/scoped-tokens/{id}` `403` verir); bir adminin token'ı onları listeler (`GET
+/api/v1/scoped-tokens`, token'ı ya da özetini asla vermez). `GET /api/v1/info` onları
+`caller.scopes` içinde verir. `config.json`'da böyle bir token'ın `"scopes"` (hepsi) ve
+`"scope"` alanı vardır; ikincisi 3.6.0 öncesi bir sürümün okuduğudur: token'ın en dar filo
+kapsamı (*Filo: izleme ve güncelleme*'den önce *Filo: izleme*), yoksa 3.5'in bilmediği bir
+kapsam. Böylece sürüm düşürüldüğünde filo kapsamı olan bir token orada tam o kapsamı tutar
+(filo izlemesi sürer), olmayan orada yok sayılır — hiçbir zaman sahip olduğundan fazlasıyla
+değil. Elle yapılan bir düzenleme `"scope"`'u `"scopes"`'tan daha azını söyler hale getirirse
+token ikisinin de verdiğini tutar (açılışta bir not). Bu sürümün bilmediği bir kapsam (sonraki
+bir sürümünki) bir notla dışarıda bırakılır; hiç kapsamı kalmayan token yok sayılır ve hiçbir
+yere ulaşmaz.
 
 **Trafik geçmişi** ([Trafik geçmişi](#trafik-geçmişi); API 1.10.0, özellik
 `traffic-history`): `GET /history` her hattı listeler (`key`: `m-<eşleme kimliği>` ya da
@@ -3120,6 +3201,30 @@ anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
 `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
+
+**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Geçmişe genel
+bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)): `GET /history/overview` her düğümü listeler
+(`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
+düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
+`unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
+`detail`'i yalnızca bir adminin token'ı için, diğerlerine boş) ve onun `lines`'ını (`GET
+/history` gibi, artı `archived`: bir arşiv hedefine son yükleme, epoch saniye, ya da `null`);
+`?nodes=local` yalnızca bu düğüm. `GET /history/search?address&user&kind&from&to&line&limit&nodes`
+her düğümün hatlarının oturumlarında arar (yalnızca üst veri, en yeniden başlayarak; `nodes`:
+`all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası
+eşleşti; `complete: false` (en üstte ve o düğümün `nodes` girdisinde): bir düğümün araması 3
+saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (orada şimdi ona yer yok) ya da
+`error` (yanıt yok); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
+`/history/nodes/{node}/{key}` ve onun `/sessions`, `/events`, `/export`, `/verify` çağrıları,
+başka bir düğümün hattı için bu düğüm üzerinden yukarıdaki çağrılardır: token'ın rolü burada
+da geçerlidir (viewer token trafik almaz), o düğümün kuralları da orada. 3.6.0 öncesi bir
+düğüm `501` `old_node` ("history needs 3.6 on <node>"), yanıt vermeyen bir düğüm `502`,
+token'ında orada Geçmiş: okuma olmayan uzak bir düğüm `403`, bu düğümün alabileceğinden büyük
+başka bir düğüm yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den
+fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir.
+`/export`'un bir `HEAD`'i orada bir `HEAD`'dir: başlıklar, hiçbir şey üretilmez, denetim kaydına
+yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
+metni, diğerleri için sade bir metindir ("<node> does not answer").
 
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](#konsol-komutları-ve-diziler)): operator ya da admin token'ı gerekir (viewer
@@ -4570,8 +4675,12 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
     hesabının**
     kullanıcı adı, parolası ve iki adımlı giriş kodu. Bunlar o düğüme bir kez, onaylanan
     sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
-    yukarıdaki kutunun istediği kapsamla bir token oluşturur (adı `fleet-<bu düğümün
-    adı>-<6 onaltılık basamak>`),
+    kutuların istediği kapsamlarla bir token oluşturur (*Güncelleme kurabilir* ile *Filo:
+    izleme ve güncelleme*, yoksa *Filo: izleme*, işaretlenmişse **Geçmiş: okuma** — bu düğüm
+    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-geçmişe-genel-bakış) de gösterir;
+    tek token, birden çok kapsam; adı `fleet-<bu düğümün adı>-<6 onaltılık basamak>`; 3.6.0
+    öncesi bir düğüm yalnızca filo kapsamını üretir ve sayfa orada geçmiş için 3.6 gerektiğini
+    söyler),
     giriş sınırlarını uygular ve onu denetim kaydına yazar (`api_token_enroll`). Bir dizin
     (LDAP) ya da SSO hesabı token oluşturamaz (bir token, dizinin hesap hakkında söylediğinden
     uzun yaşamamalı): bunun yerine bir token yapıştırın. Düğüm ardından eklenemezse (token'ı
@@ -4594,7 +4703,11 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   çalışır, ama sayfa onun
   gerektiğinden çok daha fazla yetki verdiği konusunda uyarır; bir viewer ya da operator
   token'ı yalnızca izler. 3.5.0 öncesi bir düğümde kapsam yoktur: ona bir viewer token'ı
-  (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin.
+  (yalnızca izleme) ya da bir admin token'ı (izleme ve güncelleme) verin. **Geçmiş: okuma**
+  (3.6.0) trafik geçmişinin okuma çağrılarını ekler; bir token'ın birden çok kapsamı olabilir
+  (*Kapsamlar (aşağıda işaretleyin)* rolü) ve kapsamları o düğümde yerinde değiştirilir
+  (adminince, satırındaki *Kapsamlar…* ile; hiçbir API token'ı değiştiremez): yeni token yok,
+  burada yeniden eklemek yok. Tablonun *token:* satırı onları adlandırır.
 - **Sertifikalar.** İlk temastan itibaren bu düğüm uzak düğümle yalnızca o zaman onaylanan
   sertifikayı sunduğu sürece konuşur (parmak izi `tls_sha256` olarak tutulur) — self-signed
   bir sertifika olabilir — ya da bu sistemin güvendiği bir CA'nın adresteki sunucu adı için
@@ -4631,8 +4744,9 @@ token verilmeden adını ya da sürümünü söylemez: tablo onları düğüm ek
 - `GET /api/v1/fleet/nodes` (`?fresh=1`: her düğüme şimdi sor) — her düğüm: `key` (işlemlerin
   onu andığı ad: bir düğüm kimliği, uzak düğüm için `fleet:<id>`), `kind` (`self`, `peer`,
   `remote`), `name`, `addr`, `url`, `version`, `status`, `updates`, `ring`, `can` (her işlem:
-  `""` ya da neden olmadığı), uzak düğüm için `token` (`role`, `scope`, `full`: orada neler
-  yapabildiği — token'ın kendisi asla), `tls`, `fingerprint`, `pinned`, `plain_http`;
+  `""` ya da neden olmadığı), uzak düğüm için `token` (`role`, `scope`, `scopes`, `history`:
+  orada trafik geçmişini okuyabilir, `full`: orada neler yapabildiği — token'ın kendisi asla),
+  `tls`, `fingerprint`, `pinned`, `plain_http`;
 - `POST /api/v1/fleet/nodes` `{"url", "token", "name", "may_install", "plain_http_trusted",
   "tls_sha256"}` → 201; 409 `tls_unconfirmed` / `tls_mismatch` (`tls_sha256` ile: sunduğu
   sertifika; onu onaylayıp yeniden gönderin; güvenilen bir CA'nın o ad için verdiği bir
@@ -4646,10 +4760,13 @@ token verilmeden adını ya da sürümünü söylemez: tablo onları düğüm ek
   gibi);
 - bir sayfanın eklediği düğümde: `POST /api/v1/fleet/enroll` `{"user", "password", "totp",
   "scope", "label"}` (`application/json`; token'sız) → 201 `{"token", …}`; 401, 403 (admin
-  değil), 409 (ad alınmış), 429 (giriş sınırları);
+  değil), 409 (ad alınmış), 429 (giriş sınırları); 3.6.0 ayrıca `"scopes"` (`"scope"` yerine
+  bir liste) alır ve `scopes` ile yanıt verir;
 - `GET /api/v1/updates` yanıtının en üstünde her modda `ring` ve `ring_wait_days`,
   `GET /api/v1/info` yanıtında bu düğümün `name`'i, `id`'si ve çağıran token'ın `caller`'ı
-  (`role`, `scope`) vardır. REST API 1.9.0'da `fleet` özelliği vardır.
+  (`role`, `scope`; 3.6.0: `scopes`) vardır. REST API 1.9.0'da `fleet` özelliği vardır; 1.10.0'da
+  `history-fleet` (birden çok kapsam, `GET /api/v1/scoped-tokens`, diğer düğümlerin
+  geçmişi).
 
 `config.json`'da (yalnızca uzak düğüm varken yazılır; kapsamlı token'lar
 `scoped_api_tokens`'ta, yalnızca varken yazılır):

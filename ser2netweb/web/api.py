@@ -33,6 +33,7 @@ from .routes import fleet as fleet_routes
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
 from .routes import history as history_routes
+from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
 from .routes.common import acting_user
@@ -57,7 +58,8 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
-                "console-sequences", "change-history", "content-alerts", "bootloader-env")
+                "history-fleet", "console-sequences", "change-history", "content-alerts",
+                "bootloader-env")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env",)
 
@@ -774,7 +776,8 @@ def build_api_routes(state: AppState) -> list[Route]:
 
     async def info(request: Request) -> JSONResponse:
         # (1.9.0: this node's name and id, and what the calling token is - its role and
-        # scope - which another node's Fleet updates page shows)
+        # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
+        # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
@@ -782,7 +785,8 @@ def build_api_routes(state: AppState) -> list[Route]:
                              "name": config.node_label(state.config.admin_ui),
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
-                                        "scope": auth.token_scope(token)}})
+                                        "scope": auth.token_scope(token),
+                                        "scopes": list(auth.token_scopes(token))}})
 
     async def openapi(request: Request) -> JSONResponse:
         return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
@@ -838,6 +842,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         # history's /history/{key})
         *archive_routes.api_routes(state),
         # the traffic history (routes/history.py)
+        # (the other nodes' history first: /history/{key} would take /history/overview)
+        *history_nodes_routes.api_routes(state),
         *history_routes.api_routes(state),
         # the console's command library, sequences, jobs and file transfers
         *console_routes.api_routes(state),
@@ -1159,6 +1165,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(console_routes.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
+    schemas.update(history_nodes_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1518,6 +1525,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "calls and the token scope History: read, "
                                             "`history-archive` (1.10.0): the "
                                             "/history/archive/... calls, "
+                                            "`history-fleet` (1.10.0): the history of the "
+                                            "cluster's and the remote nodes through this one "
+                                            "(/history/overview, /history/search, "
+                                            "/history/nodes/...), tokens with several scopes "
+                                            "(`caller.scopes` here, `scopes` in POST "
+                                            "/fleet/enroll, /scoped-tokens), "
                                             "`console-sequences` (1.10.0): the console's "
                                             "command library, sequences, jobs and "
                                             "XMODEM/YMODEM transfers under /console/..., "
@@ -1756,5 +1769,6 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **console_routes.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),
+            **history_nodes_routes.openapi_paths(op),
         },
     }
