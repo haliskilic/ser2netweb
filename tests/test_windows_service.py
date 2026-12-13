@@ -655,6 +655,12 @@ def test_old_service_recognised():
         nothing, folders = (lambda p: False), (lambda p: ["backups", "logs", "tls"])
         got = w.plan_data_move(r, "ser2net", "ser2netweb", old, None, True, nothing, folders)
         assert got == (old, new, None, f"moving the data directory {old} to {new}"), got
+        # (the folders a 3.x program that ran on it leaves are its own: config.OWN_NAMES')
+        from ser2netweb.config import OWN_NAMES
+        own = sorted(n for n in OWN_NAMES if "." not in n)
+        assert set(own) <= w._OWN_FOLDERS, set(own) - w._OWN_FOLDERS
+        assert w.plan_data_move(r, "ser2net", "ser2netweb", old, None, True, nothing,
+                                lambda p: own)[:2] == (old, new)
         cfg = os.path.join(old, "config.json")
         assert w.plan_data_move(r, "ser2net", "ser2netweb", old, cfg, True, nothing,
                                 folders)[2] == os.path.join(new, "config.json")

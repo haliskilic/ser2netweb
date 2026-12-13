@@ -401,6 +401,7 @@ class PowerOnStore:
         self._items: dict[str, dict[str, Any]] = {}
         self.unreadable = ""     # why the alarm is on ("" when it is off)
         self.transient = False   # the file is there but could not be read: never written
+        self._locked = False     # (its folder made the owner's only, once per process)
 
     # ---------------- reading
     def load(self) -> dict[str, dict[str, Any]]:
@@ -587,6 +588,16 @@ class PowerOnStore:
             return False
         return removed[0]
 
+    def lock_folder(self) -> None:
+        """At a start: the store's folder, when it is there, made the owner's only (the
+        pinned requests hold secret headers); one that is not there yet is made so with
+        the first record (_write) — nothing is created at a start with nothing to keep."""
+        folder = os.path.dirname(self.path) if self.path else ""
+        if folder and os.path.isdir(folder):
+            from ..config import lock_down_dir   # (config imports this package)
+            lock_down_dir(folder)
+            self._locked = True
+
     def _write(self, items: dict[str, dict[str, Any]]) -> None:
         if self.path is None:
             return
@@ -594,11 +605,17 @@ class PowerOnStore:
             raise OSError("the power-on store could not be read, so nothing is written "
                           "over it")
         folder = os.path.dirname(self.path)
-        os.makedirs(folder, exist_ok=True)
         if not items:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(self.path)
             return
+        # (the folder: made with the first record — not at a start that has nothing to
+        # keep —, the owner's only: the pinned requests hold secret headers)
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        if not self._locked:
+            from ..config import lock_down_dir   # (config imports this package)
+            lock_down_dir(folder)
+            self._locked = True
         tmp = self.path + ".tmp"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:

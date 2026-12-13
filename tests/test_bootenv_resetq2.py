@@ -228,11 +228,16 @@ def test_third_review():
                                                          body="", header=header),
                 job="j", by="admin"), "state": state})
         try:
-            # ---- L6: the folder of the pinned requests is the owner's only
+            # ---- L6: the folder of the pinned requests is the owner's only — made so with
+            # the first record, not at a start with nothing to keep (a data directory a
+            # 2.x service's move looks at gets no new folder)
             r.run(bootenv.load())
             folder = os.path.join(r.state.data_dir, SNAP_DIR)
+            assert not os.path.exists(folder), os.listdir(folder)
+            keep("l6", "none", pdu.url + "/on/l6")
             if os.name == "posix":
                 assert os.stat(folder).st_mode & 0o777 == 0o700, oct(os.stat(folder).st_mode)
+            bootenv.power.store.disarm("l6")
             # ---- M2: a re-target while an older try is in flight: the older answer does
             # not remove the record; the new request goes, and the admin hears its answer
             r.add_profile("m2p", two_step(pdu, off_s=1))   # (now: PDU "pdu", /on/m2)

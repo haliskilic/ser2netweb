@@ -53,7 +53,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..config import console_encoding, lock_down_dir
+from ..config import console_encoding
 from ..sequences.engine import Options, Session, StepFailed
 from ..sequences.jobs import Bulk, Job, JobRefused, Who
 from ..sequences.model import Sequence, SequenceError
@@ -213,13 +213,10 @@ class BootEnv:
         # power-on requests of two-step resets not answered when ser2netweb stopped: sent
         # now, before any job runs on those mappings (power_on_first waits for them); a
         # store that can't be read is an alarm (webhook jobs refused until an admin says
-        # so); the folder is the owner's only (the pinned requests hold secret headers)
+        # so); the folder is the owner's only (the pinned requests hold secret headers;
+        # one that is not there yet is made so with the first record: PowerOnStore._write)
         store = self.power.store
-        if store.path is not None:
-            folder = os.path.dirname(store.path)
-            with contextlib.suppress(OSError):
-                await asyncio.to_thread(os.makedirs, folder, exist_ok=True)
-            await asyncio.to_thread(lock_down_dir, folder)
+        await asyncio.to_thread(store.lock_folder)
         for mid, record in (await asyncio.to_thread(store.load)).items():
             self.state.log(f"bootloader environment: {record.get('mapping_name') or mid}: a "
                            "power-on request of a two-step reset was not answered before "
