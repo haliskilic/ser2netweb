@@ -280,6 +280,15 @@ def test_secrets_and_changes(a, sessions):
             assert crypto.recovery_text(secret) not in page, "shown once only"
     finally:
         crypto.LOG2_N = real
+    # a failing line's own back-off is on the page and in the status
+    import time as _time
+    a.state.archive._st(did)["line_errors"] = {
+        "m-a00000000001": {"failures": 2, "error": "boom", "next_try": _time.time() + 120}}
+    st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
+    assert st == 200 and "boom" in page and "tried again in" in page, st
+    st, doc, _ = api(a, "GET", f"/api/v1/history/archive/{did}", admin)
+    assert "m-a00000000001" in doc["status"]["line_next_try"], doc["status"]
+    a.state.archive._st(did)["line_errors"] = {}
     # the page and the settings page: the secrets never there
     for path in ("/settings/archive", f"/settings/archive/{did}", "/settings",
                  "/settings/archive/new?protocol=s3"):
