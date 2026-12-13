@@ -48,6 +48,7 @@ from ser2netweb.history.archive.protocols import (Destination, FolderDestination
                                                   UploadError, allowed_name, temp_name)
 
 MID, BID = "a00000000001", "b00000000001"
+ABS_X = os.path.abspath(os.sep + "x")   # (a full path of this system: D:\\x on Windows)
 MKEY, BKEY = f"m-{MID}", f"c-{BID}"
 
 
@@ -408,7 +409,7 @@ def test_temp_and_rename():
 
         def spy(a, b):
             seen.append((os.path.basename(a), os.path.basename(b)))
-            return (real_link or real_rename)(a, b)
+            return (real_link if name == "link" else real_rename)(a, b)
 
         name = "link" if sys.platform != "win32" else "rename"
         setattr(os, name, spy)
@@ -864,8 +865,8 @@ def test_config_section():
         {"id": "00000000000000aa", "name": "ok", "protocol": "sftp", "host": "h",
          "credentials": {"password": "pw"}},
         {"name": "plain", "protocol": "ftp", "host": "h"},
-        {"name": "bad template", "protocol": "folder", "folder": "/x", "template": "{nope}"},
-        {"name": "backups", "protocol": "folder", "folder": "/x", "backups": True},
+        {"name": "bad template", "protocol": "folder", "folder": ABS_X, "template": "{nope}"},
+        {"name": "backups", "protocol": "folder", "folder": ABS_X, "backups": True},
         "nonsense"]}}))
     names = [d.name for d in c.history.archive.destinations]
     assert names == ["ok", "backups"], names

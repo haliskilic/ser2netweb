@@ -201,18 +201,19 @@ def test_secrets_and_changes(a, sessions):
     st, doc2, _ = change("PUT", f"/{did}/host-key", {"host_key": "not a key"})
     assert st == 400, st
     # validation: nothing written
+    absx = os.path.abspath(os.sep + "x")   # (a full path of this system: D:\\x on Windows)
     for bad, word in (({"protocol": "ftp", "host": "h", "name": "f"}, "trust this network"),
-                      ({"protocol": "folder", "folder": "/x", "name": "t", "template": "{x}"},
+                      ({"protocol": "folder", "folder": absx, "name": "t", "template": "{x}"},
                        "not a field"),
-                      ({"protocol": "folder", "folder": "/x", "name": "b", "backups": True},
+                      ({"protocol": "folder", "folder": absx, "name": "b", "backups": True},
                        "passphrase"),
                       ({"protocol": "folder", "folder": "relative", "name": "r"}, "full path"),
                       ({"protocol": "s3", "url": "https://s3.example", "bucket": "Bad_Bucket",
                         "name": "s", "username": "k", "credentials": {"secret_key": "x"}},
                        "bucket"),
-                      ({"protocol": "folder", "folder": "/x", "name": "u", "nope": 1},
+                      ({"protocol": "folder", "folder": absx, "name": "u", "nope": 1},
                        "Not a setting"),
-                      ({"protocol": "folder", "folder": "/x", "name": "sftp box"}, "called")):
+                      ({"protocol": "folder", "folder": absx, "name": "sftp box"}, "called")):
         st, doc, _ = change("POST", "", bad)
         assert st == 400 and word in doc.get("detail", ""), (bad, st, doc)
     assert len(a.state.config.history.archive.destinations) == 1
