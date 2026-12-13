@@ -64,6 +64,7 @@ PORTABLE = [
     "test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
     "test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
     "test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
+    "test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
     "test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
