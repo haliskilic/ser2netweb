@@ -15,9 +15,13 @@ that runs a colleague's silent command is not reset (asked or not, within a minu
 colleague's input), a continuation prompt someone left is left with Ctrl-C, a stop in the
 middle of a line is rolled back by a reset after a resync, a hidden ".name" variable is
 read (printenv -a) and kept by an exact apply, and after the environment's flash sector
-is erased a reset that shows "bad CRC, using default environment" stops a saving job; an
-exact apply; and everything read again after a power cycle (QEMU started anew on the same
-flash image, where U-Boot keeps its environment).
+is erased a reset that shows "bad CRC, using default environment" stops a saving job; the
+final check's: a stop while the saveenv line is being typed clears the line and rolls back
+(saveenv never ran, nothing waits for it, a colleague's next command runs as typed), and a
+saveenv that really fails (the flash attached read-only) leaves the board marked — every
+later job says "do not reset", a reset first is refused until acknowledged, and nothing of
+it was stored; an exact apply; and everything read again after a power cycle (QEMU started
+anew on the same flash image, where U-Boot keeps its environment).
 
     python tests/qemu_bootenv.py --uboot /path/qemu_arm/u-boot.bin --arch arm \\
         --label 2023.01 --out out/
@@ -57,6 +61,7 @@ class Qemu:
         self.uboot, self.arch, self.flash, self.log = uboot, arch, flash, log
         self.proc: subprocess.Popen | None = None
         self.pty = ""
+        self.readonly = False   # (the flash attached read-only: saveenv fails)
 
     def start(self) -> str:
         if not os.path.exists(self.flash):
@@ -66,7 +71,8 @@ class Qemu:
                 ["qemu-system-aarch64", "-machine", "virt", "-cpu", "cortex-a57"])
         cmd = base + ["-m", "512", "-nographic", "-monitor", "none", "-nic", "none",
                       "-serial", "pty", "-bios", self.uboot,
-                      "-drive", f"if=pflash,format=raw,index=1,file={self.flash}"]
+                      "-drive", f"if=pflash,format=raw,index=1,file={self.flash}"
+                      + (",readonly=on" if self.readonly else "")]
         seen = os.path.getsize(self.log) if os.path.exists(self.log) else 0
         logf = open(self.log, "a", encoding="utf-8")   # (a file, never an unread pipe)
         self.proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=logf,
@@ -123,6 +129,12 @@ def config(pty: str) -> dict:
         "chars": {"vars": {f"s2n_c{i}": f"value-{i}" for i in range(6)},
                   "options": {**OPTIONS, "method": "B", "char_delay_ms": 60,
                               "reboot_verify": False}},
+        # (the final check's: typed slowly, no reset — its rollback puts values back)
+        "slowsave": {"vars": {"s2n_st": "1"},
+                     "options": {**OPTIONS, "method": "B", "char_delay_ms": 60,
+                                 "reset": {"method": "none"}, "reboot_verify": False}},
+        "fs": {"vars": {"s2n_fs": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
+        "fa": {"vars": {"s2n_fa": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
     }
     return {"users": [{"username": "admin", "password_hash": hash_password("qemu-pw-1"),
                        "role": "admin", "pwd_version": 1}],
@@ -302,6 +314,7 @@ async def scenario(r: Run, restart) -> None:
     assert not any(k.startswith("s2n_slow") for k in b["vars"]), b["vars"]
     await second_review(r, restart)
     await third_review(r)
+    await final_check(r, restart)
     b = await r.job("exact-A", "POST", "/mappings/qemu/bootenv/apply",
                     {"profile": "exact", "mode": "exact", "method": "A"})
     assert b["persistent"] and b["reboot"]["ok"], b
@@ -386,6 +399,69 @@ async def third_review(r: Run) -> None:
     await r.term("setenv .s2n_hidden secret; saveenv\r", linger=4)
     b = await r.job("pull-hidden", "GET", "/mappings/qemu/bootenv")
     assert b["vars"].get(".s2n_hidden") == "secret" and ".s2n_hidden" in b["unsafe"], b
+
+
+async def final_check(r: Run, restart) -> None:
+    """The final check's cases on real U-Boot (module docstring)."""
+    a = r.a
+    # a stop while the saveenv line is being typed: the half line is cleared (Ctrl-U), the
+    # write rolled back; saveenv never ran and nothing waits for its answer
+    st, out = await r.call("POST", "/mappings/qemu/bootenv/apply",
+                           {"profile": "slowsave", "reset": False})
+    assert st in (200, 202), (st, out)
+    job = a.state.sequences.get(out["job"])
+    end = time.monotonic() + 180
+    while (job.progress or {}).get("phase") != "save":
+        assert time.monotonic() < end and job.running, (job.progress, job.result)
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.8)   # (35 characters at 60 ms: inside the line)
+    t0 = time.monotonic()
+    await r.call("POST", f"/bootenv/jobs/{out['job']}/stop")
+    while job.running:
+        assert time.monotonic() < t0 + 120
+        await asyncio.sleep(0.2)
+    waited = time.monotonic() - t0
+    st, text = await r.call("GET", f"/bootenv/jobs/{out['job']}/transcript")
+    text = text if isinstance(text, str) else json.dumps(text)
+    with open(os.path.join(r.out, f"{r.tag}-{len(r.steps) + 1:02d}-stopped-typing-saveenv.txt"),
+              "w", encoding="utf-8") as fh:
+        fh.write(text)
+    bo = (job.result or {}).get("bootenv") or {}
+    r.steps.append({"step": "stopped-typing-saveenv", "state": job.state,
+                    "seconds": round(waited, 1), "method": "B",
+                    "rollback": bo.get("rollback")})
+    assert job.state == "stopped" and not bo.get("save_sent"), job.result
+    assert bo.get("rollback") == "restored" and waited < 60, (waited, job.result)
+    assert "Saving Environment" not in text and not a.state.bootenv.dirty_of("qemu"), text[-800:]
+    await r.console("setenv s2n_after_typing 1")   # (runs as typed: no half line before it)
+    b = await r.job("pull-after-stopped-typing", "GET", "/mappings/qemu/bootenv")
+    assert b["vars"].get("s2n_after_typing") == "1" and "s2n_st" not in b["vars"], b["vars"]
+    # a saveenv that really fails (the flash attached read-only): storage unknown, the
+    # board marked; the job and every later one say "do not reset; run a pull or retry
+    # saveenv", and no reset first is made until acknowledged
+    await restart(readonly=True)
+    res = await r.failing("saveenv-fails", "POST", "/mappings/qemu/bootenv/apply",
+                          {"profile": "fs"})
+    b = res.get("bootenv") or {}
+    assert res["reason"] == "save" and b.get("storage") == "unknown", res
+    assert "Do not reset" in b["note"] and "run a pull" in b["note"], b
+    assert a.state.bootenv.dirty_of("qemu")["state"] == "save_unknown"
+    b = await r.job("pull-after-failed-save", "GET", "/mappings/qemu/bootenv")
+    assert b["vars"].get("s2n_fs") == "1", b["vars"]   # (RAM: the only good copy)
+    assert any("do not reset" in w for w in b["warnings"]), b["warnings"]
+    res = await r.failing("reset-first-refused", "POST", "/mappings/qemu/bootenv/apply",
+                          {"profile": "fa", "reset_first": True, "reset": True})
+    assert res["reason"] == "precheck" and "do not reset" in res["detail"], res
+    # (the flash writable again, a power cycle — the test's own: nothing had been stored)
+    await restart()
+    b = await r.job("reset-first-acknowledged", "POST", "/mappings/qemu/bootenv/apply",
+                    {"profile": "fa", "reset_first": True, "reset": True,
+                     "ack_unsaved": True})
+    assert b["persistent"] and not a.state.bootenv.dirty_of("qemu"), b
+    b = await r.job("pull-after-failed-save-power-cycle", "GET", "/mappings/qemu/bootenv")
+    v = b["vars"]
+    assert "s2n_fs" not in v and v.get("s2n_fa") == "1", v
+    assert all(v.get(k) == val for k, val in IDENTITY.items()), v
 
 
 async def second_review(r: Run, restart) -> None:
@@ -473,9 +549,10 @@ def main() -> int:
     summary: dict = {"label": args.label, "arch": args.arch, "ok": False}
     try:
         with App(config(pty)) as a:
-            async def restart() -> None:
+            async def restart(readonly: bool = False) -> None:
                 q.stop()
                 await asyncio.sleep(1)
+                q.readonly = readonly
                 new = q.start()
                 if new != pty:   # (another PTY number: point the mapping at it)
                     async with a.state.edit_config():
