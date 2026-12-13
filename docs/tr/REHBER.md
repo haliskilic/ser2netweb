@@ -1632,6 +1632,8 @@ API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yaz
 (salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
 yazamadığı için komutları yoktur.
 
+![Bir konsolun Komutlar paneli: gönderilmiş kayıtlı bir komut ve çalıştırılmış "Set network address" dizisi, adımları işlerde](../screenshots/tr/13-console-commands.png)
+
 **Üç liste** `config.json`'da tutulur (`console_library`; hemen yazılır, canlı bir ayar
 değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir komutu geri almaz):
 
@@ -1788,6 +1790,8 @@ her biri varsayılanların bir **sürümüdür**. **Değişiklik geçmişi** (Ay
 geçmişi*, bir eşlemenin formu, bir CAN hattının sayfası) onları en yeniden eskiye listeler;
 yanlarında **Canlı** (şu an çalışan, [canlı değişikliklerle](#canlı-ve-varsayılan-ayarlar)
 birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalıştıracağı) bulunur:
+
+![Değişiklik geçmişi: sürümler, onları kimin yazdığı ve ikisi arasında neyin değiştiği](../screenshots/tr/14-change-history.png)
 
 - **Ne zaman, kim, ne:** her sürümün zamanı (UTC), onu yazan sürüm, bir önceki sürüme göre
   neyin değiştiği (eklenen, silinen ya da değişen her eşleme ve CAN hattı, her ayar bölümü)
@@ -2026,6 +2030,8 @@ Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeri�
 > (Önyükleyici sayfasında *İşler*; gizli değerler `******` görünür), kart ve U-Boot sürümü —
 > bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
 > `bootloader-env` özelliği `preview` altında da listelenir.
+
+![Önyükleyici sayfası (Önizleme): profiller, varsayılan ortamlar, karşılaştırılan anlık görüntüler, işler](../screenshots/tr/12-bootloader.png)
 
 Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
 CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
@@ -2469,6 +2475,8 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
 Panodaki bir eşleme satırında **Geçmiş** (panel; *Kendi sayfasında aç* `/history/<hat>`
 sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
 
+![Bir Modbus ağ geçidinin Geçmiş sekmesi: Modbus alanları çözülmüş olaylar ve sanal cihaz olarak yeniden oynatma](../screenshots/tr/08-history.png)
+
 - **Başlık:** sınırının ne kadarının kullanıldığı, kapsam ("son 2 g 6 sa": en eski kaydından
   en yenisine), **Doğrula** ile özet zincirinin durumu, kaydedip kaydetmediği (ya da neden
   kaydetmediği) ve **İndir**. Boyut şimdiye kadarki yazma hızıyla bir saatten azını
@@ -2569,6 +2577,8 @@ eşlemeyi değiştiren operatör geçmişini kapatamaz ya da küçültemez. Her 
 yazılır (`history_default`, `history_line`, `history_clear`, `history_delete`); boyutu
 küçültmek en eski kayıtları hemen siler.
 
+![Ayarlar → Trafik geçmişi: varsayılan boyut, her hattın boyutu, geçmişlerin diskte kapladığı yer](../screenshots/tr/09-settings-history.png)
+
 100 MB ne kadar yeter (ölçülmüştür; sıkıştırılabilen veri daha uzun yeter):
 
 | Hattaki trafik | Diskte | 100 MB yaklaşık |
@@ -2609,6 +2619,8 @@ ya da bir arşivi denetler (`--anchor` ile denetim kaydındaki bir zincir başı
 *Ayarlar → Trafik geçmişi → Arşiv hedefleri…* (adminler) her hattın geçmişini başka
 yerlerdeki klasörlere ve sunuculara dosya dosya gönderir; böylece geçmiş, hattın döngüsel
 deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her hedef:
+
+![Arşiv hedefleri: ilk yüklemesi yapılmış bir klasör ve zamanını bekleyen bir SFTP sunucusu](../screenshots/tr/11-archive.png)
 
 | Tür | Nereye | Notlar |
 |---|---|---|
@@ -2767,6 +2779,8 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
 
 Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
 okuyarak gösterir:
+
+![Geçmişe genel bakış: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
 
 - **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
   **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):

@@ -1576,6 +1576,8 @@ sequence, and the REST API runs the same ones. Operators and admins see it on a 
 that types to the device (a network mapping that is not read-only and not a Modbus gateway);
 viewers can't write to a device, so they have no commands.
 
+![A console's Commands panel: a saved command sent and the sequence "Set network address" run, its steps in the jobs](screenshots/13-console-commands.png)
+
 **Three lists**, kept in `config.json` (`console_library`; written at once, not a live
 setting: a restart, *Back to default* or a reload never takes a command back):
 
@@ -1731,6 +1733,8 @@ defaults. **Change history** (Settings → *Change history*, a mapping's form, a
 lists them newest first, next to **Live** (what runs now, with the
 [live changes](#live-and-default-settings)) and **Default** (what `config.json` holds, what a
 restart runs):
+
+![Change history: the versions with who wrote them, and what changed between two of them](screenshots/14-change-history.png)
 
 - **When, who, what:** each version's time (UTC), the release that wrote it, what changed
   from the version before it (each mapping and CAN bus added, deleted or changed, each
@@ -1966,6 +1970,8 @@ in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#c
 > board and its U-Boot version — as an
 > [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
 > `bootloader-env` is also listed under `preview`.
+
+![The Bootloader page (Preview): profiles, default environments, snapshots compared, jobs](screenshots/12-bootloader.png)
 
 A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
 custom profile) is read, compared and written through its serial console, from the browser
@@ -2386,6 +2392,8 @@ timed captures and CAN recordings, which stay as they are.
 **History** on a mapping's row in the dashboard (the panel; *Open on a page of its own*
 gives `/history/<line>`) and the **History** tab of a CAN bus's page:
 
+![A Modbus gateway's History tab: its events with the Modbus fields decoded, and the replay as a virtual device](screenshots/08-history.png)
+
 - **The header:** size used of its limit, coverage ("last 2 d 6 h": from its oldest to its
   newest record), the hash chain's state with **Verify**, whether it records (or why not), and
   **Download**. When the size covers less than an hour at the rate written so far (a busy
@@ -2482,6 +2490,8 @@ changes a mapping can't turn its history off or make it smaller. Every change is
 log (`history_default`, `history_line`, `history_clear`, `history_delete`); lowering a size
 deletes the oldest records at once.
 
+![Settings → Traffic history: the default size, each line's size, what the histories take against the disk](screenshots/09-settings-history.png)
+
 How long 100 MB lasts (measured; data that compresses lasts longer):
 
 | Traffic on the line | On disk | 100 MB keeps about |
@@ -2522,6 +2532,8 @@ every line or an archive (with `--anchor`, against a chain head from the audit l
 *Settings → Traffic history → Archive destinations…* (admins) sends each line's history to
 folders and servers elsewhere, file after file, so that it is kept longer than the line's
 circular store keeps it, and off this node. Each destination:
+
+![Archive destinations: a folder that has had its first upload and an SFTP server waiting for its schedule](screenshots/11-archive.png)
 
 | Kind | Where | Notes |
 |---|---|---|
@@ -2677,6 +2689,8 @@ A kind whose package is missing is listed as unavailable, with the command that 
 ### Other nodes and the History overview
 
 Each node keeps its own lines' history; any node shows the others' too, read through it:
+
+![The History overview: the lines of this node and of a LAN cluster node](screenshots/10-history-overview.png)
 
 - **LAN cluster** (while the cluster is on): **History** on a cluster node's mapping in the
   cluster panel opens that line's History tab (`/history/nodes/<node ID>/<line>`), with its
