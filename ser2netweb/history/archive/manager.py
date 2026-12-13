@@ -5,15 +5,20 @@ backups too (encrypted).
 What a destination has of a line is its watermark: the number of the last record it got
 (record numbers go on across segments and restarts, history/reader.py) and the identity of
 the line's history it belongs to (the manifest's created_ns: a history deleted and begun
-again, a mapping id brought back by a restore, a lost folder, numbers its records anew).
+again, a mapping id brought back by a restore, a lost folder, numbers its records anew;
+and the segment that holds that record, by its number and its header's time, so a
+manifest.json that was damaged and written again is still the same history).
 Each upload is the records after the watermark up to the newest one written, so nothing is
 sent twice and nothing is left out; when the identity changes, or the watermark is above
 the newest record, the history began again: the destination takes it from its first
 record, and the next file and the log say so. The watermark moves only once the file is in
 place, and it is kept in data/history/archive.json (private, written atomically, the folder
 synced), so a restart goes on where it was. Before a file goes up its name, records and
-SHA-256 are noted there too: a round after a lost answer or a crash finds the file in place
-(its size matching) and finishes it (watermark, .sha256) instead of sending it again.
+SHA-256 are noted there too (before each try, with the identity of the history it was made
+of): a round after a lost answer or a crash finds the file in place (exactly its size) and
+finishes it (.sha256, that history's watermark) instead of sending it again; when its size
+can't be told the file is made again from the last record confirmed (a duplicate, never a
+gap).
 
 A file holds at most FILE_SOURCE_MAX bytes of the history as stored and FILE_OUTPUT_MAX
 bytes as written (an export cut there goes on in the next file). It is made in
@@ -39,12 +44,14 @@ When a destination uploads (a round of all its lines, then the configuration bac
     the schedule otherwise);
   * at once when config.json changed and the destination receives the backups;
   * when an admin asks (Upload now).
-Each line on its own: a line that fails (a name the destination refuses, a full folder)
-does not stop the others (the destination is "partial", the line's error is shown; a
-lost connection is made again once, then the round ends). A round that can't connect is
-tried again after BACKOFF_S (30 s, 1, 2, 5, 10, 20, 30 min, then every 30 min); from the
-FAILING_AFTER-th failure in a row (of the destination, or of one line) it sends
-archive_failing. A line whose oldest segment still holds data the destination has not got
+Each line on its own: a line that fails, whatever it raised (a name the destination
+refuses, a full folder, a format whose package is missing), does not stop the others (the
+destination is "partial", the line's error is shown; a lost connection is made again once,
+then the round ends), and waits for its own back-off (BACKOFF_S, in line_next_try; the
+triggers don't start a round for it meanwhile; Upload now tries it at once). A round that
+can't connect, or where no line went, is tried again after BACKOFF_S (30 s, 1, 2, 5, 10,
+20, 30 min, then every 30 min); from the FAILING_AFTER-th failure in a row (of the
+destination, or of one line) it sends archive_failing. A line whose oldest segment still holds data the destination has not got
 while the line is within two segments of its size sends archive_behind (once until it is
 caught up). Records the line dropped before they were sent are said in the next file's
 .sha256 (and in a text file's first lines), counted, logged, and written to the line's
@@ -78,7 +85,7 @@ from ...config import CONSOLE_ENCODINGS, ConfigError, history_key_kind, node_lab
 from .. import export as hx
 from ..reader import anchor_text, write_archive
 from . import crypto, template
-from .protocols import (PROTOCOLS, HostKeyUnknown, NameTaken, UploadError, describe,
+from .protocols import (HostKeyUnknown, NameTaken, UploadError, describe, load_protocol,
                         open_destination, reason, unavailable)
 
 STATE_FILE = "archive.json"        # data/history/archive.json: the watermarks, the status
@@ -88,13 +95,15 @@ TRIGGER = 0.5                      # of a line's size not sent yet: upload now
 FILE_SOURCE_MAX = 256 * 1024 * 1024   # the stored history one file holds at most
 FILE_OUTPUT_MAX = 256 * 1024 * 1024   # ... and the bytes it is at most, as written
 FILE_OUTPUT_MIN = 4 * 1024 * 1024     # the room a file needs at least above the floor
-SPACE_MARGIN = 32 * 1024 * 1024       # kept free above the floor besides
+SPACE_MARGIN = 32 * 1024 * 1024       # kept free besides, above where the history stops
+                                      # dropping records (floor x storage.FREE_RESUME)
 SPACE_CHECK_BYTES = 8 * 1024 * 1024   # free space looked at again after so much written
 FILES_PER_ROUND = 1000
 BACKOFF_S = (30, 60, 120, 300, 600, 1200, 1800)
 FAILING_AFTER = 3
 HOST_KEY_RETRY_S = 3600            # an unconfirmed SFTP host key: tried again so seldom
 SPREAD_S = 120                     # an hourly / daily round starts up to so long after
+PERIOD_S = {"hourly": 3600, "daily": 25 * 3600}   # (a due time further off: the clock went back)
 THREADS = {"upload": 4,            # the archive's own threads: files made and sent
            "check": 2}             # ... the watcher's look at the lines, archive.json
 # what a destination is: where it connects and who it signs in as there. A stored secret
@@ -263,13 +272,41 @@ def newest_no(infos: list) -> int:
     return with_blocks[-1].blocks[-1].last_no if with_blocks else 0
 
 
+def seg_of(infos: list, no: int) -> Optional[list]:
+    """[seq, created_ns] of the segment that holds record `no` (its header's time: a
+    segment of a history begun again never has it), None when none does."""
+    for i in infos:
+        if i.blocks and i.blocks[0].first_no <= no <= i.blocks[-1].last_no and i.header:
+            return [i.seq, i.header.created_ns]
+    return None
+
+
+def same_history(mark: dict[str, Any], infos: list) -> bool:
+    """Is the line's history still the one the watermark belongs to although its manifest
+    names another (a manifest.json that was damaged and written again)? Yes when the
+    watermark's segment is there with its own header time, or when it was dropped since
+    and the oldest segment kept goes on after it (later number, records after the
+    watermark)."""
+    seg = mark.get("seg")
+    if not isinstance(seg, list) or len(seg) != 2 or not infos:
+        return False
+    newest = newest_no(infos)
+    if not newest or int(mark["no"]) > newest:
+        return False
+    for i in infos:
+        if i.seq == seg[0]:
+            return i.header is not None and i.header.created_ns == seg[1]
+    first = next((i for i in infos if i.blocks), None)
+    return first is not None and first.seq > seg[0] and first.blocks[0].first_no > int(mark["no"])
+
+
 def restarted(mark: Optional[dict[str, Any]], gen: Any, infos: list) -> bool:
     """Did the line's history begin again since the destination's watermark? (another
-    identity, or a watermark above the newest record)"""
+    identity that is not the same history, or a watermark above the newest record)"""
     if not mark or "no" not in mark:
         return False
     if mark.get("gen") is not None and gen is not None and mark["gen"] != gen:
-        return True
+        return not same_history(mark, infos)
     newest = newest_no(infos)
     return bool(newest) and int(mark["no"]) > newest
 
@@ -317,6 +354,11 @@ def plan(infos: list, mark: Optional[dict[str, Any]], raw: bool,
             upto = hi
             break
     return Plan(after, upto, missed, None, upto < last_no)
+
+
+def _bare(mark: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """A watermark entry without a file it was about to send."""
+    return {k: v for k, v in (mark or {}).items() if k != "intent"}
 
 
 def _segments_and_manifest(reader: Any) -> tuple[list, Optional[dict[str, Any]]]:
@@ -466,13 +508,20 @@ def destination_from(data: Any, base: Any = None) -> Any:
                 kept[k] = v.replace("\r\n", "\n") if k == "ssh_key" else v
                 fresh.add(k)
         dest.credentials = kept
-    if base is not None and any(getattr(dest, f) != getattr(base, f) for f in TARGET_FIELDS):
+    target = base is not None and any(getattr(dest, f) != getattr(base, f)
+                                      for f in TARGET_FIELDS)
+    repinned = base is not None and bool(base.host_key) and dest.host_key != base.host_key
+    if base is not None and (target or repinned):
         stale = [k for k in (base.credentials or {}) if base.secret(k)
                  and k not in fresh and k not in removed]
-        if stale:
+        if stale and target:
             raise ConfigError(_("The server, its port, the account or the folder changed: type "
                                 "the password and keys again (a stored one goes only to where "
                                 "it was saved for)."))
+        if stale:   # (the pin is all that stands between the password and another server)
+            raise ConfigError(_("The confirmed SSH host key changed: type the password and "
+                                "keys again in the destination’s form (a stored one goes only "
+                                "to the server it was confirmed for)."))
         if dest.protocol == "sftp" and "host_key" not in data and (
                 dest.host, dest.port, dest.protocol) != (base.host, base.port, base.protocol):
             dest.host_key = ""   # (another server: its key is to be confirmed)
@@ -523,6 +572,11 @@ class _Changes:
             raise ConfigError(_("Configuration backups go to a destination only encrypted: "
                                 "set the backup passphrase first."))
         check_destination(dest)
+        if dest.can_format == "blf" and (base is None or base.can_format != "blf"):
+            try:   # (BLF is written through python-can: refused here, not in every round)
+                await self._in("check", hx.check, "blf", "can")
+            except hx.FormatUnavailable as e:
+                raise ConfigError(str(e)) from None
         if any(d.name == dest.name and d.id != dest.id for d in settings.destinations):
             raise ConfigError(_("Another destination is called {0}.").format(dest.name))
         async with self.state.edit_config():
@@ -594,15 +648,43 @@ class _Changes:
         if (missing := crypto.missing()) is not None:
             raise ConfigError(_("Encrypted backups need the cryptography package: {0}").format(
                 missing.hint))
-        secret = await self._in("upload", crypto.derive, passphrase)
-        async with self.state.edit_config():
-            self.state.config.history.archive.backup_secret = secret
+        async with self._passphrase_lock:   # (scrypt takes 128 MB: one at a time)
+            old = self.state.config.history.archive.backup_secret or {}
+            secret = await self._in("upload", crypto.derive, passphrase, None, None,
+                                    old.get("auth"))
+            async with self.state.edit_config():
+                self.state.config.history.archive.backup_secret = secret
         for d in self.state.config.history.archive.destinations:   # (sent again, new key)
             (self._marks.get(d.id) or {}).pop("backup", None)
         await self._save()
-        self._audit("archive_passphrase", "set (a new key for the configuration backups)",
-                    user, ip)
+        self._audit("archive_passphrase", "set (a new key for the configuration backups; "
+                    "the recovery key " + ("kept" if old.get("auth") == secret["auth"]
+                                           else "made") + ")", user, ip)
         self.wake()
+
+    async def recovery_key(self: Any, passphrase: Any, *, user: str = "",
+                           ip: str = "local") -> str:
+        """The recovery key (crypto.recovery_text), for an admin who types the backup
+        passphrase (it must give the stored public key). Audited. Raises ConfigError."""
+        from ...i18n import _
+
+        secret = self.state.config.history.archive.backup_secret or {}
+        if not secret:
+            raise ConfigError(_("No backup passphrase is set (so no recovery key)."))
+        if not isinstance(passphrase, str) or not passphrase:
+            raise ConfigError(_("Type the backup passphrase to see the recovery key."))
+        if (missing := crypto.missing()) is not None:
+            raise ConfigError(_("Encrypted backups need the cryptography package: {0}").format(
+                missing.hint))
+        async with self._passphrase_lock:
+            again = await self._in("upload", crypto.derive, passphrase,
+                                   int(secret["log2_n"]), bytes.fromhex(secret["salt"]),
+                                   secret["auth"])
+        if again["public"] != secret["public"]:
+            self._audit("archive_recovery_key", "refused: not the backup passphrase", user, ip)
+            raise ConfigError(_("That is not the backup passphrase."))
+        self._audit("archive_recovery_key", "shown", user, ip)
+        return crypto.recovery_text(secret)
 
 
 class ArchiveManager(_Changes):
@@ -627,6 +709,7 @@ class ArchiveManager(_Changes):
         self._task: Optional[asyncio.Task] = None
         self._wake: Optional[asyncio.Event] = None
         self._save_lock = asyncio.Lock()
+        self._passphrase_lock = asyncio.Lock()
         self._loaded = False
         self.started = False
 
@@ -646,8 +729,6 @@ class ArchiveManager(_Changes):
     async def start(self) -> None:
         self._cancel.clear()
         await self._in("check", self._load)
-        # (the optional packages imported once here, not in a request: unavailable())
-        await self._in("check", lambda: [unavailable(p) for p in PROTOCOLS])
         self._wake = asyncio.Event()
         self.started = True
         self._task = asyncio.create_task(self._watch(), name="history-archive")
@@ -793,14 +874,17 @@ class ArchiveManager(_Changes):
         (idle | uploading | ok | partial | failing | host-key | unavailable | off), last_ok
         / last_try (unix time), error, failures (in a row), next_try / next_due (unix
         time), files / bytes / missed / restarts (since the start), last_file, unsent
-        ({line: bytes}), behind ([line keys]), line_errors ({line: why}), host_key ({key,
-        fingerprint, changed} of an SFTP server whose key waits for an admin)."""
+        ({line: bytes}), behind ([line keys]), line_errors ({line: why}), line_next_try
+        ({line: unix time}: a failing line's own back-off), host_key ({key, fingerprint,
+        changed} of an SFTP server whose key waits for an admin)."""
         dest = self.destination(dest_id)
         st = dict(self._st(dest_id))
         st["unsent"] = dict(st.get("unsent") or {})
         st["behind"] = list(st.get("behind") or [])
-        st["line_errors"] = {k: v.get("error", "") for k, v in
-                             (st.get("line_errors") or {}).items()}
+        errors = st.get("line_errors") or {}
+        st["line_errors"] = {k: v.get("error", "") for k, v in errors.items()}
+        st["line_next_try"] = {k: v.get("next_try") for k, v in errors.items()
+                               if v.get("next_try")}
         if dest is not None and not dest.enabled:
             st["state"] = "off"
         elif dest is not None and (problem := unavailable(dest.protocol)) is not None:
@@ -854,15 +938,19 @@ class ArchiveManager(_Changes):
             elif now >= due[dest.id]:
                 reasons.append(dest.schedule)
                 due[dest.id] = sched if sched is not None else float("inf")
+            elif sched is not None and due[dest.id] - now > PERIOD_S.get(dest.schedule, 0) + \
+                    SPREAD_S:
+                due[dest.id] = sched   # (the clock went back: the next one from now)
             for key, v in info.items():
+                waiting = self._line_waits(dest.id, key, now)   # (its own back-off)
                 seen = self._seen_seq.get((dest.id, key))
                 if seen is None:
                     self._seen_seq[(dest.id, key)] = v["last_seq"]
                 elif v["last_seq"] > seen:
                     self._seen_seq[(dest.id, key)] = v["last_seq"]
-                    if dest.schedule == "segment":
+                    if dest.schedule == "segment" and not waiting:
                         reasons.append("segment")
-                if v["limit"] and v["unsent"] >= TRIGGER * v["limit"]:
+                if v["limit"] and v["unsent"] >= TRIGGER * v["limit"] and not waiting:
                     reasons.append("half")
             if dest.backups and self.settings.backup_secret and (
                     await self._backup_changed(dest.id)):
@@ -973,8 +1061,14 @@ class ArchiveManager(_Changes):
         if dest is None:
             return False
         st = self._st(dest_id)
+        asked = "asked" in (reasons or [])
+        keys = await self._in("check", self._lines_of, dest)
+        todo = [k for k in keys if asked or not self._line_waits(dest.id, k, _now())]
+        if keys and not todo and "backup" not in (reasons or []):
+            return False   # (every line waits for its own back-off: nothing to do yet)
         st.update(uploading=True, last_try=_now(), state="uploading")
-        problem = unavailable(dest.protocol)
+        # (the protocol's package imported here, in a thread, the first time it is used)
+        problem = await self._in("upload", load_protocol, dest.protocol)
         if problem is not None:
             st.update(uploading=False, state="unavailable", error=str(problem))
             return False
@@ -984,23 +1078,29 @@ class ArchiveManager(_Changes):
         try:
             await conn.connect()
             await self._pending(dest, conn)
-            for key in await self._in("check", self._lines_of, dest):
+            for key in todo:
                 try:
                     await self._send_line(dest, conn, key)
                     self._line_ok(dest, key)
                     ok_lines += 1
                 except (asyncio.CancelledError, HostKeyUnknown):
                     raise
-                except UploadError as e:
-                    failed_lines[key] = str(e)
-                    self._line_failed(dest, key, e)
-                    if isinstance(e, NotMade):   # (nothing was sent: the connection is fine)
-                        continue
+                except Exception as e:   # (each line on its own, whatever it raised)
+                    err = e if isinstance(e, UploadError) else UploadError(
+                        str(e) if isinstance(e, hx.FormatUnavailable) else reason(e))
+                    if not isinstance(e, UploadError):
+                        self.state.log(f"history archive {dest.name}: line {key}: {e!r}")
+                    failed_lines[key] = str(err)
+                    self._line_failed(dest, key, err)
+                    if isinstance(e, NotMade) or not isinstance(e, UploadError):
+                        continue   # (nothing was sent: the connection is fine)
                     # (the connection may be gone: made again once, else the round ends)
                     await conn.close()
                     conn = self._open(dest)
                     await conn.connect()
-            if failed_lines and not ok_lines:   # (no line went: the destination fails)
+            if failed_lines and not ok_lines:   # (no line went: the destination fails, and
+                for key in failed_lines:          # its back-off rules, not the lines' own)
+                    (st.get("line_errors") or {}).get(key, {}).pop("next_try", None)
                 raise UploadError(next(iter(failed_lines.values())))
             if dest.backups and self.settings.backup_secret:
                 await self._send_backup(dest, conn)
@@ -1022,14 +1122,16 @@ class ArchiveManager(_Changes):
             await self._save()
         if failed_lines:
             self._notify_lines(dest, failed_lines)
+        errors = {k: v.get("error", "") for k, v in (st.get("line_errors") or {}).items()}
+        if errors:   # (failed now, or waiting for their own back-off)
             st.update(uploading=False, state="partial", last_ok=_now(), failures=0,
                       next_try=None, host_key=None,
-                      error="; ".join(f"{k}: {v}" for k, v in sorted(failed_lines.items())))
+                      error="; ".join(f"{k}: {v}" for k, v in sorted(errors.items())))
         else:
             st.update(uploading=False, state="ok", last_ok=_now(), error="", failures=0,
                       next_try=None, host_key=None)
         await self._save()
-        return not failed_lines
+        return not errors
 
     def _line_ok(self, dest: Any, key: str) -> None:
         (self._st(dest.id).get("line_errors") or {}).pop(key, None)
@@ -1039,8 +1141,16 @@ class ArchiveManager(_Changes):
         entry = errors.setdefault(key, {"failures": 0})
         entry["failures"] = int(entry.get("failures") or 0) + 1
         entry["error"] = str(e)
+        wait = backoff(entry["failures"])
+        entry["next_try"] = _now() + wait
         self.state.log(f"history archive {dest.name}: line {key}: {e} (failure "
-                       f"{entry['failures']} in a row; the other lines go on)")
+                       f"{entry['failures']} in a row; the other lines go on, this one is "
+                       f"tried again in {int(wait)} s)")
+
+    def _line_waits(self, dest_id: str, key: str, now: float) -> bool:
+        """Is a failing line still in its own back-off? (Upload now skips it.)"""
+        entry = (self._st(dest_id).get("line_errors") or {}).get(key) or {}
+        return bool(entry.get("next_try")) and now < float(entry["next_try"])
 
     def _notify_lines(self, dest: Any, keys: Any) -> None:
         """archive_failing for each line of a partial round failing FAILING_AFTER times in a
@@ -1128,11 +1238,15 @@ class ArchiveManager(_Changes):
         raise UploadError(f"{path}: {template.SUFFIX_MAX} files of that name are there "
                           "already (add {time} or {seq} to the file name template)")
 
-    async def _put_new(self, conn: Any, src: Any, path: str, ext: str) -> str:
+    async def _put_new(self, conn: Any, src: Any, path: str, ext: str,
+                       before: Optional[Callable[[str], Any]] = None) -> str:
         """Put a file under `path` or the next free name (a name taken meanwhile, an S3
-        object that is there: NameTaken); the name it got."""
+        object that is there: NameTaken); the name it got. `before(name)` is awaited
+        before each try (the intent names the file it is about to be)."""
         for n in range(2, template.SUFFIX_MAX + 2):
             try:
+                if before is not None:
+                    await before(path)
                 await conn.put(src, path)
                 return path
             except NameTaken:
@@ -1141,14 +1255,16 @@ class ArchiveManager(_Changes):
 
     def _room(self, dest_id: str) -> Optional[int]:
         """The bytes a file of this destination may take on the data disk: what is free
-        above the floor, less what the other destinations' files hold (None: unknown)."""
+        above the level the history drops records down to (its floor x FREE_RESUME: below
+        the floor it drops until then), less what the other destinations' files hold
+        (None: unknown)."""
         found = storage.space(self.state.data_dir)
         if found is None:
             return None
         free, total = found
         with self._reserved_lock:
             others = sum(v for k, v in self._reserved.items() if k != dest_id)
-        return free - storage.floor(total) - others
+        return free - int(storage.floor(total) * storage.FREE_RESUME) - others
 
     async def _send_line(self, dest: Any, conn: Any, key: str) -> None:
         history = self.state.history
@@ -1168,8 +1284,15 @@ class ArchiveManager(_Changes):
             mark = m["lines"].get(key)
             infos, man = await self._in("upload", _segments_and_manifest, reader)
             gen = (man or {}).get("created_ns")
-            if await self._finish_intent(dest, conn, key, mark, gen):
+            if await self._finish_intent(dest, conn, key, mark, gen, infos):
                 continue
+            mark = m["lines"].get(key)   # (without the intent _finish_intent let go)
+            if mark and mark.get("gen") not in (None, gen) and not restarted(mark, gen, infos):
+                self.state.log(f"history archive {dest.name}: {label} ({key}): its manifest "
+                               "was written again, the history is the same (its segments "
+                               "are): it goes on from the same record")
+                mark = m["lines"][key] = {**mark, "gen": gen}
+                await self._save()
             if restarted(mark, gen, infos):
                 self._note_restart(dest, key, label, mark, infos)
                 mark = m["lines"][key] = {"gen": gen, "seq": (mark or {}).get("seq") or 0,
@@ -1184,8 +1307,9 @@ class ArchiveManager(_Changes):
                 self._note_missed(dest, key, label, p.missed)
                 prev = (mark or {}).get("missed")
                 missed = [prev[0] if prev else p.missed[0], p.missed[1]]
-                mark = m["lines"][key] = {**(mark or {}), "no": p.after, "missed": missed,
-                                          "gen": gen, "at": _now()}
+                mark = m["lines"][key] = {**_bare(mark), "no": p.after, "missed": missed,
+                                          "gen": gen, "seg": seg_of(infos, p.after + 1),
+                                          "at": _now()}
                 await self._save()
                 p.missed = (missed[0], missed[1])
             elif mark and isinstance(mark.get("missed"), list):
@@ -1203,11 +1327,12 @@ class ArchiveManager(_Changes):
                     self._reserved.pop(dest.id, None)
             try:
                 if made.count == 0:   # (nothing an export shows: a snapshot alone)
-                    m["lines"][key] = {**(mark or {}), "no": p.upto, "gen": gen, "at": _now()}
+                    m["lines"][key] = {**_bare(mark), "no": p.upto, "gen": gen,
+                                       "seg": seg_of(infos, p.upto), "at": _now()}
                     await self._save()
                 else:
                     await self._upload(dest, conn, key, label, fmt, gz, ext, p, head, seq,
-                                       made, mark, gen)
+                                       made, mark, gen, seg_of(infos, p.upto))
             finally:
                 try:
                     os.remove(made.path)
@@ -1236,7 +1361,7 @@ class ArchiveManager(_Changes):
 
     async def _upload(self, dest: Any, conn: Any, key: str, label: str, fmt: str, gz: bool,
                       ext: str, p: Plan, head: Optional[dict[str, Any]], seq: int, made: Made,
-                      mark: Optional[dict[str, Any]], gen: Any) -> None:
+                      mark: Optional[dict[str, Any]], gen: Any, seg: Optional[list]) -> None:
         values = await self._in("upload", self.values, key, seq, ext, label)
         try:
             path = template.render(dest.template, values, made.first_ts, made.last_ts)
@@ -1244,21 +1369,25 @@ class ArchiveManager(_Changes):
             raise UploadError(str(e)) from None
         path = await self._free(conn, path, ext)
         m = self._marks_of(dest.id)
-        side = self.sidecar(path, made, key, label, fmt, gz, p, head)
-        # the intent first: a round after a lost answer finds the file and finishes it
-        m["lines"][key] = {**(mark or {}), "gen": gen, "intent": {
-            "path": path, "upto": p.upto, "seq": seq, "size": made.size,
-            "sha256": made.sha256, "sidecar": side}}
-        await self._save()
-        path = await self._put_new(conn, made.path, path, ext)
-        if path != m["lines"][key]["intent"]["path"]:   # (another name after all)
-            side = self.sidecar(path, made, key, label, fmt, gz, p, head)
-        await self._done(dest, conn, key, path, p.upto, seq, made.size, side, gen)
+        base = {**_bare(mark), "gen": gen}
+
+        async def noted(name: str) -> None:
+            # the intent before each try (with its own history's gen): a round after a lost
+            # answer finds this very file and finishes it
+            m["lines"][key] = {**base, "intent": {
+                "path": name, "upto": p.upto, "seq": seq, "size": made.size,
+                "sha256": made.sha256, "gen": gen, "seg": seg,
+                "sidecar": self.sidecar(name, made, key, label, fmt, gz, p, head)}}
+            await self._save()
+
+        path = await self._put_new(conn, made.path, path, ext, noted)
+        side = m["lines"][key]["intent"]["sidecar"]
+        await self._done(dest, conn, key, path, p.upto, seq, made.size, side, gen, seg)
 
     async def _done(self, dest: Any, conn: Any, key: str, path: str, upto: int, seq: int,
-                    size: int, side: str, gen: Any) -> None:
+                    size: int, side: str, gen: Any, seg: Optional[list] = None) -> None:
         m = self._marks_of(dest.id)
-        m["lines"][key] = {"no": upto, "seq": seq, "gen": gen, "at": _now()}
+        m["lines"][key] = {"no": upto, "seq": seq, "gen": gen, "seg": seg, "at": _now()}
         st = self._st(dest.id)
         st["files"] = int(st.get("files") or 0) + 1
         st["bytes"] = int(st.get("bytes") or 0) + size
@@ -1267,27 +1396,32 @@ class ArchiveManager(_Changes):
         await self._put_sidecar(dest, conn, path + ".sha256", side)
 
     async def _finish_intent(self, dest: Any, conn: Any, key: str,
-                             mark: Optional[dict[str, Any]], gen: Any) -> bool:
-        """A file a round before put up (or tried to) but did not note as done: in place,
-        with its size, it is done now (watermark, .sha256): True; else forgotten (it is
-        made again)."""
+                             mark: Optional[dict[str, Any]], gen: Any, infos: list) -> bool:
+        """A file a round before put up (or tried to) but did not note as done: in place
+        with exactly its size, it is done now (.sha256, the watermark of the history it was
+        made of): True. Else (not there, another size, a size the server does not tell)
+        forgotten: it is made again from the last record confirmed (a duplicate rather than
+        a gap). When the history began again meanwhile the watermark stays the old
+        history's, so the new one is sent from its first record."""
         intent = (mark or {}).get("intent")
         if not isinstance(intent, dict):
             return False
         m = self._marks_of(dest.id)
         path = str(intent.get("path") or "")
-        try:
-            size = await conn.size(path) if path else None
-        except UploadError:
-            raise
-        if size is not None and size in (-1, int(intent.get("size") or 0)):
+        size = await conn.size(path) if path else None
+        want = int(intent.get("size") or -2)
+        if size is not None and size >= 0 and size == want:
+            made_of = intent.get("gen", (mark or {}).get("gen"))
             self.state.log(f"history archive {dest.name}: {path} is in place already (a "
                            "round before lost its answer): not sent again")
             await self._done(dest, conn, key, path, int(intent["upto"]), int(intent["seq"]),
-                             int(intent.get("size") or 0), str(intent.get("sidecar") or ""),
-                             gen)
+                             want, str(intent.get("sidecar") or ""), made_of,
+                             intent.get("seg"))
             return True
-        m["lines"][key] = {k: v for k, v in (mark or {}).items() if k != "intent"}
+        if size == -1:
+            self.state.log(f"history archive {dest.name}: {path} is there but its size is not "
+                           "told: it is made and sent again (a duplicate rather than a gap)")
+        m["lines"][key] = _bare(mark)
         await self._save()
         return False
 
@@ -1442,8 +1576,10 @@ class ArchiveManager(_Changes):
         await self._save()
         side = (f"{hashlib.sha256(blob).hexdigest()}  {path.rsplit('/', 1)[-1]}\n"
                 f"# ser2netweb {__version__} configuration backup of "
-                f"{values['node']}, encrypted to the backup passphrase's key (X25519, "
-                "AES-256-GCM; no session key): ser2netweb backup decrypt <file>\n")
+                f"{values['node']}, encrypted to the backup passphrase's key and "
+                "authenticated with the node's recovery key (X25519, HKDF-SHA256, "
+                "AES-256-GCM; no session key): ser2netweb backup decrypt <file>\n"
+                f"# {crypto.key_names(secret)}\n")
         await self._put_sidecar(dest, conn, path + ".sha256", side)
 
     def _config_bytes(self) -> Optional[bytes]:
@@ -1459,7 +1595,7 @@ class ArchiveManager(_Changes):
         """Test connection: {"ok", "detail", and for an SFTP server whose key is not the
         confirmed one: "host_key", "fingerprint", "changed"}. It writes no file (it makes
         the folder when it is missing)."""
-        if (problem := unavailable(dest.protocol)) is not None:
+        if (problem := await self._in("upload", load_protocol, dest.protocol)) is not None:
             return {"ok": False, "detail": str(problem)}
         try:
             detail = await self._open(dest).check()

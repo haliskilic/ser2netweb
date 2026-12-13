@@ -288,7 +288,19 @@ class _DavHandler(_HttpHandler):
                 self.reply(412)
                 return
             os.replace(f, target)
+            if owner.lose_moves:   # (moved, and the answer lost on the way)
+                owner.lose_moves -= 1
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
             self.reply(201)
+        elif self.command == "DELETE":
+            self.body()
+            if os.path.isfile(f):
+                os.remove(f)
+                self.reply(204)
+            else:
+                self.reply(404)
         elif self.command == "HEAD":
             if os.path.isfile(f):
                 self.reply(200, headers={"Content-Length": str(os.path.getsize(f))})
@@ -302,7 +314,7 @@ class _DavHandler(_HttpHandler):
             self.body()
             self.reply(405)
 
-    do_PUT = do_MKCOL = do_MOVE = do_HEAD = do_PROPFIND = _go
+    do_PUT = do_MKCOL = do_MOVE = do_HEAD = do_PROPFIND = do_DELETE = _go
 
 
 class WebDavServer(_Threaded):
@@ -310,6 +322,7 @@ class WebDavServer(_Threaded):
                  prefix: str = "/dav/files/arch") -> None:
         self.root, self.user, self.password, self.prefix = root, user, password, prefix
         self.requests: list[tuple[str, str]] = []
+        self.lose_moves = 0
         self.server = _HttpTcp(("127.0.0.1", 0), _DavHandler)
         self.server.socket = tls_context.wrap_socket(self.server.socket, server_side=True)
         self.server.owner = self
@@ -368,14 +381,23 @@ class _S3Handler(_HttpHandler):
             if owner.head_forbidden:   # (a key that may only write)
                 self._error(403, "AccessDenied")
                 return
-            self.reply(200 if key in owner.objects else 404,
-                       headers={"Content-Length": str(len(owner.objects.get(key, b"")))}
-                       if key in owner.objects else None)
+            hdrs = None
+            if key in owner.objects:
+                hdrs = {"Content-Length": str(len(owner.objects[key]))}
+                if owner.meta.get(key):
+                    hdrs["x-amz-meta-sha256"] = owner.meta[key]
+            self.reply(200 if key in owner.objects else 404, headers=hdrs)
         elif self.command == "PUT":
             if self.headers.get("If-None-Match") == "*" and key in owner.objects:
                 self._error(412, "PreconditionFailed")
                 return
             owner.objects[key] = payload
+            owner.meta[key] = self.headers.get("x-amz-meta-sha256", "")
+            if owner.lose_puts and not key.endswith(".sha256"):   # (stored, answer lost)
+                owner.lose_puts -= 1
+                self.close_connection = True
+                self.connection.shutdown(socket.SHUT_RDWR)
+                return
             self.reply(200, b"", {"ETag": '"' + hashlib.md5(payload).hexdigest() + '"'})
         else:
             self.reply(405)
@@ -388,9 +410,11 @@ class S3Server(_Threaded):
                  tls_context: ssl.SSLContext | None = None) -> None:
         self.bucket, self.access_key, self.secret_key = bucket, access_key, secret_key
         self.objects: dict[str, bytes] = {}
+        self.meta: dict[str, str] = {}
         self.requests: list[tuple] = []
         self.checked = 0
         self.head_forbidden = False
+        self.lose_puts = 0
         self.server = _HttpTcp(("127.0.0.1", 0), _S3Handler)
         if tls_context is not None:
             self.server.socket = tls_context.wrap_socket(self.server.socket, server_side=True)

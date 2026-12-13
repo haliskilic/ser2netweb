@@ -4071,7 +4071,6 @@
   "The host key of {0} was confirmed.": "{0} için ana makine anahtarı onaylandı.",
   "The backup passphrase was removed: no destination receives the configuration backups now.": "Yedek parolası kaldırıldı: artık hiçbir hedef yapılandırma yedeklerini almıyor.",
   "The two passphrases differ.": "İki parola birbirinden farklı.",
-  "The backup passphrase was set. Keep it safe: without it nobody can decrypt the backups.": "Yedek parolası belirlendi. Onu güvenli bir yerde sakla: o olmadan hiç kimse yedeklerin şifresini çözemez.",
   "A destination is a JSON object.": "Bir hedef bir JSON nesnesidir.",
   "Not a setting of an archive destination: {0}.": "Bir arşiv hedefinin ayarı değil: {0}.",
   "{0} is text.": "{0} metindir.",
@@ -4122,5 +4121,16 @@
   "SMB needs a user name and a password (never this computer’s own sign-in).": "SMB için bir kullanıcı adı ve parola gerekir (hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz).",
   "The file name is longer than {0} bytes.": "Dosya adı {0} bayttan uzun.",
   "The server, its port, the account or the folder changed: type the password and keys again (a stored one goes only to where it was saved for).": "Sunucu, portu, hesap ya da klasör değişti: parolayı ve anahtarları yeniden yaz (saklanan bir sır yalnızca kaydedildiği yere gider).",
-  "some lines failed": "bazı hatlar başarısız"
+  "some lines failed": "bazı hatlar başarısız",
+  "Each backup is also sealed with this node's recovery key, made once and kept in its configuration: whoever can read the backups on a destination can't make one that decrypts. Decrypting needs the passphrase and the recovery key, so keep both somewhere safe, apart from the backups: on a node that is lost, nothing else opens them.": "Her yedek ayrıca bu düğümün bir kez oluşturulan ve yapılandırmasında tutulan kurtarma anahtarıyla mühürlenir: bir hedefteki yedekleri okuyabilen biri, çözülebilen bir yedek üretemez. Bir yedeği çözmek için parola ve kurtarma anahtarı birlikte gerekir; ikisini de yedeklerden ayrı, güvenli bir yerde saklayın: kaybedilen bir düğümde yedekleri başka hiçbir şey açmaz.",
+  "No backup passphrase is set (so no recovery key).": "Yedek parolası ayarlanmamış (bu yüzden kurtarma anahtarı da yok).",
+  "Recovery key": "Kurtarma anahtarı",
+  "Show the recovery key": "Kurtarma anahtarını göster",
+  "That is not the backup passphrase.": "Bu, yedek parolası değil.",
+  "The backup passphrase": "Yedek parolası",
+  "The backup passphrase was set. Keep it safe, and the recovery key too (Show the recovery key): a backup is decrypted only with both.": "Yedek parolası ayarlandı. Onu ve kurtarma anahtarını da (Kurtarma anahtarını göster) güvenli bir yerde saklayın: bir yedek yalnızca ikisiyle birlikte çözülür.",
+  "The confirmed SSH host key changed: type the password and keys again in the destination’s form (a stored one goes only to the server it was confirmed for).": "Onaylanmış SSH ana makine anahtarı değişti: parolayı ve anahtarları hedefin formuna yeniden yazın (kayıtlı olan yalnızca onaylandığı sunucuya gider).",
+  "Type the backup passphrase to see the recovery key.": "Kurtarma anahtarını görmek için yedek parolasını yazın.",
+  "Write this recovery key down and keep it with the passphrase, apart from the backups. It is not shown again unless the passphrase is typed:": "Bu kurtarma anahtarını not edin ve yedeklerden ayrı olarak parolayla birlikte saklayın. Parola yazılmadan yeniden gösterilmez:",
+  "tried again in %(wait)s; Upload now tries it at once": "%(wait)s sonra yeniden denenir; Şimdi yükle hemen dener"
 }

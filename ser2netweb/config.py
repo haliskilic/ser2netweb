@@ -110,6 +110,22 @@ def _new_id() -> str:
 _MAPPING_ID = re.compile(r"[A-Za-z0-9_]{1,64}")
 # device names Windows reserves, with any extension too (logs/NUL.log is the NUL device)
 _WINDOWS_DEVICE_NAME = re.compile(r"(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])")
+_WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+
+
+def archive_folder_problem(folder: str, service_account: bool,
+                           windows: bool = os.name == "nt") -> Optional[str]:
+    """Why a folder archive destination's path can't be used (None when it can): a full
+    path of this system (C:\\x is none on Linux); on Windows only a drive's path without
+    "authenticate as the service account" (a UNC path, \\\\?\\UNC\\…, \\??\\UNC\\… make Windows
+    sign in to a server as this computer's account)."""
+    if not folder or not (ntpath.isabs(folder) if windows else posixpath.isabs(folder)):
+        return _("The folder is a full path of this computer (/mnt/archive, "
+                 "D:\\archive, \\\\server\\share\\folder).")
+    if windows and not service_account and not _WINDOWS_DRIVE_PATH.match(folder):
+        return _("A UNC path signs in to its server as this computer’s service "
+                 "account: tick “Authenticate as the service account” to allow it.")
+    return None
 
 
 def valid_mapping_id(value: Any) -> bool:
@@ -4105,8 +4121,9 @@ class ArchiveDestination:
     host_key   sftp: the server's host key an admin confirmed ("ssh-ed25519 AAAA...")
     ca_file    ftps, webdav, s3: a CA certificate file of this computer for a private CA
     plain_trusted   "I trust this network": plain FTP, unencrypted SMB, an http:// URL
-    service_account folder on Windows: a UNC path (\\\\server\\share) is allowed only with
-                    it ticked: Windows signs in there as this computer's service account
+    service_account folder on Windows: a path that is no drive's (\\\\server\\share, \\\\?\\UNC\\…)
+                    is allowed only with it ticked: Windows signs in there as this
+                    computer's service account
     credentials     {password, ssh_key, ssh_key_passphrase, secret_key}: secrets, never
                     shown or answered back (REDACTED), never logged
     format, can_format   the file format of serial / network lines and of CAN buses
@@ -4180,15 +4197,9 @@ class ArchiveDestination:
             return _("The credentials are a password, a private key and its passphrase, or a "
                      "secret key, each as text.")
         p = self.protocol
-        if p == "folder":
-            folder = self.folder.strip()
-            # (this system's own rule: C:\\x is no full path on Linux)
-            if not folder or not os.path.isabs(folder):
-                return _("The folder is a full path of this computer (/mnt/archive, "
-                         "D:\\archive, \\\\server\\share\\folder).")
-            if folder.startswith(("\\\\", "//")) and not self.service_account:
-                return _("A UNC path signs in to its server as this computer’s service "
-                         "account: tick “Authenticate as the service account” to allow it.")
+        if p == "folder" and (problem := archive_folder_problem(self.folder.strip(),
+                                                                self.service_account)):
+            return problem
         if p in ("sftp", "ftps", "ftp", "smb"):
             host = self.host.strip()
             if not host or any(c in host for c in " /\\@") or len(host) > 253:

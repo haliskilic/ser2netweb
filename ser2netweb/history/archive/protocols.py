@@ -122,9 +122,33 @@ _LOADED: dict[tuple[str, str], Optional[Any]] = {}
 
 
 def unavailable(protocol: str) -> Optional[Any]:
-    """optional.Problem when the protocol's package can't be used (None: it can). Asked
-    once per package (a package installed later is used after a restart, as its hint
-    says)."""
+    """optional.Problem when the protocol's package can't be used (None: it can, as far as
+    is known). Never imports it (a page, the status, the start): it says what an import
+    said once there was one (load_protocol), else only whether the package is there."""
+    p = PROTOCOLS.get(protocol)
+    if p is None or not p.dist:
+        return None
+    key = (p.dist, p.module)
+    if key in _LOADED:
+        return _LOADED[key]
+    import importlib.util
+
+    from ... import optional
+
+    try:
+        found = importlib.util.find_spec(p.module) is not None
+    except (ImportError, ValueError):
+        found = False
+    if found:
+        return None
+    return optional.problem(ModuleNotFoundError(f"No module named {p.module!r}",
+                                                name=p.module), p.dist, p.module)
+
+
+def load_protocol(protocol: str) -> Optional[Any]:
+    """Import the protocol's package (the first time a destination of it is used or
+    tested: blocking, call it in a thread); optional.Problem when it can't be used. Asked
+    once per package (one installed later is used after a restart, as its hint says)."""
     p = PROTOCOLS.get(protocol)
     if p is None or not p.dist:
         return None
@@ -301,8 +325,8 @@ class Destination:
     async def check(self) -> str:
         """Test connection: connect, sign in and make sure the folder is there (made when
         it is not); nothing else is written. What was checked, as a line."""
-        await self.connect()
-        try:
+        try:   # (a connect that fails is closed too: an SFTP thread, an SMB connection)
+            await self.connect()
             return await self._check()
         finally:
             await self.close()
@@ -352,9 +376,14 @@ class _Blocking(Destination):
             return
         tmp = temp_name(path, self.token(path))
         self._write(src, tmp)
-        if self._size(path) is not None:
-            raise NameTaken(f"{path} is there already")
-        self._rename(tmp, path)
+        try:
+            if self._size(path) is not None:
+                raise NameTaken(f"{path} is there already")
+            self._rename(tmp, path)
+        except NameTaken:
+            with contextlib.suppress(Exception):   # (ours: its token says so)
+                self._remove(tmp)
+            raise
 
     def _check_sync(self) -> str:
         raise NotImplementedError
@@ -377,6 +406,9 @@ class _Blocking(Destination):
     def _rename(self, old: str, new: str) -> None:
         raise NotImplementedError
 
+    def _remove(self, tmp: str) -> None:
+        """Remove this node's own temporary file (never anything else)."""
+
 
 # ---------------------------------------------------------------------------- folder
 class FolderDestination(_Blocking):
@@ -395,9 +427,13 @@ class FolderDestination(_Blocking):
 
     def _connect(self) -> None:
         base = self._base()
-        if base.startswith("\\\\") and not getattr(self.dest, "service_account", False):
-            raise UploadError("a UNC path signs in as this computer's service account: tick "
-                              "“authenticate as the service account” to allow it")
+        if sys.platform == "win32" and not getattr(self.dest, "service_account", False) \
+                and not re.match(r"[A-Za-z]:[\\/]", base):
+            # (a UNC path, \\?\UNC\..., \??\UNC\...: Windows signs in there as this
+            # computer's account)
+            raise UploadError("a path that is no drive's (a UNC path) signs in as this "
+                              "computer's service account: tick “authenticate as the "
+                              "service account” to allow it")
 
     def _check_sync(self) -> str:
         base = self._base()
@@ -413,15 +449,40 @@ class FolderDestination(_Blocking):
             return None
 
     def _makedirs(self, folder: str) -> None:
-        full = self._path(folder)
-        os.makedirs(full, exist_ok=True)
-        self._inside(os.path.join(full, "x"))
+        """The folders a file needs, one level at a time below the destination's folder,
+        none through a link (nothing is made outside it)."""
+        import stat
+
+        cur = self._base()
+        os.makedirs(cur, exist_ok=True)   # (the folder itself: the admin's choice)
+        for part in [p for p in folder.split("/") if p]:
+            cur = os.path.join(cur, part)
+            try:
+                os.mkdir(cur)
+            except FileExistsError:
+                pass
+            st = os.lstat(cur)
+            if stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", None) or \
+                    not stat.S_ISDIR(st.st_mode):
+                raise UploadError(f"{cur}: a link or a file, not a folder: the archive writes "
+                                  "nothing outside the destination's folder")
+        self._inside(os.path.join(cur, "x"))
 
     def _write(self, src: Source, path: str) -> None:
+        import stat
+
         full = self._path(path)
         self._inside(full)
+        try:   # (a temporary file of ours from a try before: a plain file, no other link)
+            st = os.lstat(full)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise UploadError(f"{full}: there already, and not this node's temporary file")
+            os.unlink(full)
         fh, _size = _source(src, self.cancel)
-        fd = os.open(full, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        fd = os.open(full, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
                      | getattr(os, "O_NOFOLLOW", 0), 0o640)
         with fh, os.fdopen(fd, "wb") as out:
             while chunk := fh.read(COPY_CHUNK):
@@ -449,6 +510,13 @@ class FolderDestination(_Blocking):
             os.rename(src, dst)
             return
         os.unlink(src)
+
+    def _remove(self, tmp: str) -> None:
+        import stat
+
+        full = self._path(tmp)
+        if stat.S_ISREG(os.lstat(full).st_mode):
+            os.unlink(full)
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
@@ -568,6 +636,9 @@ class FtpDestination(_Blocking):
     def _rename(self, old: str, new: str) -> None:
         self._f().rename(self._base(old), self._base(new))
 
+    def _remove(self, tmp: str) -> None:
+        self._f().delete(self._base(tmp))
+
 
 # ---------------------------------------------------------------------------- SMB
 class SmbDestination(_Blocking):
@@ -584,6 +655,7 @@ class SmbDestination(_Blocking):
             return SmbDestination.client
         import smbclient  # (the "smb" extra)
 
+        _no_dfs()
         return smbclient
 
     def _unc(self, rel: str = "") -> str:
@@ -592,7 +664,11 @@ class SmbDestination(_Blocking):
         return "\\\\" + self.dest.host + "\\" + "\\".join(parts)
 
     def _kw(self) -> dict[str, Any]:
-        return {"connection_cache": self.cache, "port": self.dest.port or 445}
+        # (the account on every call: a session smbclient makes on its own never signs in
+        # with this computer's)
+        return {"connection_cache": self.cache, "port": self.dest.port or 445,
+                "username": self.dest.username, "password": _creds(self.dest).get("password"),
+                "encrypt": not self.dest.plain_trusted}
 
     def _connect(self) -> None:
         creds = _creds(self.dest)
@@ -601,12 +677,16 @@ class SmbDestination(_Blocking):
         if not self.dest.username or not creds.get("password"):
             # (without them Windows would sign in with this computer's own account)
             raise UploadError("SMB needs a user name and a password")
-        self._smb().register_session(self.dest.host, username=self.dest.username,
-                                     password=creds["password"],
-                                     port=self.dest.port or 445,
-                                     encrypt=not self.dest.plain_trusted,
-                                     connection_timeout=int(self.timeout),
-                                     connection_cache=self.cache)
+        try:
+            self._smb().register_session(self.dest.host, username=self.dest.username,
+                                         password=creds["password"],
+                                         port=self.dest.port or 445,
+                                         encrypt=not self.dest.plain_trusted,
+                                         connection_timeout=int(self.timeout),
+                                         connection_cache=self.cache)
+        except BaseException:   # (its connection is in the cache already: closed now)
+            self._close()
+            raise
 
     def _close(self) -> None:
         with contextlib.suppress(Exception):
@@ -639,12 +719,47 @@ class SmbDestination(_Blocking):
         except FileExistsError:
             raise NameTaken(f"{new} is there already") from None
 
+    def _remove(self, tmp: str) -> None:
+        self._smb().remove(self._unc(tmp), **self._kw())
+
+
+class DfsRefused(UploadError):
+    """An SMB server answered with a DFS referral (to another server, maybe): not followed."""
+
+
+_DFS_HELD = False
+
+
+def _no_dfs() -> None:
+    """smbclient follows a DFS referral to whatever server it names, and keeps it for every
+    later path of the process: refused here, once per process, so an SMB destination only
+    ever talks to its own server (and its account never goes elsewhere)."""
+    global _DFS_HELD
+    if _DFS_HELD:
+        return
+    import smbclient._io as smb_io
+    import smbclient._pool as smb_pool
+
+    def refused(*_args: Any, **_kw: Any) -> Any:
+        raise DfsRefused("SMB: the share is a DFS link (to another server, maybe): ser2netweb "
+                         "writes only to the server it was given; name the server and share "
+                         "that hold the folder")
+
+    if not hasattr(smb_pool, "dfs_request"):
+        raise UploadError("this smbclient can't be held to one server (no DFS hook): install "
+                          "the version requirements-optional.txt names")
+    smb_pool.dfs_request = refused
+    if hasattr(smb_io, "dfs_request"):
+        smb_io.dfs_request = refused
+    _DFS_HELD = True
+
 
 # ---------------------------------------------------------------------------- HTTP (WebDAV, S3)
 class _Http(_Blocking):
     def __init__(self, dest: Any, timeout: float = TIMEOUT_S, salt: str = "") -> None:
         super().__init__(dest, timeout, salt)
         self.conn: Optional[http.client.HTTPConnection] = None
+        self.retried = False   # (the last request was sent twice: its first answer was lost)
 
     def _url(self) -> urllib.parse.SplitResult:
         return urllib.parse.urlsplit(str(self.dest.url or ""))
@@ -693,6 +808,7 @@ class _Http(_Blocking):
                 hdrs = {k.lower(): v for k, v in resp.getheaders()}
                 if hdrs.get("connection", "").lower() == "close":
                     self._close()
+                self.retried = attempt == 2
                 return resp.status, hdrs, data
             except (http.client.RemoteDisconnected, BrokenPipeError, ConnectionResetError):
                 self._close()
@@ -775,10 +891,16 @@ class WebDavDestination(_Http):
         dest = urllib.parse.urlunsplit((u.scheme, u.netloc, self._path(new), "", ""))
         status, _h, _b = self._request("MOVE", self._path(old), self._headers(
             {"Destination": dest, "Overwrite": "F"}))
+        if status in (412, 404) and self.retried and self._size(old) is None and \
+                self._size(new) is not None:
+            return   # (the first MOVE went, its answer was lost: the file is in place)
         if status == 412:
             raise NameTaken(f"{new} is there already")
         if status not in (201, 204):
             raise self._status_error("MOVE", status)
+
+    def _remove(self, tmp: str) -> None:
+        self._request("DELETE", self._path(tmp), self._headers())
 
 
 _S3_CODE = re.compile(r"[A-Za-z]{1,64}")
@@ -869,12 +991,22 @@ class S3Destination(_Http):
                 digest.update(chunk)
             p, headers = self._signed("PUT", path, digest.hexdigest(), {
                 "content-length": str(size), "content-type": "application/octet-stream",
-                "if-none-match": "*"})
+                "if-none-match": "*", "x-amz-meta-sha256": digest.hexdigest()})
             status, _h, body = self._request("PUT", p, headers, fh)
+        if status == 412 and self._ours(path, digest.hexdigest()):
+            return   # (ours: a PUT whose answer was lost, sent again)
         if status == 412:
             raise NameTaken(f"{path} is there already")
         if status not in (200, 201, 204):
             raise self._error("PUT", status, body)
+
+    def _ours(self, path: str, sha256: str) -> bool:
+        """Is the object at `path` this very file (its x-amz-meta-sha256)? False when it
+        can't be told (a key that may not read: then the file goes under another name, a
+        duplicate rather than a gap)."""
+        p, headers = self._signed("HEAD", path, sigv4.EMPTY_SHA256)
+        status, hdrs, _body = self._request("HEAD", p, headers)
+        return status == 200 and hdrs.get("x-amz-meta-sha256", "").lower() == sha256
 
 
 # ---------------------------------------------------------------------------- SFTP
@@ -1072,16 +1204,21 @@ class SftpDestination(Destination):
                 raise
             except (OSError, asyncssh.Error) as e:
                 raise UploadError(reason(e)) from e
-        if await self._size(path) is not None:
-            raise NameTaken(f"{path} is there already")
-        try:   # (SFTP's rename never replaces a file)
-            await asyncio.wait_for(self.sftp.rename(tmp, self._path(path)), self.timeout)
-        except asyncssh.SFTPFailure:
+        try:
             if await self._size(path) is not None:
-                raise NameTaken(f"{path} is there already") from None
-            raise UploadError("SFTP: the rename failed") from None
-        except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
-            raise UploadError(reason(e)) from e
+                raise NameTaken(f"{path} is there already")
+            try:   # (SFTP's rename never replaces a file)
+                await asyncio.wait_for(self.sftp.rename(tmp, self._path(path)), self.timeout)
+            except asyncssh.SFTPFailure:
+                if await self._size(path) is not None:
+                    raise NameTaken(f"{path} is there already") from None
+                raise UploadError("SFTP: the rename failed") from None
+            except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
+                raise UploadError(reason(e)) from e
+        except NameTaken:
+            with contextlib.suppress(Exception):   # (our temporary file: its token says so)
+                await asyncio.wait_for(self.sftp.remove(tmp), self.timeout)
+            raise
 
 
 def key_line(key: Any) -> str:

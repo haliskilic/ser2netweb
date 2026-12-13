@@ -726,7 +726,8 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         apply_lib_override()
         from ser2netweb.history.archive import crypto as backup_crypto
 
-        return backup_crypto.main(argv[1:])
+        return backup_crypto.main(argv[1:], default_config=os.path.join(default_data_dir(),
+                                                                         "config.json"))
     args = parse_args(argv)
     apply_lib_override()
     if args.licenses:

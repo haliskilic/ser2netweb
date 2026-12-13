@@ -238,8 +238,8 @@ def test_secrets_and_changes(a, sessions):
              for n in range(6)]
     assert codes == [200] * 5 + [429], codes
     # the passphrase: only its key kept, never answered
-    real = crypto.derive.__defaults__
-    crypto.derive.__defaults__ = (10, crypto.R, crypto.P, None)
+    real = crypto.LOG2_N
+    crypto.LOG2_N = 10
     try:
         st, doc, _ = change("PUT", "/passphrase", {"passphrase": "short"})
         assert st == 400, st
@@ -247,14 +247,39 @@ def test_secrets_and_changes(a, sessions):
             st, doc, _ = change("PUT", "/passphrase", {"passphrase": PASSPHRASE})
             assert st == 200 and doc == {"backup_passphrase": True}, (st, doc)
             secret = a.state.config.history.archive.backup_secret
-            assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public"}, \
-                "only the public key is kept"
+            assert set(secret) == {"kdf", "salt", "log2_n", "r", "p", "public", "auth"}, \
+                "only the public key (and the recovery key) is kept"
             st, doc, _ = api(a, "GET", "/api/v1/history/archive", admin)
             assert doc["backup_passphrase"] and secret["public"] not in json.dumps(doc)
+            assert secret["auth"] not in json.dumps(doc), "the recovery key is never listed"
             st, doc, _ = change("PUT", f"/{did}", {"backups": True})
             assert st == 200 and doc["backups"], doc
+            # the recovery key: only for the passphrase, in the admin's session, audited;
+            # never to a token (an admin's neither)
+            st, doc, _ = change("POST", "/recovery-key", {"passphrase": "not it at all"})
+            assert st == 400 and secret["auth"][:8] not in json.dumps(doc), (st, doc)
+            st, doc, _ = change("POST", "/recovery-key", {"passphrase": PASSPHRASE})
+            assert st == 200 and crypto.parse_recovery(doc["recovery_key"]) == \
+                bytes.fromhex(secret["auth"]), (st, doc)
+            assert any(r.get("action") == "archive_recovery_key" and r.get("detail") == "shown"
+                       for r in a.state.read_audit()), audit_text(a)[-600:]
+            st, doc, _ = api(a, "POST", "/api/v1/history/archive/recovery-key", admin,
+                             {"passphrase": PASSPHRASE})
+            assert st == 403 and "recovery_key" not in doc, (st, doc)
+            # the page: the form, then the key shown once (no redirect, not in a flash)
+            st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
+            assert "settings/archive/recovery-key" in page and \
+                crypto.recovery_text(secret) not in page
+            st, page, _ = ui(a, sessions["admin"], "POST", "/settings/archive/recovery-key",
+                             fields={"_csrf": CSRF, "passphrase": PASSPHRASE})
+            assert st == 200 and crypto.recovery_text(secret) in page, st
+            st, page, _ = ui(a, sessions["admin"], "POST", "/settings/archive/recovery-key",
+                             fields={"_csrf": CSRF, "passphrase": "not it at all"})
+            assert st == 400 and crypto.recovery_text(secret) not in page, st
+            st, page, _ = ui(a, sessions["admin"], "GET", "/settings/archive")
+            assert crypto.recovery_text(secret) not in page, "shown once only"
     finally:
-        crypto.derive.__defaults__ = real
+        crypto.LOG2_N = real
     # the page and the settings page: the secrets never there
     for path in ("/settings/archive", f"/settings/archive/{did}", "/settings",
                  "/settings/archive/new?protocol=s3"):

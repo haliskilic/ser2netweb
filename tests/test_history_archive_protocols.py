@@ -205,7 +205,7 @@ def test_sftp():
             assert not [f for f in _files(root) if f.endswith("PLC_000005.csv")]
             # a wrong password
             a.loop.run_until_complete(arch.save_destination(
-                {"credentials": {"ssh_key": None, "password": "wrong"},
+                {"credentials": {"ssh_key": None, "ssh_key_passphrase": None, "password": "wrong"},
                  "host_key": P.key_line(other_key)}, dest.id))
             assert _round(a, dest) is False
             assert "refused the user name, password or key" in arch.status(dest.id)["error"]
@@ -569,8 +569,8 @@ def test_smb_mocked():
         _traffic(a)
         fake = FakeSmb(root)
         P.SmbDestination.client = fake
-        real = am.unavailable
-        am.unavailable = lambda protocol: None   # (smbprotocol may be missing: it is mocked)
+        real = am.unavailable, am.load_protocol
+        am.unavailable = am.load_protocol = lambda protocol: None   # (smbprotocol: mocked)
         try:
             dest = _add(a, protocol="smb", host="fileserver", username="arch",
                         folder="share/ser2netweb", credentials={"password": "smb-pass"})
@@ -604,7 +604,7 @@ def test_smb_mocked():
                 raise AssertionError("no share")
         finally:
             P.SmbDestination.client = None
-            am.unavailable = real
+            am.unavailable, am.load_protocol = real
             a.loop.run_until_complete(a.state.archive.close())
             a.loop.run_until_complete(a.state.history.close())
     print("SMB (smbclient MOCKED): encrypted session, UNC share/folder, temporary name + "
@@ -631,8 +631,165 @@ def test_missing_packages():
     print("a kind whose package is missing: unavailable, with what installs it  OK")
 
 
+def test_lost_answers_http():
+    """N8: an S3 PUT stored whose answer was lost is sent once more by the client: the 412
+    it gets is for its own object (x-amz-meta-sha256), not another name; a WebDAV MOVE
+    likewise. One object, no "-2"; and a name taken leaves no temporary file (N17)."""
+    tls_ok = need("cryptography", what="WebDAV over HTTPS (a test CA)")
+    with tempfile.TemporaryDirectory() as tmp, App(config()) as a:
+        a.loop.run_until_complete(a.state.history.start())
+        _traffic(a)
+        s3 = srv.S3Server("archive-bucket", "AKIATEST", "s3-secret-key")
+        s3.lose_puts = 1
+        arch = a.state.archive
+        try:
+            dest = _add(a, name="s3", protocol="s3", url=f"http://127.0.0.1:{s3.port}",
+                        plain_trusted=True, bucket="archive-bucket", username="AKIATEST",
+                        folder="", credentials={"secret_key": "s3-secret-key"})
+            assert _round(a, dest) is True, arch.status(dest.id)
+            data = sorted(k for k in s3.objects if not k.endswith(".sha256"))
+            assert data == ["node-p/PLC/PLC_000001.csv"], sorted(s3.objects)
+            assert s3.lose_puts == 0 and data[0] + ".sha256" in s3.objects
+            # a key that may only write can't tell: another name (a duplicate, not a gap)
+            _traffic(a, 10, seed=2)
+            s3.head_forbidden, s3.lose_puts = True, 1
+            assert _round(a, dest) is True, arch.status(dest.id)
+            assert len([k for k in s3.objects if not k.endswith(".sha256")]) == 3
+        finally:
+            s3.close()
+        if tls_ok:
+            ca, ctx = _pki(tmp)
+            root = os.path.join(tmp, "dav")
+            os.mkdir(root)
+            dav = srv.WebDavServer(root, "arch", "dav-pass", ctx)
+            dav.lose_moves = 1
+            try:
+                dest = _add(a, name="dav", protocol="webdav",
+                            url=f"https://127.0.0.1:{dav.port}/dav/files/arch/",
+                            username="arch", folder="w", ca_file=ca.path,
+                            credentials={"password": "dav-pass"})
+                assert _round(a, dest) is True, arch.status(dest.id)
+                files = _files(root)
+                assert len([f for f in files if f.endswith(".csv")]) == 1, files
+                assert not [f for f in files if f.endswith(".part")], files
+                # a name taken: NameTaken, our temporary file deleted again
+                d = P.open_destination(dest)
+
+                async def taken():
+                    await d.connect()
+                    try:
+                        await d.put(b"x", files[0].split("/", 1)[1])
+                    except P.NameTaken:
+                        return True
+                    finally:
+                        await d.close()
+                    return False
+                assert a.loop.run_until_complete(taken())
+                assert not [f for f in _files(root) if f.endswith(".part")], _files(root)
+            finally:
+                dav.close()
+        a.loop.run_until_complete(arch.close())
+        a.loop.run_until_complete(a.state.history.close())
+    print("lost answers: an S3 PUT and a WebDAV MOVE sent again find their own file (one "
+          "object, no -2); a write-only key: another name; no temporary file left  OK")
+
+
+def test_failed_tests_close():
+    """N6: a Test connection that fails (an SFTP host key to confirm, a wrong password, an
+    SMB session refused) closes what it opened: no thread, event loop or socket stays."""
+    import threading
+    with App(config()) as a:
+        arch = a.state.archive
+        fake = FakeSmb(tempfile.gettempdir())
+
+        def refused(server, **kw):
+            fake.sessions.append((server, kw))
+            raise OSError("STATUS_LOGON_FAILURE")
+
+        fake.register_session = refused
+        P.SmbDestination.client = fake
+        real = am.load_protocol
+        am.load_protocol = lambda protocol: None
+        try:
+            dest = _add(a, name="m", protocol="smb", host="fileserver", username="arch",
+                        folder="share", credentials={"password": "wrong"})
+            for _ in range(3):
+                got = a.loop.run_until_complete(arch.test(dest))
+                assert not got["ok"], got
+            assert fake.calls.count(("reset",)) >= 3, fake.calls
+            # every smbclient call carries the account (no session of the machine's own)
+            kw = P.SmbDestination(dest)._kw()
+            assert kw["username"] == "arch" and kw["password"] == "wrong" and kw["encrypt"]
+        finally:
+            P.SmbDestination.client = None
+            am.load_protocol = real
+        if need("asyncssh", what="SFTP destinations"):
+            import asyncssh
+
+            class Server(asyncssh.SSHServer):
+                def begin_auth(self, username):
+                    return True
+
+                def password_auth_supported(self):
+                    return True
+
+                def validate_password(self, username, password):
+                    return password == "right"
+
+            host_key = asyncssh.generate_private_key("ssh-ed25519")
+            server = a.loop.run_until_complete(asyncssh.create_server(
+                Server, "127.0.0.1", 0, server_host_keys=[host_key]))
+            port = server.sockets[0].getsockname()[1]
+
+            def sftp_threads():
+                return sum(1 for t in threading.enumerate() if t.name == "archive-sftp")
+
+            try:
+                before = sftp_threads()
+                dest = _add(a, name="s", protocol="sftp", host="127.0.0.1", port=port,
+                            username="u", credentials={"password": "wrong"})
+                for _ in range(4):   # (the host key to confirm)
+                    got = a.loop.run_until_complete(arch.test(dest))
+                    assert got.get("fingerprint"), got
+                dest = a.loop.run_until_complete(arch.save_destination(
+                    {"host_key": P.key_line(host_key)}, dest.id))
+                for _ in range(4):   # (a wrong password)
+                    got = a.loop.run_until_complete(arch.test(dest))
+                    assert not got["ok"] and not got.get("fingerprint"), got
+                assert sftp_threads() == before, (sftp_threads(), before)
+            finally:
+                server.close()
+        a.loop.run_until_complete(arch.close())
+    print("failed tests close what they opened (SFTP threads, SMB connections); every SMB "
+          "call carries the account  OK")
+
+
+def test_smb_no_dfs():
+    """N7: smbclient never follows a DFS referral (to whatever server it names) in this
+    process: refused, so an SMB destination talks only to its own server."""
+    if not need("smbclient", what="SMB destinations"):
+        return
+    import smbclient._io as smb_io
+    import smbclient._pool as smb_pool
+    P._no_dfs()
+    for mod in (smb_pool, smb_io):
+        fn = getattr(mod, "dfs_request", None)
+        if fn is None:
+            continue
+        try:
+            fn(None, "\\\\x\\y")
+        except P.DfsRefused as e:
+            assert "DFS" in str(e)
+        else:
+            raise AssertionError(f"{mod.__name__}.dfs_request still follows referrals")
+    print("SMB: DFS referrals refused (one server per destination)  OK")
+
+
 if __name__ == "__main__":
     test_missing_packages()
+    test_lost_answers_http()
+    test_failed_tests_close()
+    test_smb_no_dfs()
     test_smb_mocked()
     test_s3()
     test_webdav()

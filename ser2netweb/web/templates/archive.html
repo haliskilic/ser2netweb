@@ -46,7 +46,7 @@
           <span class="{{ 'tag-ok' if st.state == 'ok' else ('tag-warn' if st.state in ['failing', 'partial', 'host-key', 'unavailable'] else 'tag') }}">{{ state_labels.get(st.state, st.state) }}</span>
           {% if st.last_ok %}<div class="sub">{{ _("last upload %(ago)s ago", ago=st.last_ok|since) }}{% if st.last_file %} · <span class="mono">{{ st.last_file }}</span>{% endif %}</div>{% endif %}
           {% if st.error and st.state != 'ok' %}<div class="warn-small">⚠ {{ st.error }}{% if st.failures %} ({{ ngettext("%(num)s failure in a row", "%(num)s failures in a row", st.failures) }}){% endif %}</div>{% endif %}
-          {% for key, why in st.line_errors.items() %}<div class="warn-small">⚠ <span class="mono">{{ key }}</span>: {{ why }}</div>{% endfor %}
+          {% for key, why in st.line_errors.items() %}<div class="warn-small">⚠ <span class="mono">{{ key }}</span>: {{ why }}{% if st.line_next_try.get(key, 0) > now %} ({{ _("tried again in %(wait)s; Upload now tries it at once", wait=(st.line_next_try[key] - now)|duration) }}){% endif %}</div>{% endfor %}
           {% if st.behind %}<div class="warn-small">⚠ {{ _("About to drop history this destination has not got yet: %(lines)s", lines=st.behind|join(', ')) }}</div>{% endif %}
           {% if st.missed %}<div class="warn-small">⚠ {{ ngettext("%(num)s record was dropped before it was sent (said in the next file)", "%(num)s records were dropped before they were sent (said in the next file)", st.missed) }}</div>{% endif %}
           {% set unsent = st.unsent.values()|sum %}
@@ -196,6 +196,7 @@
 <section class="panel panel-narrow" id="archive-passphrase">
   <div class="panel-head"><h2>{{ _("Backup passphrase") }}</h2></div>
   <p class="muted mb-sm">{{ _("Configuration backups go to a destination only encrypted to a key pair this passphrase gives (X25519 and AES-256-GCM). ser2netweb keeps only the public key: neither this node nor a copy of its configuration can decrypt a backup; only the passphrase can. The session key is left out of them. To decrypt one: ser2netweb backup decrypt FILE.") }}</p>
+  <p class="muted mb-sm">{{ _("Each backup is also sealed with this node's recovery key, made once and kept in its configuration: whoever can read the backups on a destination can't make one that decrypts. Decrypting needs the passphrase and the recovery key, so keep both somewhere safe, apart from the backups: on a node that is lost, nothing else opens them.") }}</p>
   {% if crypto_missing %}
   <div class="banner warn">{{ _('Encrypted backups need <span class="mono">cryptography</span>: <span class="mono">%(command)s</span>', command=crypto_missing.hint) }}</div>
   {% endif %}
@@ -213,6 +214,17 @@
     <input type="hidden" name="remove" value="1">
     <button class="btn danger" type="submit">{{ _("Remove the passphrase") }}</button>
   </form>
+  <h3 class="mt-sm" id="archive-recovery">{{ _("Recovery key") }}</h3>
+  {% if recovery_key %}
+  <div class="banner warn">{{ _("Write this recovery key down and keep it with the passphrase, apart from the backups. It is not shown again unless the passphrase is typed:") }}
+    <p class="mono">{{ recovery_key }}</p></div>
+  {% else %}
+  <form method="post" action="{{ base }}/settings/archive/recovery-key" class="authform">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label>{{ _("The backup passphrase") }} <input type="password" name="passphrase" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore required></label>
+    <button class="btn" type="submit">{{ _("Show the recovery key") }}</button>
+  </form>
+  {% endif %}
   {% endif %}
 </section>
 {% endblock %}
