@@ -624,7 +624,24 @@
     if (form.elements.utc.checked) parts.push("utc=1");
     if (form.elements.content && fmt === "text") parts.push("content=" + form.elements.content.value);
     if (this.kind === "mapping") parts.push("modbus=" + this.modbus());
-    window.location.href = base() + "/api/history/" + encodeURIComponent(this.key) + "/export?" + parts.join("&");
+    // HEAD first (the same checks, nothing made, not audited): a refusal (busy, no room, a
+    // range too big for BLF) is said here and the tab stays as it is, instead of the
+    // browser leaving it for the answer's JSON
+    var self = this, path = "/export?" + parts.join("&");
+    this.notice("");
+    return this.api("HEAD", path).then(function (r) {
+      if (r.ok) {
+        window.location.href = base() + "/api/history/" + encodeURIComponent(self.key) + path;
+        return;
+      }
+      if (r.status === 429) { self.notice(self.t("busy"), "warn"); return; }
+      if (r.status === 507) { self.notice(self.t("no_room"), "error"); return; }
+      if (r.status === 400 || r.status === 501) {
+        // (why: in a GET's answer, refused as the HEAD was, before anything is made)
+        return self.api("GET", path).then(function (g) { self.failed(g.ok ? r : g); });
+      }
+      self.failed(r);
+    });
   };
   History.prototype.saveLimit = function () {
     var self = this, form = this.q("[data-h-limit]");

@@ -34,6 +34,8 @@
        'searched': _('Searched up to record %(no)s within the time limit: go on to search further.', no='{0}'),
        'search_on': _('Search on'),
        'search_replaced': _('This search was ended by a newer one of yours.'),
+       'busy': _('Too many downloads or searches of the traffic history run now: try again in a moment.'),
+       'no_room': _('There is no room on the data disk for this download now.'),
        'follow_skipped': _('Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).', num='{0}'),
        'shown': _('%(num)s events', num='{0}'),
        'gap': _('not recorded: %(what)s', what='{0}'),
@@ -110,11 +112,11 @@
   {% endif %}
 
   <div class="tabs" role="tablist" aria-label="{{ _('What to show of the history') }}">
-    <button type="button" role="tab" class="tab" aria-selected="true" tabindex="0" data-h-tab="sessions">{{ _("Sessions") }}</button>
-    <button type="button" role="tab" class="tab" aria-selected="false" tabindex="-1" data-h-tab="events">{{ _("Events") }}</button>
+    <button type="button" role="tab" class="tab" id="h-{{ h.key }}-tab-sessions" aria-controls="h-{{ h.key }}-sessions" aria-selected="true" tabindex="0" data-h-tab="sessions">{{ _("Sessions") }}</button>
+    <button type="button" role="tab" class="tab" id="h-{{ h.key }}-tab-events" aria-controls="h-{{ h.key }}-events" aria-selected="false" tabindex="-1" data-h-tab="events">{{ _("Events") }}</button>
   </div>
 
-  <div data-h-view="sessions">
+  <div data-h-view="sessions" role="tabpanel" id="h-{{ h.key }}-sessions" aria-labelledby="h-{{ h.key }}-tab-sessions">
     <div class="table-scroll">
       <table class="grid stackable th-wrap history-sessions">
         <thead><tr><th>{{ _("No.") }}</th><th>{{ _("Kind") }}</th><th>{{ _("Who") }}</th><th>{{ _("Address") }}</th><th>{{ _("Opened") }}</th><th>{{ _("Closed") }}</th><th>{{ _("Duration") }}</th><th>{{ _("In / Out") }}</th><th>{{ _("Close reason") }}</th></tr></thead>
@@ -124,7 +126,7 @@
     <button type="button" class="btn sm" data-h-sessions-more hidden>{{ _("More…") }}</button>
   </div>
 
-  <div data-h-view="events" hidden>
+  <div data-h-view="events" role="tabpanel" id="h-{{ h.key }}-events" aria-labelledby="h-{{ h.key }}-tab-events" hidden>
     <form class="history-filters" data-h-filters>
       <div class="send-grid">
         <label class="wide">{{ _("Records from") }} <input type="datetime-local" name="from" step="0.001"></label>

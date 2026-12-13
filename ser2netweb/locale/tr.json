@@ -3953,7 +3953,9 @@
   "Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).": "Canlı izleme bu yoğun hattın gerisinde kaldı ve en yeni olaylara atladı: aradaki yaklaşık %(num)s kayıt gösterilmiyor (geri sayfalayın ya da indirin).",
   "local account": "yerel hesap",
   "no sign-in": "oturum açmadan",
-  "API token": "API token'ı",
-  "cluster node": "cluster düğümü",
-  "via %(node)s": "%(node)s üzerinden"
+  "API token": "API token",
+  "cluster node": "küme düğümü",
+  "via %(node)s": "%(node)s üzerinden",
+  "Too many downloads or searches of the traffic history run now: try again in a moment.": "Şu anda trafik geçmişinde çok fazla indirme ya da arama çalışıyor: biraz sonra yeniden deneyin.",
+  "There is no room on the data disk for this download now.": "Veri diskinde şu anda bu indirme için yer yok."
 }
