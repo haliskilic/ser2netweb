@@ -28,6 +28,14 @@ FREE_FLOOR_MIN = 256 * 1024 * 1024
 FREE_FLOOR_SHARE = 0.05
 FREE_FLOOR_MAX = 1024 * 1024 * 1024
 FREE_RESUME = 1.1  # a trace paused for space goes on above floor() x this
+# the traffic history keeps a headroom of its own above floor() (history_floor): the room
+# the others (the archive's files being made, traces and CAN recordings, update downloads)
+# use and the history, which fills whatever it may, never takes. 2 % of the disk, at least
+# 64 MB, at most 288 MB (an archive file at its largest, 256 MB, and its margin), and never
+# more than an eighth of the disk
+HISTORY_HEADROOM_MIN = 64 * 1024 * 1024
+HISTORY_HEADROOM_SHARE = 0.02
+HISTORY_HEADROOM_MAX = 288 * 1024 * 1024
 
 
 class LowSpace(OSError):
@@ -48,6 +56,47 @@ def floor(total: int) -> int:
     """The free space below which traces pause on a disk of `total` bytes."""
     return min(max(FREE_FLOOR_MIN, min(int(total * FREE_FLOOR_SHARE), FREE_FLOOR_MAX)),
                total // 4)
+
+
+def history_floor(total: int) -> int:
+    """The free space the traffic history keeps on a disk of `total` bytes: floor() and a
+    headroom above it (HISTORY_HEADROOM_*); below it the history deletes its oldest
+    segments. So the history never takes the room the archive needs to make its files, or
+    makes traces and CAN recordings pause."""
+    headroom = min(max(HISTORY_HEADROOM_MIN, int(total * HISTORY_HEADROOM_SHARE)),
+                   HISTORY_HEADROOM_MAX, total // 8)
+    return floor(total) + headroom
+
+
+def history_resume(total: int) -> int:
+    """The free space the history's deletions stop at: history_floor() and the band traces
+    have between floor() and their resume (a tenth of floor()), so it does not flap."""
+    return history_floor(total) + int(floor(total) * (FREE_RESUME - 1))
+
+
+def history_room(path: str, credit: int = 0) -> int | None:
+    """Bytes free above history_floor() on the disk `path` is on, `credit` (bytes the
+    archive's files being made hold for a while) counted as free; None when unknown."""
+    found = space(path)
+    if found is None:
+        return None
+    free, total = found
+    return free + credit - history_floor(total)
+
+
+def check_history_space(path: str, resuming: bool = False, credit: int = 0) -> None:
+    """Raise LowSpace when the disk `path` is on has less free space than history_floor()
+    (with `resuming`: than history_resume()), the bytes in `credit` counted as free (the
+    archive's files being made: they go once sent, and archiving never makes the history
+    delete records); nothing when there is enough, or when that can't be told."""
+    found = space(path)
+    if found is None:
+        return
+    free, total = found
+    need = history_resume(total) if resuming else history_floor(total)
+    if free + credit < need:
+        raise LowSpace(errno.ENOSPC, f"the disk is almost full ({mb(free)} free; the traffic "
+                                     f"history keeps {mb(history_floor(total))})")
 
 
 def mb(n: float) -> str:

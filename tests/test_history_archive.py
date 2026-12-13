@@ -1510,8 +1510,8 @@ def test_intent_names_the_file_tried():
 
 def test_clock_back_and_room():
     """N14: a clock set back does not stall the hourly / daily schedule; N9: the room a
-    file may take is above where the history stops dropping records (floor x
-    FREE_RESUME)."""
+    file may take is above the shared floor (H1 of the combined reviews: the history keeps
+    a floor of its own above it, storage.history_floor(), and counts the files as free)."""
     with App(config()) as a:
         _start(a)
         dest = _add(a, lines=[MKEY])
@@ -1524,10 +1524,10 @@ def test_clock_back_and_room():
         free, total = storage.space(a.state.data_dir)
         room = arch._room(dest.id)
         floor = storage.floor(total)
-        assert abs(room - (free - int(floor * storage.FREE_RESUME))) < 64 * 1024 * 1024, \
-            (room, free, floor)
+        assert abs(room - (free - floor)) < 64 * 1024 * 1024, (room, free, floor)
+        assert storage.history_floor(total) > floor + arch.margin() + am.FILE_OUTPUT_MIN
         _stop(a)
-    print("the schedule after the clock went back; room above the history's hysteresis  OK")
+    print("the schedule after the clock went back; room above the shared floor  OK")
 
 
 def test_folder_links_and_leftovers():
@@ -2071,6 +2071,171 @@ def test_draft_secret_refused():
     print("a draft's backup key: refused, set the passphrase again  OK")
 
 
+class _SmallDisk:
+    """A disk of `total` bytes holding the data folder (as tests can't mount one): free is
+    total less what the folder holds; every other path keeps the real disk. Notes the
+    least free space seen."""
+
+    def __init__(self, folder, total):
+        from ser2netweb import storage
+        self.storage, self.folder, self.total = storage, os.path.abspath(folder), total
+        self.real = storage.space
+        self.least = total
+
+    def used(self):
+        n = 0
+        for d, _s, names in os.walk(self.folder):
+            for name in names:
+                try:
+                    n += os.lstat(os.path.join(d, name)).st_size
+                except OSError:
+                    pass
+        return n
+
+    def space(self, path):
+        if not os.path.abspath(path).startswith(self.folder):
+            return self.real(path)
+        free = self.total - self.used()
+        self.least = min(self.least, free)
+        return free, self.total
+
+    def __enter__(self):
+        self.storage.space = self.space
+        return self
+
+    def __exit__(self, *_exc):
+        self.storage.space = self.real
+
+
+def test_small_disk_floor():
+    """H1 / H3 of the combined reviews: once the histories fill the disk, the history
+    keeps a headroom of its own above the shared floor (storage.history_floor), so the
+    archive still makes its files there (its room measured against the shared floor),
+    traces never pause for the history, the archive's files never make the history delete
+    records; records a destination had not got that the floor drops are counted ("missed",
+    the metric) and said (archive_behind) at the next check, which also starts a round
+    (disk_low); a raw destination with only an open segment says it waits for it; the
+    log says segment deletions at most once a minute. (The reviews' reproducer: 4 lines of
+    100 MB on a 400 MB disk; here 2 lines of 30 MB on a 64 MB one.)"""
+    from ser2netweb import storage
+    total = 64 * 1024 * 1024
+    assert storage.floor(total) == 16 * 1024 * 1024
+    assert storage.history_floor(total) == 24 * 1024 * 1024, "a headroom of an eighth"
+    assert storage.history_floor(400 * 1024 * 1024) == 150 * 1024 * 1024
+    big = 32 * 1024 ** 3
+    assert storage.history_floor(big) == storage.floor(big) + storage.HISTORY_HEADROOM_MAX
+    ids = ("a00000000011", "a00000000012")
+    keys = [f"m-{m}" for m in ids]
+    cfg = {"instance_id": "4157000000000009", "admin_ui": {"node_name": "small"},
+           "history": {"default_mb": 30},
+           "mappings": [{"id": m, "name": f"L{i}", "enabled": False,
+                         "serial": {"port": f"/dev/ttyS-small{i}"},
+                         "network": {"port": 47310 + i}}   # fixed port: never started (disabled)
+                        for i, m in enumerate(ids)]}
+    with tempfile.TemporaryDirectory() as out_root, App(cfg) as a, \
+            _SmallDisk(a.tmp, total) as disk:
+        _start(a)
+        notes = _Notes()
+        a.state.notifier = notes
+        arch = a.state.archive
+        text = _add(a, name="text", folder=os.path.join(out_root, "text"), format="jsonl")
+        raw = _add(a, name="raw", folder=os.path.join(out_root, "raw"), format="raw",
+                   gzip=False)
+        rng = random.Random(7)
+
+        def write(megabytes):
+            for key in keys:
+                line = a.state.history.line(key)
+                for _ in range(megabytes * 256):
+                    line.from_device(rng.randbytes(4096))
+                a.state.history.store(key).flush().result(timeout=120)
+
+        write(1)
+        assert a.loop.run_until_complete(arch.round(text.id)) is True
+        assert a.loop.run_until_complete(arch.round(raw.id)) is True
+        st = arch.status(raw.id)
+        assert st["state"] == "waiting" and st["waiting"] == [] or st["state"] in (
+            "ok", "waiting"), st   # (the watcher fills "waiting"; the round itself is ok)
+        a.loop.run_until_complete(arch._check({text.id: float("inf"),
+                                              raw.id: float("inf")}, False))
+        for task in list(arch._workers.values()):
+            a.loop.run_until_complete(task)
+        st = arch.status(raw.id)
+        assert st["state"] == "waiting" and sorted(st["waiting"]) == keys, st
+        # the histories fill the disk to their floor and go on (the oldest segments go)
+        for _ in range(14):
+            write(4)
+        first = [next(i.blocks[0].first_no for i in a.state.history.reader(k).segments()
+                      if i.blocks) for k in keys]
+        assert all(f > 1 for f in first), ("segments dropped for room", first)
+        free = total - disk.used()
+        assert disk.least >= storage.floor(total), "traces never pause for the history"
+        assert free >= storage.history_floor(total) - 2 * 1024 * 1024, free
+        drop_lines = [x for x in a.lines if "deleted, the disk is almost full" in x]
+        assert 1 <= len(drop_lines) <= 2, drop_lines   # (at most one a minute)
+        # the next check: what the text destination had not got is counted and said, and
+        # a round starts at once (the oldest segments are at risk at the floor)
+        arch.wake()
+        started = []
+        real_run = arch._run
+
+        async def recording(dest_id, reasons):
+            started.append((dest_id, list(reasons)))
+            await real_run(dest_id, reasons)
+
+        arch._run = recording
+        a.loop.run_until_complete(arch._check({text.id: float("inf"),
+                                              raw.id: float("inf")}, False))
+        for task in list(arch._workers.values()):
+            a.loop.run_until_complete(task)
+        del arch._run
+        st = arch.status(text.id)
+        assert st["missed"] > 0, st
+        behind = [x for x in notes.sent if x[0] == "archive_behind" and x[1].startswith(
+            text.id) and "dropped" in x[3]]
+        assert behind, notes.sent
+        assert any(d == text.id and "behind" in r for d, r in started), started
+        # every round works at the floor: the room is measured against the shared floor
+        for dest in (text, raw):
+            assert a.loop.run_until_complete(arch.round(dest.id, ["asked"])) is True, \
+                arch.status(dest.id)
+            assert arch.status(dest.id)["state"] in ("ok", "waiting"), arch.status(dest.id)
+        assert os.listdir(os.path.join(out_root, "raw")), "raw segments sent"
+        assert disk.least >= storage.floor(total), "the archive's files kept the floor too"
+        assert not os.listdir(arch.tmp)
+        _stop(a)
+    print("a full disk: the history keeps its own headroom above the shared floor, the "
+          "archive works there, drops before upload counted and said (archive_behind), a "
+          "round started; raw waits for its segment; deletions logged once a minute  OK")
+
+
+def test_disk_full_and_live_deleted_lines():
+    """Review B L1 / L5: a write that finds the disk full (another program filled it) pauses
+    the line as low on space, so its retry makes room from the history's own oldest
+    segments first; a line deleted live but still in the saved default keeps a segment at
+    the floor and its settings entry when its history is deleted."""
+    import errno
+    with App(config(history={"lines": {MKEY: {"mb": 7}}})) as a:
+        _start(a)
+        _traffic(a, MKEY, 50)
+        st = a.state.history.store(MKEY)
+        st._failed(OSError(errno.ENOSPC, "No space left on device"))
+        assert st._paused == "disk-low" and st._low_space, (st._paused, st._low_space)
+        # deleted live (the default still has it): it exists for the floor and its settings
+        a.state.config.mappings = []
+        assert MKEY not in a.state.history.present()
+        folder = os.path.join(a.state.history.folder, MKEY)
+        assert (folder, True) in a.state.history._dormant(), a.state.history._dormant()
+        a.loop.run_until_complete(a.state.history.close())
+        a.loop.run_until_complete(a.state.history.start())
+        a.loop.run_until_complete(a.state.history.delete(MKEY, user="admin"))
+        assert a.state.config.history.lines.get(MKEY) == {"mb": 7}, \
+            "its settings stay while the default has the line"
+        _stop(a)
+    print("a full disk pauses as low on space (room made first); a line deleted live keeps "
+          "a segment and its settings until the deletion is saved  OK")
+
+
 if __name__ == "__main__":
     test_template()
     test_crypto()
@@ -2109,4 +2274,6 @@ if __name__ == "__main__":
     test_dropped_while_waiting()
     test_notify_backoff_and_restart()
     test_draft_secret_refused()
+    test_small_disk_floor()
+    test_disk_full_and_live_deleted_lines()
     print("\nPASS: the traffic history's archive destinations")

@@ -18,11 +18,14 @@ for what waits to be written, and the free space of the disk.
     control records (session opens and closes, line events, gaps a caller reports) have a
     budget of their own, counted in records: CONTROL_MAX for all lines, CONTROL_LINE_MAX
     for one (a flood of connections or refusals while the writer is stalled);
-  * below storage.floor() free space no line pauses while there is something to delete:
-    make_room() deletes the oldest closed segment of all lines (each live line keeps at
-    least one segment; the line gets a MARK record "disk-low") until there is 10% more
-    free space than the floor again, and only a line that finds nothing left to delete
-    pauses. The folders of lines without a store (`dormant`: deleted lines, which need keep
+  * below storage.history_floor() free space (the shared floor and a headroom above it the
+    others use: the archive's files being made, traces, CAN recordings; the bytes the
+    archive's files hold, `credit`, count as free) no line pauses while there is something
+    to delete: make_room() deletes the oldest closed segment of all lines (each live line
+    keeps at least one segment; the line gets a MARK record "disk-low") until there is
+    storage.history_resume() free again, and only a line that finds nothing left to delete
+    pauses. The log says the first deletion of a run and then at most one line a minute
+    (DROP_LOG_S) with how many more. The folders of lines without a store (`dormant`: deleted lines, which need keep
     nothing, and lines whose history is off) take part in the same oldest-first order;
     their manifest notes what was dropped and when.
 
@@ -55,6 +58,7 @@ BUDGET = 64 * MB
 LINE_MAX = 16 * MB
 CONTROL_MAX = 100_000
 CONTROL_LINE_MAX = 20_000
+DROP_LOG_S = 60.0     # segments deleted for room: at most one log line this often
 
 
 class WriterPool:
@@ -90,6 +94,11 @@ class WriterPool:
         self.room_lock = threading.RLock()
         # the folders of lines without a store: () -> [(folder, keep one segment)]
         self.dormant: Optional[Callable[[], list[tuple[str, bool]]]] = None
+        # the bytes the archive's files being made hold (counted as free: they go once
+        # sent): () -> int
+        self.credit: Optional[Callable[[], int]] = None
+        self._drops_said = 0.0                 # time.monotonic() of the last drop logged
+        self._drops_unsaid: dict[str, int] = {}   # line -> segments deleted since
 
     # ---------------------------------------------------------------- stores
     def register(self, store: "HistoryStore") -> None:
@@ -242,16 +251,39 @@ class WriterPool:
                     self._log(f"history {store.key}: writer failed: {e!r}")
 
     # ---------------------------------------------------------------- free space
+    def held(self) -> int:
+        """The bytes `credit` says the archive's files hold (0 when it can't tell)."""
+        try:
+            return int(self.credit()) if self.credit is not None else 0
+        except Exception:
+            return 0
+
+    def note_drop(self, what: str, seq: Any) -> None:
+        """Log a segment deleted for room: the first of a run at once, the rest at most once
+        a minute (DROP_LOG_S), counted per line."""
+        now = time.monotonic()
+        with self._mem:
+            if now - self._drops_said < DROP_LOG_S:
+                self._drops_unsaid[what] = self._drops_unsaid.get(what, 0) + 1
+                return
+            unsaid, self._drops_unsaid, self._drops_said = self._drops_unsaid, {}, now
+        more = sum(unsaid.values())
+        self._log(f"history {what}: segment {seq} deleted, the disk is almost full"
+                  + (f" ({more} more deleted since the last such line: "
+                     + ", ".join(f"{k} {n}" for k, n in sorted(unsaid.items())) + ")"
+                     if more else ""))
+
     def make_room(self, folder: str) -> bool:
         """Delete the oldest closed segments of all lines until the disk `folder` is on
-        has 10% more free space than storage.floor() again (each line keeps at least one
-        segment): True once it has, False when nothing more can be deleted. Blocking."""
+        has storage.history_resume() free again (each line keeps at least one segment; the
+        archive's files being made count as free): True once it has, False when nothing
+        more can be deleted. Blocking."""
         from .store import dormant_oldest, drop_dormant
         with self.room_lock:
             skip: set[Any] = set()
             while True:
                 try:
-                    storage.check_space(folder, resuming=True)
+                    storage.check_history_space(folder, resuming=True, credit=self.held())
                     return True
                 except storage.LowSpace:
                     pass
@@ -278,8 +310,7 @@ class WriterPool:
                         if not drop_dormant(*victim):
                             skip.add(victim[0])
                         else:
-                            self._log(f"history: a segment of {victim[0]} deleted, the disk "
-                                      "is almost full")
+                            self.note_drop(os.path.basename(victim[0]), "(dormant)")
                     elif not victim._drop_for_room():
                         skip.add(id(victim))
                 except OSError as e:

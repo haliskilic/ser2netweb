@@ -2364,8 +2364,16 @@ timed captures and CAN recordings, which stay as they are.
 - **On disk:** `data/history/<line>/` (`m-<mapping id>`, `c-<bus id>`): segments of 4 MB of
   independently compressed blocks with a time index, and `manifest.json`. Writing never holds
   up the traffic: it is queued, and what does not fit (a disk far too slow) becomes a gap
-  record. Below the data disk's floor (where trace files pause too) the oldest segments of
-  all lines are deleted first to make room, a line's newest one kept.
+  record. The history keeps a free-space floor of its own above the data disk's shared one
+  (where traces and CAN recordings pause): the shared floor plus 2 % of the disk (at least
+  64 MB, at most 288 MB, never more than an eighth of the disk), so traces, CAN recordings
+  and the archive destinations' files keep their room once the histories have filled the
+  disk. Below it the oldest segments of all lines are deleted first to make room, a line's
+  newest one kept (also that of a line deleted live, until the deletion is saved); all.log
+  says the first deletion and then at most one line a minute. A disk another program filled
+  is handled the same way: the history deletes its own oldest segments rather than write
+  into the shared floor, and a line pauses (a gap record says how much is missing) only when
+  nothing of the history is left to delete.
 - **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
   every hour each line's chain head goes into `data/history/anchors.log`, whose lines are a
   hash chain of their own; the audit log keeps the hash of its newest line
@@ -2472,7 +2480,8 @@ nothing else (also `GET /api/v1/info`): for a collector or a SIEM.
 *Settings → Traffic history* (admins): the size every line keeps (`history.default_mb`, 1 to
 100000 MB, 100 by default), each line's own size or *off* (what it has stays readable), the
 deleted lines' histories, and the disk: what the histories take, what their sizes add up to,
-and a warning when that is more than the disk has room for. A line's setting is also on its
+and a warning when that is more than the disk has room for (above the history's own floor,
+[On disk](#traffic-history)). A line's setting is also on its
 History tab. Sizes are not in the mapping form or the mapping REST calls: an operator who
 changes a mapping can't turn its history off or make it smaller. Every change is written to
 `config.json` at once (not a live change), recorded in the line's history and in the audit
@@ -2537,10 +2546,12 @@ A kind whose package is missing is listed as unavailable, with the command that 
   raw archive), every line or chosen ones (a deleted line's history too, with *every line*).
   A file is made in `data/history/.archive-tmp` and gzip-compressed while it is written; it
   holds at most 256 MB of the history as stored and 256 MB as written (an export cut there goes
-  on in the next file). It may not take the data disk below the level the history drops
-  records down to (its free-space floor and the margin above it, with what the other
-  destinations' files hold): archiving never makes the history delete records to make room;
-  without the room the round fails and says how much is free. A BLF file holds at
+  on in the next file). It may not take the data disk below the shared free-space floor and a
+  working margin (32 MB, less on a small disk), with what the other destinations' files hold.
+  That room lies within the floor the history keeps above the shared one, and the history
+  counts the files being made as free: archiving goes on once the histories have filled the
+  disk, and never makes the history delete records to make room; without the room the round
+  fails and says how much is free. A BLF file holds at
   most 500 000 records (it is made whole before it is sent; the rest goes in the next file).
   Files are made and sent in the archive's own threads, never in the ones the History tab or
   the serial ports use.
@@ -2561,7 +2572,8 @@ A kind whose package is missing is listed as unavailable, with the command that 
   configuration brings back, a lost history folder: its record numbers restart — is sent from
   its first record, and the next file says so ("history began again"). The raw archive is
   sent a segment at a time, once the segment is closed (so `ser2netweb history verify` checks
-  each zip on its own). Changing a destination's format goes on from the same record (raw
+  each zip on its own): a quiet line's raw archive sends nothing until its segment closes
+  (the destination shows *waiting for the segment to close*). Changing a destination's format goes on from the same record (raw
   after text sends the segment the change falls in whole).
 - **Each line on its own:** a line that fails, whatever the reason (a folder the destination
   refuses, a full quota, a format whose package is missing), does not stop the others: the
@@ -2586,10 +2598,14 @@ A kind whose package is missing is listed as unavailable, with the command that 
   change tries it at the next check; the waits run on a clock that a clock set back or
   forward does not move; a pending retry survives a restart); from the third failure in a row
   it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
-  go (its oldest segment holds records a destination has not got and the line is within two
-  segments of its size) sends *archive_behind*. Records a line dropped before they were sent
-  are said in the next file (a `.sha256` line, and the first line of a text file), counted
-  (`ser2net_archive_missed_records_total`) and written to the line's history as a gap record.
+  go (its oldest segment holds records a destination has not got, and the line is within two
+  segments of its size or the data disk is near the history's floor, where the oldest
+  segments of all lines go) sends *archive_behind* and uploads at once, whatever the schedule.
+  Records a line dropped before they were sent are counted at the next check (the
+  destination's status: *records were dropped before they were sent*;
+  `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the next
+  file (a `.sha256` line, and the first line of a text file) and written to the line's
+  history as a gap record.
   What a server answered goes into the status and the notifications only classified
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.

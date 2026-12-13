@@ -57,7 +57,9 @@ one without a fleet scope stops working there - none gets more than it had.
 - **Settings → Traffic history** (#191, admins): the size every line keeps (100 MB by
   default), each line's own size or off, the histories of deleted mappings and CAN buses
   (kept until deleted there), and what the histories take and their sizes add up to against
-  the disk, with a warning when they don't fit. A line's size and **Delete this history**
+  the disk, with a warning when they don't fit. The history keeps a free-space floor of its
+  own above the shared one, so traces, CAN recordings and the archive keep room once the
+  histories have filled the disk. A line's size and **Delete this history**
   are on its History tab too. Not in the mapping form or the mapping REST calls; every change
   is audited (`history_default`, `history_line`, `history_clear`, `history_delete`).
 - **REST API for the traffic history** (#191, API 1.10.0, feature `traffic-history`):
@@ -121,15 +123,16 @@ one without a fleet scope stops working there - none gets more than it had.
   it again; a history that begins again is sent from its first record): no gap, no overlap.
   Files are compressed while they are made, capped, and never take the data disk below its
   floor; a failing line does not stop the others. Hourly, daily or when a
-  segment closes, and at once when half of a line's size has not been sent; one format for
+  segment closes, and at once when half of a line's size has not been sent or its oldest
+  unsent records are about to go (also at the disk's floor); one format for
   serial / network lines and one for CAN buses, gzip, every line or chosen ones, a file name
   template (`{node}/{line}/{date}/...`, local time, `/` for folders) with a live preview.
   Files go under a temporary name first, each with a `.sha256` next to it that holds the
   line's chain head; ser2netweb never deletes or writes over a remote file. A destination
   that can't be reached is tried again with a back-off; the notifications *archive_failing*
   and *archive_behind* (a line about to drop what a destination has not got) and the
-  `ser2net_archive_*` metrics tell; data dropped before it was sent is said in the next file
-  and written to the history as a gap. *Test connection* writes no file (at most 6 a minute,
+  `ser2net_archive_*` metrics tell; data dropped before it was sent is counted and said at
+  once (*archive_behind*), then in the next file, and written to the history as a gap. *Test connection* writes no file (at most 6 a minute,
   audited). Credentials are never shown, answered or logged, and go only to the destination
   they were saved for (another server, port, account or folder needs them typed again);
   every change is audited. REST API:

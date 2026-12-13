@@ -1154,16 +1154,16 @@ def test_disk_floor_makes_room():
     pool = WriterPool(threads=2)
     fa, fb = os.path.join(d, KEY), os.path.join(d, "c-bus")
     cap = [10 ** 15]
-    real = storage.check_space
+    real = storage.check_history_space
 
     def used() -> int:
         return sum(os.path.getsize(p) for f in (fa, fb) for _s, p in list_segments(f))
 
-    def check(path, resuming=False):   # (a disk as big as cap, its floor at 0)
+    def check(path, resuming=False, credit=0):   # (a disk as big as cap, its floor at 0)
         if used() > cap[0] * (0.95 if resuming else 1.0):
             raise storage.LowSpace(28, "the disk is almost full (test)")
 
-    storage.check_space = check
+    storage.check_history_space = check
     a = b = None
     try:
         clock_a = Clock()
@@ -1208,7 +1208,7 @@ def test_disk_floor_makes_room():
         b.close()
         assert verify_path(fa)["ok"] and verify_path(fb)["ok"]
     finally:
-        storage.check_space = real
+        storage.check_history_space = real
         for st in (a, b):
             if st is not None:
                 st.close()
@@ -1226,12 +1226,12 @@ def test_disk_floor_takes_deleted_lines_too():
     pool = WriterPool(threads=2)
     fc, fe, fb = (os.path.join(d, k) for k in ("m-gone1", "m-off1", "c-bus"))
     cap = [10 ** 15]
-    real = storage.check_space
+    real = storage.check_history_space
 
     def used() -> int:
         return sum(os.path.getsize(p) for f in (fc, fe, fb) for _s, p in list_segments(f))
 
-    def check(path, resuming=False):
+    def check(path, resuming=False, credit=0):
         if used() > cap[0] * (0.95 if resuming else 1.0):
             raise storage.LowSpace(28, "the disk is almost full (test)")
 
@@ -1251,7 +1251,7 @@ def test_disk_floor_takes_deleted_lines_too():
             e.from_device(noise(rng, 1500))
         e.close()
         pool.dormant = lambda: [(fc, False), (fe, True)]
-        storage.check_space = check
+        storage.check_history_space = check
         cap[0] = used() + 20 * 1024
         b = store(fb, cls=Checked, key="c-bus", clock=Clock(start=old.start + 10 ** 12),
                   pool=pool)
@@ -1271,7 +1271,7 @@ def test_disk_floor_takes_deleted_lines_too():
         assert read_manifest(fe)["dropped"], "the older deleted line went first, then this one"
         assert verify_path(fe)["ok"] and verify_path(fb)["ok"]
     finally:
-        storage.check_space = real
+        storage.check_history_space = real
         if b is not None:
             b.close()
         pool.stop()
@@ -1378,15 +1378,15 @@ def test_disk_floor_pause():
         SPACE_CHECK_BYTES = 1
 
     d = tmpdir()
-    real = storage.check_space
+    real = storage.check_history_space
     full = threading.Event()
 
-    def check(path, resuming=False):
+    def check(path, resuming=False, credit=0):
         if full.is_set():
             raise storage.LowSpace(28, "the disk is almost full (test)")
         return real(path, resuming)
 
-    storage.check_space = check
+    storage.check_history_space = check
     try:
         f = os.path.join(d, KEY)
         st = store(f, cls=Checked)
@@ -1422,7 +1422,7 @@ def test_disk_floor_pause():
         st.close()
         assert verify_path(f)["ok"], verify_path(f)
     finally:
-        storage.check_space = real
+        storage.check_history_space = real
         shutil.rmtree(d, ignore_errors=True)
     print("the free-space floor with nothing to delete: the store pauses (traffic counted, "
           "who-did-what held) and "
@@ -1431,10 +1431,10 @@ def test_disk_floor_pause():
 
 def test_low_space_at_the_start_after_a_crash():
     d = tmpdir()
-    real = storage.check_space
+    real = storage.check_history_space
     full = threading.Event()
 
-    def check(path, resuming=False):
+    def check(path, resuming=False, credit=0):
         if full.is_set():
             raise storage.LowSpace(28, "the disk is almost full (test)")
         return real(path, resuming)
@@ -1449,7 +1449,7 @@ def test_low_space_at_the_start_after_a_crash():
         shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
         st.close()
         full.set()
-        storage.check_space = check
+        storage.check_history_space = check
         st2 = store(crashed)
         wait_for(lambda: st2.usage()["paused"] == "disk-low", what="the pause at the start")
         st2.event("while-low", user="carol")
@@ -1467,7 +1467,7 @@ def test_low_space_at_the_start_after_a_crash():
         assert any(e.type == R.LINE_EVENT and e.attrs["what"] == "while-low" for e in evs)
         assert [e.data for e in evs if e.type == R.TO_DEVICE] == [b"before the crash", b"after"]
     finally:
-        storage.check_space = real
+        storage.check_history_space = real
         shutil.rmtree(d, ignore_errors=True)
     print("a crash, then too little free space at the next start: the recovered segment is "
           "closed once there is room, nothing said is lost, verified  OK")

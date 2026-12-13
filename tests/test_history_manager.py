@@ -361,6 +361,7 @@ def test_settings_changes():
         assert [e.name for e in evs[:2]] == ["mark", "line_event"], [e.name for e in evs]
         env.run(h.set_line(bus_key("lab"), {"mb": 9}, user="root"))
         st.config.can_buses.clear()
+        st.saved.can_buses.clear()   # (and the deletion saved: gone from the default too)
         env.run(h.sync())
         assert env.run(h.delete(bus_key("lab"), user="root", ip="10.0.0.2")) == "deleted"
         assert not os.path.exists(os.path.join(h.folder, bus_key("lab")))

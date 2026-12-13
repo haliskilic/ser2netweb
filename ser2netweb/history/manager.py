@@ -248,8 +248,11 @@ class HistoryManager:
         # line's history (a capture point's collected traffic, a replay's index)
         self.on_clear: list[Callable[[str, str], None]] = []
         self._first: dict[str, tuple[str, dict[str, Any]]] = {}   # a store's first record
-        self.pool = WriterPool(log=state.log)
+        self.pool = WriterPool(log=lambda msg: self.state.log(msg))   # (state.log as it is then)
         self.pool.dormant = self._dormant
+        # (the archive's files being made count as free: archiving never makes the
+        # history delete records)
+        self.pool.credit = self._archive_held
         self._present_keys: frozenset[str] = frozenset()   # (for the pool's threads)
         self._lock: Optional[asyncio.Lock] = None
         self._task: Optional[asyncio.Task] = None
@@ -532,9 +535,20 @@ class HistoryManager:
 
     def _dormant(self) -> list[tuple[str, bool]]:
         """For the pool's make_room (any thread): the line folders, each with whether its
-        line exists (it keeps one segment then); the pool leaves out those with a store."""
-        present = self._present_keys
+        line exists (it keeps one segment then: also a line deleted live while the saved
+        default still has it, until the deletion is saved); the pool leaves out those with
+        a store."""
+        present = self._present_keys | self._default_keys()
         return [(os.path.join(self.folder, key), key in present) for key in self._folders()]
+
+    def _default_keys(self) -> frozenset[str]:
+        """The lines of the saved default configuration (state.saved: a line deleted live
+        is still there until the deletion is saved)."""
+        saved = getattr(self.state, "saved", None)
+        if saved is None:
+            return frozenset()
+        return frozenset([mapping_key(m.id) for m in getattr(saved, "mappings", [])]
+                         + [bus_key(b.id) for b in getattr(saved, "can_buses", [])])
 
     def _folders(self) -> list[str]:
         """The keys of the line folders in data/history (blocking)."""
@@ -757,11 +771,17 @@ class HistoryManager:
 
         return await asyncio.to_thread(collect)
 
+    def _archive_held(self) -> int:
+        archive = getattr(self.state, "archive", None)
+        held = getattr(archive, "held", None)
+        return int(held()) if held is not None else 0
+
     async def totals(self) -> dict[str, Any]:
         """The disk the histories may take against what it has: used (bytes now),
         planned (the limits of the lines that record, plus what the others keep), free /
-        total (the disk; None when unknown), floor (storage.floor()), fits (planned <=
-        what the history may grow to: free + used - floor), short (bytes it is short by)."""
+        total (the disk; None when unknown), floor (storage.history_floor(): the free
+        space the history keeps, above the shared floor), fits (planned <= what the history
+        may grow to: free + used - floor), short (bytes it is short by)."""
         lines = await self.lines()
         used = sum(item["used"] for item in lines)
         planned = sum(item["limit"] if item["limit"] is not None else item["used"]
@@ -771,7 +791,7 @@ class HistoryManager:
             return {"used": used, "planned": planned, "free": None, "total": None,
                     "floor": None, "fits": True, "short": 0}
         free, total = found
-        floor = storage.floor(total)
+        floor = storage.history_floor(total)
         room = free + used - floor
         return {"used": used, "planned": planned, "free": free, "total": total,
                 "floor": floor, "fits": planned <= room, "short": max(0, planned - room)}
@@ -955,7 +975,8 @@ class HistoryManager:
                 # heads, also after a stop between the two; OSError: nothing deleted)
                 await asyncio.to_thread(self._anchor_reset, key, "deleted")
                 await asyncio.to_thread(self._remove, folder)
-                if key not in self.present() and key in self.state.config.history.lines:
+                if key not in self.present() and key not in self._default_keys() and \
+                        key in self.state.config.history.lines:   # (gone from the default too)
                     async with self.state.edit_config():
                         self.state.config.history.lines.pop(key, None)
                 done = "deleted"
