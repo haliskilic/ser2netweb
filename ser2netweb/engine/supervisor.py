@@ -333,6 +333,10 @@ class Supervisor:
 
         log = self._logger_factory(mapping)
         runner = _build_runner(mapping, log, self.trace_dir, self.state_dir)
+        if old is not None and isinstance(getattr(runner, "inputs", None), dict):
+            # (who wrote to the device last outlives a restart of the mapping: a feature
+            # that resets boards waits a quiet while after someone's input)
+            runner.inputs.update(getattr(old, "inputs", None) or {})
         if mapping.id not in self._order:
             self._order.append(mapping.id)
         self._runners[mapping.id] = runner
