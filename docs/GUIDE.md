@@ -1826,15 +1826,20 @@ A kind whose package is missing is listed as unavailable, with the command that 
   refuses, a full quota, a format whose package is missing), does not stop the others: the
   destination shows *some lines failed* with the line and why, and sends *archive_failing* for
   that line from its third failure in a row. The line then waits for its own back-off (30 s,
-  1, 2, 5 … 30 minutes; the page says when it is tried again, *Upload now* tries it at once),
-  so it is not made again at every check. BLF needs `python-can`: without it the format is
+  1, 2, 5 … 30 minutes): it is not made again meanwhile, and once the wait is over a round of
+  its own tries it again, whatever the schedule (the page says when; *Upload now* tries it at
+  once). BLF needs `python-can`: without it the format is
   refused when the destination is saved. A file
-  the history can't be read on for (a damaged block, a segment dropped while it was made) is
-  not sent at all: the line fails that round, keeps its place and the next round makes the
-  file again.
-- **A destination that can't be reached** (or where no line went) is tried again after 30 s,
-  1, 2, 5, 10, 20 and then every 30 minutes (*Test connection* and a change try it at once;
-  a clock set back does not hold up the schedule); from the third failure in
+  the history can't be read on for (a segment dropped while it was made) is not sent at all:
+  the line fails that round, keeps its place and the next round makes the file again. A
+  block of the history that can't be read (a damaged one) is passed over: the records before
+  it go, its records are said in the next file (and its `.sha256`), counted in the status
+  (`damaged`) and logged, and the archive goes on after it. Files are made one at a time, so
+  making them never holds up the serial bridges; sending them runs in parallel.
+- **A destination that can't be reached** (or where no line went) is tried again by a round
+  of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
+  change tries it at the next check; the waits run on a clock that a clock set back or
+  forward does not move); from the third failure in
   a row it sends the notification *archive_failing*. A line whose oldest records are about to
   go (its oldest segment holds records a destination has not got and the line is within two
   segments of its size) sends *archive_behind*. Records a line dropped before they were sent
@@ -1872,32 +1877,34 @@ A kind whose package is missing is listed as unavailable, with the command that 
 - **Configuration backups:** a destination can also receive the configuration
   (`config.json` each time it changes, without the session key `secret_key`, as a downloaded
   backup leaves it out), **only encrypted**: set a **backup passphrase** first (at least 10
-  characters). It is turned into a key pair (scrypt, X25519) and ser2netweb keeps **only the
-  public key**: each backup is encrypted to it (a new X25519 key for each, HKDF-SHA256,
-  AES-256-GCM, as `age` does) and goes to `{node}/config/{node}_config_<UTC date>_<UTC
-  time>.json.enc` (with its `.sha256`, which names the keys but holds none). Neither this node
-  nor a copy of its configuration (`config.json`, `backups/`, a downloaded backup) can decrypt
-  one: only the passphrase can. Each backup is also **sealed with this node's recovery key**
-  (32 random bytes made with the first passphrase, kept in `config.json` like its other
-  secrets; a new passphrase keeps it): the AES key comes from the shared secret *and* the
-  recovery key, with the whole header bound in. So whoever can read the backups on a
-  destination (every header shows the public key) can't make one that decrypts; only a node
-  with that `config.json` can. Decrypting needs both, the passphrase and the recovery key:
+  characters). scrypt turns it into two keys of their own (HKDF): an X25519 key pair and an
+  authentication key. ser2netweb keeps the **public key and the authentication key** and
+  forgets the passphrase: each backup is encrypted to the public key (a new X25519 key for
+  each, as `age` does) with an AES-256-GCM key that also comes from the authentication key,
+  the whole header bound in, and goes to `{node}/config/{node}_config_<UTC date>_<UTC
+  time>.json.enc` (with its `.sha256`, which names the keys but holds none). So neither this
+  node nor a copy of its configuration (`config.json`, `backups/`, a downloaded backup) can
+  decrypt one, and whoever reads the backups on a destination (each header shows the public
+  key) can't make one that decrypts. **The passphrase alone decrypts a backup**: keep it
+  somewhere safe, apart from the backups (a password manager, a sealed envelope); without it
+  nobody, not ser2netweb either, can read one. Each backup's header names the node
+  (`instance_id`), when it was made and its number (one more for each change of `config.json`
+  the node backed up), all authenticated, so an older backup put under a newer name is told
+  apart:
 
   ```bash
-  ser2netweb backup decrypt FILE.json.enc                    # on the node: its config.json has the key
-  ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt \
-      --recovery-key-file recovery.txt                       # anywhere else
-  ser2netweb backup recovery-key                             # shows this node's recovery key
+  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # asks for the passphrase
+  ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt
+  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  #   (and a NOTE when a newer backup of the same node lies next to it)
   ```
 
-  **For the day the node is lost**, keep the passphrase and the recovery key somewhere safe,
-  apart from the backups (a password manager, a sealed envelope): without both nobody, not
-  ser2netweb either, can read a backup. *Show the recovery key* (on the page, after typing the
-  passphrase; audited as `archive_recovery_key`) or `ser2netweb backup recovery-key` on the
-  node shows it. Changing the passphrase sends the configuration again under the new key;
-  removing it stops the backups of every destination (and forgets the recovery key: a later
-  passphrase makes a new one).
+  Changing the passphrase gives both keys anew and sends the configuration again under them
+  (the backups sent before still open with the old passphrase); removing it stops the backups
+  of every destination. A configuration backup goes whenever the destination can be reached,
+  also when every line fails. Restoring a local backup (Settings → Configuration backups)
+  never brings back the archive destinations or the backup passphrase, not even with the
+  traffic-history settings ticked: they stay as they are.
 - **Credentials** (passwords, private keys and their passphrases, S3 secret keys) are kept in
   `config.json` like the other secrets there, never shown in a page or answered by the REST API
   (`********` where one is set; a form or a PUT that leaves one blank keeps it), and never
@@ -1908,9 +1915,9 @@ A kind whose package is missing is listed as unavailable, with the command that 
   connects, signs in and checks the folder (it makes it when it is missing; it writes no
   file); at most 6 tests a minute for each admin. A confirmed SFTP host key that changes needs
   the secrets typed again too. Every change of a destination, every test, a confirmed host
-  key, the passphrase, the recovery key shown and *Upload now* are in the audit log
-  (`archive_add`, `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
-  `archive_passphrase`, `archive_recovery_key`, `archive_upload`).
+  key, the passphrase and *Upload now* are in the audit log (`archive_add`,
+  `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
+  `archive_passphrase`, `archive_upload`).
 - **Metrics:** per destination `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`, and per
@@ -2218,9 +2225,8 @@ no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed o
 `host_key`, `fingerprint`, `changed`; `PUT /history/archive/{id}/host-key` `{"host_key":
 "ssh-ed25519 AAAA…"}` confirms it; `POST /history/archive/{id}/upload` starts a round now
 (`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
-(`null` removes it), which is never answered; `POST /history/archive/recovery-key`
-`{"passphrase": "…"}` answers the recovery key (`recovery_key`) for the backup passphrase.
-A failing line's own back-off is in its status as `line_next_try`.
+(`null` removes it), which is never answered. A failing line's own back-off is in its status
+as `line_next_try`, records of a block that can't be read as `damaged`.
 
 ---
 

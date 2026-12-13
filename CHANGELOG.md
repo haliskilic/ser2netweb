@@ -106,11 +106,11 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   passphrase set, a destination can also receive `config.json` each time it changes (without
   the session key), encrypted to the public key of a key pair the passphrase gives (scrypt,
   X25519, HKDF, AES-256-GCM): only the public key is kept, so nothing on the node or in a copy
-  of its configuration decrypts a backup. Each backup is also sealed with the node's recovery
-  key (kept in `config.json`), so whoever reads a destination can't make one that decrypts;
-  `ser2netweb backup decrypt FILE` reads one back with the passphrase and the recovery key
-  (from the node's `config.json`, a file or typed), `ser2netweb backup recovery-key` and
-  *Show the recovery key* show it for safekeeping.
+  of its configuration decrypts a backup. Each backup is also sealed with an authentication
+  key the passphrase gives, so whoever reads a destination can't make one that decrypts, and
+  its header names the node, the time and the backup's number (authenticated);
+  `ser2netweb backup decrypt FILE` reads one back with the passphrase alone and says which
+  backup it is.
 - **The extras `sftp` and `smb`** (#197): `pip install "ser2netweb[sftp]"` (asyncssh, bcrypt) and
   `"ser2netweb[smb]"` (smbprotocol), both in `[all]`; the standalone executables and the
   Docker image bundle them. A destination kind whose package is missing is shown as

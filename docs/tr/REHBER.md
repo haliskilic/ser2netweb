@@ -1892,15 +1892,19 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   bir klasör, dolu bir kota, paketi eksik bir biçim) diğerlerini durdurmaz: hedef *bazı hatlar
   başarısız* durumunu hat ve nedeniyle gösterir ve o hat için art arda üçüncü başarısızlıktan
   itibaren *archive_failing* gönderir. Hat ardından kendi bekleme süresini bekler (30 sn, 1, 2,
-  5 … 30 dakika; sayfa ne zaman yeniden deneneceğini söyler, *Şimdi yükle* hemen dener),
-  böylece her denetimde yeniden hazırlanmaz. BLF için `python-can` gerekir: o yoksa biçim
+  5 … 30 dakika): bu sırada yeniden hazırlanmaz, süre dolunca zamanlama ne olursa olsun kendi
+  turu onu yeniden dener (sayfa ne zaman olacağını söyler; *Şimdi yükle* hemen dener). BLF için `python-can` gerekir: o yoksa biçim
   hedef kaydedilirken reddedilir.
-  Geçmişin okunamadığı için tamamlanamayan bir dosya (bozuk bir blok, hazırlanırken silinen
-  bir segment) hiç gönderilmez: hat o turda başarısız olur, yerini korur ve sonraki tur
-  dosyayı yeniden hazırlar.
-- **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) 30 sn, 1, 2, 5, 10, 20
-  dakika sonra ve ardından her 30 dakikada bir yeniden denenir (*Bağlantıyı sına* ve bir
-  değişiklik hemen dener; geri alınan bir saat zamanlamayı bekletmez); art arda üçüncü
+  Geçmişin okunamadığı için tamamlanamayan bir dosya (hazırlanırken silinen bir segment) hiç
+  gönderilmez: hat o turda başarısız olur, yerini korur ve sonraki tur dosyayı yeniden
+  hazırlar. Geçmişin okunamayan (bozuk) bir bloğu atlanır: ondan önceki kayıtlar gider,
+  kayıtları sonraki dosyada (ve `.sha256`'sında) belirtilir, durumda sayılır (`damaged`) ve
+  loglanır; arşiv ondan sonra devam eder. Dosyalar teker teker hazırlanır, böylece hazırlanmaları
+  seri köprüleri hiçbir zaman bekletmez; gönderilmeleri paralel yürür.
+- **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) zamanlaması ne olursa
+  olsun 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada bir kendi turuyla
+  yeniden denenir (bir değişiklik bir sonraki denetimde dener; beklemeler geri ya da ileri
+  alınan bir saatin etkilemediği bir saatle sayılır); art arda üçüncü
   başarısızlıktan itibaren *archive_failing* bildirimini gönderir. En eski kayıtları gitmek
   üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
   boyutuna iki segmentten az kalmış) *archive_behind* gönderir. Bir hattın gönderilmeden
@@ -1938,33 +1942,34 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
 - **Yapılandırma yedekleri:** bir hedef yapılandırmayı da alabilir (`config.json`, her
   değiştiğinde; indirilen bir yedekte olduğu gibi oturum anahtarı `secret_key` olmadan),
   **yalnızca şifrelenmiş olarak**: önce bir **yedek parolası** belirleyin (en az 10 karakter).
-  Parola bir anahtar çiftine dönüştürülür (scrypt, X25519) ve ser2netweb **yalnızca açık
-  anahtarı** saklar: her yedek ona şifrelenir (her biri için yeni bir X25519 anahtarı,
-  HKDF-SHA256, AES-256-GCM; `age` gibi) ve `{node}/config/{node}_config_<UTC tarih>_<UTC
+  scrypt onu birbirinden bağımsız iki anahtara dönüştürür (HKDF): bir X25519 anahtar çifti ve
+  bir kimlik doğrulama anahtarı. ser2netweb **açık anahtarı ve kimlik doğrulama anahtarını**
+  saklar, parolayı unutur: her yedek açık anahtara şifrelenir (her biri için yeni bir X25519
+  anahtarı, `age` gibi); AES-256-GCM anahtarı kimlik doğrulama anahtarından da türetilir,
+  başlığın tamamı bağlanır; yedek `{node}/config/{node}_config_<UTC tarih>_<UTC
   saat>.json.enc` olarak (anahtarları adlandıran ama hiçbirini tutmayan `.sha256`'sıyla)
-  gönderilir. Ne bu düğüm ne de yapılandırmasının bir kopyası (`config.json`, `backups/`,
-  indirilen bir yedek) bir yedeğin şifresini çözebilir: yalnızca parola çözebilir. Her yedek
-  ayrıca **bu düğümün kurtarma anahtarıyla mühürlenir** (ilk parolayla oluşturulan 32 rastgele
-  bayt, `config.json`'da diğer sırları gibi tutulur; yeni bir parola onu korur): AES anahtarı
-  ortak sırdan *ve* kurtarma anahtarından türetilir, başlığın tamamı da bağlanır. Böylece bir
-  hedefteki yedekleri okuyabilen biri (her başlık açık anahtarı gösterir) çözülebilen bir yedek
-  üretemez; bunu yalnızca o `config.json`'a sahip bir düğüm yapabilir. Çözmek için ikisi de
-  gerekir, parola ve kurtarma anahtarı:
+  gönderilir. Böylece ne bu düğüm ne de yapılandırmasının bir kopyası (`config.json`,
+  `backups/`, indirilen bir yedek) bir yedeğin şifresini çözebilir, bir hedefteki yedekleri
+  okuyabilen biri de (her başlık açık anahtarı gösterir) çözülebilen bir yedek üretemez.
+  **Bir yedeği yalnızca parola çözer**: onu yedeklerden ayrı, güvenli bir yerde saklayın (bir
+  parola yöneticisi, mühürlü bir zarf); o olmadan kimse, ser2netweb de, bir yedeği okuyamaz.
+  Her yedeğin başlığı düğümü (`instance_id`), ne zaman yapıldığını ve numarasını (düğümün
+  yedeklediği her `config.json` değişikliğinde bir artar) doğrulanmış olarak taşır; böylece
+  daha yeni bir adla konmuş eski bir yedek ayırt edilir:
 
   ```bash
-  ser2netweb backup decrypt DOSYA.json.enc                   # düğümde: config.json'ında anahtar var
-  ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt \
-      --recovery-key-file kurtarma.txt                       # başka her yerde
-  ser2netweb backup recovery-key                             # bu düğümün kurtarma anahtarını gösterir
+  ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # parolayı sorar
+  ser2netweb backup decrypt DOSYA.json.enc -o config.json --passphrase-file parola.txt
+  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  #   (aynı düğümün daha yeni bir yedeği yanındaysa bir NOTE da)
   ```
 
-  **Düğümün kaybolacağı gün için** parolayı ve kurtarma anahtarını yedeklerden ayrı, güvenli
-  bir yerde saklayın (bir parola yöneticisi, mühürlü bir zarf): ikisi olmadan kimse,
-  ser2netweb de, bir yedeği okuyamaz. *Kurtarma anahtarını göster* (sayfada, parola yazıldıktan
-  sonra; denetim kaydına `archive_recovery_key` olarak girer) ya da düğümde
-  `ser2netweb backup recovery-key` onu gösterir. Parolayı değiştirmek yapılandırmayı yeni
-  anahtarla yeniden gönderir; kaldırmak her hedefin yedeklerini durdurur (ve kurtarma
-  anahtarını unutur: sonraki bir parola yenisini oluşturur).
+  Parolayı değiştirmek iki anahtarı da yeniler ve yapılandırmayı onlarla yeniden gönderir
+  (önceden gönderilen yedekler eski parolayla açılmaya devam eder); kaldırmak her hedefin
+  yedeklerini durdurur. Bir yapılandırma yedeği, hedefe ulaşılabildiği her zaman gider, her hat
+  başarısız olduğunda da. Yerel bir yedeği geri yüklemek (Ayarlar → Yapılandırma yedekleri)
+  arşiv hedeflerini ya da yedek parolasını, trafik geçmişi ayarları işaretli olsa bile, hiçbir
+  zaman geri getirmez: oldukları gibi kalırlar.
 - **Kimlik bilgileri** (parolalar, özel anahtarlar ve parolaları, S3 gizli anahtarları)
   `config.json`'da oradaki diğer sırlar gibi tutulur; hiçbir sayfada gösterilmez, REST API
   tarafından yanıtlanmaz (biri belirlenmişse `********`; birini boş bırakan bir form ya da PUT
@@ -1975,9 +1980,9 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   oturum açar ve klasörü denetler (yoksa oluşturur; hiçbir dosya yazmaz); her admin için
   dakikada en fazla 6 sınama. Onaylanmış bir SFTP ana makine anahtarı değiştiğinde de sırlar
   yeniden yazılmalıdır. Bir hedefin her değişikliği, her sınama, onaylanan bir ana makine
-  anahtarı, parola, gösterilen kurtarma anahtarı ve *Şimdi yükle* denetim kaydındadır
-  (`archive_add`, `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
-  `archive_passphrase`, `archive_recovery_key`, `archive_upload`).
+  anahtarı, parola ve *Şimdi yükle* denetim kaydındadır (`archive_add`, `archive_change`,
+  `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
+  `archive_upload`).
 - **Metrikler:** hedef başına `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
@@ -2302,9 +2307,8 @@ anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
 `PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar;
 `POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`);
 `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
-kaldırır), parola hiçbir zaman yanıtlanmaz; `POST /history/archive/recovery-key`
-`{"passphrase": "…"}` yedek parolası için kurtarma anahtarını (`recovery_key`) yanıtlar.
-Başarısız bir hattın kendi bekleme süresi durumunda `line_next_try` olarak bulunur.
+kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
+durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
 
 ---
 

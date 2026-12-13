@@ -52,9 +52,9 @@ session key (`secret_key`) that signs sign-ins, the two-factor sign-in key of ea
 account that uses it, and the traffic history's archive destinations' credentials
 (passwords, SSH private keys and their passphrases, S3 secret keys: `history.archive`). Of
 the backup passphrase only the public key it gives is kept: nothing on the node decrypts the
-encrypted configuration backups the destinations receive. The node's backup recovery key is
-kept there too (`history.archive.backup_secret.auth`): it seals each backup, so whoever reads
-a destination can't forge one; decrypting needs it and the passphrase. Local passwords are scrypt hashes; the REST API tokens are stored
+encrypted configuration backups the destinations receive. The authentication key the
+passphrase gives is kept there too (`history.archive.backup_secret.auth`): it seals each
+backup, so whoever reads a destination can't forge one; the passphrase alone decrypts. Local passwords are scrypt hashes; the REST API tokens are stored
 only as hashes. `backups/` holds earlier copies of the file (a
 downloaded backup leaves out the session key), and the mappings export (operator role)
 holds the MQTT passwords and the MQTT and TLS key passwords. On the host the data folder is owner-only (POSIX

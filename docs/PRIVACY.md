@@ -175,8 +175,9 @@ itself.
   hashes, the other secrets in it (the destinations' credentials too), **only encrypted** to a
   key pair the admin's backup passphrase gives (X25519, AES-256-GCM; only its public key is
   kept on the node, so nothing there — nor in a copy of the data folder or a downloaded
-  backup — decrypts a backup, only the passphrase does; each backup is also sealed with the
-  node's recovery key, so a destination can't forge one). Where the data then is (and whether
+  backup — decrypts a backup, only the passphrase does; each backup is also sealed with a
+  second key the passphrase gives, so a destination can't forge one). Where the data then is
+  (and whether
   abroad) is up to the destination you choose. Every change of a destination is in the
   audit log; the notifications *archive_failing* and *archive_behind* name the destination
   and the line, no traffic.
@@ -426,8 +427,8 @@ başka hiçbiri varsayılan olarak açık değildir.
   **yalnızca şifrelenmiş olarak**, adminin yedek parolasının verdiği anahtar çiftine (X25519,
   AES-256-GCM; düğümde yalnızca açık anahtarı saklanır, bu yüzden oradaki hiçbir şey — ne veri
   klasörünün bir kopyası ne de indirilen bir yedek — bir yedeğin şifresini çözemez, yalnızca
-  parola çözebilir; her yedek ayrıca düğümün kurtarma anahtarıyla mühürlenir, böylece bir hedef
-  yedek üretemez). Verinin bundan sonra
+  parola çözebilir; her yedek ayrıca parolanın verdiği ikinci bir anahtarla mühürlenir, böylece
+  bir hedef yedek üretemez). Verinin bundan sonra
   nerede (ve yurt dışında olup olmadığı) seçtiğiniz hedefe bağlıdır. Bir hedefin her
   değişikliği denetim kaydındadır; *archive_failing* ve *archive_behind* bildirimleri hedefi ve
   hattı bildirir, trafiği değil.
