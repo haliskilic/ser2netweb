@@ -50,7 +50,7 @@ import zlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from test_history_store import KEY, _cli, all_events, plain, store, tmpdir, wait_for
+from test_history_store import KEY, Clock, _cli, all_events, plain, store, tmpdir, wait_for
 
 from ser2netweb import clockwatch
 from ser2netweb.can.frame import Frame
@@ -1016,7 +1016,9 @@ def test_dropped_during_a_download_and_ranged_archive():
         st.close()
         # a time range before the head's segment: the archive keeps no head it can't hold
         f = os.path.join(d, "ranged")
-        st = store(f)
+        # (the test clock: every reading 1 ms on, so the segments' time ranges follow each
+        # other also where the wall clock is coarse: Windows before Python 3.13, ~16 ms)
+        st = store(f, clock=Clock())
         st.flush().result(10)   # (the first SNAPSHOT before the traffic it precedes)
         for _ in range(200):
             st.from_device(os.urandom(300))
