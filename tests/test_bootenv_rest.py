@@ -267,24 +267,29 @@ def _checks(a, sims):
     st, out = admin.call("DELETE", f"/mappings/{A}/bootenv/dirty")
     assert st == 200 and out["cleared"] is False, out
 
-    # ---- one-shot apply from a text file (multipart; text/plain with values.*)
+    # ---- one-shot apply from a text file (multipart; text/plain): written exactly as it
+    # is ({name} in a text is no parameter; values for it are refused)
     boundary = "s2nboundary"
     form = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"mode\"\r\n\r\nmerge\r\n"
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"values\"\r\n\r\n"
-            "{\"host\": \"b1\"}\r\n"
             f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
             "filename=\"env.txt\"\r\nContent-Type: text/plain\r\n\r\n"
-            "hostname={host}\r\nbootargs=console=ttyS0\r\n# a comment\r\n"
+            "hostname=b1\r\nbootargs=console=ttyS0\r\nlit={host} }{ ${x}\r\n# a comment\r\n"
             f"Environment size: 30/8000 bytes\r\n\r\n--{boundary}--\r\n").encode()
     st, out = scoped.call("POST", f"/mappings/{B}/bootenv/apply?wait=60", raw=form,
                           headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     done(st, out)
     assert sims[B].stored["hostname"] == "b1" and sims[B].stored["bootargs"] == "console=ttyS0"
-    st, out = admin.call("POST", f"/mappings/{B}/bootenv/apply?wait=60&values.v=7"
+    assert sims[B].stored["lit"] == "{host} }{ ${x}", sims[B].stored
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/apply?wait=60&values.v=7",
+                         raw=b"x={v}\n", headers={"Content-Type": "text/plain"})
+    assert st == 400 and "no parameters" in out["detail"], (st, out)
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/apply?wait=60"
                          "&save_as_profile=fromtext", raw=b"x={v}\n",
                          headers={"Content-Type": "text/plain"})
     done(st, out)
-    assert sims[B].stored["x"] == "7" and "fromtext" in a.state.config.bootenv["profiles"]
+    assert sims[B].stored["x"] == "{v}" and "fromtext" in a.state.config.bootenv["profiles"]
+    # (the profile made from it means the same text: its braces written {{v}})
+    assert a.state.config.bootenv["profiles"]["fromtext"]["vars"]["x"] == "{{v}}"
     st, out = scoped.call("POST", f"/mappings/{B}/bootenv/apply?save_as_profile=other",
                           raw=b"x=1\n", headers={"Content-Type": "text/plain"})
     assert st == 403

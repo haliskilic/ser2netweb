@@ -11,10 +11,15 @@ board. Kept in config.json's "bootenv" section (section.py) under its name:
      "credentials": {"stop_string": "", "login_password": "", "webhook_url": "",
                      "webhook_header": ""}} # secret: never shown (REDACTED when set)
 
-Parameters: {name} in a value (and in the reset command, the webhook's URL and body) is
-replaced by the value given when it runs (sequences.model's kinds: text, integer, ipv4,
-mac, hex, choice; a default; a full-match pattern). A U-Boot variable reference ${name}
-is no parameter, nor is {name} when no parameter has that name: both stay as they are.
+Parameters: {name} in a value is replaced by the value given when it runs
+(sequences.model's kinds: text, integer, ipv4, mac, hex, choice; a default; a full-match
+pattern). A U-Boot variable reference ${name} is no parameter, nor is {name} when no
+parameter has that name: both stay as they are; {{name}} is the text {name} (a snapshot
+or a text saved as a profile is written so: its braces are no parameters). A text or a
+file applied as it is has no parameters at all. The reset command takes none; the reset
+webhook's URL (its path and query, never its scheme or host) and body take the mapping's
+default environment's values (an admin's), URL-encoded in the URL, JSON strings in a JSON
+body (whose parameters must be inside its strings), URL-encoded in another body.
 
 The credentials are the profile's secrets — the keyed autoboot stop string
 (AUTOBOOT_KEYED), the Linux login's password (method C), the reset webhook's URL and an
@@ -29,8 +34,10 @@ sequences' model does.
 from __future__ import annotations
 
 import copy
+import json
 import re
-from typing import Any, Optional
+import urllib.parse
+from typing import Any, Callable, Optional
 
 from ..i18n import _
 from ..sequences.model import Param, SequenceError, check_value, parse_param
@@ -89,7 +96,8 @@ CUSTOM: dict[str, Any] = {
     "quote": "single",
     "errors": [],
 }
-_PLACEHOLDER = re.compile(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+_PLACEHOLDER = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}|"
+                          r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
 _HEX_ADDR = re.compile(r"(0x)?[0-9A-Fa-f]{1,16}")
 _VAR_ADDR = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -214,6 +222,14 @@ def parse_options(raw: Any, path: str = "options") -> dict[str, Any]:
                                             ("POST", "GET", "PUT")),
                   "webhook_body": _text(r, "webhook_body", rp, "", 2000),
                   "settle_s": _num(r, "settle_s", rp, 0, 0, 120)}
+    body = o["reset"]["webhook_body"]
+    if body.lstrip()[:1] in ("{", "["):
+        try:
+            json.loads(body)
+        except ValueError:
+            raise SequenceError(f"{rp}webhook_body", _(
+                "a JSON body must be valid JSON, its parameters inside its strings (such "
+                "as \"{0}\")").format("{outlet}")) from None
     lx = _obj(d.get("linux") or {}, f"{p}linux")
     _keys(lx, set(OPTIONS["linux"]), f"{p}linux")
     lp = f"{p}linux."
@@ -323,6 +339,11 @@ def parse_credentials(raw: Any, old: Optional[dict[str, str]],
         out[key] = value
     if out["webhook_url"] and not re.match(r"https?://", out["webhook_url"], re.I):
         raise SequenceError(f"{path}.webhook_url", _("must be an http:// or https:// URL"))
+    if out["webhook_url"]:
+        netloc = urllib.parse.urlsplit(out["webhook_url"]).netloc
+        if "{" in netloc or "}" in netloc or not netloc:
+            raise SequenceError(f"{path}.webhook_url", _(
+                "needs a fixed host: parameters can only be in its path or query"))
     if out["webhook_header"] and ":" not in out["webhook_header"]:
         raise SequenceError(f"{path}.webhook_header", _("must be a header line such as "
                                                         "“Authorization: Bearer …”"))
@@ -395,13 +416,63 @@ def _templates(profile: dict[str, Any]) -> list[str]:
 
 # ------------------------------------------------------------------ parameters
 def placeholders(text: str) -> set[str]:
-    """The parameter names {name} in `text` (not U-Boot's ${name})."""
-    return set(_PLACEHOLDER.findall(text or ""))
+    """The parameter names {name} in `text` (not U-Boot's ${name}, not {{name}})."""
+    return {m.group(2) for m in _PLACEHOLDER.finditer(text or "") if m.group(2)}
+
+
+def _fill(text: str, values: dict[str, str], quote: Callable[[str], str],
+          strict: bool = False) -> str:
+    def one(m: re.Match[str]) -> str:
+        if m.group(1):
+            return "{" + m.group(1) + "}"
+        name = m.group(2)
+        if name in values:
+            return quote(values[name])
+        if strict:
+            raise LookupError(f"{{{name}}} has no value (an admin sets it in the mapping's "
+                              "default environment)")
+        return m.group(0)
+    return _PLACEHOLDER.sub(one, text)
 
 
 def substitute(text: str, values: dict[str, str]) -> str:
-    """`text` with each {name} of a parameter in `values` replaced (others left)."""
-    return _PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), text)
+    """`text` with each {name} of a parameter in `values` replaced (others left) and
+    {{name}} written {name}."""
+    return _fill(text, values, lambda v: v)
+
+
+def literal(text: str) -> str:
+    """`text` as a profile's value that means exactly it: {name} written {{name}}."""
+    return re.sub(r"(?<!\$)\{([A-Za-z_][A-Za-z0-9_]{0,31})\}", r"{{\1}}", text)
+
+
+def webhook_url(url: str, values: dict[str, str]) -> str:
+    """The reset webhook's URL with its parameters URL-encoded (its scheme and host have
+    none: parse_credentials). Raises LookupError (a parameter without a value),
+    ValueError."""
+    parts = urllib.parse.urlsplit(url)
+    if "{" in parts.scheme + parts.netloc or "}" in parts.netloc:
+        raise ValueError("parameters can't be in the URL's scheme or host")
+    return _fill(url, values, lambda v: urllib.parse.quote(v, safe=""), strict=True)
+
+
+def webhook_body(body: str, values: dict[str, str]) -> str:
+    """The reset webhook's body with its parameters: in a JSON body (it starts with { or
+    [) only inside its strings, each written as JSON (the body's structure stays the
+    admin's); in another body URL-encoded. Raises LookupError, ValueError."""
+    if body.lstrip()[:1] in ("{", "["):
+        data = json.loads(body)
+
+        def walk(x: Any) -> Any:
+            if isinstance(x, str):
+                return _fill(x, values, lambda v: v, strict=True)
+            if isinstance(x, list):
+                return [walk(v) for v in x]
+            if isinstance(x, dict):
+                return {k: walk(v) for k, v in x.items()}
+            return x
+        return json.dumps(walk(data), ensure_ascii=False)
+    return _fill(body, values, lambda v: urllib.parse.quote_plus(v), strict=True)
 
 
 def params_of(profile: dict[str, Any]) -> list[Param]:

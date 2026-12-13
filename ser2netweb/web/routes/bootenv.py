@@ -32,7 +32,7 @@ from starlette.responses import JSONResponse, Response
 from ...bootenv import envtext
 from ...bootenv import section as sect
 from ...bootenv.profile import (DEFAULT_VOLATILE, METHODS, MODES, NAME, PROFILES_MAX,
-                                parse_profile, parse_vars, placeholders, resolve_values,
+                                literal, parse_profile, parse_vars, resolve_values,
                                 resolved_vars, view)
 from ...bootenv.service import KIND, Source, Target, bool_field, parse_rows_csv, probe_profile
 from ...config import ROLE_RANK, ConfigError
@@ -194,7 +194,8 @@ class BootenvCalls:
             # control character, names a command line would read, U-Boot's runtime ones)
             skip = set(snap.get("multiline") or []) | set(snap.get("unsafe") or [])
             volatile = (old or {}).get("options", {}).get("volatile") or DEFAULT_VOLATILE
-            body["vars"] = {k: v for k, v in (snap.get("vars") or {}).items()
+            # (the values exactly: a brace in them is no parameter, profile.literal)
+            body["vars"] = {k: literal(v) for k, v in (snap.get("vars") or {}).items()
                             if k not in skip and envtext.safe_name(k)
                             and not envtext.has_control(v)
                             and not envtext.matches(k, volatile)}
@@ -672,9 +673,10 @@ class BootenvCalls:
                           "'_' or '-'", path="save_as_profile")
         base = self.state.bootenv.connection_profile("", src.base)
         try:
-            names = sorted({n for v in src.vars.values() for n in placeholders(v)})
-            item, _w = parse_profile({**view(base, name), "vars": src.vars,
-                                      "params": [{"name": n} for n in names]}, base)
+            # (the text's values exactly: a brace is no parameter in it)
+            item, _w = parse_profile({**view(base, name), "params": [],
+                                      "vars": {k: literal(v) for k, v in src.vars.items()}},
+                                     base)
             async with self.state.edit_config():
                 profiles = self._section().setdefault("profiles", {})
                 if name in profiles:
@@ -795,9 +797,6 @@ class BootenvCalls:
         if src.kind == "profile":
             item = sect.profile(self._section(), src.name)
             names = {p.get("name") for p in (item or {}).get("params") or []}
-        elif src.kind == "file":
-            for v in src.vars.values():
-                names |= placeholders(v)
         mappings = body.get("mappings")
         if mappings is not None and (not isinstance(mappings, list) or not all(
                 isinstance(x, str) for x in mappings)):
@@ -1093,11 +1092,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "merge|exact|factory, \"method\": auto|A|B|C, \"verify\": \"reboot\" (also reset and "
         "read it again), \"save\": false (no saveenv), \"reset\": true | false (absent: "
         "reset only when no network client is connected to the mapping), \"reset_first\": "
-        "true (reset before anything: clears an unsaved-changes mark), \"force\": true (env default -f, setenv -f on protected variables), "
-        "\"ram_addr\", \"expect\": {\"serial#\": ...}}; or the environment itself: "
-        "{\"text\" | \"vars\"} in JSON, a multipart form with `file` (and the fields), or a "
-        "text/plain body (the fields as query parameters, values.<name>=...): name=value "
-        "lines as printenv, fw_printenv or `env export -t` (format=export) print them; "
+        "true (reset before anything: clears an unsaved-changes mark), \"force\": true "
+        "(env default -f, setenv -f on protected variables), \"ram_addr\", \"expect\": "
+        "{\"serial#\": ...}}; or the environment itself: {\"text\" | \"vars\"} in JSON, a "
+        "multipart form with `file` (and the fields), or a text/plain body (the fields as "
+        "query parameters): name=value lines as fw_printenv prints them, or as U-Boot's "
+        "printenv and `env export -t` do (format=export), written exactly as they are (a "
+        "text has no parameters: values are refused); "
         "\"profile\" then names the profile whose connection settings are used, "
         "\"save_as_profile\" (an admin) keeps it as a profile. With no profile and no text "
         "the mapping's default environment is applied in the mode an admin chose (an "

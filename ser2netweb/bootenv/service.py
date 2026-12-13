@@ -15,13 +15,20 @@ saveenv), saveenv (its answer checked; tried once more after a failure), then op
 reset and compare again. The job's result has it all under "bootenv" (the plan, the
 probe, the backup and after snapshots, the read-back's differences, whether it is stored).
 
-When a job fails or is stopped after it changed the board's RAM environment and before
-saveenv was sent, it is rolled back: the board is reset when the profile has a way to
-(RAM is then the stored environment), else what differs from the backup is put back.
-When that fails, the mapping is marked dirty (kept on disk): no job runs saveenv on it
-(it would store those changes too) until a job reset the board, the board was found in
-Linux, or an admin cleared the mark. A job that sent saveenv and did not get its OK says
-the stored environment is unknown and how to recover (never "nothing was stored").
+The mapping is marked dirty (kept on disk, written before the first change to the board's
+RAM environment: a crash, a kill or a power cut of the server leaves it too) for as long
+as the board's RAM environment may hold changes that are not stored. The mark goes when
+saveenv stored them, when they were rolled back (and checked), when a job reset the board
+or found it running Linux, or when an admin cleared it; while it is there no job runs
+saveenv on the mapping (it would store those changes too), also after a restart. A job
+that fails or is stopped after its first RAM change and before saveenv was sent is rolled
+back: the board is reset when the profile has a way to (RAM is then the stored
+environment), else what differs from the backup is put back; a stop of the server (the
+job cancelled) leaves the mark. A job that sent saveenv and did not get its answer says
+the stored environment is unknown and how to recover (never "nothing was stored"); one
+whose saveenv stored it and that failed later (the check after a reset) says so. While a
+job waits for saveenv's answer the mapping is not restarted (wait_saved): closing the
+port drops DTR and RTS, which reset a board wired for it.
 
 Who may do what is the web layer's (web/routes/bootenv.py); this trusts its caller.
 """
@@ -42,7 +49,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from ..config import console_encoding
 from ..sequences.engine import Options, Session, StepFailed
 from ..sequences.jobs import Bulk, Job, JobRefused, Who
-from ..sequences.model import Param, Sequence, SequenceError, check_value
+from ..sequences.model import Sequence, SequenceError
 from ..i18n import _
 from ..sequences.regexwork import LIMIT_S as REGEX_LIMIT_S
 from ..sequences.regexwork import POOL as REGEX_POOL
@@ -51,8 +58,7 @@ from . import envtext
 from . import section as sect
 from .device import Console
 from .plan import Plan, Probe, make_plan, verify
-from .profile import (default_options, params_of, parse_profile, placeholders,
-                      resolve_values, resolved_vars)
+from .profile import (default_options, params_of, parse_profile, resolve_values, resolved_vars)
 from .snapshots import Snapshots, identity_of
 
 if TYPE_CHECKING:
@@ -62,7 +68,9 @@ KIND = "bootenv"                 # the jobs' kind
 SNAP_DIR = "bootenv"             # data folder
 BULK_MAX = 256
 BULK_CONCURRENCY = 16            # a bulk's boards talked to at once
-CLAIM_WAIT_S = 1800.0            # a bulk by serial#: for every board's identity
+CLAIM_WAIT_S = 600.0             # a bulk by serial#: for every board's identity
+SAVE_HOLD_S = 90.0               # a mapping's restart waits this long for saveenv's answer
+SCOPE_ROLE = "bootenv-apply"     # (the role of a scoped token's Who: web/routes/bootenv.py)
 BULKS_KEEP = 50
 CSV_MAX_BYTES = 1024 * 1024
 CSV_ROWS_MAX = 10000
@@ -92,21 +100,22 @@ class Claims:
     def __init__(self) -> None:
         self.serials: dict[str, set[str]] = {}
         self.expected: Optional[int] = None
-        self.arrived = 0
+        self.done: set[str] = set()   # the mappings that reported, or ended without
         self.all_in = asyncio.Event()
 
     def _check(self) -> None:
-        if self.expected is not None and self.arrived >= self.expected:
+        if self.expected is not None and len(self.done) >= self.expected:
             self.all_in.set()
 
     def arrive(self, mid: str, serial: str) -> None:
         self.serials.setdefault(serial, set()).add(mid)
-        self.arrived += 1
+        self.done.add(mid)
         self._check()
 
-    def gone(self) -> None:
-        """A board that failed before it read its identity."""
-        self.arrived += 1
+    def gone(self, mid: str) -> None:
+        """A board that ended before it read its identity (failed, stopped, refused before
+        its job began: also told when its job's task ends)."""
+        self.done.add(mid)
         self._check()
 
     def expect(self, n: int) -> None:
@@ -135,18 +144,27 @@ class BootEnv:
         self._bulks: OrderedDict[str, Bulk] = OrderedDict()
         self._gate: Optional[asyncio.Semaphore] = None
         self._dirty: dict[str, dict[str, Any]] = {}
+        # mappings whose job waits for saveenv's answer (set when it came)
+        self._saving: dict[str, asyncio.Event] = {}
+        supervisor = getattr(state, "supervisor", None)
+        if supervisor is not None and hasattr(supervisor, "before_stop"):
+            supervisor.before_stop = self.wait_saved
 
     async def load(self) -> None:
-        """At start: the snapshots of mappings that are gone."""
+        """At start: the snapshots of mappings that are gone; the dirty marks (also those
+        of a job that was writing when the server stopped)."""
         if self.snapshots is None:
             return
         ids = {m.id for m in self.state.config.mappings} | \
             {m.id for m in getattr(getattr(self.state, "saved", None), "mappings", [])}
         gone = await asyncio.to_thread(self.snapshots.prune, ids)
         self._dirty = await asyncio.to_thread(self.snapshots.marks)
-        for mid in self._dirty:
-            self.state.log(f"bootloader environment: {mid} is marked dirty (a job left its "
-                           "RAM environment changed and not stored): reset the board")
+        for mid, info in self._dirty.items():
+            why = ("a job was writing its RAM environment when ser2netweb stopped"
+                   if info.get("state") == "writing" else
+                   "a job left its RAM environment changed and not stored")
+            self.state.log(f"bootloader environment: {mid} is marked dirty ({why}): no job "
+                           "saves its environment until the board is reset")
         if gone:
             self.state.log(f"bootloader environment: the snapshots of {gone} mapping(s) that "
                            "no longer exist were deleted")
@@ -166,30 +184,74 @@ class BootEnv:
     def dirty_of(self, mid: str) -> Optional[dict[str, Any]]:
         return self._dirty.get(mid)
 
-    async def mark_dirty(self, mid: str, job: Job, detail: str) -> None:
-        info = {"since": round(time.time(), 3), "job": job.id, "by": job.who.label,
-                "detail": detail[:300]}
+    def _info(self, job: Job, detail: str, state: str) -> dict[str, Any]:
+        return {"since": round(time.time(), 3), "job": job.id, "by": job.who.label,
+                "detail": detail[:300], "state": state}
+
+    async def mark_dirty(self, mid: str, job: Job, detail: str, *, state: str = "left",
+                         required: bool = False) -> None:
+        """Mark the mapping dirty (on disk). `state` "writing": the job's own mark before
+        its first RAM change (quiet; `required`: StepFailed "precheck" when it can't be
+        kept on disk — nothing is written then); "left": the changes stay."""
+        info = self._info(job, detail, state)
+        if self.snapshots is not None:
+            try:
+                await asyncio.to_thread(self.snapshots.mark, mid, info)
+            except (OSError, ValueError) as e:
+                if required:
+                    raise StepFailed("precheck", "the unsaved-changes mark can't be kept on "
+                                                 f"disk ({e}): nothing was written") from None
         self._dirty[mid] = info
+        if state == "writing":
+            return
         job.transcript.add("note", "this mapping is marked dirty: no saveenv until the board "
                                    "is reset")
-        if self.snapshots is not None:
-            with contextlib.suppress(OSError, ValueError):
-                await asyncio.to_thread(self.snapshots.mark, mid, info)
         self.state.log(f"bootloader environment: {mid}: the board's RAM environment is "
                        f"changed and not stored ({detail[:200]})")
 
+    async def put_mark(self, mid: str, info: dict[str, Any]) -> None:
+        """A mark as it was (a rollback put back an environment an earlier job left
+        dirty)."""
+        self._dirty[mid] = dict(info)
+        if self.snapshots is not None:
+            with contextlib.suppress(OSError, ValueError):
+                await asyncio.to_thread(self.snapshots.mark, mid, dict(info))
+
+    def mark_now(self, mid: str, job: Job, detail: str) -> None:
+        """mark_dirty without waiting (a job being cancelled: its own mark is on disk
+        already, this tells why)."""
+        info = self._info(job, detail, "left")
+        self._dirty[mid] = info
+        if self.snapshots is not None:
+            with contextlib.suppress(OSError, ValueError):
+                self.snapshots.mark(mid, info)
+
     async def clear_dirty(self, mid: str, why: str, who: Optional[Who] = None) -> bool:
-        if mid not in self._dirty:
+        info = self._dirty.pop(mid, None)
+        if info is None:
             return False
-        del self._dirty[mid]
         if self.snapshots is not None:
             with contextlib.suppress(OSError, ValueError):
                 await asyncio.to_thread(self.snapshots.unmark, mid)
-        self.state.log(f"bootloader environment: {mid}: no longer marked dirty ({why})")
+        if info.get("state") != "writing" or who is not None:   # (a job's own: quiet)
+            self.state.log(f"bootloader environment: {mid}: no longer marked dirty ({why})")
         if who is not None:
             self.state.audit(who.ip, ("api_" if who.rest else "") + "bootenv_dirty_clear",
                              f"{mid}: {why}", user=who.label)
         return True
+
+    async def wait_saved(self, mid: str) -> None:
+        """Before a mapping's runner stops (engine/supervisor.py): while a job on it waits
+        for saveenv's answer, wait for it (at most SAVE_HOLD_S): closing the port drops
+        DTR and RTS, which reset a board wired for a DTR/RTS reset in the middle of the
+        write (a single-copy environment then comes back with a bad CRC)."""
+        done = self._saving.get(mid)
+        if done is None:
+            return
+        self.state.log(f"bootloader environment: {mid}: a job waits for saveenv's answer; "
+                       "the mapping stops when it came")
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(done.wait(), SAVE_HOLD_S)
 
     def get_bulk(self, bid: str) -> Optional[Bulk]:
         """A bulk run (its finished jobs as their summaries: nothing else of them stays)."""
@@ -241,29 +303,19 @@ class BootEnv:
             item = sect.normalized(item)
             vals = resolve_values(item, values, partial=partial)
             return item, vals, resolved_vars(item, vals), extra
+        # a text, a file, a snapshot's variables: written exactly as they are ({name} is no
+        # parameter there)
         base = self.connection_profile(mid, source.base)
         if source.base and self.profile(source.base) is None:
             raise LookupError(f"no profile is named {source.base!r}")
-        names = set()
-        for v in source.vars.values():
-            names |= placeholders(v)
         item = copy.deepcopy(base)
         item["vars"] = dict(source.vars)
-        item["params"] = [{"name": n} for n in sorted(names)]
+        item["params"] = []
         parse_profile(item, item)   # (checks the variables)
-        given = values or {}
-        if not isinstance(given, dict):
-            raise SequenceError("values", "must be an object of parameter values")
-        vals = {}
-        for n in sorted(names):
-            if n in given:
-                vals[n] = check_value(Param(n), given[n], f"values.{n}")
-            elif not partial:
-                raise SequenceError(f"values.{n}", "needs a value")
-        unknown = sorted(set(given) - names)
-        if unknown:
-            raise SequenceError("values", "not a parameter of this text: " + ", ".join(unknown))
-        return item, vals, resolved_vars(item, vals), extra
+        if values not in (None, {}):
+            raise SequenceError("values", "a text or a file is written as it is: it has no "
+                                          "parameters")
+        return item, {}, dict(source.vars), extra
 
     # ---------------- starting
     def _mapping(self, mid: str) -> Any:
@@ -412,6 +464,11 @@ class BootEnv:
                     t.mapping, who, source, values=t.values, bulk=group.id,
                     by_serial=t.by_serial, claims=claims, **kw)
                 started += 1
+                task = getattr(job, "task", None)
+                if claims is not None and task is not None:
+                    # (a job that ends before its body ran — the port busy, the mapping
+                    # gone, stopped first — tells the others too: they don't wait for it)
+                    task.add_done_callback(lambda _t, c=claims, mid=t.mapping: c.gone(mid))
             except (JobRefused, SequenceError, LookupError) as e:
                 m = self.state.config.get_mapping(t.mapping)
                 refused = Job(self.state.sequences, KIND, t.mapping, m.name if m else t.mapping,
@@ -541,12 +598,20 @@ class _Run:
         self.encoding = console_encoding(m.options) if m is not None else "utf-8"
         baud = m.serial.baudrate if m is not None else 115200
         self.custom = item.get("custom") if item.get("type") == "custom" else None
+        # the reset webhook's parameters: the mapping's default environment's values (an
+        # admin's), an admin's own (or the provisioning scope's) on top; never an
+        # operator's, who would choose the outlet that is switched
+        hook = dict((env.default_of(job.mapping_id) or {}).get("values") or {})
+        if job.who.role in ("admin", SCOPE_ROLE):
+            hook.update(values)
         self.con = Console(session, self.options, item.get("credentials") or {}, values,
-                           self.encoding, custom=self.custom, baud=baud)
+                           self.encoding, custom=self.custom, baud=baud, hook_values=hook)
+        self.cancelled = False
         self.out: dict[str, Any] = {"op": "", "warnings": []}
         self.backup: Optional[envtext.EnvText] = None
         self.probe: Optional[Probe] = None
         self.plan: Optional[Plan] = None
+        self.prior_dirty: Optional[dict[str, Any]] = None   # (the mark before this job's)
         job.steps_total = len(STEPS)
 
     def step(self, name: str, **progress: Any) -> None:
@@ -556,17 +621,18 @@ class _Run:
 
     def may_reset(self) -> bool:
         """May this job reset the board? Asked for (reset true): yes; refused (false): no;
-        not said: only when no network client is connected to the mapping (a colleague's
-        flashing tool is not cut off)."""
+        not said: only when nobody else may be using the board — no network client and no
+        web console that types to it (a colleague's flashing tool or session is not cut
+        off)."""
         if self.reset is not None:
             return self.reset
         try:
             writers = self.env.state.sequences.writers(self.job.mapping_id).get("writers") or []
         except Exception:
             writers = []
-        busy = [w for w in writers if w.get("kind") in ("client", "udp")]
+        busy = [w for w in writers if w.get("kind") in ("client", "udp", "console")]
         if busy:
-            self.out["warnings"].append("not reset: a network client is connected ("
+            self.out["warnings"].append("not reset: someone else uses the board ("
                                         + ", ".join(str(w.get("label")) for w in busy[:3])
                                         + "); ask for a reset to do it anyway")
         return not busy
@@ -574,26 +640,48 @@ class _Run:
     async def guard(self, work: Any) -> dict[str, Any]:
         """Run `work`; a failure becomes the job's failed result with what is known (also
         an unexpected error: the result is never lost), after the rollback (H1) and the
-        logout of a login it made."""
+        logout of a login it made. A cancellation (the server stops: jobs.stop_all cancels
+        what did not end in time) is handled as a failure that can't wait: the dirty mark
+        written before the first RAM change stays, with why; then it goes on."""
         try:
-            return await work()
-        except Exception as e:   # (StepFailed, and a bug's: the result is kept)
-            if self.claims is not None and not self.claimed:
-                self.claimed = True
-                self.claims.gone()
-            failure = self.s.failure or (e if isinstance(e, StepFailed) else
-                                         StepFailed("failed", f"{type(e).__name__}: {e}"))
-            stopped = failure.reason == "stopped"
-            self.s.transcript.add("error", failure.detail)
-            await self._after_failure()
-            out = {"state": "stopped" if stopped else "failed", "reason": failure.reason,
-                   "detail": failure.detail, "step": self.job.step, "bootenv": self.out}
-            return out
+            try:
+                return await work()
+            except Exception as e:   # (StepFailed, and a bug's: the result is kept)
+                if self.claims is not None and not self.claimed:
+                    self.claimed = True
+                    self.claims.gone(self.job.mapping_id)
+                failure = self.s.failure or (e if isinstance(e, StepFailed) else
+                                             StepFailed("failed", f"{type(e).__name__}: {e}"))
+                stopped = failure.reason == "stopped"
+                self.s.transcript.add("error", failure.detail)
+                await self._after_failure()
+                return {"state": "stopped" if stopped else "failed", "reason": failure.reason,
+                        "detail": failure.detail, "step": self.job.step, "bootenv": self.out}
+        except asyncio.CancelledError:
+            self._cancelled()
+            raise
         finally:
-            with contextlib.suppress(Exception):
-                await self._fresh().logout()
+            if not self.cancelled:
+                with contextlib.suppress(Exception):
+                    await self._fresh().logout()
             if self.extra is not None:
-                await self.extra.close()
+                with contextlib.suppress(Exception):
+                    await self.extra.close()
+
+    def _cancelled(self) -> None:
+        """The job is cancelled (the server stops): nothing more is sent; the RAM
+        environment may hold changes nobody stored, so the mapping stays marked dirty."""
+        self.cancelled = True
+        if self.claims is not None:
+            self.claims.gone(self.job.mapping_id)
+        o = self.out
+        if o.get("written") and not o.get("stored") and not o.get("rolled_back"):
+            detail = ("ser2netweb stopped while the job was " + (
+                "waiting for saveenv's answer (the stored environment is unknown)"
+                if o.get("save_sent") else "writing or rolling back the RAM environment"))
+            o.update({"dirty": True, "note": detail + ": reset the board before saving"})
+            self.job.transcript.add("note", detail + ": this mapping stays marked dirty")
+            self.env.mark_now(self.job.mapping_id, self.job, detail)
 
     def _fresh(self) -> Console:
         """The console on a session that is not stopped (a stopped job still rolls back
@@ -613,13 +701,23 @@ class _Run:
         was sent to storage yet) undone."""
         o = self.out
         backup = o.get("backup")
+        if o.get("stored"):
+            o["storage"] = "stored"
+            o["note"] = ("saveenv stored the environment (it answered so); what failed came "
+                         "after it" + (" — the check after a reset" if o.get("reboot_sent")
+                                       else "") + ".")
+            return
         if o.get("save_sent"):
             o["storage"] = "unknown"
             o["note"] = ("saveenv was sent and did not report success: the stored environment "
                          "may be changed or erased. Do not reset or power off the board: its "
-                         "RAM environment is as intended — run saveenv again (another apply, "
-                         "or at the console), or restore the backup snapshot"
+                         "RAM environment is as intended — run saveenv at the console (the "
+                         "mapping stays marked as having unsaved changes until it is stored "
+                         "or an admin clears the mark), or restore the backup snapshot"
                          + (f" {backup}" if backup else "") + ".")
+            await self.env.mark_dirty(self.job.mapping_id, self.job,
+                                      "saveenv did not report success (stored environment "
+                                      "unknown)")
             return
         if o.get("c_written"):
             o["storage"] = "unknown"
@@ -649,6 +747,7 @@ class _Run:
                 con.prompt = self.options.get("prompt") or ""
                 if not await asyncio.wait_for(con.find_prompt(), 30):
                     raise StepFailed("prompt", "no prompt after the reset")
+                o["rolled_back"] = True
                 await self.env.clear_dirty(mid, "the board was reset")
                 o["rollback"] = "reset"
                 o["note"] = ("nothing was stored, and the board was reset: its RAM "
@@ -658,10 +757,16 @@ class _Run:
                 raise StepFailed("failed", "nothing to roll back with")
             left = await asyncio.wait_for(
                 con.restore(self.backup.vars, self.probe, self.plan,
-                            self.backup.unwritable, list(self.options.get("volatile") or [])),
+                            self.backup.unwritable, list(self.options.get("volatile") or []),
+                            complete=self.backup.size is not None),
                 300)
             if left:
                 raise StepFailed("failed", "could not put back " + ", ".join(left[:8]))
+            o["rolled_back"] = True
+            if self.prior_dirty is not None:   # (as it was: an earlier job's changes stay)
+                await self.env.put_mark(mid, self.prior_dirty)
+            else:
+                await self.env.clear_dirty(mid, "the RAM environment was put back")
             o["rollback"] = "restored"
             o["note"] = ("nothing was stored, and the RAM environment was put back as it "
                          "was before the job")
@@ -821,6 +926,12 @@ class _Run:
              for k in plan.deletes if k in before.vars]
         self.step("write", method=plan.method)
         if plan.method != "C":
+            # (on disk before the first RAM change: a crash, a kill or a stop of the server
+            # from here on leaves the mapping marked; cleared when stored or rolled back)
+            self.prior_dirty = self.env.dirty_of(mid)
+            await self.env.mark_dirty(mid, self.job, f"job {self.job.id} ({self.job.who.label}) "
+                                      "was writing the board's RAM environment and did not "
+                                      "store it", state="writing", required=True)
             self.out["written"] = True
         if mode == "factory":
             await self.con.factory(plan, probe)
@@ -854,6 +965,11 @@ class _Run:
         if plan.method != "C" and do_save:
             self.step("save")
             persistent, saved_text = await self._save(plan, probe)
+            # stored — or nowhere to store it (no saveenv, ENV_IS_NOWHERE: RAM is all
+            # there is): nothing is left unsaved
+            self.out["stored"] = persistent
+            await self.env.clear_dirty(mid, "the environment was stored" if persistent
+                                       else "the board has nowhere to store it")
         self.out["saved"] = persistent
         self.out["persistent"] = persistent
         if saved_text and not persistent:
@@ -883,7 +999,7 @@ class _Run:
         if self.claims is None:
             return
         self.claimed = True
-        self.claims.arrive(self.job.mapping_id, serial)
+        self.claims.arrive(self.job.mapping_id, serial)   # (gone() after it changes nothing)
         self.job.progress = {"phase": "backup", "waiting": "the other boards' identity"}
         gate = self.env.gate() if self.gated else None
         if gate is not None:
@@ -902,23 +1018,54 @@ class _Run:
                                          f"{serial!r}: no board takes its row")
 
     async def _save(self, plan: Plan, probe: Probe) -> tuple[bool, str]:
-        """saveenv; when it fails, the RAM environment is read and checked again and
-        saveenv tried once more (the RAM copy is right: storing it again is the remedy)."""
+        """saveenv; when it said it failed, the RAM environment is read and checked again
+        and saveenv tried once more (the RAM copy is right: storing it again is the
+        remedy). Never twice when it did not say it failed: an answer that is neither a
+        known success nor a failure is checked by reading the RAM environment back, and
+        taken as stored with a warning. The mapping is not restarted meanwhile."""
+        mid = self.job.mapping_id
         self.out["save_sent"] = True
+        done = self.env._saving[mid] = asyncio.Event()
         try:
-            return await self.con.save(probe)
-        except StepFailed as e:
-            if e.reason != "save" or self.s.failure is not None:
-                raise
-            first = e.detail
-        self.con.note(f"saveenv failed ({first[:120]}): reading back, then once more")
+            try:
+                persistent, text, verdict = await self.con.save(probe)
+            except StepFailed as e:
+                if e.reason != "save" or self.s.failure is not None:
+                    raise
+                first = e.detail
+            else:
+                await self._save_verdict(plan, probe, verdict, text)
+                return persistent, text
+            self.con.note(f"saveenv failed ({first[:120]}): reading back, then once more")
+            after = await self.con.read_env(probe.size[0] if probe.size else 128 * 1024)
+            if verify(plan, after.vars):
+                raise StepFailed("save", f"{first}; the RAM environment changed meanwhile")
+            persistent, text, verdict = await self.con.save(probe)
+            self.out["warnings"].append(f"saveenv failed once ({first[:200]}); the second "
+                                        "one succeeded")
+            await self._save_verdict(plan, probe, verdict, text)
+            return persistent, text
+        finally:
+            done.set()
+            if self.env._saving.get(mid) is done:
+                del self.env._saving[mid]
+
+    async def _save_verdict(self, plan: Plan, probe: Probe, verdict: str, text: str) -> None:
+        kind, _sep, note = verdict.partition(": ")
+        if note:
+            self.out["warnings"].append(f"saveenv: {note}")
+        if kind != "unknown":
+            return
+        self.con.note("saveenv's answer is not one known as success or failure: reading "
+                      "back")
         after = await self.con.read_env(probe.size[0] if probe.size else 128 * 1024)
         if verify(plan, after.vars):
-            raise StepFailed("save", f"{first}; the RAM environment changed meanwhile")
-        persistent, text = await self.con.save(probe)
-        self.out["warnings"].append(f"saveenv failed once ({first[:200]}); the second one "
-                                    "succeeded")
-        return persistent, text
+            raise StepFailed("save", f"saveenv's answer is not known ({text[:200]}) and the "
+                                     "RAM environment is not what was meant")
+        self.out["warnings"].append(f"saveenv's answer is not one known as success or "
+                                    f"failure ({text[-160:]}): taken as stored (no failure "
+                                    "was printed and the RAM environment is right); a reset "
+                                    "checks the stored copy (verify: reboot)")
 
     async def _protected(self, plan: Plan, probe: Probe, mode: str) -> None:
         """The protected variables written back (plan.restore, checked when the plan was
@@ -955,6 +1102,7 @@ class _Run:
 
     async def _reboot_verify(self, plan: Plan) -> None:
         self.step("reboot")
+        self.out["reboot_sent"] = True
         await self.con.reset_and_stop()
         self.con.prompt = self.options.get("prompt") or ""
         if not await self.con.find_prompt():

@@ -4139,5 +4139,7 @@
   "holds a control character (Ctrl-C, Esc, ...), which is never sent to a board": "bir denetim karakteri (Ctrl-C, Esc, ...) içeriyor; bu bir karta asla gönderilmez",
   "is no variable name that can be written: 1 to {0} letters, digits or _ . : / + @ % , # -, not starting with - or #": "yazılabilecek bir değişken adı değil: 1-{0} harf, rakam ya da _ . : / + @ % , # - olmalı; - ya da # ile başlamamalı",
   "must be a plain command without parameters, quotes or ; $ | & < > (such as reset or reboot)": "parametre, tırnak ya da ; $ | & < > içermeyen düz bir komut olmalı (reset ya da reboot gibi)",
-  "the board kept printing: nothing was sent to it": "kart yazdırmayı sürdürdü: ona hiçbir şey gönderilmedi"
+  "the board kept printing: nothing was sent to it": "kart yazdırmayı sürdürdü: ona hiçbir şey gönderilmedi",
+  "a JSON body must be valid JSON, its parameters inside its strings (such as \"{0}\")": "JSON gövde geçerli JSON olmalı, parametreleri metinlerinin içinde (\"{0}\" gibi)",
+  "needs a fixed host: parameters can only be in its path or query": "sabit bir ana bilgisayar gerekir: parametreler yalnızca yolunda ya da sorgusunda olabilir"
 }

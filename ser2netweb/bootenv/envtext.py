@@ -6,12 +6,14 @@ what `env import -t` and `fw_setenv -s` read, and the differences of two environ
     crc32(data)                          # what U-Boot's `crc32 <addr> <size>` prints
     diff(board, wanted)                  # [{"name", "change", "a", "b"}]
 
-printenv and fw_printenv print "name=value" a line each, the value as it is (a value that
-holds a line break goes on over the next lines: such a variable is in `multiline`, and is
-never written back by an apply), and U-Boot ends with "Environment size: <used>/<limit>
-bytes". `env export -t` escapes a backslash as \\\\ and a line break as a backslash and a
-line break (fmt="export"); `env import -t` reads that escaping, so import_text writes it.
-An empty value ("name=") deletes the variable in `env import`, as `setenv name` does.
+fw_printenv prints "name=value" a line each, the value as it is (fmt="printenv": a value
+that holds a line break goes on over the next lines: such a variable is in `multiline`,
+and is never written back by an apply). U-Boot's printenv of the whole list escapes as
+`env export -t` does — a backslash as \\\\, a line break as a backslash and a line break
+(fmt="export": a value's later line can't pass for a variable) — and ends with
+"Environment size: <used>/<limit> bytes" (`size`); `printenv <name>` prints one value as
+it is. `env import -t` reads that escaping, so import_text writes it. An empty value
+("name=") deletes the variable in `env import`, as `setenv name` does.
 
 Everything here is pure (no I/O).
 """

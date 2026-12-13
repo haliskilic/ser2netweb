@@ -27,7 +27,20 @@ port, the simulator plays the board on its other end (POSIX; skipped on Windows)
     protected values back (by import what a line can't carry) or is refused first; control
     characters never reach a board (method C goes base64); the Linux login is closed; a
     board that keeps printing is left alone, and none is reset while a network client is
-    connected; two boards with one serial# both stop; a webhook's redirect is not followed.
+    connected; two boards with one serial# both stop; a webhook's redirect is not followed;
+  * the second review's: the dirty mark is on disk before the first RAM change and stays
+    when the server stops mid-way (the job cancelled), so after a restart no job saves
+    until a reset; the first keys are Ctrl-U and a blank line (a line a console user left
+    typed is not run, a repeatable command is not repeated; hush and the simple parser);
+    saveenv's answers of other media and versions (old NOR, redundant SPI, EEPROM, NAND
+    with a bad block) stored once, an unknown answer taken with a warning; backslashes
+    written by A and read back exactly (U-Boot's printenv escapes them), refused for B; a
+    value of several lines whose later line reads serial#=... is not the board's
+    serial#; a reboot verify that fails after saveenv says the environment is stored; a
+    printenv cut short decides nothing; a web console user keeps the board from being
+    reset; a bulk by serial# does not wait for a job that ended before it began; a
+    mapping restart waits for saveenv's answer; the reset webhook takes the admin's values,
+    not an operator's.
 
 Run: python3 tests/test_bootenv_sim.py
 """
@@ -296,13 +309,14 @@ def test_reset_keyed_reboot():
                 "params": [{"name": "outlet", "kind": "integer"}],
                 "options": {**FAST, "autoboot": {"regex": "enter the password", "key": "text",
                                                  "timeout_s": 10},
-                            "reset": {"method": "webhook", "webhook_body": '{"o": {outlet}}'},
+                            "reset": {"method": "webhook",
+                                      "webhook_body": '{"o": "{outlet}"}'},
                             "reboot_verify": True},
                 "credentials": {"stop_string": "sTop", "webhook_url": url,
                                 "webhook_header": "X-Key: k1"}})
             job = r.apply("a", "keyed", values={"outlet": "3"})
             out = r.ok(job, 90)
-            assert Hook.hits[0] == ("/outlet/3", '{"o": 3}', "k1"), Hook.hits
+            assert Hook.hits[0] == ("/outlet/3", '{"o": "3"}', "k1"), Hook.hits
             assert out["reboot"]["ok"] and sims["a"].stored["k"] == "3", out
             assert sims["a"].boots >= 2
             text = r.transcript(job)
@@ -584,6 +598,212 @@ def test_review_regressions():
           "duplicate serial#  OK")
 
 
+OLD_SAVES = {
+    # (U-Boot 2016.x common/env_flash.c, single copy; cmd_nvedit's do_env_save)
+    "nor": "Saving Environment to Flash...\r\nUn-Protected 1 sectors\r\nErasing Flash...\r\n"
+           ". done\r\nErased 1 sectors\r\nWriting to Flash... done\r\nProtected 1 sectors\r\n",
+    # (common/env_sf.c with CONFIG_ENV_OFFSET_REDUND)
+    "spi": "Saving Environment to SPI Flash...\r\nSF: Detected n25q128a13 with page size 256 "
+           "Bytes, erase size 64 KiB, total 16 MiB\r\nErasing SPI flash...Writing to SPI "
+           "flash...done\r\nValid environment: 2\r\n",
+    # (common/env_eeprom.c: nothing of its own)
+    "eep": "Saving Environment to EEPROM...\r\n",
+    # (any version, env/nand.c: a bad block in CONFIG_ENV_RANGE)
+    "nand": "Saving Environment to NAND... Erasing NAND...\r\n\rSkipping bad block at  "
+            "0x00400000\r\n\rErasing at 0x4e0000 -- 100% complete.\r\nWriting to NAND... OK"
+            "\r\nOK\r\n",
+    "odd": "Saving Environment to Somewhere...\r\nsomething we never saw\r\n",
+}
+
+
+def test_second_review():
+    from ser2netweb.sequences import jobs as jobsmod
+    from ser2netweb.sequences.jobs import JobRefused
+    env0 = {"bootdelay": "2", "loadaddr": "0x40200000"}
+    sims = {"n1": UBootSim(env=dict(env0)),
+            "c": UBootSim(env=dict(env0)), "cs": UBootSim(env=dict(env0), parser="simple",
+                                                          missing=("env import",)),
+            "bs": UBootSim(env={**env0, "serial#": "B1", "ml": "first\nserial#=FAKE"}),
+            "rv": UBootSim(env=dict(env0)), "cut": UBootSim(env=dict(env0), cut_printenv=True),
+            "w": UBootSim(env=dict(env0)), "f2": UBootSim(env={**env0, "serial#": "F"}),
+            "g2": UBootSim(env={**env0, "serial#": "G"}),
+            "sv": UBootSim(env=dict(env0), save_answer="Saving Environment to Flash... OK\r\n",
+                           save_delay=1.5),
+            **{k: UBootSim(env=dict(env0), save_answer=t) for k, t in OLD_SAVES.items()}}
+    op = Who("op", "operator", "op", "127.0.0.1")
+    with Rig(sims) as r:
+        bootenv = r.state.bootenv
+        # ---- N1: the mark is on disk before the first RAM change; a stop of the server
+        # (stop_all cancels what did not end in time) leaves it; after a restart no job
+        # saves until the board is reset
+        r.add_profile("slow", {"vars": {f"v{i}": "x" for i in range(10)},
+                               "options": {**FAST, "method": "B", "line_delay_ms": 300}})
+        job = r.apply("n1", "slow", reset=False)
+
+        async def lines(n):
+            end = time.monotonic() + 60
+            while (job.progress or {}).get("done", 0) < n:
+                assert time.monotonic() < end, job.progress
+                await asyncio.sleep(0.02)
+        r.run(lines(2))
+        marks = bootenv.snapshots.marks()
+        assert marks.get("n1", {}).get("state") == "writing", marks   # (a crash leaves it)
+        keep = jobsmod.STOP_WAIT_S
+        jobsmod.STOP_WAIT_S = 0.2   # (the rollback is cancelled half-way)
+        try:
+            r.run(r.state.sequences.stop_all())
+        finally:
+            jobsmod.STOP_WAIT_S = keep
+        assert job.state == "stopped", job.result
+        assert "n1" in bootenv.snapshots.marks()
+        r.run(r.state.sequences.load())   # (a start: the regex workers again, the marks)
+        bootenv._dirty = {}
+        r.run(bootenv.load())
+        assert bootenv.dirty_of("n1"), "the mark did not survive the restart"
+        assert not any(k.startswith("v") for k in sims["n1"].stored)
+        res = r.failed(r.start(bootenv.start_var, "n1", op, "y", "1", op="set"), "precheck")
+        assert "reset the board first" in res["detail"], res
+        assert "y" not in sims["n1"].stored and not any(k.startswith("v")
+                                                        for k in sims["n1"].stored)
+        r.add_profile("rf", {"vars": {"z": "1"}, "options": {**FAST, "reset": {
+            "method": "command"}, "autoboot": {"timeout_s": 10}}})
+        out = r.ok(r.apply("n1", "rf", reset=True, reset_first=True), 90)
+        assert out["persistent"] and not bootenv.dirty_of("n1")
+        assert sims["n1"].stored.get("z") == "1" and not any(
+            k.startswith("v") for k in sims["n1"].stored), sims["n1"].stored
+        # ---- N2: never a bare Enter first: a line a console user left typed is not run,
+        # the last (repeatable) command is not repeated; hush and the simple parser
+        for mid in ("c", "cs"):
+            r.start(sims[mid].feed, b"env set cnt x${cnt}\r")
+            r.start(sims[mid].feed, b"setenv half typed")
+            r.run(asyncio.sleep(0.3))
+            out = r.ok(r.start(bootenv.start_pull, mid, op))
+            assert out["vars"].get("cnt") == "x", (mid, out["vars"])
+            assert "half" not in out["vars"] and "half" not in sims[mid].env, mid
+            out = r.ok(r.start(bootenv.start_var, mid, op, "cnt"))
+            assert out["value"] == "x" and sims[mid].env["cnt"] == "x", (mid, sims[mid].env)
+        # ---- N3: other media's and versions' saveenv answers: stored once
+        r.add_profile("p4", {"vars": {"bootdelay": "4"}, "options": FAST})
+        for mid in OLD_SAVES:
+            out = r.ok(r.apply(mid, "p4"))
+            assert out["persistent"] and sims[mid].saves == 1, (mid, out)
+            assert sims[mid].stored["bootdelay"] == "4"
+            unknown = any("not one known" in w for w in out["warnings"])
+            assert unknown == (mid == "odd"), (mid, out["warnings"])
+        # ---- N4: backslashes: written by A, read back exactly; refused for B; a value of
+        # several lines whose later line reads serial#=... is not the board's serial#
+        out = r.ok(r.start(bootenv.start_pull, "bs", op))
+        assert out["identity"]["serial#"] == "B1" and out["vars"]["serial#"] == "B1", out
+        assert out["vars"]["ml"] == "first\nserial#=FAKE" and "ml" in out["multiline"], out
+        for value in ("a\\b\\\\c", "ends with \\", "x\\;reset"):
+            out = r.ok(r.start(bootenv.start_var, "bs", op, "q", value, op="set"))
+            assert out["method"] == "A" and sims["bs"].stored["q"] == value, \
+                (value, sims["bs"].stored.get("q"))
+            out = r.ok(r.start(bootenv.start_var, "bs", op, "q"))
+            assert out["value"] == value, out
+        r.add_profile("bsb", {"vars": {"q2": "a\\b"}, "options": {**FAST, "method": "B"}})
+        res = r.failed(r.apply("bs", "bsb"), "precheck")
+        assert "backslash" in res["detail"] and "q2" not in sims["bs"].env, res
+        # ---- N8: saveenv stored it, the check after a reset failed: said so
+        r.add_profile("rv0", {"vars": {"bootdelay": "0"}, "options": {
+            **FAST, "reboot_verify": True, "reset": {"method": "command"},
+            "autoboot": {"timeout_s": 3}}})
+        st = r.finish(r.apply("rv", "rv0", reset=True), 90)
+        b = st["result"]["bootenv"]
+        assert st["state"] == "failed" and sims["rv"].stored["bootdelay"] == "0", st["result"]
+        assert b["storage"] == "stored" and "Do not reset" not in b["note"], b
+        # ---- N10: a printenv cut short (no "Environment size") decides nothing
+        res = r.failed(r.start(bootenv.start_pull, "cut", op), "device")
+        assert "Environment size" in res["detail"], res
+        r.failed(r.apply("cut", "p4"), "device")
+        assert sims["cut"].saves == 0
+        # ---- N9: a web console that types to the board: no reset (unless asked for)
+        sims["w"].state = "kernel"
+        r.add_profile("rw", {"vars": {"x": "1"}, "options": {**FAST, "reset": {
+            "method": "command"}}})
+        r.state.sequences.writers = lambda mid: {"writers": [{"kind": "console",
+                                                              "label": "op's web console"}]}
+        try:
+            job = r.apply("w", "rw")
+            res = r.failed(job, "prompt")
+            assert "may not reset" in res["detail"], res
+            assert any("web console" in w for w in res["bootenv"]["warnings"]), res
+        finally:
+            del r.state.sequences.writers
+        # ---- N11: a bulk by serial# does not wait for a job that ended before it began
+        r.add_profile("ser2", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip"}],
+                               "options": FAST})
+
+        async def bulk():
+            group = await bootenv.start_bulk(
+                WHO, Source("profile", "ser2"),
+                [Target(m, by_serial={"F": {"ip": "1.1.1.1"}, "G": {"ip": "2.2.2.2"}})
+                 for m in ("f2", "g2")])
+            r.state.sequences.stop(group.jobs[0].id, WHO)   # (before its task ran)
+            return group
+        group = r.run(bulk())
+        t0 = time.monotonic()
+        r.finish(group.jobs[1], 60)
+        assert group.jobs[1].state == "done", group.jobs[1].result
+        assert time.monotonic() - t0 < 30 and sims["g2"].stored["ipaddr"] == "2.2.2.2"
+        assert "before it began" in (group.jobs[0].result or {}).get("detail", "")
+        # ---- N12: a mapping restart waits for saveenv's answer
+        job = r.apply("sv", "p4")
+
+        async def restart():
+            while (job.progress or {}).get("phase") != "save":
+                await asyncio.sleep(0.02)
+            await asyncio.sleep(0.2)
+            t = time.monotonic()
+            await r.state.supervisor.restart_mapping(r.state.config.get_mapping("sv"))
+            return time.monotonic() - t
+        waited = r.run(restart())
+        st = r.finish(job, 60)
+        assert sims["sv"].stored["bootdelay"] == "4" and waited > 0.8, (waited, st["result"])
+        assert st["state"] == "done", st["result"]
+        # ---- N6: the reset webhook takes the admin's values (the mapping's default
+        # environment), never the operator's
+        server = http.server.HTTPServer(("127.0.0.1", 0), Hook)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            Hook.hits.clear()
+            loop = r.loop
+            Hook.on_hit = lambda: loop.call_soon_threadsafe(sims["w"].power_on)
+            url = f"http://127.0.0.1:{server.server_port}/outlet/{{outlet}}"
+            r.add_profile("hook", {"vars": {"k": "{outlet}"},
+                                   "params": [{"name": "outlet"}],
+                                   "options": {**FAST, "reset": {
+                                       "method": "webhook",
+                                       "webhook_body": '{"outlet": "{outlet}"}'},
+                                       "autoboot": {"timeout_s": 10}},
+                                   "credentials": {"webhook_url": url}})
+            r.state.config.bootenv.setdefault("mappings", {})["w"] = {
+                "profile": "hook", "values": {"outlet": "3"}, "mode": "merge"}
+            sims["w"].state = "kernel"
+            r.ok(r.start(bootenv.start_apply, "w", op, Source("profile", "hook"),
+                         values={"outlet": '4", "outlet": "all'}, reset=True), 60)
+            assert Hook.hits[-1][:2] == ("/outlet/3", '{"outlet": "3"}'), Hook.hits
+            sims["w"].state = "kernel"
+            r.ok(r.apply("w", "hook", values={"outlet": "5/../all"}, reset=True), 60)
+            assert Hook.hits[-1][:2] == ("/outlet/5%2F..%2Fall", '{"outlet": "5/../all"}'), \
+                Hook.hits
+        finally:
+            Hook.on_hit = None
+            server.shutdown()
+        # (a value starting with - is refused for a custom profile's templates only)
+        try:
+            job = r.start(bootenv.start_var, "w", op, "x", "-1", op="set")
+        except JobRefused:
+            raise AssertionError("a value starting with - is fine for U-Boot's setenv") \
+                from None
+        r.ok(job)
+        assert sims["w"].stored["x"] == "-1"
+    print("second review: the dirty mark before writing and after a server stop, Ctrl-U and a "
+          "blank line first, old saveenv answers, backslashes, multi-line values, stored "
+          "then failed, printenv cut short, web consoles, bulk, restart during saveenv, "
+          "webhook values  OK")
+
+
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
         print("skipped: needs POSIX pseudo-terminals")
@@ -594,6 +814,7 @@ def main():
     test_prechecks_pacing_abort()
     test_linux_custom_single_bulk()
     test_review_regressions()
+    test_second_review()
 
 
 if __name__ == "__main__":

@@ -12,13 +12,23 @@ engine Session (ser2netweb/sequences/engine.py) inside a job (jobs.start_custom)
     await con.logout()                  # a Linux login this job made, ended
 
 Reaching the prompt: first listen (a board that keeps printing — a flash write, a boot —
-is left alone), then an empty line, and Ctrl-C only when that gives no prompt; the last
-line the board printed is its prompt (learnt; the profile may name it). A board that
-prints nothing usable, or one that runs Linux when its bootloader is wanted, is reset by
-the profile's way — its reset command at the prompt, a DTR or RTS pulse (polarity and
-length), a webhook (a power switch) — when the job may reset it (service.py decides),
-then the autoboot text is caught and the stop key (or the keyed stop string, a secret) is
-sent. The prompt is then waited for at the start of a line, with the board quiet after it.
+is left alone), then Ctrl-U (kill line: what someone left typed is dropped, by U-Boot's
+line editors and a Linux tty alike, and nothing that runs is stopped) and a blank line
+(an empty command). Never a bare Enter: U-Boot reads an empty line as "repeat the last
+command" (run, sf, nand, env, md, tftpboot, ... are repeatable) — except at a login
+prompt, where it is an empty user name — and never Ctrl-C (it would stop a command that
+runs quietly). The last line the board printed is its prompt (learnt; the profile may
+name it). A board that prints nothing usable, or one that runs Linux when its bootloader
+is wanted, is reset by the profile's way — its reset command at the prompt, a DTR or RTS
+pulse (polarity and length), a webhook (a power switch) — when the job may reset it
+(service.py decides), then the autoboot text is caught and the stop key (or the keyed stop
+string, a secret) is sent. The prompt is then waited for at the start of a line, with the
+board quiet after it.
+
+U-Boot prints its whole environment (printenv) escaped as `env export -t` does — a
+backslash as \\\\, a line break as a backslash and a line break — and ends it with
+"Environment size"; both are read so (a printenv without that line was cut short: nothing
+is decided on it). fw_printenv prints values as they are.
 
 Nothing a user typed reaches a command line unchecked: variable names are strict
 (envtext.safe_name) and quoted, values are escaped for the parser (escape.py) and never
@@ -28,9 +38,10 @@ sends its script base64-encoded, so no value byte reaches the shell's line edito
 
 A command's output is what came between its echo and the next prompt, collected as it
 comes (a 128 KB environment is longer than the session's inbox keeps; at most CAPTURE_MAX
-characters). U-Boot's error texts (ERRORS) fail the step. Every step writes what it does to
-the transcript; the keyed stop string and the Linux password are shown there as ******
-(the traffic history records the bytes as sent).
+characters). U-Boot's error texts (ERRORS) fail the step. saveenv's answer is read with
+what U-Boot's sources print for each storage and version (saveenv_answer). Every step
+writes what it does to the transcript; the keyed stop string and the Linux password are
+shown there as ****** (the traffic history records the bytes as sent).
 """
 from __future__ import annotations
 
@@ -50,16 +61,40 @@ from . import envtext
 from .envtext import EnvText
 from .escape import Unescapable, custom_value, setenv_line
 from .plan import UNDELETABLE, Plan, Probe
-from .profile import AUTOBOOT_DEFAULT, BOARD_TMP, substitute
+from .profile import AUTOBOOT_DEFAULT, BOARD_TMP, webhook_body, webhook_url
 
 # U-Boot's answers that mean a command did not do what it was asked
 ERRORS = re.compile(r"## Error|## Can't|Can't overwrite|Can't delete|Unknown command|"
                     r"\*\* Too many args|syntax error|himport_r: can't insert|"
                     r"Environment import failed|Usage:\s*\n", re.I)
-# saveenv: what says it failed, and what says it is done
-SAVE_FAILED = re.compile(r"(?i)\b(error|errors|failed|failure|fail|timeout|timed out|"
-                         r"bad|not written)\b")
-SAVE_DONE = re.compile(r"(?i)\b(OK|done)\s*\.?\s*$")
+# saveenv's answers, from U-Boot's sources (v2016.01 common/env_*.c and cmd_nvedit.c;
+# v2018.03 to v2025.01 env/*.c, env/env.c; cmd/flash.c, drivers/mtd/nand/raw/nand_util.c):
+#   2018.03 and later: env_save prints "Saving Environment to <medium>... " and, after the
+#     medium's own lines, "OK", "Failed (<n>)", "not possible" or "not initialized";
+#   before 2018.03: "Saving Environment to <medium>..." and only the medium's lines:
+#     NOR flash   "Erasing Flash... done / Erased 1 sectors / Writing to Flash... done /
+#                 Protected 1 sectors" (flash_sect_protect's last), errors flash_perror's;
+#     SPI flash   "Erasing SPI flash...Writing to SPI flash...done" and, redundant,
+#                 "Valid environment: 2";
+#     NAND        "Erasing NAND... / Writing to NAND... OK" or "FAILED!"; a bad block in
+#                 the range prints "Skipping bad block at 0x..." (not an error); redundant:
+#                 a failed copy, then the other "OK" and "redundancy is lost";
+#     MMC         "Writing to MMC(0)... done" or "failed"; UBI, FAT, ext4 "done" or
+#                 "** Unable to ... **";
+#     EEPROM, NVRAM, DataFlash  nothing after "Saving Environment to ...".
+_SAVE_NOWHERE = re.compile(r"(?i)nowhere|not possible|not saveable|not initialized|"
+                           r"unknown command|can not support")
+_SAVE_FAILED = re.compile(r"(?i)Failed \(-?\d+\)|FAILED!|\bfail(?:ed|ure)?\b|## Error|"
+                          r"\berrors?\b|\btime ?out\b|timed out|Unable to|Cannot find|"
+                          r"can't write|not erased|Programming Error|Aborted|"
+                          r"Outside available Flash|not on sector boundary|"
+                          r"Unknown (?:Vendor|Type) of Flash")
+_SAVE_DONE = re.compile(r"(?i)\b(?:OK|done)\.?$")
+# (before 2018.03: the last line of a NOR flash's or a redundant SPI flash's save, or a
+# medium that prints nothing at all)
+_SAVE_QUIET = re.compile(r"(?i)^(?:(?:Un-)?Protected \d+ sectors?|Valid environment: \d+|"
+                         r"Saving Environment to [^.\n]*\.\.\.)$")
+_SAVE_NOISE = re.compile(r"(?i)^(?:Skipping bad block|Erasing at 0x)")
 _VERSION = re.compile(r"U-Boot(?: SPL)?\s+(\d{4})\.(\d{2})[^\r\n]*")
 _HELP_LINE = re.compile(r"(?m)^\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*-\s")
 _CRC = re.compile(r"==>\s*([0-9a-fA-F]{8})")
@@ -70,6 +105,7 @@ _RC = re.compile(r"s2n-rc=(\d+)")
 _DEFAULT_ENV = re.compile(r"(?i)bad CRC|using default environment")
 _AUTOBOOT = re.compile(AUTOBOOT_DEFAULT)
 STOP_BYTES = {"space": b" ", "enter": b"\r", "ctrl-c": b"\x03"}
+KILL_LINE = b"\x15"       # Ctrl-U
 QUIET_S = 0.4
 LISTEN_S = 0.6            # before the first key: the board must be quiet this long ...
 BUSY_S = 4.0              # ... within this long, else it is busy (printing) and left alone
@@ -85,6 +121,32 @@ def _norm(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def saveenv_answer(out: str) -> tuple[str, str]:
+    """What saveenv's answer says (the table above): ("ok" | "nowhere" | "failed" |
+    "unknown", a note). Failed only on an explicit failure; "unknown": no failure and no
+    known success either (the caller reads the environment back, and takes it as stored
+    with a warning; saveenv is never run twice unless it said it failed)."""
+    lines = [ln.strip() for ln in re.split(r"[\r\n]+", out) if ln.strip()]
+    note = ""
+    if any("redundancy is lost" in ln for ln in lines):
+        # (a redundant NAND: one copy failed, the other was written)
+        note = ("one copy could not be written: the environment is stored in the other "
+                "copy only (redundancy is lost)")
+        lines = [ln for ln in lines if "redundancy is lost" not in ln
+                 and not ln.endswith("FAILED!")]
+    lines = [ln for ln in lines if not _SAVE_NOISE.match(ln)]
+    if not lines:
+        return "unknown", note
+    last = lines[-1]
+    if _SAVE_NOWHERE.search(last) or any(_SAVE_NOWHERE.search(ln) for ln in lines[:2]):
+        return "nowhere", note
+    if any(_SAVE_FAILED.search(ln) for ln in lines):
+        return "failed", note
+    if _SAVE_DONE.search(last) or _SAVE_QUIET.match(last):
+        return "ok", note
+    return "unknown", note
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """A webhook's redirect is not followed (its header line, a secret, would go along)."""
 
@@ -98,11 +160,15 @@ class Console:
     def __init__(self, session: Session, options: dict[str, Any], credentials: dict[str, str],
                  values: dict[str, str], encoding: str = "utf-8",
                  custom: Optional[dict[str, Any]] = None,
-                 note: Optional[Callable[[str], None]] = None, baud: int = 115200) -> None:
+                 note: Optional[Callable[[str], None]] = None, baud: int = 115200,
+                 hook_values: Optional[dict[str, str]] = None) -> None:
         self.s = session
         self.o = options
         self.cred = credentials
         self.values = values
+        # (the reset webhook's parameters: an admin's values, never an operator's —
+        # service.py picks them)
+        self.hook_values = dict(hook_values or {})
         self.encoding = encoding
         self.custom = custom
         self.baud = max(int(baud or 115200), 50)
@@ -247,29 +313,33 @@ class Console:
                                          "when it is quiet")
 
     async def find_prompt(self, tries: int = PROMPT_TRIES) -> str:
-        """The prompt, learnt from the last line the board prints after an empty line
-        (Ctrl-C only when that gave none: a half-typed line is cleared), or the profile's,
-        waited for; "" when none comes."""
-        for attempt in range(tries):
-            if attempt:
-                await self.s.send(b"\x03", "Ctrl-C")
-                await self.quiet(0.3, 1.5)
-            mark = self.s.inbox.end
-            await self.s.send_line("", self.eol)
-            got = _norm(await self.quiet(QUIET_S, 3.0, mark))
+        """The prompt, learnt from the last line the board prints after Ctrl-U and a
+        blank line (_poke; module docstring), or the profile's, waited for; "" when none
+        comes."""
+        for _attempt in range(tries):
+            got = await self._poke()
             if self.prompt:
                 if self.at_prompt(got):
                     return self.prompt
                 continue
             last = got.rsplit("\n", 1)[-1] if "\n" in got else ""
             if last.strip() and len(last) <= 64 and "autoboot" not in last.lower():
-                mark = self.s.inbox.end
-                await self.s.send_line("", self.eol)
-                again = _norm(await self.quiet(QUIET_S, 3.0, mark))
+                again = await self._poke()
                 if again.endswith("\n" + last):
                     self.prompt = last
                     return last
         return ""
+
+    async def _poke(self) -> str:
+        """Ctrl-U (kill line), then a blank line: U-Boot runs an empty command (which also
+        becomes what a later empty line repeats), a shell ignores it; at a login prompt a
+        bare Enter (an empty user name). What the board printed after it."""
+        tail = _norm(self.s.inbox.text[-200:]).rsplit("\n", 1)[-1]
+        login = bool(_LOGIN.search(tail) or _PASSWORD.search(tail))
+        mark = self.s.inbox.end
+        await self.s.send(KILL_LINE, "Ctrl-U")
+        await self.s.send_line("" if login else " ", self.eol)
+        return _norm(await self.quiet(QUIET_S, 3.0, mark))
 
     async def classify(self) -> str:
         """What answers at the prompt: uboot, linux (a shell), login, custom."""
@@ -304,8 +374,9 @@ class Console:
         if not self.can_reset() or not may_reset:
             if prompt:
                 return self.mode
-            raise StepFailed("prompt", "no prompt came (Enter and Ctrl-C were sent): the "
-                                       "board may be booting, or its prompt is not known"
+            raise StepFailed("prompt", "no prompt came (Ctrl-U and a blank line were sent): "
+                                       "the board may be booting or running a command, or "
+                                       "its prompt is not known"
                                        + ("; this job may not reset it" if self.can_reset()
                                           else "; set a reset in the profile to reach the "
                                                "bootloader"))
@@ -360,10 +431,16 @@ class Console:
 
     async def _webhook(self) -> int:
         r = self.o.get("reset") or {}
-        url = substitute(self.cred.get("webhook_url", ""), self.values)
-        if not url:
+        if not self.cred.get("webhook_url", ""):
             raise StepFailed("reset", "the profile's reset webhook has no URL")
-        body = substitute(r.get("webhook_body") or "", self.values).encode("utf-8")
+        # (parameters: an admin's values only, URL-encoded in the URL's path and query —
+        # never in its scheme or host, profile.parse_credentials — and JSON strings in a
+        # JSON body, so the secret header goes to the admin's host only)
+        try:
+            url = webhook_url(self.cred.get("webhook_url", ""), self.hook_values)
+            body = webhook_body(r.get("webhook_body") or "", self.hook_values).encode("utf-8")
+        except (LookupError, ValueError) as e:
+            raise StepFailed("reset", f"the reset webhook: {e}") from None
         method = r.get("webhook_method") or "POST"
         # (an admin's http(s) URL: profile.parse_credentials checks the scheme)
         req = urllib.request.Request(url, data=body if method != "GET" else None,  # noqa: S310
@@ -572,7 +649,15 @@ class Console:
                         env.unsafe.add(name)
             return env
         out = await self.cmd("printenv", timeout=timeout, errors=False)
-        return envtext.parse(out)
+        # (U-Boot prints the whole list escaped as env export -t, and ends it with its
+        # size: without that line the output was cut short, and nothing is decided on it —
+        # a backup that lacks variables would make a rollback delete them)
+        env = envtext.parse(out, "export")
+        if env.size is None:
+            raise StepFailed("device", "printenv ended without its “Environment size” line "
+                                       "(cut short, or not U-Boot's answer): "
+                                       + (out.strip()[-120:] or "nothing came"))
+        return env
 
     async def get_var(self, name: str) -> Optional[str]:
         """One variable's value (None: not set): picked from the whole environment, so
@@ -640,11 +725,14 @@ class Console:
             await self.write_a(plan, probe, data=envtext.import_text(imported, self.encoding))
 
     async def restore(self, backup: dict[str, str], probe: Probe, plan: Optional[Plan],
-                      unwritable: set[str], volatile: list[str]) -> list[str]:
+                      unwritable: set[str], volatile: list[str], complete: bool = True
+                      ) -> list[str]:
         """Put the RAM environment back as `backup` was (a rollback after a failed or
         stopped write): what differs now is set again or deleted, by setenv lines (by an
-        import what a line can't carry, when method A can be used). Returns the names it
-        could not put back (empty: the RAM environment is the backup again)."""
+        import what a line can't carry, when method A can be used). A variable is deleted
+        only when the backup proves it was not there (`complete`: a U-Boot printenv with
+        its size line; a custom profile's read proves nothing). Returns the names it could
+        not put back (empty: the RAM environment is the backup again)."""
         now = (await self.read_env()).vars
         diff = envtext.diff(now, backup, ignore=volatile)
         parser = probe.parser if probe.parser in ("hush", "simple") else "simple"
@@ -653,7 +741,8 @@ class Console:
         left: list[str] = []
         for d in diff:
             name, value = d["name"], d["b"] if d["b"] is not None else ""
-            if name in unwritable or name in UNDELETABLE or not envtext.safe_name(name):
+            if name in unwritable or name in UNDELETABLE or not envtext.safe_name(name) \
+                    or (d["b"] is None and not complete):
                 left.append(name)
                 continue
             try:
@@ -686,8 +775,8 @@ class Console:
             except StepFailed:
                 left += list(imported)
         after = (await self.read_env()).vars
-        return sorted(d["name"] for d in envtext.diff(after, backup, ignore=volatile)
-                      if d["name"] not in UNDELETABLE)
+        still = {d["name"] for d in envtext.diff(after, backup, ignore=volatile)}
+        return sorted(n for n in still | set(left) if n not in UNDELETABLE)
 
     async def write_c(self, plan: Plan, job_id: str, written: Callable[[], None]) -> None:
         """Method C: the fw_setenv script base64-encoded through a here-document (no value
@@ -741,25 +830,23 @@ class Console:
         self.note(f"factory: “{line}”")
         await self.cmd(line, timeout=SAVE_TIMEOUT_S, echo=True)
 
-    async def save(self, probe: Probe) -> tuple[bool, str]:
-        """saveenv: (persistent, what it said). StepFailed "save" unless it says it is done
-        ("OK" / "done" at its end, no error text): a failed or unclear save may have
+    async def save(self, probe: Probe) -> tuple[bool, str, str]:
+        """saveenv: (persistent, what it said, its verdict: "ok" or "unknown" — no failure
+        and no known success, the caller reads back — with a note after a colon).
+        StepFailed "save" when it says it failed (saveenv_answer): a failed save may have
         changed or erased the stored environment."""
         if self.custom is not None:
             if not self.custom.get("save"):
-                return False, "the profile has no save template"
+                return False, "the profile has no save template", "ok"
             out = await self.cmd(self.custom["save"], timeout=SAVE_TIMEOUT_S)
-            return True, out
+            return True, out, "ok"
         if probe.commands and not probe.has("saveenv"):
-            return False, "this U-Boot has no saveenv (the environment is not stored)"
+            return False, "this U-Boot has no saveenv (the environment is not stored)", "ok"
         out = await self.cmd("saveenv", timeout=SAVE_TIMEOUT_S, errors=False, echo=True)
-        low = out.lower()
-        if "nowhere" in low or "not possible" in low or "not saveable" in low or \
-                "unknown command" in low:
-            return False, out.strip()
-        if SAVE_FAILED.search(out):
-            raise StepFailed("save", f"saveenv failed: {out.strip()[:300]}")
-        if not SAVE_DONE.search(out.strip()):
-            raise StepFailed("save", "saveenv did not say it was done (no OK / done): "
-                                     f"{out.strip()[:300]}")
-        return True, out.strip()
+        verdict, note = saveenv_answer(out)
+        text = out.strip()
+        if verdict == "nowhere":
+            return False, text, "ok"
+        if verdict == "failed":
+            raise StepFailed("save", f"saveenv failed: {text[:300]}")
+        return True, text, verdict + (f": {note}" if note else "")

@@ -24,6 +24,13 @@
     when A can be used, else refused), baudrate, the board's DRAM unknown, fw_printenv's
     default environment;
   * the bulk CSV: bounded, no sniffing (a crafted header is read at once);
+  * the second review's: saveenv's answers per medium and version (U-Boot's sources:
+    old NOR, redundant SPI, EEPROM, NAND with a bad block, MMC, UBI, FAT, the 2018.03+
+    "OK" / "Failed (n)", QEMU's flash timeout, a lost redundancy), U-Boot's printenv read
+    with its export escaping (a backslash, a value of several lines whose later line looks
+    like serial#=...), a backslash refused on setenv lines, a custom profile's double
+    quoting (\ " $ ` escaped, ! refused) and no value starting with -, {{name}} as a
+    literal, the reset webhook's parameters (URL-encoded, JSON strings, never in the host);
   * section: config.json's bootenv section normalized, pruned, a default environment
     checked.
 
@@ -121,6 +128,10 @@ def test_escape():
     raises(line, "x", "a  b", "simple", contains="blanks", exc=Unescapable)
     raises(line, "x", " a", "simple", contains="blanks", exc=Unescapable)
     raises(line, "x", "a\\", "simple", contains="backslash", exc=Unescapable)
+    # (U-Boot's hush reads a backslash inside single quotes: refused, A writes it)
+    for parser in ("hush", "simple"):
+        for value in ("a\\b", "x\\;reset", "ends with \\"):
+            raises(line, "x", value, parser, contains="backslash", exc=Unescapable)
     raises(line, "x", " ".join(["w"] * 15), "simple", contains="words", exc=Unescapable)
     assert line("x", " ".join(["w"] * 14), "simple")
     raises(line, "-f", "ethaddr", "hush", contains="name", exc=Unescapable)
@@ -132,6 +143,12 @@ def test_escape():
     raises(line, "x", "a\nb", "hush", contains="line break", exc=Unescapable)
     assert escape.custom_value("a b", "double") == '"a b"'
     assert escape.custom_value('say "hi"', "double") == '"say \\"hi\\""'
+    # double quotes: nothing a shell expands inside them is left live
+    assert escape.custom_value("$(reboot) `id` a\\b", "double") == \
+        '"\\$(reboot) \\`id\\` a\\\\b"'
+    raises(escape.custom_value, "hi!", "double", contains="!", exc=Unescapable)
+    for quote in ("single", "double", "backslash", "none"):
+        raises(escape.custom_value, "-s /etc/x", quote, contains="option", exc=Unescapable)
     assert escape.custom_value("a b", "backslash") == "a\\ b"
     assert escape.custom_value("a;b$c", "backslash") == "a\\;b\\$c"
     assert escape.custom_value("a b", "none") == "a b"
@@ -420,6 +437,82 @@ def test_section():
     print("section: normalized, pruned, a default environment checked, config.json  OK")
 
 
+def test_rereview():
+    from ser2netweb.bootenv.device import saveenv_answer
+    answers = {
+        # 2018.03 and later (env/env.c): the verdict ends the output
+        "Saving Environment to Flash... Erasing Flash...\n. done\nErased 1 sectors\n"
+        "Writing to Flash... 9....8....7....6....5....4....3....2....1....done\n"
+        "Protected 1 sectors\nOK": "ok",
+        "Saving Environment to MMC... Writing to MMC(0)... OK": "ok",
+        "Saving Environment to SPIFlash... Erasing SPI flash...Writing to SPI flash...done"
+        "\nValid environment: 2\nOK": "ok",
+        "Saving Environment to Flash... Erasing Flash...\n. done\nErased 1 sectors\n"
+        "Writing to Flash... Flash buffer write timeout at address 4000000 data ffff\n"
+        "Failed (1)": "failed",
+        "Saving Environment to MMC... Writing to MMC(0)... failed\nFailed (1)": "failed",
+        "Saving Environment to FAT... Unable to use mmc 0:1...\nFailed (1)": "failed",
+        "Saving Environment to nowhere... not possible": "nowhere",
+        "Saving Environment to Flash... not initialized": "nowhere",
+        "Unknown command 'saveenv' - try 'help'": "nowhere",
+        # before 2018.03: the medium's lines only
+        "Saving Environment to Flash...\nUn-Protected 1 sectors\nErasing Flash...\n. done\n"
+        "Erased 1 sectors\nWriting to Flash... done\nProtected 1 sectors": "ok",
+        "Saving Environment to SPI Flash...\nSF: Detected n25q128a13 with page size 256 "
+        "Bytes, erase size 64 KiB, total 16 MiB\nErasing SPI flash...Writing to SPI flash..."
+        "done\nValid environment: 2": "ok",
+        "Saving Environment to EEPROM...": "ok",
+        "Saving Environment to NAND...\nErasing NAND...\n\rSkipping bad block at  0x00400000"
+        "\n\rErasing at 0x4e0000 -- 100% complete.\nWriting to NAND... OK": "ok",
+        "Saving Environment to NAND...\nErasing NAND...\nWriting to NAND... FAILED!": "failed",
+        "Saving Environment to NAND...\nErasing NAND...\nWriting to NAND... FAILED!\n"
+        "Erasing redundant NAND...\nWriting to redundant NAND... OK\n"
+        "Warning: primary env write failed, redundancy is lost!": "ok",
+        "Saving Environment to MMC...\nWriting to MMC(0)... done": "ok",
+        "Saving Environment to UBI...\nWriting to UBI... \n** Unable to write env to "
+        "ubi0:env **": "failed",
+        "Saving Environment to Flash...\nErasing Flash...\nTimeout writing to Flash": "failed",
+        "Saving Environment to Something...\nsomething else": "unknown",
+    }
+    for text, want in answers.items():
+        got, note = saveenv_answer(text.replace("\n", "\r\n"))
+        assert got == want, (text, got, want)
+        if "redundancy is lost" in text:
+            assert "redundancy is lost" in note
+    # U-Boot's printenv: escaped as env export -t, the size last
+    out = ("bootcmd=run a\\; boot\nbs=a\\\\b\\\\\\\\c\nml=first\\\nserial#=FAKE\n"
+           "serial#=A1\n\nEnvironment size: 99/8188 bytes\n")
+    env = envtext.parse(out, "export")
+    assert env.vars["bs"] == "a\\b\\\\c" and env.vars["serial#"] == "A1", env.vars
+    assert env.vars["ml"] == "first\nserial#=FAKE" and "ml" in env.unwritable, env.vars
+    assert env.vars["bootcmd"] == "run a; boot" and env.size == (99, 8188)
+    # {{name}}: the text {name}, no parameter
+    assert profile.placeholders("{{x}} {y} ${z}") == {"y"}
+    assert profile.substitute("{{x}} {y}", {"x": "1", "y": "2"}) == "{x} 2"
+    assert profile.literal("{x} }{ ${y} {{z}}") == "{{x}} }{ ${y} {{{z}}}"
+    assert profile.substitute(profile.literal("{x} }{ ${y}"), {"x": "1"}) == "{x} }{ ${y}"
+    # the reset webhook
+    url = profile.webhook_url("http://pdu.lan/outlet/{outlet}?a={act}",
+                              {"outlet": "3/../all", "act": "cycle&all=1"})
+    assert url == "http://pdu.lan/outlet/3%2F..%2Fall?a=cycle%26all%3D1", url
+    raises(profile.webhook_url, "http://{pdu}/x", {"pdu": "evil.example"}, exc=ValueError)
+    raises(profile.webhook_url, "http://pdu/{outlet}", {}, contains="no value",
+           exc=LookupError)
+    body = profile.webhook_body('{"outlet": "{outlet}", "action": "cycle"}',
+                                {"outlet": '3", "outlet": "all'})
+    import json
+    assert json.loads(body) == {"outlet": '3", "outlet": "all', "action": "cycle"}, body
+    assert profile.webhook_body("outlet={outlet}&a=1", {"outlet": "3&all=1"}) == \
+        "outlet=3%26all%3D1&a=1"
+    raises(profile.parse_credentials, {"webhook_url": "http://{pdu}/x"}, None,
+           contains="host", exc=SequenceError)
+    raises(profile.parse_options, {"reset": {"webhook_body": '{"outlet": {outlet}}'}},
+           contains="JSON", exc=SequenceError)
+    assert profile.parse_credentials({"webhook_url": "http://pdu/o/{outlet}"}, None)
+    print("second review: saveenv answers per medium and version, printenv escapes, "
+          "backslashes, custom quoting, {{name}}, webhook parameters  OK")
+
+
 def main():
     test_envtext()
     test_names_values()
@@ -428,6 +521,7 @@ def main():
     test_plan()
     test_csv()
     test_section()
+    test_rereview()
 
 
 if __name__ == "__main__":

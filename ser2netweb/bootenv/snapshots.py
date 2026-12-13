@@ -146,7 +146,8 @@ class Snapshots:
         return False
 
     # a mapping marked dirty (service.BootEnv: its board's RAM environment changed and not
-    # stored): <mapping>/dirty.json
+    # stored): <mapping>/dirty.json, flushed to the disk before it counts (it is written
+    # before a job's first RAM change: a power cut of the server must not lose it)
     def mark(self, mid: str, info: dict[str, Any]) -> None:
         folder = self._dir(mid)
         with self._lock:
@@ -154,7 +155,15 @@ class Snapshots:
             tmp = os.path.join(folder, DIRTY + ".tmp")
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump(info, fh)
+                fh.flush()
+                os.fsync(fh.fileno())
             os.replace(tmp, os.path.join(folder, DIRTY))
+            if os.name == "posix":   # (the rename itself, on disk)
+                fd = os.open(folder, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
 
     def unmark(self, mid: str) -> None:
         with self._lock, contextlib.suppress(FileNotFoundError):
