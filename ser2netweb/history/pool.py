@@ -14,7 +14,10 @@ for what waits to be written, and the free space of the disk.
     keep up; one that found nothing to do for IDLE_EXIT_S ends again;
   * BUDGET bytes of traffic may wait in memory for all lines together, at most LINE_MAX
     of them for one line (so a line that floods can't keep the others from recording);
-    what does not fit is counted per line and written as a GAP record of that line;
+    what does not fit is counted per line and written as a GAP record of that line. The
+    control records (session opens and closes, line events, gaps a caller reports) have a
+    budget of their own, counted in records: CONTROL_MAX for all lines, CONTROL_LINE_MAX
+    for one (a flood of connections or refusals while the writer is stalled);
   * below storage.floor() free space no line pauses while there is something to delete:
     make_room() deletes the oldest closed segment of all lines (each live line keeps at
     least one segment; the line gets a MARK record "disk-low") until there is 10% more
@@ -50,6 +53,8 @@ GROW_AT = 1 / 8       # ... and one more starts while this share of the budget w
 GROW_EVERY_S = 2.0    # at most one per this long
 BUDGET = 64 * MB
 LINE_MAX = 16 * MB
+CONTROL_MAX = 100_000
+CONTROL_LINE_MAX = 20_000
 
 
 class WriterPool:
@@ -65,6 +70,9 @@ class WriterPool:
         self.budget = budget
         self.line_max = min(budget, line_max if line_max is not None else LINE_MAX)
         self.queued = 0                     # bytes waiting, all lines (under _mem)
+        self.control = 0                    # control records waiting, all lines (under _mem)
+        self.control_max, self.control_line_max = CONTROL_MAX, CONTROL_LINE_MAX
+        self.closed = False                 # close(): no store registers until reopen()
         self._log = log or (lambda _m: None)
         self._mem = threading.Lock()
         self._cv = threading.Condition()
@@ -85,7 +93,11 @@ class WriterPool:
 
     # ---------------------------------------------------------------- stores
     def register(self, store: "HistoryStore") -> None:
+        """Raises RuntimeError once the pool is closed (a store opened as its owner shut
+        down)."""
         with self._cv:
+            if self.closed:
+                raise RuntimeError("the history writer pool is closed")
             self._stores.add(store)
             if not self._workers:
                 self._stopping = False
@@ -113,9 +125,19 @@ class WriterPool:
         with self._cv:
             return list(self._stores)
 
+    def close(self, timeout: float = 5.0) -> None:
+        """stop(), and no store registers until reopen() (HistoryManager.close)."""
+        with self._cv:
+            self.closed = True
+        self.stop(timeout)
+
+    def reopen(self) -> None:
+        with self._cv:
+            self.closed = False
+
     def stop(self, timeout: float = 5.0) -> None:
-        """End the threads (once the stores are closed; a later register starts them
-        again)."""
+        """End the threads (once the stores are closed; a store still closing is let
+        finish within `timeout`; a later register starts them again)."""
         with self._cv:
             self._stopping = True
             workers, self._workers = self._workers, []
@@ -139,6 +161,21 @@ class WriterPool:
         with self._mem:
             self.queued -= freed
             store._queued -= freed
+
+    def reserve_control(self, store: "HistoryStore") -> bool:
+        """Count one control record as waiting for `store`; False when the control budget
+        or the line's share of it is full."""
+        with self._mem:
+            if self.control >= self.control_max or store._ctl_queued >= self.control_line_max:
+                return False
+            self.control += 1
+            store._ctl_queued += 1
+            return True
+
+    def release_control(self, store: "HistoryStore", n: int) -> None:
+        with self._mem:
+            self.control -= n
+            store._ctl_queued -= n
 
     # ---------------------------------------------------------------- scheduling
     def schedule(self, store: "HistoryStore") -> None:
@@ -167,8 +204,15 @@ class WriterPool:
             with self._cv:
                 idle_since = time.monotonic()
                 while True:
-                    if self._stopping:
-                        return
+                    if self._stopping:   # (a store still closing is let finish first)
+                        while self._ready:
+                            st = self._ready.popleft()
+                            if st._closing and not st._finished.is_set():
+                                store = st
+                                break
+                        if store is None:
+                            return
+                        break
                     now = time.monotonic()
                     while self._timers and self._timers[0][0] <= now:
                         due.append(heapq.heappop(self._timers)[2])

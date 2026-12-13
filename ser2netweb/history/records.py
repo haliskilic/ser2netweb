@@ -2,8 +2,11 @@
 
 A record is (type, ts, sid, payload): its type (the constants below), its wall-clock time
 in ns since the epoch (time.time_ns() when it was handed over; a CAN frame's own receive
-time), the session it belongs to (0: the device side, the serial port or the CAN bus
-itself) and its payload. A block (segment format 2) is
+time), the session it belongs to and its payload. Session ids: SID_DEVICE (0) is the
+device side and ser2netweb itself (the serial port, the CAN bus, a poll, what went to
+every client); 1 .. SID_LAST are the parties' sessions; SID_UNATTRIBUTED is a party whose
+session was not recorded (its line had no store when it began: see HistoryStore.
+open_session), never ser2netweb's own. A block (segment format 2) is
 
     base_ts i64 LE | records
 
@@ -61,6 +64,11 @@ CLOCK = 11
 SNAPSHOT = 12
 MARK = 13
 CAN_RX_BATCH = 14   # (inside blocks only: decode_block turns it into CAN_RX records)
+
+# session ids (u32)
+SID_DEVICE = 0                  # the device side, ser2netweb itself
+SID_LAST = 0xFFFFFFFE           # the highest one a store hands out (then it goes on at 1)
+SID_UNATTRIBUTED = 0xFFFFFFFF   # a party whose session was not recorded
 
 NAMES = {SESSION_OPEN: "session_open", SESSION_CLOSE: "session_close",
          TO_DEVICE: "to_device", FROM_DEVICE: "from_device", META: "meta", PAIR: "pair",

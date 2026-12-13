@@ -798,7 +798,16 @@ def test_torn_tail_after_a_crash():
         closes = [(e.sid, e.attrs["reason"]) for e in evs if e.type == R.SESSION_CLOSE]
         assert closes == [(b, "done"), (a, "unclean-stop")], closes
         assert names.index("gap") < len(names) and b"before the crash" in [e.data for e in evs]
-        assert st2.open_session("raw") == b + 1, "the ids go on"
+        # the ids and numbers go on a margin further (a reader may have seen ones that
+        # never reached the disk), a MARK says which were skipped
+        mark = next(e for e in evs if e.type == R.MARK)
+        before = max(e.no for e in evs if e.no < gap.no)
+        assert mark.attrs["why"] == "unclean-stop", mark.attrs
+        assert mark.attrs["skipped_sid"] == [b + 1, b + HistoryStore.SID_MARGIN], mark.attrs
+        assert mark.attrs["skipped_no"] == [before + 1, before + HistoryStore.NO_MARGIN], \
+            (mark.attrs, before)
+        assert gap.no == before + HistoryStore.NO_MARGIN + 1 and mark.no > gap.no
+        assert st2.open_session("raw") == b + 1 + HistoryStore.SID_MARGIN, "the ids go on"
         st2.close()
         assert verify_path(crashed)["ok"], verify_path(crashed)
         # a whole block whose checksum is wrong at the end: cut too
@@ -981,7 +990,7 @@ def test_given_times():
             rx = list(r.iter_events(types=["can_rx"]))
             assert [e.data for e in rx] == [b"\x01", b"\x02"] and rx[0].ts >= now - hour - 10**9
             table = r.session_table()
-        assert st.usage()["totals"]["clamped"] == 2
+        assert st.usage()["totals"]["clamped"] == 1   # (the one frame out of the window)
         # every control record carries the steady clock; sessions don't show it
         assert all(isinstance(e.mono_ns, int) for e in all_events(f) if e.type in R.JSON_TYPES and e.type != R.SNAPSHOT)
         assert "mono_ns" not in table[sid] and table[sid]["opened"] == now - 5 * 10**9
