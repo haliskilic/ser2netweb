@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from unittest import mock
 
@@ -180,7 +181,8 @@ def _checks(a, sims):
     st, h, text = a.call("GET", "/api/v1/openapi.json", headers=op.headers)
     assert "preview" in json.loads(text)["components"]["schemas"]["Info"]["properties"]
     paths = json.loads(text)["paths"]
-    for p in ("/bootenv/profiles", "/mappings/{mid}/bootenv", "/mappings/{mid}/bootenv/apply",
+    for p in ("/bootenv/profiles", "/bootenv/settings", "/mappings/{mid}/bootenv",
+              "/mappings/{mid}/bootenv/apply",
               "/mappings/{mid}/bootenv/{name}", "/bootenv/apply-bulk", "/bootenv/jobs/{jid}"):
         assert p in paths, p
 
@@ -297,6 +299,50 @@ def _checks(a, sims):
     st, out = scoped.call("POST", f"/mappings/{B}/bootenv/apply?save_as_profile=other",
                           raw=b"x=1\n", headers={"Content-Type": "text/plain"})
     assert st == 403
+
+    # ---- the reset queue's settings (#221): operators read them, admins change them
+    st, out = op.call("GET", "/bootenv/settings")
+    assert st == 200 and out["reset_queue"] == {"in_flight": 1, "gap_s": 1.0,
+                                                "wait_max_s": 300.0}, out
+    assert out["power_on_pending"] == {} and "queue" not in out, out
+    for client in (op, scoped):
+        st, out = client.call("PUT", "/bootenv/settings", {"reset_queue": {"gap_s": 2}})
+        assert st == 403, (st, out)
+    st, out = admin.call("PUT", "/bootenv/settings", {"reset_queue": {"gap_s": 99}})
+    assert st == 400 and "gap_s" in json.dumps(out), out
+    st, out = admin.call("PUT", "/bootenv/settings", {"queue": {}})
+    assert st == 400, out
+    st, out = admin.call("PUT", "/bootenv/settings",
+                         {"reset_queue": {"in_flight": 2, "gap_s": 0.5}})
+    assert st == 200 and out["reset_queue"] == {"in_flight": 2, "gap_s": 0.5,
+                                                "wait_max_s": 300.0}, out
+    st, out = ui_admin.call("GET", "/bootenv/settings")
+    assert st == 200 and out["reset_queue"]["in_flight"] == 2 and out["queue"] == {}, out
+    with open(os.path.join(a.tmp, "config.json"), encoding="utf-8") as fh:
+        assert json.load(fh)["bootenv"]["reset_queue"]["gap_s"] == 0.5
+    st, out = admin.call("PUT", "/bootenv/settings", {"reset_queue": {}})
+    assert st == 200 and out["reset_queue"]["in_flight"] == 1
+    with open(os.path.join(a.tmp, "config.json"), encoding="utf-8") as fh:
+        assert "reset_queue" not in json.load(fh).get("bootenv", {})   # (the defaults)
+    # the two-step webhooks' URLs are secrets: REDACTED, kept when sent back
+    st, out = admin.call("POST", "/bootenv/profiles", {
+        "name": "pdu2", "vars": {"x": "1"},
+        "options": {"reset": {"method": "webhook", "webhook_mode": "two_step"}},
+        "credentials": {"webhook_off_url": "http://pdu.lan/off?key=sekret",
+                        "webhook_on_url": "http://pdu.lan/on?key=sekret"}})
+    assert st in (200, 201), out
+    st, out = op.call("GET", "/bootenv/profiles/pdu2")
+    assert out["credentials"]["webhook_off_url"] == "********" and "sekret" not in \
+        json.dumps(out), out
+    st, out = admin.call("PUT", "/bootenv/profiles/pdu2", {**out, "description": "x"})
+    assert st == 200 and a.state.config.bootenv["profiles"]["pdu2"]["credentials"][
+        "webhook_on_url"].endswith("sekret"), out
+    st, out = admin.call("POST", "/bootenv/profiles", {
+        "name": "pdu3", "vars": {}, "credentials": {"webhook_on_url": "http://{h}/on"}})
+    assert st == 400 and "fixed host" in json.dumps(out), out
+    admin.call("DELETE", "/bootenv/profiles/pdu2")
+    st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
+    assert out["power_on_pending"] is None, out
 
     # ---- the default environment
     st, out = op.call("POST", f"/mappings/{B}/bootenv/apply", {})

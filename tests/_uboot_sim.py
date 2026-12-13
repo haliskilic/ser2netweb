@@ -125,6 +125,17 @@ class UBootSim:
         self.printing = True
         asyncio.ensure_future(self._print())
 
+    def power_off(self) -> None:
+        """No power (a PDU's outlet switched off): nothing runs or answers, what is typed
+        is lost, and the RAM environment with it at the next power_on."""
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+        self.printing = False
+        self.rx = None
+        self.state = "off"
+        self.power_offs = getattr(self, "power_offs", 0) + 1
+
     def power_on(self) -> None:
         """Boot (again) from the stored environment."""
         if self._task is not None:
