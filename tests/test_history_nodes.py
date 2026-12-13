@@ -627,7 +627,22 @@ def test_remote(n, browsers):
 
 def test_overview_and_search(n, browsers):
     a = n["a"]
-    st, doc = rest(a, "GET", "/history/overview", ADMIN)   # (an admin: with the details)
+    # each node says when its own line last went to an archive destination (B: two
+    # destinations, the newer counts; a watermark moved without a file doesn't)
+    sent = {IDS["b"]: 1765000000.5, n["c_key"]: 1765000100.0}
+    n["b"].state.archive._marks.update({
+        "d-old": {"lines": {K: {"no": 3, "seq": 1, "at": 1764000000.0, "sent": 1764000000.0}}},
+        "d-new": {"lines": {K: {"no": 9, "seq": 2, "at": sent[IDS["b"]], "sent": sent[IDS["b"]]},
+                            data.BUS_KEY: {"no": 0, "seq": 0, "at": 1766000000.0,
+                                           "restarted": True}}}})
+    n["c"].state.archive._marks["d-1"] = {
+        "lines": {K: {"no": 4, "seq": 1, "at": sent[n["c_key"]], "sent": sent[n["c_key"]]}}}
+    try:
+        st, doc = rest(a, "GET", "/history/overview", ADMIN)   # (an admin: with the details)
+    finally:
+        for key in ("d-old", "d-new"):
+            n["b"].state.archive._marks.pop(key, None)
+        n["c"].state.archive._marks.pop("d-1", None)
     assert st == 200, (st, doc)
     nodes = {x["node"]: x for x in doc["nodes"]}
     assert set(nodes) == {IDS["a"], IDS["b"], IDS["d"], n["c_key"], n["f_key"]}, nodes
@@ -636,7 +651,9 @@ def test_overview_and_search(n, browsers):
         lines = {x["key"]: x for x in nodes[key]["lines"]}
         assert nodes[key]["status"] == "ok" and {K, data.BUS_KEY, GONE} <= set(lines), nodes[key]
         assert lines[GONE]["deleted"] and lines[GONE]["label"] == "Old-PLC"
-        assert lines[K]["used"] > 0 and lines[K]["coverage_s"] > 0 and "archived" in lines[K]
+        assert lines[K]["used"] > 0 and lines[K]["coverage_s"] > 0
+        assert lines[K]["archived"] == sent[key], (key, lines[K])
+        assert lines[data.BUS_KEY]["archived"] is None and lines[GONE]["archived"] is None
     assert nodes[IDS["d"]]["status"] == "old" and nodes[n["f_key"]]["status"] == "old"
     assert nodes[IDS["d"]]["detail"] == "history needs 3.6 on old-d"
     st, doc = rest(a, "GET", "/history/overview?nodes=local", TOKENS["reader"])

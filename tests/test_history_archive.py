@@ -37,6 +37,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 
 from _asgi import App
@@ -564,6 +565,10 @@ def test_folder_round_and_restart():
         st = a.state.archive.status(dest.id)
         assert st["state"] == "ok" and st["files"] == 1 and st["lines"][MKEY]["seq"] == 1, st
         assert not os.listdir(a.state.archive.tmp), "no temporary file left"
+        # the History overview's "Last archive": when a file of the line last went
+        sent = a.state.archive.last_upload(MKEY)
+        assert isinstance(sent, float) and abs(sent - time.time()) < 120, sent
+        assert a.state.archive.last_upload(BKEY) is None, "a line not sent: none"
         # more traffic, then a restart of the manager: it goes on where it was
         _traffic(a, MKEY, 30, seed=2)
         a.loop.run_until_complete(a.state.archive.close())
@@ -584,9 +589,12 @@ def test_folder_round_and_restart():
         assert sorted(nos2) == _all_numbers(a, MKEY) and len(set(nos2)) == len(nos2), \
             "no gap, no overlap across the restart"
         assert fresh.status(dest.id)["lines"][MKEY]["seq"] == 2
-        # nothing new: nothing sent
+        sent2 = fresh.last_upload(MKEY)
+        assert sent2 is not None and sent2 >= sent, (sent, sent2)
+        # nothing new: nothing sent (and the last archive stays)
         assert a.loop.run_until_complete(fresh.round(dest.id)) is True
         assert len(_numbers(out)[1]) == 2
+        assert fresh.last_upload(MKEY) == sent2
         # a taken name: -2
         conn = _Recorder()
         conn.files["a/b.log"] = b"x"

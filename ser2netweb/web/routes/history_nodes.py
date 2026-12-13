@@ -282,8 +282,8 @@ async def local_call(state: AppState, request: Request, who: H.Who, op: str, key
 def last_archive(state: AppState, key: str) -> Optional[float]:
     """When the line's history last went to an archive destination (epoch seconds), None
     when it never did or there are none: the archive destinations' (#197)
-    `state.archives.last_upload(key)`, once they are there."""
-    fn = getattr(getattr(state, "archives", None), "last_upload", None)
+    `state.archive.last_upload(key)`."""
+    fn = getattr(getattr(state, "archive", None), "last_upload", None)
     if not callable(fn):
         return None
     try:
