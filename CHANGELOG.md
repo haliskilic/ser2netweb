@@ -5,20 +5,75 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
-**Upgrading to 3.6.0 (draft):** the traffic history is on for every mapping and CAN bus
-after the upgrade, the existing ones too: each line keeps up to 100 MB of its sessions,
-events and traffic in `data/history/` (*Settings → Traffic history* adds the sizes up against
-the disk's free space and warns when they don't fit; an admin changes the default, a line's
-size, or turns a line's history off there). An admin sees a one-time notice on the
-dashboard saying so. The history holds client addresses, user names and, for operators and
-admins, the traffic itself, passwords typed to a device included: see `docs/PRIVACY.md`.
-Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` section of
-`config.json` at its first save (the newest backup keeps it), and tokens with the scope
-*History: read* stop working there. A token with several scopes keeps, on 3.5, only the
-fleet scope it has (`scope` in `config.json`: the narrowest one; fleet monitoring goes on),
-one without a fleet scope stops working there - none gets more than it had.
+**Traffic history.** Every mapping and CAN bus now keeps a circular history of who connected,
+when and from where, what went to the device and what came back, and what happened on the
+line, in a store of a size per line with a hash chain (#191): a History tab with filters,
+search, Modbus decoded (#193) and downloads (text, CSV, JSON Lines, pcapng, candump, ASC, TRC,
+BLF, raw), across the LAN cluster and the fleet (#204), sent on to archive destinations
+(#197), and played back: a serial line's as a virtual device, a CAN bus's to the bus (#205).
+Also new: the change history of the configuration with a restore of one mapping or CAN bus
+(#192), alerts on traffic content (#194), console commands, sequences and XMODEM / YMODEM
+(#199), the bootloader environment of U-Boot boards as a preview (#201, #221), and Python
+3.15 (#195).
+
+**Upgrading from 3.3.x / 3.4.x / 3.5.x:**
+- **The traffic history is on** for every mapping and CAN bus after the upgrade, the
+  existing ones too: each line keeps up to 100 MB in `data/history/`. *Settings → Traffic
+  history* adds the sizes up against the disk's free space and warns when they don't fit;
+  an admin changes the default or a line's size, or turns a line's history off, there. An
+  admin sees a one-time notice on the dashboard saying so. The history holds client
+  addresses, user names and, for operators and admins, the traffic itself, passwords typed to
+  a device included: see [`docs/PRIVACY.md`](docs/PRIVACY.md). `config.json` gets no
+  `history` section until a history setting is changed.
+- **Going back to 3.5 or older** leaves `data/history/` as it is and drops the `history`
+  section of `config.json` at its first save (the newest backup keeps it); tokens with the
+  scope *History: read* stop working there. A token with several scopes keeps, on 3.5, only
+  the fleet scope it has (the legacy `scope` field, which 3.6 still writes: the narrowest
+  one; fleet monitoring goes on), one without a fleet scope stops working there - none gets
+  more than it had. Coming back up to 3.6 after such a save starts the history settings
+  afresh: every line records again with the default size, **also a line an admin had turned
+  off**, until it is turned off again (said in `docs/PRIVACY.md` too). 3.5 counts the new
+  folders (`history/`, `jobs/`, `bootenv/`, `transfers/`) as files it didn't put there and
+  leaves the data folder's permissions as 3.6 set them (private to the account).
+- **The REST API** answers 3.3's, 3.4's and 3.5's requests as before, with new fields only
+  (checked with a script written for 3.3: token sign-in, mapping create / read / change /
+  delete, start, stop, status, send, CAN buses). Tokens with a scope get `scopes` next to
+  their `scope` in `config.json`. Existing notification targets get none of the new events
+  (*Traffic content matched*, the history's and the archive's) until they are ticked, but
+  *Board may be powered off* (a two-step webhook reset's power-on request failed), which also
+  goes where *Serial device lost* is ticked. From
+  3.3.x, 3.4.0's note applies too: a change made through the REST API is live until saved as
+  default.
+- **A cluster with 3.5 nodes** works as before (list, edit, start and stop each other's
+  mappings); a 3.5 node's lines say "History needs 3.6 on <node>".
+- **Bootloader environment is a preview** (marked on its pages, `preview` in `GET
+  /api/v1/info`): tested on U-Boot in QEMU and a simulator, not yet on real boards. It does
+  nothing until used, and resets a board by itself only once an admin has set a profile's
+  reset.
+- **New optional packages** for the archive destinations over SFTP and SMB: a pip or pipx
+  install adds them with `"ser2netweb[sftp]"` / `"ser2netweb[smb]"` (or `[all]`); the
+  executables, the Docker image and the packages built from them (.deb, .rpm, snap, AUR's
+  ser2netweb-bin, Scoop, winget, Chocolatey) carry them; the Homebrew formula and the
+  distributions' recipes don't yet (the page says what to install). Folder, FTPS, WebDAV and
+  S3 destinations need nothing more.
+- **A stop may take up to 3 minutes** while a bootloader job waits for `saveenv` or a
+  board's power-on requests are unanswered: the systemd units, Docker compose, the snap, the
+  OpenRC scripts and the Homebrew service allow 180 s now. An existing compose file, `docker
+  run` or a unit override keeps its own limit until changed.
 
 ### Added
+- **Traffic history** (#191, [guide](docs/GUIDE.md#traffic-history)): every mapping and CAN
+  bus records its sessions (who, how they acted, from where, when, how much, why they ended),
+  its traffic as it went, in ms with the session that sent it, and its line events (the port
+  opened or failed, a setting changed and by whom, a client refused or kicked, a live change,
+  a start or stop) in `data/history/<line>/`, a circular store of segments up to the line's
+  size (100 MB by default), never filling the data disk past its floor. Each segment is
+  chained to the one before it with SHA-256 and every hour the chain heads go to
+  `anchors.log` (the audit log keeps the hash of its newest line), so a changed, added or
+  removed segment shows (daily check, `ser2netweb history verify`, offline too). Writing
+  never holds up a bridge: the capture points hand the traffic over in batches, and a history
+  that can't be written (a full disk, a write error) pauses, notified as *history_paused*,
+  while the line goes on.
 - **Traffic history: the History tab** (#191, [guide](docs/GUIDE.md#traffic-history)): a
   mapping's row in the dashboard (**History**), a CAN bus's page (the **History** tab) and
   `/history/<line>` show the line's sessions (who, from where, when, how long, how much, why
@@ -72,6 +127,29 @@ one without a fleet scope stops working there - none gets more than it had.
   admins, a viewer's session lists in places of their own, all the calls of one History:
   read token 4 reads and 2 downloads in all, a client that takes less than 1 KB/s for a
   minute cut off); reading never cuts a line's blocks short.
+- **Replay as a virtual device** (#205, [guide](docs/GUIDE.md#replay-as-a-virtual-device)): a
+  time range or a session of a mapping's history is played back on a temporary TCP port
+  where ser2netweb answers as the recorded device, to try a client program or a SCADA
+  configuration without the device; nothing is sent to the serial port. *Timed* sends the
+  device side as recorded (speed, as fast as possible, loop); *Request/response* answers
+  each recorded request with its recorded answer (a Modbus gateway's line speaks Modbus/TCP).
+  The port listens as the mapping does (its address, allowed client IPs, TLS), else on
+  127.0.0.1 only; it closes when idle (10 min), after its time limit (1 h, 24 h at most) or
+  when the mapping or its history changes; at most 8 at a time. Operators and admins start
+  them from the History tab's *Replay* box; REST API (feature `history-replay`): `POST
+  /api/v1/history/m-<id>/replay`, and the replays listed, read and stopped under
+  `/api/v1/jobs`. Audited (`replay_start`, `replay_stop`, `replay_end`) and in the line's
+  history.
+- **CAN replay from the history** (#205, [CAN guide](docs/CAN.md)): a time range or a
+  session of a bus's history sent to the bus again through the same replay as a recording's
+  (as the user who starts it, through the bus's transmit policy and locks; paused, stepped
+  and stopped on the *Replay* tab): all frames, the received ones or those ser2netweb's
+  sessions sent, speed 0.01 to 1000 or as fast as possible (`asap`), loops, identifiers,
+  timed by the history's steady-clock stamps; frames that never reached the bus, error
+  frames and gaps are never sent. *Preview* counts what would go. *Replay from the history…*
+  on the *Replay* tab, *Replay this range…* and a session's *Replay…* on the History tab;
+  REST: `POST /api/v1/can/buses/{id}/replays/history` and `GET
+  .../replays/history/preview` (operator tokens).
 - **Traffic history across the cluster and the fleet** (#204,
   [guide](docs/GUIDE.md#other-nodes-and-the-history-overview)): a cluster node's line opens
   its History tab from any node (**History** in the cluster panel), with its sessions, events,
@@ -145,10 +223,22 @@ one without a fleet scope stops working there - none gets more than it had.
   its header names the node, the time and the backup's number (authenticated);
   `ser2netweb backup decrypt FILE` reads one back with the passphrase alone and says which
   backup it is.
-- **The extras `sftp` and `smb`** (#197): `pip install "ser2netweb[sftp]"` (asyncssh, bcrypt) and
-  `"ser2netweb[smb]"` (smbprotocol), both in `[all]`; the standalone executables and the
+- **The extras `sftp` and `smb`** (#197): `pip install "ser2netweb[sftp]"` (asyncssh, bcrypt)
+  and `"ser2netweb[smb]"` (smbprotocol), both in `[all]`; the standalone executables and the
   Docker image bundle them. A destination kind whose package is missing is shown as
   unavailable with the command that installs it.
+- **Change history** (#192, [guide](docs/GUIDE.md#change-history)): every version of
+  `config.json` the backups keep (the newest 50) is listed with when, which release wrote it,
+  who (the account and how: web UI, REST API token, cluster node, command line, SIGHUP,
+  ser2netweb itself, or edited outside it) and what changed from the version before; any two
+  versions, or a version and what runs now (*Live*), are compared setting by setting
+  (passwords, secrets, keys and tokens masked). *Restore as it was* puts one mapping or CAN
+  bus back as a version has it, as a live edit checked like any other (*Save as default*
+  keeps it); accounts, tokens and secrets are never restored this way, and a restored CAN bus
+  never starts sending by itself. Settings → *Change history*, a mapping's form, a CAN bus's
+  page; viewers see which settings differ, not their values. REST API (feature
+  `change-history`): `GET /api/v1/config/versions`, `GET /api/v1/config/diff`, `POST
+  /api/v1/config/restore`. Who wrote each backup is kept in `backups/authors.json`.
 - **Console commands, sequences and XMODEM/YMODEM file sending** (#199,
   [guide](docs/GUIDE.md#console-commands-and-sequences)): next to a mapping's console, a
   *Commands* panel keeps saved commands and sequences in three lists — shared (admins edit),
@@ -234,36 +324,39 @@ one without a fleet scope stops working there - none gets more than it had.
   environment**, and written: profiles with parameters (`{ipaddr}`), applied in merge, exact
   or factory (`env default -a`) mode, single variables, many boards at once with values per
   mapping or per the board's `serial#`, or a **text file applied in one go** from the REST
-  API (`?wait=` up to 60 s). Each apply reaches the prompt (a reset by the board's command,
-  a DTR / RTS pulse or a webhook, then the autoboot stop, also a keyed one), probes the
-  board, keeps a backup, checks size, identity, write-once and protected variables and the
-  RAM address first, writes with **loady + crc32 + env import**, **setenv** lines escaped
-  for hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux (base64
-  through the console), reads it all back and only then runs `saveenv`: nothing is stored
-  before, a failed or stopped write is rolled back (a reset, or the values put back; else the
-  mapping is marked — on disk before the first change, so also when the server stops or
-  crashes mid-way — and no job saves its environment until the board is reset), and
-  `saveenv` counts as stored only on its return code (`saveenv && echo <nonce>` on hush;
-  on the simple parser a known answer, else "storage unknown"), a failure is tried again
-  and reported as "storage unknown" with how to recover, and a server stop, a restart or an
-  update waits for its answer. A job never starts with a bare Enter (U-Boot would repeat
-  the last command): Ctrl-U and a blank line; it never resets a board that does not answer
-  (it may run someone's command) unless asked to and nobody used the console for a minute;
-  after a reset that shows "bad CRC, using default environment" nothing is saved over the
-  stored environment. Hidden variables (".name") are read with `printenv -a`. `ethaddr`, `serial#` and the profile's protected variables are written back in
-  every mode; forcing is an admin's flag. Names and values that a command line would read
-  (`;`, `$`, a leading `-`, control characters, backslashes on a setenv line) never reach a
-  board; the reset webhook takes an admin's values only.
-  Operators read, compare, apply saved profiles in merge mode and return a board to its
-  default; exact / factory mode, profiles and defaults are an admin's, and a new API token
-  scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in every
-  mode and reach nothing else. Profiles' secret fields (the stop string, the Linux password,
-  the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env` (listed
-  under `preview` in `GET /api/v1/info`); tested against a U-Boot simulator and, in CI,
-  Debian's U-Boot 2019.07–2025.01 in QEMU — real boards and vendor U-Boots not yet, so it
-  ships as a preview (marked on its pages) and automatic board resets are off until an
-  admin sets a profile's reset. After a `saveenv` that did not report success no job resets
-  the board until it is stored or someone acknowledges the loss of its RAM copy.
+  API (`?wait=` up to 60 s). Each apply reaches the prompt (a reset by the board's command, a
+  DTR / RTS pulse or a webhook, then the autoboot stop, also a keyed one), probes the board,
+  keeps a backup, checks size, identity, write-once and protected variables and the RAM
+  address first, writes with **loady + crc32 + env import**, **setenv** lines escaped for
+  hush or the simple parser (paced, echo-checked) or **fw_setenv** from Linux (base64 through
+  the console), reads it all back and only then runs `saveenv`: nothing is stored before, a
+  failed or stopped write is rolled back (a reset, or the values put back; else the mapping
+  is marked — on disk before the first change, so also when the server stops or crashes
+  mid-way — and no job saves its environment until the board is reset), and `saveenv` counts
+  as stored only on its return code (`saveenv && echo <nonce>` on hush; on the simple parser
+  a known answer, else "storage unknown"), a failure is tried again and reported as "storage
+  unknown" with how to recover, and a server stop, a restart or an update waits for its
+  answer. A job never starts with a bare Enter (U-Boot would repeat the last command): Ctrl-U
+  and a blank line; it never resets a board that does not answer (it may run someone's
+  command) unless asked to and nobody used the console for a minute; after a reset that shows
+  "bad CRC, using default environment" nothing is saved over the stored environment. Hidden
+  variables (".name") are read with `printenv -a`. `ethaddr`, `serial#` and the profile's
+  protected variables are written back in every mode; forcing is an admin's flag. Names and
+  values that a command line would read (`;`, `$`, a leading `-`, control characters,
+  backslashes on a setenv line) never reach a board; the reset webhook takes an admin's
+  values only. Operators read, compare, apply saved profiles in merge mode and return a board
+  to its default; exact / factory mode, profiles and defaults are an admin's, and a new API
+  token scope **Bootloader: apply** (`bootenv-apply`) lets a provisioning script apply in
+  every mode and reach nothing else. Profiles' secret fields (the stop string, the Linux
+  password, the reset webhook) are never shown. REST API 1.10.0, feature `bootloader-env`
+  (listed under `preview` in `GET /api/v1/info`); tested against a U-Boot simulator and, in
+  CI, Debian's U-Boot 2019.07–2025.01 in QEMU — real boards and vendor U-Boots not yet, so it
+  ships as a preview (marked on its pages) and automatic board resets are off until an admin
+  sets a profile's reset. After a `saveenv` that did not report success no job resets the
+  board until it is stored or someone acknowledges the loss of its RAM copy.
+- **Python 3.15** (#195): supported and tested on Linux and Windows like 3.10 to 3.14 (also
+  with the optional packages), in the PyPI package's classifiers and the Homebrew formula
+  (`python@3.15`).
 
 ### Changed
 - `/history` is a page of the web UI now: a public URL (Settings → *Reverse proxy*) whose
@@ -277,9 +370,16 @@ one without a fleet scope stops working there - none gets more than it had.
   webhook resets are still unanswered (up to 2 minutes, at its very end). An existing compose
   file or `docker run` keeps its 30 s until it is changed: power-on requests cut off then are
   sent first at the next start.
+  The OpenRC scripts of the Alpine and Gentoo recipes wait 180 s before a KILL
+  (`retry="TERM/180/KILL/5"`, OpenRC's default is 5 s) and the Homebrew service sets
+  `stop_timeout 180`; FreeBSD's `rcshutdown_timeout` (90 s) and MacPorts' fixed 20 s limit a
+  stop there, as `docs/PACKAGING.md` says.
+- `ser2netweb --about` lists the archive destinations' packages too (asyncssh, bcrypt,
+  smbprotocol), and the release checks of the executables and the Docker image fail when one
+  of them is missing or does not import.
 
 ### Fixed
-- **An update folder on a Windows share is taken on every Python.** Settings → Updates'
+- **An update folder on a Windows share is taken on every Python** (#223). Settings → Updates'
   `folder` source (since 3.3) was checked with Python's own idea of an absolute path, whose
   answer changed with its version: on a pip install on Windows with Python 3.10 a share's
   root (`\\server\updates`) was refused, and a path without a drive (`\updates` up to Python
@@ -291,6 +391,13 @@ one without a fleet scope stops working there - none gets more than it had.
   `\updates`, from a configuration copied over) is not used, with a note in the log and on
   Settings → Updates, and stays in `config.json` as it was. The archive destinations'
   folders use the same rule.
+- **Races that made tests fail now and then, fixed in the program** (#196): the CAN helper's
+  USB watcher could give back an adapter that a loan's end had just given back (one more
+  usbip unbind and a stray "ended" record); on Windows with Python before 3.13 the dashboard
+  sent a mapping table again for nothing when a client's connection time rounded the other
+  way; on Windows the updater could miss an update handed over by `ser2netweb --update`
+  while its state file was being replaced, until the next refresh. The tests that waited a
+  fixed time now wait for what they check.
 - **A download that fails on the way breaks off instead of looking complete.** An answer
   streamed as it is made (a traffic history download, also the other streamed downloads of
   the web UI and the REST API) whose making failed in the middle ended as a complete `200`:
