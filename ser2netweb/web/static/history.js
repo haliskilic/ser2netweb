@@ -347,7 +347,7 @@
       tr.tabIndex = 0;
       tr.title = self.t("session_of", s.sid);
       var cells = [
-        ["mono", "#" + s.sid], ["", s.kind || ""], ["", s.user || "—"], ["mono", s.peer || "—"],
+        ["mono", "#" + s.sid], ["", s.kind || ""], ["", self.userText(s) || "—"], ["mono", s.peer || "—"],
         ["mono nowrap", s.opened ? timeText(s.opened, utc) : self.t("not_kept")],
         ["mono nowrap", s.open ? self.t("open") : s.closed ? timeText(s.closed, utc) : "—"],
         ["nowrap", s.duration_s !== null && s.duration_s !== undefined ? self.span(s.duration_s) : "—"],
@@ -502,14 +502,29 @@
   History.prototype.dirText = function (e) {
     return {"to": "▶", "from": "◀", "A>B": "A→B", "B>A": "B→A"}[e.dir] || "";
   };
+  // How a user acted, next to its name: its auth (local account, LDAP, SSO, no sign-in, API
+  // token, cluster node) and, for a cluster peer's call, via (the node). So an account named
+  // like a cluster call ("ali (via hub)") or like a token is told apart from one.
+  History.prototype.actor = function (o) {
+    if (!o || !o.auth) return "";
+    var auths = this.texts.auths || {}, parts = [auths[o.auth] || o.auth];
+    if (o.via) parts.push(this.t("via", o.via));
+    return "[" + parts.join(", ") + "]";
+  };
+  History.prototype.userText = function (o) {
+    var tag = this.actor(o);
+    return (o && o.user ? o.user : "") + (o && o.user && tag ? " " : "") + tag;
+  };
   History.prototype.who = function (sid) {
     if (!sid) return this.t("device");
     var s = this.sessions[String(sid)];
     if (!s) return "#" + sid;
-    return "#" + sid + " " + [s.user, s.peer].filter(function (x) { return x; }).join(" ");
+    return "#" + sid + " " + [this.userText(s), s.peer].filter(function (x) { return x; }).join(" ");
   };
   History.prototype.attrsText = function (a) {
-    return Object.keys(a || {}).filter(function (k) { return k !== "what"; }).map(function (k) {
+    return Object.keys(a || {}).filter(function (k) {
+      return k !== "what" && k !== "user" && k !== "auth" && k !== "via";
+    }).map(function (k) {
       var v = a[k];
       return k + "=" + (typeof v === "object" ? JSON.stringify(v) : String(v));
     }).join(" ");
@@ -581,6 +596,8 @@
           what = self.t("gap", n || a.why || "?") + (a.why ? " (" + a.why + ")" : "");
         }
         c.appendChild(el("strong", "", what));
+        var by = e.type === "gap" ? "" : self.userText(a);
+        if (by) c.appendChild(el("span", "h-user", " " + by));
         var rest = self.attrsText(e.type === "gap" ? {} : a);
         if (rest) c.appendChild(el("span", "muted", " " + rest));
       }

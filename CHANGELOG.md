@@ -29,7 +29,10 @@ Going back to 3.5 or older leaves `data/history/` as it is, drops the `history` 
   records. A page reads at most 3 s and goes on from there; a user's newer page of a line
   ends the older one, and a page ends when the browser goes away. **Follow** jumps to the
   newest events on a line busier than it can show, and says about how many it left out.
-  Viewers see the sessions, the line events and how much went each way, never the traffic.
+  Next to a user's name is how it acted (local account, LDAP, SSO, no sign-in, API token, or
+  a cluster node and the node it came through), so a name that only reads like another is
+  told apart. Viewers see the sessions, the line events and how much went each way, never
+  the traffic.
 - **Traffic history: downloads** (#191): the Events view's range and filters as text (the
   trace format with ms, the UTC offset, the session and its address), CSV, JSON Lines,
   pcapng (one interface per line, the direction and ns time stamps, the session and the

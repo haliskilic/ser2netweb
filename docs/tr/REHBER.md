@@ -1706,7 +1706,11 @@ sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
   kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
   boyut formuyla birlikte.
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
-  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir.
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
+  olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
+  *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token'ı]* ya da *[cluster düğümü, hub
+  üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
+  bir hesap (`ali (via hub)`, bir token'ın adı) ayırt edilir.
 - **Olaylar:** ms hassasiyetinde zaman (bu tarayıcının saat diliminde ya da UTC), oturum, yön
   (▶ cihaza, ◀ cihazdan; seri↔seri köprüde A → B / B → A), uzunluk ve içerik: hex, metin
   (eşlemenin konsol kodlamasında) ya da ikisi. Oturum açılışları, hat olayları ve boşluklar

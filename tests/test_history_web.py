@@ -533,6 +533,48 @@ def test_replay_slot():
     print("replay slot: _history_replay_<kind>.html is included when it exists  OK")
 
 
+def test_actor_shown(a, sessions):
+    """auth and via of a session and a line event reach the History tab, which shows them
+    next to the user name: an account named like a cluster call is told apart from one."""
+    from ser2netweb.history.store import HistoryStore
+    key = "m-a000000000a7"
+    clock = data.Clock()
+    st = HistoryStore(os.path.join(a.state.history.folder, key), key, limit=10 * 1024 * 1024,
+                      label="actors", kind="mapping", wall_ns=clock.wall, ref_ns=clock.ref)
+    real = st.open_session("raw", "10.0.0.5:1", "ali (via nodeA)", "operator", auth="cluster",
+                           via="nodeA")
+    fake = st.open_session("raw", "10.0.0.6:1", "ali (via nodeA)", "operator", auth="local")
+    st.event("live-change", "ali (via nodeA)", 0, auth="cluster", via="nodeA")
+    st.to_device(real, b"a")
+    st.to_device(fake, b"b")
+    st.close()
+    for who in (TOKENS["viewer"], TOKENS["operator"]):
+        status, doc, _ = api(a, "GET", f"/api/v1/history/{key}/events?order=asc", who)
+        assert status == 200, (status, doc)
+        assert doc["sessions"][str(real)]["auth"] == "cluster", doc["sessions"]
+        assert doc["sessions"][str(real)]["via"] == "nodeA"
+        assert doc["sessions"][str(fake)]["auth"] == "local"
+        assert "via" not in doc["sessions"][str(fake)]
+        ev = next(e for e in doc["events"] if e["type"] == "line_event")
+        assert ev["attrs"]["auth"] == "cluster" and ev["attrs"]["via"] == "nodeA", ev
+        status, doc, _ = api(a, "GET", f"/api/v1/history/{key}/sessions", who)
+        by = {s["sid"]: s for s in doc["sessions"]}
+        assert by[real]["auth"] == "cluster" and by[real]["via"] == "nodeA"
+        assert by[fake]["auth"] == "local"
+    st_, page, _ = ui(a, sessions["view"], "GET", f"/history/{key}")
+    assert st_ == 200
+    import html
+    texts = json.loads(html.unescape(page.split('data-texts="', 1)[1].split('"', 1)[0]))
+    assert texts["auths"]["cluster"] and texts["auths"]["local"] and "{0}" in texts["via"]
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ser2netweb", "web",
+                           "static", "history.js"), encoding="utf-8") as fh:
+        js = fh.read()
+    assert "self.userText(s)" in js and "this.userText(s)" in js and "self.userText(a)" in js
+    assert 'this.t("via", o.via)' in js
+    print("actors: a session's and a line event's auth and via reach the History tab, shown "
+          "next to the user name (a lookalike name told apart)  OK")
+
+
 def test_openapi(a):
     st, spec, _ = api(a, "GET", "/api/v1/openapi.json")
     paths = spec["paths"]
@@ -555,5 +597,6 @@ if __name__ == "__main__":
         test_pages_and_notice(a, sessions)
         test_metrics_and_notifications(a)
         test_settings_and_deletion(a, sessions)
+        test_actor_shown(a, sessions)
         test_openapi(a)
     print("\nPASS: the traffic history in the web layer")

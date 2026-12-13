@@ -543,7 +543,10 @@ def _modbus_on(state: AppState, request: Request, key: str) -> bool:
 
 
 def _session_brief(s: dict[str, Any]) -> dict[str, Any]:
-    return {k: s.get(k) for k in ("kind", "user", "peer", "role", "open") if k in s}
+    """A session as an events page's sessions map has it: who (user, and how it acted: auth,
+    via), from where, its kind and role, open."""
+    return {k: s.get(k) for k in ("kind", "user", "auth", "via", "peer", "role", "open")
+            if k in s}
 
 
 def session_view(s: dict[str, Any]) -> dict[str, Any]:

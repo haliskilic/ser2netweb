@@ -1644,7 +1644,11 @@ gives `/history/<line>`) and the **History** tab of a CAN bus's page:
   **Download**. When the size covers less than an hour at the rate written so far (a busy
   CAN bus), a hint says how long it covers, with the size form for admins.
 - **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
-  (frames) in and out, close reason. A click shows that session's events.
+  (frames) in and out, close reason. A click shows that session's events. Next to a user's
+  name, in the sessions and in the events, is how it acted: *[local account]*, *[LDAP]*,
+  *[Single sign-on (OIDC)]*, *[no sign-in]*, *[API token]* or *[cluster node, via hub]* (a
+  call another node passed on): an account whose name only reads like another (`ali (via hub)`,
+  a token's name) is told apart.
 - **Events:** time in ms (this browser's time zone, or UTC), session, direction (▶ to the
   device, ◀ from it; A → B / B → A for a serial↔serial bridge), length and content as hex,
   text (in the mapping's console encoding) or both. Session openings, line events and gaps

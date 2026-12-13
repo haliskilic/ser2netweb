@@ -3950,5 +3950,10 @@
   "Change the size…": "Boyutu değiştir…",
   "At the rate written so far this size covers about %(span)s; an admin can make it larger.": "Şimdiye kadarki yazma hızıyla bu boyut yaklaşık %(span)s kapsar; bir admin onu büyütebilir.",
   "At the rate written so far this size covers about %(span)s.": "Şimdiye kadarki yazma hızıyla bu boyut yaklaşık %(span)s kapsar.",
-  "Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).": "Canlı izleme bu yoğun hattın gerisinde kaldı ve en yeni olaylara atladı: aradaki yaklaşık %(num)s kayıt gösterilmiyor (geri sayfalayın ya da indirin)."
+  "Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).": "Canlı izleme bu yoğun hattın gerisinde kaldı ve en yeni olaylara atladı: aradaki yaklaşık %(num)s kayıt gösterilmiyor (geri sayfalayın ya da indirin).",
+  "local account": "yerel hesap",
+  "no sign-in": "oturum açmadan",
+  "API token": "API token'ı",
+  "cluster node": "cluster düğümü",
+  "via %(node)s": "%(node)s üzerinden"
 }
