@@ -1449,6 +1449,7 @@ its byte counts are those of the whole connection. A history turned on starts wi
 | `mqtt`, `sparkplug` | the writes from MQTT (`<base_topic>/tx`, a point's `/set`) or Sparkplug B DCMDs | — (the broker's clients are the broker's to know) |
 | `console` | the web console (may write: operators and admins) | the signed-in user |
 | `web` | a hex view, or the mapping form's Modbus test read | the signed-in user |
+| `job` | a console command, sequence or file transfer, or a bootloader environment job, while it runs (`job`: its id; what it sends, its BREAKs, what it got) | who started it (an account or a token) |
 
 **Traffic.** What reaches the serial port is recorded as *to the device*, in the name of the
 session that sent it; ser2netweb's own (the poll string, `openstr`, `closestr`, a Modbus

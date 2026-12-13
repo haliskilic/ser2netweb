@@ -42,7 +42,7 @@ import secrets
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..config import console_encoding
@@ -82,7 +82,9 @@ class Who:
     """Who starts or stops a job: `user` acts (an account, "(no login) <ip>", the audit
     name of an admin-issued token), `role`, `label` (the audit log's name), `ip`, `rest`
     (the REST API), `account` (the account whose personal library it may use; "" none),
-    `token` (the id of the personal access token a REST caller acts with; "" none)."""
+    `token` (the id of the personal access token a REST caller acts with; "" none),
+    `actor` (who the traffic history names for what the job sends: history.capture.Actor,
+    the name and how it signed in; None: `user`, a token's when `rest`)."""
     user: str
     role: str
     label: str
@@ -90,6 +92,7 @@ class Who:
     rest: bool = False
     account: str = ""
     token: str = ""
+    actor: Any = field(default=None, compare=False)
 
 
 class JobRefused(Exception):
@@ -783,7 +786,8 @@ class Jobs:
                         return
                 try:
                     async with attach(runner, self._label(job), exclusive=exclusive, job=job.id,
-                                      encoding=console_encoding(mapping.options)) as port:
+                                      encoding=console_encoding(mapping.options),
+                                      who=job.who) as port:
                         job.state = "running"
                         self._started(job, runner)
                         if self.store is not None:   # (found at the next start if it never

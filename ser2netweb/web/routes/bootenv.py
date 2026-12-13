@@ -41,7 +41,7 @@ from ...i18n import _
 from ...sequences.jobs import WAIT_MAX_S, JobRefused, Who
 from ...sequences.model import SequenceError
 from .. import auth
-from .common import Ctx, client_ip
+from .common import Ctx, acting_user, client_ip
 from .console_seq import _error, _invalid, _json, _not_saved, _wait_s, who_of_session
 
 if TYPE_CHECKING:
@@ -67,7 +67,8 @@ def who_of_token(request: Request) -> Who:
     from .console_seq import who_of_token as console_who
     token = getattr(request.state, "api_token", None)
     if token is not None and auth.has_scope(token, SCOPE):
-        return Who(token.audit_label, SCOPE, token.audit_label, client_ip(request), True)
+        return Who(token.audit_label, SCOPE, token.audit_label, client_ip(request), True,
+                   actor=acting_user(request))
     return console_who(request)
 
 
