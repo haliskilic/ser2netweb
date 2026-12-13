@@ -50,6 +50,7 @@ import ssl
 import time
 import urllib.parse
 import urllib.request
+import weakref
 from collections import deque
 from email.message import EmailMessage
 from email.utils import formataddr, parseaddr
@@ -568,7 +569,9 @@ class Notifier:
         # it does), its store's totals at the last look, when its chain is checked next
         self._history_checked: Optional[float] = None
         self._history_paused: dict[str, str] = {}
-        self._history_totals: dict[str, dict] = {}
+        # a line's store (weakly: a store closed and opened again is another) and the gap
+        # totals it had at the last look
+        self._history_totals: dict[str, tuple[weakref.ref, dict]] = {}
         self._history_verify_at: dict[str, float] = {}
         self._history_verifying: Optional[asyncio.Task] = None
 
@@ -731,15 +734,18 @@ class Notifier:
                           f"{u.get('error') or paused}")
             self._history_paused[key] = paused
             totals = dict(u.get("totals") or {})
-            before = self._history_totals.get(key)
-            if before is not None and totals.get("gaps", 0) > before.get("gaps", 0):
+            seen = self._history_totals.get(key)
+            # (a store first seen counts from 0: the gaps it wrote before this look, as
+            # the torn tail of a crash written at its start, are sent too)
+            before = seen[1] if seen is not None and seen[0]() is st else {}
+            if totals.get("gaps", 0) > before.get("gaps", 0):
                 lost = ", ".join(f"{totals.get(unit, 0) - before.get(unit, 0)} {unit}"
                                  for unit in ("bytes", "frames", "records")
                                  if totals.get(unit, 0) > before.get(unit, 0))
                 self.emit("history_gap", key, label,
                           f"the traffic history of {label} ({key}) has a gap: "
                           f"{lost or 'traffic'} not recorded")
-            self._history_totals[key] = totals
+            self._history_totals[key] = (weakref.ref(st), totals)
             at = self._history_verify_at.setdefault(key, now + HISTORY_FIRST_VERIFY_S + 60 * n)
             if now >= at:
                 due.append((at, key, label))
