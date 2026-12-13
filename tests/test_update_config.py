@@ -27,7 +27,8 @@ import _server  # noqa: F401  (the repo root on sys.path)
 from ser2netweb import i18n
 from ser2netweb.config import (
     NOTIFY_DEFAULT_EVENTS, NOTIFY_EVENTS, UPDATE_SOURCES_MAX, AppConfig, ConfigError,
-    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, update_source_from_line,
+    ConfigStore, UpdateSettings, UpdateSource, UpdateWindow, full_path, update_folder_problem,
+    update_source_from_line,
 )
 
 ABS = "C:\\updates" if os.name == "nt" else "/srv/updates"
@@ -324,6 +325,54 @@ def test_events():
           "by default, with titles in both languages  OK")
 
 
+def test_folder_full_paths():
+    """An update folder is a full path of this system, with the same answer on every
+    Python, whatever system the test runs on: on Windows a drive's or a share's path
+    (released since 3.3 with os.path.isabs / ntpath.isabs, whose answer changed: Python
+    3.10 refused a share's root \\\\server\\share, up to 3.12 \\x and /x were taken);
+    elsewhere a path beginning with "/". The isabs functions are taken away while it runs:
+    nothing may ask them."""
+    import ntpath
+    import posixpath
+
+    def asked(*_a):
+        raise AssertionError("isabs asked: its answer depends on the Python version")
+
+    windows_full = ("C:\\updates", "d:/updates", "C:\\", "\\\\nas\\updates",
+                    "\\\\nas\\updates\\", "\\\\nas\\share\\ser2netweb", "//nas/share",
+                    "\\\\nas/share", "\\\\?\\UNC\\nas\\share", "\\\\?\\C:\\x", "\\\\.\\UNC\\nas\\s",
+                    "\\\\10.0.0.5\\updates")
+    windows_none = ("relative", "relative\\x", "\\updates", "/updates", "/mnt/share", "C:x",
+                    "C:", "\\\\nas", "\\\\nas\\", "\\\\\\nas\\share", "\\??\\UNC\\nas\\share",
+                    "\\??\\C:\\x")
+    posix_full = ("/srv/updates", "/", "//nas/share", "/mnt/a b/ç")
+    posix_none = ("relative", "C:\\updates", "\\\\nas\\updates", "\\updates", "~/updates")
+    saved = ntpath.isabs, posixpath.isabs
+    ntpath.isabs = posixpath.isabs = asked
+    try:
+        for path in windows_full:
+            assert full_path(path, windows=True), path
+            assert update_folder_problem(path, windows=True) is None, path
+        for path in windows_none:
+            assert not full_path(path, windows=True), path
+            assert "not an absolute path" in (update_folder_problem(path, windows=True)
+                                              or ""), path
+        for path in posix_full:
+            assert full_path(path, windows=False), path
+            assert update_folder_problem(path, windows=False) is None, path
+        for path in posix_none:
+            assert not full_path(path, windows=False), path
+            assert "not an absolute path" in (update_folder_problem(path, windows=False)
+                                              or ""), path
+        # the source lines of Settings -> Updates: a bare full path is a folder
+        assert update_source_from_line(ABS).where() == ABS
+        assert update_source_from_line(f"folder {ABS}").where() == ABS
+    finally:
+        ntpath.isabs, posixpath.isabs = saved
+    print("update folders: a drive's or a share's path on Windows (a share's root too), "
+          "\\x, /x, C:x and \\??\\ none; '/...' elsewhere; the same on every Python  OK")
+
+
 def main():
     test_defaults_and_old_configs()
     test_written_when_changed()
@@ -333,6 +382,7 @@ def main():
     test_rings()
     test_source_lines()
     test_events()
+    test_folder_full_paths()
     print("\nPASS: the updates section of config.json")
 
 

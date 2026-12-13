@@ -114,20 +114,31 @@ _WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
 # a full path on Windows: a drive's (C:\…, C:/…), or two separators and then a server and
 # a share (\\server\share…, //server/share…, \\?\UNC\server\share…, \\?\C:\…, \\.\…).
 # Written out rather than ntpath.isabs, whose answer changed with Python's version:
-# 3.10 says no for a share's root (\\server\share), 3.11 and 3.12 say yes for \x and /x
-# (a path on the current drive), 3.13 says neither; \x, /x, C:x and \??\… are none here.
+# 3.10 says no for a share's root (\\server\share), up to 3.12 it says yes for \x and /x
+# (a path on the current drive) and \??\…, 3.13 says no to them; \x, /x, C:x and \??\…
+# are none here.
 _WINDOWS_FULL_PATH = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]")
+
+
+def full_path(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` a full path of this system (`windows`: Windows', else POSIX's)? On Windows
+    a drive's path or a share's (_WINDOWS_FULL_PATH), elsewhere one that begins with "/".
+    The same answer on every Python (os.path.isabs / ntpath.isabs are not asked: their
+    answer changed with the version). What the archive's folder destinations and the
+    update folders take."""
+    if windows:
+        return _WINDOWS_FULL_PATH.match(path) is not None
+    return path.startswith("/")
 
 
 def archive_folder_problem(folder: str, service_account: bool,
                            windows: bool = os.name == "nt") -> Optional[str]:
     """Why a folder archive destination's path can't be used (None when it can): a full
-    path of this system (C:\\x is none on Linux, /x none on Windows; _WINDOWS_FULL_PATH,
-    the same answer on every Python); on Windows only a drive's path without "authenticate
-    as the service account" (a UNC path, \\\\?\\UNC\\…, \\\\?\\C:\\… make Windows sign in to
-    a server as this computer's account, or name one)."""
-    full = _WINDOWS_FULL_PATH.match(folder) if windows else folder.startswith("/")
-    if not folder or not full:
+    path of this system (full_path: C:\\x is none on Linux, /x none on Windows); on Windows
+    only a drive's path without "authenticate as the service account" (a UNC path,
+    \\\\?\\UNC\\…, \\\\?\\C:\\… make Windows sign in to a server as this computer's account,
+    or name one)."""
+    if not folder or not full_path(folder, windows):
         return _("The folder is a full path of this computer (/mnt/archive, "
                  "D:\\archive, \\\\server\\share\\folder).")
     if windows and not service_account and not _WINDOWS_DRIVE_PATH.match(folder):
@@ -3534,15 +3545,16 @@ _UPDATE_NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 
 
-def update_folder_problem(path: Any) -> Optional[str]:
-    """Why `path` can't be an update folder (None when it can): an absolute path of this
-    system (a Windows share \\\\server\\share\\... too), without control characters."""
+def update_folder_problem(path: Any, windows: bool = os.name == "nt") -> Optional[str]:
+    """Why `path` can't be an update folder (None when it can): a full path of this system
+    (full_path; on Windows a drive's or a share's, \\\\server\\share\\... too, the same on
+    every Python), without control characters."""
     if not isinstance(path, str) or not path.strip():
         return _("An update folder needs a path.")
     path = path.strip()
     if len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
         return _("The update folder {0} is not a usable path.").format(_shown(path))
-    if not (os.path.isabs(path) or ntpath.isabs(path) or posixpath.isabs(path)):
+    if not full_path(path, windows):
         return _("The update folder {0} is not an absolute path.").format(_shown(path))
     return None
 
