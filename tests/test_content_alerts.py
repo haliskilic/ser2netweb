@@ -442,15 +442,21 @@ def test_probe():
     assert r"(a+)+$" not in contentrules.PROBED, "a slow verdict is not kept"
     assert contentrules.regex_warning(r"^(\w+\s)*\w+$"), "warned about, but not slow"
     # what the probe measured is kept for the edit's warning; \w+=\d+ and [0-9]+x take a
-    # few ms a window (O(window²): 1024 characters, not 4096); .*a.*b more than the limit
+    # few ms a window (O(window²): 1024 characters, not 4096); .*a.*b (cubic) takes long,
+    # how long depends on the machine and the Python: the warning says what it measured
     for p in (r"\w+=\d+", r"[0-9]+x", r"TEMP=(\d+)"):
         assert contentrules.PROBED[p] < contentrules.LIMIT_S / 2, (p, contentrules.PROBED[p])
-    assert contentrules.PROBED[r".*a.*b"] >= contentrules.LIMIT_S
-    over = mapping([{"match": "regex", "pattern": r".*a.*b"}]).input_warnings()
-    assert len(over) == 1 and over[0].startswith("Content rule 1: its search of a test text "
-                                                 "took ") and \
-        "ms on this machine, more than the 100 ms a search may take: traffic like it would " \
-        "switch the rule off." in over[0], over
+    took_ab = contentrules.PROBED[r".*a.*b"]
+    warned = mapping([{"match": "regex", "pattern": r".*a.*b"}]).input_warnings()
+    expect = ("more than the 100 ms" if took_ab >= contentrules.LIMIT_S else
+              "near the 100 ms" if took_ab > contentrules.LIMIT_S * contentrules.WARN_PART
+              else "same characters")
+    assert len(warned) == 1 and expect in warned[0], (took_ab, warned)
+    contentrules.PROBED[r"Over (\d+)"] = 0.3
+    over = mapping([{"match": "regex", "pattern": r"Over (\d+)"}]).input_warnings()
+    assert over == ["Content rule 1: its search of a test text took 300 ms on this machine, "
+                    "more than the 100 ms a search may take: traffic like it would switch the "
+                    "rule off."], over
     begun = time.monotonic()
     assert prober.slow(pats[2:]) == ({}, []) and time.monotonic() - begun < 0.05, \
         "kept per pattern"
@@ -491,20 +497,22 @@ def test_probe():
     del m.options.content_rules[0]
     asyncio.run(ops.check_content_rules(m))   # (the disabled (a|a)*b is not tried)
     # M2: one edit's test is bounded; what it could not get to is refused, and not kept
-    many = [rf".{{0,55}}.{{0,55}}.{{0,55}}x{i}" for i in range(16)]
+    # (patterns slow on any machine: each one's second measurement at REFUSE_S runs past the
+    # 0.8 s cap)
+    many = [r"(a+)+$", r"(a+)+$ ", r"(a+)+$  "]
     budget = contentworker.PROBE_S
-    contentworker.PROBE_S = 1.5
+    contentworker.PROBE_S = 0.8
     try:
         begun = time.monotonic()
         slow, untested = prober.slow(many)
         capped = time.monotonic() - begun
-        assert not slow and untested and capped < 1.5 + 1.5, (slow, untested, capped)
-        assert not any(p in contentrules.PROBED for p in untested)
+        assert not slow and untested and capped < 0.8 + 1.8, (slow, untested, capped)
+        assert not any(p in contentrules.PROBED for p in many)
         try:
             asyncio.run(ops.check_content_rules(mapping(
-                [{"match": "regex", "pattern": p + "y"} for p in many])))
+                [{"match": "regex", "pattern": p} for p in many])))
         except ConfigError as e:
-            assert "its regular expression could not be tested within 1.5 s" in str(e), str(e)
+            assert "its regular expression could not be tested within 0.8 s" in str(e), str(e)
         else:
             raise AssertionError("an untested pattern was taken")
     finally:
@@ -527,8 +535,9 @@ def test_probe():
         contentrules.PROBED_MAX = most
     print(f"edit-time probe ({WINDOW}-character windows and the pattern's own characters): "
           f"(a+)+$ and (b+)+$ refused ({took:.1f} s for seven patterns), .*a.*b warned about "
-          "(over the limit here), \\w+=\\d+ and [0-9]+x fast; only new or changed patterns "
-          f"probed; one edit's test capped ({capped:.1f} s with a 1.5 s cap, the rest refused); "
+          f"({took_ab * 1000:.0f} ms here), \\w+=\\d+ and [0-9]+x fast; only new or changed "
+          "patterns "
+          f"probed; one edit's test capped ({capped:.1f} s with a 0.8 s cap, the rest refused); "
           "a held-up test refuses; only fast verdicts kept, at most PROBED_MAX  OK")
 
 
@@ -1988,15 +1997,15 @@ def test_rest_and_form():
             "on this machine" in json.dumps(doc), (st, doc)
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
             "content_rules": [{"match": "regex", "pattern": ".*a.*b"}]}})
-        assert st == 200 and any("more than the 100 ms a search may take" in w
+        assert st == 200 and any(w.startswith("Content rule 1: ")   # (the time: the machine's)
                                  for w in doc.get("warnings", [])), (st, doc)
         for change in ({"serial": {"baudrate": 115200}}, {"name": "stored-2"}):
             st, doc = call(srv.base, "PATCH", "/api/v1/mappings/stored000001", change)
             assert st == 200, ("a stored rule held up an unrelated edit", change, st, doc)
-        # M2: a PATCH whose new regular expressions take a while to test holds up no other
-        # edit (the test runs before the configuration lock is taken)
-        slow_rules = [{"match": "regex", "pattern": rf".{{0,55}}.{{0,55}}.{{0,55}}z{i}"}
-                      for i in range(3)]
+        # M2: a PATCH whose new regular expressions take a while to test (refused after it:
+        # slow on any machine) holds up no other edit (the test runs before the
+        # configuration lock is taken)
+        slow_rules = [{"match": "regex", "pattern": r"(a+)+$" + " " * i} for i in range(2)]
         result: dict = {}
 
         def slow_patch() -> None:
@@ -2012,8 +2021,8 @@ def test_rest_and_form():
                        {"serial": {"baudrate": 57600}})
         other = time.monotonic() - begun
         thread.join(60)
-        assert st == 200 and result["a"][0] == 200, (st, doc, result)
-        assert other < 1.0 and result["took"] > other, (other, result["took"])
+        assert st == 200 and result["a"][0] == 400, (st, doc, result)
+        assert other < 1.0 and result["took"] > 1.5, (other, result["took"])
         st, doc = call(srv.base, "PATCH", f"/api/v1/mappings/{mid}", {"options": {
             "content_rules": [{"match": "regex", "pattern": r"^(\w+\s)*\w+$"}]}})
         assert st == 200 and any(w.startswith("Content rule 1: a repeated group")
