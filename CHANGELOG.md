@@ -141,8 +141,8 @@ Also new: the change history of the configuration with a restore of one mapping 
   127.0.0.1 only; it closes when idle (10 min), after its time limit (1 h, 24 h at most) or
   when the mapping or its history changes; at most 8 at a time. Operators and admins start
   them from the History tab's *Replay* box; REST API (feature `history-replay`): `POST
-  /api/v1/history/m-<id>/replay`, and the replays listed, read and stopped under
-  `/api/v1/jobs`. Audited (`replay_start`, `replay_stop`, `replay_end`) and in the line's
+  /api/v1/history/m-<id>/replay`, and the replays listed and read under `/api/v1/replays`
+  and stopped with `POST /api/v1/replays/{id}/stop`. Audited (`replay_start`, `replay_stop`, `replay_end`) and in the line's
   history.
 - **CAN replay from the history** (#205, [CAN guide](docs/CAN.md)): a time range or a
   session of a bus's history sent to the bus again through the same replay as a recording's
