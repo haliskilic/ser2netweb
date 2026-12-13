@@ -53,7 +53,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..config import console_encoding
+from ..config import console_encoding, lock_down_dir
 from ..sequences.engine import Options, Session, StepFailed
 from ..sequences.jobs import Bulk, Job, JobRefused, Who
 from ..sequences.model import Sequence, SequenceError
@@ -212,8 +212,14 @@ class BootEnv:
                            "no longer exist were deleted")
         # power-on requests of two-step resets not answered when ser2netweb stopped: sent
         # now, before any job runs on those mappings (power_on_first waits for them); a
-        # store that can't be read is an alarm (every job refused until an admin says so)
+        # store that can't be read is an alarm (webhook jobs refused until an admin says
+        # so); the folder is the owner's only (the pinned requests hold secret headers)
         store = self.power.store
+        if store.path is not None:
+            folder = os.path.dirname(store.path)
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(os.makedirs, folder, exist_ok=True)
+            await asyncio.to_thread(lock_down_dir, folder)
         for mid, record in (await asyncio.to_thread(store.load)).items():
             self.state.log(f"bootloader environment: {record.get('mapping_name') or mid}: a "
                            "power-on request of a two-step reset was not answered before "
@@ -224,10 +230,10 @@ class BootEnv:
 
     def power_alarm(self, why: str) -> None:
         """power-on.json could not be read: logged loudly and notified (power.py)."""
-        text = (f"{why}: a board may have been left powered off by a two-step reset. Every "
-                "bootloader environment job is refused until an admin has checked the "
-                "boards' power and acknowledged it (the Bootloader page, or DELETE "
-                "/api/v1/bootenv/power-on/unreadable)")
+        text = (f"{why}: a board may have been left powered off by a two-step reset. The "
+                "jobs that can reset a board by webhook are refused until an admin has "
+                "checked the boards' power and acknowledged it (the Bootloader page, or "
+                "DELETE /api/v1/bootenv/power-on/unreadable)")
         self.state.log(f"bootloader environment: ALARM: {text}")
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:
@@ -264,13 +270,18 @@ class BootEnv:
         try:
             return await self.power.before_job(keys, outlets)
         except powermod.PowerOnFailed as e:
+            key = e.key or mid   # (the record's mapping: maybe another one on this outlet)
+            record = self.power.store.get(key) or {}
+            m = self.state.config.get_mapping(key)
+            name = m.name if m else record.get("mapping_name") or key
+            whose = "" if key == mid else f" (kept for mapping “{name}”, on the same outlet)"
             raise StepFailed("reset", f"the power-on request of an earlier two-step reset is "
-                                      f"still not answered ({e}): the board may be powered "
-                                      "off, so nothing else was done. It is retried in the "
-                                      "background; an admin can send it again or cancel it "
-                                      "after checking the board's power (the mapping's "
+                                      f"still not answered{whose} ({e}): the board may be "
+                                      "powered off, so nothing else was done. It is retried "
+                                      "in the background; an admin can send it again or "
+                                      f"cancel it after checking the board's power (“{name}”'s "
                                       "bootloader pane, the Bootloader page, or POST / DELETE "
-                                      f"/api/v1/mappings/{mid}/bootenv/power-on)") from None
+                                      f"/api/v1/mappings/{key}/bootenv/power-on)") from None
 
     def unreadable_refusal(self) -> str:
         return (f"{self.power.store.unreadable}: a board may have been left powered off by a "
@@ -447,10 +458,31 @@ class BootEnv:
             await asyncio.wait_for(done.wait(), SAVE_HOLD_S)
 
     def save_wait_budget(self) -> float:
-        """How long a server stop may wait for saveenv answers and power-on requests
-        (runtime.stop_engine adds it to its own limit)."""
-        return (STOP_SAVE_S if self._saving else 0.0) + (
-            max(self.power.stop_budget(), 10.0) if self.power.busy() else 0.0)
+        """What a server stop adds to the engine's own limit (runtime.stop_engine): nothing
+        — the power-on requests and the saveenv answers are waited for side by side within
+        power.STOP_S, inside the engine's 20 s and Docker's 30 s (wait_stop_first)."""
+        return 0.0
+
+    async def wait_stop_first(self) -> None:
+        """At a server stop, right after power.begin_stop (every reset in its off_s wait
+        sends its power-on at once): the power-on requests and the saveenv answers, side by
+        side, at most power.STOP_S — before the jobs are stopped. A saveenv that did not
+        answer by then is cut off with its job (its board stays marked)."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + powermod.STOP_S
+        said = False
+        while loop.time() < end:
+            saving = [e for e in self._saving.values() if not e.is_set()]
+            powering = [k for k, r in self.power.store.items().items()
+                        if r.get("state") != "review"]
+            if not saving and not powering:
+                return
+            if not said:
+                said = True
+                self.state.log(f"bootloader environment: the stop waits for {len(saving)} "
+                               f"saveenv answer(s) and {len(powering)} power-on request(s), "
+                               f"at most {powermod.STOP_S:g} s")
+            await asyncio.sleep(0.1)
 
     async def wait_all_saved(self, limit: float = 0.0) -> None:
         """At a server stop (AppState.stop_engine, before the jobs are stopped): every job
@@ -1136,14 +1168,15 @@ class _Run:
                 mapping=mid, mapping_name=m.name if m else mid,
                 profile=self.profile_name, values=self.con.hook_values, on=on,
                 outlet=outlet, job=self.job.id, by=self.job.who.label)
-            try:
-                await power.arm(record, self.job.id)
-            except OSError as e:
-                raise StepFailed("reset", f"the power-on request can't be kept on disk ({e}), "
-                                          "so the board was not powered off") from None
             handle: dict[str, Any] = {}
             wait = float(r.get("off_s", resetq.OFF_S_DEFAULT))
             try:
+                try:
+                    await power.arm(record, self.job.id)
+                except OSError as e:
+                    raise StepFailed("reset", f"the power-on request can't be kept on disk "
+                                              f"({e}), so the board was not powered "
+                                              "off") from None
                 try:
                     status = await self._hook(off, handle=handle)
                 except StepFailed as e:
@@ -1155,7 +1188,14 @@ class _Run:
                     raise
                 self.con.note(f"reset: the power-off request answered HTTP {status}; power on "
                               f"in {wait:g} s")
-                await self.con.s.delay(wait)
+                # (a server stop ends the wait at once: the power-on goes first — a shorter
+                # time without power beats a board left off)
+                if not power.stop_event.is_set():
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await self.con.s.race(asyncio.wait_for(power.stop_event.wait(), wait))
+                if power.stop_event.is_set():
+                    self.con.note("reset: ser2netweb is stopping: the power-on request goes "
+                                  "now")
             except BaseException:
                 # (stopped, failed or cancelled after the off went out: the on goes anyway,
                 # once the off has ended; before it went out: the record goes)

@@ -51,7 +51,8 @@ from .profile import OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, webhook_body, webh
 
 __all__ = ["OFF_S_DEFAULT", "OFF_S_MAX", "WEBHOOK_MODES", "HookRequest", "PowerOnStore",
            "QueueStopping", "QueueTimeout", "ResetQueue", "StoreUnreadable", "build",
-           "outlet_of", "record_of", "salvage", "send", "settings_of", "target_of"]
+           "coerce", "outlet_of", "record_of", "request_digest", "routing_header", "salvage",
+           "send", "settings_of", "shown_url", "target_of"]
 STEPS = ("single", "off", "on")
 REQUEST_TIMEOUT_S = 10.0
 STOP_GAP_FLOOR_S = 0.5     # a server stop: the power-on requests' gap when time is short
@@ -327,27 +328,74 @@ class StoreUnreadable(Exception):
 
 BAD_INFIX = ".bad-"          # power-on.json.bad-<time>: a file that could not be parsed
 ACK_SUFFIX = ".acknowledged"  # ... once an admin looked at it
+IMPORTED_SUFFIX = ".imported"  # (marker: its readable records are in power-on.json now)
+STATES = ("armed", "pending", "review")
+
+
+def _int(value: Any, default: int = 0) -> int:
+    """A count from a record (a hand edit, a damaged file): never raises."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return max(0, value)
+    text = str(value).strip()
+    return int(text) if text.isdigit() else default
+
+
+def coerce(record: Any) -> Optional[dict[str, Any]]:
+    """A record as this version uses it, its fields checked (None when it has no usable
+    pinned request): counts are numbers, texts are texts."""
+    if not isinstance(record, dict):
+        return None
+    req = record.get("request")
+    if not isinstance(req, dict) or not isinstance(req.get("url"), str) \
+            or not re.match(r"https?://", req.get("url") or "", re.I):
+        return None
+    out = dict(record)
+    out["request"] = HookRequest.from_dict(req).to_dict()
+    out["request"]["step"] = "on"
+    if out["request"]["method"] not in ("POST", "GET", "PUT"):
+        out["request"]["method"] = "POST"
+    for key in ("token", "mapping", "mapping_name", "profile", "outlet", "target", "job",
+                "by", "error", "review"):
+        out[key] = str(out.get(key) or "")
+    out["target"] = out["target"] or target_of(out["request"]["url"])
+    out["tries"] = _int(out.get("tries"))
+    out["gen"] = max(1, _int(out.get("gen"), 1))
+    out["state"] = out.get("state") if out.get("state") in STATES else "pending"
+    out["values"] = {str(k): str(v) for k, v in (out.get("values") or {}).items()} \
+        if isinstance(out.get("values"), dict) else {}
+    for key in ("since", "next_try"):
+        value = out.get(key)
+        out[key] = float(value) if isinstance(value, (int, float)) \
+            and not isinstance(value, bool) else None
+    if not isinstance(out.get("current"), dict):
+        out["current"] = None
+    return out
 
 
 class PowerOnStore:
     """The power-on requests of two-step resets not answered yet, per mapping (module
     docstring): one JSON file, owner-only (it holds the pinned requests, secret header
-    included: the same trust as config.json's credentials). Every change is one
-    read-modify-write under one lock that covers the map in memory and the file's atomic
-    write (tmp, fsync, replace, the folder's fsync), so changes from several threads never
-    lose each other's records; callers on the event loop run them in a thread.
+    included: the same trust as config.json's credentials; the folder is restricted as the
+    other stores are). A change is a read-modify-write: the writers take turns on a write
+    lock (the file's atomic write — tmp, fsync, replace, the folder's fsync — under it) and
+    the map in memory is replaced, never changed in place, under a short memory lock: a
+    reader never waits for a disk.
 
     A file that can't be *parsed* is moved aside (power-on.json.bad-<time>, never
-    overwritten) and the records that can still be read from it are kept for an admin's
-    review (state "review": never sent by themselves); the alarm (`unreadable`) lasts — also
-    across restarts — while such a file is not acknowledged (acknowledge(): renamed
+    overwritten); the records that can still be read from it are written into a new
+    power-on.json for an admin's review (state "review": never sent by themselves; the bad
+    file is marked .imported so they are read only once). The alarm (`unreadable`) lasts —
+    also across restarts — while such a file is not acknowledged (acknowledge(): renamed
     .acknowledged). A file that can't be *read* (permissions, an I/O error, no file handle
     left) is never moved: the alarm says so, nothing is written over it (`transient`), and
     reload() tries again."""
 
     def __init__(self, path: Optional[str]) -> None:
         self.path = path
-        self._lock = threading.Lock()
+        self._mem = threading.Lock()      # (the map's swap: short)
+        self._write_lock = threading.Lock()  # (the file: writers in turn)
         self._items: dict[str, dict[str, Any]] = {}
         self.unreadable = ""     # why the alarm is on ("" when it is off)
         self.transient = False   # the file is there but could not be read: never written
@@ -355,12 +403,13 @@ class PowerOnStore:
     # ---------------- reading
     def load(self) -> dict[str, dict[str, Any]]:
         """Read the file (at a start); the alarm from what can't be read or a bad file not
-        acknowledged yet."""
-        with self._lock:
+        acknowledged yet; records read from a bad file written for review."""
+        with self._write_lock:
             if self.path is None:
-                return copy.deepcopy(self._items)
+                return self.items()
             self.transient = False
             reasons: list[str] = []
+            imported = False
             try:
                 data = self._read(self.path)
             except FileNotFoundError:
@@ -377,17 +426,29 @@ class PowerOnStore:
                                f"({type(e).__name__}: {str(e)[:120]}); moved aside as "
                                f"{os.path.basename(aside)}")
                 data = {}
+            data = {k: r for k, r in ((k, coerce(v)) for k, v in data.items()) if r}
             for bad in self.bad_files():
-                found = salvage(bad)
-                for key, record in found.items():
-                    if key not in data:
-                        data[key] = {**record, "state": "review",
-                                     "review": os.path.basename(bad)}
+                found = {}
+                if not os.path.exists(bad + IMPORTED_SUFFIX):
+                    found = salvage(bad)
+                    for key, record in found.items():
+                        if key not in data:
+                            data[key] = {**record, "state": "review",
+                                         "review": os.path.basename(bad)}
+                            imported = True
                 if not any(os.path.basename(bad) in r for r in reasons):
                     reasons.append(f"{os.path.basename(bad)} (a power-on store that could not "
-                                   f"be parsed) is not acknowledged yet; {len(found)} "
-                                   "record(s) read from it wait for an admin's review")
-            self._items = data
+                                   "be parsed) is not acknowledged yet"
+                                   + (f"; {len(found)} record(s) read from it wait for an "
+                                      "admin's review" if found else ""))
+            if imported and not self.transient:
+                with contextlib.suppress(OSError):
+                    self._write(data)   # (the records for review, once: kept on disk)
+                    for bad in self.bad_files():
+                        with open(bad + IMPORTED_SUFFIX, "w", encoding="utf-8"):
+                            pass
+            with self._mem:
+                self._items = data
             self.unreadable = "; ".join(reasons)
             return copy.deepcopy(data)
 
@@ -396,22 +457,19 @@ class PowerOnStore:
         the alarm off unless a bad file is still not acknowledged)."""
         if not self.transient:
             return False
-        before = self.get_all_review()
+        before = {k: v for k, v in self.items().items() if v.get("state") == "review"}
         self.load()
         if self.transient:
             return False
-        with self._lock:
+        with self._mem:
+            items = dict(self._items)
             for key, record in before.items():
-                self._items.setdefault(key, record)
+                items.setdefault(key, record)
+            self._items = items
         return True
 
-    def get_all_review(self) -> dict[str, dict[str, Any]]:
-        with self._lock:
-            return {k: copy.deepcopy(v) for k, v in self._items.items()
-                    if v.get("state") == "review"}
-
     @staticmethod
-    def _read(path: str) -> dict[str, dict[str, Any]]:
+    def _read(path: str) -> dict[str, Any]:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
         data = json.loads(text)
@@ -442,41 +500,54 @@ class PowerOnStore:
         except OSError:
             return []
         return [os.path.join(folder, n) for n in names
-                if n.startswith(base + BAD_INFIX) and not n.endswith(ACK_SUFFIX)]
+                if n.startswith(base + BAD_INFIX) and not n.endswith(ACK_SUFFIX)
+                and not n.endswith(IMPORTED_SUFFIX)]
 
     def acknowledge(self) -> list[str]:
-        """An admin looked at the bad files (and the records under review): they are
-        renamed .acknowledged; the alarm goes off unless the file can't be read at all."""
+        """An admin looked at the bad files (the records read from them stay for review):
+        they are renamed .acknowledged; the alarm goes off unless the file can't be read
+        at all."""
         done = []
         for bad in self.bad_files():
             with contextlib.suppress(OSError):
+                with open(bad, encoding="utf-8", errors="replace") as fh:
+                    text = fh.read()
+                # (kept for a look later, without the secret header lines)
+                text = re.sub(r'("header"\s*:\s*)"(?:[^"\\]|\\.)*"', r'\1""', text)
+                with open(bad, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            with contextlib.suppress(OSError):
                 os.replace(bad, bad + ACK_SUFFIX)
                 done.append(os.path.basename(bad))
-        with self._lock:
-            if not self.transient:
-                self.unreadable = ""
+            with contextlib.suppress(OSError):
+                os.remove(bad + IMPORTED_SUFFIX)
+        if not self.transient:
+            self.unreadable = ""
         return done
 
     # ---------------- the records
     def get(self, key: str) -> Optional[dict[str, Any]]:
-        with self._lock:
+        with self._mem:
             item = self._items.get(key)
-            return copy.deepcopy(item) if item is not None else None
+        return copy.deepcopy(item) if item is not None else None
 
     def items(self) -> dict[str, dict[str, Any]]:
-        with self._lock:
-            return copy.deepcopy(self._items)
+        with self._mem:
+            items = self._items
+        return copy.deepcopy(items)
 
     def update(self, key: str, change: Callable[[Optional[dict[str, Any]]],
                                                 Optional[dict[str, Any]]]
                ) -> Optional[dict[str, Any]]:
         """`change(record or None)` → the new record (None: removed), written: one
-        read-modify-write under the lock. Raises OSError when it can't be written (then
-        nothing changed) — always while the file could not be read (transient)."""
-        with self._lock:
-            old = copy.deepcopy(self._items.get(key))
+        read-modify-write, the writers in turn. Raises OSError when it can't be written
+        (then nothing changed) — always while the file could not be read (transient)."""
+        with self._write_lock:
+            with self._mem:
+                current = self._items
+            old = copy.deepcopy(current.get(key))
             new = change(old)
-            items = dict(self._items)
+            items = dict(current)
             if new is None:
                 if key not in items:
                     return None
@@ -484,21 +555,32 @@ class PowerOnStore:
             else:
                 items[key] = new
             self._write(items)
-            self._items = items
+            with self._mem:
+                self._items = items
             return copy.deepcopy(new)
 
     def arm(self, key: str, record: dict[str, Any]) -> None:
         self.update(key, lambda _old: record)
 
-    def disarm(self, key: str, token: str = "") -> bool:
-        """Remove `key`'s record (only the one with `token`, when given: a newer one
-        stays). False when it can't be written (it stays)."""
+    def disarm(self, key: str, token: str = "", gen: Optional[int] = None) -> bool:
+        """Remove `key`'s record — only the one with `token` (and generation `gen`), when
+        given: a newer or re-targeted one stays. False when it stays (or can't be
+        written)."""
+        removed = [False]
+
+        def change(old: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+            if old is None:
+                return None
+            if (token and old.get("token") != token) or (
+                    gen is not None and _int(old.get("gen"), 1) != gen):
+                return old
+            removed[0] = True
+            return None
         try:
-            self.update(key, lambda old: None if old is None or not token
-                        or old.get("token") == token else old)
+            self.update(key, change)
         except OSError:
             return False
-        return True
+        return removed[0]
 
     def _write(self, items: dict[str, dict[str, Any]]) -> None:
         if self.path is None:
@@ -530,29 +612,64 @@ class PowerOnStore:
 def salvage(path: str) -> dict[str, dict[str, Any]]:
     """The records that can still be read from a power-on store that could not be parsed
     (a cut-off write keeps the ones before the cut): each `"<key>": {…}` that decodes to a
-    record with a pinned request."""
+    record with a usable pinned request (coerce)."""
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
     except OSError:
         return {}
+    found: dict[str, Any] = {}
     try:
         whole = json.loads(text)
         if isinstance(whole, dict):
-            return {k: v for k, v in whole.items()
-                    if isinstance(k, str) and isinstance(v, dict) and v.get("request")}
+            found = whole
     except ValueError:
-        pass
-    out: dict[str, dict[str, Any]] = {}
-    decoder = json.JSONDecoder()
-    for m in re.finditer(r'"([A-Za-z0-9_]{1,64})"\s*:\s*\{', text):
-        try:
-            value, _end = decoder.raw_decode(text, m.end() - 1)
-        except ValueError:
-            continue
-        if isinstance(value, dict) and isinstance(value.get("request"), dict):
-            out[m.group(1)] = value
-    return out
+        decoder = json.JSONDecoder()
+        for m in re.finditer(r'"([A-Za-z0-9_]{1,64})"\s*:\s*\{', text):
+            try:
+                value, _end = decoder.raw_decode(text, m.end() - 1)
+            except ValueError:
+                continue
+            found[m.group(1)] = value
+    return {k: r for k, r in ((k, coerce(v)) for k, v in found.items())
+            if isinstance(k, str) and r}
+
+
+ROUTING_HEADERS = ("host", "forwarded", "x-forwarded-host", "x-forwarded-proto",
+                   "x-forwarded-port", "x-forwarded-server", "x-original-host")
+
+
+def header_name(header: str) -> str:
+    return header.partition(":")[0].strip().lower()
+
+
+def routing_header(header: str) -> bool:
+    """A header line that can change where a request goes (Host, Forwarded, …)."""
+    name = header_name(header)
+    return bool(name) and (name in ROUTING_HEADERS or name.startswith("x-forwarded-"))
+
+
+def request_digest(req: HookRequest) -> str:
+    """What an admin confirms: the method, URL and body — and a header line only when it
+    can change where the request goes (a token's value is no part of it)."""
+    head = req.header if routing_header(req.header) else header_name(req.header)
+    text = f"{req.method}\n{req.url}\n{req.body}\n{head}"
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
+def shown_url(url: str) -> str:
+    """A URL as the pages may show it to admins: no user info, every query value masked
+    (keys and tokens often sit there); the scheme, host, port and path as they are."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.hostname or ""
+    if ":" in host:
+        host = f"[{host}]"
+    with contextlib.suppress(ValueError):
+        if parts.port:
+            host += f":{parts.port}"
+    query = "&".join(f"{k}=…" for k, _v in urllib.parse.parse_qsl(parts.query,
+                                                                 keep_blank_values=True))
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, query, ""))
 
 
 def outlet_of(reqs: list[HookRequest]) -> str:
@@ -565,10 +682,11 @@ def outlet_of(reqs: list[HookRequest]) -> str:
 def record_of(*, mapping: str, mapping_name: str, profile: str, values: dict[str, str],
               on: HookRequest, outlet: str, job: str, by: str) -> dict[str, Any]:
     """A two-step reset's power-on record, written before its power-off request goes out
-    (state "armed": its job sends it; "pending": the background does; "review": found in a
-    file that could not be parsed, an admin decides). The power-on request is pinned as it
-    was resolved then (secret header included); the profile is the one the job applied."""
-    return {"token": uuid.uuid4().hex, "state": "armed", "mapping": mapping,
+    (state "armed": its job sends it; "pending": the background does; "review": read from
+    a file that could not be parsed, an admin decides). The power-on request is pinned as
+    it was resolved then (secret header included); the profile is the one the job applied;
+    `gen` grows when an admin re-targets it (a try of an older request never removes it)."""
+    return {"token": uuid.uuid4().hex, "gen": 1, "state": "armed", "mapping": mapping,
             "mapping_name": mapping_name, "profile": profile, "values": dict(values),
             "request": on.to_dict(), "outlet": outlet, "target": on.target,
             "since": time.time(), "job": job, "by": by, "tries": 0, "error": "",

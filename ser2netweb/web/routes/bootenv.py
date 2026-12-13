@@ -960,10 +960,18 @@ class BootenvCalls:
             body, bad = await _json(request)
             if bad is not None:
                 return bad
+        use = body.get("use_current", False)
+        if not isinstance(use, bool):
+            return _error(400, "validation", "use_current: true or false", path="use_current")
+        if use and not (isinstance(body.get("token"), str) and isinstance(body.get("expect"),
+                                                                          str)):
+            return _error(400, "validation", "use_current needs the token and the expect "
+                                             "digest the page showed (GET …/bootenv/default "
+                                             "or /bootenv/settings, as an admin)")
         outcome: dict[str, Any] = {"mapping": mid}
         try:
-            if body.get("use_current") is True:
-                old, new = await power.adopt(mid)
+            if use:
+                old, new = await power.adopt(mid, body["token"], body["expect"])
                 outcome.update({"retargeted": {"from": old, "to": new}})
                 self._audit(who, "bootenv_power_on_retarget",
                             f"{name}: the profile's current power-on request is used: {old} "
@@ -973,6 +981,8 @@ class BootenvCalls:
             outcome.update({"sent": True, "status": status})
         except powermod.PowerOnBusy as e:
             return _error(409, "busy", str(e))
+        except powermod.PowerOnStale as e:
+            return _error(409, "changed", str(e))
         except (powermod.PowerOnFailed, KeyError) as e:
             outcome.update({"sent": False, "error": str(e)})
         except asyncio.TimeoutError:
@@ -989,11 +999,19 @@ class BootenvCalls:
         mapping is no longer blocked). Refused (409) while its reset's job still sends it,
         or when ?token= is not the record's (a newer one came meanwhile)."""
         mid, name = self._power_key(request)
+        token = request.query_params.get("token", "")
+        if self.state.bootenv.power.store.get(mid) is None:
+            return self._no(who, "power-on request")
+        if not token:
+            return _error(400, "validation", "token: the record's token as the page showed it "
+                                             "(GET …/bootenv/default or /bootenv/settings)",
+                          path="token")
         try:
-            done = await self.state.bootenv.power.cancel(mid, request.query_params.get(
-                "token", ""))
+            done = await self.state.bootenv.power.cancel(mid, token)
         except powermod.PowerOnBusy as e:
             return _error(409, "busy", str(e))
+        except powermod.PowerOnStale as e:
+            return _error(409, "changed", str(e))
         except OSError as e:
             return _error(500, "not_saved", f"the power-on store could not be written: {e}")
         if not done:
@@ -1430,9 +1448,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        description="A two-step reset's power-on request not answered yet is "
                                    "sent again at once — the request pinned when the board "
                                    "was switched off (a header-only change of the profile, a "
-                                   "rotated token, is used by itself). {\"use_current\": "
-                                   "true}: the profile's current request is used instead "
-                                   "(answer and audit: the old and the new target). The "
+                                   "rotated token, is used by itself — not a Host or "
+                                   "Forwarded line). {\"use_current\": true, \"token\": the "
+                                   "record's token, \"expect\": its current_digest} — both as "
+                                   "an admin's GET showed them (409 when either changed): the "
+                                   "profile's current request is used instead (answer and "
+                                   "audit: the old and the new target; a try of the older "
+                                   "request under way never removes it). The "
                                    "answer of that try, at most 60 s (it is retried in the "
                                    "background anyway); 409 while the reset's own job still "
                                    "sends it. A mapping deleted since still has its id "
@@ -1442,8 +1464,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                            "cancelled}"),
                          "NotFound", write=True, parameters=[p("mid")],
                          description="After checking the board's power: the request is "
-                                     "dropped and the mapping no longer blocked. ?token= the "
-                                     "record's token as shown (409 when a newer one came); "
+                                     "dropped and the mapping no longer blocked. ?token= "
+                                     "(needed) the record's token as shown (409 when a newer "
+                                     "one came); "
                                      "409 while the reset's own job still sends it (stopping "
                                      "that job sends it too)." + cfg)},
         "/mappings/{mid}/bootenv/apply": {

@@ -492,10 +492,13 @@
           if (r.ok && done) done();
         });
       }
-      if (pw.current_differs && pw.current_target !== undefined) {
+      if (pw.current_differs && pw.current_digest) {   // (admins: what they confirm)
         acts.push(btn(t("power_use_current"), "", function () {
-          if (!window.confirm(t("q_power_use_current", "", pw.target || "?", pw.current_target || "?"))) return;
-          send({use_current: true});
+          var was = pw.request_shown || {}, now = pw.current_shown || {};
+          function line(x) { return (x.method || "") + " " + (x.url || "?") + (x.body ? "\n" + x.body : ""); }
+          if (!window.confirm(t("q_power_use_current", "", line(was), line(now)))) return;
+          // (bound to what was shown: the server refuses when the record or profile changed)
+          send({use_current: true, token: pw.token, expect: pw.current_digest});
         }));
       }
       acts.push(btn(t("power_cancel"), "danger", function () {
