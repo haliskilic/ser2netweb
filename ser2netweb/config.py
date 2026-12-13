@@ -111,15 +111,23 @@ _MAPPING_ID = re.compile(r"[A-Za-z0-9_]{1,64}")
 # device names Windows reserves, with any extension too (logs/NUL.log is the NUL device)
 _WINDOWS_DEVICE_NAME = re.compile(r"(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])")
 _WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+# a full path on Windows: a drive's (C:\…, C:/…), or two separators and then a server and
+# a share (\\server\share…, //server/share…, \\?\UNC\server\share…, \\?\C:\…, \\.\…).
+# Written out rather than ntpath.isabs, whose answer changed with Python's version:
+# 3.10 says no for a share's root (\\server\share), 3.11 and 3.12 say yes for \x and /x
+# (a path on the current drive), 3.13 says neither; \x, /x, C:x and \??\… are none here.
+_WINDOWS_FULL_PATH = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]")
 
 
 def archive_folder_problem(folder: str, service_account: bool,
                            windows: bool = os.name == "nt") -> Optional[str]:
     """Why a folder archive destination's path can't be used (None when it can): a full
-    path of this system (C:\\x is none on Linux); on Windows only a drive's path without
-    "authenticate as the service account" (a UNC path, \\\\?\\UNC\\…, \\??\\UNC\\… make Windows
-    sign in to a server as this computer's account)."""
-    if not folder or not (ntpath.isabs(folder) if windows else posixpath.isabs(folder)):
+    path of this system (C:\\x is none on Linux, /x none on Windows; _WINDOWS_FULL_PATH,
+    the same answer on every Python); on Windows only a drive's path without "authenticate
+    as the service account" (a UNC path, \\\\?\\UNC\\…, \\\\?\\C:\\… make Windows sign in to
+    a server as this computer's account, or name one)."""
+    full = _WINDOWS_FULL_PATH.match(folder) if windows else folder.startswith("/")
+    if not folder or not full:
         return _("The folder is a full path of this computer (/mnt/archive, "
                  "D:\\archive, \\\\server\\share\\folder).")
     if windows and not service_account and not _WINDOWS_DRIVE_PATH.match(folder):
