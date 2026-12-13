@@ -55,6 +55,7 @@ from ser2netweb.engine import modbus
 from ser2netweb.engine import replay as replay_mod
 from ser2netweb.history import records as R
 from ser2netweb.history.manager import mapping_key
+from ser2netweb.history import reader as reader_mod
 from ser2netweb.history.reader import HistoryReader
 from ser2netweb.web.auth import hash_password, hash_token
 
@@ -752,7 +753,10 @@ def run_rereview(a: App, tls: bool) -> None:
         w.close()
         await replays.stop(job.id)
         return held
-    with mock.patch.object(replay_mod, "TIMED_CACHE_MAX", 64 * 1024):
+    # (the decoded blocks the readers of the process share are the engine's, bounded by
+    # reader.CACHE_BYTES: kept small here, what the replay itself holds is measured)
+    with mock.patch.object(replay_mod, "TIMED_CACHE_MAX", 64 * 1024), \
+            mock.patch.object(reader_mod._CACHE, "budget", 256 * 1024):
         held = loop.run_until_complete(stream_all())
     assert held < 4 * 1024 * 1024, held
     print(f"timed: a client streams holding {held / 1e6:.1f} MB  OK")
@@ -891,11 +895,12 @@ def run_rereview(a: App, tls: bool) -> None:
     gline.close_session(m)
     flush(g2)
     gc.collect()
-    tracemalloc.start()
-    idx = replay_mod.ReplyIndex(True).build(os.path.join(a.state.history.folder, g2),
-                                            replay_mod.ReplaySpec(key=g2))
-    peak = tracemalloc.get_traced_memory()[1]
-    tracemalloc.stop()
+    with mock.patch.object(reader_mod._CACHE, "budget", 256 * 1024):   # (the engine's)
+        tracemalloc.start()
+        idx = replay_mod.ReplyIndex(True).build(os.path.join(a.state.history.folder, g2),
+                                                replay_mod.ReplaySpec(key=g2))
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
     assert len(idx) == 1 and peak < 8 * 1024 * 1024, (len(idx), peak)
     st, job = robot.call("POST", f"/api/v1/history/{g2}/replay", {"mode": "reply"})
     assert st == 201, job
@@ -1081,7 +1086,7 @@ def run_round4(a: App, tls: bool) -> None:
         if how == "cancel":
             task.cancel()
         elif how == "clear":
-            await replays.history_cleared(dn, "history cleared")
+            replays.history_cleared(dn, "cleared")
         else:
             await replays.close()
         with contextlib.suppress(asyncio.CancelledError, replay_mod.ReplayRefused):

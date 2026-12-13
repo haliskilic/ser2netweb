@@ -200,20 +200,15 @@ def asyncio_running_loop() -> Optional[asyncio.AbstractEventLoop]:
 
 def hand_over(store: Any, records: list[tuple]) -> None:
     """Give a store traffic records collected elsewhere, in order: (type, ts ns, sid,
-    payload, meta or None), keeping their times. Through HistoryStore.data_batch() when the
-    engine has it (proposed to #200: one memory reservation and one wake-up of the writer
-    per batch); until then through the store's queue items as its own to_device() makes them
-    (_REC / _META), and when those are not there either, record by record through its
-    public API (each record then takes the time of the hand-over)."""
+    payload, meta or None), keeping their times: HistoryStore.data_batch() (one memory
+    reservation, one queue item and one wake-up of the writer per batch). A store without
+    it (a stand-in) gets them record by record through its public API (each record then
+    takes the time of the hand-over)."""
     if store is None or not records:
         return
     batch = getattr(store, "data_batch", None)
     if batch is not None:
         batch(records)
-        return
-    items = _queue_items()
-    if items is not None and all(hasattr(store, a) for a in _STORE_PARTS):
-        _queue_batch(store, records, items)
         return
     for rtype, _ts, sid, payload, meta in records:
         if rtype == _TO_DEVICE:
@@ -222,53 +217,6 @@ def hand_over(store: Any, records: list[tuple]) -> None:
             store.from_device(payload, sid, **(meta or {}))
         elif rtype == _PAIR:
             store.pair(R.PAIR_TAGS[payload[0]] if payload[0] < 2 else "A>B", payload[1:])
-
-
-_ITEMS: list = []   # [the engine's (_REC, _META) or None], looked up once
-_STORE_PARTS = ("_closing", "_pool", "_q", "_put", "_lock", "_lost", "RECORD_COST")
-
-
-def _queue_items() -> Optional[tuple[int, int]]:
-    """The store's queue item kinds of a data record without / with META (store.py)."""
-    if not _ITEMS:
-        from . import store as engine
-        rec, meta = getattr(engine, "_REC", None), getattr(engine, "_META", None)
-        _ITEMS.append((rec, meta) if isinstance(rec, int) and isinstance(meta, int) else None)
-    return _ITEMS[0]
-
-
-def _queue_batch(store: Any, records: list[tuple], items: tuple[int, int]) -> None:
-    """What HistoryStore.data_batch() would do (see hand_over), with the store's own queue
-    items: the traffic's memory reserved once for the batch (what does not fit is counted as
-    lost, for the store's next GAP record), the items queued in one go, the last through
-    the store's own _put (which wakes its writer as it wakes it for one record: within its
-    COALESCE_S). (A stopgap until #200 has data_batch: test_history_capture checks it gives
-    the same records as the per-record calls.)"""
-    if store._closing:
-        return
-    rec_item, meta_item = items
-    size = sum(len(r[3]) for r in records)
-    if not store._pool.reserve(store, size + len(records) * store.RECORD_COST):
-        # (near the budget: record by record, so only what does not fit is lost, as with
-        # the store's own calls)
-        kept = []
-        lost = 0
-        for r in records:
-            if store._pool.reserve(store, len(r[3]) + store.RECORD_COST):
-                kept.append(r)
-            else:
-                lost += len(r[3])
-        if lost:
-            with store._lock:
-                store._lost["bytes"] += lost
-        records = kept
-        if not records:
-            return
-    queued = [(meta_item, rtype, ts, sid, payload, meta) if meta else
-              (rec_item, rtype, ts, sid, payload)
-              for rtype, ts, sid, payload, meta in records]
-    store._q.extend(queued[:-1])
-    store._put(queued[-1])
 
 
 def line_of(state: Any, key: str) -> Any:

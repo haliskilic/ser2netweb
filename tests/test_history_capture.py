@@ -741,33 +741,6 @@ async def t_udp_many() -> None:
         hist.close()
 
 
-def t_batch_near_budget() -> None:
-    """The capture stopgap near the writers' budget: a batch that does not fit whole is
-    taken record by record (only what does not fit is lost, as with per-record calls)."""
-    hist = Hist()
-    try:
-        pool, store = hist.pool, hist.store
-        hist.store.flush().result(10)
-        with pool._mem:
-            room = min(pool.budget - pool.queued, pool.line_max - store._queued)
-        fits = 3 * (1000 + store.RECORD_COST)
-        assert pool.reserve(store, room - fits)       # (the budget nearly used up)
-        try:
-            capture.hand_over(store, [(R.FROM_DEVICE, time.time_ns(), 0,
-                                       (b"%d" % i) * 1000, None) for i in range(1, 6)])
-        finally:
-            pool.release(store, room - fits)
-        hist.store.flush().result(10)
-        evs = hist.events()
-        kept = [e.data[:1] for e in evs if e.type == R.FROM_DEVICE]
-        gaps = [e for e in evs if e.type == R.GAP]
-        assert kept == [b"1", b"2", b"3"], kept
-        assert gaps and gaps[0].attrs.get("bytes") == 2000, [g.attrs for g in gaps]
-        print("capture stopgap: near the budget only what does not fit is lost  OK")
-    finally:
-        hist.close()
-
-
 def _gate_every(every_s: float):
     """RepeatGate.__init__ with its interval set (the runners make theirs with the
     limiter's)."""
@@ -796,7 +769,9 @@ def t_refusal_limit() -> None:
 
 # ---------------------------------------------------------------------------- Recorder
 def _shape(events) -> list:
-    return [(e.type, e.sid, e.payload if e.is_data else e.attrs, e.meta) for e in events]
+    """The records as written, without the steady time of the hand-over (mono_ns)."""
+    return [(e.type, e.sid, e.payload if e.is_data else
+             {k: v for k, v in e.attrs.items() if k != "mono_ns"}, e.meta) for e in events]
 
 
 def _script(line) -> None:
@@ -837,8 +812,8 @@ async def t_recorder() -> None:
         direct.close()
         batched.close()
 
-    # a store with data_batch() gets the batch whole; without the engine's queue items the
-    # records go one by one through the public API
+    # a store with data_batch() gets the batch whole; a stand-in without it gets the
+    # records one by one through the public API
     class BatchStore:
         def __init__(self):
             self.batches = []
@@ -854,17 +829,28 @@ async def t_recorder() -> None:
     rec.flush()
     assert [[(r[0], r[2], r[3], r[4]) for r in b] for b in Bare.store.batches] == \
         [[(R.TO_DEVICE, 1, b"a", None), (R.FROM_DEVICE, 1, b"b", {"unit": 1})]]
-    hist = Hist()
-    try:
-        with mock.patch.object(capture, "_ITEMS", [None]):
-            rec = capture.Recorder(hist.line)
-            rec.to_device(3, b"pub")
-            rec.pair("A>B", b"lic")
-            rec.flush()
-        assert [(e.type, e.sid, e.data) for e in hist.events() if e.is_data] == \
-            [(R.TO_DEVICE, 3, b"pub"), (R.PAIR, 0, b"lic")]
-    finally:
-        hist.close()
+    class Single:
+        def __init__(self):
+            self.calls = []
+
+        def to_device(self, sid, data, **meta):
+            self.calls.append(("to", sid, data, meta))
+
+        def from_device(self, data, sid=0, **meta):
+            self.calls.append(("from", sid, data, meta))
+
+        def pair(self, tag, data):
+            self.calls.append(("pair", tag, data))
+
+    class Plain:
+        store = Single()
+    rec = capture.Recorder(Plain())
+    rec.to_device(3, b"pub")
+    rec.from_device(b"x", 3, unit=2)
+    rec.pair("B>A", b"lic")
+    rec.flush()
+    assert Plain.store.calls == [("to", 3, b"pub", {}), ("from", 3, b"x", {"unit": 2}),
+                                 ("pair", "B>A", b"lic")], Plain.store.calls
     print("Recorder: the same records as direct calls, in order, times kept; tick, size, "
           "threads, data_batch  OK")
 
@@ -875,7 +861,6 @@ def main() -> int:
               t_late_store, t_refusal_summary, t_udp_many):
         asyncio.run(t())
     t_refusal_limit()
-    t_batch_near_budget()
     test_wired()
     print("\nPASS")
     return 0

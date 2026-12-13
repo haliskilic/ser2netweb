@@ -110,12 +110,10 @@ MODES = ("timed", "reply")
 CHUNK = 4096
 MB = 1024 * 1024
 # memory: the replays' indexes and timed caches on a node in all (a replay starts with at
-# least MEMORY_MIN of it free); the history is read on READ_THREADS threads of their own,
-# with READER_CACHE_BLOCKS decoded blocks per reader
+# least MEMORY_MIN of it free); the history is read on READ_THREADS threads of their own
 MEMORY_MAX = 64 * MB
 MEMORY_MIN = 1 * MB
 READ_THREADS = 2
-READER_CACHE_BLOCKS = 2
 # reply indexes are built one at a time on a thread of their own (the timed reads always
 # have theirs), each for at most BUILD_MAX_S and SCAN_MAX_BYTES of traffic (then it is
 # truncated), and stop when given up (a cancel flag looked at every CHECK_EVERY records)
@@ -341,9 +339,9 @@ class _Batch:
 
 
 def _reader(folder: str) -> HistoryReader:
-    reader = HistoryReader(folder)
-    reader.CACHE_BLOCKS = READER_CACHE_BLOCKS   # (this reader's own: a few decoded blocks)
-    return reader
+    """A reader of the line's folder (its decoded blocks share the process's bounded cache:
+    reader.CACHE_BYTES)."""
+    return HistoryReader(folder)
 
 
 class _Source:
@@ -1091,6 +1089,25 @@ class ReplayJob:
                 return "port taken by a mapping"
         return ""
 
+    def forget(self, why: str) -> None:
+        """Stop serving now (no await: from a callback before a clear): the port closed,
+        the clients let go, what it keeps in memory dropped; end(why) follows in a task."""
+        if self.state == "ended":
+            return
+        if self._server is not None:
+            self._server.close()
+        for c in list(self.clients):
+            c.abort()
+        self.index = None
+        self._next.clear()
+        self.manager.release(self._reserved)
+        self._reserved = 0
+        if self.source is not None:
+            self.source.drop()
+        with contextlib.suppress(RuntimeError):   # (no loop: the watch ends it)
+            asyncio.get_running_loop().create_task(self.end(why),
+                                                   name=f"replay-end:{self.id}")
+
     def _trimmed(self) -> bool:
         """Has the line's history dropped the start of what this replay plays (a smaller
         size, or the history going round)? What it keeps in memory must not outlive it."""
@@ -1401,16 +1418,19 @@ class ReplayManager:
         if history is not None and isinstance(getattr(history, "on_clear", None), list):
             history.on_clear.append(self.history_cleared)
 
-    async def history_cleared(self, key: str, why: str) -> None:
-        """A line's history is about to be cleared or deleted (HistoryManager.on_clear;
-        whatever deletes a line's history some other way calls it too): its replays end
-        (`why`: history cleared / history deleted), dropping what they keep in memory, and
-        an index being built for it is given up."""
+    def history_cleared(self, key: str, why: str) -> None:
+        """A line's history is about to be cleared or deleted (HistoryManager.on_clear,
+        `why` "cleared" | "deleted"; whatever deletes a line's history some other way calls
+        it too): at once, its replays stop serving (port closed, clients let go, their
+        caches and indexes dropped) and an index being built for it is given up; each job
+        then ends ("history cleared" / "history deleted") in a task of its own."""
+        reason = {"cleared": "history cleared", "deleted": "history deleted"}.get(why, why)
         for cancel, line in list(self._builds.items()):
             if line == key:
                 cancel.set()
-        await asyncio.gather(*(j.end(why) for j in self.running() if j.spec.key == key),
-                             return_exceptions=True)
+        for job in self.running():
+            if job.spec.key == key:
+                job.forget(reason)
 
     def log(self, msg: str) -> None:
         self.state.log(f"replay: {msg}")
