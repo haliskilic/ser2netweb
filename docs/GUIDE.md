@@ -1133,6 +1133,7 @@ feature):
 | `SER2NETWEB_WINDOWS_LOOP=proactor`, `SER2NETWEB_WINDOWS_SERIAL=pyserial` | Windows: the event loop, the serial port class |
 | `SER2NETWEB_LIB_OVERRIDE` | a folder whose Python modules load before the bundled ones (ldap3, LGPL) |
 | `SER2NETWEB_SOURCE_URL` | the footer's source code link, for a modified copy |
+| `SER2NETWEB_ARCHIVE_FOLDERS` | the folders a folder archive destination may use (`:`-separated, on Windows `;`; see *Archive destinations*) |
 
 Up to 2.9.x their names began with `SER2NET_` (`SER2NET_BIND_IP` and so on). The old names
 still work, so compose files, units and scripts that use them need no change; when both
@@ -1484,6 +1485,7 @@ account that is merely named so shows its own `auth`.
 | `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
 | `job-start`, `job-end` | a console command, sequence, file transfer or bootloader environment job began or ended, in its session (`job`, `job_kind`, `title`; the end: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
 | `hold-start`, `hold-end` | a job took the port for itself or let it go; the end says what the other writers sent meanwhile and lost (`discarded`: bytes; `sources`: by whom, with bytes, BREAKs, setting changes, messages) |
+| `content-match`, `content-rule-off` | a content alert's rule matched (since 3.6.1), at the time of the traffic it matched: `rule` (its name, else its pattern shortened), `rule_index` (from 0), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; on a serial-to-serial bridge `from_device` is what port A sent); no excerpt, since viewers see line events. At most 10 per rule in 10 s of traffic; what a rule had more is recorded when its 10 s are over (`why`: `held back`, `held`), and at most 60 a minute per line (then one `held back` with `held` when the minute is over); a rule switched off (`reason`) — see [Content alerts](#content-alerts) |
 
 The events of a change of the configuration are written once config.json has the change: a
 deletion or a save that fails records nothing. Saving a deletion as default records nothing
@@ -1817,7 +1819,10 @@ A mapping can watch its own traffic for a text, a regular expression or hex byte
 mapping form's **Content alerts** (up to 20 rules; the REST API's `options.content_rules`).
 A match is written to the mapping's log (and `all.log`) and sent as the notification
 **Traffic content matched** (`content_match`) with a short excerpt, when that event is ticked
-in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#can-buses)).
+in Settings → *Notifications*. Since 3.6.1 each match is also a `content-match` event in the
+line's traffic history, at the time of the traffic it matched (the rule and the direction, no
+excerpt: at most 10 per rule in 10 s; see the line events in [Traffic history of serial
+and network lines](#traffic-history-of-serial-and-network-lines)). CAN buses have their own alerts ([CAN buses](#can-buses)).
 
 - **A rule:** a name (blank: the notification names it by its pattern), the match type —
   **Text** (the text as it is, letter case counts), **Regular expression** (Python syntax;
@@ -2474,6 +2479,16 @@ download refused for another reason. An events page holds and answers about 8 MB
 not make the history cover less time); a download writes it first at most once in 5
 seconds per line, so a file reaches to the last few seconds.
 
+All the history's heavy work shares one CPU budget (since 3.6.1): pages, searches,
+downloads, chain checks, archive files, other nodes' calls and replays. Where Python has
+its global lock (the GIL, every usual build) one of them works at a time; the kinds take
+turns by how long each held the budget, so many downloads never starve a search or a
+replay, and each gives way while the event loop that runs the bridges and the web UI is
+late. In the tests, a combined load of exports, searches, archive rounds, cluster reads and
+a replay next to 12 recording lines kept `/healthz` at about 60 ms (median) instead of
+0.3–0.4 s, and the bridges kept up. Bulk work still shares the processor with the bridges: on a
+small board, large downloads take longer while the lines are busy.
+
 ### Who sees what
 
 | | viewer | operator | admin |
@@ -2563,6 +2578,27 @@ circular store keeps it, and off this node. Each destination:
 | S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen. Each file goes in a single PUT (no multipart upload): the store's limit for one PUT (5 GB on AWS S3) is the largest file |
 
 A kind whose package is missing is listed as unavailable, with the command that installs it.
+
+**Which folders a folder destination may use** (since 3.6.1): by default any folder the
+account can write. Whoever runs the machine can narrow that to a list of folders (and what
+is inside them), in `config.json` or in the environment, never from the web UI or the REST
+API, so an admin of the web UI can't point the archive at the system's own folders:
+
+```json
+"history": {"archive": {"allowed_folders": ["/mnt/archive", "/srv/s2n"], "destinations": []}}
+```
+
+or `SER2NETWEB_ARCHIVE_FOLDERS=/mnt/archive:/srv/s2n` (on Windows separated by `;`:
+`D:\archive;\\nas\share\s2n`), which wins over `config.json` when it is set and not
+empty. A folder is compared with the list once both are resolved: symbolic links and Windows
+junctions followed, `..` taken out, on Windows without the letter case, `/` or `\`, and the
+`\\?\` / `\\?\UNC\` prefixes (a share as `\\server\share\…`). A destination outside them
+is refused when it is saved or tested, with the reason and the list; one already saved
+that a change of the list (or a link that now leads elsewhere) puts outside fails its next
+round with the same reason, and its files are never written there. An entry that is no
+full path is left out, with a note in the log; a list with no entry left allows no folder.
+The setting stays as it is when the web UI saves archive destinations and when a
+configuration backup is restored.
 
 - **Files:** one format for serial and network lines (text, CSV, JSON Lines, pcapng, raw
   archive) and one for CAN buses (candump, ASC, TRC, BLF, or the same ones), gzip (not for the

@@ -5,6 +5,32 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+### Added
+- **Content alerts in the traffic history** (#227). Each match of a mapping's content rule
+  is now also a `content-match` event in the line's history, at the time of the traffic it
+  matched: the rule, its place, the kind of match and the direction, no excerpt (viewers see
+  line events). At most 10 per rule in 10 s of traffic (what a rule had more is recorded
+  as `held back` when its 10 s are over) and 60 a minute per line; a rule switched off is a
+  `content-rule-off` event. They are in the History tab, its filters and every download.
+- **An allow list for folder archive destinations** (#228). `history.archive.allowed_folders`
+  in `config.json`, or `SER2NETWEB_ARCHIVE_FOLDERS` (folders separated by `:`, on Windows
+  `;`; it wins when set), names the folders a folder destination may write into, and what
+  is inside them. Paths are compared resolved (symbolic links, junctions, `..`, letter case
+  on Windows, `\\?\` and UNC paths). Neither the web UI nor the REST API changes it; a
+  destination outside it is refused when it is saved or tested, and a round of one that a
+  change of the list left outside fails, each with the reason. Without it any folder is
+  taken, as in 3.6.0.
+
+### Fixed
+- **Heavy traffic-history work no longer slows the bridges and the web UI** (#226). Downloads,
+  searches and other reads, archive files, other nodes' calls and replays share one CPU
+  budget: one of them at a time where Python has the GIL, taking turns by how long each
+  kind held it, and each gives way while the event loop is late. In the review's combined
+  load (12 recording lines, archive rounds, downloads, searches, cluster reads and a replay at
+  once) `/healthz` answered in a median of about 60 ms (at most about 110 ms) instead of
+  260–400 ms (at most 670–860 ms), the bridges kept up with their clients again, and
+  searches, cluster reads and the replay got two to five times more done (JSON Lines
+  downloads and archive files, which share the turns of their kinds, less).
 
 ## [3.6.0] — 2026-12-14
 **Traffic history.** Every mapping and CAN bus now keeps a circular history of who connected,
