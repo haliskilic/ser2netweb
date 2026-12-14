@@ -96,6 +96,9 @@ def test_adopted():
             pending = install.read_pending(tmp)
             assert pending["id"] == request["id"] and pending["to"] == PATCH
             assert pending["installer"] == install.LINUX_SYSTEMD
+            # (the file is written in a thread, the line logged once that is back)
+            await until(lambda: any("noted in pending.json" in x for x in st.lines),
+                        what="the snapshot's line")
             await asyncio.sleep(service.FOLLOW_S * 3)
             assert len([x for x in st.lines if "noted in pending.json" in x]) == 1, st.lines
             assert len([x for x in st.lines if "handed over by another process" in x]) == 1
