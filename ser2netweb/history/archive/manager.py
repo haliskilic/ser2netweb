@@ -69,7 +69,9 @@ on. A pending retry is kept in archive.json: it goes on after a restart. A line 
 while the line is within two segments of its size sends archive_behind (once until it is
 caught up). Records the line dropped before they were sent are said in the next file's
 .sha256 (and in a text file's first lines), counted, logged, and written to the line's
-history as a GAP record.
+history as a GAP record. The count, and up to which record of each line it went, is kept in
+data/history/archive-missed.json (written atomically): a restart neither counts nor says the
+same records again.
 
 Each file goes to the name the destination's template gives (template.py; always ending in
 the format's extension; "-2", "-3" when it is taken), under a temporary name first where
@@ -104,6 +106,7 @@ from .protocols import (HostKeyUnknown, NameTaken, UploadError, describe, load_p
                         open_destination, reason, unavailable)
 
 STATE_FILE = "archive.json"        # data/history/archive.json: the watermarks, the status
+MISSED_FILE = "archive-missed.json"   # ... and next to it what was counted dropped
 TMP_DIR = ".archive-tmp"           # data/history/.archive-tmp: the files being made
 CHECK_S = 15.0                     # how often the triggers are looked at
 TRIGGER = 0.5                      # of a line's size not sent yet: upload now
@@ -783,6 +786,7 @@ class ArchiveManager(_Changes):
         self.state = state
         self.folder = os.path.join(state.data_dir, "history")
         self.path = os.path.join(self.folder, STATE_FILE)
+        self.missed_path = os.path.join(self.folder, MISSED_FILE)
         self.tmp = os.path.join(self.folder, TMP_DIR)
         self._marks: dict[str, dict[str, Any]] = {}
         self._status: dict[str, dict[str, Any]] = {}
@@ -793,6 +797,7 @@ class ArchiveManager(_Changes):
         self._dropped_seen: dict[tuple[str, str], int] = {}    # (dest, line) -> first record
         self._missed_upto: dict[tuple[str, str], int] = {}     # ... the last one counted
         self._dropped_said: dict[tuple[str, str], dict[str, Any]] = {}
+        self._missed_changed = False   # (seen, upto and the counts: archive-missed.json)
         self._reserved: dict[str, int] = {}    # dest id -> the bytes its file may take
         self._reserved_lock = threading.Lock()
         self._cancel = threading.Event()       # set at close(): copy loops stop
@@ -880,12 +885,64 @@ class ArchiveManager(_Changes):
                     cur["line_errors"][key] = {"failures": n,
                                                "error": str(entry.get("error") or ""),
                                                "retry_at": mono + wait, "next_try": now + wait}
+        self._load_missed()
         self._loaded = True
         try:   # (what a stop left half made)
             for name in os.listdir(self.tmp):
                 os.remove(os.path.join(self.tmp, name))
         except OSError:
             pass
+
+    def _load_missed(self) -> None:
+        """archive-missed.json: each destination's count of records dropped before it got
+        them, and per line the newest of them counted and the oldest record seen then
+        (_count_missed, _note_behind). Blocking."""
+        try:
+            with open(self.missed_path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            self.state.log(f"history archive: {self.missed_path} can't be read ({e}): the "
+                           "count of records dropped before they were sent starts again")
+            return
+        dests = doc.get("destinations") if isinstance(doc, dict) else None
+        for dest_id, d in (dests.items() if isinstance(dests, dict) else []):
+            if not isinstance(d, dict):
+                continue
+            try:
+                missed = int(d.get("missed") or 0)
+                upto = {str(k): int(v) for k, v in (d.get("upto") or {}).items()}
+                seen = {str(k): int(v) for k, v in (d.get("seen") or {}).items()}
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if missed > 0:
+                self._st(dest_id)["missed"] = missed
+            self._missed_upto.update({(dest_id, k): v for k, v in upto.items()})
+            self._dropped_seen.update({(dest_id, k): v for k, v in seen.items()})
+
+    def _dump_missed(self) -> str:
+        doc: dict[str, Any] = {}
+        for dest_id in sorted({k[0] for k in (*self._missed_upto, *self._dropped_seen)}
+                              | {k for k, v in self._status.items() if v.get("missed")}):
+            doc[dest_id] = {
+                "missed": int((self._status.get(dest_id) or {}).get("missed") or 0),
+                "upto": {k: v for (d, k), v in self._missed_upto.items() if d == dest_id},
+                "seen": {k: v for (d, k), v in self._dropped_seen.items() if d == dest_id}}
+        return json.dumps({"destinations": doc}, indent=1, sort_keys=True)
+
+    async def _save_missed(self) -> None:
+        """archive-missed.json, when what it holds changed."""
+        if not self._missed_changed:
+            return
+        async with self._save_lock:
+            self._missed_changed = False
+            text = self._dump_missed()
+            try:
+                await self._in("check", self._write, text, self.missed_path)
+            except OSError as e:
+                self._missed_changed = True   # (tried again with the next change)
+                self.state.log(f"history archive: {self.missed_path} can't be written: {e}")
 
     def _dump(self) -> str:
         doc: dict[str, Any] = {"destinations": {}, "backup": self._backup_no}
@@ -905,7 +962,8 @@ class ArchiveManager(_Changes):
                                 for k, e in (st.get("line_errors") or {}).items()}}}
         return json.dumps(doc, indent=1, sort_keys=True)
 
-    def _write(self, text: str) -> None:
+    def _write(self, text: str, path: str = "") -> None:
+        """`text` as archive.json (or `path` next to it), atomically. Blocking."""
         os.makedirs(self.folder, mode=0o700, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.folder, prefix=".archive.", suffix=".tmp")
         try:
@@ -913,7 +971,7 @@ class ArchiveManager(_Changes):
                 fh.write(text)
                 fh.flush()
                 os.fsync(fh.fileno())
-            os.replace(tmp, self.path)
+            os.replace(tmp, path or self.path)
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -934,6 +992,7 @@ class ArchiveManager(_Changes):
                 await self._in("check", self._write, text)
             except OSError as e:
                 self.state.log(f"history archive: {self.path} can't be written: {e}")
+        await self._save_missed()
 
     # ---------------------------------------------------------------- config
     @property
@@ -962,6 +1021,10 @@ class ArchiveManager(_Changes):
             self._seen_seq.pop(k, None)
         for k in [k for k in self._behind if k[0] == dest_id]:
             self._behind.pop(k, None)
+        for held in (self._missed_upto, self._dropped_seen, self._dropped_said):
+            for k in [k for k in held if k[0] == dest_id]:
+                held.pop(k, None)
+        self._missed_changed = True
         task = self._workers.pop(dest_id, None)
         if task is not None:
             task.cancel()
@@ -1011,7 +1074,8 @@ class ArchiveManager(_Changes):
         """What a destination did last (for the page, the REST API and the metrics): state
         (idle | uploading | ok | partial | failing | host-key | unavailable | off), last_ok
         / last_try (unix time), error, failures (in a row), next_try / next_due (unix
-        time), files / bytes / missed / restarts (since the start), last_file, unsent
+        time), files / bytes / restarts (since the start), missed (kept over a restart:
+        archive-missed.json), last_file, unsent
         ({line: bytes}), behind ([line keys]), line_errors ({line: why}), line_next_try
         ({line: unix time}: a failing line's own back-off), host_key ({key, fingerprint,
         changed} of an SFTP server whose key waits for an admin)."""
@@ -1077,6 +1141,7 @@ class ArchiveManager(_Changes):
             info = measured.get(dest.id) or {}
             st["unsent"] = {k: v["unsent"] for k, v in info.items()}
             self._note_behind(dest, info)
+            await self._save_missed()
             if dest.id in self._workers:
                 continue
             reasons = []
@@ -1214,6 +1279,7 @@ class ArchiveManager(_Changes):
                 # line's limit, the disk's floor): counted and said now, not only in the
                 # next file (which a full disk may keep from being made)
                 self._dropped_seen[(dest.id, key)] = v["first"]
+                self._missed_changed = True
                 self._count_missed(dest, key, v["first"] - v["dropped"] + 1, v["first"])
                 holder = self._dropped_said.setdefault((dest.id, key), {})
                 if self._time_to_say(holder, FAILING_AFTER):
@@ -1725,6 +1791,7 @@ class ArchiveManager(_Changes):
         if new <= 0:
             return 0
         self._missed_upto[(dest.id, key)] = last
+        self._missed_changed = True
         st = self._st(dest.id)
         st["missed"] = int(st.get("missed") or 0) + new
         return new
@@ -1751,6 +1818,8 @@ class ArchiveManager(_Changes):
         st = self._st(dest.id)
         st["restarts"] = int(st.get("restarts") or 0) + 1
         self._missed_upto.pop((dest.id, key), None)   # (its record numbers begin again)
+        self._dropped_seen.pop((dest.id, key), None)
+        self._missed_changed = True
         self.state.log(f"WARNING: history archive {dest.name}: the history of {label} ({key}) "
                        f"began again (record {newest_no(infos)} is its newest, this "
                        f"destination had up to {(mark or {}).get('no')} of the one before): it "

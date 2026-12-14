@@ -715,6 +715,55 @@ def test_half_trigger_behind_and_missed():
           "archive_behind once; dropped: said in the next file, counted, a GAP record  OK")
 
 
+def test_missed_kept_over_a_restart():
+    """3.6.1: the count of records a line dropped before a destination got them, and how
+    far it went, are kept in archive-missed.json: a restart neither counts nor says the
+    same records again (nor does the next file's round)."""
+    with App(config(history={"default_mb": 100, "lines": {MKEY: {"mb": 1}}})) as a:
+        _start(a)
+        notes = _Notes()
+        a.state.notifier = notes
+        _traffic(a, MKEY, 200, size=60)
+        dest = _add(a, lines=[MKEY], format="text", schedule="daily")
+        arch = a.state.archive
+        assert a.loop.run_until_complete(arch.round(dest.id))
+        _traffic(a, MKEY, 20000, size=80, seed=4)   # (its oldest unsent records go)
+
+        def dropped_said():
+            return [n for n in notes.sent if n[0] == "archive_behind" and "dropped" in n[3]]
+
+        async def no_round(dest_id, reasons):
+            arch._workers.pop(dest_id, None)
+
+        arch._run = no_round
+        a.loop.run_until_complete(arch._check({dest.id: float("inf")}, False))
+        missed = arch.status(dest.id)["missed"]
+        assert missed > 0 and len(dropped_said()) == 1, (arch.status(dest.id), notes.sent)
+        with open(arch.missed_path, encoding="utf-8") as fh:
+            kept = json.load(fh)["destinations"][dest.id]
+        assert kept["missed"] == missed and MKEY in kept["upto"] and MKEY in kept["seen"], kept
+        a.loop.run_until_complete(arch.close())
+        fresh = am.ArchiveManager(a.state)
+        a.state.archive = fresh
+        a.loop.run_until_complete(fresh._in("check", fresh._load))
+        assert fresh.status(dest.id)["missed"] == missed, "kept over the restart"
+        fresh._run = no_round
+        a.loop.run_until_complete(fresh._check({dest.id: float("inf")}, False))
+        assert fresh.status(dest.id)["missed"] == missed, "not counted again"
+        assert len(dropped_said()) == 1, "nor said again"
+        del fresh._run
+        assert a.loop.run_until_complete(fresh.round(dest.id))
+        assert fresh.status(dest.id)["missed"] == missed, "nor by the next file's round"
+        # a deleted destination's count goes with it
+        fresh.forget(dest.id)
+        a.loop.run_until_complete(fresh._save_missed())
+        with open(fresh.missed_path, encoding="utf-8") as fh:
+            assert dest.id not in json.load(fh)["destinations"]
+        _stop(a)
+    print("records dropped before they were sent: counted and said once, also over a "
+          "restart (archive-missed.json)  OK")
+
+
 def test_command_help():
     """3.6.1: `ser2netweb --help` names the history and backup decrypt commands, and their
     own --help works."""
@@ -2268,6 +2317,7 @@ if __name__ == "__main__":
     test_formats_and_can()
     test_raw_format()
     test_half_trigger_behind_and_missed()
+    test_missed_kept_over_a_restart()
     test_command_help()
     test_failing_and_backoff()
     test_backup()
