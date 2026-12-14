@@ -1338,6 +1338,98 @@ def test_watcher():
     asyncio.run(loop_share())
 
 
+async def history_records(folder: str):
+    """#227: the traffic history records each match through the hook (content-match: the
+    rule, its place, the kind of match, the direction, at the time of its traffic, no
+    excerpt), a rule's matches held back by the hook (held back, held), a rule switched
+    off, and at most PER_MINUTE a minute per line (the rest said when the minute is over);
+    in the events and in the downloads."""
+    from ser2netweb.history import export as hx
+    from ser2netweb.history.capture import ContentRecorder
+    from ser2netweb.history.reader import HistoryReader
+    from ser2netweb.history.store import HistoryStore
+
+    m = mapping([{"name": "Err", "pattern": "ERR", "min_interval_s": 3600},
+                 {"match": "hex", "pattern": "1B 5B", "direction": "to_device",
+                  "min_interval_s": 3600}], id="cw0000000027")
+    key = f"m-{m.id}"
+    st = FakeState([m])
+    store = HistoryStore(os.path.join(folder, key), key, limit=8 * 1024 * 1024, label="x",
+                         kind="mapping")
+
+    class Line:   # (what line_of() gives for the mapping: its store's events)
+        def event(self, what, user="", sid=0, **details):
+            store.event(what, user, sid, **details)
+    st.history = SimpleNamespace(line=lambda k: Line())
+    rec = ContentRecorder(st)
+    rec.PER_MINUTE, rec.EVERY_S = 4, 0.5
+    cw = ContentWatch(st)
+    cw.add_recorder(rec)
+    await cw.start()
+    try:
+        runner = st.runners[m.id]
+        sent = time.time_ns()
+        runner.send(FROM_DEVICE, b"ERR 1 secret-excerpt\n")
+        runner.send(TO_DEVICE, b"\x1b[0m")
+        assert await until(lambda: rec._lines.get(m.id, [0, 0])[1] == 2), rec._lines
+        for i in range(5):   # (3 over the line's 4 a minute: held back, said at its end)
+            runner.send(FROM_DEVICE, f"ERR {i + 2}\n".encode())
+        assert await until(lambda: rec._lines[m.id][2] == 3), rec._lines
+        assert await until(lambda: rec._lines[m.id][2] == 0, 3), rec._lines
+        now = time.time_ns()
+        rec(contentwatch.ContentSuppressed(m.id, m.name, 0, "Err", "text", "ERR",
+                                           "from_device", now - 10**10, now, 15, ""))
+        rec(ContentRuleOff(m.id, m.name, 1, "1B 5B", "hex", "1B 5B", "to_device", now,
+                           "too slow", ""))
+    finally:
+        await cw.stop()
+    store.close()
+    r = HistoryReader(os.path.join(folder, key), folder=True)
+    evs = [e for e in r.iter_events(types=["line_event"])]
+    got = [(e.attrs["what"], e.attrs.get("rule"), e.attrs.get("direction"), e.attrs.get("held"))
+           for e in evs]
+    assert got[:2] == [("content-match", "Err", "from_device", None),
+                       ("content-match", "1B 5B", "to_device", None)], got
+    first = evs[0].attrs
+    assert first["rule_index"] == 0 and first["match"] == "text" and \
+        "excerpt" not in first and "secret" not in json.dumps(first), first
+    assert sent <= evs[0].ts <= time.time_ns(), "at the time of its traffic"
+    assert evs[1].attrs["match"] == "hex" and evs[1].attrs["rule_index"] == 1, evs[1].attrs
+    assert [g[0] for g in got[2:4]] == ["content-match", "content-match"], got
+    assert ("content-match", None, None, 3) in got, got   # (the line's cap, said once)
+    held = [e.attrs for e in evs if e.attrs.get("held") == 15]
+    assert held and held[0]["why"] == "held back" and held[0]["rule"] == "Err", got
+    off = [e.attrs for e in evs if e.attrs["what"] == "content-rule-off"]
+    assert off and off[0]["reason"] == "too slow" and off[0]["rule_index"] == 1, got
+    viewer = evs[0].to_dict(content=False)
+    assert viewer["attrs"]["what"] == "content-match", viewer   # (viewers see events)
+    text = b"".join(hx.iter_export(r, "text", key=key, label="x")).decode()
+    assert text.count("content-match") == len([g for g in got if g[0] == "content-match"]), text
+    assert "secret" not in text, text
+    jsonl = b"".join(hx.iter_export(r, "jsonl", key=key, label="x")).decode()
+    assert '"content-rule-off"' in jsonl, jsonl[-500:]
+    r.close()
+
+
+def test_history_record():
+    import shutil
+    folder = tempfile.mkdtemp(prefix="s2n_content_history_")
+    try:
+        asyncio.run(history_records(folder))
+        # AppState hands every match to the traffic history
+        from ser2netweb.history.capture import ContentRecorder
+        store = ConfigStore(os.path.join(folder, "config.json"))
+        cfg = AppConfig.from_dict({})
+        store.save(cfg)
+        state = AppState(store, cfg)
+        assert any(isinstance(r, ContentRecorder) for r in state.content._recorders)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print("#227 history: each match a content-match event (rule, direction, time; no excerpt), "
+          "what was held back, a rule switched off, at most a line's share a minute; in the "
+          "events and the downloads; AppState records them  OK")
+
+
 # what a test process for regular expressions does instead of searching
 TEST_WORKERS = """import os, sys, time
 def _ready():
@@ -2107,6 +2199,7 @@ def main():
     test_probe()
     test_config()
     test_watcher()
+    test_history_record()
     test_frozen_worker_entry()
     test_worker_verdicts()
     test_strike_scope()

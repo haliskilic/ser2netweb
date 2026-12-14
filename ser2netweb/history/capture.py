@@ -30,7 +30,7 @@ serial-settings-restored, break, kick, refused, write-refused (also why "held": 
 while a job holds the port), live-change (also via "change-history": changes.restore),
 start, stop, restart, save-default, revert, capture-start, capture-end, replay-start,
 replay-client, replay-end, job-start, job-end, hold-start, hold-end (sequences/port.py,
-sequences/jobs.py). The engine writes
+sequences/jobs.py), content-match, content-rule-off (ContentRecorder). The engine writes
 history-limit, history-off, history-on, history-cleared itself.
 
 For the engine: NULL_LINE (what a runner records into when it has no line), RepeatGate (at
@@ -515,6 +515,92 @@ class RefusalLimiter:
             timer.cancel()
 
 
+class ContentRecorder:
+    """The content rules' matches in the mapping's traffic history (#227): the recorder
+    ContentWatch.add_recorder (contentwatch.py) hands every match to, in the event loop,
+    at most contentwatch.HISTORY_MAX per rule per HISTORY_WINDOW_S of traffic time.
+
+      content-match     a match, at the time of the traffic it was found in: rule (its
+                        name, else its pattern shortened, as the notifications name it),
+                        rule_index (its place in the mapping's rules, from 0), match (text |
+                        regex | hex), direction (from_device | to_device; on a serial-to-
+                        serial bridge from_device is what port A sent). No excerpt: viewers
+                        see the line events.
+                        why "held back", held: the matches of the rule over that limit in
+                        its window (direction: the rule's, also both), or (no rule) the
+                        line's over PER_MINUTE
+      content-rule-off  a rule switched off, with its reason
+
+    The line's content events: at most PER_MINUTE a minute; past that they are counted and
+    one content-match "held back" says how many when the minute is over."""
+
+    PER_MINUTE = 60
+    EVERY_S = 60.0
+
+    def __init__(self, state: Any) -> None:
+        self.state = state
+        # mapping id -> [window start (monotonic), recorded in it, held back, timer]
+        self._lines: dict[str, list] = {}
+
+    def __call__(self, rec: Any) -> None:
+        details: dict[str, Any] = {"rule": rec.rule, "rule_index": rec.rule_index,
+                                   "match": rec.match, "direction": rec.direction}
+        if hasattr(rec, "reason"):   # (ContentRuleOff: once per switch-off, never held)
+            self._record(rec.mapping_id, "content-rule-off", rec.time_ns,
+                         reason=rec.reason, **details)
+            return
+        held = getattr(rec, "suppressed", None)   # (ContentSuppressed)
+        if not self._take(rec.mapping_id, 1 if held is None else held):
+            return
+        if held is None:
+            self._record(rec.mapping_id, "content-match", rec.time_ns, **details)
+        else:
+            self._record(rec.mapping_id, "content-match", rec.until_ns, why="held back",
+                         held=held, **details)
+
+    def _take(self, mapping_id: str, count: int) -> bool:
+        """May one more be recorded on the line (else `count` more are held back)?"""
+        now = time.monotonic()
+        entry = self._lines.get(mapping_id)
+        if entry is None or now - entry[0] >= self.EVERY_S:
+            if entry is not None and entry[3] is not None:
+                entry[3].cancel()
+                self._say(mapping_id, entry)
+            entry = self._lines[mapping_id] = [now, 0, 0, None]
+            if len(self._lines) > 1:   # (lines whose minute is over: forgotten)
+                for k in [k for k, e in self._lines.items()
+                          if now - e[0] >= self.EVERY_S and e[3] is None]:
+                    del self._lines[k]
+        if entry[1] < self.PER_MINUTE:
+            entry[1] += 1
+            return True
+        entry[2] += count
+        if entry[3] is None:
+            loop = asyncio_running_loop()
+            if loop is not None:
+                entry[3] = loop.call_later(max(0.0, entry[0] + self.EVERY_S - now) + 0.01,
+                                           self._said, mapping_id, entry)
+        return False
+
+    def _said(self, mapping_id: str, entry: list) -> None:
+        entry[3] = None
+        self._say(mapping_id, entry)
+
+    def _say(self, mapping_id: str, entry: list) -> None:
+        """What the line's cap held back, recorded (once)."""
+        held, entry[2] = entry[2], 0
+        if held:
+            self._record(mapping_id, "content-match", None, why="held back", held=held)
+
+    def _record(self, mapping_id: str, what: str, ts: Optional[int], **details: Any) -> None:
+        try:
+            record_event(self.state, f"m-{mapping_id}", what, ts=ts, **details)
+        except Exception as e:  # (never a reason for the content rules to fail)
+            log = getattr(self.state, "log", None)
+            if log is not None:
+                log(f"history: a content match was not recorded: {e!r}")
+
+
 class MappingLines:
     """The supervisor's view of the mappings' lines (engine/supervisor.py): line(mapping
     id) is the runner's Line handle (HistoryManager.line: the same for the life of the
@@ -548,6 +634,6 @@ class MappingLines:
             pass
 
 
-__all__ = ["NULL_LINE", "Actor", "MappingLines", "NullLine", "Recorder", "RefusalLimiter",
+__all__ = ["NULL_LINE", "Actor", "ContentRecorder", "MappingLines", "NullLine", "Recorder", "RefusalLimiter",
            "RepeatGate", "Session", "actor_fields", "bus_event", "hand_over", "line_of",
            "mapping_event", "peer_user", "record_event"]
