@@ -170,6 +170,9 @@ class BootenvCalls:
         if problem:
             out["problem"] = problem
         out["used_by"] = sect.users_of(self._section(), name)
+        # (their names, for the page; a mapping that is gone keeps its id)
+        out["used_by_names"] = [m.name if (m := self.state.config.get_mapping(mid)) else mid
+                                for mid in out["used_by"]]
         return out
 
     async def profiles_list(self, request: Request, who: Who) -> Response:
@@ -192,6 +195,7 @@ class BootenvCalls:
         body.pop("name", None)
         body.pop("problem", None)
         body.pop("used_by", None)
+        body.pop("used_by_names", None)
         sid = body.pop("from_snapshot", None)
         if sid is not None:
             snap = await self._snapshot(str(sid))
@@ -1205,9 +1209,12 @@ def openapi_schemas() -> dict[str, Any]:
             "queue and never timed out there, whatever happens after the off went out, made "
             "from the profile as it is then, and retried in the background until it is "
             "answered or an admin cancels it (POST / DELETE .../bootenv/power-on). "
-            "On POST also `text` (an environment's text instead of vars) or `from_snapshot`.",
+            "On POST also `text` (an environment's text instead of vars) or `from_snapshot`. "
+            "Read only: `problem`, `used_by` (the ids of the mappings whose default "
+            "environment it is) and `used_by_names` (their names, in the same order).",
             name=s, type={"type": "string", "enum": ["uboot", "custom"]}, description=s,
-            vars=o, params=a, options=o, custom=o, credentials=o, problem=s, used_by=a),
+            vars=o, params=a, options=o, custom=o, credentials=o, problem=s, used_by=a,
+            used_by_names=a),
         "BootenvProfiles": obj("The profiles", profiles={"type": "array", "items": {
             "$ref": "#/components/schemas/BootenvProfile"}}, may_edit=b, admin=b),
         "BootenvSnapshot": obj(

@@ -599,6 +599,52 @@ def test_actor_shown(a, sessions):
           "next to the user name (a lookalike name told apart)  OK")
 
 
+def test_texts_in_the_pages_language(a, sessions):
+    """3.6.1: the History tab's calls answer in the page's language (the REST API stays
+    English); the download formats are titled in it; a delete the system refuses says what
+    failed, its text (and path) in the log only."""
+    K = data.MAPPING_KEY
+    tr = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
+                                     "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
+    op, view = sessions["op"] + "; ser2net_lang=tr", sessions["view"] + "; ser2net_lang=tr"
+    for query, text in (("session=x", tr["{0} is a whole number, not {1}"].format("session",
+                                                                                 "'x'")),
+                        ("qhex=zz", tr["qhex is bytes in hexadecimal (01 A2 ff), not {0}"]
+                         .format("'zz'"))):
+        st, doc, _ = ui(a, op, "GET", f"/api/history/{K}/events?{query}")
+        assert st == 400 and doc["detail"] == text, (query, st, doc)
+    st, doc, _ = ui(a, op, "GET", f"/api/history/{data.BUS_KEY}/events?can_id=xyz")
+    assert st == 400 and doc["detail"].startswith("can_id onaltılık"), doc
+    st, doc, _ = api(a, "GET", f"/api/v1/history/{K}/events?session=x", TOKENS["operator"])
+    assert st == 400 and doc["detail"] == "session is a whole number, not 'x'", doc
+    st, doc, _ = ui(a, view, "GET", f"/api/history/{K}/events?q=abc")
+    assert st == 403 and doc["detail"] == tr[
+        "the traffic itself (bytes, frames, a search in them, a download that holds them) is "
+        "for operators and admins"], doc
+    st, page, _ = ui(a, op, "GET", f"/api/mappings/{data.MAPPING_ID}/history")
+    assert f'value="text">{tr["Text (trace format)"]}</option>' in page, "the formats"
+    assert f'value="raw">{tr["Raw archive (.zip)"]}</option>' in page
+    st, doc, _ = api(a, "GET", "/api/v1/history/archive", TOKENS["admin"])
+    assert {"name": "raw", "title": "Raw archive (.zip)"} in doc["formats"]["mapping"], doc
+    # a delete the system refuses: what failed, not the system's text with its path
+    real = a.state.history.delete
+
+    async def refused(key, **_kw):
+        raise PermissionError(13, "Permission denied", "/srv/secret-place/m-x/00000001.s2h")
+
+    a.state.history.delete = refused
+    try:
+        st, doc, _ = ui(a, sessions["admin"] + "; ser2net_lang=tr", "DELETE",
+                        f"/api/history/{GONE}")
+    finally:
+        a.state.history.delete = real
+    assert st == 409 and doc["error"] == "conflict" and "secret-place" not in doc["detail"], doc
+    assert doc["detail"].startswith("Bu trafik geçmişinin dosyaları"), doc
+    assert any("secret-place" in line and GONE in line for line in a.lines), "in the log"
+    print("the History tab's answers in the page's language (REST English), the formats "
+          "titled in it, a refused delete without the system's text  OK")
+
+
 def test_openapi(a):
     st, spec, _ = api(a, "GET", "/api/v1/openapi.json")
     paths = spec["paths"]
@@ -622,5 +668,6 @@ if __name__ == "__main__":
         test_metrics_and_notifications(a)
         test_settings_and_deletion(a, sessions)
         test_actor_shown(a, sessions)
+        test_texts_in_the_pages_language(a, sessions)
         test_openapi(a)
     print("\nPASS: the traffic history in the web layer")

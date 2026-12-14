@@ -5,13 +5,14 @@ the session and X-CSRF-Token), and the same calls in the REST API (/api/v1/histo
 
 Admins only. A destination sends the history off this host and holds credentials, so
 everything that changes or uses one (add, change, delete, confirm an SFTP host key, the
-backup passphrase, Test connection, Upload now) is an admin's web session's only: in the
+backup passphrase, Test connection, Upload now, acknowledging the records dropped before
+they were sent) is an admin's web session's only: in the
 REST API those calls answer 403 to every token, an admin's own access token too (as the
 history's sizes and deletions). Reading the destinations and their status (secrets
 REDACTED) and the preview of a file name: an admin's session, or an admin token (the REST
 API token with the admin role, an admin's own access token), never a scoped token. Every
 change is audited (archive_add, archive_change, archive_delete, archive_host_key,
-archive_passphrase, archive_upload). A destination's secrets (password, private key and its
+archive_passphrase, archive_upload, archive_missed_ack). A destination's secrets (password, private key and its
 passphrase, S3 secret key) are never in a page or an answer: REDACTED where set, and an
 edit that leaves them blank (or sends REDACTED back) keeps the stored ones; the backup
 passphrase is never stored at all (only the key it gives)."""
@@ -20,7 +21,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
@@ -29,10 +30,10 @@ from ...history import export as hx
 from ...history.archive import crypto, template
 from ...history.archive.manager import destination_from, view
 from ...history.archive.protocols import PROTOCOLS, default_port, describe, unavailable
-from ...i18n import _
+from ...i18n import _, ngettext
 from .. import auth, proxy
 from .common import Ctx, csrf_failed, current_user, read_form
-from .history import Who, _error, who_of_session, who_of_token
+from .history import Who, _error, format_title, who_of_session, who_of_token
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -62,8 +63,10 @@ def protocols_view() -> list[dict[str, Any]]:
 
 
 def formats_view() -> dict[str, list[dict[str, str]]]:
-    return {"mapping": [{"name": f, "title": hx.FORMATS[f].title} for f in ARCHIVE_FORMATS],
-            "can": [{"name": f, "title": hx.FORMATS[f].title} for f in ARCHIVE_CAN_FORMATS]}
+    """The formats a destination may take, titled in the page's language (English in the
+    REST API's answers)."""
+    return {"mapping": [{"name": f, "title": format_title(f)} for f in ARCHIVE_FORMATS],
+            "can": [{"name": f, "title": format_title(f)} for f in ARCHIVE_CAN_FORMATS]}
 
 
 def _status_view(state: AppState, dest: Any) -> dict[str, Any]:
@@ -212,6 +215,23 @@ class ArchiveCalls:
         return JSONResponse({"started": True, "status": _status_view(self.state, dest)},
                             status_code=202)
 
+    async def acknowledge(self, request: Request, who: Who) -> Response:
+        dest = self._dest(request)
+        if dest is None:
+            return _error(404, "not_found")
+        body = await self._body(request) if await request.body() else {}
+        upto = body.get("missed") if isinstance(body, dict) else "x"
+        if not isinstance(body, dict) or set(body) - {"missed"} or not (
+                upto is None or isinstance(upto, int) and not isinstance(upto, bool)):
+            return _error(400, "invalid_request", "body {} or {\"missed\": N}: the count "
+                          "shown, acknowledged up to it")
+        try:
+            done = await self.archive.acknowledge_missed(dest.id, upto, user=who.label,
+                                                         ip=who.ip)
+        except KeyError:   # (deleted meanwhile)
+            return _error(404, "not_found")
+        return JSONResponse({"acknowledged": done, "status": _status_view(self.state, dest)})
+
     async def host_key(self, request: Request, who: Who) -> Response:
         dest = self._dest(request)
         if dest is None:
@@ -268,6 +288,7 @@ CALLS: tuple[tuple[str, str, str], ...] = (
     ("DELETE", "/{id}", "delete"),
     ("POST", "/{id}/test", "test_saved"),
     ("POST", "/{id}/upload", "upload"),
+    ("POST", "/{id}/acknowledge", "acknowledge"),
     ("PUT", "/{id}/host-key", "host_key"),
 )
 READS = frozenset({"list", "get", "preview"})
@@ -493,6 +514,30 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
         return done(request, ok=_("{0} sends what it has not got yet now; its status below "
                                   "says how it went (reload the page).").format(dest.name))
 
+    async def acknowledge(request: Request) -> Response:
+        if deny := ctx.require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        dest = state.config.history.archive.get(str(form.get("id") or ""))
+        if dest is None:
+            return done(request, error=_("No such archive destination."))
+        raw = str(form.get("missed") or "").strip()
+        if raw and not (raw.isascii() and raw.isdigit()):   # (as the JSON call: never "all" for a count garbled)
+            return PlainTextResponse(_("The count to acknowledge is a whole number."),
+                                     status_code=400)
+        try:
+            n = await state.archive.acknowledge_missed(
+                dest.id, int(raw) if raw else None, user=ctx.actor(request),
+                ip=ctx.client_ip(request))
+        except KeyError:   # (deleted meanwhile)
+            return done(request, error=_("No such archive destination."))
+        return done(request, ok=ngettext(
+            "{1}: {0} record dropped before it was sent was acknowledged.",
+            "{1}: {0} records dropped before they were sent were acknowledged.", n).format(
+                n, dest.name))
+
     async def host_key(request: Request) -> Response:
         if deny := ctx.require_role(request, "admin"):
             return deny
@@ -539,6 +584,7 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
         Route(PAGE + "/save", save, methods=["POST"]),
         Route(PAGE + "/delete", delete, methods=["POST"]),
         Route(PAGE + "/upload", upload, methods=["POST"]),
+        Route(PAGE + "/acknowledge", acknowledge, methods=["POST"]),
         Route(PAGE + "/host-key", host_key, methods=["POST"]),
         Route(PAGE + "/passphrase", passphrase, methods=["POST"]),
         Route(PAGE + "/{id}", edit_page),
@@ -597,7 +643,11 @@ def openapi_schemas() -> dict[str, Any]:
                            "description": "state (idle, uploading, ok, partial, failing, "
                                           "host-key, unavailable, off), last_ok, last_try, "
                                           "error, failures, next_try, next_due, files, bytes, "
-                                          "missed, restarts, last_file, unsent {line: bytes}, "
+                                          "missed (records dropped before they were sent, "
+                                          "kept over a restart), missed_acknowledged (of "
+                                          "them, what an admin acknowledged: the warning is "
+                                          "the rest), restarts, last_file, unsent "
+                                          "{line: bytes}, "
                                           "behind [lines], line_errors {line: why}, "
                                           "line_next_try {line: unix time: a failing line's "
                                           "own back-off}, lines {line: {no, seq, at}}, "
@@ -614,6 +664,9 @@ def openapi_schemas() -> dict[str, Any]:
             "schedules": {"type": "array", "items": {"type": "string"}},
             "fields": {"type": "array", "items": {"type": "string"}},
             "default_template": {"type": "string"}}},
+        "ArchiveAcknowledged": {"type": "object", "properties": {
+            "acknowledged": {"type": "integer", "description": "records newly acknowledged"},
+            "status": {"type": "object", "additionalProperties": True}}},
         "ArchiveTest": {"type": "object", "properties": {
             "ok": {"type": "boolean"}, "detail": {"type": "string"},
             "host_key": {"type": "string", "description": "sftp: the key to confirm"},
@@ -696,6 +749,19 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "/history/archive/{id}/upload": {
             "post": op("Upload now", ("202", "ArchiveDestination", "started"), "NotFound",
                        "Conflict", write=True, parameters=[ident], description=never.strip())},
+        "/history/archive/{id}/acknowledge": {
+            "post": op("Acknowledge the records dropped before they were sent",
+                       ("200", "ArchiveAcknowledged", "acknowledged"), "BadRequest", "NotFound",
+                       write=True, parameters=[ident],
+                       body={"required": False, "content": {"application/json": {"schema": {
+                           "type": "object", "properties": {"missed": {
+                               "type": "integer", "description": "the count shown: "
+                               "acknowledged up to it (default: all counted now)"}}}}}},
+                       description="The destination's warning goes; the count stays in its "
+                                   "status (missed, missed_acknowledged) and the metrics, and "
+                                   "a new drop shows the warning again. Audited "
+                                   "(archive_missed_ack, with the number acknowledged)."
+                                   + never)},
         "/history/archive/{id}/host-key": {
             "put": op("Confirm an SFTP server's host key", ("200", "ArchiveDestination",
                                                             "pinned"),

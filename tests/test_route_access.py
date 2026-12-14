@@ -143,6 +143,7 @@ ROUTES = {
     ("POST", "/settings/archive/save"): (ADMIN, FORM),
     ("POST", "/settings/archive/delete"): (ADMIN, FORM),
     ("POST", "/settings/archive/upload"): (ADMIN, FORM),
+    ("POST", "/settings/archive/acknowledge"): (ADMIN, FORM),
     ("POST", "/settings/archive/host-key"): (ADMIN, FORM),
     ("POST", "/settings/archive/passphrase"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/role"): (ADMIN, FORM),  # the same, by path
@@ -269,6 +270,7 @@ ROUTES = {
     ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
     ("POST", "/api/v1/history/archive/{id}/test"): (TOKEN_NONE, NONE),
     ("POST", "/api/v1/history/archive/{id}/upload"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/acknowledge"): (TOKEN_NONE, NONE),
     ("PUT", "/api/v1/history/archive/{id}/host-key"): (TOKEN_NONE, NONE),
     # ---- routes/console_seq.py: the console's command library, jobs and file transfers
     #      (operators and admins only, reading too; the shared library: admins, refused by
@@ -673,6 +675,7 @@ ROUTES = {
     ("DELETE", "/api/history/archive/{id}"): (ADMIN, HEADER),
     ("POST", "/api/history/archive/{id}/test"): (ADMIN, HEADER),
     ("POST", "/api/history/archive/{id}/upload"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/acknowledge"): (ADMIN, HEADER),
     ("PUT", "/api/history/archive/{id}/host-key"): (ADMIN, HEADER),
     ("GET", "/history/{key}"): (VIEWER, NONE),
     ("GET", "/api/mappings/{mid}/history"): (VIEWER, NONE),

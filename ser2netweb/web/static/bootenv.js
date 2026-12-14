@@ -22,6 +22,17 @@
     for (var i = 2; i < arguments.length; i++) s = s.split("{" + (i - 2) + "}").join(arguments[i]);
     return s;
   }
+  // a link from the page's texts: only a web page (http:, https:, any host; a path of this
+  // site is one too), as the URL parser reads it; none with a control character in it,
+  // which the parser would drop ("/\t/host" is another site's page)
+  function webLink(value) {
+    value = String(value || "");
+    if (!value || /[\u0000-\u001f\u007f]/.test(value)) return "";
+    try {
+      var u = new URL(value, window.location.href);
+      return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+    } catch (e) { return ""; }
+  }
   function meta(name) {
     var m = document.querySelector('meta[name="' + name + '"]');
     return m ? m.getAttribute("content") : "";
@@ -250,7 +261,8 @@
     // (a preview: what it was checked against, and the guide)
     var note = el("p", "muted be-preview-note");
     var link = el("a", "", t("preview_note"));
-    link.href = t("guide_url");
+    var guide = webLink(t("guide_url"));
+    if (guide) link.href = guide;
     link.target = "_blank";
     link.rel = "noopener";
     note.appendChild(link);
@@ -580,7 +592,7 @@
         if (p.problem) name.appendChild(el("span", "err", " — " + p.problem));
         tr.appendChild(name);
         tr.appendChild(el("td", "", p.type + " · " + t("count_vars", "", Object.keys(p.vars || {}).length)
-                          + (p.used_by && p.used_by.length ? " · " + t("used_by", "", p.used_by.join(", ")) : "")));
+                          + (p.used_by && p.used_by.length ? " · " + t("used_by", "", (p.used_by_names || p.used_by).join(", ")) : "")));
         var acts = el("td", "be-acts");
         acts.appendChild(btn(G.admin ? t("edit") : t("view"), "", function () { editor(p); }));
         if (G.admin) acts.appendChild(btn(t("delete"), "danger", function () {
