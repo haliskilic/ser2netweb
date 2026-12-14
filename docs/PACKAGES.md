@@ -1,6 +1,8 @@
 # Linux package repositories (APT, DNF, zypper)
 
-<https://haliskilic.github.io/ser2netweb/> serves signed APT and DNF / zypper repositories with the `.deb` and
+The project website on GitHub Pages, <https://haliskilic.github.io/ser2netweb/>, serves signed
+APT and DNF / zypper repositories (instructions:
+<https://haliskilic.github.io/ser2netweb/packages/>) with the `.deb` and
 `.rpm` packages of ser2netweb's newest three releases (not pre-releases), for x86_64 and
 arm64. They are the release files, the ones on GitHub Releases: each is checked against its
 release's `SHA256SUMS` and build provenance before it goes in, and nothing is rebuilt; the

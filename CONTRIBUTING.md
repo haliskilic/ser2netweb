@@ -83,7 +83,14 @@ The APT / DNF repositories on GitHub Pages (`tools/package_repo.py`, `docs/PACKA
 are checked by `tests/test_package_repo.py`; a pull request that changes them runs
 `package-repo.yml`, which builds them from the latest releases, signs them with a throwaway
 key and tests them in clean containers (`tests/package_repo_smoke.sh SITE IMAGE VERSION`,
-Docker), without deploying.
+Docker), without deploying. The same workflow publishes the project website with them: the
+landing page (`site/`) and the documentation site (`mkdocs.yml`, the guides in `docs/` as
+they are), built by `tools/build_site.py` with the CI-only tools of `requirements-docs.txt`
+and merged around the repository paths, which never move. To preview it:
+`pip install --require-hashes -r requirements-docs.txt` (in a venv), then
+`python tools/build_site.py build OUT` (it checks every link and anchor, and that nothing is
+loaded from another site; CI job `website and documentation (build, links)`), and serve OUT
+as `/ser2netweb/` (`tests/test_site.py` checks the rest without MkDocs).
 
 A test that starts a server uses `tests/_server.py` (`Server`, or `server_log` for the
 output: a file, never an unread pipe) and listens on `free_port()` / `free_udp_port()` or
@@ -371,7 +378,14 @@ GitHub Pages'teki APT / DNF depolarını (`tools/package_repo.py`, `docs/PACKAGE
 `tests/test_package_repo.py` denetler; onları değiştiren bir pull request `package-repo.yml`'yi
 çalıştırır: depoları son sürümlerden derler, iş içinde üretilen geçici bir anahtarla imzalar
 ve temiz konteynerlerde dener (`tests/package_repo_smoke.sh SITE IMAGE VERSION`, Docker);
-yayımlamaz.
+yayımlamaz. Aynı iş akışı proje web sitesini de onlarla birlikte yayımlar: tanıtım sayfası
+(`site/`) ve belge sitesi (`mkdocs.yml`, `docs/` içindeki rehberler olduğu gibi);
+`tools/build_site.py`, `requirements-docs.txt`'deki yalnızca CI'da kullanılan araçlarla
+derler ve depoların hiç değişmeyen yollarının çevresine yerleştirir. Önizleme için:
+`pip install --require-hashes -r requirements-docs.txt` (bir venv'de), ardından
+`python tools/build_site.py build OUT` (her bağlantıyı ve çapayı, başka siteden hiçbir şey
+yüklenmediğini denetler; CI'daki `website and documentation (build, links)` işi) ve OUT'u
+`/ser2netweb/` olarak sunun (gerisini MkDocs olmadan `tests/test_site.py` denetler).
 
 Sunucu başlatan bir test `tests/_server.py`'yi kullanır (`Server` ya da çıktı için
 `server_log`: okunmayan bir pipe değil, bir dosya) ve sabit bir portu değil,

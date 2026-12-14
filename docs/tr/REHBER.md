@@ -986,7 +986,7 @@ yükseltme*). `ser2netweb-install.sh` ile kurulmuş bir binary'nin unit'i
 
 ### Paket depoları (apt, dnf, zypper)
 Aynı paketler GitHub Pages'teki imzalı depolardan da gelir,
-<https://haliskilic.github.io/ser2netweb/>; böylece paket yöneticisi onları güncel tutar (en
+<https://haliskilic.github.io/ser2netweb/packages/>; böylece paket yöneticisi onları güncel tutar (en
 yeni üç sürüm, x86_64 ve arm64; güncelleme, kaldırma ve nasıl denetlendikleri
 [docs/PACKAGES.md](../PACKAGES.md)'de):
 ```bash

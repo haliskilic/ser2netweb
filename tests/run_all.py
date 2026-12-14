@@ -138,6 +138,7 @@ PORTABLE = [
     "test_windows_channels.py",  # winget / Scoop / Chocolatey packages and their workflows
     "test_packages.py",         # .deb / .rpm: packaging/, the unit, the scripts (CI installs them)
     "test_package_repo.py",     # APT / DNF repositories on Pages: releases, files, docs, workflow
+    "test_site.py",             # the website: landing page, docs site config, merge, link check
     "test_distro_recipes.py",   # packaging/{debian,fedora,opensuse,arch,alpine}: versions, deps, units
     "test_distro_recipes_2.py",  # nixpkgs / Void / Gentoo / FreeBSD / MacPorts recipes agree
     "test_conda_recipe.py",     # packaging/conda-forge: pyproject.toml's deps, licences, workflow

@@ -6,7 +6,9 @@
         the digest GitHub lists for it), into DIR/<tag>/, with DIR/releases.json
     python3 tools/package_repo.py build DIR SITE
         the static tree in SITE: deb/ (apt-ftparchive: Packages, Packages.gz, by-hash,
-        Release), rpm/<arch>/ (createrepo_c), ser2netweb.sources, ser2netweb.repo, index.html
+        Release), rpm/<arch>/ (createrepo_c), ser2netweb.sources, ser2netweb.repo and the
+        instructions page packages/index.html (tools/build_site.py merge adds the landing
+        page and the documentation around these paths, which never move)
     python3 tools/package_repo.py sign SITE (--keyring ASC | --test-key) [--fingerprint FPR]
         every .rpm (rpmsign: a header signature added, the package as released otherwise)
         and its repodata made again, then InRelease, Release.gpg and each
@@ -101,8 +103,9 @@ pkg_gpgcheck=1
 gpgkey={{base}}/{KEYRING}.asc
 """
 
-# The commands docs/PACKAGES.md, both READMEs and index.html give. "{yes}" is where --batch
-# puts the package manager's "don't ask" option; {base} is the repository's address.
+# The commands docs/PACKAGES.md, both READMEs, packages/index.html and the landing page
+# (tools/build_site.py) give. "{yes}" is where --batch puts the package manager's "don't
+# ask" option; {base} is the repository's address.
 COMMANDS: dict[str, dict[str, tuple[str, ...]]] = {
     "apt": {
         "install": (
@@ -392,11 +395,11 @@ def build(dl: str, site: str) -> list[dict]:
     build_rpm(dl, releases, site)
     write(os.path.join(site, "ser2netweb.sources"), SOURCES.format(base=SITE_URL))
     write(os.path.join(site, "ser2netweb.repo"), REPO_FILE.format(base=SITE_URL))
-    write(os.path.join(site, "index.html"), index_html(releases))
+    write(os.path.join(site, "packages", "index.html"), index_html(releases))
     return releases
 
 
-# --- the landing page ----------------------------------------------------------------------
+# --- the instructions page, packages/index.html -------------------------------------------
 
 PAGE = """\
 <!doctype html>
@@ -464,15 +467,16 @@ the account <code>ser2netweb</code>.</p>
 <code>repodata/repomd.xml.asc</code> are signed with the key<br>
 <code>{fingerprint}</code><br>
 (RSA 4096, &ldquo;ser2netweb package signing&rdquo;, valid until {expires}):
-<a href="{keyring}.asc">{keyring}.asc</a>, dearmored for APT's <code>Signed-By</code>:
-<a href="{keyring}.gpg">{keyring}.gpg</a>. The RPM packages carry its signature too
+<a href="../{keyring}.asc">{keyring}.asc</a>, dearmored for APT's <code>Signed-By</code>:
+<a href="../{keyring}.gpg">{keyring}.gpg</a>. The RPM packages carry its signature too
 (<code>rpm -K</code>), and dnf and zypper check both, the metadata, which carries the SHA-256
 of every package, and each package (<code>repo_gpgcheck=1</code>, <code>gpgcheck=1</code> for
 dnf and <code>pkg_gpgcheck=1</code> for zypper in
-<a href="ser2netweb.repo">ser2netweb.repo</a>). APT:
-<a href="ser2netweb.sources">ser2netweb.sources</a>.</p>
+<a href="../ser2netweb.repo">ser2netweb.repo</a>). APT:
+<a href="../ser2netweb.sources">ser2netweb.sources</a>.</p>
 
-<p class="muted"><a href="https://github.com/{repository}/blob/main/docs/PACKAGES.md">docs/PACKAGES.md</a>
+<p class="muted"><a href="../">ser2netweb</a>
+&middot; <a href="../docs/PACKAGES/">documentation</a>
 &middot; <a href="https://github.com/{repository}/releases">releases</a>
 &middot; <a href="https://github.com/{repository}">source</a></p>
 </main>

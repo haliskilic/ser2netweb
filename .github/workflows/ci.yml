@@ -628,6 +628,28 @@ jobs:
           path: pypi-client-dist/
           if-no-files-found: error
 
+  # The project website (https://haliskilic.github.io/ser2netweb/, published by
+  # package-repo.yml): the landing page from site/ and the documentation site from docs/
+  # (mkdocs.yml, MkDocs --strict: links between the guides and their anchors), then every
+  # link, anchor, image, script and stylesheet of the built pages, without the network, and
+  # nothing loaded from another site (tools/build_site.py). The MkDocs tools are hash-pinned
+  # in requirements-docs.txt (CI only).
+  website:
+    name: website and documentation (build, links)
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: MkDocs and Material for MkDocs (hash-pinned)
+        run: pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
+      - name: Build the site and check its links, anchors and resources
+        run: python tools/build_site.py build web
+
   # The one check for branch protection to require (with license/cla): it passes only when
   # every job above passed, so jobs added to or renamed in this workflow need no settings
   # change. A needed job that failed, was cancelled or was skipped fails it (GitHub would
@@ -641,7 +663,7 @@ jobs:
   ci-ok:
     name: "${{ github.event.pull_request.draft && 'ci-ok (draft: reduced suite)' || 'ci-ok' }}"
     if: always()
-    needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install, pypi-client-build]
+    needs: [lint, typecheck, workflows, audit, vendor, ui, test, paho1, coverage, systemd, nginx, offline, offline-armv7, docker, standalone, pypi-build, pypi-install, pypi-client-build, website]
     runs-on: ubuntu-latest
     steps:
       - name: Every job passed (a draft pull request - the reduced suite - its own jobs)

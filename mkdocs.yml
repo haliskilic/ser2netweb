@@ -1,0 +1,123 @@
+# The documentation site, https://haliskilic.github.io/ser2netweb/docs/: the guides in docs/
+# (English) and docs/tr/ (Turkish) as they are, rendered with MkDocs and Material for MkDocs.
+# Built in CI only (tools/build_site.py, which .github/workflows/package-repo.yml publishes
+# together with the landing page in site/ and the package repositories, and ci.yml checks);
+# the tools are pinned in requirements-docs.txt, not in the application's requirements.
+# site/docs_hooks.py adds the two start pages and points links to files outside docs/ at
+# GitHub. Nothing is loaded from another site: no web fonts (font: false), no repo_url (its
+# star counter would ask api.github.com), no analytics. English and Turkish: the sections of
+# the navigation and the start pages (no header language selector, which would fetch a
+# sitemap per language).
+site_name: ser2netweb documentation
+site_url: https://haliskilic.github.io/ser2netweb/docs/
+site_description: >-
+  ser2netweb: serial ports and CAN buses on the network, managed from a web page. Guides for
+  installing, running and using it.
+site_author: Halis KILIÇ
+copyright: ser2netweb · AGPL-3.0 or a commercial license
+docs_dir: docs
+edit_uri: ""
+strict: true
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+  nav:
+    omitted_files: warn   # a guide missing from nav: below fails the build
+
+hooks:
+  - site/docs_hooks.py
+
+theme:
+  name: material
+  language: en
+  font: false
+  logo: assets/icon.png
+  favicon: assets/icon.png
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Light theme
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-7
+        name: Dark theme
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: indigo
+      accent: indigo
+      toggle:
+        icon: material/brightness-4
+        name: Theme of the system
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - navigation.indexes
+    - toc.follow
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+
+plugins:
+  - search:
+      lang: [en, tr]
+
+extra:
+  generator: false
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/haliskilic/ser2netweb
+      name: ser2netweb on GitHub
+    - icon: material/home
+      link: https://haliskilic.github.io/ser2netweb/
+      name: ser2netweb
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+      # GitHub's anchors (lower case, Unicode letters kept), which the guides link to
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+nav:
+  - Start: index.md
+  - English:
+      - Guide: GUIDE.md
+      - CAN buses: CAN.md
+      - Docker: DOCKER.md
+      - Windows: WINDOWS.md
+      - Linux package repositories: PACKAGES.md
+      - Serial ports on Linux: LINUX-SERIAL.md
+      - Virtual COM ports: VIRTUAL-COM.md
+      - Moving from ser2net: MIGRATING-FROM-SER2NET.md
+      - MQTT, Modbus, Sparkplug B: MODBUS-MQTT.md
+      - LDAP / AD and OIDC sign-in: SSO.md
+      - Reverse proxy: REVERSE-PROXY.md
+      - Personal data: PRIVACY.md
+      - Packaging: PACKAGING.md
+      - Code signing: SIGNING.md
+  - Türkçe:
+      - tr/index.md
+      - Rehber: tr/REHBER.md

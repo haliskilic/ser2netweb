@@ -205,7 +205,7 @@ local_test() {  # local_test SITE IMAGE VERSION
     server=$!
     base=http://127.0.0.1:$port/good
     i=0
-    until curl -fsS -o /dev/null "$base/index.html" 2>/dev/null; do
+    until curl -fsS -o /dev/null "$base/ser2netweb.repo" 2>/dev/null; do
         i=$((i + 1))
         [ "$i" -lt 50 ] || fail "the server on $port doesn't answer"
         sleep 0.2

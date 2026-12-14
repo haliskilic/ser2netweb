@@ -960,7 +960,7 @@ switch with `sudo sh ser2netweb-install.sh --uninstall` (the data stays), then t
 
 ### Package repositories (apt, dnf, zypper)
 The same packages also come from signed repositories on GitHub Pages,
-<https://haliskilic.github.io/ser2netweb/>, so the package manager keeps them updated (the
+<https://haliskilic.github.io/ser2netweb/packages/>, so the package manager keeps them updated (the
 newest three releases, x86_64 and arm64; [docs/PACKAGES.md](PACKAGES.md) has updating,
 removing and how they are checked):
 ```bash

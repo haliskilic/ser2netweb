@@ -1,7 +1,14 @@
 name: Package repositories
 
-# The signed APT and DNF / zypper repositories on GitHub Pages,
-# https://haliskilic.github.io/ser2netweb/ (docs/PACKAGES.md). tools/package_repo.py builds
+# The project website on GitHub Pages, https://haliskilic.github.io/ser2netweb/: the landing
+# page (site/), the documentation at /docs/ (mkdocs.yml) and the signed APT and DNF / zypper
+# repositories (docs/PACKAGES.md, instructions at /packages/), published together as one
+# tree (job "pages": tools/build_site.py merge), in which the repositories keep their paths
+# (deb/, rpm/, ser2netweb.sources, ser2netweb.repo, the keyring), as installed systems fetch
+# them; the merge refuses a page that would take one and checks that every repository file
+# is unchanged. The site is built in a job of its own (the MkDocs tools, hash-pinned in
+# requirements-docs.txt, never run where the signing key is), for the version of the
+# newest release in the repositories. tools/package_repo.py builds
 # them from the .deb / .rpm files of the newest three releases (not pre-releases), each
 # checked against its release's SHA256SUMS and build provenance and never rebuilt:
 # apt-ftparchive and createrepo_c write the indexes, and the package signing key signs
@@ -25,7 +32,9 @@ name: Package repositories
 # .rpm files too (rpmkeys -K checks them against that key), and deploys nothing; so do a
 # run started on another branch than main (the key goes to a release's run and runs on
 # main or a v* tag only) and a run without the signing key (with a notice). The
-# environment github-pages must allow main and the v* tags.
+# environment github-pages must allow main and the v* tags. A push to main that changes
+# the documentation or the site publishes it too (the repositories built again from the
+# same releases, signed and tested as for a release).
 # Each .rpm's signature is made at its package's build time (tools/package_repo.py), so a
 # package signed again is the same file and cached repodata keeps matching it.
 on:
@@ -37,12 +46,24 @@ on:
         description: The newest release to include (vX.Y.Z; empty for the newest release)
         type: string
         default: ""
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - site/**
+      - mkdocs.yml
+      - requirements-docs.txt
+      - tools/build_site.py
   pull_request:
     paths:
       - .github/workflows/package-repo.yml
       - packaging/**
       - tools/package_repo.py
       - tests/package_repo_smoke.sh
+      - site/**
+      - mkdocs.yml
+      - requirements-docs.txt
+      - tools/build_site.py
 
 permissions:
   contents: read
@@ -138,17 +159,73 @@ jobs:
           name: package-repo
           path: site/
           if-no-files-found: error
-      - if: steps.sign.outputs.deploy == 'true'
+
+  # The landing page and the documentation (tools/build_site.py build: MkDocs --strict, then
+  # every link, anchor and resource checked), for the newest release in the repositories.
+  # No secret here: the MkDocs packages run in this job only.
+  site:
+    name: build the website and the documentation
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: MkDocs and Material for MkDocs (hash-pinned)
+        run: pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
+      - name: The landing page for the newest release, the documentation, their links
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: python tools/build_site.py build web --version "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: website
+          path: web/
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The one tree GitHub Pages serves: the website around the repository tree, whose files
+  # keep their paths and bytes (tools/build_site.py merge checks both, then every link)
+  pages:
+    name: the GitHub Pages tree (website + repositories)
+    needs: [build, site]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: package-repo
+          path: site
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: website
+          path: web
+      - name: The website merged into the repository tree, every repository file unchanged
+        run: |
+          python3 tools/build_site.py merge web site
+          du -sh site
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pages
+          path: site/
+          include-hidden-files: true
+          if-no-files-found: error
+      - if: needs.build.outputs.deploy == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
           path: site/
 
-  # The tree as built, served on 127.0.0.1, in a clean container of each distribution
+  # The tree as published, served on 127.0.0.1, in a clean container of each distribution
   # (tests/package_repo_smoke.sh): a copy with a changed InRelease / repomd.xml is refused,
   # the repository added the documented way installs, updates and removes ser2netweb
   test:
     name: repository on ${{ matrix.image }} (${{ matrix.arch }})
-    needs: build
+    needs: [build, pages]
     runs-on: ${{ matrix.arch == 'x64' && 'ubuntu-latest' || 'ubuntu-24.04-arm' }}
     strategy:
       fail-fast: false
@@ -164,7 +241,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: package-repo
+          name: pages
           path: site
       - name: Refused when changed; added, installed, updated and removed as documented
         timeout-minutes: 20
@@ -175,7 +252,7 @@ jobs:
 
   deploy:
     name: deploy to GitHub Pages
-    needs: [build, test]
+    needs: [build, pages, test]
     if: github.event_name != 'pull_request' && needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     environment:
@@ -189,7 +266,7 @@ jobs:
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
 
   # The published site, once GitHub Pages serves this deployment's InRelease and
-  # repomd.xml: the documented commands as they are
+  # repomd.xml: the documented commands as they are, and the website's pages
   live:
     name: published repository on ${{ matrix.image }}
     needs: [build, deploy]
@@ -204,7 +281,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          name: package-repo
+          name: pages
           path: site
       - name: Added, installed, updated and removed from https://haliskilic.github.io/ser2netweb
         timeout-minutes: 20
@@ -212,3 +289,9 @@ jobs:
           IMAGE: ${{ matrix.image }}
           VERSION: ${{ needs.build.outputs.version }}
         run: sh tests/package_repo_smoke.sh --live site "$IMAGE" "$VERSION"
+      - name: The landing page, the documentation and the repository instructions as deployed
+        run: |
+          for page in index.html tr/index.html docs/index.html docs/tr/index.html packages/index.html; do
+            curl -fsS "https://haliskilic.github.io/ser2netweb/$page" | cmp - "site/$page"
+            echo "OK: $page"
+          done

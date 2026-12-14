@@ -1,0 +1,105 @@
+<!doctype html>
+<!-- The landing page of ser2netweb, https://haliskilic.github.io/ser2netweb/. A template:
+     tools/build_site.py fills the double-brace placeholders from site/text.json (English,
+     Turkish) and the release's version. It loads nothing from another site (the
+     Content-Security-Policy below allows this site's files only), sets no cookies and has
+     no analytics. -->
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>{{title}}</title>
+<meta name="description" content="{{description}}">
+<meta name="color-scheme" content="light dark">
+<link rel="canonical" href="{{url}}">
+<link rel="alternate" hreflang="en" href="{{url_en}}">
+<link rel="alternate" hreflang="tr" href="{{url_tr}}">
+<link rel="alternate" hreflang="x-default" href="{{url_en}}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="ser2netweb">
+<meta property="og:title" content="{{title}}">
+<meta property="og:description" content="{{description}}">
+<meta property="og:url" content="{{url}}">
+<meta property="og:image" content="{{social}}">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="{{locale}}">
+<meta property="og:locale:alternate" content="{{locale_other}}">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="{{title}}">
+<meta name="twitter:description" content="{{description}}">
+<meta name="twitter:image" content="{{social}}">
+<link rel="icon" type="image/png" href="{{up}}assets/icon.png">
+<link rel="apple-touch-icon" href="{{up}}assets/icon.png">
+<link rel="stylesheet" href="{{up}}assets/site.css">
+<script src="{{up}}assets/theme.js"></script>
+<script src="{{up}}assets/site.js" defer></script>
+<script type="application/ld+json">
+{{json_ld}}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">{{skip}}</a>
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="{{home}}"><img src="{{up}}assets/icon.png" alt="" width="32" height="32"><span>ser2netweb</span></a>
+    <nav aria-label="ser2netweb">
+      <a href="#features">{{nav_features}}</a>
+      <a href="#install">{{nav_install}}</a>
+      <a href="{{docs}}">{{nav_docs}}</a>
+      <a href="{{github}}">{{nav_github}}</a>
+      <a href="{{other_href}}" hreflang="{{other_lang}}" lang="{{other_lang}}">{{other_language}}</a>
+      <button type="button" class="theme" id="theme" title="{{theme_button}}" aria-label="{{theme_button}}"><span aria-hidden="true"></span></button>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero">
+    <div class="wrap">
+      <h1>{{headline}}</h1>
+      <p class="lead">{{lead}}</p>
+      <p class="actions">
+        <a class="button primary" href="#install">{{cta_install}}</a>
+        <a class="button" href="{{docs}}">{{cta_docs}}</a>
+        <a class="button" href="{{github}}">{{cta_github}}</a>
+      </p>
+      <p class="release">{{latest}}: <strong>{{version}}</strong> · <a href="{{release_url}}">{{release_notes}}</a></p>
+      <figure class="shot">
+        <img src="{{screenshot}}" width="{{screenshot_w}}" height="{{screenshot_h}}" alt="{{screenshot_alt}}">
+      </figure>
+      <p class="note">{{independent}}</p>
+    </div>
+  </section>
+
+  <section id="features" class="wrap">
+    <h2>{{features_title}}</h2>
+    {{features}}
+  </section>
+
+  <section id="install" class="wrap">
+    <h2>{{install_title}}</h2>
+    <p>{{install_intro}} <a href="{{install_intro_href}}">{{install_intro_link}}</a>.</p>
+    {{install_tabs}}
+    <h3>{{start_title}}</h3>
+    <p>{{start_text}} <a href="{{start_href}}">{{start_link}}</a></p>
+  </section>
+
+  <section id="license" class="wrap">
+    <h2>{{license_title}}</h2>
+    <p>{{license_text}}</p>
+    <p class="more"><a href="{{license_href}}">{{license_link}}</a> · <a href="{{commercial_href}}">{{commercial_link}}</a> · <a href="https://github.com/sponsors/haliskilic">{{sponsor_link}}</a></p>
+  </section>
+</main>
+
+<footer class="bottom">
+  <div class="wrap">
+    <p><a href="{{docs}}">{{nav_docs}}</a> · <a href="{{release_url}}">{{latest}} {{version}}</a> · <a href="{{up}}packages/">{{footer_packages}}</a> · <a href="{{github}}">GitHub</a> · <a href="{{privacy_href}}">{{footer_privacy_doc}}</a></p>
+    <p class="muted">{{footer_privacy}}</p>
+    <p class="muted">© 2026 Halis KILIÇ</p>
+  </div>
+</footer>
+</body>
+</html>

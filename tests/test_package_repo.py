@@ -8,8 +8,9 @@
   /usr/share/keyrings), ser2netweb.repo (repo_gpgcheck=1 and gpgcheck=1, with the reason);
   the committed key packaging/ser2netweb-archive-keyring.asc is the documented one (its
   fingerprint and expiry, read from its packets);
-* the commands: docs/PACKAGES.md, both READMEs and index.html give the tool's commands
-  (the ones tests/package_repo_smoke.sh runs in containers), with the fingerprint;
+* the commands: docs/PACKAGES.md, both READMEs and the instructions page packages/index.html
+  give the tool's commands (the ones tests/package_repo_smoke.sh runs in containers), with
+  the fingerprint; the page links the files at the site's root, where they stay;
 * `verify` finds a Packages, Release, repomd.xml or primary that doesn't match its files
   (on small trees made here), reads InRelease's signed text and an armored key, and takes
   an .rpm only with a good signature by the site's key (rpmkeys -Kv as rpm 4 and rpm 6
@@ -27,6 +28,7 @@ import base64
 import datetime
 import gzip
 import hashlib
+import inspect
 import os
 import re
 import shutil
@@ -193,10 +195,17 @@ def test_documented_commands():
                 assert line.replace("&", "&amp;") in page, line
     assert pr.spaced(pr.FINGERPRINT) in page and "3.0.1, 3.0.0" in page
     assert "<script" not in page and "http://" not in page, "a static page, https links"
+    # packages/index.html: the repository files are one folder up, at the paths they keep
+    for name in ("ser2netweb.repo", "ser2netweb.sources", f"{pr.KEYRING}.asc", f"{pr.KEYRING}.gpg"):
+        assert f'<a href="../{name}">' in page, name
+    assert 'href="ser2netweb' not in page and f'href="{pr.KEYRING}' not in page
+    build = inspect.getsource(pr.build)
+    assert 'write(os.path.join(site, "packages", "index.html"), index_html(releases))' in build
+    assert '"index.html")' not in build.replace('"packages", "index.html")', ""), "no root page"
     batch = pr.commands("zypper", base="http://127.0.0.1:1/good", batch=True, root=True)
     assert batch[1] == "zypper --non-interactive addrepo http://127.0.0.1:1/good/ser2netweb.repo"
     assert pr.commands("apt", batch=True)[-1] == "sudo apt install -y ser2netweb"
-    print("docs/PACKAGES.md, both READMEs and index.html give the tested commands  OK")
+    print("docs/PACKAGES.md, both READMEs and packages/index.html give the tested commands  OK")
 
 
 # --- verify on small trees -------------------------------------------------------------------
@@ -458,17 +467,25 @@ def test_workflow():
     assert "\n  release:\n    types: [published]\n" in on, on
     assert "\n  workflow_dispatch:\n    inputs:\n      tag:\n" in on, on
     paths = on.split("\n  pull_request:\n    paths:\n", 1)[1]
+    site_paths = ("site/**", "mkdocs.yml", "requirements-docs.txt", "tools/build_site.py")
     for path in (".github/workflows/package-repo.yml", "packaging/**", "tools/package_repo.py",
-                 "tests/package_repo_smoke.sh"):
+                 "tests/package_repo_smoke.sh", *site_paths):
         assert f"      - {path}\n" in paths, path
+    # a change of the documentation or the site on main publishes it (signed as a release's)
+    push = on.split("\n  push:\n", 1)[1].split("  pull_request:\n", 1)[0]
+    assert push.startswith("    branches: [main]\n    paths:\n"), push
+    for path in ("docs/**", *site_paths):
+        assert f"      - {path}\n" in push, path
     assert "pull_request_target" not in wf and "workflow_run" not in wf
     assert "\npermissions:\n  contents: read\n" in wf
     all_jobs = jobs(wf)
-    assert set(all_jobs) == {"build", "test", "deploy", "live"}, sorted(all_jobs)
-    build, test, deploy, live = (all_jobs[j] for j in ("build", "test", "deploy", "live"))
+    assert set(all_jobs) == {"build", "site", "pages", "test", "deploy", "live"}, sorted(all_jobs)
+    build, site, pages, test, deploy, live = (
+        all_jobs[j] for j in ("build", "site", "pages", "test", "deploy", "live"))
     assert key(build, "if") == "github.event_name != 'release' || !github.event.release.prerelease"
     assert permissions(build) == {"contents": "read", "attestations": "read"}, permissions(build)
-    assert permissions(test) == {} and permissions(live) == {}, "the workflow's contents: read"
+    for block in (site, pages, test, live):
+        assert permissions(block) == {}, "the workflow's contents: read"
     assert permissions(deploy) == {"pages": "write", "id-token": "write"}, permissions(deploy)
     writers = [j for j, b in all_jobs.items() if "write" in permissions(b).values()]
     assert writers == ["deploy"], writers
@@ -494,10 +511,28 @@ def test_workflow():
     idx = {name: next(i for i, s in enumerate(order) if marker in s) for name, marker in (
         ("fetch", "package_repo.py fetch packages"), ("provenance", "gh attestation verify"),
         ("build", "package_repo.py build packages site"), ("sign", "id: sign"),
-        ("verify", "package_repo.py verify site"), ("upload", "name: package-repo"),
-        ("pages", "actions/upload-pages-artifact@"))}
+        ("verify", "package_repo.py verify site"), ("upload", "name: package-repo"))}
     assert list(idx.values()) == sorted(idx.values()), idx
-    assert "if: steps.sign.outputs.deploy == 'true'" in order[idx["pages"]]
+    # the website: built in a job without secrets (the MkDocs packages run there only), for
+    # the newest release in the repositories, then merged around the repository tree, whose
+    # files keep their paths and bytes, in a job that runs no third-party package; that
+    # tree is what the containers test and GitHub Pages gets
+    assert needs(site) == ["build"] and needs(pages) == ["build", "site"], needs(pages)
+    assert "pip install --require-hashes --only-binary=:all: -r requirements-docs.txt" in site
+    assert 'VERSION: ${{ needs.build.outputs.version }}' in site
+    assert 'run: python tools/build_site.py build web --version "$VERSION"' in site
+    assert "name: website\n          path: web/\n" in site
+    assert "pip install" not in pages and "requirements-docs" not in pages
+    for name, path in (("package-repo", "site"), ("website", "web")):
+        assert f"name: {name}\n          path: {path}\n" in pages, name
+    merge = [s for s in steps(pages) if "build_site.py merge" in s]
+    assert len(merge) == 1 and "python3 tools/build_site.py merge web site" in merge[0]
+    publish = next(s for s in steps(pages) if "actions/upload-pages-artifact@" in s)
+    assert "if: needs.build.outputs.deploy == 'true'" in publish and "path: site/" in publish
+    assert steps(pages).index(merge[0]) < steps(pages).index(publish)
+    assert wf.count("actions/upload-pages-artifact@") == 1
+    for block in (test, live):
+        assert "name: pages\n          path: site\n" in block and "package-repo" not in block
     assert '--signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"' in build
     # rpmsign (sign) and rpmkeys (verify) come with the runner's rpm package
     assert "--no-install-recommends apt-utils createrepo-c rpm >/dev/null" in build
@@ -506,7 +541,8 @@ def test_workflow():
     assert 'SER2NETWEB_TEST_RPM="$rpm" python3 tests/test_package_repo.py' in twice, twice
     assert "      deploy: ${{ steps.sign.outputs.deploy }}" in build
     # every tree is tested in the containers before it is deployed, never from a PR
-    assert needs(test) == ["build"] and needs(deploy) == ["build", "test"], needs(deploy)
+    assert needs(test) == ["build", "pages"], needs(test)
+    assert needs(deploy) == ["build", "pages", "test"], needs(deploy)
     assert key(deploy, "if") == ("github.event_name != 'pull_request' && "
                                  "needs.build.outputs.deploy == 'true'"), key(deploy, "if")
     assert "\n    environment:\n      name: github-pages\n" in deploy
