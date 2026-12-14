@@ -371,7 +371,7 @@ async def local_search(state: AppState, query: str, request: Optional[Request] =
             key = item["key"]
             if f["line"] and key != f["line"]:
                 continue
-            if cancel.is_set() or time.monotonic() > deadline:
+            if cancel.is_set() or time.monotonic() >= deadline:  # (0: none at all)
                 complete = False
                 break
             try:
