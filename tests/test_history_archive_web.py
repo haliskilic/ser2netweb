@@ -449,15 +449,38 @@ def test_missed_acknowledged(a, sessions):
     st, doc, _ = ui(a, admin, "POST", f"/api/history/archive/{d.id}/acknowledge",
                     {"missed": "x"})
     assert st == 400, (st, doc)
+    # a garbled count in the form is refused as the call refuses it (never "all")
+    a.state.archive._count_missed(d, key, 8, 8)
+    for bad in ("x", "²", "-1", "1e3"):
+        st, _p, _ = ui(a, admin, "POST", "/settings/archive/acknowledge",
+                       fields={"_csrf": CSRF, "id": d.id, "missed": bad})
+        assert st == 400 and "1 record was dropped" in warning(), (bad, st)
+    # deleted while the call ran: 404 (the form: no such destination)
+    real_ack = a.state.archive.acknowledge_missed
+
+    async def gone(*_a, **_kw):
+        raise KeyError(d.id)
+
+    a.state.archive.acknowledge_missed = gone
+    try:
+        st, doc, _ = ui(a, admin, "POST", f"/api/history/archive/{d.id}/acknowledge", {})
+        assert st == 404 and doc["error"] == "not_found", (st, doc)
+        st, _p, _ = ui(a, admin, "POST", "/settings/archive/acknowledge",
+                       fields={"_csrf": CSRF, "id": d.id, "missed": "8"})
+        assert st == 303, st
+    finally:
+        a.state.archive.acknowledge_missed = real_ack
+    st, doc, _ = ui(a, admin, "POST", f"/api/history/archive/{d.id}/acknowledge", {})
+    assert st == 200 and doc["acknowledged"] == 1, doc
     restart()
     assert warning() == "", "acknowledged: gone, also after a restart"
     st, doc, _ = api(a, "GET", f"/api/v1/history/archive/{d.id}", TOKENS["admin"])
-    assert doc["status"]["missed"] == 7 and doc["status"]["missed_acknowledged"] == 7, doc
+    assert doc["status"]["missed"] == 8 and doc["status"]["missed_acknowledged"] == 8, doc
     st, text, _ = api(a, "GET", "/api/v1/metrics", TOKENS["admin"])
     assert any(line.startswith("ser2net_archive_missed_records_total") and 'name="lossy"' in line
-               and line.endswith(" 7") for line in text.splitlines()), "the metric keeps them"
+               and line.endswith(" 8") for line in text.splitlines()), "the metric keeps them"
     # a new drop: the warning again, its number only
-    a.state.archive._count_missed(d, key, 8, 10)
+    a.state.archive._count_missed(d, key, 9, 11)
     assert "3 records were dropped" in warning(), warning()
     a.loop.run_until_complete(a.state.archive.delete_destination(d.id))
     print("records dropped before they were sent: the warning stays over a restart until an "

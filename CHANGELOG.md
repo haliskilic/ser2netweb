@@ -9,7 +9,8 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 ### Fixed
 - **The History tab answers in the page's language** (#225). Its refusals (busy, a filter
   that is not one, a BLF range too long or BLF without python-can, the traffic for
-  operators and admins only) came in English in the Turkish UI, and an events page refused
+  operators and admins only, another node's errors) came in English in the Turkish UI, as
+  did BLF without python-can when an archive destination is saved, and an events page refused
   as busy said "That did not work (HTTP 429)"; the download formats in the History tab and
   in the archive destinations' form are titled in it too. The REST API stays English.
 - **A history the system can't delete says what failed** (#225): the 409 of
@@ -34,8 +35,9 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   /api/v1/history/archive/{id}/acknowledge`, an admin's web session only, as the other
   changes); the count stays in the status (`missed`, new `missed_acknowledged`) and the
   metric, and the next drop shows the warning again.
-- **Hardening from code scanning** (#225): the bootloader guide link takes only an https:// or
-  this site's own address; the History tab's download address is built on this site with every
+- **Hardening from code scanning** (#225): the bootloader guide link takes only a web page
+  (http:// or https://, or this site's own path) as the browser reads it, nothing with a
+  control character; the History tab's download address is built on this site with every
   value encoded; a replay's free-port probe binds the loopback, not every address; the test
   FTPS/WebDAV servers require TLS 1.2 or later.
 - **Tests:** `tests/test_update_follow.py` waits for the adopted update's line instead of

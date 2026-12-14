@@ -4670,5 +4670,18 @@
   "{1}: {0} record dropped before it was sent was acknowledged.": "{1}: gönderilmeden silinen {0} kayıt onaylandı.",
   "{1}: {0} records dropped before they were sent were acknowledged.": "{1}: gönderilmeden silinen {0} kayıt onaylandı.",
   "The records stay lost and counted (status, metrics); the warning comes back with the next drop.": "Kayıtlar kayıp ve sayılmış olarak kalır (durum, metrikler); uyarı bir sonraki silinmede yeniden çıkar.",
-  "Acknowledge": "Onayla"
+  "Acknowledge": "Onayla",
+  "history needs 3.6 on {0}": "geçmiş için {0} üzerinde 3.6 gerekir",
+  "{0} did not answer (signed) for its history": "{0}, geçmişi için (imzalı) yanıt vermedi",
+  "{0}: ask for fewer records (limit)": "{0}: daha az kayıt iste (limit)",
+  "its token may not read this there": "oradaki token'ı bunu okuyamaz",
+  "{0}'s answer is not a session search": "{0} düğümünün yanıtı bir oturum araması değil",
+  "too many at a time there: try again in a moment": "orada aynı anda çok fazla istek var: biraz sonra yeniden dene",
+  "its search did not run ({0})": "araması çalışmadı ({0})",
+  "this node's token for {0} can't read it there": "bu düğümün {0} için token'ı onu orada okuyamaz",
+  "{0} does not allow it": "{0} buna izin vermiyor",
+  "the answer is too large: ask for fewer records (limit)": "yanıt çok büyük: daha az kayıt iste (limit)",
+  "too many at a time: try again in a moment": "aynı anda çok fazla istek var: biraz sonra yeniden dene",
+  "{0} does not answer": "{0} yanıt vermiyor",
+  "The count to acknowledge is a whole number.": "Onaylanacak sayı bir tam sayı olmalı."
 }

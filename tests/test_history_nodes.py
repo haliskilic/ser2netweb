@@ -1595,7 +1595,35 @@ def test_limits_and_nits(n):
           "in a peer's user name  OK")
 
 
+def test_relay_texts_translated():
+    """3.6.1 review: another node's errors as a page's call gets them are in the page's
+    language; the REST API's stay English."""
+    from ser2netweb import i18n
+    from ser2netweb.web.routes import history as hroutes
+    from ser2netweb.web.routes import history_nodes as hn
+
+    who = hroutes.Who("op", "operator", "op", "x", False)
+    node = hn.Node(id="fleet:c", name="node-c", kind="remote")
+    old = hn.Node(id="b", name="node-b", kind="peer", status="old")
+
+    def said():
+        return (hn.plain_error(node, who, 502, {"error": "unreachable"})["detail"],
+                hn.plain_error(node, who, 413, {"error": "too_large"})["detail"],
+                asyncio.run(hn._node_json(None, old, who, "lines", "", ""))[1]["detail"])
+
+    token = i18n.set_language("tr")
+    try:
+        assert said() == ("node-c yanıt vermiyor", "yanıt çok büyük: daha az kayıt iste "
+                          "(limit)", "geçmiş için node-b üzerinde 3.6 gerekir"), said()
+    finally:
+        i18n.reset(token)
+    assert said() == ("node-c does not answer", "the answer is too large: ask for fewer "
+                      "records (limit)", "history needs 3.6 on node-b"), said()
+    print("another node's errors: in the page's language, English in the REST API  OK")
+
+
 def main():
+    test_relay_texts_translated()
     test_signed_stream()
     test_openapi_and_scope()
     nodes = start_nodes()

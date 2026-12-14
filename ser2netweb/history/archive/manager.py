@@ -84,6 +84,7 @@ against it) and what was not archived. Remote files are never deleted or written
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import datetime
 import hashlib
 import json
@@ -690,8 +691,9 @@ class _Changes:
                                 "set the backup passphrase first."))
         check_destination(dest)
         if dest.can_format == "blf" and (base is None or base.can_format != "blf"):
-            try:   # (BLF is written through python-can: refused here, not in every round)
-                await self._in("check", hx.check, "blf", "can")
+            try:   # (BLF is written through python-can: refused here, not in every round;
+                # in the caller's context: the page's language)
+                await self._in("check", contextvars.copy_context().run, hx.check, "blf", "can")
             except hx.FormatUnavailable as e:
                 raise ConfigError(str(e)) from None
         if any(d.name == dest.name and d.id != dest.id for d in settings.destinations):
@@ -799,6 +801,7 @@ class ArchiveManager(_Changes):
         self._missed_upto: dict[tuple[str, str], int] = {}     # ... the last one counted
         self._dropped_said: dict[tuple[str, str], dict[str, Any]] = {}
         self._missed_changed = False   # (seen, upto and the counts: archive-missed.json)
+        self._missed_unwritten = False   # (its write failed: logged once until one works)
         self._reserved: dict[str, int] = {}    # dest id -> the bytes its file may take
         self._reserved_lock = threading.Lock()
         self._cancel = threading.Event()       # set at close(): copy loops stop
@@ -924,9 +927,14 @@ class ArchiveManager(_Changes):
             self._dropped_seen.update({(dest_id, k): v for k, v in seen.items()})
 
     def _dump_missed(self) -> str:
+        """archive-missed.json's text: the destinations configured now (one that went
+        without forget(), a config.json restored or edited while ser2netweb was stopped, is
+        left out)."""
         doc: dict[str, Any] = {}
-        for dest_id in sorted({k[0] for k in (*self._missed_upto, *self._dropped_seen)}
-                              | {k for k, v in self._status.items() if v.get("missed")}):
+        known = {d.id for d in self.settings.destinations}
+        for dest_id in sorted(({k[0] for k in (*self._missed_upto, *self._dropped_seen)}
+                               | {k for k, v in self._status.items() if v.get("missed")})
+                              & known):
             st = self._status.get(dest_id) or {}
             doc[dest_id] = {
                 "missed": int(st.get("missed") or 0),
@@ -945,8 +953,14 @@ class ArchiveManager(_Changes):
             try:
                 await self._in("check", self._write, text, self.missed_path)
             except OSError as e:
-                self._missed_changed = True   # (tried again with the next change)
-                self.state.log(f"history archive: {self.missed_path} can't be written: {e}")
+                self._missed_changed = True   # (tried again at the next check)
+                if not self._missed_unwritten:   # (once until a write works: a full disk
+                    self._missed_unwritten = True   # is when records are dropped)
+                    self.state.log(f"history archive: {self.missed_path} can't be written: "
+                                   f"{e} (tried again at every check; said again once it "
+                                   "has been written)")
+                return
+            self._missed_unwritten = False
 
     def _dump(self) -> str:
         doc: dict[str, Any] = {"destinations": {}, "backup": self._backup_no}
@@ -1147,7 +1161,6 @@ class ArchiveManager(_Changes):
             info = measured.get(dest.id) or {}
             st["unsent"] = {k: v["unsent"] for k, v in info.items()}
             self._note_behind(dest, info)
-            await self._save_missed()
             if dest.id in self._workers:
                 continue
             reasons = []
@@ -1192,6 +1205,7 @@ class ArchiveManager(_Changes):
             self._asked.discard(dest.id)
             self._workers[dest.id] = asyncio.create_task(
                 self._run(dest.id, reasons), name=f"history-archive:{dest.id}")
+        await self._save_missed()   # (what _note_behind counted, once for all of them)
 
     def _lines_of(self, dest: Any) -> list[str]:
         """The line keys a destination takes: its own list, or every line with a history

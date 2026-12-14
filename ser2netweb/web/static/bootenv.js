@@ -22,6 +22,17 @@
     for (var i = 2; i < arguments.length; i++) s = s.split("{" + (i - 2) + "}").join(arguments[i]);
     return s;
   }
+  // a link from the page's texts: only a web page (http:, https:, any host; a path of this
+  // site is one too), as the URL parser reads it; none with a control character in it,
+  // which the parser would drop ("/\t/host" is another site's page)
+  function webLink(value) {
+    value = String(value || "");
+    if (!value || /[\u0000-\u001f\u007f]/.test(value)) return "";
+    try {
+      var u = new URL(value, window.location.href);
+      return u.protocol === "http:" || u.protocol === "https:" ? u.href : "";
+    } catch (e) { return ""; }
+  }
   function meta(name) {
     var m = document.querySelector('meta[name="' + name + '"]');
     return m ? m.getAttribute("content") : "";
@@ -250,9 +261,8 @@
     // (a preview: what it was checked against, and the guide)
     var note = el("p", "muted be-preview-note");
     var link = el("a", "", t("preview_note"));
-    var guide = t("guide_url");
-    // (only a web page or a path of this site: a page's text is never a link of another kind)
-    if (/^(https:\/\/|\/(?![\/\\]))/.test(guide)) link.href = guide;
+    var guide = webLink(t("guide_url"));
+    if (guide) link.href = guide;
     link.target = "_blank";
     link.rel = "noopener";
     note.appendChild(link);

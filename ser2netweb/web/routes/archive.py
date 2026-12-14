@@ -21,7 +21,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route
 
 from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
@@ -225,7 +225,11 @@ class ArchiveCalls:
                 upto is None or isinstance(upto, int) and not isinstance(upto, bool)):
             return _error(400, "invalid_request", "body {} or {\"missed\": N}: the count "
                           "shown, acknowledged up to it")
-        done = await self.archive.acknowledge_missed(dest.id, upto, user=who.label, ip=who.ip)
+        try:
+            done = await self.archive.acknowledge_missed(dest.id, upto, user=who.label,
+                                                         ip=who.ip)
+        except KeyError:   # (deleted meanwhile)
+            return _error(404, "not_found")
         return JSONResponse({"acknowledged": done, "status": _status_view(self.state, dest)})
 
     async def host_key(self, request: Request, who: Who) -> Response:
@@ -519,12 +523,16 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
         dest = state.config.history.archive.get(str(form.get("id") or ""))
         if dest is None:
             return done(request, error=_("No such archive destination."))
+        raw = str(form.get("missed") or "").strip()
+        if raw and not (raw.isascii() and raw.isdigit()):   # (as the JSON call: never "all" for a count garbled)
+            return PlainTextResponse(_("The count to acknowledge is a whole number."),
+                                     status_code=400)
         try:
-            upto: Optional[int] = int(str(form.get("missed")))
-        except ValueError:
-            upto = None
-        n = await state.archive.acknowledge_missed(dest.id, upto, user=ctx.actor(request),
-                                                   ip=ctx.client_ip(request))
+            n = await state.archive.acknowledge_missed(
+                dest.id, int(raw) if raw else None, user=ctx.actor(request),
+                ip=ctx.client_ip(request))
+        except KeyError:   # (deleted meanwhile)
+            return done(request, error=_("No such archive destination."))
         return done(request, ok=ngettext(
             "{1}: {0} record dropped before it was sent was acknowledged.",
             "{1}: {0} records dropped before they were sent were acknowledged.", n).format(

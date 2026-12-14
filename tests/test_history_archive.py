@@ -764,6 +764,75 @@ def test_missed_kept_over_a_restart():
           "restart (archive-missed.json)  OK")
 
 
+def test_missed_file_failures_and_pruning():
+    """3.6.1 review: archive-missed.json is written once a check (not once a destination),
+    a failing write is logged once until one works, a destination that is no longer
+    configured is left out of it; BLF refused at save in the caller's language."""
+    from ser2netweb import i18n
+
+    with App(config()) as a:
+        _start(a)
+        arch = a.state.archive
+        d1 = _add(a, name="one", lines=[MKEY], schedule="daily")
+        d2 = _add(a, name="two", folder=os.path.join(a.tmp, "two"), lines=[MKEY],
+                  schedule="daily")
+        real_write, writes = arch._write, []
+
+        def failing(text, path=""):
+            if path == arch.missed_path:
+                writes.append(path)
+                raise OSError(28, "No space left on device")
+            return real_write(text, path)
+
+        async def no_round(dest_id, reasons):
+            arch._workers.pop(dest_id, None)
+
+        arch._run, arch._write = no_round, failing
+        said = "archive-missed.json can't be written"
+        for d in (d1, d2):
+            arch._count_missed(d, MKEY, 1, 3)
+        arch._status["gone-dest"] = {**arch._blank_status(), "missed": 9}
+        arch._missed_upto[("gone-dest", MKEY)] = 9
+        for _i in range(3):
+            a.loop.run_until_complete(arch._check({d1.id: float("inf"),
+                                                   d2.id: float("inf")}, False))
+        assert len(writes) == 3, ("once a check, not once a destination", writes)
+        assert sum(said in line for line in a.lines) == 1, "logged once"
+        arch._write = real_write
+        a.loop.run_until_complete(arch._check({}, False))
+        with open(arch.missed_path, encoding="utf-8") as fh:
+            kept = json.load(fh)["destinations"]
+        assert set(kept) == {d1.id, d2.id}, ("a destination no longer configured left out",
+                                              kept)
+        arch._write = failing
+        arch._count_missed(d1, MKEY, 4, 5)
+        a.loop.run_until_complete(arch._check({}, False))
+        assert sum(said in line for line in a.lines) == 2, "said again after a write worked"
+        arch._write = real_write
+        del arch._run
+        # BLF without python-can, refused at save: in the caller's (the page's) language
+        text = "BLF files are written through python-can, which is not installed: pip " \
+            "install python-can"
+
+        def no_can(fmt, kind):
+            raise am.hx.FormatUnavailable(i18n._(text))
+
+        real_check, am.hx.check = am.hx.check, no_can
+        token = i18n.set_language("tr")
+        try:
+            try:
+                _add(a, name="blf", folder=os.path.join(a.tmp, "blf"), can_format="blf")
+                raise AssertionError("BLF taken without python-can")
+            except ConfigError as e:
+                assert str(e) == i18n.catalog("tr")[text], str(e)
+        finally:
+            i18n.reset(token)
+            am.hx.check = real_check
+        _stop(a)
+    print("archive-missed.json: once a check, a failing write logged once until one works, "
+          "only the destinations configured; BLF refused in the page's language  OK")
+
+
 def test_command_help():
     """3.6.1: `ser2netweb --help` names the history and backup decrypt commands, and their
     own --help works."""
@@ -2319,6 +2388,7 @@ if __name__ == "__main__":
     test_half_trigger_behind_and_missed()
     test_missed_kept_over_a_restart()
     test_command_help()
+    test_missed_file_failures_and_pruning()
     test_failing_and_backoff()
     test_backup()
     test_history_restart()

@@ -129,6 +129,11 @@ def old_text(name: str) -> str:
     return f"history needs 3.6 on {name}"
 
 
+def _old_said(name: str) -> str:
+    """old_text in the caller's language (a page's call; the REST API's is English)."""
+    return _("history needs 3.6 on {0}").format(name)
+
+
 def _self_node(state: AppState) -> Node:
     from ... import __version__
 
@@ -478,12 +483,14 @@ async def node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
 
 async def _node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
                      query: str) -> tuple[int, Any]:
+    # (the texts in the caller's language: a page's call is translated, the REST API's
+    # English; a node's own detail is as it came)
     if node.status == "old":
-        return 501, {"error": "old_node", "detail": old_text(node.name)}
+        return 501, {"error": "old_node", "detail": _old_said(node.name)}
     if node.status == "forbidden":
         return 403, {"error": "forbidden", "detail": node.detail}
     if node.status != "ok":
-        return 502, {"error": "unreachable", "detail": node.detail or "it does not answer"}
+        return 502, {"error": "unreachable", "detail": node.detail or _("it does not answer")}
     if node.kind == "peer" and node.target is not None:
         data = await state.cluster.post_peer(node.target, PEER_PATH,
                                              _peer_fields(op, key, query, who),
@@ -491,7 +498,8 @@ async def _node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
                                              signed=True)
         if not isinstance(data, dict) or not isinstance(data.get("status"), int):
             return 502, {"error": "unreachable",
-                         "detail": f"{node.name} did not answer (signed) for its history"}
+                         "detail": _("{0} did not answer (signed) for its history").format(
+                             node.name)}
         return data["status"], data.get("body")
     from ...updates.fleetnet import NodeError
 
@@ -500,11 +508,12 @@ async def _node_json(state: AppState, node: Node, who: H.Who, op: str, key: str,
                                   limit=REMOTE_REPLY_MAX, headers=acting_header(state, who))
     except NodeError as e:
         if e.code == "too-large":   # (as a cluster node's answer that is too large)
-            return 413, {"error": "too_large", "detail": f"{e}: ask for fewer records (limit)"}
+            return 413, {"error": "too_large",
+                         "detail": _("{0}: ask for fewer records (limit)").format(e)}
         return 502, {"error": "unreachable", "detail": str(e)}
     status, body = r.status, r.data
     if status == 403:
-        body = {"error": "forbidden", "detail": "its token may not read this there"
+        body = {"error": "forbidden", "detail": _("its token may not read this there")
                 + (f": {body.get('detail')}" if isinstance(body, dict) and
                    body.get("detail") else "")}
     if op == "lines" and status == 200 and isinstance(body, dict):
@@ -524,15 +533,15 @@ def _remote_search(node: Node, body: dict[str, Any]) -> tuple[int, Any]:
     entry = nodes[0] if isinstance(nodes, list) and nodes and isinstance(nodes[0], dict) \
         else None
     if entry is None:
-        return 502, {"error": "unreachable", "detail": f"{node.name}'s answer is not a "
-                     "session search"}
+        return 502, {"error": "unreachable", "detail": _(
+            "{0}'s answer is not a session search").format(node.name)}
     there = entry.get("status")
     if there == "busy":
         return 429, {"error": "busy", "detail": str(entry.get("detail") or "")
-                     or "too many at a time there: try again in a moment"}
+                     or _("too many at a time there: try again in a moment")}
     if there != "ok":
         return 502, {"error": "unreachable", "detail": str(entry.get("detail") or "")
-                     or f"its search did not run ({str(there)[:40]})"}
+                     or _("its search did not run ({0})").format(str(there)[:40])}
     return 200, dict(body, complete=entry.get("complete") is not False)
 
 
@@ -545,12 +554,13 @@ def plain_error(node: Node, who: H.Who, status: int, body: Any) -> Any:
     if who_admin(who) or status < 400 or status in (400, 404) or not isinstance(body, dict):
         return body
     error = str(body.get("error") or "failed")
-    text = {"old_node": old_text(node.name),
-            "forbidden": (f"this node's token for {node.name} can't read it there"
-                          if node.kind == "remote" else f"{node.name} does not allow it"),
-            "too_large": "the answer is too large: ask for fewer records (limit)",
-            "busy": "too many at a time: try again in a moment"}.get(
-                error, f"{node.name} does not answer")
+    text = {"old_node": _old_said(node.name),
+            "forbidden": (_("this node's token for {0} can't read it there").format(node.name)
+                          if node.kind == "remote" else
+                          _("{0} does not allow it").format(node.name)),
+            "too_large": _("the answer is too large: ask for fewer records (limit)"),
+            "busy": _("too many at a time: try again in a moment")}.get(
+                error) or _("{0} does not answer").format(node.name)
     return {"error": error, "detail": text}
 
 
