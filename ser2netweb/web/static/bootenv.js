@@ -250,7 +250,9 @@
     // (a preview: what it was checked against, and the guide)
     var note = el("p", "muted be-preview-note");
     var link = el("a", "", t("preview_note"));
-    link.href = t("guide_url");
+    var guide = t("guide_url");
+    // (only a web page or a path of this site: a page's text is never a link of another kind)
+    if (/^(https:\/\/|\/(?![\/\\]))/.test(guide)) link.href = guide;
     link.target = "_blank";
     link.rel = "noopener";
     note.appendChild(link);
