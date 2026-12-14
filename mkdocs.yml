@@ -1,9 +1,9 @@
 # The documentation site, https://haliskilic.github.io/ser2netweb/docs/: the guides in docs/
 # (English) and docs/tr/ (Turkish) as they are, rendered with MkDocs and Material for MkDocs.
 # Built in CI only (tools/build_site.py, which .github/workflows/package-repo.yml publishes
-# together with the landing page in site/ and the package repositories, and ci.yml checks);
+# together with the landing page in website/ and the package repositories, and ci.yml checks);
 # the tools are pinned in requirements-docs.txt, not in the application's requirements.
-# site/docs_hooks.py adds the two start pages and points links to files outside docs/ at
+# website/docs_hooks.py adds the two start pages and points links to files outside docs/ at
 # GitHub. Nothing is loaded from another site: no web fonts (font: false), no repo_url (its
 # star counter would ask api.github.com), no analytics. English and Turkish: the sections of
 # the navigation and the start pages (no header language selector, which would fetch a
@@ -28,7 +28,7 @@ validation:
     omitted_files: warn   # a guide missing from nav: below fails the build
 
 hooks:
-  - site/docs_hooks.py
+  - website/docs_hooks.py
 
 theme:
   name: material

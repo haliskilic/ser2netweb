@@ -1,4 +1,4 @@
-/* The landing page of ser2netweb (site/page.html). System fonts only: nothing is loaded
+/* The landing page of ser2netweb (website/page.html). System fonts only: nothing is loaded
    from another site. Light and dark: the system's choice, or the button's
    (data-theme on <html>, kept in localStorage by theme.js). */
 :root {

@@ -1,7 +1,7 @@
 name: Package repositories
 
 # The project website on GitHub Pages, https://haliskilic.github.io/ser2netweb/: the landing
-# page (site/), the documentation at /docs/ (mkdocs.yml) and the signed APT and DNF / zypper
+# page (website/), the documentation at /docs/ (mkdocs.yml) and the signed APT and DNF / zypper
 # repositories (docs/PACKAGES.md, instructions at /packages/), published together as one
 # tree (job "pages": tools/build_site.py merge), in which the repositories keep their paths
 # (deb/, rpm/, ser2netweb.sources, ser2netweb.repo, the keyring), as installed systems fetch
@@ -50,7 +50,7 @@ on:
     branches: [main]
     paths:
       - docs/**
-      - site/**
+      - website/**
       - mkdocs.yml
       - requirements-docs.txt
       - tools/build_site.py
@@ -60,7 +60,7 @@ on:
       - packaging/**
       - tools/package_repo.py
       - tests/package_repo_smoke.sh
-      - site/**
+      - website/**
       - mkdocs.yml
       - requirements-docs.txt
       - tools/build_site.py
@@ -163,7 +163,7 @@ jobs:
   # The landing page and the documentation (tools/build_site.py build: MkDocs --strict, then
   # every link, anchor and resource checked), for the newest release in the repositories.
   # No secret here: the MkDocs packages run in this job only.
-  site:
+  website:
     name: build the website and the documentation
     needs: build
     runs-on: ubuntu-latest
@@ -192,7 +192,7 @@ jobs:
   # keep their paths and bytes (tools/build_site.py merge checks both, then every link)
   pages:
     name: the GitHub Pages tree (website + repositories)
-    needs: [build, site]
+    needs: [build, website]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

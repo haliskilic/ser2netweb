@@ -1,4 +1,4 @@
-"""The project website (tools/build_site.py, site/, mkdocs.yml), without MkDocs or the
+"""The project website (tools/build_site.py, website/, mkdocs.yml), without MkDocs or the
 network; CI's job "website" builds the documentation too and checks every link.
 
 * the landing page, in English and Turkish: the release's version (the release notes, the
@@ -8,7 +8,7 @@ network; CI's job "website" builds the documentation too and checks every link.
 * every install command on it is one the READMEs or the guides give (the APT and DNF /
   zypper ones come from tools/package_repo.py, which the container tests run);
 * the documentation site: every guide in docs/ is in mkdocs.yml's nav and on its start page
-  (site/docs_hooks.py), no web fonts or repo_url (whose star counter asks api.github.com),
+  (website/docs_hooks.py), no web fonts or repo_url (whose star counter asks api.github.com),
   links that leave docs/ go to GitHub;
 * `merge`: the website goes around a package repository tree without touching it, and is
   refused when a file would take a repository path or one that is there already;
@@ -97,7 +97,7 @@ def test_landing(out):
     assert f"<loc>{bs.SITE_URL}docs/sitemap.xml</loc>" in sitemap
     assert f"<loc>{bs.SITE_URL}tr/</loc>" in text(out, "sitemap-pages.xml")
     assert os.path.exists(os.path.join(out, ".nojekyll"))
-    texts = json.loads(text("site", "text.json"))
+    texts = json.loads(text("website", "text.json"))
     assert set(texts["en"]) == set(texts["tr"]), set(texts["en"]) ^ set(texts["tr"])
     assert set(texts["en"]["channel_notes"]) == set(texts["tr"]["channel_notes"]) == {
         c["id"] for c in bs.channels(VERSION)}
@@ -146,13 +146,13 @@ def test_docs_site():
     for name in guides:
         assert f": {name}\n" in nav, f"docs/{name} is not in mkdocs.yml's nav"
     assert ": tr/REHBER.md\n" in nav
-    hooks = ast.parse(text("site", "docs_hooks.py"))
+    hooks = ast.parse(text("website", "docs_hooks.py"))
     listed = next(ast.literal_eval(n.value) for n in hooks.body if isinstance(n, ast.Assign)
                   and getattr(n.targets[0], "id", "") == "GUIDES")
     assert sorted(g[0] for g in listed) == guides, "every guide on the start page"
     # links that leave docs/ go to GitHub (the hook's function, without MkDocs)
-    ns: dict = {"__file__": os.path.join(ROOT, "site", "docs_hooks.py"), "__name__": "hooks"}
-    src = text("site", "docs_hooks.py").replace(
+    ns: dict = {"__file__": os.path.join(ROOT, "website", "docs_hooks.py"), "__name__": "hooks"}
+    src = text("website", "docs_hooks.py").replace(
         "from mkdocs.structure.files import File, Files", "File = Files = object")
     exec(compile(src, "docs_hooks.py", "exec"), ns)
     gl = ns["github_link"]

@@ -84,7 +84,7 @@ are checked by `tests/test_package_repo.py`; a pull request that changes them ru
 `package-repo.yml`, which builds them from the latest releases, signs them with a throwaway
 key and tests them in clean containers (`tests/package_repo_smoke.sh SITE IMAGE VERSION`,
 Docker), without deploying. The same workflow publishes the project website with them: the
-landing page (`site/`) and the documentation site (`mkdocs.yml`, the guides in `docs/` as
+landing page (`website/`) and the documentation site (`mkdocs.yml`, the guides in `docs/` as
 they are), built by `tools/build_site.py` with the CI-only tools of `requirements-docs.txt`
 and merged around the repository paths, which never move. To preview it:
 `pip install --require-hashes -r requirements-docs.txt` (in a venv), then
@@ -379,7 +379,7 @@ GitHub Pages'teki APT / DNF depolarını (`tools/package_repo.py`, `docs/PACKAGE
 çalıştırır: depoları son sürümlerden derler, iş içinde üretilen geçici bir anahtarla imzalar
 ve temiz konteynerlerde dener (`tests/package_repo_smoke.sh SITE IMAGE VERSION`, Docker);
 yayımlamaz. Aynı iş akışı proje web sitesini de onlarla birlikte yayımlar: tanıtım sayfası
-(`site/`) ve belge sitesi (`mkdocs.yml`, `docs/` içindeki rehberler olduğu gibi);
+(`website/`) ve belge sitesi (`mkdocs.yml`, `docs/` içindeki rehberler olduğu gibi);
 `tools/build_site.py`, `requirements-docs.txt`'deki yalnızca CI'da kullanılan araçlarla
 derler ve depoların hiç değişmeyen yollarının çevresine yerleştirir. Önizleme için:
 `pip install --require-hashes -r requirements-docs.txt` (bir venv'de), ardından

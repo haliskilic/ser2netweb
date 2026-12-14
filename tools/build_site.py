@@ -1,7 +1,7 @@
 """The project website on GitHub Pages, https://haliskilic.github.io/ser2netweb/.
 
     python3 tools/build_site.py build OUT [--version X.Y.Z] [--no-docs] [--mkdocs CMD]
-        the landing page from site/ (OUT/index.html in English, OUT/tr/index.html in
+        the landing page from website/ (OUT/index.html in English, OUT/tr/index.html in
         Turkish, OUT/404.html, OUT/assets/), the documentation site (mkdocs.yml: `mkdocs
         build` into OUT/docs/, the guides in docs/ and docs/tr/) and sitemap.xml, then
         `check`. VERSION (default: ser2netweb/__init__.py's) is the latest release the page
@@ -44,7 +44,7 @@ from typing import NoReturn
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SOURCE = os.path.join(ROOT, "site")
+SOURCE = os.path.join(ROOT, "website")
 sys.path.insert(0, HERE)
 
 import package_repo as pr  # (tools/ is not a package)
@@ -229,7 +229,7 @@ def json_ld(t: dict, version: str, url: str) -> str:
 def render(template: str, values: dict[str, str]) -> str:
     def value(m: re.Match) -> str:
         if m.group(1) not in values:
-            fail(f"site/page.html: no value for {{{{{m.group(1)}}}}}")
+            fail(f"website/page.html: no value for {{{{{m.group(1)}}}}}")
         return values[m.group(1)]
     return re.sub(r"\{\{(\w+)\}\}", value, template)
 

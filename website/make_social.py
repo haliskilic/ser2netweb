@@ -1,8 +1,8 @@
-"""site/assets/social.png, the landing page's social preview (og:image, 1200 x 630): the
+"""website/assets/social.png, the landing page's social preview (og:image, 1200 x 630): the
 icon, the name, one line and the dashboard screenshot. Run by hand after the screenshot or
 the wording changes (needs Pillow and the DejaVu fonts; the build uses the committed file):
 
-    python3 site/make_social.py
+    python3 website/make_social.py
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def main() -> None:
                               "Windows · Linux · macOS"]):
         draw.text((64, 400 + i * 36), line, font=small, fill=(160, 170, 200))
     draw.text((64, 560), "haliskilic.github.io/ser2netweb", font=small, fill=(121, 134, 203))
-    out = os.path.join(ROOT, "site", "assets", "social.png")
+    out = os.path.join(ROOT, "website", "assets", "social.png")
     card.save(out, optimize=True)
     print(out)
 

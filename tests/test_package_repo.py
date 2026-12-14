@@ -467,7 +467,7 @@ def test_workflow():
     assert "\n  release:\n    types: [published]\n" in on, on
     assert "\n  workflow_dispatch:\n    inputs:\n      tag:\n" in on, on
     paths = on.split("\n  pull_request:\n    paths:\n", 1)[1]
-    site_paths = ("site/**", "mkdocs.yml", "requirements-docs.txt", "tools/build_site.py")
+    site_paths = ("website/**", "mkdocs.yml", "requirements-docs.txt", "tools/build_site.py")
     for path in (".github/workflows/package-repo.yml", "packaging/**", "tools/package_repo.py",
                  "tests/package_repo_smoke.sh", *site_paths):
         assert f"      - {path}\n" in paths, path
@@ -477,11 +477,16 @@ def test_workflow():
     for path in ("docs/**", *site_paths):
         assert f"      - {path}\n" in push, path
     assert "pull_request_target" not in wf and "workflow_run" not in wf
+    # the folders the jobs fill in the checkout hold no file of the repository
+    if shutil.which("git") and os.path.exists(os.path.join(ROOT, ".git")):
+        tracked = subprocess.run(["git", "ls-files", "--", "packages", "site", "web"], cwd=ROOT,
+                                 capture_output=True, text=True, check=True).stdout
+        assert not tracked, f"package-repo.yml builds into these folders: {tracked}"
     assert "\npermissions:\n  contents: read\n" in wf
     all_jobs = jobs(wf)
-    assert set(all_jobs) == {"build", "site", "pages", "test", "deploy", "live"}, sorted(all_jobs)
+    assert set(all_jobs) == {"build", "website", "pages", "test", "deploy", "live"}, sorted(all_jobs)
     build, site, pages, test, deploy, live = (
-        all_jobs[j] for j in ("build", "site", "pages", "test", "deploy", "live"))
+        all_jobs[j] for j in ("build", "website", "pages", "test", "deploy", "live"))
     assert key(build, "if") == "github.event_name != 'release' || !github.event.release.prerelease"
     assert permissions(build) == {"contents": "read", "attestations": "read"}, permissions(build)
     for block in (site, pages, test, live):
@@ -517,7 +522,7 @@ def test_workflow():
     # the newest release in the repositories, then merged around the repository tree, whose
     # files keep their paths and bytes, in a job that runs no third-party package; that
     # tree is what the containers test and GitHub Pages gets
-    assert needs(site) == ["build"] and needs(pages) == ["build", "site"], needs(pages)
+    assert needs(site) == ["build"] and needs(pages) == ["build", "website"], needs(pages)
     assert "pip install --require-hashes --only-binary=:all: -r requirements-docs.txt" in site
     assert 'VERSION: ${{ needs.build.outputs.version }}' in site
     assert 'run: python tools/build_site.py build web --version "$VERSION"' in site
