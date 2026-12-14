@@ -62,6 +62,7 @@ import http.client
 import http.cookiejar
 import json
 import re
+import time
 import types
 import urllib.parse
 import urllib.request
@@ -906,6 +907,17 @@ class _OneWriteHandler(urllib.request.HTTPHandler):
         return self.do_open(_OneWriteConnection, req)
 
 
+# a request or WebSocket that takes this long is named when it ends (a run that comes near
+# run_all's time limit says where its time went; run_all's children write unbuffered)
+SLOW_S = 2.0
+
+
+def note_slow(began: float, what: str) -> None:
+    took = time.monotonic() - began
+    if took >= SLOW_S:
+        print(f"slow: {what} took {took:.1f} s", flush=True)
+
+
 class Client(Browser):
     """A browser (cookies, no redirects) that can leave out the CSRF token."""
 
@@ -923,8 +935,10 @@ class Client(Browser):
         if body is None and method != "GET":
             body = urllib.parse.urlencode(fields).encode()
             headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        began = time.monotonic()
         st, h, raw = self._open(urllib.request.Request(self.base + path, data=body,
                                                        headers=headers, method=method))
+        note_slow(began, f"{self.name}: {method} {path} -> {st}")
         return st, h, raw.decode("utf-8", "replace")
 
 
@@ -1006,11 +1020,16 @@ def ws_status(base: str, path: str, cookie: str | None = None, origin: str | Non
     headers = {"Cookie": f"{name}={cookie}"} if cookie else {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    began = time.monotonic()
     try:
         with connect("ws" + base[len("http"):] + path, additional_headers=headers,
                      origin=origin, open_timeout=10):
-            return 101
+            note_slow(began, f"WebSocket {path}: its opening handshake")
+            began = time.monotonic()
+        note_slow(began, f"WebSocket {path}: its closing handshake")
+        return 101
     except InvalidStatus as e:
+        note_slow(began, f"WebSocket {path}: its refusal ({e.response.status_code})")
         return e.response.status_code
 
 

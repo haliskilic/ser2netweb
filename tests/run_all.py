@@ -357,8 +357,10 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
     what it wrote until then)."""
     # Children write UTF-8 regardless of the console code page (Windows: cp1252),
     # and undecodable bytes never crash the runner.
+    # -u (unbuffered, the test alone): one killed at its time limit has written what it
+    # printed until then.
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    proc = subprocess.Popen([sys.executable, path], stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen([sys.executable, "-u", path], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             encoding="utf-8", errors="replace",
                             start_new_session=os.name == "posix")
