@@ -175,7 +175,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: MkDocs and Material for MkDocs (hash-pinned)
-        run: pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
+        run: |
+          pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
       - name: The landing page for the newest release, the documentation, their links
         env:
           VERSION: ${{ needs.build.outputs.version }}

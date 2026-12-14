@@ -646,7 +646,8 @@ jobs:
         with:
           python-version: "3.12"
       - name: MkDocs and Material for MkDocs (hash-pinned)
-        run: pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
+        run: |
+          pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
       - name: Build the site and check its links, anchors and resources
         run: python tools/build_site.py build web
 
