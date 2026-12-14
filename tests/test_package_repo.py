@@ -293,6 +293,123 @@ def test_verify_finds_mismatches():
     print("verify finds a changed Packages, package, repomd.xml or RPM; reads InRelease  OK")
 
 
+def _served_tree(root: str, gpg) -> str:
+    """A small repository tree as GitHub Pages would serve it, signed by a throwaway key
+    of `gpg`; returns the key's armored public key file."""
+    _deb_tree(os.path.join(root, "deb"))
+    for arch in pr.RPM_ARCHES:
+        _rpm_tree(os.path.join(root, "rpm", arch))
+    _put(os.path.join(root, "ser2netweb.sources"), pr.SOURCES.format(base=pr.SITE_URL).encode())
+    _put(os.path.join(root, "ser2netweb.repo"), pr.REPO_FILE.format(base=pr.SITE_URL).encode())
+    gpg.run("--pinentry-mode", "loopback", "--passphrase", "", "--quick-generate-key",
+            "mirror test key", "rsa2048", "sign", "1d")
+    (key,) = gpg.secret_fingerprints()
+    public = gpg.run("--armor", "--export", key)
+    _put(os.path.join(root, f"{pr.KEYRING}.asc"), public)
+    _put(os.path.join(root, f"{pr.KEYRING}.gpg"), pr.dearmor(public.decode()))
+    _sign_metadata(root, gpg, key)
+    asc = os.path.join(os.path.dirname(root), "key.asc")
+    _put(asc, public)
+    return asc
+
+
+def _sign_metadata(root: str, gpg, key: str) -> None:
+    for data, signature, kind in pr.metadata_files(root):
+        mode = ["--clearsign"] if kind == "clearsign" else ["--armor", "--detach-sign"]
+        gpg.run("--pinentry-mode", "loopback", "--passphrase", "", "--yes", "--local-user",
+                key, "--digest-algo", "SHA512", *mode, "--output", signature, data)
+
+
+def test_mirror():
+    """mirror: the tree GitHub Pages serves, every file its metadata names, verified; a
+    missing file, a changed one, a bad signature, another key or a path out of the tree
+    is refused (served here from a folder instead of https://)."""
+    if not (shutil.which("gpg") and shutil.which("gpgv")):
+        print("SKIP (part): mirror's test signs a small tree with gpg")
+        return
+    import urllib.error
+    saved = pr.download, pr.check_rpms
+    with tempfile.TemporaryDirectory() as tmp:
+        served = os.path.join(tmp, "served")
+        gpg = pr.GnuPG(tmp)
+        base = "https://pages.invalid/r"
+
+        def download(url, dest):
+            assert url.startswith(base + "/"), url
+            src = os.path.join(served, *url[len(base) + 1:].split("/"))
+            if not os.path.isfile(src):
+                raise urllib.error.HTTPError(url, 404, "Not Found", None, None)  # type: ignore[arg-type]
+            shutil.copyfile(src, dest)
+
+        # (the fake .rpm files can't carry a signature: rpmkeys is test_rpm_signatures' and
+        # the CI build job's)
+        pr.download, pr.check_rpms = download, lambda site, keys: []
+        try:
+            asc = _served_tree(served, gpg)
+            (key,) = gpg.secret_fingerprints()
+
+            def run(name, **kw):
+                site = os.path.join(tmp, name)
+                return site, (lambda: pr.mirror(site, base, asc, key, **kw))
+
+            site, go = run("good")
+            assert go() == ["3.0.0"]
+            for rel in ("deb/dists/stable/InRelease", "deb/dists/stable/Release.gpg",
+                        f"deb/{pr.POOL}/ser2netweb_3.0.0_arm64.deb",
+                        "rpm/aarch64/repodata/repomd.xml.asc",
+                        "rpm/x86_64/ser2netweb-3.0.0-1.x86_64.rpm", "ser2netweb.repo"):
+                with open(os.path.join(site, rel), "rb") as a, \
+                        open(os.path.join(served, rel), "rb") as b:
+                    assert a.read() == b.read(), rel
+            listed = {f for f in os.listdir(os.path.join(site, "deb", "dists", "stable", "main",
+                                                         "binary-amd64", "by-hash", "SHA256"))}
+            assert len(listed) == 2, listed  # Packages and Packages.gz, by hash
+            with open(os.path.join(site, "packages", "index.html"), encoding="utf-8") as fh:
+                assert "3.0.0" in fh.read()
+            assert "is not empty" in raises(go)
+
+            def refused(name, change, restore, want, keyring=asc, fingerprint=key):
+                change()
+                try:
+                    site = os.path.join(tmp, name)
+                    msg = raises(pr.mirror, site, base, keyring, fingerprint)
+                finally:
+                    restore()
+                assert want in msg, (name, msg)
+
+            pool = os.path.join(served, "deb", *pr.POOL.split("/"), "ser2netweb_3.0.0_amd64.deb")
+            with open(pool, "rb") as fh:
+                deb = fh.read()
+            moved = pool + ".away"
+            refused("missing", lambda: os.replace(pool, moved), lambda: os.replace(moved, pool),
+                    "ser2netweb_3.0.0_amd64.deb: HTTP Error 404")
+            refused("changed", lambda: _put(pool, b"another package"), lambda: _put(pool, deb),
+                    "doesn't match binary-amd64/Packages")
+            repomd = os.path.join(served, "rpm", "x86_64", "repodata", "repomd.xml")
+            with open(repomd, "rb") as fh:
+                body = fh.read()
+            refused("badsig", lambda: _put(repomd, body + b"\n"), lambda: _put(repomd, body),
+                    "gpgv refuses")
+            other = os.path.join(tmp, "other.asc")
+            _put(other, b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nanother key\n")
+            refused("otherkey", lambda: None, lambda: None, "is not " + other, keyring=other)
+            packages = os.path.join(served, "deb", "dists", "stable", "main", "binary-arm64",
+                                    "Packages")
+            with open(packages, "rb") as fh:
+                index = fh.read()
+            refused("outside", lambda: _put(packages, index.replace(
+                f"Filename: {pr.POOL}/".encode(), b"Filename: ../../")),
+                lambda: _put(packages, index), "outside the repository tree")
+            # signed by a key, but not the expected one
+            refused("signer", lambda: None, lambda: None, "the keyring holds",
+                    fingerprint=pr.FINGERPRINT)
+        finally:
+            pr.download, pr.check_rpms = saved
+            gpg.close()
+    print("mirror: every file the served metadata names, verified; a missing or changed "
+          "file, a bad signature, another key or a path out of the tree refused  OK")
+
+
 RPM4_GOOD = """ser2netweb-3.0.1-1.x86_64.rpm:
     Header V4 RSA/SHA512 Signature, key ID 711bb799: OK
     Header SHA256 digest: OK
@@ -466,12 +583,14 @@ def test_workflow():
     on = wf.split("\npermissions:", 1)[0]
     assert "\n  release:\n    types: [published]\n" in on, on
     assert "\n  workflow_dispatch:\n    inputs:\n      tag:\n" in on, on
+    assert "\n      website_only:\n" in on and "        type: boolean\n        default: false\n" in on
     paths = on.split("\n  pull_request:\n    paths:\n", 1)[1]
     site_paths = ("website/**", "mkdocs.yml", "requirements-docs.txt", "tools/build_site.py")
     for path in (".github/workflows/package-repo.yml", "packaging/**", "tools/package_repo.py",
                  "tests/package_repo_smoke.sh", *site_paths):
         assert f"      - {path}\n" in paths, path
-    # a change of the documentation or the site on main publishes it (signed as a release's)
+    # a change of the documentation or the site on main publishes it: website-only, around
+    # the repositories as published (below)
     push = on.split("\n  push:\n", 1)[1].split("  pull_request:\n", 1)[0]
     assert push.startswith("    branches: [main]\n    paths:\n"), push
     for path in ("docs/**", *site_paths):
@@ -494,13 +613,15 @@ def test_workflow():
     assert permissions(deploy) == {"pages": "write", "id-token": "write"}, permissions(deploy)
     writers = [j for j, b in all_jobs.items() if "write" in permissions(b).values()]
     assert writers == ["deploy"], writers
-    # the secrets: in the signing step only, and only for a release or a run on main or a
-    # v* tag (empty in a pull request's run and another branch's)
+    # the secrets: in the signing step only, and only for a release or a run by hand on
+    # main or a v* tag that isn't website-only (empty in a pull request's run, a push's and
+    # another branch's)
     secret_steps = [s for s in steps(build) if "secrets." in s]
     assert len(secret_steps) == 1 and "id: sign" in secret_steps[0], secret_steps
     sign = secret_steps[0]
-    release_ref = ("github.event_name == 'release' || github.ref == 'refs/heads/main' || "
-                   "startsWith(github.ref, 'refs/tags/v')")
+    release_ref = ("github.event_name == 'release' || (github.event_name == 'workflow_dispatch'"
+                   " && !inputs.website_only && (github.ref == 'refs/heads/main' || "
+                   "startsWith(github.ref, 'refs/tags/v')))")
     for name in ("PACKAGES_GPG_PRIVATE_KEY", "PACKAGES_GPG_PASSPHRASE", "PACKAGES_GPG_FINGERPRINT"):
         assert (f"{name}: ${{{{ ({release_ref}) && secrets.{name} || '' }}}}" in sign), name
     assert f"RELEASE_REF: ${{{{ {release_ref} }}}}" in sign
@@ -515,9 +636,30 @@ def test_workflow():
     order = steps(build)
     idx = {name: next(i for i, s in enumerate(order) if marker in s) for name, marker in (
         ("fetch", "package_repo.py fetch packages"), ("provenance", "gh attestation verify"),
-        ("build", "package_repo.py build packages site"), ("sign", "id: sign"),
+        ("twice", "Signing an .rpm twice"), ("build", "package_repo.py build packages site"),
+        ("sign", "id: sign"), ("mirror", "id: mirror"),
         ("verify", "package_repo.py verify site"), ("upload", "name: package-repo"))}
     assert list(idx.values()) == sorted(idx.values()), idx
+    # website-only (a push to main, or by hand): nothing built or signed, the repositories
+    # as GitHub Pages serves them, fetched and verified against the committed key
+    assert ("      WEBSITE_ONLY: ${{ github.event_name == 'push' || inputs.website_only == true }}"
+            in build.split("\n    steps:\n", 1)[0])
+    for name in ("fetch", "provenance", "twice", "build", "sign"):
+        assert "        if: env.WEBSITE_ONLY != 'true'\n" in order[idx[name]], name
+    mirror = order[idx["mirror"]]
+    assert "        if: env.WEBSITE_ONLY == 'true'\n" in mirror and "secrets." not in mirror
+    assert "if python3 tools/package_repo.py mirror site; then" in mirror
+    assert "RELEASE_REF: ${{ github.ref == 'refs/heads/main' || " \
+           "startsWith(github.ref, 'refs/tags/v') }}" in mirror
+    assert mirror.count('echo "deploy=true" >> "$GITHUB_OUTPUT"') == 1
+    verify_step = order[idx["verify"]]
+    assert "DEPLOY: ${{ steps.sign.outputs.deploy || steps.mirror.outputs.deploy }}" in verify_step
+    assert 'if [ "$DEPLOY" = true ] || [ "$WEBSITE_ONLY" = true ]; then' in verify_step
+    assert "      version: ${{ steps.fetch.outputs.version || steps.mirror.outputs.version }}" in build
+    for name in ("package-repo", "website", "pages"):
+        upload = wf.split(f"          name: {name}\n          path: ", 1)[1].split("\n\n", 1)[0]
+        assert "          retention-days: 7\n" in upload + "\n", name
+    assert "include-hidden-files" not in wf, "the tested tree is the deployed one"
     # the website: built in a job without secrets (the MkDocs packages run there only), for
     # the newest release in the repositories, then merged around the repository tree, whose
     # files keep their paths and bytes, in a job that runs no third-party package; that
@@ -544,7 +686,7 @@ def test_workflow():
     # signing twice gives the same file, with the real tools and a release's rpm
     twice = next(s for s in steps(build) if "Signing an .rpm twice" in s)
     assert 'SER2NETWEB_TEST_RPM="$rpm" python3 tests/test_package_repo.py' in twice, twice
-    assert "      deploy: ${{ steps.sign.outputs.deploy }}" in build
+    assert "      deploy: ${{ steps.sign.outputs.deploy || steps.mirror.outputs.deploy }}" in build
     # every tree is tested in the containers before it is deployed, never from a PR
     assert needs(test) == ["build", "pages"], needs(test)
     assert needs(deploy) == ["build", "pages", "test"], needs(deploy)
@@ -559,6 +701,10 @@ def test_workflow():
     assert 'run: sh tests/package_repo_smoke.sh site "$IMAGE" "$VERSION"' in test
     assert needs(live) == ["build", "deploy"]
     assert 'run: sh tests/package_repo_smoke.sh --live site "$IMAGE" "$VERSION"' in live
+    # the website's pages as deployed, waited for as the repository files are
+    pages_live = next(st for st in steps(live) if "for page in" in st)
+    assert 'until curl -fsS "https://haliskilic.github.io/ser2netweb/$page"' in pages_live
+    assert 'if [ "$i" -ge 60 ]; then' in pages_live and "sleep 20" in pages_live
     for block in all_jobs.values():
         if "actions/checkout@" in block:
             assert "persist-credentials: false" in block
@@ -630,6 +776,7 @@ if __name__ == "__main__":
     test_repository_files()
     test_documented_commands()
     test_verify_finds_mismatches()
+    test_mirror()
     test_rpm_signatures()
     test_signing_twice_is_the_same_file()
     test_workflow()

@@ -37,3 +37,7 @@ jobs:
       - name: Known vulnerabilities in what the image and the binaries install (3.12)
         if: matrix.python-version == '3.12'
         run: pip-audit --strict -r requirements-lock.txt -r requirements-build.txt
+      # MkDocs and its dependencies: CI only, but what they write is published (the website)
+      - name: Known vulnerabilities in the website's build tools (3.12, Linux)
+        if: matrix.python-version == '3.12' && runner.os == 'Linux'
+        run: pip-audit --strict -r requirements-docs.txt

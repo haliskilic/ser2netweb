@@ -21,6 +21,14 @@
         every index against the files it lists, every signature (gpgv) against the site's
         keyring, whose key must be FPR (default: FINGERPRINT), and every .rpm's (rpmkeys
         -K, the same key)
+    python3 tools/package_repo.py mirror SITE [--base URL]
+        the repositories GitHub Pages serves now (URL, default SITE_URL), every file their
+        metadata names (InRelease, Release, Release.gpg, the indexes and their by-hash
+        copies, the pool; each architecture's repomd.xml, .asc, the files it lists and the
+        packages primary lists), the .sources / .repo files and the keyring, which must be
+        the committed one byte for byte; then `verify` (every file against its index, every
+        signature by FINGERPRINT) and packages/index.html for the versions found. Nothing is
+        built or signed: package-repo.yml's website-only runs publish the website around it.
     python3 tools/package_repo.py fingerprint ASC
         the fingerprint of the key in ASC (an armored public key)
     python3 tools/package_repo.py commands FAMILY [--part install|update|remove]
@@ -48,12 +56,14 @@ import hashlib
 import html
 import json
 import os
+import posixpath
 import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from typing import Any, NoReturn
@@ -65,6 +75,8 @@ FINGERPRINT = "B58760E7C0B0515E81D250F98164D694711BB799"
 KEY_EXPIRES = "2031-11-12"
 KEYRING = "ser2netweb-archive-keyring"
 KEYRING_PATH = f"/usr/share/keyrings/{KEYRING}.gpg"
+COMMITTED_KEYRING = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                 "packaging", f"{KEYRING}.asc")
 KEEP = 3  # releases in the repositories
 SUITE, COMPONENT = "stable", "main"
 DEB_ARCHES = ("amd64", "arm64")
@@ -1045,6 +1057,116 @@ def verify(site: str, fingerprint: str | None = FINGERPRINT) -> list[str]:
     return keys
 
 
+# --- mirror: the tree GitHub Pages serves now -----------------------------------------------
+
+def _inside(rel: str) -> str:
+    """A path the (not yet verified) metadata names, refused unless it stays in the tree."""
+    parts = rel.split("/")
+    if rel.startswith("/") or any(p in ("", ".", "..") or "\\" in p or ":" in p for p in parts):
+        fail(f"the metadata names {rel!r}, outside the repository tree")
+    return rel
+
+
+def mirror(site: str, base: str = SITE_URL, keyring: str = COMMITTED_KEYRING,
+           fingerprint: str = FINGERPRINT) -> list[str]:
+    """Every file of the repositories `base` serves, as their metadata names them, into
+    SITE, verified (the committed keyring, every index and signature); then
+    packages/index.html. Returns the versions found, newest first."""
+    if os.path.exists(site) and os.listdir(site):
+        fail(f"{site} is not empty")
+    fetched: list[str] = []
+
+    def get(rel: str) -> str:
+        dest = os.path.join(site, *_inside(rel).split("/"))
+        if not os.path.exists(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            try:
+                download(f"{base}/{rel}", dest)
+            except (urllib.error.URLError, OSError) as e:
+                fail(f"{base}/{rel}: {e}")
+            fetched.append(rel)
+        return dest
+
+    def read(path: str) -> str:
+        try:
+            with open(path, encoding="utf-8", newline="") as fh:
+                return fh.read()
+        except (OSError, UnicodeDecodeError) as e:
+            fail(f"{os.path.relpath(path, site)}: {e}")
+
+    dists = f"deb/dists/{SUITE}"
+    for rel in (f"{dists}/InRelease", f"{dists}/Release", f"{dists}/Release.gpg",
+                "ser2netweb.sources", "ser2netweb.repo", f"{KEYRING}.asc", f"{KEYRING}.gpg"):
+        get(rel)
+    with open(keyring, "rb") as mine, open(os.path.join(site, f"{KEYRING}.asc"), "rb") as served:
+        if mine.read() != served.read():
+            fail(f"{base}/{KEYRING}.asc is not {keyring}")
+    paragraphs = deb822(read(os.path.join(site, *dists.split("/"), "Release")))
+    if len(paragraphs) != 1:
+        fail("Release is not one paragraph")
+    fields = paragraphs[0]
+    for line in fields.get("SHA256", "").splitlines():
+        m = re.fullmatch(r"([0-9a-f]{64}) +[0-9]+ +(\S+)", line.strip())
+        if not m:
+            continue
+        get(f"{dists}/{m.group(2)}")
+        if fields.get("Acquire-By-Hash") == "yes":
+            get(f"{dists}/{posixpath.dirname(m.group(2))}/by-hash/SHA256/{m.group(1)}")
+    versions: set[str] = set()
+    for arch in DEB_ARCHES:
+        packages = os.path.join(site, *dists.split("/"), COMPONENT, f"binary-{arch}", "Packages")
+        for para in deb822(read(packages)):
+            name = para.get("Filename", "")
+            get(f"deb/{name}")
+            m = DEB.fullmatch(posixpath.basename(name))
+            if m:
+                versions.add(m["version"])
+    for arch in RPM_ARCHES:
+        folder = f"rpm/{arch}"
+        repomd = get(f"{folder}/repodata/repomd.xml")
+        get(f"{folder}/repodata/repomd.xml.asc")
+        primary = None
+        try:
+            root = ET.parse(repomd).getroot()  # noqa: S314 (verified below, our own site)
+            for data in root.iter(f"{REPO_NS}data"):
+                location = data.find(f"{REPO_NS}location")
+                path = get(f"{folder}/{location.get('href', '') if location is not None else ''}")
+                if data.get("type") == "primary":
+                    primary = path
+            if primary is None:
+                fail(f"{folder}/repodata/repomd.xml lists no primary")
+            with gzip.open(primary) as gz:
+                listing = ET.parse(gz).getroot()  # noqa: S314 (verified below)
+        except (ET.ParseError, OSError, EOFError) as e:
+            fail(f"{folder}: {e}")
+        for package in listing.iter(f"{COMMON_NS}package"):
+            location = package.find(f"{COMMON_NS}location")
+            href = location.get("href", "") if location is not None else ""
+            get(f"{folder}/{href}")
+            m = RPM.fullmatch(posixpath.basename(href))
+            if m:
+                versions.add(m["version"])
+    verify(site, fingerprint)
+    if not versions:
+        fail(f"{base} holds no package")
+    ordered = sorted(versions, key=lambda v: version_key(f"v{v}") or (), reverse=True)
+    write(os.path.join(site, "packages", "index.html"),
+          index_html([{"version": v} for v in ordered]))
+    print(f"{len(fetched)} files of {base}, verified: ser2netweb " + ", ".join(ordered))
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        with open(github_output, "a", encoding="utf-8") as fh:
+            fh.write(f"version={ordered[0]}\nversions={' '.join(ordered)}\n")
+    return ordered
+
+
+def newer_release(served: str, repository: str = REPOSITORY) -> str:
+    """The newest release (as `fetch` picks it) when it is newer than `served`, else ""."""
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+    newest = select(list_releases(repository, token), "", 1)[0]["tag_name"].removeprefix("v")
+    return newest if (version_key(f"v{newest}") or ()) > (version_key(f"v{served}") or ()) else ""
+
+
 # --- command line --------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
@@ -1069,6 +1191,9 @@ def main(argv: list[str] | None = None) -> int:
     which = p.add_mutually_exclusive_group()
     which.add_argument("--fingerprint", default=FINGERPRINT)
     which.add_argument("--any-key", action="store_true")
+    p = sub.add_parser("mirror")
+    p.add_argument("site")
+    p.add_argument("--base", default=SITE_URL)
     p = sub.add_parser("fingerprint")
     p.add_argument("asc")
     p = sub.add_parser("commands")
@@ -1093,6 +1218,17 @@ def main(argv: list[str] | None = None) -> int:
         keys = verify(args.site, None if args.any_key else args.fingerprint)
         print(f"PASS: {args.site}: every index matches its files, every signature is "
               f"good, every package's too ({', '.join(keys)})")
+    elif args.command == "mirror":
+        served = mirror(args.site, args.base.rstrip("/"))
+        try:
+            newer = newer_release(served[0])
+        except (OSError, ValueError, SystemExit, IndexError) as e:
+            print(f"(the newest release isn't known: {e})")
+            newer = ""
+        if newer:
+            print(f"::warning::GitHub Pages serves ser2netweb {served[0]}, v{newer} is out: "
+                  "unless that is a rollback, its run of Package repositories was cancelled or "
+                  f"failed; run the workflow from main with tag v{newer}")
     elif args.command == "fingerprint":
         with open(args.asc, encoding="ascii") as fh:
             print("\n".join(fingerprints(dearmor(fh.read()))))

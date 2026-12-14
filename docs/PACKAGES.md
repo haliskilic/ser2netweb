@@ -207,7 +207,8 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
 It runs when release.yml has published a release (its job *start the release channels*
 starts it on `main`: GitHub starts no workflow for a release its own token created), for a
 release published by hand, and from *Actions → Package repositories → Run workflow*, whose
-`tag` builds the repositories as of that release (it and the two before it; a rollback).
+`tag` builds the repositories as of that release (it and the two before it; a rollback);
+website-only, also on a push to `main` that changes the documentation or the site (below).
 Run it **from `main`** (the default) **with `tag`**, for a rollback or a redeployment too,
 never from an old tag's or branch's copy of the workflow: that runs the old
 `tools/package_repo.py`, and one from before the packages were signed deploys unsigned
@@ -216,14 +217,50 @@ A pull request that changes the workflow, `packaging/`, the tool or the smoke te
 and tests a tree signed with a throwaway key made in the job (the `.rpm` files too, checked
 with `rpmkeys -K` against that key and installed with `gpgcheck=1`) and deploys nothing; so
 do a run started by hand on another branch than `main` and a run without
-`PACKAGES_GPG_PRIVATE_KEY` (with a notice): only a release's run and one on `main` or a `v*`
-tag get the signing key's secrets and sign with it. Every run replaces the whole
-site, so anything else on GitHub Pages would have to be built here too.
+`PACKAGES_GPG_PRIVATE_KEY` (with a notice): only a release's run and one by hand on `main`
+or a `v*` tag get the signing key's secrets and sign with it. A pull request that changes
+the website (`website/`, `mkdocs.yml`, `requirements-docs.txt`, `tools/build_site.py`) runs
+it the same way.
+
+Every run publishes the whole site, the project website included: the landing page
+(`website/`) and the documentation at `/docs/` (`mkdocs.yml`, the guides in `docs/`) are
+built in a job of their own for the newest release in the repositories, without the signing
+key (`tools/build_site.py`, MkDocs from `requirements-docs.txt`), and merged around the
+repository tree, whose files keep their paths and bytes (`build_site.py merge` refuses a
+page at a repository path and checks every repository file's SHA-256 afterwards). The
+container tests and GitHub Pages get that merged tree. If the website's build fails
+(MkDocs, a broken link, PyPI), nothing is deployed, so a release's packages don't reach
+the repositories either: fix the site on `main`, then run the workflow from `main` with the
+release's `tag`.
+
+**Website-only runs.** A push to `main` that changes `docs/`, `website/`, `mkdocs.yml`,
+`requirements-docs.txt` or `tools/build_site.py`, and a run by hand with *website_only*,
+publish the website around the repositories GitHub Pages serves at that moment: nothing is
+built or signed again and the signing key is not used. `tools/package_repo.py mirror`
+fetches every file their metadata names (`InRelease`, `Release`, `Release.gpg`, the
+indexes and their by-hash copies, the pool; each architecture's `repomd.xml`, its `.asc`,
+the files it lists and the packages), the `.sources` / `.repo` files and the keyring, which
+must be the committed one byte for byte, then `verify` checks every signature and every
+file against its index, as for a build. A missing or changed file or a bad signature, and
+nothing is deployed (it tries again for some minutes, as GitHub Pages' cache may serve two
+deployments' files for a while). So a rollback stays published across later documentation
+changes, and the repository metadata dnf, zypper and apt have cached keeps matching. All
+runs share one concurrency group and are never cancelled while running, so a website-only
+run that waits behind a release's run fetches what that run deployed. GitHub keeps one
+waiting run per group, though: a push that comes while a release's run waits for another
+replaces it. A website-only run warns when a newer release than the published one is out
+(*… v3.x.y is out: unless that is a rollback …*); then run the workflow from `main` with
+that `tag`.
+
+A release published by hand for a tag older than the website (3.6.0 and before) runs that
+tag's copy of the workflow, which deploys the repositories alone, with the old instructions
+page at the root and no website: run the workflow from `main` with that `tag` afterwards.
 
 Each release adds about 95 MB (four packages); three releases stay well inside GitHub
-Pages' 1 GB site limit (`KEEP` in the tool). Locally, with apt-ftparchive, createrepo_c and
-rpm (rpmsign, rpmkeys) on `PATH`: `python3 tools/package_repo.py fetch dl`, `build dl site`,
-`sign site --test-key`, `verify site --any-key`; the smoke test needs Docker.
+Pages' 1 GB site limit (`KEEP` in the tool; the website adds about 13 MB). Locally, with
+apt-ftparchive, createrepo_c and rpm (rpmsign, rpmkeys) on `PATH`: `python3
+tools/package_repo.py fetch dl`, `build dl site`, `sign site --test-key`, `verify site
+--any-key`, or `mirror site` for the published tree; the smoke test needs Docker.
 
 Not here (yet): the distributions' own repositories (Debian, Ubuntu, Fedora: a long review
 with sponsors and source builds) and Flatpak (a desktop sandbox, not for a system service).

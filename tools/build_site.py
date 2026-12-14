@@ -116,7 +116,9 @@ def channels(version: str) -> list[dict]:
          "doc": {"en": "GUIDE.md#package-repositories-apt-dnf-zypper",
                  "tr": "tr/REHBER.md#paket-depoları-apt-dnf-zypper"}},
         {"id": "dnf", "label": "DNF / zypper", "fingerprint": True, "packages": True,
-         "commands": [*pr.commands("dnf"), "# openSUSE", *pr.commands("zypper"), enable],
+         # (one block each: a copy gives one system's commands)
+         "blocks": [("Fedora, RHEL, AlmaLinux, Rocky", [*pr.commands("dnf"), enable]),
+                    ("openSUSE", [*pr.commands("zypper"), enable])],
          "doc": {"en": "GUIDE.md#package-repositories-apt-dnf-zypper",
                  "tr": "tr/REHBER.md#paket-depoları-apt-dnf-zypper"}},
         {"id": "brew", "label": "Homebrew",
@@ -156,6 +158,11 @@ def channels(version: str) -> list[dict]:
     ]
 
 
+def blocks(ch: dict) -> list[tuple[str, list[str]]]:
+    """A channel's command blocks: (label, lines), the label empty for a channel's only one."""
+    return ch.get("blocks") or [("", ch["commands"])]
+
+
 # --- the landing page -------------------------------------------------------------------------
 
 def esc(text: str) -> str:
@@ -190,7 +197,10 @@ def install_tabs(t: dict, lang: str, version: str, up: str) -> str:
             body.append(f'<p>{esc(t["binary_linux"])}:</p>')
             body.append("<p>" + " · ".join(f'<a href="{esc(url)}">{esc(name)}</a>'
                                            for name, url in ch["downloads"]["linux"]) + "</p>")
-        body.append(code_block(ch["commands"], t))
+        for label, lines in blocks(ch):
+            if label:
+                body.append(f'<p class="block-label">{esc(label)}</p>')
+            body.append(code_block(lines, t))
         more = [f'<a href="{up}{esc(doc_url(ch["doc"][lang]))}">{esc(t["more"])}</a>']
         if ch.get("packages"):
             more.append(f'<a href="{up}packages/">{esc(t["repo_page"])}</a>')
@@ -252,6 +262,8 @@ def landing(lang: str, version: str, texts: dict, template: str) -> str:
         "docs": up + ("docs/" if lang == "en" else "docs/tr/"),
         "other_href": "tr/" if lang == "en" else "../", "other_lang": other,
         "other_language": esc(t["other_language"]), "theme_button": esc(t["theme_button"]),
+        "theme_auto": esc(t["theme_auto"]), "theme_light": esc(t["theme_light"]),
+        "theme_dark": esc(t["theme_dark"]),
         "headline": esc(t["headline"]), "lead": esc(t["lead"]),
         "cta_install": esc(t["cta_install"]), "cta_docs": esc(t["cta_docs"]),
         "cta_github": esc(t["cta_github"]), "latest": esc(t["latest"]),
@@ -360,13 +372,18 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
     index, pages = sitemap(["", "tr/", "packages/"])
     write(os.path.join(out, "sitemap.xml"), index)
     write(os.path.join(out, "sitemap-pages.xml"), pages)
-    write(os.path.join(out, ".nojekyll"), "")
     if docs:
         env = dict(os.environ, NO_MKDOCS_2_WARNING="1")
         subprocess.run([*(mkdocs or ["mkdocs"]), "build", "--strict", "--config-file",
                         os.path.join(ROOT, "mkdocs.yml"), "--site-dir",
                         os.path.abspath(os.path.join(out, "docs"))],
                        cwd=ROOT, env=env, check=True)
+        for path in files(os.path.join(out, "docs")):
+            if path.endswith(".html") and path != "404.html":
+                with open(os.path.join(out, "docs", path), encoding="utf-8") as fh:
+                    want = "tr" if path.startswith("tr/") else "en"
+                    if f'<html lang="{want}"' not in fh.read(4096):
+                        fail(f"docs/{path} is not lang={want}")
     for path in files(out):
         if reserved(path):
             fail(f"the site has {path}, a package repository path")
@@ -554,8 +571,11 @@ def merge(web: str, site: str, docs: bool = True) -> None:
     web_files, site_files = files(web), files(site)
     if not web_files:
         fail(f"{web} is empty")
-    for need in ("deb/dists/stable/InRelease", "ser2netweb.sources", "ser2netweb.repo",
-                 f"{pr.KEYRING}.gpg", f"{pr.KEYRING}.asc", "packages/index.html"):
+    for need in ("deb/dists/stable/InRelease", "deb/dists/stable/Release",
+                 "deb/dists/stable/Release.gpg", "ser2netweb.sources", "ser2netweb.repo",
+                 f"{pr.KEYRING}.gpg", f"{pr.KEYRING}.asc", "packages/index.html",
+                 *(f"rpm/{arch}/repodata/repomd.xml{ext}" for arch in pr.RPM_ARCHES
+                   for ext in ("", ".asc"))):
         if need not in site_files:
             fail(f"{site} is not a package repository tree: no {need}")
     before = {f: digest(os.path.join(site, f)) for f in site_files}

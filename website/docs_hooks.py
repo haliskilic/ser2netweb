@@ -5,7 +5,8 @@ repository (../packaging/..., ../README.en.md, ../../SECURITY.md). On the site s
 goes to the file on GitHub; links between the guides stay on the site, where MkDocs checks
 them and their anchors (strict: a broken one fails the build). The two start pages,
 /docs/ and /docs/tr/, are made here from the list below rather than kept as files, and the
-icon comes from packaging/, so docs/ holds nothing for the site alone.
+icon comes from packaging/, so docs/ holds nothing for the site alone. The pages under
+tr/ are marked lang="tr".
 """
 from __future__ import annotations
 
@@ -93,6 +94,13 @@ def github_link(target: str, page_uri: str) -> str | None:
         return None
     kind = "tree" if os.path.isdir(os.path.join(ROOT, joined)) else "blob"
     return f"{REPOSITORY}/{kind}/main/{joined}{sep}{anchor}"
+
+
+def on_post_page(output: str, page, config) -> str:
+    """The Turkish pages (tr/) as lang="tr": the theme writes the site's language, en."""
+    if page.file.src_uri.startswith("tr/"):
+        output = output.replace('<html lang="en"', '<html lang="tr"', 1)
+    return output
 
 
 def on_page_markdown(markdown: str, page, config, files) -> str:

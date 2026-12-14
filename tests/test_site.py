@@ -86,6 +86,9 @@ def test_landing(out):
         assert tabs == ["winget", "scoop", "choco", "apt", "dnf", "brew", "aur", "snap",
                         "docker", "pip", "binary"], tabs
         assert page.count(pr.spaced(pr.FINGERPRINT)) == 2
+        # one system's commands per copy button: dnf and zypper in blocks of their own
+        for block in re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S):
+            assert not ("dnf install" in block and "zypper" in block), block
         assert page.count('href="' + ("" if lang == "en" else "../") + 'packages/"') >= 2
     assert re.findall(r'<article class="card">', en) == re.findall(r'<article class="card">', tr)
     assert 'href="docs/GUIDE/#serial-and-network"' in en
@@ -96,7 +99,8 @@ def test_landing(out):
     sitemap = text(out, "sitemap.xml")
     assert f"<loc>{bs.SITE_URL}docs/sitemap.xml</loc>" in sitemap
     assert f"<loc>{bs.SITE_URL}tr/</loc>" in text(out, "sitemap-pages.xml")
-    assert os.path.exists(os.path.join(out, ".nojekyll"))
+    assert not [f for f in bs.files(out) if f.split("/")[-1].startswith(".")], \
+        "no hidden file: upload-pages-artifact leaves them out"
     texts = json.loads(text("website", "text.json"))
     assert set(texts["en"]) == set(texts["tr"]), set(texts["en"]) ^ set(texts["tr"])
     assert set(texts["en"]["channel_notes"]) == set(texts["tr"]["channel_notes"]) == {
@@ -116,7 +120,8 @@ def test_documented_commands():
              for ln in documented.splitlines()}
     lines |= {ln.strip() for ln in documented.splitlines()}
     for ch in bs.channels(VERSION):
-        for line in ch["commands"] + ch.get("commands_windows", []):
+        shown = [ln for _, lines in bs.blocks(ch) for ln in lines]
+        for line in shown + ch.get("commands_windows", []):
             line = line.replace(f":{VERSION}", ":latest").strip()
             if line.startswith("# "):
                 continue
@@ -127,7 +132,8 @@ def test_documented_commands():
             assert os.path.exists(os.path.join(ROOT, "docs", path)), path
     for family in ("apt", "dnf", "zypper"):
         apt_dnf = [c for c in bs.channels(VERSION) if c["id"] in ("apt", "dnf")]
-        assert any(set(pr.commands(family)) <= set(c["commands"]) for c in apt_dnf), family
+        assert any(set(pr.commands(family)) <= set(lines) for c in apt_dnf
+                   for _, lines in bs.blocks(c)), family
     print("the install tabs give the commands the READMEs and guides give  OK")
 
 
@@ -164,14 +170,24 @@ def test_docs_site():
     for internal in ("GUIDE.md#a", "../DOCKER.md", "screenshots/02-dashboard.png", "#x",
                      "https://example.org/", "mailto:a@b"):
         assert gl(internal, "tr/REHBER.md" if internal.startswith("..") else "GUIDE.md") is None
+    # the Turkish pages as lang="tr"
+    from types import SimpleNamespace
+    html = '<!doctype html>\n<html lang="en" class="no-js">'
+    for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en")):
+        page = SimpleNamespace(file=SimpleNamespace(src_uri=uri))
+        assert f'<html lang="{lang}"' in ns["on_post_page"](html, page, None), uri
     print("documentation site: every guide in the nav and on the start page, no web fonts, "
-          "links out of docs/ to GitHub  OK")
+          "links out of docs/ to GitHub, the Turkish pages lang=tr  OK")
+
+
+REPO_MARKERS = ("deb/dists/stable/InRelease", "deb/dists/stable/Release",
+                "deb/dists/stable/Release.gpg", "ser2netweb.sources", "ser2netweb.repo",
+                f"{pr.KEYRING}.gpg", f"{pr.KEYRING}.asc",
+                *(f"rpm/{a}/repodata/repomd.xml{e}" for a in pr.RPM_ARCHES for e in ("", ".asc")))
 
 
 def fake_repo_tree(root):
-    for path in ("deb/dists/stable/InRelease", "deb/pool/main/s/ser2netweb/x.deb",
-                 "rpm/x86_64/repodata/repomd.xml", "ser2netweb.sources", "ser2netweb.repo",
-                 f"{pr.KEYRING}.gpg", f"{pr.KEYRING}.asc"):
+    for path in (*REPO_MARKERS, "deb/pool/main/s/ser2netweb/x.deb"):
         bs.write(os.path.join(root, path), f"repository file {path}\n")
     bs.write(os.path.join(root, "packages", "index.html"),
              '<!doctype html><title>p</title><a href="../ser2netweb.repo">r</a>'
@@ -202,8 +218,14 @@ def test_merge(tmp, web):
         assert {f: bs.digest(os.path.join(s2, f)) for f in bs.files(s2)} == before, bad
         shutil.rmtree(w2)
         shutil.rmtree(s2)
-    # not a repository tree
+    # not a repository tree, or one without a signature or an architecture's metadata
     expect_fail(bs.merge, web, os.path.join(tmp, "web"), False)
+    for marker in REPO_MARKERS:
+        s2 = os.path.join(tmp, "s3")
+        shutil.copytree(site, s2)
+        os.remove(os.path.join(s2, *marker.split("/")))
+        expect_fail(bs.merge, web, s2, False, contains=marker)
+        shutil.rmtree(s2)
     print("merge: the website around the repository tree, every repository file unchanged; "
           "a repository path or an existing file refused  OK")
 

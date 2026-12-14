@@ -4,16 +4,29 @@
   "use strict";
   var root = document.documentElement;
 
+  // The theme button: the system's theme, or the other one; a click switches between the
+  // two (so it always leads back to the system's). aria-pressed: the dark theme shows.
   var button = document.getElementById("theme");
+  var system = window.matchMedia("(prefers-color-scheme: dark)");
+  function show() {
+    var chosen = root.getAttribute("data-theme");
+    var dark = chosen ? chosen === "dark" : system.matches;
+    button.setAttribute("aria-pressed", dark ? "true" : "false");
+    button.title = button.getAttribute("data-" + (chosen || "auto"));
+  }
   if (button) {
     button.addEventListener("click", function () {
-      var dark = root.getAttribute("data-theme") === "dark" ||
-        (!root.getAttribute("data-theme") &&
-          window.matchMedia("(prefers-color-scheme: dark)").matches);
-      var theme = dark ? "light" : "dark";
-      root.setAttribute("data-theme", theme);
-      try { localStorage.setItem("ser2netweb-theme", theme); } catch (e) { /* ignored */ }
+      var theme = root.getAttribute("data-theme") ? null : (system.matches ? "light" : "dark");
+      try {
+        if (theme) localStorage.setItem("ser2netweb-theme", theme);
+        else localStorage.removeItem("ser2netweb-theme");
+      } catch (e) { /* storage blocked: for this page only */ }
+      if (theme) root.setAttribute("data-theme", theme);
+      else root.removeAttribute("data-theme");
+      show();
     });
+    if (system.addEventListener) system.addEventListener("change", show);
+    show();
   }
 
   document.querySelectorAll("[data-tabs]").forEach(function (box) {

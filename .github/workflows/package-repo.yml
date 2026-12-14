@@ -32,9 +32,15 @@ name: Package repositories
 # .rpm files too (rpmkeys -K checks them against that key), and deploys nothing; so do a
 # run started on another branch than main (the key goes to a release's run and runs on
 # main or a v* tag only) and a run without the signing key (with a notice). The
-# environment github-pages must allow main and the v* tags. A push to main that changes
-# the documentation or the site publishes it too (the repositories built again from the
-# same releases, signed and tested as for a release).
+# environment github-pages must allow main and the v* tags.
+# Website-only runs: a push to main that changes the documentation or the site, and a run
+# by hand with website_only, publish the website around the repositories GitHub Pages
+# serves now, never built or signed again (no signing key in such a run): every file their
+# metadata names is fetched (tools/package_repo.py mirror) and verified (the committed
+# keyring, every signature, every file against its index; anything missing or wrong and
+# nothing is deployed), so a rollback stays as it is and dnf / zypper caches keep matching.
+# All runs share one concurrency group, so a website-only run that waits for a full one
+# fetches what that one deployed.
 # Each .rpm's signature is made at its package's build time (tools/package_repo.py), so a
 # package signed again is the same file and cached repodata keeps matching it.
 on:
@@ -46,6 +52,10 @@ on:
         description: The newest release to include (vX.Y.Z; empty for the newest release)
         type: string
         default: ""
+      website_only:
+        description: Only the website, around the repositories as GitHub Pages serves them (tag unused)
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -75,15 +85,19 @@ concurrency:
 
 jobs:
   build:
-    name: build and sign the repository tree
+    name: the repository tree (built and signed, or as published)
     if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     permissions:
       contents: read
       attestations: read     # gh attestation verify
+    env:
+      # a push to main (the documentation or the site changed) or a run by hand that asks
+      # for it: the repositories as GitHub Pages serves them, never built or signed again
+      WEBSITE_ONLY: ${{ github.event_name == 'push' || inputs.website_only == true }}
     outputs:
-      version: ${{ steps.fetch.outputs.version }}
-      deploy: ${{ steps.sign.outputs.deploy }}
+      version: ${{ steps.fetch.outputs.version || steps.mirror.outputs.version }}
+      deploy: ${{ steps.sign.outputs.deploy || steps.mirror.outputs.deploy }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -97,11 +111,13 @@ jobs:
           rpmsign --version
       - name: The packages of the newest releases, checked against their SHA256SUMS
         id: fetch
+        if: env.WEBSITE_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: python3 tools/package_repo.py fetch packages --tag "$TAG"
       - name: Their build provenance (release.yml of this repository)
+        if: env.WEBSITE_ONLY != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -112,21 +128,25 @@ jobs:
           done
       # (tests/test_package_repo.py's real-tools part: rpmsign, rpmkeys and a release's rpm)
       - name: Signing an .rpm twice gives the same file
+        if: env.WEBSITE_ONLY != 'true'
         run: |
           rpm=$(ls packages/*/ser2netweb-*.x86_64.rpm | head -1)
           SER2NETWEB_TEST_RPM="$rpm" python3 tests/test_package_repo.py
       - name: The repository tree
+        if: env.WEBSITE_ONLY != 'true'
         run: python3 tools/package_repo.py build packages site
       - name: Sign it (the .rpm files, InRelease, Release.gpg, repomd.xml.asc)
         id: sign
+        if: env.WEBSITE_ONLY != 'true'
         env:
           EVENT: ${{ github.event_name }}
-          # handed only to a release's run and one on main or a v* tag, never to a pull
-          # request's or another branch's: a throwaway key signs those trees
-          RELEASE_REF: ${{ github.event_name == 'release' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
-          PACKAGES_GPG_PRIVATE_KEY: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.PACKAGES_GPG_PRIVATE_KEY || '' }}
-          PACKAGES_GPG_PASSPHRASE: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.PACKAGES_GPG_PASSPHRASE || '' }}
-          PACKAGES_GPG_FINGERPRINT: ${{ (github.event_name == 'release' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && secrets.PACKAGES_GPG_FINGERPRINT || '' }}
+          # handed only to a release's run and one by hand on main or a v* tag (not a
+          # website-only one), never to a pull request's, a push's or another branch's: a
+          # throwaway key signs those trees
+          RELEASE_REF: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.website_only && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))) }}
+          PACKAGES_GPG_PRIVATE_KEY: ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.website_only && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.PACKAGES_GPG_PRIVATE_KEY || '' }}
+          PACKAGES_GPG_PASSPHRASE: ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.website_only && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.PACKAGES_GPG_PASSPHRASE || '' }}
+          PACKAGES_GPG_FINGERPRINT: ${{ (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && !inputs.website_only && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))) && secrets.PACKAGES_GPG_FINGERPRINT || '' }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             echo "::notice::A pull request: the tree is signed with a throwaway key made here, tested and not deployed"
@@ -144,11 +164,40 @@ jobs:
             python3 tools/package_repo.py sign site --keyring packaging/ser2netweb-archive-keyring.asc
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
+      # Website-only: every file the published metadata names, fetched from GitHub Pages
+      # and verified (the committed keyring, every signature, every file against its
+      # index); a few tries, as Pages' cache may serve a mix of two deployments for some
+      # minutes. Anything missing or wrong: nothing is deployed.
+      - name: The repositories as GitHub Pages serves them (website-only)
+        id: mirror
+        if: env.WEBSITE_ONLY == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REF: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          for try in 1 2 3 4 5 6 7 8 9 10; do
+            rm -rf site
+            if python3 tools/package_repo.py mirror site; then
+              break
+            fi
+            if [ "$try" = 10 ]; then
+              echo "::error::The published repositories don't verify: nothing is deployed"
+              exit 1
+            fi
+            echo "::notice::Try $try: the published repositories don't verify yet; again in a minute"
+            sleep 60
+          done
+          if [ "$RELEASE_REF" = true ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::A run on $GITHUB_REF, not main or a release tag: tested and not deployed"
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Every index against its files, every signature (gpgv, rpmkeys -K)
         env:
-          DEPLOY: ${{ steps.sign.outputs.deploy }}
+          DEPLOY: ${{ steps.sign.outputs.deploy || steps.mirror.outputs.deploy }}
         run: |
-          if [ "$DEPLOY" = true ]; then
+          if [ "$DEPLOY" = true ] || [ "$WEBSITE_ONLY" = true ]; then
             python3 tools/package_repo.py verify site
           else
             python3 tools/package_repo.py verify site --any-key
@@ -159,6 +208,7 @@ jobs:
           name: package-repo
           path: site/
           if-no-files-found: error
+          retention-days: 7
 
   # The landing page and the documentation (tools/build_site.py build: MkDocs --strict, then
   # every link, anchor and resource checked), for the newest release in the repositories.
@@ -185,8 +235,8 @@ jobs:
         with:
           name: website
           path: web/
-          include-hidden-files: true
           if-no-files-found: error
+          retention-days: 7
 
   # The one tree GitHub Pages serves: the website around the repository tree, whose files
   # keep their paths and bytes (tools/build_site.py merge checks both, then every link)
@@ -214,8 +264,8 @@ jobs:
         with:
           name: pages
           path: site/
-          include-hidden-files: true
           if-no-files-found: error
+          retention-days: 7
       - if: needs.build.outputs.deploy == 'true'
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:
@@ -292,7 +342,16 @@ jobs:
         run: sh tests/package_repo_smoke.sh --live site "$IMAGE" "$VERSION"
       - name: The landing page, the documentation and the repository instructions as deployed
         run: |
+          # (as the repository files above: Pages' cache may serve the page before for a while)
           for page in index.html tr/index.html docs/index.html docs/tr/index.html packages/index.html; do
-            curl -fsS "https://haliskilic.github.io/ser2netweb/$page" | cmp - "site/$page"
+            i=0
+            until curl -fsS "https://haliskilic.github.io/ser2netweb/$page" 2>/dev/null | cmp -s - "site/$page"; do
+              i=$((i + 1))
+              if [ "$i" -ge 60 ]; then
+                echo "::error::$page is not this deployment's after 20 minutes"
+                exit 1
+              fi
+              sleep 20
+            done
             echo "OK: $page"
           done

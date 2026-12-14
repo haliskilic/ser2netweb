@@ -97,9 +97,9 @@ nav a:hover { color: var(--link); text-decoration: underline; }
   padding: .2rem .6rem; border-radius: 5px; cursor: pointer; color: var(--fg);
   background: var(--bg); border: 1px solid var(--line); display: none; }
 .js .copy { display: block; }
-.fpr { white-space: nowrap; }
 p code, li code { background: var(--soft); border-radius: 4px; padding: .1em .3em; }
 .more { font-size: .95rem; }
+.block-label { margin: .9rem 0 -.35rem; font-weight: 600; }
 
 /* footer */
 .bottom { margin-top: 4rem; padding: 1.5rem 0 2.5rem; border-top: 1px solid var(--line);

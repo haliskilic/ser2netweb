@@ -629,7 +629,7 @@ jobs:
           if-no-files-found: error
 
   # The project website (https://haliskilic.github.io/ser2netweb/, published by
-  # package-repo.yml): the landing page from site/ and the documentation site from docs/
+  # package-repo.yml): the landing page from website/ and the documentation site from docs/
   # (mkdocs.yml, MkDocs --strict: links between the guides and their anchors), then every
   # link, anchor, image, script and stylesheet of the built pages, without the network, and
   # nothing loaded from another site (tools/build_site.py). The MkDocs tools are hash-pinned
