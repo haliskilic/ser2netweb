@@ -71,7 +71,8 @@ caught up). Records the line dropped before they were sent are said in the next 
 .sha256 (and in a text file's first lines), counted, logged, and written to the line's
 history as a GAP record. The count, and up to which record of each line it went, is kept in
 data/history/archive-missed.json (written atomically): a restart neither counts nor says the
-same records again.
+same records again. The destination's warning stays until an admin acknowledges it
+(acknowledge_missed: audited, archive_missed_ack); the count itself goes on.
 
 Each file goes to the name the destination's template gives (template.py; always ending in
 the format's extension; "-2", "-3" when it is taken), under a temporary name first where
@@ -895,8 +896,8 @@ class ArchiveManager(_Changes):
 
     def _load_missed(self) -> None:
         """archive-missed.json: each destination's count of records dropped before it got
-        them, and per line the newest of them counted and the oldest record seen then
-        (_count_missed, _note_behind). Blocking."""
+        them and how many of them an admin acknowledged, and per line the newest of them
+        counted and the oldest record seen then (_count_missed, _note_behind). Blocking."""
         try:
             with open(self.missed_path, encoding="utf-8") as fh:
                 doc = json.load(fh)
@@ -912,12 +913,13 @@ class ArchiveManager(_Changes):
                 continue
             try:
                 missed = int(d.get("missed") or 0)
+                acked = min(missed, max(0, int(d.get("acknowledged") or 0)))
                 upto = {str(k): int(v) for k, v in (d.get("upto") or {}).items()}
                 seen = {str(k): int(v) for k, v in (d.get("seen") or {}).items()}
             except (TypeError, ValueError, AttributeError):
                 continue
             if missed > 0:
-                self._st(dest_id)["missed"] = missed
+                self._st(dest_id).update(missed=missed, missed_acknowledged=acked)
             self._missed_upto.update({(dest_id, k): v for k, v in upto.items()})
             self._dropped_seen.update({(dest_id, k): v for k, v in seen.items()})
 
@@ -925,8 +927,10 @@ class ArchiveManager(_Changes):
         doc: dict[str, Any] = {}
         for dest_id in sorted({k[0] for k in (*self._missed_upto, *self._dropped_seen)}
                               | {k for k, v in self._status.items() if v.get("missed")}):
+            st = self._status.get(dest_id) or {}
             doc[dest_id] = {
-                "missed": int((self._status.get(dest_id) or {}).get("missed") or 0),
+                "missed": int(st.get("missed") or 0),
+                "acknowledged": int(st.get("missed_acknowledged") or 0),
                 "upto": {k: v for (d, k), v in self._missed_upto.items() if d == dest_id},
                 "seen": {k: v for (d, k), v in self._dropped_seen.items() if d == dest_id}}
         return json.dumps({"destinations": doc}, indent=1, sort_keys=True)
@@ -1060,7 +1064,8 @@ class ArchiveManager(_Changes):
     def _blank_status() -> dict[str, Any]:
         return {"state": "idle", "last_ok": None, "last_try": None, "error": "",
                 "failures": 0, "next_try": None, "next_due": None, "files": 0, "bytes": 0,
-                "missed": 0, "damaged": 0, "restarts": 0, "last_file": "", "unsent": {},
+                "missed": 0, "missed_acknowledged": 0, "damaged": 0, "restarts": 0,
+                "last_file": "", "unsent": {},
                 "behind": [],
                 "host_key": None, "uploading": False, "line_errors": {}}
 
@@ -1075,7 +1080,8 @@ class ArchiveManager(_Changes):
         (idle | uploading | ok | partial | failing | host-key | unavailable | off), last_ok
         / last_try (unix time), error, failures (in a row), next_try / next_due (unix
         time), files / bytes / restarts (since the start), missed (kept over a restart:
-        archive-missed.json), last_file, unsent
+        archive-missed.json) and missed_acknowledged (of them, what an admin acknowledged:
+        the warning is the rest), last_file, unsent
         ({line: bytes}), behind ([line keys]), line_errors ({line: why}), line_next_try
         ({line: unix time}: a failing line's own back-off), host_key ({key, fingerprint,
         changed} of an SFTP server whose key waits for an admin)."""
@@ -1803,6 +1809,30 @@ class ArchiveManager(_Changes):
         self.state.log(f"WARNING: history archive {dest.name}: {label} ({key}) dropped records "
                        f"{missed[0]}-{missed[1]} ({n}) before this destination got them")
         self.state.history.line(key).lost(n, "records", why)
+
+    async def acknowledge_missed(self, dest_id: str, upto: Optional[int] = None, *,
+                                 user: str = "", ip: str = "local") -> int:
+        """An admin acknowledges the records dropped before the destination got them: its
+        warning goes (up to `upto`, the count the admin was shown; None: all counted now),
+        and the next drop is said at once again (its announce markers go). The count stays
+        (status, metrics); records already counted are never counted again. Audited
+        (archive_missed_ack, with the number acknowledged). The number newly acknowledged.
+        Raises KeyError for an unknown destination."""
+        dest = self.destination(dest_id)
+        if dest is None:
+            raise KeyError(dest_id)
+        st = self._st(dest_id)
+        missed = int(st.get("missed") or 0)
+        before = int(st.get("missed_acknowledged") or 0)
+        to = missed if upto is None else max(before, min(int(upto), missed))
+        st["missed_acknowledged"] = to
+        for k in [k for k in self._dropped_said if k[0] == dest_id]:
+            self._dropped_said.pop(k, None)
+        self._missed_changed = True
+        await self._save_missed()
+        self._audit("archive_missed_ack", f"{dest.name}: {to - before} records dropped before "
+                    f"they were sent acknowledged ({to} of {missed} counted)", user, ip)
+        return to - before
 
     def _note_damaged(self, dest: Any, key: str, label: str,
                       damaged: tuple[int, int, str]) -> None:

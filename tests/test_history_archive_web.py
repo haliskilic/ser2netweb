@@ -396,6 +396,75 @@ def test_api_docs_metrics_events(a):
           "notification events, off by default  OK")
 
 
+def test_missed_acknowledged(a, sessions):
+    """3.6.1: the warning of records dropped before they were sent stays over a restart
+    until an admin acknowledges it (the page's form, the page's call; an admin's web session
+    only, CSRF, audited with the number); the count stays in the status and the metrics,
+    and a new drop shows the warning again."""
+    from ser2netweb.history.archive import manager as am
+
+    admin = sessions["admin"]
+    d = a.loop.run_until_complete(a.state.archive.save_destination(
+        {"name": "lossy", "protocol": "folder", "folder": os.path.join(a.tmp, "lossy")}))
+    key = "m-a00000000001"
+
+    def restart():
+        a.loop.run_until_complete(a.state.archive._save_missed())
+        fresh = am.ArchiveManager(a.state)
+        a.loop.run_until_complete(fresh._in("check", fresh._load))
+        a.state.archive = fresh
+        return fresh
+
+    def warning():
+        st, page, _ = ui(a, admin, "GET", "/settings/archive")
+        row = page.split(f'data-archive-row="{d.id}"', 1)[1].split("</tr>", 1)[0]
+        return row.split("data-archive-missed>", 1)[1].split("<form", 1)[0].strip() \
+            if "data-archive-missed" in row else ""
+
+    a.state.archive._count_missed(d, key, 1, 5)
+    a.state.archive._dropped_said[(d.id, key)] = {"notified_at": am._mono()}
+    a.state.archive._missed_changed = True
+    restart()
+    assert "5 records were dropped" in warning(), "kept over a restart"
+    # no token acknowledges (an admin's neither), nor an operator, nor a form without CSRF
+    st, doc, _ = api(a, "POST", f"/api/v1/history/archive/{d.id}/acknowledge", TOKENS["admin"])
+    assert st == 403, (st, doc)
+    st, _p, _ = ui(a, sessions["op"], "POST", "/settings/archive/acknowledge",
+                   fields={"_csrf": CSRF, "id": d.id, "missed": "5"})
+    assert st == 403, st
+    st, _p, _ = ui(a, admin, "POST", "/settings/archive/acknowledge",
+                   fields={"_csrf": "wrong", "id": d.id, "missed": "5"})
+    assert st == 403 and "5 records" in warning(), st
+    # the form acknowledges up to what it showed: a drop counted since stays
+    a.state.archive._count_missed(d, key, 6, 7)
+    st, _p, _ = ui(a, admin, "POST", "/settings/archive/acknowledge",
+                   fields={"_csrf": CSRF, "id": d.id, "missed": "5"})
+    assert st == 303 and "2 records were dropped" in warning(), warning()
+    assert not [k for k in a.state.archive._dropped_said if k[0] == d.id], "said again at once"
+    assert "lossy: 5 records dropped before they were sent acknowledged" in audit_text(a)
+    # the page's call (JSON), then a restart: the warning stays gone, the count stays
+    st, doc, _ = ui(a, admin, "POST", f"/api/history/archive/{d.id}/acknowledge", {})
+    assert st == 200 and doc["acknowledged"] == 2, (st, doc)
+    assert doc["status"]["missed"] == 7 and doc["status"]["missed_acknowledged"] == 7, doc
+    st, doc, _ = ui(a, admin, "POST", f"/api/history/archive/{d.id}/acknowledge",
+                    {"missed": "x"})
+    assert st == 400, (st, doc)
+    restart()
+    assert warning() == "", "acknowledged: gone, also after a restart"
+    st, doc, _ = api(a, "GET", f"/api/v1/history/archive/{d.id}", TOKENS["admin"])
+    assert doc["status"]["missed"] == 7 and doc["status"]["missed_acknowledged"] == 7, doc
+    st, text, _ = api(a, "GET", "/api/v1/metrics", TOKENS["admin"])
+    assert any(line.startswith("ser2net_archive_missed_records_total") and 'name="lossy"' in line
+               and line.endswith(" 7") for line in text.splitlines()), "the metric keeps them"
+    # a new drop: the warning again, its number only
+    a.state.archive._count_missed(d, key, 8, 10)
+    assert "3 records were dropped" in warning(), warning()
+    a.loop.run_until_complete(a.state.archive.delete_destination(d.id))
+    print("records dropped before they were sent: the warning stays over a restart until an "
+          "admin acknowledges it (form or call; no token, CSRF, audited), the count stays, a "
+          "new drop warns again  OK")
+
+
 def test_restore_keeps_archive(a, sessions):
     """T13: restoring a local backup with "history" ticked never brings back the archive
     destinations or takes the backup passphrase away: an old SFTP host key with the stored
@@ -435,5 +504,6 @@ if __name__ == "__main__":
         test_secrets_and_changes(a, sessions)
         test_forms(a, sessions)
         test_api_docs_metrics_events(a)
+        test_missed_acknowledged(a, sessions)
         test_restore_keeps_archive(a, sessions)
     print("\nPASS: the archive destinations in the web layer")

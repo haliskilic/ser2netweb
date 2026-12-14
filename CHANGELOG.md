@@ -29,7 +29,11 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 - **An archive destination's count of records dropped before it got them survives a
   restart** (#225): it is kept, with up to which record of each line it went, in
   `data/history/archive-missed.json`, so a restart neither counts nor says (log,
-  *archive_behind*) the same records again.
+  *archive_behind*) the same records again. Its warning on the archive page stays until an
+  admin presses *Acknowledge* (audited as `archive_missed_ack`; `POST
+  /api/v1/history/archive/{id}/acknowledge`, an admin's web session only, as the other
+  changes); the count stays in the status (`missed`, new `missed_acknowledged`) and the
+  metric, and the next drop shows the warning again.
 - **Hardening from code scanning** (#225): the bootloader guide link takes only an https:// or
   this site's own address; the History tab's download address is built on this site with every
   value encoded; a replay's free-port probe binds the loopback, not every address; the test

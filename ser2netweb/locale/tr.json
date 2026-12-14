@@ -4666,5 +4666,9 @@
   "a BLF file of this range would be made whole before it is sent: choose a range of at most {0} records, or take candump or ASC, which are sent as they are made": "bu aralığın BLF dosyası gönderilmeden önce baştan sona hazırlanırdı: en çok {0} kayıtlık bir aralık seç ya da hazırlandıkça gönderilen candump veya ASC'yi al",
   "the part of the history it replays was dropped": "oynattığı geçmiş kısmı silindi",
   "the history was cleared": "geçmiş temizlendi",
-  "the history was deleted": "geçmiş silindi"
+  "the history was deleted": "geçmiş silindi",
+  "{1}: {0} record dropped before it was sent was acknowledged.": "{1}: gönderilmeden silinen {0} kayıt onaylandı.",
+  "{1}: {0} records dropped before they were sent were acknowledged.": "{1}: gönderilmeden silinen {0} kayıt onaylandı.",
+  "The records stay lost and counted (status, metrics); the warning comes back with the next drop.": "Kayıtlar kayıp ve sayılmış olarak kalır (durum, metrikler); uyarı bir sonraki silinmede yeniden çıkar.",
+  "Acknowledge": "Onayla"
 }
