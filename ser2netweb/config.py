@@ -160,6 +160,83 @@ def archive_folder_problem(folder: str, service_account: bool,
     return None
 
 
+# (3.6.1, #228) the folders a folder archive destination may write into: when set, only
+# those and what is inside them; set only in config.json (history.archive.allowed_folders)
+# or in this environment variable (it wins when it is set and not empty; folders separated
+# by os.pathsep), never from the web UI or the REST API. Unset: any folder (as in 3.6.0)
+ARCHIVE_FOLDERS_ENV = "SER2NETWEB_ARCHIVE_FOLDERS"
+
+
+def archive_folder_key(path: str, windows: bool = os.name == "nt") -> str:
+    r"""A folder as the allow list compares it: resolved (symbolic links, Windows junctions,
+    "..": os.path.realpath; only the native system's paths are resolved), on Windows
+    without the \\?\ and \\?\UNC\ prefixes, with backslashes and in one letter case
+    (a UNC path \\server\share\x as such), without a separator at the end."""
+    if windows:
+        p = ntpath.realpath(path) if os.name == "nt" else ntpath.normpath(path)
+        p = p.replace("/", "\\")
+        if p[:8].upper() == "\\\\?\\UNC\\":
+            p = "\\\\" + p[8:]
+        elif p[:4] in ("\\\\?\\", "\\\\.\\"):
+            p = p[4:]
+        return ntpath.normcase(p).rstrip("\\")
+    return posixpath.normpath(os.path.realpath(path) if os.name != "nt" else path).rstrip("/")
+
+
+def archive_folder_inside(folder: str, allowed: Iterable[str],
+                          windows: bool = os.name == "nt") -> bool:
+    """Is `folder` one of `allowed` or inside one, both resolved (archive_folder_key)?"""
+    key = archive_folder_key(folder, windows)
+    sep = "\\" if windows else "/"
+    for base in allowed:
+        b = archive_folder_key(base, windows)
+        if key == b or key.startswith(b + sep):
+            return True
+    return False
+
+
+def archive_allowed_folders(settings: Any = None, environ: Any = None,
+                            windows: bool = os.name == "nt"
+                            ) -> tuple[Optional[list[str]], str]:
+    """(the folders folder archive destinations may use, where that list is set): from
+    ARCHIVE_FOLDERS_ENV when it is set and not empty, else from `settings`
+    (ArchiveSettings.allowed_folders); (None, "") when neither sets one (any folder). An
+    entry that is no full path of this system is left out: a list with none left allows
+    no folder."""
+    found = envvars.lookup(ARCHIVE_FOLDERS_ENV, environ)
+    if found is not None and found[1].strip():
+        sep = ";" if windows else ":"
+        return ([f.strip() for f in found[1].split(sep)
+                 if f.strip() and full_path(f.strip(), windows)], found[0])
+    folders = getattr(settings, "allowed_folders", None)
+    if folders is None:
+        return None, ""
+    return ([f for f in folders if isinstance(f, str) and full_path(f, windows)],
+            "history.archive.allowed_folders")
+
+
+def archive_folder_refused(folder: str, allowed: Optional[list[str]], source: str,
+                           windows: bool = os.name == "nt") -> Optional[str]:
+    """Why a folder archive destination may not write into `folder` (None when it may):
+    the allow list (archive_allowed_folders) is set and the folder, resolved, is in none of
+    its folders (blocking: it resolves the paths)."""
+    if allowed is None:
+        return None
+    try:
+        if archive_folder_inside(folder, allowed, windows):
+            return None
+    except (OSError, ValueError):
+        pass
+    return archive_folder_refusal(folder, allowed, source)
+
+
+def archive_folder_refusal(folder: str, allowed: list[str], source: str) -> str:
+    """The reason archive_folder_refused() gives, in the page's language."""
+    return _("{0} is not in the folders archive destinations may use ({1}: {2}); they are "
+             "set only in config.json or the environment, not here.").format(
+        folder, source, ", ".join(allowed) or _("none"))
+
+
 def valid_mapping_id(value: Any) -> bool:
     """True for a mapping id that is safe as a file name and in a URL (see _MAPPING_ID)."""
     return (isinstance(value, str) and _MAPPING_ID.fullmatch(value) is not None
@@ -4465,9 +4542,12 @@ class ArchiveSettings:
     """history.archive: the destinations, and backup_secret: the public key the admin's
     backup passphrase gives, with its scrypt salt and parameters (archive/crypto.py; it
     decrypts nothing; {} while none is set, and no destination receives the configuration
-    backups then). The destinations' credentials are secrets."""
+    backups then). The destinations' credentials are secrets. allowed_folders (3.6.1,
+    #228): the folders a folder destination may write into (archive_allowed_folders;
+    None: any), set only in config.json: the web UI and the REST API keep it as it is."""
     destinations: list[ArchiveDestination] = field(default_factory=list)
     backup_secret: dict[str, Any] = field(default_factory=dict)
+    allowed_folders: Optional[list[str]] = None
 
     @staticmethod
     def from_dict(d: Any, said: Optional[list[str]] = None) -> "ArchiveSettings":
@@ -4489,6 +4569,21 @@ class ArchiveSettings:
                         "backup is sent until an admin sets the backup passphrase again")
         elif secret:
             out.backup_secret = dict(secret)
+        if "allowed_folders" in d:
+            folders = d["allowed_folders"]
+            if isinstance(folders, str):
+                folders = [folders]
+            if not isinstance(folders, list):
+                said.append(f"history.archive.allowed_folders {_shown(folders)} is not a list "
+                            "of folders: no folder destination is used")
+                folders = []
+            out.allowed_folders = []
+            for f in folders:
+                if isinstance(f, str) and f.strip() and full_path(f.strip()):
+                    out.allowed_folders.append(f.strip())
+                else:
+                    said.append(f"history.archive.allowed_folders: {_shown(f)} is no full "
+                                "path of this computer: left out")
         raw = d.get("destinations", [])
         if not isinstance(raw, list):
             said.append(f"history.archive.destinations {_shown(raw)} is not a list: no archive "
@@ -4529,13 +4624,16 @@ class ArchiveSettings:
         out: dict[str, Any] = {"destinations": [d.to_dict() for d in self.destinations]}
         if self.backup_secret:
             out["backup_secret"] = dict(self.backup_secret)
+        if self.allowed_folders is not None:
+            out["allowed_folders"] = list(self.allowed_folders)
         return out
 
     def get(self, dest_id: str) -> Optional[ArchiveDestination]:
         return next((d for d in self.destinations if d.id == dest_id), None)
 
     def empty(self) -> bool:
-        return not self.destinations and not self.backup_secret
+        return not self.destinations and not self.backup_secret and \
+            self.allowed_folders is None
 
 
 

@@ -686,6 +686,19 @@ class _Changes:
             raise ConfigError(_("Configuration backups go to a destination only encrypted: "
                                 "set the backup passphrase first."))
         check_destination(dest)
+        if dest.protocol == "folder":   # (#228: only in the folders it may use)
+            from ...config import (archive_allowed_folders, archive_folder_inside,
+                                   archive_folder_refusal)
+            allowed, source = archive_allowed_folders(settings)
+            if allowed is not None:
+                try:   # (resolved: in a thread)
+                    inside = await self._in("check", archive_folder_inside,
+                                            dest.folder.strip(), allowed)
+                except (OSError, ValueError):
+                    inside = False
+                if not inside:
+                    raise ConfigError(archive_folder_refusal(dest.folder.strip(), allowed,
+                                                             source))
         if dest.can_format == "blf" and (base is None or base.can_format != "blf"):
             try:   # (BLF is written through python-can: refused here, not in every round)
                 await self._in("check", hx.check, "blf", "can")
@@ -1260,9 +1273,12 @@ class ArchiveManager(_Changes):
             self._workers.pop(dest_id, None)
 
     def _open(self, dest: Any, pool: str = "upload") -> Any:
+        from ...config import archive_allowed_folders
+
         conn = open_destination(dest, salt=str(getattr(self.state.config, "instance_id", "")))
         conn.cancel = self._cancel
         conn.executor = self.pool(pool)
+        conn.allowed = archive_allowed_folders(self.state.config.history.archive)
         return conn
 
     async def round(self, dest_id: str, reasons: Optional[list[str]] = None) -> bool:

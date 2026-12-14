@@ -297,6 +297,9 @@ class Destination:
         self.salt = salt or str(getattr(dest, "id", ""))
         self.cancel = threading.Event()
         self.executor: Optional[Executor] = None   # where the blocking calls run
+        # (#228) the folders a folder destination may write into, and where that list is
+        # set (config.archive_allowed_folders; None: any)
+        self.allowed: tuple[Optional[list[str]], str] = (None, "")
 
     async def blocking(self, fn: Any, *args: Any) -> Any:
         """fn(*args) in a thread of `executor`."""
@@ -433,11 +436,22 @@ class FolderDestination(_Blocking):
         return os.path.join(self._base(), *[p for p in rel.split("/") if p])
 
     def _inside(self, full: str) -> None:
-        """Refuse a path whose folder leads out of the destination's folder (a link)."""
+        """Refuse a path whose folder leads out of the destination's folder (a link), or
+        out of the folders it may use (_allowed)."""
         base = os.path.realpath(self._base())
         real = os.path.realpath(os.path.dirname(full))
         if real != base and not real.startswith(base.rstrip(os.sep) + os.sep):
             raise UploadError(f"{full}: outside the destination's folder (a link leads out)")
+        self._allowed(real)
+
+    def _allowed(self, path: str) -> None:
+        """Refuse a folder outside the folders a folder destination may use (#228:
+        config.archive_allowed_folders, compared resolved, now)."""
+        from ...config import archive_folder_refused
+
+        folders, source = self.allowed
+        if folders is not None and (why := archive_folder_refused(path, folders, source)):
+            raise UploadError(why)
 
     def _connect(self) -> None:
         base = self._base()
@@ -448,9 +462,11 @@ class FolderDestination(_Blocking):
             raise UploadError("a path that is no drive's (a UNC path) signs in as this "
                               "computer's service account: tick “authenticate as the "
                               "service account” to allow it")
+        self._allowed(base)   # (before any folder is made)
 
     def _check_sync(self) -> str:
         base = self._base()
+        self._allowed(base)
         os.makedirs(base, exist_ok=True)
         if not os.access(base, os.W_OK):
             raise UploadError(f"{base}: this computer's account of ser2netweb can't write there")
