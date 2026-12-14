@@ -40,10 +40,19 @@ def default_data_dir() -> str:
     return layout.default_data_dir(_app_dir())
 
 
+# the commands main() hands on before the options are parsed (each has its own --help)
+COMMANDS_HELP = """commands (each with its own --help: ser2netweb history export --help):
+  history verify PATH  check the hash chain of a traffic history
+  history export PATH  write a line's traffic history in a download format
+  backup decrypt FILE  decrypt a configuration backup an archive destination got"""
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="ser2netweb",
         description="Serial-to-network bridge with a web config UI.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=COMMANDS_HELP,
     )
     # (with a value only for --make-update-mirror and --update; alone it prints the version,
     # as before)

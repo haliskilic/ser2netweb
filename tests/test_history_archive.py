@@ -715,6 +715,27 @@ def test_half_trigger_behind_and_missed():
           "archive_behind once; dropped: said in the next file, counted, a GAP record  OK")
 
 
+def test_command_help():
+    """3.6.1: `ser2netweb --help` names the history and backup decrypt commands, and their
+    own --help works."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    script = os.path.join(root, "ser2netweb.py")
+    r = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0 and "history verify PATH" in r.stdout and \
+        "history export PATH" in r.stdout and "backup decrypt FILE" in r.stdout, r.stdout[-800:]
+    for args, says in ((["history", "--help"], "usage: ser2netweb history"),
+                       (["history", "verify", "--help"], "--anchor"),
+                       (["history", "export", "--help"], "--format"),
+                       (["backup", "--help"], "usage: ser2netweb backup"),
+                       (["backup", "decrypt", "--help"], "--passphrase-file")):
+        r = subprocess.run([sys.executable, script, *args], capture_output=True, text=True,
+                           timeout=120)
+        assert r.returncode == 0 and says in r.stdout, (args, r.returncode, r.stdout[-400:],
+                                                        r.stderr[-400:])
+    print("ser2netweb --help names history and backup decrypt; their --help works  OK")
+
+
 def test_failing_and_backoff():
     with App(config()) as a:
         _start(a)
@@ -2247,6 +2268,7 @@ if __name__ == "__main__":
     test_formats_and_can()
     test_raw_format()
     test_half_trigger_behind_and_missed()
+    test_command_help()
     test_failing_and_backoff()
     test_backup()
     test_history_restart()
