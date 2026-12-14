@@ -1412,6 +1412,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                               "history download in BLF."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
+        "ReplyTooLarge": _json("Error", "The other node's answer is larger than this node "
+                                        "takes (too_large): ask for less (limit)."),
+        "Unavailable": _json("Error", "What the call needs is not there (unavailable: a "
+                                      "traffic history download in BLF without python-can; "
+                                      "old_node: the node runs a version before 3.6.0, "
+                                      "\"history needs 3.6 on <node>\")."),
+        "BadGateway": _json("Error", "The node the call is passed on to does not answer, or "
+                                     "its answer can't be used (unreachable)."),
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "

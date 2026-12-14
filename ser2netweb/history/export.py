@@ -76,6 +76,7 @@ import time
 import zlib
 from typing import IO, Any, Callable, Iterable, Iterator, NamedTuple, Optional, cast
 
+from ..i18n import _
 from . import records as R
 from .modbus import ModbusDecoder
 from .records import Event
@@ -155,8 +156,8 @@ def check(fmt: str, kind: str) -> ExportFormat:
         try:
             import can  # noqa: F401
         except ImportError:
-            raise FormatUnavailable("BLF files are written through python-can, which is not "
-                                    "installed: pip install python-can") from None
+            raise FormatUnavailable(_("BLF files are written through python-can, which is not "
+                                      "installed: pip install python-can")) from None
     return info
 
 
@@ -1039,9 +1040,9 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
         from .. import storage
         storage.check_space(line.tmp_dir)   # (LowSpace: refused before the first byte)
     if fmt == "blf" and records_in(reader, start, end) > BLF_RECORDS_MAX:
-        raise ValueError(f"a BLF file of this range would be made whole before it is sent: "
-                         f"choose a range of at most {BLF_RECORDS_MAX} records, or take "
-                         "candump or ASC, which are sent as they are made")
+        raise ValueError(_("a BLF file of this range would be made whole before it is sent: "
+                           "choose a range of at most {0} records, or take candump or ASC, "
+                           "which are sent as they are made").format(BLF_RECORDS_MAX))
     makers: dict[str, Callable[[], Iterator[bytes]]] = {
         "text": lambda: _chunks(_text(line, start, end, flt)),
         "csv": lambda: _chunks(_csv(line, start, end, flt)),

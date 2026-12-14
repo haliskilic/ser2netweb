@@ -1091,7 +1091,8 @@ Snap Store review the maintainer asks for; there is none.
 
 ### Command-line options
 `python3 ser2netweb.py [options]`, `ser2netweb-linux-x64 [options]`, `ser2netweb-windows-x64.exe
-[options]` (`--help` lists them). `ser2net.py`, the start script's name up to 2.9.x, still
+[options]` (`--help` lists them, and the commands `history verify`, `history export` and
+`backup decrypt`, each with its own `--help`). `ser2net.py`, the start script's name up to 2.9.x, still
 works and runs the same, so units and scripts that name it need no change:
 
 | Option | What it does |
@@ -1566,7 +1567,9 @@ once, and their indexes and what they keep in memory share 64 MB.
     viewer token gets no port or address); `GET /api/v1/replays/{id}`: one, with each
     client's progress; `POST /api/v1/replays/{id}/stop`: stop it.
 - **Recorded:** `replay_start` (with the address), `replay_stop` (by the user) and
-  `replay_end` (idle, time limit, the mapping deleted or changed) in the audit log;
+  `replay_end` (idle, time limit, the mapping deleted or changed, its port taken by a
+  mapping, the part of the history it replays dropped, the history cleared or deleted) in
+  the audit log;
   `replay-start`, `replay-client`, `replay-end` in the line's own history, without the port,
   its address or the clients' addresses (viewers read the history; the clients' addresses
   are in the app log).
@@ -2628,7 +2631,13 @@ A kind whose package is missing is listed as unavailable, with the command that 
   destination's status: *records were dropped before they were sent*;
   `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the next
   file (a `.sha256` line, and the first line of a text file) and written to the line's
-  history as a gap record.
+  history as a gap record. The count, and up to which record it went, is kept in
+  `data/history/archive-missed.json`: a restart neither counts nor says the same records
+  again. The destination's warning stays, also over a restart, until an admin presses
+  *Acknowledge* next to it (audited as `archive_missed_ack` with the number acknowledged; a
+  later upload does not clear it, the records are still lost). The count stays in the status
+  and the metric; the next drop shows the warning again, with its own number, and is said
+  with *archive_behind* at once.
   What a server answered goes into the status and the notifications only classified
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.
@@ -2699,9 +2708,9 @@ A kind whose package is missing is listed as unavailable, with the command that 
   connects, signs in and checks the folder (it makes it when it is missing; it writes no
   file); at most 6 tests a minute for each admin. A confirmed SFTP host key that changes needs
   the secrets typed again too. Every change of a destination, every test, a confirmed host
-  key, the passphrase and *Upload now* are in the audit log (`archive_add`,
+  key, the passphrase, *Upload now* and *Acknowledge* are in the audit log (`archive_add`,
   `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
-  `archive_passphrase`, `archive_upload`).
+  `archive_passphrase`, `archive_upload`, `archive_missed_ack`).
 - **Metrics:** per destination `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`, and per
@@ -3111,7 +3120,9 @@ whose page makes the same calls under `/api/history/archive/...` (an admin's ses
 admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
 ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
-`next_due`, `files`, `bytes`, `missed`, `last_file`, `unsent` per line, `behind`, `lines`:
+`next_due`, `files`, `bytes`, `missed` and `missed_acknowledged` (the records dropped before
+they were sent, and of them what an admin acknowledged), `last_file`, `unsent` per line,
+`behind`, `lines`:
 each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
 package), the formats, schedules and template fields; `GET /history/archive/{id}` one
 destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
@@ -3127,7 +3138,10 @@ yet; `id` there takes a saved one's secrets) connects, signs in and checks the f
 no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed one
 `host_key`, `fingerprint`, `changed`; `PUT /history/archive/{id}/host-key` `{"host_key":
 "ssh-ed25519 AAAA…"}` confirms it; `POST /history/archive/{id}/upload` starts a round now
-(`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
+(`202`); `POST /history/archive/{id}/acknowledge` (body `{}`, or `{"missed": N}`: the count
+shown, acknowledged up to it) clears the warning of the records dropped before they were
+sent (`acknowledged`: how many, and the `status`); `PUT /history/archive/passphrase`
+`{"passphrase": "…"}` sets the backup passphrase
 (`null` removes it), which is never answered. A failing line's own back-off is in its status
 as `line_next_try`, records of a block that can't be read as `damaged`.
 
@@ -4859,8 +4873,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
   notice; `anchors.log`, each line's chain head every hour (a hash chain of its own, see
   *Hash chain*); `archive.json`, what each archive destination has of each line (its watermark,
-  [Archive destinations](#archive-destinations)), and `.archive-tmp/` while a file is made for
-  one. Private to ser2netweb's account, as the rest of the data folder.
+  [Archive destinations](#archive-destinations)), `archive-missed.json`, the records each
+  destination missed (counted once), and `.archive-tmp/` while a file is made for one. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while

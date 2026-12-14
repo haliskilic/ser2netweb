@@ -715,6 +715,145 @@ def test_half_trigger_behind_and_missed():
           "archive_behind once; dropped: said in the next file, counted, a GAP record  OK")
 
 
+def test_missed_kept_over_a_restart():
+    """3.6.1: the count of records a line dropped before a destination got them, and how
+    far it went, are kept in archive-missed.json: a restart neither counts nor says the
+    same records again (nor does the next file's round)."""
+    with App(config(history={"default_mb": 100, "lines": {MKEY: {"mb": 1}}})) as a:
+        _start(a)
+        notes = _Notes()
+        a.state.notifier = notes
+        _traffic(a, MKEY, 200, size=60)
+        dest = _add(a, lines=[MKEY], format="text", schedule="daily")
+        arch = a.state.archive
+        assert a.loop.run_until_complete(arch.round(dest.id))
+        _traffic(a, MKEY, 20000, size=80, seed=4)   # (its oldest unsent records go)
+
+        def dropped_said():
+            return [n for n in notes.sent if n[0] == "archive_behind" and "dropped" in n[3]]
+
+        async def no_round(dest_id, reasons):
+            arch._workers.pop(dest_id, None)
+
+        arch._run = no_round
+        a.loop.run_until_complete(arch._check({dest.id: float("inf")}, False))
+        missed = arch.status(dest.id)["missed"]
+        assert missed > 0 and len(dropped_said()) == 1, (arch.status(dest.id), notes.sent)
+        with open(arch.missed_path, encoding="utf-8") as fh:
+            kept = json.load(fh)["destinations"][dest.id]
+        assert kept["missed"] == missed and MKEY in kept["upto"] and MKEY in kept["seen"], kept
+        a.loop.run_until_complete(arch.close())
+        fresh = am.ArchiveManager(a.state)
+        a.state.archive = fresh
+        a.loop.run_until_complete(fresh._in("check", fresh._load))
+        assert fresh.status(dest.id)["missed"] == missed, "kept over the restart"
+        fresh._run = no_round
+        a.loop.run_until_complete(fresh._check({dest.id: float("inf")}, False))
+        assert fresh.status(dest.id)["missed"] == missed, "not counted again"
+        assert len(dropped_said()) == 1, "nor said again"
+        del fresh._run
+        assert a.loop.run_until_complete(fresh.round(dest.id))
+        assert fresh.status(dest.id)["missed"] == missed, "nor by the next file's round"
+        # a deleted destination's count goes with it
+        fresh.forget(dest.id)
+        a.loop.run_until_complete(fresh._save_missed())
+        with open(fresh.missed_path, encoding="utf-8") as fh:
+            assert dest.id not in json.load(fh)["destinations"]
+        _stop(a)
+    print("records dropped before they were sent: counted and said once, also over a "
+          "restart (archive-missed.json)  OK")
+
+
+def test_missed_file_failures_and_pruning():
+    """3.6.1 review: archive-missed.json is written once a check (not once a destination),
+    a failing write is logged once until one works, a destination that is no longer
+    configured is left out of it; BLF refused at save in the caller's language."""
+    from ser2netweb import i18n
+
+    with App(config()) as a:
+        _start(a)
+        arch = a.state.archive
+        d1 = _add(a, name="one", lines=[MKEY], schedule="daily")
+        d2 = _add(a, name="two", folder=os.path.join(a.tmp, "two"), lines=[MKEY],
+                  schedule="daily")
+        real_write, writes = arch._write, []
+
+        def failing(text, path=""):
+            if path == arch.missed_path:
+                writes.append(path)
+                raise OSError(28, "No space left on device")
+            return real_write(text, path)
+
+        async def no_round(dest_id, reasons):
+            arch._workers.pop(dest_id, None)
+
+        arch._run, arch._write = no_round, failing
+        said = "archive-missed.json can't be written"
+        for d in (d1, d2):
+            arch._count_missed(d, MKEY, 1, 3)
+        arch._status["gone-dest"] = {**arch._blank_status(), "missed": 9}
+        arch._missed_upto[("gone-dest", MKEY)] = 9
+        for _i in range(3):
+            a.loop.run_until_complete(arch._check({d1.id: float("inf"),
+                                                   d2.id: float("inf")}, False))
+        assert len(writes) == 3, ("once a check, not once a destination", writes)
+        assert sum(said in line for line in a.lines) == 1, "logged once"
+        arch._write = real_write
+        a.loop.run_until_complete(arch._check({}, False))
+        with open(arch.missed_path, encoding="utf-8") as fh:
+            kept = json.load(fh)["destinations"]
+        assert set(kept) == {d1.id, d2.id}, ("a destination no longer configured left out",
+                                              kept)
+        arch._write = failing
+        arch._count_missed(d1, MKEY, 4, 5)
+        a.loop.run_until_complete(arch._check({}, False))
+        assert sum(said in line for line in a.lines) == 2, "said again after a write worked"
+        arch._write = real_write
+        del arch._run
+        # BLF without python-can, refused at save: in the caller's (the page's) language
+        text = "BLF files are written through python-can, which is not installed: pip " \
+            "install python-can"
+
+        def no_can(fmt, kind):
+            raise am.hx.FormatUnavailable(i18n._(text))
+
+        real_check, am.hx.check = am.hx.check, no_can
+        token = i18n.set_language("tr")
+        try:
+            try:
+                _add(a, name="blf", folder=os.path.join(a.tmp, "blf"), can_format="blf")
+                raise AssertionError("BLF taken without python-can")
+            except ConfigError as e:
+                assert str(e) == i18n.catalog("tr")[text], str(e)
+        finally:
+            i18n.reset(token)
+            am.hx.check = real_check
+        _stop(a)
+    print("archive-missed.json: once a check, a failing write logged once until one works, "
+          "only the destinations configured; BLF refused in the page's language  OK")
+
+
+def test_command_help():
+    """3.6.1: `ser2netweb --help` names the history and backup decrypt commands, and their
+    own --help works."""
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+    script = os.path.join(root, "ser2netweb.py")
+    r = subprocess.run([sys.executable, script, "--help"], capture_output=True, text=True,
+                       timeout=120)
+    assert r.returncode == 0 and "history verify PATH" in r.stdout and \
+        "history export PATH" in r.stdout and "backup decrypt FILE" in r.stdout, r.stdout[-800:]
+    for args, says in ((["history", "--help"], "usage: ser2netweb history"),
+                       (["history", "verify", "--help"], "--anchor"),
+                       (["history", "export", "--help"], "--format"),
+                       (["backup", "--help"], "usage: ser2netweb backup"),
+                       (["backup", "decrypt", "--help"], "--passphrase-file")):
+        r = subprocess.run([sys.executable, script, *args], capture_output=True, text=True,
+                           timeout=120)
+        assert r.returncode == 0 and says in r.stdout, (args, r.returncode, r.stdout[-400:],
+                                                        r.stderr[-400:])
+    print("ser2netweb --help names history and backup decrypt; their --help works  OK")
+
+
 def test_failing_and_backoff():
     with App(config()) as a:
         _start(a)
@@ -2247,6 +2386,9 @@ if __name__ == "__main__":
     test_formats_and_can()
     test_raw_format()
     test_half_trigger_behind_and_missed()
+    test_missed_kept_over_a_restart()
+    test_command_help()
+    test_missed_file_failures_and_pruning()
     test_failing_and_backoff()
     test_backup()
     test_history_restart()

@@ -522,6 +522,8 @@ def _checks(a, sims):
     assert st == 200 and out["default"]["mode"] == "exact", out
     st, out = admin.call("DELETE", "/bootenv/profiles/exact1")
     assert st == 409 and out["mappings"] == [B]
+    st, out = op.call("GET", "/bootenv/profiles/exact1")   # (the page shows the names)
+    assert out["used_by"] == [B] and out["used_by_names"] == [B[4:]], out
     st, out = op.call("GET", f"/mappings/{B}/bootenv/default")
     assert st == 200 and out["default"]["profile"] == "exact1" and out["diff"], out
     # an operator's expect can't replace the admin's identity keys

@@ -351,6 +351,17 @@ def test_openapi_and_scope():
         paths = json.loads(text)["paths"]
         for method, path, _name in hn.CALLS:
             assert method.lower() in paths["/history" + path], (method, path)
+        # the query of the calls passed on, and what passing on adds (3.6.1)
+        node_events = paths["/history/nodes/{node}/{key}/events"]["get"]
+        assert {"from", "session", "qhex", "order", "limit"} <= {
+            p["name"] for p in node_events["parameters"]}, node_events["parameters"]
+        node_export = paths["/history/nodes/{node}/{key}/export"]["get"]
+        assert "format" in {p["name"] for p in node_export["parameters"]}
+        for one in (node_events, node_export, paths["/history/nodes/{node}"]["get"]):
+            assert {"413", "501", "502"} <= set(one["responses"]), one["responses"]
+        assert "501" in paths["/history/{key}/export"]["get"]["responses"]
+        responses = json.loads(text)["components"]["responses"]
+        assert {"ReplyTooLarge", "Unavailable", "BadGateway"} <= set(responses)
         assert "get" in paths["/scoped-tokens"] and "patch" in paths["/scoped-tokens/{tid}"]
         st, _h, text = a.call("GET", "/api/v1/info",
                               headers={"Authorization": f"Bearer {ADMIN}"})
@@ -1584,7 +1595,35 @@ def test_limits_and_nits(n):
           "in a peer's user name  OK")
 
 
+def test_relay_texts_translated():
+    """3.6.1 review: another node's errors as a page's call gets them are in the page's
+    language; the REST API's stay English."""
+    from ser2netweb import i18n
+    from ser2netweb.web.routes import history as hroutes
+    from ser2netweb.web.routes import history_nodes as hn
+
+    who = hroutes.Who("op", "operator", "op", "x", False)
+    node = hn.Node(id="fleet:c", name="node-c", kind="remote")
+    old = hn.Node(id="b", name="node-b", kind="peer", status="old")
+
+    def said():
+        return (hn.plain_error(node, who, 502, {"error": "unreachable"})["detail"],
+                hn.plain_error(node, who, 413, {"error": "too_large"})["detail"],
+                asyncio.run(hn._node_json(None, old, who, "lines", "", ""))[1]["detail"])
+
+    token = i18n.set_language("tr")
+    try:
+        assert said() == ("node-c yanıt vermiyor", "yanıt çok büyük: daha az kayıt iste "
+                          "(limit)", "geçmiş için node-b üzerinde 3.6 gerekir"), said()
+    finally:
+        i18n.reset(token)
+    assert said() == ("node-c does not answer", "the answer is too large: ask for fewer "
+                      "records (limit)", "history needs 3.6 on node-b"), said()
+    print("another node's errors: in the page's language, English in the REST API  OK")
+
+
 def main():
+    test_relay_texts_translated()
     test_signed_stream()
     test_openapi_and_scope()
     nodes = start_nodes()

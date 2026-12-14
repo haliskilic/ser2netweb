@@ -1398,7 +1398,9 @@ def _free_port() -> int:
         except OSError:  # (IPv6 switched off on this host)
             pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("0.0.0.0", 0))  # (a probe for a free port, closed at once)
+        # (a probe for a free port, closed at once; on the loopback: one taken on another
+        # address makes the bind fail, and open() tries another)
+        s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
 

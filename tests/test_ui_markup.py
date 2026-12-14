@@ -31,6 +31,8 @@ import html.parser
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import types
 
@@ -1624,8 +1626,31 @@ def test_bootenv_pane():
     assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
     tr = json.load(open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
     assert tr["Preview"] == "Önizleme"
+    # the guide link (3.6.1): a web page as the URL parser reads it, never another kind of
+    # link or one with a control character the parser drops; run with node where it is
+    link = re.search(r"\n  function webLink\(value\) \{.*?\n  \}\n", src, re.S)
+    assert link and "webLink(t(\"guide_url\"))" in src, "the guide link goes through webLink"
+    cases = {"https://github.com/o/r/blob/main/docs/GUIDE.md#x": True,
+             "http://gitea.lan/o/r/blob/main/docs/GUIDE.md": True,
+             "HTTPS://Example.org/Docs": True, "/docs/GUIDE.md": True,
+             "/\t/evil.example/": False, "javascript:alert(1)": False,
+             " JavaScript:alert(1)": False, "data:text/html,x": False, "": False,
+             "https://ok.example/\u0000x": False, "vbscript:x": False}
+    node = shutil.which("node")
+    if node:
+        script = ('var window = {location: {href: "https://node.example/s2n/bootenv"}};'
+                  + link.group(0) + "console.log(JSON.stringify(JSON.parse(process.argv[1])"
+                  ".map(webLink)));")
+        got = json.loads(subprocess.run([node, "-e", script, json.dumps(list(cases))],
+                                        capture_output=True, text=True, check=True,
+                                        timeout=60).stdout)
+        for (value, ok), out in zip(cases.items(), got):
+            assert bool(out) == ok and (not ok or out.startswith(("http://", "https://"))), \
+                (value, out)
+        assert got[3] == "https://node.example/docs/GUIDE.md", got[3]
     print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
-          "the console's button and pane with the commands panel only  OK")
+          "the console's button and pane with the commands panel only, the guide link a web "
+          f"page only{'' if node else ' (node not here: its cases not run)'}  OK")
 
 
 def main():

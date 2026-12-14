@@ -1120,7 +1120,9 @@ bir snap için bakımcının isteyeceği bir Snap Store incelemesi gerekirdi; b�
 
 ### Komut satırı seçenekleri
 `python3 ser2netweb.py [seçenekler]`, `ser2netweb-linux-x64 [seçenekler]`,
-`ser2netweb-windows-x64.exe [seçenekler]` (`--help` hepsini listeler). Başlatma script'inin
+`ser2netweb-windows-x64.exe [seçenekler]` (`--help` hepsini, `history verify`, `history export`
+ve `backup decrypt` komutlarıyla birlikte listeler; her komutun kendi `--help`'i vardır).
+Başlatma script'inin
 2.9.x'e kadarki adı `ser2net.py` da çalışmaya devam eder ve aynısını yapar; onu kullanan
 unit'ler ve script'ler değişiklik gerektirmez:
 
@@ -1623,7 +1625,8 @@ paylaşır.
     anahtarı port ve adres almaz); `GET /api/v1/replays/{id}`: biri, her istemcinin
     ilerlemesiyle; `POST /api/v1/replays/{id}/stop`: durdurur.
 - **Kayıt:** denetim kaydında `replay_start` (adresiyle), `replay_stop` (kullanıcıyla) ve
-  `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti); hattın kendi
+  `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti, portunu bir eşleme
+  kullanıyor, oynattığı geçmiş kısmı silindi, geçmiş temizlendi ya da silindi); hattın kendi
   geçmişinde port, adresi ve istemcilerin adresleri olmadan `replay-start`, `replay-client`,
   `replay-end` (geçmişi izleyiciler de okur; istemcilerin adresleri uygulama günlüğündedir).
 
@@ -2717,7 +2720,13 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   hemen yükleme yapar. Bir hattın gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır
   (hedefin durumu: *kayıt gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve
   *archive_behind* ile bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı
-  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır. Bir sunucunun yanıtı duruma ve bildirimlere
+  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır.
+  Sayı ve hangi kayda kadar sayıldığı `data/history/archive-missed.json`'da tutulur: yeniden
+  başlatma aynı kayıtları ne yeniden sayar ne yeniden bildirir. Hedefin uyarısı, yeniden
+  başlatmadan sonra da, bir admin yanındaki *Onayla*'ya basana kadar kalır (denetim kaydına
+  onaylanan sayıyla `archive_missed_ack` olarak yazılır; sonraki bir yükleme onu kaldırmaz,
+  kayıtlar yine kayıptır). Sayı durumda ve metrikte kalır; bir sonraki silinme uyarıyı kendi
+  sayısıyla yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve bildirimlere
   yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
   durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
 - **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`; bu düğümden o
@@ -2788,9 +2797,9 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   oturum açar ve klasörü denetler (yoksa oluşturur; hiçbir dosya yazmaz); her admin için
   dakikada en fazla 6 sınama. Onaylanmış bir SFTP ana makine anahtarı değiştiğinde de sırlar
   yeniden yazılmalıdır. Bir hedefin her değişikliği, her sınama, onaylanan bir ana makine
-  anahtarı, parola ve *Şimdi yükle* denetim kaydındadır (`archive_add`, `archive_change`,
-  `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
-  `archive_upload`).
+  anahtarı, parola, *Şimdi yükle* ve *Onayla* denetim kaydındadır (`archive_add`,
+  `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
+  `archive_upload`, `archive_missed_ack`).
 - **Metrikler:** hedef başına `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
@@ -3223,7 +3232,8 @@ altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kayd
 `GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
 token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
 failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
-`files`, `bytes`, `missed`, `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
+`files`, `bytes`, `missed` ve `missed_acknowledged` (gönderilmeden silinen kayıtlar ve
+onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
 kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
 hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
 `GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
@@ -3240,6 +3250,9 @@ oturum açar ve klasörü denetler, hiçbir dosya yazmaz: `ok`, `detail` ve anah
 anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
 `PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar;
 `POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`);
+`POST /history/archive/{id}/acknowledge` (gövde `{}` ya da `{"missed": N}`: gösterilen sayı,
+ona kadar onaylanır) gönderilmeden silinen kayıtların uyarısını kaldırır (`acknowledged`:
+kaç tanesi, ve `status`);
 `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
@@ -5022,7 +5035,8 @@ klasörünü verin:
   boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
   bildirimi okuduğunda `notice.json`; her hattın zincir başı saatte bir `anchors.log`'da
   (kendi başına bir hash zinciri, bkz. *Hash zinciri*); her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
-  [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, onlardan biri için bir dosya
+  [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, her hedefin kaçırdığı kayıtlar (bir
+  kez sayılır) `archive-missed.json`'da, onlardan biri için bir dosya
   hazırlanırken `.archive-tmp/`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
   özeldir.
 - `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
