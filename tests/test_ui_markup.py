@@ -159,8 +159,9 @@ def test_mappings_table():
         assert "<img" not in out and "&lt;img" in out, "mapping name/path must be escaped"
         assert "by-<wbr>id/" in out, "device paths should get soft line breaks"
         n_btn = sum(1 for n in root.walk() if n.tag == "button")
-        # (with Trace for every mapping: a timed capture is started there)
-        assert n_btn == (8 + 7 + 8 if can_edit else 2 * 3), f"unexpected button count {n_btn}"
+        # (with Trace for every mapping: a timed capture is started there; History for every
+        # mapping and every role: its traffic history)
+        assert n_btn == (8 + 7 + 8 + 3 if can_edit else 3 * 3), f"unexpected button count {n_btn}"
         err = next(n for n in root.walk() if "err-small" in n.classes())
         assert err.attrs.get("title", "").endswith(BY_ID), "full error belongs in the tooltip"
         # the counters say what they count; dropped data is flagged in the same cell
@@ -587,7 +588,9 @@ def test_number_fields_required():
                 # (blank: packing off, the default linger, no return to the first target)
                 "opt_pack_gap_ms", "opt_pack_max_bytes", "network_port_linger_s",
                 "network_failover_return_s"}
-    numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"]
+    # (a <template>'s fields have no name until app.js puts a copy into the form)
+    numbers = [n for n in root.walk() if n.tag == "input" and n.attrs.get("type") == "number"
+               and n.attrs.get("name")]
     bad = [n.attrs["name"] for n in numbers if ("required" in n.attrs) == (n.attrs["name"] in blank_ok)]
     assert numbers and not bad, bad
     assert {"serial_custom_baud", "network_port", "opt_trace_keep"} <= {n.attrs["name"] for n in numbers}
@@ -980,7 +983,7 @@ def test_polled_controls_keep_their_ids():
 
 def test_panel_openers_scroll_it_into_view():
     """The form panel sits above the table: every button that opens it (Add, a row's Edit /
-    Log / Monitor / Trace, a peer's Edit) and the form itself (an error re-render) scroll
+    Log / Monitor / Trace / History, a peer's Edit) and the form itself (an error re-render) scroll
     it into view (show:top); the log's and the traces' own refreshes don't (no jumping).
     Each panel has a heading app.js can focus, and the form's error banner is an alert."""
     env = make_templates().env
@@ -995,7 +998,8 @@ def test_panel_openers_scroll_it_into_view():
                                "mappings": [{"id": "x1", "name": "a", "enabled": True}]}]))
     openers = [n for root in (rows, cluster, parse(dashboard())) for n in root.walk()
                if n.attrs.get("hx-target") == "#form-panel"]
-    assert len(openers) == 4 + 1 + 1, [o.attrs for o in openers]   # Edit Log Monitor Trace / Edit / Add
+    # Edit Log Monitor Trace History / Edit / Add
+    assert len(openers) == 5 + 1 + 1, [o.attrs for o in openers]
     for o in openers:
         assert o.attrs.get("hx-swap") == "innerHTML show:top", o.attrs
     form = parse(env.get_template("_mapping_form.html").render(
@@ -1337,7 +1341,18 @@ def bus_page_ctx(bus, can_operate, is_admin, may_configure):
                                                        for n in SERVICE_PORTS],
                 service_host=lambda ip: ip, bitrates=BITRATES, data_bitrates=DATA_BITRATES,
                 export_formats=EXPORT_FORMATS, can_operate=can_operate, is_admin=is_admin,
-                mappings=[types.SimpleNamespace(id="m1", name=EVIL)])
+                mappings=[types.SimpleNamespace(id="m1", name=EVIL)],
+                history=history_ctx("c-" + bus.id, bus.name, "can", can_operate, is_admin))
+
+
+def history_ctx(key, label, kind, content, is_admin):
+    """What routes/history.history_context gives a page's History tab."""
+    from ser2netweb.history import export as hx
+    return {"key": key, "label": label, "kind": kind, "content": content,
+            "is_admin": is_admin, "modbus": "" if kind == "can" else "option",
+            "encoding": "utf-8",
+            "formats": [{"name": f.name, "title": f.title} for f in hx.formats_for(kind, content)],
+            "default_mb": 100, "max_mb": 100000, "page": 500}
 
 
 def test_can_bus_page():
@@ -1352,20 +1367,27 @@ def test_can_bus_page():
     operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
                 "tools", "diagnosis", "bittiming"]
     for bus, args, want in (
-            (can_buses()[0], (False, False, False), viewer + ["clients"]),
-            (can_buses()[0], (True, False, False), operator + ["clients"]),
-            (can_buses()[0], (True, True, True), operator + ["settings", "clients"]),
-            (lends, (True, True, True), operator + ["settings", "clients", "lending"])):
+            (can_buses()[0], (False, False, False), viewer + ["clients", "history"]),
+            (can_buses()[0], (True, False, False), operator + ["clients", "history"]),
+            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history"]),
+            (lends, (True, True, True), operator + ["settings", "clients", "history",
+                                                     "lending"])):
         root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
-        tabs = [n for n in root.walk() if n.attrs.get("role") == "tab"]
+        # (the page's tabs; the History tab has a tablist of its own inside its panel)
+        tabs = [n for n in root.walk() if n.attrs.get("role") == "tab" and "data-tab" in n.attrs]
         assert [t.attrs["data-tab"] for t in tabs] == want, [t.attrs["data-tab"] for t in tabs]
-        panels = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("role") == "tabpanel"}
+        panels = {n.attrs["id"]: n for n in root.walk()
+                  if n.attrs.get("role") == "tabpanel" and "data-tab-panel" in n.attrs}
         assert len(panels) == len(tabs), (len(panels), len(tabs))
-        for i, t in enumerate(tabs):
-            p = panels[t.attrs["aria-controls"]]
-            assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
-            assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
-            assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
+        inner = [n for n in root.walk() if n.attrs.get("role") == "tab" and "data-h-tab" in n.attrs]
+        assert [t.attrs["data-h-tab"] for t in inner] == ["sessions", "events"], inner
+        every = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("role") == "tabpanel"}
+        for group, where in ((tabs, panels), (inner, every)):
+            for i, t in enumerate(group):
+                p = where[t.attrs["aria-controls"]]
+                assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
+                assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
+                assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
         scripts = [n for n in root.walk() if n.tag == "script"]
         assert all(n.attrs.get("src") for n in scripts), "no inline script (CSP)"
         srcs = [n.attrs["src"] for n in scripts]
@@ -1539,6 +1561,73 @@ def test_can_js_inserts_no_server_html():
     print("CAN scripts: server texts as textContent, no HTML sinks  OK")
 
 
+def test_console_commands_panel():
+    """The console's commands panel (issue #199): its script loads on the dashboard only,
+    puts server texts in as text (no HTML sinks), and its texts are on the page; the panel
+    is there for a console that types to the device only."""
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "console-commands.js"),
+               encoding="utf-8").read()
+    writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+    assert all(w.strip() == '""' for w in writes), writes
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                 "new Function"):
+        assert sink not in src, sink
+    assert "textContent" in src
+    env = make_templates().env
+    tpl = env.get_template("dashboard.html")
+    head = "".join(tpl.blocks["head"](tpl.new_context({"request": None})))
+    assert "/static/console-commands.js?v=" in head, "the dashboard loads the panel's script"
+    console = env.get_template("_console.html")
+    out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
+                         cmd_admin=False, cmd_account=True)
+    assert 'id="console-cmds"' in out and 'id="cmds-pane"' in out and "<b>x</b>" not in out
+    texts = re.search(r'data-console-i18n="([^"]*)"', out)
+    assert texts and json.loads(html.unescape(texts.group(1)))["run"] == "Run"
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
+        assert "console-cmds" not in console.render(mid="a", mapping_name="a", **flags)
+    print("console commands panel: its script on the dashboard, no HTML sinks, its texts on "
+          "the page, only on a console that types to the device  OK")
+
+
+def test_bootenv_pane():
+    """The bootloader environment (issue #201): static/bootenv.js loads on the dashboard and
+    the Bootloader page, puts server texts in as text (no HTML sinks); the console's button
+    and pane come with the commands panel only; the page has its texts."""
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
+               encoding="utf-8").read()
+    writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
+    assert writes and all(w.strip() == '""' for w in writes), writes
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write", "DOMParser", "eval(",
+                 "new Function"):
+        assert sink not in src, sink
+    env = make_templates().env
+    tpl = env.get_template("dashboard.html")
+    head = "".join(tpl.blocks["head"](tpl.new_context({"request": None})))
+    assert "/static/bootenv.js?v=" in head
+    console = env.get_template("_console.html")
+    out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
+                         cmd_admin=True, cmd_account=True)
+    assert "data-bootenv-open" in out and 'id="bootenv-pane"' in out and "<b>x</b>" not in out
+    texts = re.search(r'data-bootenv-i18n="([^"]*)"', out)
+    assert texts and json.loads(html.unescape(texts.group(1)))["pull"] == "Read from the board"
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
+        assert "bootenv-pane" not in console.render(mid="a", mapping_name="a", **flags)
+    page = env.get_template("bootenv.html")
+    head = "".join(page.blocks["head"](page.new_context({"request": None})))
+    assert "/static/bootenv.js?v=" in head
+    # a preview (3.6.0): the page and the pane carry the badge and the note to the guide
+    texts = json.loads(html.unescape(texts.group(1)))
+    assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
+        "/docs/GUIDE.md#bootloader-environment"), texts
+    assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
+    assert "data-be-preview" in env.loader.get_source(env, "bootenv.html")[0]
+    assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
+    tr = json.load(open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
+    assert tr["Preview"] == "Önizleme"
+    print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
+          "the console's button and pane with the commands panel only  OK")
+
+
 def main():
     test_softbreak()
     test_mappings_table()
@@ -1580,6 +1669,8 @@ def main():
     test_can_form()
     test_can_recording()
     test_can_js_inserts_no_server_html()
+    test_console_commands_panel()
+    test_bootenv_pane()
     print("\nPASS: UI markup contract")
 
 

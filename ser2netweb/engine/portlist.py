@@ -10,7 +10,10 @@ per port), so it is not taken at every poll: every couple of seconds a cheap che
 (port_signature: a few directory reads, a registry key on Windows) tells whether a port
 came or went, and only then is the list taken again; also when the UI or the API asks for
 one older than a couple of seconds (PortWatcher.current), and at least every minute
-(what else may use a port changes without the ports changing).
+(what else may use a port changes without the ports changing). Who asks waits for it at
+most WAIT_S, then gets the last list: taking it can last seconds (a tty's sysfs files read
+while the kernel prints its log backlog to a serial console in the reader's time, a hung
+USB adapter), and a fleet view's read of this node gives up after 3 s.
 """
 from __future__ import annotations
 
@@ -185,6 +188,7 @@ def snapshot() -> list[dict[str, Any]]:
     linux = sys.platform.startswith("linux")
     by_id = _links(BY_ID_DIR) if linux else {}
     by_path = _links(BY_PATH_DIR) if linux else {}
+    consoles = portdiag.active_consoles()   # (once per scan, not once per port)
     ports = []
     for p in _ports():
         d = _normalize(p)
@@ -192,7 +196,7 @@ def snapshot() -> list[dict[str, Any]]:
         d["by_id"] = by_id.get(real)
         d["by_path"] = by_path.get(real)
         d["hardware"] = has_hardware(d["device"])
-        d["warnings"] = portdiag.port_warnings(d["device"])
+        d["warnings"] = portdiag.port_warnings(d["device"], consoles)
         d["access"] = portdiag.access(d["device"])
         ports.append(d)
     ports.sort(key=lambda d: d["device"])
@@ -367,6 +371,9 @@ class PortWatcher:
 
     # how old a list the UI or the API may be shown (current)
     FRESH = 2.0
+    # how long current() waits for a list being taken before it answers with the last one
+    # (the module docstring says why; cluster.get_peer's reads wait 3 s)
+    WAIT_S = 1.5
 
     def __init__(self, interval: float = 2.0,
                  on_change: Optional[Callable[[list[dict[str, Any]]], None]] = None,
@@ -382,6 +389,7 @@ class PortWatcher:
         self._sig: Optional[tuple] = None  # port_signature then
         self._task: Optional[asyncio.Task] = None
         self._scanning: Optional[asyncio.Future] = None  # a list being taken now
+        self._scan_began = 0.0  # time.monotonic() when it was begun
         self._stop = asyncio.Event()
 
     @property
@@ -393,9 +401,16 @@ class PortWatcher:
 
     async def current(self, max_age: float = FRESH) -> list[dict[str, Any]]:
         """The list, taken again first when it is older than ``max_age`` seconds (one
-        enumeration for any number of callers at once)."""
+        enumeration for any number of callers at once). A list still being taken WAIT_S
+        after it was begun is not waited for: the last one is answered (the first one,
+        start, is always waited for), and the one being taken is kept when it comes."""
         if time.monotonic() - self._taken > max_age:
-            await self._rescan()
+            scan = self._scan_now()
+            left = self.WAIT_S - (time.monotonic() - self._scan_began)
+            # (wait does not cancel it: other callers and the watcher may wait on it too)
+            await asyncio.wait({scan}, timeout=max(left, 0.0))
+            if scan.done():
+                scan.result()   # (its error, as when it was awaited)
         return self.get()
 
     async def start(self) -> None:
@@ -417,12 +432,17 @@ class PortWatcher:
                 pass
             self._task = None
 
-    async def _rescan(self) -> None:
+    def _scan_now(self) -> asyncio.Future:
+        """The list being taken, begun now if none is."""
         scan = self._scanning
         if scan is None or scan.done():
             scan = self._scanning = asyncio.ensure_future(self._scan())
+            self._scan_began = time.monotonic()
+        return scan
+
+    async def _rescan(self) -> None:
         # (a caller that goes away, a closed request, does not cancel it for the others)
-        await asyncio.shield(scan)
+        await asyncio.shield(self._scan_now())
 
     async def _scan(self) -> None:
         sig, new = await asyncio.to_thread(self._take)

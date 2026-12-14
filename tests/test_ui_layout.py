@@ -366,9 +366,42 @@ def start_node(cfg, backup=False):
                            users=cfg["users"][:1]), fh)
     # output to a file, never an unread pipe (a full pipe blocks the server)
     log = open(os.path.join(tmp, "server.log"), "wb")
+    # (PYTHONFAULTHANDLER: a node's Python stacks on SIGABRT, for a failure's message)
     proc = subprocess.Popen([sys.executable, "ser2netweb.py", "--no-bootstrap", "--config", path],
-                            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                            cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                            env=dict(os.environ, PYTHONFAULTHANDLER="1"))
     return proc, tmp, log
+
+
+def stacks_of(proc, tmp):
+    """Linux: a node's Python stacks (faulthandler on SIGABRT: the node ends), the innermost
+    frames of each thread, compact; "" elsewhere."""
+    if not os.path.isdir(f"/proc/{proc.pid}"):
+        return ""
+    import signal
+    log = os.path.join(tmp, "server.log")
+    start = os.path.getsize(log)
+    proc.send_signal(signal.SIGABRT)
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
+    with open(log, "rb") as fh:
+        fh.seek(start)
+        dump = fh.read().decode("utf-8", "replace")
+    import re
+    out, frames = [], []
+    for line in dump.splitlines():
+        line = line.strip()
+        if line.startswith(("Thread 0x", "Current thread 0x")):
+            if frames:
+                out.append(" < ".join(frames[:4]))
+            frames = []
+        elif m := re.match(r'File "([^"]+)", line (\d+) in (\S+)', line):
+            frames.append(f"{os.path.basename(m.group(1))}:{m.group(2)} {m.group(3)}")
+    if frames:
+        out.append(" < ".join(frames[:4]))
+    return " | ".join(out)
 
 
 def live_checks(page, bad, active, row_button, press):
@@ -1154,6 +1187,35 @@ def can_checks(browser, base, problems, config_path):
     problems.extend(f"CAN page: {e}" for e in errors)
 
 
+def threads_of(pid, wait_s=1.0):
+    """Linux: a process's threads as [state, kernel wait channel, CPU ticks used over
+    wait_s] (busiest first), for a failure's message: what a node that does not answer is
+    doing. "" elsewhere."""
+    base = f"/proc/{pid}/task"
+    if not os.path.isdir(base):
+        return ""
+
+    def ticks():
+        out = {}
+        for tid in os.listdir(base):
+            try:
+                with open(f"{base}/{tid}/stat", encoding="ascii") as fh:
+                    f = fh.read().rsplit(")", 1)[1].split()
+                with open(f"{base}/{tid}/wchan", encoding="ascii") as fh:
+                    wchan = fh.read().strip()
+                out[tid] = (f[0], wchan, int(f[11]) + int(f[12]))
+            except (OSError, IndexError, ValueError):
+                pass
+        return out
+
+    first = ticks()
+    time.sleep(wait_s)
+    second = ticks()
+    rows = sorted(((second[t][2] - first[t][2], second[t][0], second[t][1])
+                   for t in second if t in first), reverse=True)
+    return f"{len(rows)} threads (cpu ticks, state, wchan): {rows[:20]}"
+
+
 def running(page, url, config_path="", key=""):
     """The mappings and CAN buses as they run (a change of one is live until it is saved as
     default: ser2netweb/live.py, so config.json does not have it): {"mappings", "can_buses"}
@@ -1442,7 +1504,17 @@ def main():
               "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
                           "peers": [f"127.0.0.1:{ui_b}"]},
               "mappings": demo_mappings("", raw_a) + kitchen_sinks() + [modbus_mapping(free_port())],
-              "can_buses": demo_can_buses()}
+              "can_buses": demo_can_buses(),
+              # an archive destination with a long name and folder that can't be reached
+              # (its status line too): Settings -> Traffic history -> Archive destinations
+              "history": {"archive": {"destinations": [{
+                  "id": "00000000000000a1", "protocol": "sftp",
+                  "name": "Long-term archive · data centre B · rack 12 · cold storage",
+                  "host": "archive-gateway.datacentre-b.example-industries.internal",
+                  "username": "ser2netweb-production-line-1",
+                  "folder": "/srv/archive/ser2netweb/production-line-1/hall-b/east-wing",
+                  "credentials": {"password": "x"}, "format": "jsonl",
+                  "can_format": "blf", "schedule": "daily"}]}}}
     nodes = [start_node(node_a, backup=True), start_node(node_b)]
     clients, problems, browser_errors = [], [], []
     base = f"http://127.0.0.1:{ui_a}"
@@ -1541,7 +1613,13 @@ def main():
                                       " && document.querySelector('[data-rec-captures] .job-item')",
                          "replay": "() => document.querySelector('[data-rp-list] .job-item')"
                                    " && document.querySelector('[data-rp-files]"
-                                   " option:not([value=\"\"])')"}[tab]
+                                   " option:not([value=\"\"])')",
+                         # (the traffic history's tab: its sessions asked for and shown; a
+                         # session row may say "Replay…" itself, the CAN replay being there)
+                         "history": "() => { const b = document.querySelector('#panel-history"
+                                    " [data-h-sessions]'); return b && (b.querySelector("
+                                    "'tr.history-session') || b.textContent"
+                                    " && !b.textContent.includes('…')); }"}[tab]
                 page.wait_for_function(ready, timeout=20000)
                 if tab == "signals":   # a plot of a signal's recent values
                     page.locator("[data-sig-body] tr input[type=checkbox]").first.check()
@@ -1594,18 +1672,41 @@ def main():
                     for tab, bid in (("signals", CAN_IDS[0]), ("simulation", CAN_IDS[1]),
                                      ("tools", CAN_IDS[0]), ("diagnosis", CAN_IDS[0]),
                                      ("bittiming", CAN_IDS[0]), ("recording", CAN_IDS[0]),
-                                     ("replay", CAN_IDS[0])):
+                                     ("history", CAN_IDS[0]), ("replay", CAN_IDS[0])):
+                        # (Replay last: its "Replay from the history…" opens the dialog next)
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
+                    # replay from the traffic history: its dialog, opened from the Replay tab
+                    page.click("#rp-history")
+                    page.wait_for_selector("dialog#history-replay[open]")
+                    page.click("#hr-src-session")
+                    page.wait_for_timeout(200)
+                    check(f"{lang} CAN bus history replay @{w}")
+                    page.click("#hr-cancel")
                     can_bittiming()
                     check(f"{lang} CAN bit timing @{w}")
                     can_timeline()
                     check(f"{lang} CAN timeline @{w}")
+                    page.goto(f"{base}/settings/archive/00000000000000a1")
+                    page.wait_for_selector("[data-archive-form] [data-archive-preview]")
+                    page.wait_for_timeout(300)   # (the preview of the file name)
+                    check(f"{lang} archive destinations @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
-                    for view in ("Log", "Monitor", "Edit", "Trace"):
+                    for view in ("Log", "Monitor", "Edit", "Trace", "History"):
                         dashboard()
                         open_view(TR[view] if lang == "tr" else view)
+                        if view == "History":  # its sessions, then its events (a row may
+                            # say "Replay…": the serial Replay box is in the tab's slot)
+                            page.wait_for_function(
+                                "() => { const b = document.querySelector('#form-panel"
+                                " [data-h-sessions]'); return b && (b.querySelector("
+                                "'tr.history-session') || !b.textContent.includes('…')); }")
+                            page.click("#form-panel [data-h-tab=events]")
+                            page.wait_for_function(
+                                "() => { const b = document.querySelector('#form-panel"
+                                " [data-h-events]'); return b && (b.querySelector('tr.h-ev')"
+                                " || !b.textContent.includes('…')); }")
                         if view == "Monitor":  # xterm.js opened the console and FitAddon sized it
                             page.wait_for_selector("#term .xterm-screen")
                             cols = page.evaluate("() => document.getElementById('term')._term.cols")
@@ -1692,6 +1793,10 @@ def main():
                     page.goto(f"{base}/settings?restore=config-20260101T000000Z.json#backups")
                     page.wait_for_selector("#backups h3")
                     check(f"{lang} restore preview @{w}")
+                    # the change history: the versions and the differences from that backup
+                    page.goto(f"{base}/changes?a=config-20260101T000000Z.json&b=live")
+                    page.wait_for_selector("#changes-versions")
+                    check(f"{lang} change history @{w}")
                     page.goto(f"{base}/settings/totp")   # the key and the otpauth:// link
                     page.wait_for_selector("section.panel .token-box")
                     check(f"{lang} two-factor setup @{w}")
@@ -1842,6 +1947,37 @@ def main():
                 problems.append(f"server mode: protocol select is {page.evaluate(protocols)}")
             print("mapping form: UDP leaves only raw to pick, TCP all protocols")
 
+            # the content rules' rows: Add a rule / Remove number the rows' fields and the
+            # count the save reads; the pattern's example follows the match type
+            rows = ("() => { const b = document.querySelector('#form-panel "
+                    "[data-content-rules]'); return [b.querySelector('[data-cr-count]').value, "
+                    "[...b.querySelectorAll('[data-cr-rows] [data-cr]')].map(f => f.name), "
+                    "b.querySelector('[data-cr-add]').disabled]; }")
+            before = page.evaluate(rows)
+            n_rows = int(before[0])
+            page.click("#form-panel [data-cr-add]")
+            count, names, _full = page.evaluate(rows)
+            new = [x for x in names if x.startswith(f"opt_cr{n_rows}_")]
+            if count != str(n_rows + 1) or len(new) != 7:
+                problems.append(f"content rules: Add a rule gave {count} rows, {names}")
+            last = "#form-panel [data-cr-rows] [data-cr-row]:last-child "
+            page.select_option(last + "[data-cr=match]", "hex")
+            if page.get_attribute(last + "[data-cr=pattern]", "placeholder") != "e.g. 02 FF 10":
+                problems.append("content rules: the pattern's example did not follow the type")
+            if page.evaluate(f"() => document.querySelector('{last}[data-cr=pattern]')"
+                             ".required") is not True:
+                problems.append("content rules: an added row's pattern is not required")
+            page.click("#form-panel [data-cr-rows] [data-cr-row]:first-child [data-cr-remove]")
+            count, names, _full = page.evaluate(rows)
+            want = [f"opt_cr{i}_{k}" for i in range(n_rows)
+                    for k in ("name", "match", "enabled", "pattern", "direction", "interval_s",
+                              "reason")]
+            if count != str(n_rows) or names != want:
+                problems.append(f"content rules: after Remove {count} rows, {names}")
+            page.evaluate("() => document.querySelector('#form-panel form')"
+                          ".removeAttribute('data-dirty')")
+            print("mapping form: content rules added and removed, their fields numbered")
+
             # the form data the browser posts for each kitchen-sink mapping is what
             # tests/_formsubmit.py computes from the same page, and saving the form
             # unchanged keeps every setting — on this node and on the peer
@@ -1857,12 +1993,34 @@ def main():
                      f"http://127.0.0.1:{ui_b}", key)):
                 cfg_path = os.path.join(tmp, "config.json")
                 before = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
+                last_save = "none yet"
                 for sink in form_cases.mappings():
                     url = url_of(sink["id"])
-                    sent = page.request.get(base + url, headers={"X-CSRF-Token": token}).text()
+                    answer = page.request.get(base + url, headers={"X-CSRF-Token": token})
+                    sent = answer.text()
                     page.evaluate("u => htmx.ajax('GET', u, {target: '#form-panel', "
                                   "swap: 'innerHTML'})", url)
-                    page.wait_for_selector(f"#form-panel input[name=name][value='{sink['name']}']")
+                    try:
+                        page.wait_for_selector(
+                            f"#form-panel input[name=name][value='{sink['name']}']")
+                    except Exception:   # (what came instead: for the failure's message)
+                        panel = page.evaluate(
+                            "() => { const p = document.querySelector('#form-panel'); "
+                            "if (!p) return 'no #form-panel'; const n = p.querySelector("
+                            "'input[name=name]'); return [n ? n.outerHTML : 'no name input', "
+                            "getComputedStyle(p).display, p.innerHTML.slice(0, 1500)]; }")
+                        tails = []
+                        for _proc, node_tmp, _log in nodes:
+                            try:
+                                with open(os.path.join(node_tmp, "server.log"), "rb") as fh:
+                                    tails.append(fh.read()[-5000:].decode("utf-8", "replace"))
+                            except OSError as e:
+                                tails.append(str(e))
+                        raise AssertionError(
+                            f"{sink['name']} on {where}: the form did not show; GET {url} -> "
+                            f"{answer.status}, {sent[:400]!r}; #form-panel: {panel!r}; the save "
+                            f"before: {last_save}\n--- this node's log (end):\n{tails[0]}\n"
+                            f"--- the peer's log (end):\n{tails[1]}") from None
                     page.wait_for_timeout(200)
                     real = [tuple(x) for x in page.evaluate(form_data)]
                     if real != browser_post(sent):
@@ -1875,9 +2033,18 @@ def main():
                         problems.append(f"{sink['name']} on {where}: the browser refuses "
                                         f"{refused}")
                         continue
+                    t_save = time.monotonic()
                     with page.expect_response(lambda r: r.request.method == "POST"
                                               and "save" in r.url) as saved:
                         page.click("#form-panel button[type=submit]")
+                    banner = page.evaluate(
+                        "() => (document.querySelector('#form-panel .banner.error') || {})"
+                        ".textContent || ''")
+                    last_save = (f"{sink['name']}: {saved.value.status} after "
+                                 f"{time.monotonic() - t_save:.1f} s, banner {banner!r}")
+                    if banner and node_key:   # (the peer did not answer: what it does)
+                        last_save += f"; the peer: {threads_of(nodes[1][0].pid)}"
+                        last_save += f"; its stacks: {stacks_of(nodes[1][0], nodes[1][1])}"
                     if saved.value.status != 200:
                         problems.append(f"{sink['name']} on {where}: saving it unchanged "
                                         f"answered {saved.value.status}")

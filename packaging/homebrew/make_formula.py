@@ -14,7 +14,8 @@ the version the tag's requirements-lock.txt pins. A resource is the package's so
 (sdist) as PyPI's JSON API lists it, url and sha256; that sha256 must be one the lock file
 records for the package. The packages a Homebrew formula provides (PROVIDED: cryptography,
 which needs Rust to build, with cffi and pycparser, which it brings) become a depends_on of
-that formula instead. The CAN buses' optional packages (LEFT_OUT) are not in the formula.
+that formula instead. The CAN buses' optional packages and, for now, the archive
+destinations' SFTP and SMB packages (LEFT_OUT) are not in the formula.
 
 The tap's workflow "bump" runs this file from the new release's tag when one comes out (it
 needs nothing but the standard library and the network: github.com and pypi.org) and opens a
@@ -43,12 +44,15 @@ PYTHON = "3.15"
 # PyPI package -> the Homebrew formula that provides it (a depends_on, not a resource)
 PROVIDED = {"cryptography": "cryptography", "cffi": "cryptography", "pycparser": "cryptography"}
 # requirements-optional.txt's pins the formula leaves out: the CAN buses' python-can and
-# cantools with what only they need (macOS has no SocketCAN; ser2netweb/optional.py's
-# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" instead)
+# cantools with what only they need (macOS has no SocketCAN), and for now the archive
+# destinations' asyncssh (SFTP) and smbprotocol (SMB) with theirs (ser2netweb/optional.py's
+# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" / "[sftp]" /
+# "[smb]" instead)
 LEFT_OUT = {"python-can", "wrapt", "packaging", "cantools", "bitstruct", "textparser",
-            "crccheck", "argparse-addons"}
+            "crccheck", "argparse-addons", "asyncssh", "bcrypt", "smbprotocol", "pyspnego",
+            "sspilib"}
 # how `ser2netweb --about` (ser2netweb/cli.py print_about) names those of them it lists
-ABOUT_NAMES = ("python-can", "cantools")
+ABOUT_NAMES = ("python-can", "cantools", "asyncssh", "bcrypt", "smbprotocol")
 # Where the formula is used: macOS and Linux (Intel and ARM), CPython PYTHON. A package any of
 # them needs is a resource (pip installs every resource on each).
 ENVIRONMENTS = [
@@ -411,6 +415,9 @@ class Ser2netweb < Formula
     environment_variables SER2NETWEB_LOG_STDOUT: "off"
     log_path var/"log/ser2netweb.log"
     error_log_path var/"log/ser2netweb.log"
+    # (launchd's ExitTimeOut, systemd's TimeoutStopSec: a stop is usually done in seconds,
+    # longer only while a bootloader job saves or power-on requests wait)
+    stop_timeout 180
   end
 
   test do
@@ -418,7 +425,7 @@ class Ser2netweb < Formula
     about = shell_output("#{{bin}}/ser2netweb --about")
     assert_match "Build: {build_line}", about
     refute_match(/failed to import/, about)
-    # every component is there, but the CAN buses' (LEFT_OUT)
+    # every component is there, but the CAN buses' and the archive destinations' (LEFT_OUT)
     refute_match(/^  (?!(?:{"|".join(ABOUT_NAMES)}) )\\S+ +not installed/, about)
 
     port = free_port

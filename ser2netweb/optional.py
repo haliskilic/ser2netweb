@@ -1,6 +1,6 @@
 """The optional packages (requirements-optional.txt: paho-mqtt, ldap3, authlib,
-cryptography, python-can, cantools): ser2netweb runs without them, and a feature that needs
-one says why it can't work.
+cryptography, python-can, cantools, asyncssh, smbprotocol): ser2netweb runs without them, and
+a feature that needs one says why it can't work.
 
 It says so truthfully: "not installed" only when Python finds no such package at all.
 A package that is there but fails to import (a missing or incompatible dependency, an
@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib
 import sys
 import types
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
@@ -21,11 +22,17 @@ REQUIREMENTS = "requirements-optional.txt"
 LIB_OVERRIDE_ENV = "SER2NETWEB_LIB_OVERRIDE"
 # a pip install's extras that bring each package (pyproject.toml [project.optional-dependencies])
 EXTRAS = {"paho-mqtt": "mqtt", "ldap3": "ldap", "authlib": "oidc", "cryptography": "tls",
-          "python-can": "can", "cantools": "dbc"}
+          "python-can": "can", "cantools": "dbc", "asyncssh": "sftp", "smbprotocol": "smb"}
 # the ones the recipes of packaging/ (a distribution's package) and the Homebrew formula
-# leave out: the CAN buses' (SocketCAN adapters need neither); the executables, the Docker
-# image and the extras have them
-NOT_PACKAGED = frozenset({"python-can", "cantools"})
+# leave out: the CAN buses' (SocketCAN adapters need neither) and, for now, the archive
+# destinations' SFTP and SMB packages; the executables, the Docker image and the extras have
+# them
+NOT_PACKAGED = frozenset({"python-can", "cantools", "asyncssh", "smbprotocol"})
+
+# asyncssh (2.24.2) names cryptography's DSA classes in its type hints, and cryptography 51
+# warns on each use of them: five warnings on stderr whenever asyncssh is imported (--about,
+# an SFTP archive destination) that nobody can act on. Its other warnings still show.
+warnings.filterwarnings("ignore", message="DSA is deprecated", module=r"asyncssh(\.|$)")
 
 
 @dataclass

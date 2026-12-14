@@ -16,6 +16,11 @@ The page asks for protocol 2 with ?v=2 (a socket without it gets what 2.8 sent):
 
 A refused handshake (no session, another site's page) gets HTTP 403. After the handshake
 a close says why, with one of the CLOSE_* codes and a reason.
+
+Traffic history: each console is a session of the mapping's line (kind console: the user,
+role, address, whether it may write; what it types is TO_DEVICE in its name, and it closes
+with the bytes typed and shown), each hex view one of kind web (view: hex; it only
+watches); the console's BREAK is a LINE_EVENT by the user.
 """
 from __future__ import annotations
 
@@ -32,9 +37,13 @@ from starlette.routing import BaseRoute, Route, WebSocketRoute
 
 from ...engine import netguard
 from ...engine.bridge import TO_DEVICE
+from ...history.capture import Session, line_of
+from ...history.manager import mapping_key
 from ...i18n import _
 from .. import auth, proxy
-from .common import Ctx, client_ip, console_interactive, current_user, notice, sees_to_device
+from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, notice,
+                     sees_to_device)
+from .console_seq import job_user
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -82,8 +91,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     cross_site_note = netguard.LogEvery(lambda msg: state.log(msg))
 
     async def _authorize(websocket: WebSocket) -> tuple[User | None, str | None]:
-        """The user a WebSocket acts as, or None (after closing it). BaseHTTPMiddleware
-        does NOT run for the WebSocket scope, so authenticate here; a WebSocket that a
+        """The user a WebSocket acts as, or None (after closing it). GuardMiddleware
+        lets the WebSocket scope through unchecked, so authenticate here; a WebSocket that a
         page of another site opens is rejected (CSWSH guard), by the same rule as the
         UI's forms (auth.cross_site): a reverse proxy that passes the browser's address
         as Host, X-Forwarded-Host or Forwarded host= works for both, and so does a page of
@@ -188,6 +197,18 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 return end
         return 1000, ""
 
+    def _views_closed(websocket: WebSocket, v: _Accepted) -> None:
+        """A console or hex view ended (after _end counted it out): the repeating commands
+        its user started from the web UI on this mapping end with the user's last console
+        or hex view of it, unless one opens again within a few seconds (switching views;
+        ser2netweb/sequences/jobs.py). The user as the jobs name it (console_seq.job_user:
+        an open-access visitor by address)."""
+        if viewers.open_for(v.who, v.mapping.id):
+            return
+        who, mid = v.who, v.mapping.id
+        state.sequences.console_closed(job_user(websocket), mid,
+                                       lambda: viewers.open_for(who, mid) > 0)
+
     async def _end(websocket: WebSocket, kind: str, v: _Accepted, code: int, reason: str,
                    written: int = 0) -> None:
         """After its monitor is gone: count the viewer out and close it, saying why (and
@@ -207,6 +228,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
         written = [0]  # how many bytes were typed to the device (never what)
+        session = Session(line_of(state, mapping_key(v.mapping.id)), "console",
+                          client_ip(websocket), acting_user(websocket), v.user.role,
+                          may_write=interactive)
+        # who types here: a command sequence's start dialog lists it (bridge.other_writers),
+        # and while one holds the port what is typed is discarded and counted under it
+        source = f"web console {ctx.actor(websocket)} ({v.peer})"
+        if interactive:
+            mon.writer_label = source
 
         async def sender() -> None:
             while True:
@@ -214,7 +243,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if dropped and v.v2:
                     await websocket.send_json({"dropped": dropped})
                 if chunks:
-                    await websocket.send_bytes(b"".join(chunks))
+                    out = b"".join(chunks)
+                    await websocket.send_bytes(out)
+                    session.received(len(out))
                     mon.sent()
                 if ended:  # mapping stopped
                     return
@@ -228,7 +259,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if data is None and msg.get("text") is not None:
                     data = msg["text"].encode("utf-8", "replace")
                 if data and interactive:
-                    await v.runner.serial_write(data)
+                    # (the runner records it in the session's name once the port has it)
+                    if await v.runner.serial_write(data, source, sid=session.sid):
+                        session.bytes_in += len(data)
                     written[0] += len(data)
 
         try:
@@ -239,7 +272,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             code, reason = await _serve(websocket, v, mon, sender, receiver)
         finally:
             v.runner.discard_monitor(mon)
+            session.close(reason or "closed")
             await _end(websocket, "console", v, code, reason, written[0])
+            _views_closed(websocket, v)
             if written[0]:  # who wrote to the device, and how much (bounded: console_writes)
                 state.console_writes.add(client_ip(websocket), ctx.actor(websocket),
                                          "console_close",
@@ -257,6 +292,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return
         to_device = sees_to_device(v.user, v.mapping)
         mon, (code, reason) = _TrafficMonitor(to_device=to_device), (1000, "")
+        session = Session(line_of(state, mapping_key(v.mapping.id)), "web",
+                          client_ip(websocket), acting_user(websocket), v.user.role,
+                          may_write=False, view="hex", to_device=to_device)
 
         async def sender() -> None:
             while True:
@@ -287,7 +325,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             code, reason = await _serve(websocket, v, mon, sender, receiver)
         finally:
             v.runner.discard_traffic_monitor(mon)
+            session.close(reason or "closed")
             await _end(websocket, "hex view", v, code, reason)
+            _views_closed(websocket, v)
 
     # ---------------- serial BREAK (the console's "Send BREAK") ----------------
     async def send_break(request: Request) -> Response:
@@ -311,7 +351,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not console_interactive(current_user(request), mapping):
             return PlainTextResponse(_("The mapping is read-only: no serial BREAK is sent."),
                                      status_code=400)
-        if not await runner.send_break(f"web console, {ctx.actor(request)}"):
+        if not await runner.send_break(f"web console, {ctx.actor(request)}",
+                                       user=acting_user(request)):
             return PlainTextResponse(_("No serial BREAK was sent: the serial port is not open, "
                                        "or it can't send one (see the mapping's log)."),
                                      status_code=409)
@@ -369,6 +410,10 @@ class _Viewers:
                     f"({VIEWERS_PER_USER})")
         self._open.update(self._keys(who, mid))
         return ""
+
+    def open_for(self, who: tuple, mid: str) -> int:
+        """The consoles and hex views of `mid` open for `who`."""
+        return self._open.get(("user", who, mid), 0)
 
     def leave(self, who: tuple, mid: str) -> None:
         for k in self._keys(who, mid):
@@ -444,7 +489,10 @@ class _Feed:
 
 
 class _Monitor(_Feed):
-    """A browser console observer: what the device sends (runner.add_monitor)."""
+    """A browser console observer: what the device sends (runner.add_monitor).
+    `writer_label`: who types to the device through it ("" for a read-only console)."""
+
+    writer_label = ""
 
     def feed(self, data: bytes) -> None:
         if data:

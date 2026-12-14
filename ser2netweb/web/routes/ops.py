@@ -3,7 +3,11 @@ validate + persist + apply, without any HTTP concerns.
 
 A change of a mapping or a CAN bus is live (ser2netweb/live.py): it changes what runs and
 the live configuration, not config.json, until it is saved as default (save_default) or
-put back to default (revert); the other settings are saved at once."""
+put back to default (revert); the other settings are saved at once.
+
+Each operation on a mapping is a LINE_EVENT in its traffic history, by `user` (the caller's
+history.capture user: an account, a REST API token, "ali (via A)" for a cluster call):
+live-change (change: added | changed | removed), start, stop, restart."""
 from __future__ import annotations
 
 import asyncio
@@ -13,11 +17,12 @@ import json
 from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
-from ... import i18n, importer, live
+from ... import contentrules, contentworker, i18n, importer, live
 from ...config import (
-    ConfigError, MappingConfig, _ip_overlaps, mapping_revision, mqtt_clashes, serial_conflict,
-    sparkplug_identity, valid_mapping_id,
+    ConfigError, ContentRule, MappingConfig, _ip_overlaps, content_rule_text, mapping_revision,
+    mqtt_clashes, serial_conflict, sparkplug_identity, valid_mapping_id,
 )
+from ...history.capture import Later, mapping_event
 from ...i18n import _
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
 from .forms import mapping_from_form
@@ -54,7 +59,8 @@ class Saved(NamedTuple):
     retrying: bool = False
 
 
-async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str, Saved | None]:
+async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
+                                 ) -> tuple[bool, str, Saved | None]:
     """Parse a mapping form, validate, persist and (re)apply. Returns (True, name,
     Saved) on success or (False, error, None). Shared by the local UI save and the
     cluster remote-edit save (which runs the same form on the target node). A saved
@@ -86,6 +92,7 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
         mapping.validate_input()
         await asyncio.to_thread(mapping.check_tls_files)  # (reads the files)
         await asyncio.to_thread(mapping.check_mqtt_tls_files)
+        await check_content_rules(mapping, existing)
     # ConfigError is a ValueError; values of the wrong type are read as the right one
     # (config._read_fields), so the others only guard a check that still trips over one
     except (ValueError, TypeError, AttributeError, OverflowError) as e:
@@ -110,9 +117,64 @@ async def save_mapping_from_form(state: AppState, form: Form) -> tuple[bool, str
                 raise ConfigError(conflict)
     except ConfigError as e:  # not saved, nothing changed (config.json unwritable too)
         return False, str(e), None
+    if existing is None or existing.to_dict() != mapping.to_dict():  # (not a save of the same)
+        await record_change(state, mapping.id, "changed" if posted_id else "added", user)
     started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
     return True, mapping.name, Saved(mapping.id, "" if started else why, retrying)
+
+
+async def record_change(state: AppState, mapping_id: str, change: str,
+                        user: str = "") -> None:
+    """The LINE_EVENT live-change of a mapping created, changed or deleted (live); a new
+    mapping's line is opened for it first."""
+    lines = getattr(state.supervisor, "history", None)
+    if lines is not None:
+        await lines.ready(mapping_id)
+    mapping_event(state, mapping_id, "live-change", user, change=change)
+
+
+def unprobed_rules(m: MappingConfig, stored: Optional[MappingConfig] = None,
+                   tested: Iterable[str] = ()) -> list[tuple[int, ContentRule]]:
+    """The rules of `m` an edit's probe tests: the enabled regular expressions whose pattern
+    `stored` (the mapping as it is, when one is edited) has not as an enabled regular
+    expression rule, nor `tested` (probed by this request already)."""
+    had = {r.pattern for r in (stored.options.content_rules if stored is not None else [])
+           if isinstance(r, ContentRule) and r.match == "regex" and r.enabled is True}
+    had.update(tested)
+    return [(i, r) for i, r in enumerate(m.options.content_rules)
+            if isinstance(r, ContentRule) and r.match == "regex" and r.enabled is True
+            and isinstance(r.pattern, str) and r.pattern not in had
+            and contentrules.regex_problem(r.pattern) is None]
+
+
+async def check_content_rules(m: MappingConfig,
+                              stored: Optional[MappingConfig] = None) -> set[str]:
+    """An edit's test of the mapping's new regular expression rules (unprobed_rules;
+    contentworker.PROBE), never under the config lock (it may take seconds: every other
+    change would wait), at most contentworker.PROBE_S. One whose search of a test text takes
+    many times the worker's limit (contentworker.REFUSE_S, twice) is refused with
+    ConfigError (it would be switched off at once), as is one the test could not get to in
+    time; a rule already stored never holds up an edit. One near the limit or over it, and
+    the shapes that may take long, are warned about (MappingConfig.input_warnings). The
+    patterns it tested (and passed). The form, a cluster peer's save, the REST API (POST,
+    PUT, PATCH)."""
+    rules = unprobed_rules(m, stored)
+    slow, untested = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
+    for i, r in rules:
+        if r.pattern in slow:
+            raise ConfigError(content_rule_text(i, r, _(
+                "one search of a test text took longer than {0} s on this machine (a search "
+                "may take {1} ms), so the rule would be switched off at once; make the "
+                "regular expression simpler").format(
+                    f"{contentworker.REFUSE_S:g}", f"{contentrules.LIMIT_S * 1000:g}")))
+    for i, r in rules:
+        if r.pattern in untested:
+            raise ConfigError(content_rule_text(i, r, _(
+                "its regular expression could not be tested within {0} s (the test of an "
+                "edit's new regular expressions may take that long); save fewer new ones at "
+                "a time, or make them simpler").format(f"{contentworker.PROBE_S:g}")))
+    return {r.pattern for _i, r in rules}
 
 
 def edit_conflict(config: AppConfig, m: MappingConfig) -> str:
@@ -208,13 +270,15 @@ class ActionResult(NamedTuple):
     changed: bool = False               # False: it ran (or was stopped) already
 
 
-async def apply_action(state: AppState, mid: str, action: str) -> ActionResult:
+async def apply_action(state: AppState, mid: str, action: str,
+                       user: str = "") -> ActionResult:
     """Start/stop/restart a local mapping by id. Shared by the UI action endpoint, the
     cluster remote-control endpoint and the REST API: apply_actions for one mapping."""
-    return (await apply_actions(state, [mid], action))[0]
+    return (await apply_actions(state, [mid], action, user))[0]
 
 
-async def apply_actions(state: AppState, ids: Iterable[str], action: str) -> list[ActionResult]:
+async def apply_actions(state: AppState, ids: Iterable[str], action: str,
+                        user: str = "") -> list[ActionResult]:
     """Start/stop/restart the mappings with these ids (once each, in this order; the
     dashboard's bulk action) in one change.
 
@@ -251,13 +315,19 @@ async def apply_actions(state: AppState, ids: Iterable[str], action: str) -> lis
         if mid in refused:
             results.append(ActionResult(True, m.name, error=refused[mid]))
             continue
+        # (in the traffic history before what a stop or restart closes, a start after it)
         if stop:
+            if (state.supervisor.status(mid) or {}).get("state", "stopped") != "stopped":
+                mapping_event(state, mid, "stop", user)
             changed = await state.supervisor.stop_mapping(mid)
         elif action == "restart":
+            mapping_event(state, mid, "restart", user)
             await state.supervisor.restart_mapping(m)
             changed = True
         else:  # start
             _ok, _msg, changed = await state.supervisor.ensure_running(m)
+            if changed:
+                mapping_event(state, mid, "start", user)
         results.append(ActionResult(True, m.name, changed=changed))
     return results
 
@@ -305,7 +375,7 @@ def _refuse_clashes(config: AppConfig, started: list[MappingConfig]) -> dict[str
 
 async def delete_mapping(state: AppState, mid: str,
                          expected: Callable[[MappingConfig], bool] | None = None,
-                         ) -> MappingConfig | None:
+                         user: str = "") -> MappingConfig | None:
     """Remove a mapping from the (live) config and stop it. Its log and traces stay until
     the deletion is saved as default (live.save_default; a revert finds them), or the next
     start prunes them; those of a mapping config.json doesn't have (made live, never saved
@@ -313,6 +383,7 @@ async def delete_mapping(state: AppState, mid: str,
     id. Raises ConfigError when the deletion can't be made (then nothing is deleted),
     StaleRevision when `expected` (a test of the mapping, e.g. its revision) fails."""
     removed = None
+    later = Later(state)  # (its line's store taken now, while it is open; written once kept)
     async with state.edit_config():
         m = state.config.get_mapping(mid)
         if m and expected is not None and not expected(m):
@@ -320,6 +391,8 @@ async def delete_mapping(state: AppState, mid: str,
         if m:
             state.config.mappings.remove(m)
             removed = m
+            later.add(f"m-{m.id}", "live-change", user, change="removed")
+    later.emit()  # (its history stays: the manifest says deleted)
     if removed is not None:  # by the stored id, never the id from the request
         await state.forget_mappings([removed.id])  # (its runner and open log file)
         if state.saved.get_mapping(removed.id) is None:
@@ -369,8 +442,8 @@ def _pools_conflict(result: AppConfig, plan: importer.ImportPlan) -> str:
     return result.pools_problem(importer.merged_pools(result.pools, plan.pools))
 
 
-async def import_mappings(state: AppState, plan: importer.ImportPlan,
-                          mode: str) -> tuple[list[dict], list[MappingConfig], ConfigEdit]:
+async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
+                          user: str = "") -> tuple[list[dict], list[MappingConfig], ConfigEdit]:
     """Import `plan` in `mode` as one change: its mappings and CAN buses are live
     (ser2netweb/live.py: saved as default by live.save_default), the port pools it brings
     are saved (one backup of the configuration they replace); then the mappings it added or
@@ -398,6 +471,12 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan,
                         or _can_conflict(state.config, touched_buses)):
             raise ConfigError(conflict)
         state.config.pools[:] = importer.merged_pools(state.config.pools, plan.pools)
+    # the traffic history: the lines it takes away first (still open), then the others
+    gone = before - {m.id for m in new_maps}
+    for mid in sorted(gone):
+        mapping_event(state, mid, "live-change", user, change="removed", via="import")
+    for m in touched:
+        await record_change(state, m.id, "changed" if m.id in before else "added", user)
     if plan.can_buses is not None:  # (the CAN buses: side by side with the mappings)
         await state.can.apply(state.config.can_buses)
     if mode == "replace":

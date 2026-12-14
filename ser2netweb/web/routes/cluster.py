@@ -3,7 +3,8 @@ update relay and the fleet rollout of an update.
 
 Two kinds of endpoint live here. Peer-facing ones (``/api/cluster/local``,
 ``/control``, ``/mapping-data``, ``/mapping-save``, ``/mapping-save-default``,
-``/mapping-revert``, ``/update``, ``/update/file/...``, ``/update/install``) are called by
+``/mapping-revert``, ``/update``, ``/update/file/...``, ``/update/install``, ``/history``
+(the traffic history read through another node: signed only)) are called by
 OTHER nodes and are authenticated by the shared cluster key, not a session or an API
 token: a request signed with it (or, from a node running 2.8.0 or older while legacy
 authentication is on, the raw key; never for ``/update/install``), and their replies are
@@ -29,11 +30,12 @@ from starlette.responses import (
     HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse,
 )
 
-from ... import __version__, live
+from ... import __version__, changes, live
 from ...config import (
     ConfigError, MappingConfig, host_port, mapping_revision, node_label, peer_host, trace_file_name,
 )
 from ...engine import netinfo, portlist
+from ...history.capture import peer_user
 from ...engine.cluster import (ACTOR_FIELD, ACTOR_MAX, ACTOR_NODE_FIELD, AUTH_HEADER, AUTH_SCHEME,
                                REFUSALS, peer_addr, peer_port, peer_url)
 from ...i18n import _
@@ -47,8 +49,8 @@ from .. import auth
 from ..starlette_compat import Route
 from . import ops
 from .common import (
-    Ctx, LiveTable, bytesize, csrf_failed, current_user, domid, has_role, notice, read_form,
-    reason, start_failed,
+    Ctx, LiveTable, bytesize, csrf_failed, current_user, domid, has_role, notice, plain_text,
+    read_form, reason, start_failed,
 )
 from .forms import (
     _TEXT_INPUTS, MQTT_PASSWORD_CLEAR, MQTT_PASSWORD_WRITE_ONLY, _build_mapping_dict,
@@ -123,8 +125,10 @@ CAPS = ("control", "edit", LIVE_CAP)
 # "update-rings" - its "updates" says its update ring ("ring": early / main), which the
 # main-ring nodes go by (updates/policy.py, ring_gate; 3.5.0); "fleet" - it takes a Fleet
 # updates page's check and approval (POST /api/cluster/update/check, .../approve, signed
-# only, while its updates.allow_peer_install is on: "updates": {"peer_manage"}; 3.5.0)
-NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP, _fleet.PEER_CAP)
+# only, while its updates.allow_peer_install is on: "updates": {"peer_manage"}; 3.5.0);
+# "history" - its traffic history is read through other nodes (POST /api/cluster/history,
+# signed only: routes/history_nodes.py; 3.6.0)
+NODE_CAPS = ("can", "updates", _rollout.CAP, _policy.RING_CAP, _fleet.PEER_CAP, "history")
 
 
 class MappingRow(TypedDict):
@@ -330,10 +334,10 @@ def _peer_actor(a: PeerAuth | None, form: Form) -> str:
     that node says (it signed the request with the cluster key, so no one else could
     have), never an account of this node. Only a signed request's name is taken: a node
     running 2.8.0 or older sends the raw key, unsigned, and never a name."""
-    user = str(form.get(ACTOR_FIELD) or "").strip()[:ACTOR_MAX]
+    user = plain_text(form.get(ACTOR_FIELD), ACTOR_MAX)
     if a is None or a.legacy or not user:
         return "cluster-peer"
-    node = re.sub(r"[\s/]+", "", str(form.get(ACTOR_NODE_FIELD) or ""))[:64]
+    node = re.sub(r"[\s/]+", "", plain_text(form.get(ACTOR_NODE_FIELD), 256))[:64]
     return f"cluster-peer:{node or a.sender[:16] or '?'}/{user}"
 
 
@@ -678,7 +682,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         mid, action = form.get("mapping_id", ""), form.get("action", "")
         if action not in ("start", "stop", "restart"):
             return _peer_json(a, {"error": "bad_action"}, 400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, peer_user(_peer_actor(a, form)))
         if not res.found:
             return _peer_json(a, {"error": "Mapping not found"}, 404)
         if res.error is not None:  # not saved, nothing changed: the controlling node says why
@@ -760,7 +764,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny:
             return deny
         form = await read_form(request)
-        ok, msg, saved = await ops.save_mapping_from_form(state, form)
+        ok, msg, saved = await ops.save_mapping_from_form(state, form,
+                                                          peer_user(_peer_actor(a, form)))
         if not ok or saved is None:
             return _peer_json(a, {"ok": False, "error": msg}, 400)
         ip = client_ip(request)
@@ -770,9 +775,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # "Apply and save as default" (3.4.0): refused, the change stays live
         out: dict[str, Any] = {"ok": True, "name": msg, "saved": False}
         if form.get("save_default") == "1":
+            changes.act_as(actor)   # (the change history's author: who acted on that node)
             try:
                 await live.save_default(state, mappings=[saved.id], can_buses=(), ip=ip,
-                                        user=actor)
+                                        user=actor, actor=peer_user(actor))
                 out["saved"] = True   # (it is the default now: config.json may have it so)
             except (live.UnknownIds, ConfigError) as e:
                 out["save_error"] = ops.live_refusal(e)
@@ -796,9 +802,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         mid = form.get("mapping_id", "")
         op = live.save_default if save else live.revert
+        changes.act_as(_peer_actor(a, form))   # (the change history's author)
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=client_ip(request),
-                               user=_peer_actor(a, form))
+                               user=_peer_actor(a, form), actor=peer_user(_peer_actor(a, form)))
         except (live.UnknownIds, ConfigError) as e:
             return _peer_json(a, {"ok": False, "error": ops.live_refusal(e)}, 400)
         done = outcome.mappings[0] if outcome.mappings else None
@@ -1096,6 +1103,22 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def cluster_update_approve(request: Request) -> Response:
         return await _peer_update_call(request, approve=True)
 
+    async def cluster_history(request: Request) -> Response:
+        """Peer-facing (3.6.0): another cluster node reads this node's traffic history for
+        its user (routes/history_nodes.py: the user and their role travel with the
+        request, this node's role rules apply). Signed requests only - never the raw key,
+        whose sender nothing vouches for."""
+        a, deny = await _peer_auth(request)
+        if deny:
+            return deny
+        if a is None or a.legacy:
+            return _peer_json(a, {"error": "forbidden", "reason": "legacy"}, 403)
+        from . import history_nodes
+
+        form = await read_form(request)
+        return await history_nodes.peer_answer(state, request, a, form,
+                                               _peer_actor(a, form), _peer_json)
+
     def _rollout_denied(request: Request) -> Response | None:
         """The rollout's browser routes: a signed-in admin (they act on other nodes)."""
         if deny := ctx.require_role(request, "admin"):
@@ -1212,6 +1235,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route(_rollout.PEER_PATH, cluster_update_install, methods=["POST"],
               max_body_size=PEER_MAX_BODY),
         Route(_fleet.CHECK_PATH, cluster_update_check, methods=["POST"],
+              max_body_size=PEER_MAX_BODY),
+        Route("/api/cluster/history", cluster_history, methods=["POST"],
               max_body_size=PEER_MAX_BODY),
         Route(_fleet.APPROVE_PATH, cluster_update_approve, methods=["POST"],
               max_body_size=PEER_MAX_BODY),

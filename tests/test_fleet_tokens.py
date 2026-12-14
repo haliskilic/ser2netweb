@@ -26,6 +26,7 @@ Run: python3 tests/test_fleet_tokens.py
 import asyncio
 import json
 import time
+import types
 
 from _asgi import App, cookies
 
@@ -177,11 +178,12 @@ def test_scopes_reach_their_routes_only():
         assert st in (303, 401), st
         # /info tells the caller what it is
         st, info = api(a, "GET", "/api/v1/info", TOKENS["monitor"])
-        assert st == 200 and info["caller"] == {"role": "viewer", "scope": "fleet-monitor"}, info
+        assert st == 200 and info["caller"] == {"role": "viewer", "scope": "fleet-monitor",
+                                               "scopes": ["fleet-monitor"]}, info
         assert info["name"] == "line-3" and info["id"] == "f1ee7000000000a1" and \
-            "fleet" in info["features"] and info["api"] == "1.9.0", info
+            "fleet" in info["features"] and info["api"] == "1.10.0", info
         st, info = api(a, "GET", "/api/v1/info", TOKENS["admin"])
-        assert info["caller"] == {"role": "admin", "scope": ""}, info
+        assert info["caller"] == {"role": "admin", "scope": "", "scopes": []}, info
         # what the update scope may do: as an admin's token; the others may not
         st, doc = api(a, "POST", "/api/v1/updates/approve", TOKENS["update"],
                       {"version": "9.9.9"})
@@ -217,9 +219,11 @@ def test_config_round_trip():
     assert saved["scoped_api_tokens"] == [
         {"id": "00000000000000c1", "name": "fleet-mon",
          "sha256": auth.hash_token(TOKENS["monitor"]), "scope": "fleet-monitor",
+         "scopes": ["fleet-monitor"],
          "created": 1700000000.0, "expires": 0.0},
         {"id": "00000000000000c2", "name": "fleet-upd",
          "sha256": auth.hash_token(TOKENS["update"]), "scope": "fleet-update",
+         "scopes": ["fleet-update"],
          "created": 1700000000.0, "expires": 0.0}], saved["scoped_api_tokens"]
     assert "fleet" not in saved   # (no remote node: not written)
     assert AppConfig.from_dict(saved).to_dict() == cfg.to_dict()
@@ -461,6 +465,341 @@ def test_scoped_install_verified_only():
           "approval; an admin token still may  OK")
 
 
+# ---------------------------------------------------------------------------- 3.6.0: several
+# scopes on one token
+MULTI = "s2n_multi_scope_token_update_history"
+HIST = "s2n_history_only_scope_token"
+
+
+def _read_as_3_5(raw):
+    """What 3.5.0 makes of config.json's scoped_api_tokens: its own rule (config.py of
+    v3.5.0, _scoped_tokens), cut down to the names and scopes it keeps - an entry is a token
+    when its sha256 is valid and its "scope" one 3.5.0 knows; it reads nothing else."""
+    import re
+    known_3_5 = ("fleet-monitor", "fleet-update")
+    sha = re.compile(r"[0-9a-f]{64}")
+    kept = []
+    for item in raw or []:
+        digest = item.get("sha256") if isinstance(item, dict) else None
+        scope = item.get("scope") if isinstance(item, dict) else None
+        if isinstance(digest, str) and sha.fullmatch(digest.strip().lower()) \
+                and scope in known_3_5:
+            kept.append((item.get("name"), scope))
+    return kept
+
+
+def test_multi_scope_storage():
+    """config.json keeps every scope ("scopes") and the one 3.5 reads ("scope": the
+    narrowest fleet scope, else one 3.5 does not know): read back as written, a 3.5.0
+    config as it was, the downgrade gives no token more than it has."""
+    from ser2netweb.config import legacy_scope, normalize_scopes
+
+    assert normalize_scopes(["history-read", "fleet-monitor", "fleet-update", "x"]) == (
+        "fleet-update", "history-read")
+    assert legacy_scope(("fleet-update", "history-read")) == "fleet-update"
+    assert legacy_scope(("fleet-monitor", "history-read")) == "fleet-monitor"
+    assert legacy_scope(("history-read",)) == "history-read"
+    t = ScopedToken(id="0" * 16, name="x", sha256="a" * 64, scopes=("history-read",
+                                                                  "fleet-update"))
+    assert t.scopes == ("fleet-update", "history-read") and t.scope == "fleet-update"
+    t.set_scopes(["history-read"])
+    assert t.scopes == ("history-read",) and t.scope == "history-read"
+    assert ScopedToken(scope="fleet-monitor").scopes == ("fleet-monitor",)
+    # ---- written and read back
+    raw = [{"id": "00000000000000d1", "name": "both", "sha256": auth.hash_token(MULTI),
+            "scope": "fleet-update", "scopes": ["fleet-update", "history-read"],
+            "created": 1700000000, "expires": 0},
+           {"id": "00000000000000d2", "name": "hist", "sha256": auth.hash_token(HIST),
+            "scope": "history-read", "scopes": ["history-read"],
+            "created": 1700000000, "expires": 0},
+           {"id": "00000000000000d3", "name": "mon-hist", "sha256": "c" * 64,
+            "scopes": ["history-read", "fleet-monitor"], "created": 1, "expires": 0}]
+    cfg = AppConfig.from_dict(config(scoped_api_tokens=raw))
+    assert cfg.load_notes == [], cfg.load_notes
+    assert [(t.name, t.scopes, t.scope) for t in cfg.scoped_api_tokens] == [
+        ("both", ("fleet-update", "history-read"), "fleet-update"),
+        ("hist", ("history-read",), "history-read"),
+        ("mon-hist", ("fleet-monitor", "history-read"), "fleet-monitor")]
+    saved = json.loads(json.dumps(cfg.to_dict()))["scoped_api_tokens"]
+    assert [(s["scope"], s["scopes"]) for s in saved] == [
+        ("fleet-update", ["fleet-update", "history-read"]), ("history-read", ["history-read"]),
+        ("fleet-monitor", ["fleet-monitor", "history-read"])], saved
+    assert AppConfig.from_dict(config(scoped_api_tokens=saved)).to_dict()[
+        "scoped_api_tokens"] == saved
+    cfg.validate()
+    # ---- the downgrade: what 3.5.0 reads of it - never more than the token has
+    assert _read_as_3_5(saved) == [("both", "fleet-update"), ("mon-hist", "fleet-monitor")]
+    # ---- a 3.5.0 config.json (no "scopes"): read as it was, written with both keys
+    old = [{"id": "00000000000000c1", "name": "fleet-mon", "sha256": "d" * 64,
+            "scope": "fleet-monitor", "created": 1700000000.0, "expires": 0.0}]
+    cfg35 = AppConfig.from_dict(config(scoped_api_tokens=old))
+    assert cfg35.load_notes == [] and cfg35.scoped_api_tokens[0].scopes == ("fleet-monitor",)
+    again = cfg35.to_dict()["scoped_api_tokens"]
+    assert again == [{**old[0], "scopes": ["fleet-monitor"]}], again
+    assert _read_as_3_5(again) == [("fleet-mon", "fleet-monitor")]
+    # ---- "scopes" is read before "scope"; unknown scopes left out (a note), none known or
+    # not a list: the token is ignored (never read with more)
+    odd = AppConfig.from_dict(config(scoped_api_tokens=[
+        {"name": "a", "sha256": "e" * 64, "scope": "fleet-update", "scopes": ["fleet-monitor"]},
+        {"name": "b", "sha256": "f" * 64, "scopes": ["history-read", "bootloader-x"]},
+        {"name": "c", "sha256": "1" * 64, "scope": "fleet-update", "scopes": ["nothing"]},
+        {"name": "d", "sha256": "2" * 64, "scope": "fleet-update", "scopes": "fleet-update"},
+        {"name": "e", "sha256": "3" * 64, "scopes": []}]))
+    assert [(t.name, t.scopes) for t in odd.scoped_api_tokens] == [
+        ("a", ("fleet-monitor",)), ("b", ("history-read",))], odd.scoped_api_tokens
+    assert sum("scopes this release does not know" in n for n in odd.load_notes) == 1
+    assert sum("is not a token with a scope" in n for n in odd.load_notes) == 3, odd.load_notes
+    # ---- "scope" (what 3.5 reads) saying less than "scopes" (an entry edited by hand)
+    # limits it: the token keeps what both readings give it, never more than either
+    edited = AppConfig.from_dict(config(scoped_api_tokens=[
+        {"name": "f", "sha256": "4" * 64, "scope": "fleet-monitor",
+         "scopes": ["fleet-update", "history-read"]},
+        {"name": "g", "sha256": "5" * 64, "scope": "fleet-update", "scopes": ["history-read"]},
+        {"name": "h", "sha256": "6" * 64, "scope": "history-read",
+         "scopes": ["fleet-update", "history-read"]},
+        {"name": "i", "sha256": "7" * 64, "scope": "fleet-update", "scopes": ["fleet-update"]}]))
+    assert [(t.name, t.scopes) for t in edited.scoped_api_tokens] == [
+        ("f", ("fleet-monitor",)), ("h", ("history-read",)), ("i", ("fleet-update",))], \
+        edited.scoped_api_tokens
+    assert sum("which say different things" in n for n in edited.load_notes) == 3, \
+        edited.load_notes
+    # ... and a "scope" that is none (mistyped, empty, null) next to "scopes": ignored, as
+    # 3.5 ignores it
+    typo = AppConfig.from_dict(config(scoped_api_tokens=[
+        {"name": "j", "sha256": "8" * 64, "scope": "fleet-monitr",
+         "scopes": ["fleet-update", "history-read"]},
+        {"name": "k", "sha256": "9" * 64, "scope": "", "scopes": ["history-read"]},
+        {"name": "l", "sha256": "a" * 64, "scope": None, "scopes": ["history-read"]}]))
+    assert typo.scoped_api_tokens == [], typo.scoped_api_tokens
+    assert sum("has a scope that is none" in n for n in typo.load_notes) == 3, typo.load_notes
+    print("several scopes on one token: config.json keeps them all and the one 3.5 reads "
+          "(the narrowest fleet scope, else one 3.5 ignores); read back as written; a 3.5.0 "
+          "config as it was; the downgrade view gives no token more than it has; unknown "
+          "scopes left out, none left: the token ignored  OK")
+
+
+def test_multi_scope_reach_and_edit():
+    """A token with several scopes reaches what any of them reaches, nothing else; its
+    scopes are changed in Settings and by REST (an admin's token) without a new token."""
+    raw = [{"id": "00000000000000d1", "name": "both", "sha256": auth.hash_token(MULTI),
+            "scopes": ["fleet-update", "history-read"], "created": 1700000000, "expires": 0},
+           {"id": "00000000000000d2", "name": "hist", "sha256": auth.hash_token(HIST),
+            "scopes": ["history-read"], "created": 1700000000, "expires": 0}]
+    with App(config(scoped_api_tokens=raw)) as a:
+        allowed = ALLOWED["update"] | {("GET", "/api/v1/history")}
+        for method, path in [("GET", "/api/v1/updates"), ("POST", "/api/v1/updates/approve"),
+                             ("GET", "/api/v1/history"), ("GET", "/api/v1/history/overview"),
+                             ("GET", "/api/v1/history/search"), ("GET", "/api/v1/mappings"),
+                             ("GET", "/api/v1/history/settings"), ("POST", "/api/v1/mappings"),
+                             ("GET", "/api/v1/scoped-tokens")]:
+            st, doc = api(a, method, path, MULTI, body={} if method == "POST" else None)
+            reach = (method, path) in allowed or path.startswith("/api/v1/history/") and \
+                path != "/api/v1/history/settings"
+            assert (st != 403) == reach, (method, path, st, doc)
+            if st == 403 and not reach:
+                assert "scopes (Fleet: monitor and update, History: read) do not reach" in \
+                    doc["detail"], doc
+        st, info = api(a, "GET", "/api/v1/info", MULTI)
+        assert info["caller"] == {"role": "viewer", "scope": "fleet-update",
+                                  "scopes": ["fleet-update", "history-read"]}, info
+        assert api(a, "GET", "/api/v1/updates", HIST)[0] == 403
+        # ---- REST: an admin's token lists them (no hash) and changes their scopes
+        st, doc = api(a, "GET", "/api/v1/scoped-tokens", TOKENS["admin"])
+        assert st == 200 and [(t["name"], t["scopes"]) for t in doc["tokens"]] == [
+            ("both", ["fleet-update", "history-read"]), ("hist", ["history-read"])], doc
+        assert "sha256" not in json.dumps(doc) and auth.hash_token(MULTI) not in json.dumps(doc)
+        for token in (TOKENS["viewer"], MULTI, HIST):
+            assert api(a, "GET", "/api/v1/scoped-tokens", token)[0] == 403
+        # ---- a token's scopes are credentials: no token changes them, an admin's neither;
+        # an admin's web session does (PATCH /api/scoped-tokens/{id}, X-CSRF-Token)
+        for token in (TOKENS["viewer"], MULTI, HIST, TOKENS["admin"]):
+            st, doc = api(a, "PATCH", "/api/v1/scoped-tokens/00000000000000d2", token,
+                          {"scopes": ["fleet-monitor"]})
+            assert st == 403 and doc["error"] == "forbidden", (token, st, doc)
+        assert a.state.config.scoped_api_tokens[1].scopes == ("history-read",)
+        cookie = _sign_in(a)
+
+        def patch(tid, body, jar=cookie):
+            st, _h, text = a.call("PATCH", f"/api/scoped-tokens/{tid}", json_body=body,
+                                  headers={"Cookie": jar, "X-CSRF-Token": CSRF})
+            try:
+                return st, json.loads(text)
+            except ValueError:
+                return st, text
+        st, doc = patch("00000000000000d2", {"scopes": ["history-read", "fleet-monitor"]})
+        assert st == 200 and doc["scopes"] == ["fleet-monitor", "history-read"] and \
+            doc["scope"] == "fleet-monitor", (st, doc)
+        assert api(a, "GET", "/api/v1/updates", HIST)[0] == 200   # (the same token, at once)
+        for bad in ({"scopes": []}, {"scopes": ["admin"]}, {"scopes": "fleet-monitor"},
+                    {"scope": "fleet-monitor"}, {"scopes": ["fleet-monitor"], "x": 1}):
+            st, doc = patch("00000000000000d2", bad)
+            assert st == 400, (bad, st, doc)
+        st, doc = patch("0000000000000fff", {"scopes": ["fleet-monitor"]})
+        assert st == 404 and doc["error"] == "not_found", (st, doc)
+        st, _h, text = a.call("PATCH", "/api/scoped-tokens/00000000000000d2",
+                              json_body={"scopes": ["fleet-update"]},
+                              headers={"Cookie": cookie})        # (no CSRF header)
+        assert st == 403 and a.state.config.scoped_api_tokens[1].scopes == (
+            "fleet-monitor", "history-read"), (st, text)
+        st, doc = patch("00000000000000d2", {"scopes": ["fleet-update"]},
+                        jar=_sign_in(a, "op", OP_PW))
+        assert st == 403, (st, doc)                               # (an operator's session)
+        saved = json.load(open(a.state.store.path, encoding="utf-8"))["scoped_api_tokens"]
+        assert saved[1]["scopes"] == ["fleet-monitor", "history-read"] and \
+            saved[1]["scope"] == "fleet-monitor" and saved[1]["sha256"] == auth.hash_token(HIST)
+        rec = [r for r in a.state.read_audit() if r["action"] == "api_token_scopes"]
+        assert rec and rec[0]["detail"] == "hist:fleet-monitor,history-read (was history-read)" \
+            and rec[0]["user"] == "admin", rec
+        # ---- Settings: make one with several scopes, change them, refusals
+        st, _h, _ = a.call("POST", "/settings/api-tokens", headers={"Cookie": cookie},
+                           fields={"_csrf": CSRF, "name": "collector", "role": "scopes",
+                                   "scope": "history-read", "expires_days": ""})
+        made = a.state.config.scoped_api_tokens[-1]
+        assert st == 303 and made.name == "collector" and made.scopes == ("history-read",)
+        # (two values of one field: a form posts each ticked box)
+        body = "&".join(f"{k}={v}" for k, v in (
+            ("_csrf", CSRF), ("name", "multi-b"), ("role", "scopes"),
+            ("scope", "fleet-monitor"), ("scope", "history-read"), ("expires_days", "")))
+        st, _h, _ = a.call("POST", "/settings/api-tokens", raw_body=body.encode(),
+                           headers={"Cookie": cookie,
+                                    "Content-Type": "application/x-www-form-urlencoded"})
+        made = a.state.config.scoped_api_tokens[-1]
+        assert st == 303 and made.scopes == ("fleet-monitor", "history-read"), made
+        n = len(a.state.config.scoped_api_tokens)
+        for fields in ({"role": "scopes"}, {"role": "viewer", "scope": "history-read"},
+                       {"role": "scopes", "scope": "admin"},
+                       {"role": "fleet-monitor", "scope": "history-read"}):
+            st, _h, page = a.call("POST", "/settings/api-tokens", headers={"Cookie": cookie},
+                                  fields={"_csrf": CSRF, "name": "refused", "expires_days": "",
+                                          **fields})
+            assert len(a.state.config.scoped_api_tokens) == n, fields
+        st, _h, page = a.call("GET", "/settings", headers={"Cookie": cookie})
+        section = page.split('id="api-token"', 1)[1].split("</section>", 1)[0]
+        assert "Fleet: monitor, History: read</td>" in section and \
+            'action="/settings/api-tokens/scopes"' in section and \
+            '<option value="scopes"' in section, section[:3000]
+        tid = made.id
+        body = "&".join(f"{k}={v}" for k, v in (("_csrf", CSRF), ("id", tid),
+                                                 ("scope", "fleet-update"),
+                                                 ("scope", "history-read")))
+        st, _h, _ = a.call("POST", "/settings/api-tokens/scopes", raw_body=body.encode(),
+                           headers={"Cookie": cookie,
+                                    "Content-Type": "application/x-www-form-urlencoded"})
+        assert st == 303 and made.scopes == ("fleet-update", "history-read"), made
+        st, _h, _ = a.call("POST", "/settings/api-tokens/scopes", headers={"Cookie": cookie},
+                           fields={"_csrf": CSRF, "id": tid})
+        assert made.scopes == ("fleet-update", "history-read")   # (none ticked: refused)
+        creates = {r["detail"] for r in a.state.read_audit() if r["action"] == "api_token_create"}
+        assert {"collector:history-read", "multi-b:fleet-monitor,history-read"} <= creates
+    print("several scopes: a token reaches what any of its scopes reaches and nothing else "
+          "(403 names them), /info lists them; an admin's token lists them; their scopes are "
+          "changed by an admin's session only (PATCH /api/scoped-tokens/{id}, CSRF; the same "
+          "token works with the new ones at once, audited), never by a token (an admin's "
+          "neither); Settings makes one with several scopes and changes them in place  OK")
+
+
+def test_scoped_token_without_known_scope():
+    """A token with scopes none of which this release knows reaches nothing - it is never
+    taken for a token without scopes, whose role (viewer) would read every GET."""
+    t = ScopedToken(id="00000000000000f1", name="future", sha256=auth.hash_token(MULTI),
+                    scope="bootenv-x")
+    assert t.scopes == () and auth.token_scopes(t) == (auth.NO_SCOPE,)
+    with App(config(scoped_api_tokens=[])) as a:
+        a.state.config.scoped_api_tokens.append(t)
+        for method, path in (("GET", "/api/v1/mappings"), ("GET", "/api/v1/info"),
+                             ("GET", "/api/v1/history"), ("GET", "/api/v1/status")):
+            st, doc = api(a, method, path, MULTI)
+            assert st == 403 and doc["error"] == "forbidden", (path, st, doc)
+    print("a token with scopes none of them known reaches nothing (not read as a viewer "
+          "token)  OK")
+
+
+def test_enroll_scopes():
+    body = {"user": "admin", "password": PW, "scopes": ["history-read", "fleet-update"],
+            "label": "fleet-multi"}
+    with App(config(scoped_api_tokens=[])) as a:
+        st, doc = enroll(a, body)
+        assert st == 201 and doc["scopes"] == ["fleet-update", "history-read"] and \
+            doc["scope"] == "fleet-update", (st, doc)
+        made = a.state.config.scoped_api_tokens[-1]
+        assert made.scopes == ("fleet-update", "history-read")
+        assert api(a, "GET", "/api/v1/history", doc["token"])[0] == 200
+        assert api(a, "POST", "/api/v1/updates", doc["token"], {})[0] != 403
+        assert api(a, "GET", "/api/v1/mappings", doc["token"])[0] == 403
+        rec = [r for r in a.state.read_audit() if r["action"] == "api_token_enroll"]
+        assert rec[0]["detail"] == "fleet-multi:fleet-update,history-read", rec
+        for bad in ({**body, "scope": "fleet-update"}, {**body, "scopes": []},
+                    {**body, "scopes": ["history-read", "admin"]}, {**body, "scopes": "x"}):
+            st, doc = enroll(a, {**bad, "label": "fleet-bad"}, client="10.0.7.1")
+            assert st == 400 and doc["error"] == "invalid_request" and "scopes" in \
+                doc["detail"], (bad, st, doc)
+    print("enrolment with several scopes: \"scopes\" makes one token with all of them (201: "
+          "scopes and the legacy scope), \"scope\" and \"scopes\" together or a scope that "
+          "is none 400  OK")
+
+
+def test_manager_enroll_fallback():
+    """The manager's side (updates/fleet.py enroll_scopes): one scope goes as "scope", several
+    as "scopes"; a node before 3.6.0 refuses those (400 without "scopes" in its text), and is
+    asked once more for its fleet scope alone; History: read alone there: old-scopes."""
+    from ser2netweb.updates import fleetnet
+    from ser2netweb.updates.fleet import Fleet, FleetRefused
+
+    sent = []
+
+    def node_3_5(url, method, path, **kw):
+        body = dict(kw["body"])
+        sent.append(body)
+        if "scopes" in body or body.get("scope") not in ("fleet-monitor", "fleet-update"):
+            return fleetnet.Reply(400, {"error": "invalid_request", "detail": (
+                "user, password (text), scope (fleet-monitor, fleet-update), label ... are "
+                "needed")}, None, "ab" * 32, "pinned")
+        return fleetnet.Reply(201, {"token": "s2n_from_3_5", "scope": body["scope"]}, None,
+                              "ab" * 32, "pinned")
+
+    def node_3_6(url, method, path, **kw):
+        body = dict(kw["body"])
+        sent.append(body)
+        scopes = body.get("scopes") or [body.get("scope")]
+        return fleetnet.Reply(201, {"token": "s2n_from_3_6", "scopes": scopes}, None,
+                              "ab" * 32, "pinned")
+
+    async def offload_with(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    f = Fleet(types.SimpleNamespace(config=AppConfig()))
+    kw = {"url": "https://10.0.0.9:8443", "tls_sha256": "ab" * 32, "plain_http_trusted": False,
+          "user": "admin", "password": PW, "totp": "", "label": "fleet-x"}
+    loop = asyncio.new_event_loop()
+    try:
+        for target, scopes, want, calls in (
+                (node_3_6, ["fleet-update", "history-read"],
+                 ("s2n_from_3_6", ["fleet-update", "history-read"]), 1),
+                (node_3_6, ["fleet-monitor"], ("s2n_from_3_6", ["fleet-monitor"]), 1),
+                (node_3_5, ["fleet-update", "history-read"], ("s2n_from_3_5", ["fleet-update"]), 2),
+                (node_3_5, ["fleet-monitor"], ("s2n_from_3_5", ["fleet-monitor"]), 1)):
+            sent.clear()
+            f.offload = lambda fn, *a, _t=target, **k: offload_with(_t, *a, **k)
+            got = loop.run_until_complete(f.enroll_scopes(**kw, scopes=scopes))
+            assert got == want and len(sent) == calls, (target.__name__, scopes, got, sent)
+            assert ("scopes" in sent[0]) == (len(scopes) > 1), sent
+        sent.clear()
+        f.offload = lambda fn, *a, **k: offload_with(node_3_5, *a, **k)
+        try:
+            loop.run_until_complete(f.enroll_scopes(**kw, scopes=["history-read"]))
+            raise AssertionError("a node before 3.6.0 made a History: read token")
+        except FleetRefused as e:
+            assert e.code == "old-scopes", e.code
+        # the old wrapper: one scope, the token only
+        f.offload = lambda fn, *a, **k: offload_with(node_3_6, *a, **k)
+        assert loop.run_until_complete(f.enroll(**kw, scope="fleet-update")) == "s2n_from_3_6"
+    finally:
+        loop.close()
+    print("the manager's enrolment: one scope as \"scope\", several as \"scopes\"; a node "
+          "before 3.6.0 is asked again for its fleet scope alone (History: read needs 3.6 "
+          "there), History: read alone refused as old-scopes  OK")
+
+
 def main():
     test_config_round_trip()
     test_scopes_reach_their_routes_only()
@@ -468,7 +807,12 @@ def main():
     test_enroll()
     test_enroll_two_factor_and_limits()
     test_scoped_install_verified_only()
-    print("\nPASS: tokens with a scope, the Fleet updates enrolment")
+    test_multi_scope_storage()
+    test_multi_scope_reach_and_edit()
+    test_enroll_scopes()
+    test_manager_enroll_fallback()
+    test_scoped_token_without_known_scope()
+    print("\nPASS: tokens with a scope (or several), the Fleet updates enrolment")
 
 
 if __name__ == "__main__":

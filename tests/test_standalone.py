@@ -18,9 +18,10 @@ CI 'standalone' jobs build the executables and set it):
      SER2NETWEB_MAX_GLIBC (default 2.28); Windows: VC++ runtime and Python inside;
   2. run with an EMPTY PATH (no python, no openssl, nothing to borrow) and no
      PYTHON* variables: --version; it boots and serves the UI; a raw TCP mapping
-     accepts a client; MQTT, LDAP and OIDC libraries and the CAN buses' python-can and
-     cantools are inside and import (no "not installed", no "failed to import"; ldap3 and
-     python-can as replaceable source files, LGPL);
+     accepts a client; MQTT, LDAP and OIDC libraries, the CAN buses' python-can and
+     cantools and the archive destinations' asyncssh, bcrypt and smbprotocol are inside and
+     import (no "not installed", no "failed to import"; ldap3 and python-can as replaceable
+     source files, LGPL);
      Settings → Generate self-signed certificate works (no openssl program); OIDC
      sign-in over certificate-checked HTTPS works (bundled OpenSSL + CA certificates):
      discovery, then the callback with the token exchange and the RS256 id_token
@@ -240,7 +241,8 @@ def test_spec_optional_packages():
                "cryptography": "cryptography", "python-can": "can", "wrapt": "wrapt",
                "packaging": "packaging", "cantools": "cantools", "bitstruct": "bitstruct",
                "textparser": "textparser", "crccheck": "crccheck",
-               "argparse-addons": "argparse_addons"}
+               "argparse-addons": "argparse_addons", "asyncssh": "asyncssh", "bcrypt": "bcrypt",
+               "smbprotocol": "smbprotocol", "pyspnego": "spnego", "sspilib": "sspilib"}
     with open(os.path.join(ROOT, "requirements-optional.txt"), encoding="utf-8") as fh:
         pinned = [ln.split("==")[0].strip() for ln in fh if "==" in ln.split("#")[0]]
     left = {"joserfc", "cffi", "pycparser"}  # (found through authlib / cryptography)
@@ -814,9 +816,14 @@ class Session:
         name = ui_cookie("ser2net_csrf", urllib.parse.urlsplit(self.base).port)
         return next((c.value for c in self.jar if c.name == name), "")
 
-    def request(self, path, fields=None, timeout=30):
+    def request(self, path, fields=None, timeout=30, body=None):
         data = urllib.parse.urlencode(fields).encode() if fields is not None else None
-        req = urllib.request.Request(self.base + path, data=data, method="POST" if data else "GET")
+        headers = {}
+        if body is not None:  # JSON to an /api/ route: the CSRF token as a header
+            data = json.dumps(body).encode()
+            headers = {"Content-Type": "application/json", "X-CSRF-Token": self.csrf()}
+        req = urllib.request.Request(self.base + path, data=data, headers=headers,
+                                     method="POST" if data else "GET")
         try:
             with self.op.open(req, timeout=timeout) as r:
                 return r.status, r.headers, r.read().decode(errors="replace")
@@ -827,6 +834,23 @@ class Session:
 def read(path):
     with open(path, encoding="utf-8", errors="replace") as fh:
         return fh.read()
+
+
+def check_regex_worker(s, run, where):
+    """The console's regex worker (a helper process: the executable run with
+    --console-regex-worker) runs from the server's own unpacked bundle: a onefile build
+    unpacks nothing more for it, also when a too-slow expression ends one."""
+    seq = {"name": "r", "params": [{"name": "x", "pattern": "(a+)+b"}],
+           "steps": [{"type": "send", "text": "{x}"}, {"type": "wait", "regex": r"ready (\d+)"}]}
+    st, _, body = s.request("/api/console/preview", body={"sequence": seq, "params": {"x": "aab"}})
+    assert st == 200, f"preview with regexes: {st} {body[:300]}"
+    st, _, body = s.request("/api/console/preview",
+                            body={"sequence": seq, "params": {"x": "a" * 34 + "!"}})
+    assert st == 400 and "too slow" in body, f"a slow pattern: {st} {body[:300]}"
+    if not WINDOWS or not IMAGE:
+        extraction_dir(run.tmp)  # (exactly one: the server's own)
+    print(f"{where}: regexes checked in the worker process (a slow one refused); it unpacks "
+          "no second copy of the bundle  OK")
 
 
 def test_binary():
@@ -860,7 +884,8 @@ def test_binary():
         licenses = run.output(["--licenses"])
         for needle in ("AGPL-3.0-only", "CPython", "OpenSSL", "ldap3 2.", "LGPL", "paho-mqtt",
                        "cryptography", "pyinstaller", "starlette", "pyserial",
-                       "python-can 4.", "cantools ", "htmx.org 2.", "@xterm/xterm 6."):
+                       "python-can 4.", "cantools ", "asyncssh 2.", "bcrypt ", "smbprotocol 1.",
+                       "htmx.org 2.", "@xterm/xterm 6."):
             assert needle in licenses, f"--licenses does not cover {needle!r}"
         # python-build-standalone's native libraries (the python.org build folded these
         # into its own LICENSE.txt; PBS — now used on Windows too — keeps them apart)
@@ -894,6 +919,9 @@ def test_binary():
             assert re.search(r"pyasn1\s+0\.\d", about), f"bundled pyasn1 not found:\n{about}"
             assert re.search(r"python-can\s+4\.\d", about), f"no bundled python-can:\n{about}"
             assert re.search(r"cantools\s+\d+\.\d", about), f"no bundled cantools:\n{about}"
+            # the archive destinations' SFTP (with bcrypt) and SMB packages
+            for name in ("asyncssh", "bcrypt", "smbprotocol"):
+                assert re.search(rf"{name}\s+\d+\.\d", about), f"no bundled {name}:\n{about}"
             assert "not installed" not in about and "failed to import" not in about, about
             about = run.output(["--about"], {"SER2NETWEB_LIB_OVERRIDE": override})
             for name in ("ldap3", "python-can"):
@@ -925,6 +953,7 @@ def test_binary():
         s.request("/login")
         st, _, _ = s.request("/login", {"username": "admin", "password": PASSWORD, "_csrf": s.csrf()})
         assert st == 303, f"login failed ({st})"
+        check_regex_worker(s, run, where)
 
         st, _, page = s.request("/settings")
         assert st == 200 and "is not installed" not in page, "LDAP/OIDC library missing from the bundle"
@@ -1027,12 +1056,17 @@ def test_binary():
                 check_version_resource(BIN)
     finally:
         run_ok = hasattr(run, "proc")
+        left = []
         if run_ok:
             run.stop()
+            if not WINDOWS and not IMAGE:  # (stopped, the bootloader removes its folder)
+                left = [d for d in os.listdir(run.tmp) if d.startswith("_MEI")]
         if pty:
             os.close(pty[0])
         provider.shutdown()
         shutil.rmtree(work, ignore_errors=True)
+    assert not left, f"unpacked bundles left after a normal stop (helper processes?): {left}"
+    print(f"{where}: nothing unpacked is left after a normal stop  OK")
     print(f"\nPASS: standalone executable {where}")
 
 

@@ -12,12 +12,18 @@ One module per area; each exposes ``routes(ctx)``:
   settings   the Settings page and its forms, mappings export/import
   mappings   dashboard, mapping table/form/actions, log and console panels
   console    the console and hex-view WebSockets, the console's serial BREAK
+  console_seq the console's command library, sequences, jobs, file transfers (and REST)
+  bootenv    a board's bootloader environment: the Bootloader page, its calls (and REST)
   cluster    LAN cluster view, remote control and remote edit
   fleet      the Fleet updates page: the updates of this node, the cluster's and remote ones
   system     /healthz, /metrics, serial port list
   can        the CAN buses' calls for the pages (/api/can/...) and their stream (can_stream)
   can_pages  the CAN buses' pages (/can, /can/{id}) and the fragments they poll
   can_record the CAN recordings' calls (with can.py's) and the timeline's page
+  history    the traffic history: the History tab's calls (/api/history/...), its pages
+  archive    its archive destinations: Settings -> Traffic history -> Archive destinations
+  history_nodes  the traffic history of the other nodes through this one, the overview
+  changes    the change history: the configuration's versions, their differences, a restore
 Shared helpers live in common (Ctx), forms (form parsing) and ops (mapping operations).
 """
 from __future__ import annotations
@@ -28,8 +34,9 @@ from urllib.parse import parse_qs
 from starlette.routing import BaseRoute, Mount
 from starlette.staticfiles import StaticFiles
 
-from . import (can, can_pages, can_record, cluster, console, fleet, login, mappings,
-               settings, system, totp)
+from . import (archive, bootenv, can, can_pages, can_record, changes, cluster, console,
+               console_seq, fleet, history, history_nodes, login, mappings, replay, settings,
+               system, totp)
 from .common import Ctx
 from .forms import _build_mapping_dict, _preserve_unmanaged_fields
 
@@ -72,10 +79,23 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *login.routes(ctx),
         *totp.routes(ctx),
         *settings.routes(ctx),
+        # the traffic history's archive destinations (/settings/archive, /api/history/archive:
+        # before the history's /api/history/{key})
+        *archive.routes(ctx),
         # JSON REST API (bearer-token auth, enforced in GuardMiddleware)
         *build_api_routes(state),
         # before mappings: its POST /api/mappings/{mid}/{action} would take .../break
         *console.routes(ctx),
+        # the traffic history's calls for the History tab (/api/history), its pages
+        # (the other nodes' history and the overview first: /api/history/{key} would take
+        # /api/history/overview)
+        *history_nodes.routes(ctx),
+        *history.routes(ctx),
+        # the console's commands panel: library, runs, jobs, file transfers (/api/console)
+        *console_seq.routes(ctx),
+        # a board's bootloader environment: the Bootloader page and its calls (/api/bootenv,
+        # /api/mappings/{mid}/bootenv/...)
+        *bootenv.routes(ctx),
         *mappings.routes(ctx),
         # the CAN buses' calls for the pages (/api/can) and their stream
         *can.routes(ctx),
@@ -86,6 +106,10 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *cluster.routes(ctx),
         # the Fleet updates page (/fleet) and its fragments
         *fleet.routes(ctx),
+        # a mapping's traffic history replayed as a virtual device (the History tab's box)
+        *replay.routes(ctx),
+        # the change history (/changes)
+        *changes.routes(ctx),
         *system.routes(ctx),
         Mount("/static", app=StaticAssets(static_dir, str(templates.env.globals["asset_version"])),
               name="static"),

@@ -52,6 +52,10 @@ the reopened port, which is given the settings the client has, so it goes on as 
 While the port is closed, the client's settings can still be read and changed (they take
 effect when it is back), the modem lines read low and a purge has nothing to do.
 
+Each setting and line the client changes (and each one the port refuses) is told to
+``on_setting(name, value, was, refused)`` (the bridge records it in the line's traffic
+history, with the client's session); a read-only mapping's refusals are not.
+
 Not done (documented, not fatal): server-side NOTIFY-LINESTATE is stubbed (always 0),
 FLOWCONTROL-SUSPEND/RESUME are taken but don't hold the client's data, and PURGE-DATA
 purges the operating system's buffers, not the data still waiting in the bridge.
@@ -60,7 +64,7 @@ from __future__ import annotations
 
 import contextlib
 from functools import partial
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from serial import rfc2217 as _rfc2217
 
@@ -124,10 +128,12 @@ class _ModemSafeSerial:
     """
 
     def __init__(self, ser, read_only: bool = False,
-                 log: Optional[Callable[[str], None]] = None) -> None:
+                 log: Optional[Callable[[str], None]] = None,
+                 on_setting: Optional[Callable[[str, Any, Any, str], None]] = None) -> None:
         object.__setattr__(self, "_ser", ser)
         object.__setattr__(self, "_read_only", read_only)
         object.__setattr__(self, "_log", log or _noop)
+        object.__setattr__(self, "_on_setting", on_setting or _noop)
         object.__setattr__(self, "_settings", _settings_of(ser))  # as the client knows them
         object.__setattr__(self, "_lines", {})  # RTS/DTR/BREAK as the client set them
 
@@ -156,19 +162,38 @@ class _ModemSafeSerial:
             return  # read-only: ignore baud/framing/flow-control/RTS/DTR/BREAK changes
         ser = self._ser
         if name in _LINE_WRITES:
+            was = self._lines.get(name)
             if ser is not None:
+                if was is None:
+                    with contextlib.suppress(Exception):
+                        was = getattr(ser, name)
                 try:
                     setattr(ser, name, value)
                 except Exception:
                     return  # not supported by this port (PTYs, some USB adapters)
             self._lines[name] = value
+            if value != was:
+                self._told(name, value, was)
             return
         if name in _CONFIG_WRITES:
+            was = self._settings.get(name)
             if ser is not None:
-                self._set_config(name, value)
+                try:
+                    self._set_config(name, value)
+                except ValueError as e:
+                    self._told(name, value, was, str(e))
+                    raise
             self._settings[name] = value
+            if value != was:
+                self._told(name, value, was)
             return
         setattr(ser, name, value)
+
+    def _told(self, name: str, value: Any, was: Any, refused: str = "") -> None:
+        try:
+            self._on_setting(name, value, was, refused)
+        except Exception as e:  # (what records it must not break the session)
+            self._log(f"RFC 2217: setting change not recorded: {type(e).__name__}: {e}")
 
     def rebind(self, ser) -> list[str]:
         """Drive ``ser`` from now on: the reopened port, or None while it is closed. A
@@ -532,11 +557,14 @@ class _PortManager(_PortManagerBase):
 
 class Rfc2217Session(ProtocolSession):
     def __init__(self, serial_instance, poll_interval: float = 1.0, read_only: bool = False,
-                 log: Optional[Callable[[str], None]] = None, signature: str = "") -> None:
+                 log: Optional[Callable[[str], None]] = None, signature: str = "",
+                 on_setting: Optional[Callable[[str, Any, Any, str], None]] = None) -> None:
         """``log``: where what the client sends that is refused or ignored is reported;
-        ``signature``: what a SIGNATURE request is answered with (blank: "ser2net")."""
+        ``signature``: what a SIGNATURE request is answered with (blank: "ser2net");
+        ``on_setting``: told each setting the client changes (see the module docstring)."""
         self._conn = _NetConnection()
-        self._serial = _ModemSafeSerial(serial_instance, read_only=read_only, log=log)
+        self._serial = _ModemSafeSerial(serial_instance, read_only=read_only, log=log,
+                                        on_setting=on_setting)
         # PortManager.__init__ emits initial telnet negotiation into _conn.
         self._pm = _PortManager(self._serial, self._conn, log=log, signature=signature)
         self.poll_interval = poll_interval if poll_interval and poll_interval > 0 else 1.0
@@ -555,6 +583,18 @@ class Rfc2217Session(ProtocolSession):
     def break_left_on(self) -> bool:
         """The client set BREAK on (SET-CONTROL) and did not turn it off again."""
         return bool(self._serial._lines.get("break_condition"))
+
+    @contextlib.contextmanager
+    def port_blocked(self):
+        """The commands applied in this block change nothing on the port and are answered
+        as on a read-only mapping (with the setting as it is): while a job holds the port
+        (bridge.MappingRunner.hold_writers, engine/writerhold.py)."""
+        old = self._serial._read_only
+        object.__setattr__(self._serial, "_read_only", True)
+        try:
+            yield
+        finally:
+            object.__setattr__(self._serial, "_read_only", old)
 
     def from_serial(self, data: bytes) -> bytes:
         return data.replace(b"\xff", b"\xff\xff") if 0xFF in data else data

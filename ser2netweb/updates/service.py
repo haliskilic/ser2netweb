@@ -1649,7 +1649,9 @@ class UpdateChecker:
         """Blocking: keep config.json in backups/ before another version takes over."""
         store = getattr(self.state, "store", None)
         keep = getattr(store, "backup_current", None)
-        return str(keep() or "") if keep is not None else ""
+        # (a copy only when config.json is no backup yet: an edit made outside ser2netweb)
+        return str(keep(author={"user": "", "via": "file", "ip": "",
+                                "what": "kept before an update"}) or "") if keep is not None else ""
 
     async def _install_now(self, version: str, by: str, ip: str, approve: bool,
                            forced: bool, verified_only: bool = False) -> None:

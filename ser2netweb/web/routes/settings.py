@@ -31,11 +31,12 @@ from ...config import (
     NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
-    AppConfig, ClusterSettings, ConfigError, PersonalToken, ScopedToken,
+    AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
     NotificationSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS, backup_time,
-    clean_login_notice, data_path, host_port, update_source_from_line,
+    clean_login_notice, data_path, fill_missing_ids, host_port, update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
-    node_name_from_env, node_name_problem, normalize_public_url, parse_cluster_peer,
+    node_name_from_env, node_name_problem, normalize_public_url, normalize_scopes,
+    parse_cluster_peer,
     pools_from_text, pools_text, proxy_entry_problem, public_url_problem, split_proxy_entries,
     tls_file_message,
 )
@@ -47,9 +48,15 @@ from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
 from ...updates.service import InstallRefused
+from . import archive as archive_routes
+from . import history as history_routes
 from . import ops
 from . import updates as updates_view
-from .common import Ctx, client_ip, csrf_failed, has_role, read_form, unchanged_or
+from ...history.capture import Later
+from .common import (
+    SCOPES_ROLE, Ctx, acting_user, client_ip, csrf_failed, has_role, read_form, scope_text,
+    set_token_scopes, unchanged_or,
+)
 from .forms import (
     _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
 )
@@ -188,6 +195,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         gone_accounts = sorted({a["username"] for b in backups for a in b["accounts"]
                                 if a["username"] and a["username"] not in current})
         disk = await asyncio.to_thread(storage.usage, state.data_dir) if admin else None
+        # Settings -> Traffic history: the lines, the deleted ones, the disk
+        history_view = await history_routes.settings_view(state) if admin else None
+        # ... and its archive destinations (routes/archive.py)
+        archive_view = await archive_routes.settings_view(state) if admin else None
         # config.json edited outside ser2netweb: not in use yet, or replaced by a save since
         outside = await asyncio.to_thread(state.store.changed_on_disk) if admin else None
         replaced = state.store.replaced_edit if admin else None
@@ -238,6 +249,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       api_token_role=state.config.api_token_role,
                       api_token_last_used=_used(""), api_token_rows=_api_token_rows(),
                       api_token_max=API_TOKENS_MAX, api_token_days_max=API_TOKEN_DAYS_MAX,
+                      scope_choices=[(s, scope_text(s)) for s in API_TOKEN_SCOPES],
                       personal_tokens=_personal_rows(me), personal_max=PERSONAL_TOKENS_PER_USER,
                       personal_tokens_enabled=state.config.personal_tokens_enabled is True,
                       new_personal_token=new_personal_token,
@@ -249,6 +261,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       trace_days=state.config.trace_max_age_days, trace_days_max=TRACE_DAYS_MAX,
                       log_days=state.config.log_max_age_days, log_days_max=LOG_DAYS_MAX,
                       backups_min=BACKUPS_MIN_KEPT, disk=disk, size_text=storage.size_text,
+                      history_view=history_view, archive_view=archive_view,
                       pools_text=pools_text(state.config.pools), pool_rows=ops.pool_rows(state),
                       ldap=state.config.ldap, ldap_problem=ldap_problem,
                       ldap_tls_problem=state.ldap_tls_problem,
@@ -316,8 +329,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if name is None or require_role(request, "admin"):
             return await settings_get(request)
         try:
-            backup = AppConfig.from_dict(json.loads(
-                await asyncio.to_thread(state.store.read_backup, name)))
+            doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
+            fill_missing_ids(doc)   # (as the start and the change history name them)
+            backup = AppConfig.from_dict(doc)
         except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
             return await settings_get(request, section="backups",
                                       error=_("Could not read the backup: {0}").format(_unreadable(e)))
@@ -867,7 +881,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
         return [{"id": t.id, "name": t.name, "role": t.role, "created": day(t.created) or "—",
                  "expires": day(t.expires), "expired": t.expired(), "last_used": _used(t.id),
-                 "scope": getattr(t, "scope", "")}
+                 "scope": getattr(t, "scope", ""), "scopes": list(getattr(t, "scopes", ())),
+                 "scope_text": scope_text(getattr(t, "scopes", ()))}
                 for t in [*state.config.api_tokens, *state.config.scoped_api_tokens]]
 
     async def settings_api_tokens_create(request: Request) -> Response:
@@ -880,20 +895,33 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         name = str(form.get("name") or "").strip()
         role = str(form.get("role") or "viewer").strip().lower()
+        ticked = [str(s).strip().lower() for s in form.getlist("scope")]
         raw_days = str(form.get("expires_days") or "").strip()
         try:
             days = int(raw_days) if raw_days else 0
         except ValueError:
             days = -1
         # refused: the form again with what was sent
-        shown = {"name": name, "role": role, "expires_days": raw_days}
+        shown = {"name": name, "role": role, "expires_days": raw_days, "scopes": ticked}
         if not API_TOKEN_NAME.fullmatch(name):
             return await _failed(request, "api-token", _(
                 "A token name is 1-64 characters: English letters, digits, '.', '_' or '-'."),
                 new_token=shown)
-        # (3.5.0: a scope instead of a role - another node's Fleet updates page)
-        if role not in API_TOKEN_ROLES and role not in API_TOKEN_SCOPES:
+        # (3.5.0: a scope instead of a role - another node's Fleet updates page; 3.6.0: the
+        # role "scopes" with the scopes ticked, one or more)
+        if role not in API_TOKEN_ROLES and role not in API_TOKEN_SCOPES \
+                and role != SCOPES_ROLE:
             return await _failed(request, "api-token", _("Invalid role."), new_token=shown)
+        scopes: tuple[str, ...] = (role,) if role in API_TOKEN_SCOPES else ()
+        if role == SCOPES_ROLE:
+            if not ticked or any(s not in API_TOKEN_SCOPES for s in ticked):
+                return await _failed(request, "api-token", _(
+                    "Tick one or more scopes for a token with scopes."), new_token=shown)
+            scopes = normalize_scopes(ticked)
+        elif ticked:   # (a role, or one scope as the role, and boxes ticked: which?)
+            return await _failed(request, "api-token", _(
+                "A token has a role or scopes: choose “Scopes” as its role, or untick the "
+                "scopes."), new_token=shown)
         if not 0 <= days <= API_TOKEN_DAYS_MAX:
             return await _failed(request, "api-token", _(
                 "Enter 0 (never) or a number of days from 1 to {0}.").format(API_TOKEN_DAYS_MAX),
@@ -909,12 +937,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if len(tokens) + len(scoped) >= API_TOKENS_MAX:
                     raise ConfigError(_("There are {0} tokens already, the most there can be: "
                                         "revoke one first.").format(API_TOKENS_MAX))
-                if role in API_TOKEN_SCOPES:
+                if scopes:
                     scoped.append(ScopedToken(id=new_api_token_id(), name=name,
                                               sha256=auth.hash_token(token), role="viewer",
                                               created=now,
                                               expires=now + days * 86400 if days else 0.0,
-                                              scope=role))
+                                              scopes=scopes))
                 else:
                     tokens.append(ApiToken(id=new_api_token_id(), name=name,
                                            sha256=auth.hash_token(token), role=role,
@@ -922,15 +950,41 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                            expires=now + days * 86400 if days else 0.0))
         except ConfigError as e:  # not saved: no token (this one is never shown)
             return await _failed(request, "api-token", str(e), new_token=shown)
-        state.log(f"REST API token {name!r} created (role: {role}"
+        what = ",".join(scopes) if scopes else role
+        state.log(f"REST API token {name!r} created ("
+                  + (f"scopes: {what}" if scopes else f"role: {role}")
                   + (f", expires in {days} days)" if days else ")"))
-        ctx.audit(request, "api_token_create", f"{name}:{role}" + (f":{days}d" if days else ""))
+        ctx.audit(request, "api_token_create", f"{name}:{what}" + (f":{days}d" if days else ""))
         # shown once, on the page the redirect leads to (from the flash: never in a URL)
-        shown_role = {"fleet-monitor": _("Fleet: monitor"),
-                      "fleet-update": _("Fleet: monitor and update")}.get(role, role)
+        shown_role = scope_text(scopes) if scopes else role
         return _done(request, "api-token", new_api_token=token, ok=_(
             "New API token '{0}' (role: {1}). Copy it now — it is not shown again.").format(
                 name, shown_role))
+
+    async def settings_api_tokens_scopes(request: Request) -> Response:
+        """The scopes of a token with scopes, changed (3.6.0): it keeps working with them,
+        nothing that uses it has to be given another one."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        token_id = str(form.get("id") or "")
+        ticked = [str(s).strip().lower() for s in form.getlist("scope")]
+        if not ticked or any(s not in API_TOKEN_SCOPES for s in ticked):
+            return await _failed(request, "api-token", _(
+                "A token with scopes keeps one or more: tick them, or revoke the token."))
+        try:
+            changed = await set_token_scopes(state, token_id, ticked)
+        except ConfigError as e:  # not saved: the token works as before
+            return await _failed(request, "api-token", str(e))
+        t, before = changed
+        state.log(f"REST API token {t.name!r}: scopes {','.join(before)} -> "
+                  f"{','.join(t.scopes)}")
+        ctx.audit(request, "api_token_scopes", f"{t.name}:{','.join(t.scopes)} (was "
+                  f"{','.join(before)})")
+        return _done(request, "api-token", ok=_("The token '{0}' has the scopes {1} now.")
+                     .format(t.name, scope_text(t.scopes)))
 
     async def settings_api_tokens_revoke(request: Request) -> Response:
         if deny := require_role(request, "admin"):
@@ -1353,6 +1407,78 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             ok += " " + _("Removed now: {0}.").format(", ".join(u.username for u in gone))
         return _done(request, "users", ok=ok)
 
+    async def settings_history(request: Request) -> Response:
+        """Settings → Traffic history: the size every line keeps unless it has one of its
+        own (HistoryManager.set_default: written to config.json, a LINE_EVENT in each line
+        it changes, an audit record)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        raw = str(form.get("default_mb", "")).strip()
+        try:
+            await state.history.set_default(raw, user=ctx.actor(request),
+                                            ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return await _failed(request, "traffic-history", str(e),
+                                 history={"default_mb": raw})
+        return _done(request, "traffic-history", ok=_(
+            "Every line without a size of its own now keeps {0} MB of traffic history.").format(
+                state.config.history.default_mb))
+
+    async def settings_history_line(request: Request) -> Response:
+        """A line's own traffic history size, the default, or off (HistoryManager.set_line);
+        also from a line's History tab (routes/history.py)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        key, mode = str(form.get("key", "")), str(form.get("mode", ""))
+        setting: dict = ({"off": True} if mode == "off" else
+                         {"mb": str(form.get("mb", "")).strip()} if mode == "mb" else {})
+        if mode not in ("default", "mb", "off"):
+            return await _failed(request, "traffic-history", _("Invalid choice."))
+        try:
+            await state.history.set_line(key, setting, user=ctx.actor(request),
+                                         ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return await _failed(request, "traffic-history", str(e))
+        return _done(request, "traffic-history", ok=_("The traffic history setting of {0} was "
+                                                     "saved.").format(key))
+
+    async def settings_history_delete(request: Request) -> Response:
+        """Delete a line's traffic history (HistoryManager.delete): a line that records is
+        cleared, a gone line's folder deleted. Audited."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        key = str(form.get("key", ""))
+        try:
+            done = await state.history.delete(key, user=ctx.actor(request),
+                                              ip=ctx.client_ip(request))
+        except ConfigError as e:
+            return await _failed(request, "traffic-history", str(e))
+        except OSError as e:
+            return await _failed(request, "traffic-history", _(
+                "The traffic history of {0} can't be deleted now: {1}").format(key, e))
+        return _done(request, "traffic-history", ok=(
+            _("The traffic history of {0} was deleted.") if done == "deleted" else
+            _("The traffic history of {0} was cleared; recording goes on.")).format(key))
+
+    async def settings_history_notice(request: Request) -> Response:
+        """The dashboard's one-time notice that every line records its traffic: read."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        await history_routes.dismiss_notice(state, ctx.actor(request))
+        return proxy.redirect(request, "/")
+
     async def settings_retention(request: Request) -> Response:
         """How many days a trace file is kept after it was last written (0: until it is
         deleted in its mapping's Trace panel, the default), and how many days log and audit
@@ -1656,7 +1782,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                             legacy: bool = False) -> Response:
         """`legacy`: the one-step import of 2.7 scripts, answered with the page as before."""
         try:
-            rows, new_maps, edit = await ops.import_mappings(state, plan, mode)
+            rows, new_maps, edit = await ops.import_mappings(state, plan, mode,
+                                                             acting_user(request))
         except ConfigError as e:
             error = _("Import rejected: {0}").format(e)
             if legacy:
@@ -1831,7 +1958,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         try:
             async with state.edit_config():
-                state.config.updates = new = _updates_from_form(form)
+                new = _updates_from_form(form)
+                # (another system's folders are not in the form: they stay in config.json)
+                new.elsewhere = [dict(e) for e in state.config.updates.elsewhere]
+                new.elsewhere_at = list(state.config.updates.elsewhere_at)
+                state.config.updates = new
         except ConfigError as e:
             return await _failed(request, "updates", str(e), updates=_updates_sent(form))
         state.updates.settings_changed()
@@ -2021,7 +2152,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         bring those back. With `accounts`, they come from the backup too and a new
         session key ends every session made since (the admin restoring stays signed in
         if the backup has their account). A POST without the box (a script written for
-        2.8) restores everything else, as before."""
+        2.8) restores everything else, as before. The traffic-history settings stay as
+        they are unless `history` is ticked (an older backup's smaller sizes would delete
+        history); with it, each change is applied and recorded as an admin's change of
+        them (HistoryManager.changing). The archive destinations and the backup passphrase
+        (history.archive) always stay as they are: a backup would bring back an old SFTP
+        host key with its stored password, deleted destinations with their credentials, or
+        take the passphrase away (they are set on their own page)."""
         if deny := require_role(request, "admin"):
             return deny
         form = await read_form(request)
@@ -2029,8 +2166,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return csrf_failed()
         name = form.get("name", "")
         with_accounts = _checkbox(form, "accounts")
+        with_history = _checkbox(form, "history")
         try:
-            restored = AppConfig.from_dict(json.loads(await asyncio.to_thread(state.store.read_backup, name)))
+            doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
+            fill_missing_ids(doc)   # (as the start and the change history name them)
+            restored = AppConfig.from_dict(doc)
         except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         if with_accounts and not restored.users:
@@ -2055,13 +2195,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                      # (3.5.0: the tokens with a scope, and the Fleet updates page's remote
                      # nodes with the tokens this node keeps for them)
                      "scoped_api_tokens", "fleet"}
+        if not with_history:
+            keep.add("history")
+        archive_differs = False
         notes: list[str] = []
         moved: list[str] = []
         dropped: list[tuple[str, str]] = []
         cur = state.config
         prepared = None
+        events = Later(state)   # (the mappings' lines: live-change, via restore; once kept)
         try:
-            async with state.edit_config() as edit:
+            async with state.history.changing(user=ctx.actor(request), ip=client_ip(request),
+                                              why=f"backup {name}"), \
+                    state.edit_config() as edit:
                 previous = {f.name: getattr(cur, f.name) for f in dataclasses.fields(AppConfig)}
                 previous["mappings"] = list(cur.mappings)    # (rebased in place below)
                 previous["can_buses"] = list(cur.can_buses)
@@ -2071,13 +2217,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 # TLS files of the old one: those of this data directory's tls folder are used
                 # (the backup's own admin UI and mappings, before they are taken)
                 moved = restored.find_moved_tls_files(state.data_dir)
+                kept_archive = cur.history.archive
                 for f in dataclasses.fields(AppConfig):
                     if f.name not in keep | {"mappings", "can_buses"}:
                         setattr(cur, f.name, getattr(restored, f.name))
+                if with_history:   # (never the archive destinations: see above)
+                    archive_differs = cur.history.archive != kept_archive
+                    cur.history.archive = kept_archive
                 # the backup's mappings and CAN buses are the new defaults: what has no live
                 # change runs them (one it has as it is keeps its object, its runner's), a
                 # live change stays (live.rebase)
-                dropped = live.rebase(state, restored.mappings, restored.can_buses)
+                dropped = live.rebase(state, restored.mappings, restored.can_buses,
+                                      events=events, actor=acting_user(request),
+                                      via="restore")
                 reload.keep_env_address(cur.admin_ui)
                 if moved:
                     notes.append(_("TLS files the backup names in another data directory are "
@@ -2102,6 +2254,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                         "need their sign-in method on)"))
         except ConfigError as e:  # nothing restored
             return await _failed(request, "backups", _("Restore rejected: {0}").format(e))
+        events.emit()
         if with_accounts:
             state.revoked_sessions.clear()  # signed with the old key: dead anyway
         # as a reload applies config.json: an unchanged mapping keeps running with its
@@ -2142,6 +2295,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 f"{cur.admin_ui.bind_ip}:{cur.admin_ui.port}"))
         ok.append(_("Everyone else was signed out.") if with_accounts else
                   _("User accounts, the REST API token and the cluster key were kept."))
+        if not with_history and restored.history != cur.history:
+            ok.append(_("Its traffic-history settings were not restored."))
+        elif with_history and archive_differs:
+            ok.append(_("Its archive destinations and backup passphrase were not restored: "
+                        "they stay as they are (Settings → Traffic history → Archive "
+                        "destinations)."))
         if changes:
             ok.append(_("Access-related changes: {0}.").format("; ".join(changes)))
         resp = await _tls_answer(request, "backups", switched, ok=" ".join(ok + notes))
@@ -2388,6 +2547,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/api-token/revoke", settings_api_token_revoke, methods=["POST"]),
         Route("/settings/api-tokens", settings_api_tokens_create, methods=["POST"]),
         Route("/settings/api-tokens/revoke", settings_api_tokens_revoke, methods=["POST"]),
+        Route("/settings/api-tokens/scopes", settings_api_tokens_scopes, methods=["POST"]),
         Route("/settings/access-tokens", settings_access_tokens_create, methods=["POST"]),
         Route("/settings/access-tokens/enabled", settings_access_tokens_enabled,
               methods=["POST"]),
@@ -2401,6 +2561,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/users/expiry", settings_users_expiry, methods=["POST"]),
         Route("/settings/users/totp-reset", settings_users_totp_reset, methods=["POST"]),
         Route("/settings/retention", settings_retention, methods=["POST"]),
+        Route("/settings/history", settings_history, methods=["POST"]),
+        Route("/settings/history/line", settings_history_line, methods=["POST"]),
+        Route("/settings/history/delete", settings_history_delete, methods=["POST"]),
+        Route("/settings/history/notice", settings_history_notice, methods=["POST"]),
         # the user name in the URL: older pages and scripts (only names without /)
         Route("/settings/users/{username}/role", settings_users_role, methods=["POST"]),
         Route("/settings/users/{username}/delete", settings_users_delete, methods=["POST"]),
@@ -2545,8 +2709,8 @@ def _account_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
     if ({(t.sha256, t.role, t.expires, t.user) for t in getattr(old, "personal_tokens", [])}
             != {(t.sha256, t.role, t.expires, t.user) for t in new.personal_tokens}):
         out.append(_("The accounts’ access tokens as they were then"))
-    if ({(t.sha256, t.scope, t.expires) for t in getattr(old, "scoped_api_tokens", [])}
-            != {(t.sha256, t.scope, t.expires) for t in new.scoped_api_tokens}):
+    if ({(t.sha256, t.scopes, t.expires) for t in getattr(old, "scoped_api_tokens", [])}
+            != {(t.sha256, t.scopes, t.expires) for t in new.scoped_api_tokens}):
         out.append(_("The tokens for other nodes’ Fleet updates pages as they were then: {0}")
                    .format(", ".join(t.name for t in new.scoped_api_tokens) or _("none")))
     old_fleet = getattr(old, "fleet", None)
@@ -2583,7 +2747,26 @@ def _restore_preview(name: str, cur: AppConfig, backup: AppConfig, me: User | No
             notes.append(_("In this backup your account “{0}” has the role {1}.").format(
                 me.username, mine.role))
     return {"name": name, "time": backup_time(name), "settings": _setting_changes(cur, backup),
-            "accounts": _account_changes(cur, backup), "accounts_ok": accounts_ok, "notes": notes}
+            "accounts": _account_changes(cur, backup), "accounts_ok": accounts_ok, "notes": notes,
+            "history": _history_changes(cur.history, backup.history)}
+
+
+def _history_changes(cur: HistorySettings, backup: HistorySettings) -> str:
+    """What restoring a backup's traffic-history settings would change, as text ("" when
+    nothing): the default size and each line's own size or off."""
+    def entry(e: dict) -> str:
+        if e.get("off"):
+            return _("off")
+        return f"{e['mb']} MB" if "mb" in e else _("Default").lower()
+
+    out = []
+    if cur.default_mb != backup.default_mb:
+        out.append(f"{_('Default').lower()} {cur.default_mb} MB → {backup.default_mb} MB")
+    for key in sorted(set(cur.lines) | set(backup.lines)):
+        was, now = cur.lines.get(key) or {}, backup.lines.get(key) or {}
+        if was != now:
+            out.append(f"{key} {entry(was)} → {entry(now)}")
+    return "; ".join(out)
 
 
 def _without_session_key(text: str) -> str:

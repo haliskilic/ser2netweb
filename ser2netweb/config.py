@@ -28,6 +28,7 @@ import re
 import secrets
 import socket
 import tempfile
+import threading
 import time
 import typing
 import unicodedata
@@ -35,8 +36,10 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Optional, Union
-from . import __version__, envvars, i18n
+from . import __version__, contentrules, envvars, i18n
 from .i18n import LANGUAGES, _
+from .bootenv import section as _bootenv
+from .sequences import library as _library
 from .textfold import fold  # how names compare; still importable as ser2netweb.config.fold
 
 # ---------------------------------------------------------------------------
@@ -110,6 +113,51 @@ def _new_id() -> str:
 _MAPPING_ID = re.compile(r"[A-Za-z0-9_]{1,64}")
 # device names Windows reserves, with any extension too (logs/NUL.log is the NUL device)
 _WINDOWS_DEVICE_NAME = re.compile(r"(?i:con|prn|aux|nul|com[0-9]|lpt[0-9])")
+_WINDOWS_DRIVE_PATH = re.compile(r"[A-Za-z]:[\\/]")
+# a full path on Windows: a drive's (C:\…, C:/…), or two separators and then a server and
+# a share (\\server\share…, //server/share…, \\?\UNC\server\share…, \\?\C:\…, \\.\…).
+# Written out rather than ntpath.isabs, whose answer changed with Python's version:
+# 3.10 says no for a share's root (\\server\share), up to 3.12 it says yes for \x and /x
+# (a path on the current drive) and \??\…, 3.13 says no to them; \x, /x, C:x and \??\…
+# are none here.
+_WINDOWS_FULL_PATH = re.compile(r"[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/]+[^\\/]")
+
+
+def full_path(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` a full path of this system (`windows`: Windows', else POSIX's)? On Windows
+    a drive's path or a share's (_WINDOWS_FULL_PATH), elsewhere one that begins with "/".
+    The same answer on every Python (os.path.isabs / ntpath.isabs are not asked: their
+    answer changed with the version). What the archive's folder destinations and the
+    update folders take."""
+    if windows:
+        return _WINDOWS_FULL_PATH.match(path) is not None
+    return path.startswith("/")
+
+
+def elsewhere_folder(path: str, windows: bool = os.name == "nt") -> bool:
+    """Is `path` no full path of this system but one of a system a config.json may come
+    from (a Windows path on Linux, a POSIX one on Windows, \\x as Python before 3.13 took
+    it on Windows)? Such an update folder is kept in config.json and not used here."""
+    if not path or len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
+        return False
+    return not full_path(path, windows) and (full_path(path, not windows)
+                                             or path[:1] in ("\\", "/"))
+
+
+def archive_folder_problem(folder: str, service_account: bool,
+                           windows: bool = os.name == "nt") -> Optional[str]:
+    """Why a folder archive destination's path can't be used (None when it can): a full
+    path of this system (full_path: C:\\x is none on Linux, /x none on Windows); on Windows
+    only a drive's path without "authenticate as the service account" (a UNC path,
+    \\\\?\\UNC\\…, \\\\?\\C:\\… make Windows sign in to a server as this computer's account,
+    or name one)."""
+    if not folder or not full_path(folder, windows):
+        return _("The folder is a full path of this computer (/mnt/archive, "
+                 "D:\\archive, \\\\server\\share\\folder).")
+    if windows and not service_account and not _WINDOWS_DRIVE_PATH.match(folder):
+        return _("A UNC path signs in to its server as this computer’s service "
+                 "account: tick “Authenticate as the service account” to allow it.")
+    return None
 
 
 def valid_mapping_id(value: Any) -> bool:
@@ -219,7 +267,8 @@ def _icacls_private(path: str, grants: list[str]) -> None:
 # another name with --config): all.log and audit.log with their rotated copies, logs/,
 # traces/, backups/, tls/ (a generated certificate), admin-requests/ (ser2netweb/accounts.py),
 # can/ (the CAN buses' own files: ser2netweb/can/manager.py), updates/ (a release that is
-# downloaded to be installed: ser2netweb/updates/install/), the instance lock
+# downloaded to be installed: ser2netweb/updates/install/), history/ (the traffic history
+# of the mappings and CAN buses: ser2netweb/history/), the instance lock
 # (ser2netweb/datalock.py), setup-code.txt (ser2netweb/state.py), the Sparkplug B bdSeq
 # file (ser2netweb/engine/sparkplug_node.py), hang.log of the loop watchdog (ser2netweb/watchdog.py), the
 # Windows service's service.log (ser2netweb/winservice.py), each with a kept older copy, and the
@@ -231,6 +280,10 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
+                       "history",            # (ser2netweb/history/)
+                       "transfers",          # (ser2netweb/sequences/jobs.py: uploads)
+                       "jobs",               # (ser2netweb/sequences/store.py)
+                       "bootenv",            # (ser2netweb/bootenv/snapshots.py)
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
@@ -1320,6 +1373,115 @@ def console_charset(encoding: str) -> str:
     return "".join("." if "\x80" <= c <= "\x9f" else c for c in chars)
 
 
+# A mapping's content rules (MappingOptions.content_rules; ser2netweb/contentrules.py says
+# what they match, ser2netweb/contentwatch.py runs them)
+CONTENT_RULES_MAX = contentrules.RULES_MAX
+CONTENT_MATCH_TYPES = contentrules.MATCH_TYPES
+CONTENT_DIRECTIONS = contentrules.DIRECTIONS
+CONTENT_INTERVAL_DEFAULT_S = contentrules.INTERVAL_DEFAULT_S
+
+
+@dataclass
+class ContentRule:
+    """A text, regular expression or hex pattern in a mapping's traffic: what the device
+    sends (from_device), what is sent to it (to_device; a serial-to-serial bridge: port A
+    sends, port B sends) or both. A match is written to the mapping's log and sent as the
+    notification content_match, at most once per min_interval_s (the matches in between
+    are counted in the next one). A regular expression whose search took too long is
+    switched off by ser2netweb (enabled false), disabled_reason saying when and why; it is
+    cleared when the rule is switched on again."""
+    name: str = ""                 # what the notification calls it ("" = its pattern)
+    match: str = "text"            # CONTENT_MATCH_TYPES
+    pattern: str = ""
+    direction: str = "from_device"  # CONTENT_DIRECTIONS
+    min_interval_s: int = contentrules.INTERVAL_DEFAULT_S
+    enabled: bool = True
+    disabled_reason: str = ""
+
+
+def content_rule_problem(rule: ContentRule) -> Optional[str]:
+    """Why `rule` can't be used (in the UI's language), None when it can. An edit refuses
+    such a rule (MappingConfig.validate_input); one stored in config.json is not used, with
+    a line in the mapping's log (contentwatch). A regular expression that may take long is
+    no problem here (content_rule_warnings; contentworker's time limit guards it)."""
+    low, high = contentrules.INTERVAL_RANGE_S
+    if not isinstance(rule.name, str) or len(rule.name) > contentrules.NAME_MAX \
+            or _CONTROL_CHARS.search(rule.name):
+        return _("the name is text of at most {0} characters, without control "
+                 "characters").format(contentrules.NAME_MAX)
+    if rule.match not in CONTENT_MATCH_TYPES:
+        return _("the match type must be one of {0}").format(_choices(CONTENT_MATCH_TYPES))
+    if rule.direction not in CONTENT_DIRECTIONS:
+        return _("the direction must be one of {0}").format(_choices(CONTENT_DIRECTIONS))
+    if not _is_int(rule.min_interval_s) or not low <= rule.min_interval_s <= high:
+        return _("the time between notifications must be {0} to {1} seconds").format(low, high)
+    if not isinstance(rule.enabled, bool):
+        return _("enabled must be true or false")
+    if not isinstance(rule.disabled_reason, str) or \
+            len(rule.disabled_reason) > contentrules.REASON_MAX:
+        return _("disabled_reason is text of at most {0} characters").format(
+            contentrules.REASON_MAX)
+    return contentrules.pattern_problem(rule.match, rule.pattern)
+
+
+def content_rule_text(index: int, rule: ContentRule, text: str) -> str:
+    """"Content rule 2 (Boot): <text>." for a rule's problem or warning (`index`: 0-based;
+    the name, when it has one, at most 40 characters)."""
+    name = contentrules.label(rule.name, "") if isinstance(rule.name, str) else ""
+    which = f"{index + 1} ({name[:39] + '…' if len(name) > 40 else name})" if name \
+        else str(index + 1)
+    return _("Content rule {0}: {1}.").format(which, text)
+
+
+def content_rule_warnings(rules: list[ContentRule]) -> list[str]:
+    """What an edit is told about its regular expression rules whose search may take very
+    long (contentrules.regex_warning; in the UI's language): they are taken, and a search
+    that does take longer than contentrules.LIMIT_S switches the rule off."""
+    out = []
+    limit = f"{contentrules.LIMIT_S * 1000:g}"
+    for i, rule in enumerate(rules):
+        if rule.match == "regex" and isinstance(rule.pattern, str) and rule.enabled is True:
+            took = contentrules.PROBED.get(rule.pattern, 0.0)   # (the edit's probe)
+            if took >= contentrules.LIMIT_S:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms on this machine, more than the {1} "
+                    "ms a search may take: traffic like it would switch the rule off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif took > contentrules.LIMIT_S * contentrules.WARN_PART:
+                out.append(content_rule_text(i, rule, _(
+                    "its search of a test text took {0} ms, near the {1} ms a search may take: "
+                    "on a slower or busier machine the rule may be switched off").format(
+                        f"{took * 1000:.0f}", limit)))
+            elif warning := contentrules.regex_warning(rule.pattern):
+                out.append(content_rule_text(i, rule, warning + _(
+                    " (if a search takes longer than {0} ms, the rule is switched off)").format(
+                        limit)))
+    return out
+
+
+def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[ContentRule]:
+    """options.content_rules as stored: a list of rule objects. Anything else is no list
+    of rules (a note: loading goes on without them, an edit refuses it), an entry that is
+    no object is left out (a note); each rule's values are read as its fields' types. A
+    rule that is on has no disabled_reason (a REST client that switches one on again needs
+    not clear it)."""
+    if value is None or value == []:
+        return []
+    if not isinstance(value, list):
+        notes.append(FieldNote(path, "invalid", value, [], "list"))
+        return []
+    out = []
+    for i, item in enumerate(value):
+        if not isinstance(item, dict):
+            notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
+            continue
+        rule = ContentRule(**_read_fields(ContentRule, item, notes, f"{path}[{i}]."))
+        if rule.enabled is True:
+            rule.disabled_reason = ""
+        out.append(rule)
+    return out
+
+
 @dataclass
 class MappingOptions:
     banner: str = ""
@@ -1389,13 +1551,20 @@ class MappingOptions:
     # sent to it gets no answer (a device that speaks when asked, e.g. Modbus RTU).
     no_data_alarm_s: int = 0
     no_data_reply_only: bool = False
+    # Content rules (ContentRule, at most CONTENT_RULES_MAX): a text, regular expression or
+    # hex pattern in the traffic is logged and notified (contentwatch.py). Written to
+    # config.json only when there are any (a release before 3.6.0 drops the key).
+    content_rules: list[ContentRule] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
                   path: str = "") -> "MappingOptions":
         d = dict(d or {})
         notes = [] if notes is None else notes
-        opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path))
+        opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path,
+                                             skip=("content_rules",)),
+                              content_rules=_content_rules(d.get("content_rules"), notes,
+                                                           path + "content_rules"))
         opts.idle_timeout_s = _legacy_seconds(opts.idle_timeout_s)
         opts.trace_both = trace_file_name(opts.trace_both)
         if not (_is_number(opts.trace_until) and math.isfinite(opts.trace_until)
@@ -2027,16 +2196,21 @@ class MappingConfig:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d.pop("input_notes", None)
+        if not d["options"]["content_rules"]:
+            # only when there are any: a config.json without them stays as it was
+            del d["options"]["content_rules"]
         return d
 
     def input_warnings(self) -> list[str]:
         """What an edit (REST API, import) is told about the data it sent: keys that are no
-        setting, settings replaced by supported ones (in the request's language; the REST
+        setting, settings replaced by supported ones, content rules whose regular expression
+        may take very long (content_rule_warnings) (in the request's language; the REST
         API's is English)."""
         unknown = [n.path for n in self.input_notes if n.kind == "unknown"]
         out = ([_("Not settings of this version, so they are ignored: {0}.").format(
             ", ".join(unknown))] if unknown else [])
-        return out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+        return (out + [n.warning for n in self.input_notes if n.kind == "replaced"]
+                + content_rule_warnings(self.options.content_rules))
 
     def validate(self) -> None:
         if not self.name.strip():
@@ -2197,6 +2371,7 @@ class MappingConfig:
         if self.options.console_encoding not in CONSOLE_ENCODINGS:
             raise ConfigError(_("Unknown console text encoding {0}: use one of {1}.").format(
                 repr(self.options.console_encoding), ", ".join(CONSOLE_ENCODINGS)))
+        self._validate_content_rules()
         if self.kind == "net" and self.network.protocol == "modbus":
             low, high = MODBUS_TIMEOUT_RANGE_S
             timeout = self.options.modbus_response_timeout_s
@@ -2390,6 +2565,18 @@ class MappingConfig:
                                    "certificate's key?"),
             }[e.kind]
             raise ConfigError(text.format(e.path, e.detail)) from None
+
+    def _validate_content_rules(self) -> None:
+        """The content rules an edit may set (content_rule_problem), at most
+        CONTENT_RULES_MAX; validate() leaves them alone (one stored that can't be used is
+        not used, with a line in the mapping's log)."""
+        rules = self.options.content_rules
+        if len(rules) > CONTENT_RULES_MAX:
+            raise ConfigError(_("A mapping has at most {0} content rules.").format(
+                CONTENT_RULES_MAX))
+        for i, rule in enumerate(rules):
+            if problem := content_rule_problem(rule):
+                raise ConfigError(content_rule_text(i, rule, problem))
 
     def _validate_udp_peer(self) -> None:
         """A UDP mapping's reply address and peer timeout (an edit's rules: a stored
@@ -3010,9 +3197,9 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 
 # The first path segments of the UI's own pages: a public URL's path can't start with one,
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
-RESERVED_PATHS = frozenset({"api", "auth", "can", "favicon.ico", "fleet", "healthz", "lang",
-                            "licenses", "login", "logout", "metrics", "settings", "setup",
-                            "static"})
+RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
+                            "fleet", "healthz", "history", "lang", "licenses", "login",
+                            "logout", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -3399,9 +3586,22 @@ NOTIFY_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "lin
                  "unit_offline", "unit_back", "cert_expiring", "clock_step", "safe_values",
                  "can_alert", "can_alert_cleared",
                  # a new release (ser2netweb/updates/), this node updated, an update that failed
-                 "update_available", "update_installed", "update_failed")
+                 "update_available", "update_installed", "update_failed",
+                 # a line's traffic history (3.6.0): not written, a gap, its chain broken
+                 "history_paused", "history_gap", "history_broken",
+                 # its archive destinations (#197): one that fails, a line about to drop
+                 # data a destination has not got yet
+                 "archive_failing", "archive_behind",
+                 # a mapping's content rule matched its traffic, or was switched off because
+                 # its regular expression took too long (ser2netweb/contentwatch.py)
+                 "content_match", "content_rule_off",
+                 # a two-step reset's power-on request failed: a board may be powered off
+                 # (ser2netweb/bootenv/power.py)
+                 "board_power_off")
 # (a saved events list is kept as it is: these are what a config without one gets)
-NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back")
+NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_lost", "link_back",
+                         # (a safety one: also sent where device_lost is ticked, notify.py)
+                         "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
 
@@ -3503,15 +3703,16 @@ _UPDATE_NODE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
 _HHMM = re.compile(r"([01]?\d|2[0-3]):([0-5]\d)")
 
 
-def update_folder_problem(path: Any) -> Optional[str]:
-    """Why `path` can't be an update folder (None when it can): an absolute path of this
-    system (a Windows share \\\\server\\share\\... too), without control characters."""
+def update_folder_problem(path: Any, windows: bool = os.name == "nt") -> Optional[str]:
+    """Why `path` can't be an update folder (None when it can): a full path of this system
+    (full_path; on Windows a drive's or a share's, \\\\server\\share\\... too, the same on
+    every Python), without control characters."""
     if not isinstance(path, str) or not path.strip():
         return _("An update folder needs a path.")
     path = path.strip()
     if len(path) > UPDATE_PATH_MAX or any(ord(c) < 32 for c in path):
         return _("The update folder {0} is not a usable path.").format(_shown(path))
-    if not (os.path.isabs(path) or ntpath.isabs(path) or posixpath.isabs(path)):
+    if not full_path(path, windows):
         return _("The update folder {0} is not an absolute path.").format(_shown(path))
     return None
 
@@ -3654,6 +3855,12 @@ class UpdateSettings:
     # (3.5.0; a release before it notes them as unknown and leaves them out when it saves)
     ring: str = "main"
     ring_wait_days: int = 0
+    # folder sources of another system (elsewhere_folder: a config.json copied over from
+    # Windows, say): not used here, written back to config.json as they were, each at its
+    # place in the list (elsewhere_at: its index there; none: after the others), so a
+    # config copied back or read by another release keeps them, in their order
+    elsewhere: list[dict[str, str]] = field(default_factory=list)
+    elsewhere_at: list[int] = field(default_factory=list)
 
     @property
     def active(self) -> bool:
@@ -3676,7 +3883,8 @@ class UpdateSettings:
         d = dict(d)
         raw_sources, raw_window = d.get("sources"), d.get("window")
         u = UpdateSettings(**_read_fields(UpdateSettings, d, notes, path,
-                                          skip=("sources", "window")))
+                                          skip=("sources", "window", "elsewhere",
+                                                "elsewhere_at")))
         mode = u.mode.strip().lower()
         if mode not in UPDATE_MODES:
             said.append(f"{path}mode {_shown(u.mode)} is not one of {_choices(UPDATE_MODES)}: "
@@ -3691,7 +3899,8 @@ class UpdateSettings:
                         f"hours: {used} is used")
             u.check_every_h = used
         if "sources" in d:
-            u.sources = _update_sources(raw_sources, path, notes, said)
+            u.sources = _update_sources(raw_sources, path, notes, said, u.elsewhere,
+                                        u.elsewhere_at)
         if "window" in d:
             u.window = _update_window(raw_window, path, notes, said)
         ring = u.ring.strip().lower()
@@ -3710,7 +3919,7 @@ class UpdateSettings:
         return u
 
     def to_dict(self) -> dict[str, Any]:
-        return {"mode": self.mode, "sources": [s.to_dict() for s in self.sources],
+        return {"mode": self.mode, "sources": self.written_sources(),
                 "check_every_h": self.check_every_h, "window": asdict(self.window),
                 "require_github_match": self.require_github_match,
                 "allow_peer_install": self.allow_peer_install,
@@ -3718,6 +3927,15 @@ class UpdateSettings:
                 **({"ring": self.ring} if self.ring != "main" else {}),
                 **({"ring_wait_days": self.ring_wait_days} if self.ring_wait_days != 0
                    else {})}
+
+    def written_sources(self) -> list[dict[str, str]]:
+        """updates.sources as config.json gets it: the sources, and another system's
+        folders (elsewhere) back at their places."""
+        out: list[dict[str, str]] = [s.to_dict() for s in self.sources]
+        for i, entry in enumerate(self.elsewhere):
+            at = self.elsewhere_at[i] if i < len(self.elsewhere_at) else len(out)
+            out.insert(min(max(at, 0), len(out)), dict(entry))
+        return out
 
     def validate(self) -> None:
         if self.mode not in UPDATE_MODES:
@@ -3754,11 +3972,15 @@ class UpdateSettings:
         self.window.validate()
 
 
-def _update_sources(raw: Any, path: str, notes: list[FieldNote],
-                    said: list[str]) -> list[UpdateSource]:
+def _update_sources(raw: Any, path: str, notes: list[FieldNote], said: list[str],
+                    elsewhere: Optional[list[dict[str, str]]] = None,
+                    elsewhere_at: Optional[list[int]] = None) -> list[UpdateSource]:
     """updates.sources from config.json: the usable entries, in order; a note for each one
-    left out. Unreadable as a whole: none (nothing is contacted then; Settings -> Updates
-    says so), never GitHub in its place."""
+    left out. A folder of another system (elsewhere_folder) goes to `elsewhere` instead:
+    not used, but kept in config.json. Unreadable as a whole: none (nothing is contacted
+    then; Settings -> Updates says so), never GitHub in its place."""
+    elsewhere = [] if elsewhere is None else elsewhere
+    elsewhere_at = [] if elsewhere_at is None else elsewhere_at
     where = f"{path}sources"
     if isinstance(raw, (str, dict)):
         raw = [raw]
@@ -3788,6 +4010,13 @@ def _update_sources(raw: Any, path: str, notes: list[FieldNote],
                                               else ""} if own else {}))
         with i18n.english():  # (the log's language)
             problem = source.problem()
+        if problem and kind == "folder" and elsewhere_folder(source.path):
+            if source.to_dict() not in elsewhere and len(elsewhere) < UPDATE_SOURCES_MAX:
+                elsewhere_at.append(len(out) + len(elsewhere))   # (its place as written)
+                elsewhere.append(source.to_dict())
+            said.append(f"{at}: {problem.rstrip('.')} on this computer: not used, kept in "
+                        "config.json (a folder of another system)")
+            continue
         if problem:
             said.append(f"{at}: {problem.rstrip('.')}: left out")
             continue
@@ -4019,6 +4248,394 @@ class FleetSettings:
         return next((n for n in self.nodes if n.id == node_id), None)
 
 
+# ---------------------------------------------------------------------------
+# Traffic history (ser2netweb/history/): what every mapping and CAN bus keeps of its
+# sessions, events and traffic, up to a size per line
+# ---------------------------------------------------------------------------
+HISTORY_MB_DEFAULT = 100
+HISTORY_MB_MAX = 100000
+
+
+def history_key_kind(key: Any) -> Optional[tuple[str, str]]:
+    """("mapping" | "can", the id) of a traffic history line key ("m-<mapping id>",
+    "c-<CAN bus id>"), None for anything else."""
+    if isinstance(key, str) and key[:2] in ("m-", "c-") and valid_mapping_id(key[2:]):
+        return ("mapping" if key[0] == "m" else "can"), key[2:]
+    return None
+
+
+def history_mb(value: Any) -> int:
+    """A traffic history size in MB as an edit gives it: a whole number from 1 to
+    HISTORY_MB_MAX (also as text). Raises ConfigError."""
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= HISTORY_MB_MAX:
+        raise ConfigError(_("The traffic history size is a whole number of MB from {0} to "
+                            "{1}.").format(1, HISTORY_MB_MAX))
+    return value
+
+
+def history_line_entry(value: Any) -> dict[str, Any]:
+    """A line's traffic history setting as an edit gives it: {} (the default size),
+    {"mb": N} (its own size) or {"off": true} (none kept); {"off": false} reads as {}.
+    Raises ConfigError."""
+    if not isinstance(value, dict) or set(value) - {"mb", "off"} or (
+            "off" in value and not isinstance(value["off"], bool)) or (
+            value.get("off") is True and "mb" in value):
+        raise ConfigError(_("A line's traffic history setting has a size (mb), or off, or "
+                            "neither for the default size."))
+    if value.get("off") is True:
+        return {"off": True}
+    if "mb" in value:
+        return {"mb": history_mb(value["mb"])}
+    return {}
+
+
+# The archive destinations of the traffic history (#197, ser2netweb/history/archive/): where
+# each line's history is sent, file after file, and the configuration backups (encrypted)
+ARCHIVE_PROTOCOLS = ("folder", "sftp", "ftps", "ftp", "smb", "webdav", "s3")
+ARCHIVE_SCHEDULES = ("hourly", "daily", "segment")
+# the formats a destination writes (history/export.FORMATS that hold the traffic):
+# serial / network lines, and CAN buses
+ARCHIVE_FORMATS = ("text", "csv", "jsonl", "pcapng", "raw")
+ARCHIVE_CAN_FORMATS = ("candump", "asc", "trc", "blf", "text", "csv", "jsonl", "pcapng", "raw")
+ARCHIVE_DESTINATIONS_MAX = 20
+ARCHIVE_NAME_MAX = 64
+ARCHIVE_FIELD_MAX = 500           # host, user name, folder, URL, ...
+ARCHIVE_SECRET_MAX = 16384        # a password, a private key (PEM), a secret key
+# the destination's secrets (in its `credentials`): never shown, answered back or logged
+ARCHIVE_SECRETS = ("password", "ssh_key", "ssh_key_passphrase", "secret_key")
+_ARCHIVE_HOST_KEY = re.compile(r"(ssh-ed25519|ssh-ed448|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)"
+                               r"|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)"
+                               r" [A-Za-z0-9+/]+={0,3}")
+_S3_BUCKET = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_S3_REGION = re.compile(r"[a-z0-9-]{1,40}")
+
+
+@dataclass
+class ArchiveDestination:
+    """One archive destination (Settings -> Traffic history -> Archive destinations):
+
+    protocol   folder | sftp | ftps | ftp | smb | webdav | s3 (protocols.PROTOCOLS)
+    host, port the server (sftp, ftp(s), smb; port 0: the protocol's own)
+    url        webdav: the WebDAV folder's https:// address; s3: the endpoint
+               (https://s3.eu-central-1.amazonaws.com, a MinIO server's address)
+    username   the account (s3: the access key id)
+    folder     folder: this computer's folder (a mounted share, a UNC path); sftp, ftp(s),
+               webdav: the remote folder; smb: share/folder; s3: the key prefix
+    bucket, region, s3_addressing ("path" | "virtual")   s3
+    host_key   sftp: the server's host key an admin confirmed ("ssh-ed25519 AAAA...")
+    ca_file    ftps, webdav, s3: a CA certificate file of this computer for a private CA
+    plain_trusted   "I trust this network": plain FTP, unencrypted SMB, an http:// URL
+    service_account folder on Windows: a path that is no drive's (\\\\server\\share, \\\\?\\UNC\\…)
+                    is allowed only with it ticked: Windows signs in there as this
+                    computer's service account
+    credentials     {password, ssh_key, ssh_key_passphrase, secret_key}: secrets, never
+                    shown or answered back (REDACTED), never logged
+    format, can_format   the file format of serial / network lines and of CAN buses
+    gzip, lines ([] all, else these line keys), schedule (hourly | daily | segment),
+    template (template.py), backups (the configuration backups too, encrypted with the
+    admin's passphrase: ArchiveSettings.backup_secret), enabled."""
+    id: str = ""
+    name: str = ""
+    protocol: str = "folder"
+    enabled: bool = True
+    host: str = ""
+    port: int = 0
+    url: str = ""
+    username: str = ""
+    folder: str = ""
+    bucket: str = ""
+    region: str = ""
+    s3_addressing: str = "path"
+    host_key: str = ""
+    ca_file: str = ""
+    plain_trusted: bool = False
+    service_account: bool = False
+    credentials: dict[str, str] = field(default_factory=dict)
+    format: str = "text"
+    can_format: str = "candump"
+    gzip: bool = True
+    lines: list[str] = field(default_factory=list)
+    schedule: str = "hourly"
+    template: str = ""
+    backups: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.template:
+            from .history.archive import template as _template
+            self.template = _template.DEFAULT
+
+    def secret(self, name: str) -> str:
+        value = (self.credentials or {}).get(name)
+        return value if isinstance(value, str) else ""
+
+    def problem(self) -> Optional[str]:
+        """Why this destination can't be kept (None when it can), in the page's language."""
+        from .history.archive import template as _template
+
+        if not _FLEET_ID.fullmatch(self.id or ""):
+            return _("An archive destination needs an ID of 16 hex digits.")
+        name = self.name if isinstance(self.name, str) else ""
+        if not name.strip() or len(name) > ARCHIVE_NAME_MAX or any(
+                ord(c) < 32 or ord(c) == 127 for c in name):
+            return _("A destination’s name is 1 to {0} characters, no control "
+                     "characters.").format(ARCHIVE_NAME_MAX)
+        if self.protocol not in ARCHIVE_PROTOCOLS:
+            return _("{0} is not a kind of archive destination (one of {1}).").format(
+                self.protocol, ", ".join(ARCHIVE_PROTOCOLS))
+        for key in ("host", "url", "username", "folder", "bucket", "region", "ca_file",
+                    "host_key", "template"):
+            value = getattr(self, key)
+            if not isinstance(value, str) or len(value) > ARCHIVE_FIELD_MAX or any(
+                    ord(c) < 32 or ord(c) == 127 for c in value):
+                return _("{0}: text of at most {1} characters, no control characters.").format(
+                    key, ARCHIVE_FIELD_MAX)
+        for flag in ("enabled", "plain_trusted", "gzip", "backups", "service_account"):
+            if not isinstance(getattr(self, flag), bool):
+                return _("{0}: use true or false (JSON booleans), not a string.").format(flag)
+        if isinstance(self.port, bool) or not isinstance(self.port, int) or not \
+                0 <= self.port <= 65535:
+            return _("The port is a number from 1 to 65535 (0: the protocol’s own).")
+        if not isinstance(self.credentials, dict) or any(
+                k not in ARCHIVE_SECRETS or not isinstance(v, str) or len(v) > ARCHIVE_SECRET_MAX
+                for k, v in self.credentials.items()):
+            return _("The credentials are a password, a private key and its passphrase, or a "
+                     "secret key, each as text.")
+        p = self.protocol
+        if p == "folder" and (problem := archive_folder_problem(self.folder.strip(),
+                                                                self.service_account)):
+            return problem
+        if p in ("sftp", "ftps", "ftp", "smb"):
+            host = self.host.strip()
+            if not host or any(c in host for c in " /\\@") or len(host) > 253:
+                return _("The server’s host name or IP address is missing.")
+        if p == "smb" and not self.folder.replace("\\", "/").strip("/"):
+            return _("SMB needs the share (and a folder in it), as share/folder.")
+        if p == "smb" and (not self.username.strip() or not self.secret("password")):
+            return _("SMB needs a user name and a password (never this computer’s own "
+                     "sign-in).")
+        if p in ("webdav", "s3"):
+            u = urllib.parse.urlsplit(self.url.strip())
+            if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment \
+                    or u.username or u.password:
+                return _("The address is an https:// URL (user name and password go in their "
+                         "own fields).")
+            if u.scheme == "http" and not self.plain_trusted:
+                return _("An http:// address sends the password and the files in clear: use "
+                         "https://, or tick “I trust this network”.")
+        if p == "s3":
+            if not _S3_BUCKET.fullmatch(self.bucket) or ".." in self.bucket:
+                return _("The bucket name is 3 to 63 lower-case letters, digits, dots and "
+                         "hyphens.")
+            if self.region and not _S3_REGION.fullmatch(self.region):
+                return _("The region is a name such as eu-central-1 (blank: us-east-1).")
+            if self.s3_addressing not in ("path", "virtual"):
+                return _("S3 addressing is path or virtual.")
+            if not self.username.strip() or not self.secret("secret_key"):
+                return _("S3 needs an access key and its secret key.")
+        if p == "ftp" and not self.plain_trusted:
+            return _("Plain FTP sends the password and the files in clear: tick “I trust "
+                     "this network”, or use FTPS or SFTP.")
+        if p == "sftp" and self.host_key and not _ARCHIVE_HOST_KEY.fullmatch(self.host_key):
+            return _("The SSH host key is not one (as “ssh-ed25519 AAAA…”).")
+        if self.format not in ARCHIVE_FORMATS:
+            return _("{0} is not a format for serial and network lines (one of {1}).").format(
+                self.format, ", ".join(ARCHIVE_FORMATS))
+        if self.can_format not in ARCHIVE_CAN_FORMATS:
+            return _("{0} is not a format for CAN buses (one of {1}).").format(
+                self.can_format, ", ".join(ARCHIVE_CAN_FORMATS))
+        if self.schedule not in ARCHIVE_SCHEDULES:
+            return _("The schedule is hourly, daily or when a segment closes.")
+        if not isinstance(self.lines, list) or any(history_key_kind(k) is None for k in self.lines):
+            return _("The lines are all, or a list of line keys (m-… for a mapping, c-… for "
+                     "a CAN bus).")
+        if problem := _template.problem(self.template):
+            return problem
+        return None
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["credentials"] = {k: v for k, v in sorted(self.credentials.items()) if v}
+        return d
+
+
+@dataclass
+class ArchiveSettings:
+    """history.archive: the destinations, and backup_secret: the public key the admin's
+    backup passphrase gives, with its scrypt salt and parameters (archive/crypto.py; it
+    decrypts nothing; {} while none is set, and no destination receives the configuration
+    backups then). The destinations' credentials are secrets."""
+    destinations: list[ArchiveDestination] = field(default_factory=list)
+    backup_secret: dict[str, Any] = field(default_factory=dict)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "ArchiveSettings":
+        """The section as config.json has it: a destination that can't be used is left out,
+        with a note (in `said`, English, for the log)."""
+        from .history.archive import crypto as _crypto
+
+        said = [] if said is None else said
+        out = ArchiveSettings()
+        if d is None:
+            return out
+        if not isinstance(d, dict):
+            said.append(f"history.archive {_shown(d)} is not an object: no archive destination "
+                        "is used")
+            return out
+        secret = d.get("backup_secret") or {}
+        if secret and _crypto.secret_problem(secret):
+            said.append("history.archive.backup_secret is not a backup key: no configuration "
+                        "backup is sent until an admin sets the backup passphrase again")
+        elif secret:
+            out.backup_secret = dict(secret)
+        raw = d.get("destinations", [])
+        if not isinstance(raw, list):
+            said.append(f"history.archive.destinations {_shown(raw)} is not a list: no archive "
+                        "destination is used")
+            raw = []
+        for i, item in enumerate(raw):
+            at = f"history.archive.destinations[{i}]"
+            if not isinstance(item, dict):
+                said.append(f"{at} {_shown(item)} is not an object: left out")
+                continue
+            dest = ArchiveDestination()
+            for f in dataclasses.fields(ArchiveDestination):
+                if f.name in item:
+                    setattr(dest, f.name, item[f.name])
+            dest.id = str(dest.id or "").strip().lower()
+            if not _FLEET_ID.fullmatch(dest.id) or any(x.id == dest.id for x in out.destinations):
+                dest.id = new_api_token_id()
+            if isinstance(dest.credentials, dict):
+                dest.credentials = {k: v for k, v in dest.credentials.items()
+                                    if isinstance(v, str) and v}
+            if dest.backups is True and not out.backup_secret:
+                dest.backups = False
+                said.append(f"{at}: the configuration backups need the backup passphrase: "
+                            "not sent")
+            with i18n.english():
+                problem = dest.problem()
+            if problem:
+                said.append(f"{at} ({_shown(dest.name)}): {problem} It was left out")
+                continue
+            if len(out.destinations) >= ARCHIVE_DESTINATIONS_MAX:
+                said.append(f"history.archive: more than {ARCHIVE_DESTINATIONS_MAX} "
+                            "destinations: the rest were left out")
+                break
+            out.destinations.append(dest)
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"destinations": [d.to_dict() for d in self.destinations]}
+        if self.backup_secret:
+            out["backup_secret"] = dict(self.backup_secret)
+        return out
+
+    def get(self, dest_id: str) -> Optional[ArchiveDestination]:
+        return next((d for d in self.destinations if d.id == dest_id), None)
+
+    def empty(self) -> bool:
+        return not self.destinations and not self.backup_secret
+
+
+
+@dataclass
+class HistorySettings:
+    """The `history` section (3.6.0): the traffic history of the mappings and CAN buses
+    (ser2netweb/history/). Every line keeps up to default_mb MB unless `lines` has an entry
+    for its key ("m-<mapping id>" / "c-<CAN bus id>"): {"mb": N} (its own size) or
+    {"off": true} (none kept; what it has stays). Changed by admins only (Settings ->
+    Traffic history, a line's History tab; never in the mapping form or its REST PATCH,
+    where an operator could lower it), written to config.json at once (not a live change,
+    ser2netweb/live.py), and only when it differs from the default (100 MB for every line).
+    A release before 3.6.0 notes the section as an unknown key, does not use it and leaves
+    it out when it saves config.json (the newest backup keeps it)."""
+    default_mb: int = HISTORY_MB_DEFAULT
+    lines: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # the archive destinations (#197; written only when there are any)
+    archive: ArchiveSettings = field(default_factory=ArchiveSettings)
+
+    @staticmethod
+    def from_dict(d: Any, said: Optional[list[str]] = None) -> "HistorySettings":
+        """The section as config.json has it: a size outside 1..HISTORY_MB_MAX is brought
+        into it, an entry that can't be used is left out (the line keeps the default
+        size), each with a note (in `said`, English, for the log)."""
+        said = [] if said is None else said
+        out = HistorySettings()
+        if d is None:
+            return out
+        if not isinstance(d, dict):
+            said.append(f"history {_shown(d)} is not an object: every line keeps "
+                        f"{HISTORY_MB_DEFAULT} MB of traffic history")
+            return out
+
+        def clamped(raw: Any, what: str, default: int) -> int:
+            try:
+                return history_mb(raw)
+            except ConfigError:
+                pass
+            number = raw if isinstance(raw, (int, float)) and not isinstance(raw, bool) and \
+                not (isinstance(raw, float) and not math.isfinite(raw)) else None
+            # (NaN, Infinity, 1e400: the default; a whole number of any size is clamped)
+            mb = default if number is None else min(max(int(number), 1), HISTORY_MB_MAX)
+            said.append(f"{what} {_shown(raw)} is not 1..{HISTORY_MB_MAX} MB: {mb} is used")
+            return mb
+
+        if "default_mb" in d:
+            out.default_mb = clamped(d["default_mb"], "history.default_mb", HISTORY_MB_DEFAULT)
+        if "archive" in d:
+            out.archive = ArchiveSettings.from_dict(d["archive"], said)
+        for k in sorted(set(d) - {"default_mb", "lines", "archive"}):
+            said.append(f"history.{k}: not a setting of this version: left out")
+        lines = d.get("lines", {})
+        if not isinstance(lines, dict):
+            said.append(f"history.lines {_shown(lines)} is not an object: every line keeps "
+                        "the default size")
+            lines = {}
+        for key, entry in lines.items():
+            at = f"history.lines.{key}"
+            if history_key_kind(key) is None:
+                said.append(f"history.lines: {_shown(key)} is not the key of a mapping or a "
+                            "CAN bus (m-<id>, c-<id>): left out")
+                continue
+            try:
+                value = history_line_entry(entry)
+            except ConfigError:
+                if isinstance(entry, dict) and set(entry) == {"mb"}:
+                    value = {"mb": clamped(entry["mb"], f"{at}.mb", out.default_mb)}
+                else:
+                    said.append(f"{at} {_shown(entry)} is not a size (mb) or off alone: the "
+                                "default size is used")
+                    continue
+            if value:
+                out.lines[key] = value
+        return out
+
+    def to_dict(self) -> dict[str, Any]:
+        out = {"default_mb": self.default_mb,
+               "lines": {k: dict(v) for k, v in sorted(self.lines.items())}}
+        if not self.archive.empty():
+            out["archive"] = self.archive.to_dict()
+        return out
+
+    def validate(self) -> None:
+        history_mb(self.default_mb)
+        for key, entry in self.lines.items():
+            if history_key_kind(key) is None:
+                raise ConfigError(_("{0} is not the traffic history key of a mapping or a CAN "
+                                    "bus.").format(key))
+            if not entry or history_line_entry(entry) != entry:
+                raise ConfigError(_("A line's traffic history setting has a size (mb), or "
+                                    "off, or neither for the default size."))
+
+    def limit_mb(self, key: str) -> Optional[int]:
+        """The MB the line `key` keeps, None when its history is off."""
+        entry = self.lines.get(key) or {}
+        if entry.get("off") is True:
+            return None
+        return int(entry.get("mb") or self.default_mb)
+
+
 class AccountNameError(ValueError):
     """An LDAP/OIDC sign-in can't have an account under its name (upsert_external_user).
     The text says why, for the log."""
@@ -4176,19 +4793,60 @@ class PersonalToken(ApiToken):
 
 # the scopes of a REST API token made for another node's Fleet updates page (3.5.0):
 # "fleet-monitor" reads what the page shows, "fleet-update" also checks, approves and
-# installs updates; nothing else (web/auth.py, SCOPE_ROUTES)
-API_TOKEN_SCOPES = ("fleet-monitor", "fleet-update")
+# installs updates; for a collector of the traffic history (3.6.0): "history-read" reads
+# every line's history, its traffic too; nothing else (web/auth.py, SCOPE_ROUTES); and
+# (3.6.0) "bootenv-apply": the bootloader environment's calls only, as an admin applies
+# (web/routes/bootenv.py). FLEET_SCOPES: the scopes 3.5 knows: a token's legacy `scope`
+# (scoped_token_dict) is one of them when it has one, so a 3.5 node reads the token with
+# no more than it has (3.6.0: several scopes)
+FLEET_SCOPES = ("fleet-monitor", "fleet-update")
+API_TOKEN_SCOPES = (*FLEET_SCOPES, "history-read", "bootenv-apply")
+
+
+def normalize_scopes(scopes: Iterable[str]) -> tuple[str, ...]:
+    """A token's scopes as kept: the known ones (API_TOKEN_SCOPES), once each, in that
+    order; "fleet-update" holds everything "fleet-monitor" reaches, so with both only
+    "fleet-update" is kept."""
+    given = {s for s in scopes if isinstance(s, str)}
+    if "fleet-update" in given:
+        given.discard("fleet-monitor")
+    return tuple(s for s in API_TOKEN_SCOPES if s in given)
+
+
+def legacy_scope(scopes: Iterable[str]) -> str:
+    """The single scope config.json's `scope` keeps for a release before 3.6.0, which
+    reads only that: the narrowest fleet scope the token has (fleet-monitor before
+    fleet-update), so a 3.5 node gives it no more than it has; for a token without a
+    fleet scope its first scope, which 3.5 does not know - it then ignores the token
+    (never gives it more)."""
+    scopes = list(scopes)
+    for s in FLEET_SCOPES:
+        if s in scopes:
+            return s
+    return scopes[0] if scopes else ""
 
 
 @dataclass
 class ScopedToken(ApiToken):
-    """A REST API token that reaches only the routes of its `scope` (API_TOKEN_SCOPES;
-    auth.SCOPE_ROUTES), whatever its role says: made in Settings -> API tokens or by
-    POST /api/v1/fleet/enroll, for the Fleet updates page of another node. Its role is
-    "viewer" (the least: no code that looks at the role alone gives it more). Kept in
-    config.json's scoped_api_tokens, which a release before 3.5.0 drops: the token then
-    stops working there (it never acts beyond its scope)."""
+    """A REST API token that reaches only the routes of its scopes (API_TOKEN_SCOPES;
+    auth.SCOPE_ROUTES: the routes of any of them), whatever its role says: made in
+    Settings -> API tokens or by POST /api/v1/fleet/enroll, for the Fleet updates page of
+    another node or a collector of the traffic history. Its role is "viewer" (the least:
+    no code that looks at the role alone gives it more). `scopes` (3.6.0) are all of
+    them; `scope` is the one a release before 3.6.0 reads (legacy_scope), set from
+    `scopes` - a token made with `scope` alone has that one (set_scopes changes them).
+    Kept in config.json's scoped_api_tokens, which a release before 3.5.0 drops: the
+    token then stops working there (it never acts beyond its scopes)."""
     scope: str = "fleet-monitor"
+    scopes: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        self.set_scopes(self.scopes or ((self.scope,) if self.scope else ()))
+
+    def set_scopes(self, scopes: Iterable[str]) -> None:
+        """Its scopes (normalize_scopes), and `scope` from them."""
+        self.scopes = normalize_scopes(scopes)
+        self.scope = legacy_scope(self.scopes)
 
 
 def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], list[str]]:
@@ -4204,9 +4862,10 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
     notes: list[str] = []
     for i, item in enumerate(raw, 1):
         digest = item.get("sha256") if isinstance(item, dict) else None
-        scope = item.get("scope") if isinstance(item, dict) else None
+        # (3.6.0: "scopes", all of them, read before "scope", the one older releases read)
+        scopes = _token_scopes(item, i, notes) if isinstance(item, dict) else ()
         if not (isinstance(digest, str) and _SHA256_HEX.fullmatch(digest.strip().lower())
-                and scope in API_TOKEN_SCOPES):
+                and scopes):
             notes.append(f"REST API: scoped_api_tokens entry #{i} is not a token with a "
                          f"scope ({', '.join(API_TOKEN_SCOPES)}), so it was ignored: that "
                          "token no longer works")
@@ -4226,13 +4885,59 @@ def _scoped_tokens(raw: Any, taken: list[ApiToken]) -> tuple[list[ScopedToken], 
             name = new_name
         tokens.append(ScopedToken(id=tid, name=name, sha256=digest.strip().lower(),
                                   role="viewer", created=_epoch(item.get("created")),
-                                  expires=_epoch(item.get("expires")), scope=scope))
+                                  expires=_epoch(item.get("expires")), scopes=scopes))
     return tokens, notes
 
 
+def _token_scopes(item: dict, i: int, notes: list[str]) -> tuple[str, ...]:
+    """The scopes of a scoped_api_tokens entry: its "scopes" (3.6.0) when it has that key -
+    the ones this release knows, a note for the others (the token keeps only the known
+    ones) - else its "scope" (3.5.0); () when that leaves none (the token is ignored)."""
+    if "scopes" not in item:
+        scope = item.get("scope")
+        return (scope,) if isinstance(scope, str) and scope in API_TOKEN_SCOPES else ()
+    raw = item.get("scopes")
+    if not isinstance(raw, list) or not all(isinstance(s, str) for s in raw):
+        return ()
+    unknown = [s for s in raw if s not in API_TOKEN_SCOPES]
+    known = normalize_scopes(raw)
+    if unknown and known:
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has scopes this release does "
+                     f"not know ({', '.join(repr(s[:40]) for s in unknown[:5])}): the token "
+                     "works with its other scopes only")
+    # "scope" is what 3.5 reads: one that says less than "scopes" (an entry edited by hand,
+    # as 3.5's docs describe) limits it - the token gets what both readings give it
+    legacy = item.get("scope")
+    if known and "scope" in item and not (isinstance(legacy, str)
+                                          and legacy in API_TOKEN_SCOPES):
+        # (one that is none - mistyped, empty, null - says nothing 3.5 would take: the
+        # token is not taken here either)
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has a scope that is none "
+                     f"({str(legacy)[:40]!r}) next to its scopes, so it was ignored")
+        return ()
+    if known and isinstance(legacy, str) and legacy in API_TOKEN_SCOPES \
+            and legacy != legacy_scope(known):
+        both = normalize_scopes(s if _scope_covers(legacy, s) else legacy
+                                for s in known if _scope_covers(legacy, s)
+                                or _scope_covers(s, legacy))
+        notes.append(f"REST API: scoped_api_tokens entry #{i} has the scope {legacy!r} and the "
+                     f"scopes {list(known)}, which say different things: it keeps what both "
+                     f"give it ({', '.join(both) or 'nothing: it is ignored'})")
+        known = both
+    return known
+
+
+def _scope_covers(a: str, b: str) -> bool:
+    """Does the scope `a` reach everything the scope `b` reaches?"""
+    return a == b or (a == "fleet-update" and b == "fleet-monitor")
+
+
 def scoped_token_dict(t: ScopedToken) -> dict[str, Any]:
-    """A scoped token as config.json keeps it (no role: the scope decides)."""
-    return {"id": t.id, "name": t.name, "sha256": t.sha256, "scope": t.scope,
+    """A scoped token as config.json keeps it (no role: the scopes decide): "scopes", all of
+    them (3.6.0), and "scope", the one a release before 3.6.0 reads (legacy_scope: a 3.5
+    node never gives the token more than it has)."""
+    return {"id": t.id, "name": t.name, "sha256": t.sha256,
+            "scope": legacy_scope(t.scopes), "scopes": list(t.scopes),
             "created": t.created, "expires": t.expires}
 
 
@@ -4496,6 +5201,14 @@ class AppConfig:
     updates: UpdateSettings = field(default_factory=UpdateSettings)
     # the remote nodes of the Fleet updates page (3.5.0; written only when there are any)
     fleet: FleetSettings = field(default_factory=FleetSettings)
+    # the traffic history's sizes (3.6.0; written only when they differ from the default)
+    history: HistorySettings = field(default_factory=HistorySettings)
+    # the console's saved commands and sequences: shared, per mapping, per account
+    # (3.6.0; ser2netweb/sequences/library.py; written only when it has some)
+    console_library: dict[str, Any] = field(default_factory=_library.empty)
+    # the bootloader environment profiles and the mappings' default environments (3.6.0;
+    # ser2netweb/bootenv/section.py; admins edit it; written only when it has some)
+    bootenv: dict[str, Any] = field(default_factory=_bootenv.empty)
     # Stable per-node identity for the LAN cluster (generated once, persisted).
     instance_id: str = field(default_factory=lambda: secrets.token_hex(8))
     defaults: dict[str, Any] = field(default_factory=dict)  # serial defaults
@@ -4529,9 +5242,10 @@ class AppConfig:
         notes: list[FieldNote] = []
         # read elsewhere: the sections, the values with their own rules, what is never stored
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
-               "scoped_api_tokens", "fleet", "session_timeout_s",
+               "scoped_api_tokens", "fleet", "history", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "updates", "mappings", "can_buses", "load_notes",
+               "console_library", "bootenv",
                "ids_created", "tolerated", "unknown_keys", "newer_writer")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
@@ -4554,8 +5268,13 @@ class AppConfig:
         pools, pool_notes = _pools(d.get("pools"))
         fleet_notes: list[str] = []
         fleet = FleetSettings.from_dict(d.get("fleet"), fleet_notes)
+        history_notes: list[str] = []
+        history = HistorySettings.from_dict(d.get("history"), history_notes)
         update_notes: list[str] = []
         updates = UpdateSettings.from_dict(d.get("updates"), notes, "updates.", update_notes)
+        library_notes: list[str] = []
+        console_library = _library.normalize(d.get("console_library"), library_notes)
+        bootenv = _bootenv.normalize(d.get("bootenv"), library_notes)
         cfg = AppConfig(
             admin_ui=admin_ui,
             api_token_role=token_role,
@@ -4573,6 +5292,9 @@ class AppConfig:
                                                          "notifications."),
             updates=updates,
             fleet=fleet,
+            history=history,
+            console_library=console_library,
+            bootenv=bootenv,
             mappings=[MappingConfig.from_dict(m) for m in _objects(d, "mappings")],
             **top,
         )
@@ -4648,6 +5370,8 @@ class AppConfig:
         cfg.load_notes += pool_notes
         cfg.load_notes += update_notes
         cfg.load_notes += fleet_notes
+        cfg.load_notes += history_notes
+        cfg.load_notes += library_notes
         if cfg.ldap.enabled and cfg.ldap.uses_tls and "tls_verify" not in (d.get("ldap") or {}):
             cfg.load_notes.append(
                 "LDAP: the directory server's certificate is now checked (LDAPS / StartTLS): "
@@ -4813,6 +5537,15 @@ class AppConfig:
             **({"updates": self.updates.to_dict()} if self.updates != UpdateSettings() else {}),
             # only when there are remote nodes (a release before 3.5.0 drops the key)
             **({"fleet": self.fleet.to_dict()} if self.fleet.nodes else {}),
+            # only when it is not the default (a release before 3.6.0 drops the key; every
+            # line keeps 100 MB of traffic history when there is none)
+            **({"history": self.history.to_dict()} if self.history != HistorySettings() else {}),
+            # only when it has something (a release before 3.6.0 drops the key, with the
+            # saved commands)
+            **({"console_library": raw} if (raw := _library.to_raw(self.console_library))
+               else {}),
+            # the same for the bootloader environment's profiles and defaults
+            **({"bootenv": raw_env} if (raw_env := _bootenv.to_raw(self.bootenv)) else {}),
             "instance_id": self.instance_id,
             "defaults": self.defaults,
             "mappings": [m.to_dict() for m in self.mappings],
@@ -5237,7 +5970,7 @@ class AppConfig:
     def _validate_scoped_tokens(self) -> None:
         names = {t.name.casefold() for t in self.api_tokens}
         for t in self.scoped_api_tokens:
-            if t.scope not in API_TOKEN_SCOPES:
+            if not t.scopes or any(s not in API_TOKEN_SCOPES for s in t.scopes):
                 raise ConfigError(_("The API token {0} has no scope of {1}.").format(
                     t.name, _choices(API_TOKEN_SCOPES)))
             if t.name.casefold() in names:
@@ -5260,7 +5993,7 @@ class AppConfig:
                self._validate_scoped_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
                            ("notifications", "notifications"), ("updates", "updates"),
-                           ("fleet", "fleet updates")):
+                           ("fleet", "fleet updates"), ("history", "traffic history")):
             section = getattr(self, key)
             yield key, label, functools.partial(asdict, section), section.validate
         for m in self.mappings:
@@ -5520,6 +6253,10 @@ BACKUPS_KEPT = 50
 # never the newest BACKUPS_MIN_KEPT: a clock far ahead must not take every way back
 BACKUPS_MIN_KEPT = 5
 _BACKUP_NAME = re.compile(r"^config-\d{8}T\d{6}Z(-\d+)?\.json$")
+# in backups/: who wrote each backup, by its name ({"user", "via", "ip", "what", "time"}),
+# noted when it is written (ConfigStore.authors; the change history, changes.py). A release
+# before 3.6.0 leaves it as it is (it lists only the names above).
+AUTHORS_FILE = "authors.json"
 
 
 def now() -> float:
@@ -5551,7 +6288,11 @@ class ConfigStore:
     keeps no backups (2.7) and drops what it doesn't know at its first save loses nothing.
     Identical content is not copied twice; the newest BACKUPS_KEPT are kept. Starting and
     stopping mappings takes no backup of its own (save(backup=False)), so it doesn't push
-    the backups of real changes out. A new name always sorts first, also when the clock
+    the backups of real changes out, and the newest keeps the time of the change that made
+    it. Who wrote each backup (the account, how: the web UI, the REST API, a cluster node,
+    the command line, ser2netweb itself) is noted next to it as it is written
+    (AUTHORS_FILE, authors(): the change history, changes.py). A new name always sorts
+    first, also when the clock
     went back (it then takes the newest name's time, with the next number). Backups are
     never read back on their own: restoring one is an explicit admin action (deleting
     config.json alone leaves them, and the next admin sees them in Settings). An admin can
@@ -5598,6 +6339,7 @@ class ConfigStore:
         self.backup_dir = os.path.join(directory, "backups")
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._authors_lock = threading.Lock()   # (saves run in worker threads)
         # where a backup that fails, or a clock behind the backups, is reported (AppState
         # sets its log; a save itself never fails because of a backup)
         self.log: Any = lambda _msg: None
@@ -5617,7 +6359,10 @@ class ConfigStore:
             config = AppConfig()
         else:
             text, seen = self.read_current()
-            config = AppConfig.from_dict(json.loads(text))
+            doc = json.loads(text)
+            filled = fill_missing_ids(doc)
+            config = AppConfig.from_dict(doc)
+            config.ids_created = config.ids_created or filled
             self.note_read(seen)
         config.load_notes.extend(self.notes)
         return config
@@ -5675,7 +6420,8 @@ class ConfigStore:
         mine.pop("written_by", None)
         return on_disk == mine
 
-    def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True) -> bool:
+    def save(self, config: AppConfig, *, validate: bool = True, backup: bool = True,
+             author: Optional[dict[str, Any]] = None) -> bool:
         """Atomically persist config to a single file (validates first: what start-up
         accepted while broken may stay as it was, see AppConfig.validate_for_save).
 
@@ -5685,9 +6431,15 @@ class ConfigStore:
         validate=False is for a change the caller checked itself and that must not
         fail on an unrelated setting (account recovery, ser2netweb/accounts.py; start-up right
         after tolerate_problems(), runtime.prepare_config).
-        backup=False: a change only of which mappings run (start / stop). It takes no backup
-        of its own: when the newest backup is the file it replaces, the new file takes its
-        place (as the newest backup, under a new name); otherwise it is kept as usual.
+        backup=False: a change only of which mappings run (start / stop), or of a timed
+        capture's end. It takes no backup of its own: when the newest backup is the file it
+        replaces and the new file differs from it only there (_only_run_state), the new
+        file takes its place (as the newest backup, under that one's time with the next
+        number, and its author); otherwise it is kept as usual (with `author`: something
+        else that was kept in memory only goes in too, under its own version).
+        author: who writes it ({"user", "via", "ip", "what"}), noted with the backup of what
+        is written (authors()); the replaced file of an edit made outside ser2netweb is noted
+        as via "file". None: nothing is noted.
         Returns whether the configuration config.json held before is kept in backups/
         (False: that backup could not be written; logged)."""
         still_accepted = config.validate_for_save() if validate else config.tolerated
@@ -5699,7 +6451,7 @@ class ConfigStore:
             current, current_seen = None, None  # first save: nothing to keep
         if current == data:  # config.json holds this already: nothing to write
             config.tolerated = still_accepted
-            self._add_backup(data)  # (newest already, unless backups/ was emptied)
+            self._add_backup(data, author=author)  # (newest already, unless backups/ was emptied)
             self._seen = current_seen
             return True
         # an edit made outside ser2netweb, which this save replaces (kept, and reported)
@@ -5707,10 +6459,15 @@ class ConfigStore:
                    and current_seen.digest != self._seen.digest)
         kept, replaces, kept_as = True, None, ""
         if current is not None:
-            if not backup and (newest := self._newest()) is not None and newest[1] == current:
+            if not backup and (newest := self._newest()) is not None and newest[1] == current \
+                    and _only_run_state(current, data):
                 replaces = newest[0]  # the newest backup is the file replaced: it goes
             else:
-                kept_as = self._add_backup(current)
+                edited = None
+                if outside and author is not None and current_seen is not None:
+                    edited = {"via": "file", "time": (current_seen.key[0] / 1e9
+                                                      if current_seen.key else 0.0)}
+                kept_as = self._add_backup(current, author=edited)
                 kept = bool(kept_as)
 
         fd, tmp = tempfile.mkstemp(dir=directory, prefix=".cfg.", suffix=".tmp")
@@ -5730,7 +6487,9 @@ class ConfigStore:
         # written: only now does a part this save fixed stop being accepted while broken
         config.tolerated = still_accepted
         _fsync_dir(directory)
-        if self._add_backup(data, prune=replaces is None) and replaces is not None:
+        if self._add_backup(data, prune=replaces is None, takes_place_of=replaces,
+                            author=author) \
+                and replaces is not None:
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(self.backup_dir, replaces))
         if outside and current_seen is not None:
@@ -5762,11 +6521,16 @@ class ConfigStore:
                 return None
         return None
 
-    def _add_backup(self, current: str, *, prune: bool = True) -> str:
+    def _add_backup(self, current: str, *, prune: bool = True,
+                    takes_place_of: Optional[str] = None,
+                    author: Optional[dict[str, Any]] = None) -> str:
         """Make `current` (a config.json's text) the newest backup, unless it is that
         already; its name when it is now, "" when not. Best effort: a failing backup is
         logged, and never stops the save itself. The name sorts first: when the clock is
-        behind the newest backup, the new one takes that one's time with the next number."""
+        behind the newest backup, the new one takes that one's time with the next number.
+        `takes_place_of`: the newest backup, which the new one replaces (save(backup=False)):
+        it takes that one's time with the next number, and its author. `author`: who wrote
+        it, noted for the new backup (authors(); "time" is added when it has none)."""
         try:
             os.makedirs(self.backup_dir, exist_ok=True)
             lock_down_dir(self.backup_dir)
@@ -5775,7 +6539,9 @@ class ConfigStore:
                 return newest[0]  # this version is already the newest backup
             clock = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now()))
             stamp = clock
-            if newest is not None and (top := _backup_order(newest[0])[0]) > clock:
+            if takes_place_of is not None and _backup_order(takes_place_of)[0]:
+                stamp = _backup_order(takes_place_of)[0]
+            elif newest is not None and (top := _backup_order(newest[0])[0]) > clock:
                 stamp = top
                 if not self._clock_noted:
                     self._clock_noted = True
@@ -5799,21 +6565,106 @@ class ConfigStore:
                 if old != name:  # (it sorts first; never the one just written)
                     with contextlib.suppress(OSError):
                         os.remove(os.path.join(self.backup_dir, old))
+            if takes_place_of is not None:   # (the same change: its author stays)
+                author = self.authors().get(takes_place_of)
+            if author is not None:
+                self._note_author(name, {**author, "time": author.get("time") or now()})
             return name
         except OSError as e:
             self.log(f"WARNING: could not keep a backup of config.json in {self.backup_dir}: "
                      f"{e}")
             return ""
 
-    def backup_current(self) -> str:
-        """Make config.json as it is on disk now the newest backup (before an update hands
-        over to another version); its name, "" when there is no config.json or the backup
-        could not be written (logged). Blocking."""
+    def backup_current(self, author: Optional[dict[str, Any]] = None,
+                       text: Optional[str] = None) -> str:
+        """Make config.json as it is on disk now (`text`: this text of it, which a reload
+        applied) the newest backup (before an update hands over to another version, after a
+        reload); its name, "" when there is no config.json or the backup could not be
+        written (logged). `author`: as save()'s. Blocking."""
+        if text is None:
+            try:
+                text, _seen = self.read_current()
+            except OSError:
+                return ""
+        return self._add_backup(text, author=author)
+
+    def _authors_path(self) -> str:
+        return os.path.join(self.backup_dir, AUTHORS_FILE)
+
+    def _read_authors(self) -> dict[str, dict[str, Any]]:
         try:
-            current, _seen = self.read_current()
-        except OSError:
-            return ""
-        return self._add_backup(current)
+            with open(self._authors_path(), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(doc, dict):
+            return {}
+        return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, dict)}
+
+    def authors(self) -> dict[str, dict[str, Any]]:
+        """Who wrote each backup there is ({"user", "via", "ip", "what", "time"}), by its
+        name; a backup written before 3.6.0, or by a call that names nobody, has none.
+        Blocking."""
+        names = set(self.backup_names())
+        return {k: v for k, v in self._read_authors().items() if k in names}
+
+    def _note_author(self, name: str, author: dict[str, Any]) -> None:
+        """Note who wrote backup `name` in AUTHORS_FILE, which keeps only the backups there
+        are (as bounded as they are). Best effort: logged when it can't be written."""
+        entry: dict[str, Any] = {k: author[k] for k in ("user", "via", "ip", "what", "time")
+                                 if k in author}
+        self._rewrite_authors(lambda kept: {**kept, name: entry}, f"backup {name}")
+
+    def _rewrite_authors(self, change: Any, what: str) -> int:
+        """AUTHORS_FILE with `change` applied ({name: author} -> {name: author}), keeping only
+        the backups there are; how many entries it took out. Written only when it differs.
+        Best effort: logged when it can't be written."""
+        with self._authors_lock:
+            try:
+                names = set(self.backup_names())
+                before = self._read_authors()
+                kept = {k: v for k, v in change(before).items() if k in names}
+                if kept == before:
+                    return 0
+                if kept:
+                    _replace_file(self.backup_dir, self._authors_path(),
+                                  json.dumps(kept, indent=1, ensure_ascii=False))
+                else:
+                    remove_when_free(self._authors_path())
+                return len(set(before) - set(kept))
+            except OSError as e:
+                self.log(f"WARNING: could not update who wrote the configuration backups "
+                         f"({what}) in {self._authors_path()}: {e}")
+                return 0
+
+    def remove_author(self, username: str) -> int:
+        """Take the notes of what the account named `username` wrote out of AUTHORS_FILE: as
+        itself, with one of its access tokens ("NAME (token:…)") or through another cluster
+        node ("cluster-peer:NODE/NAME"), in any letter case (an LDAP name is matched so: the
+        spelling typed at a sign-in is noted; an OIDC account that differs from another only
+        in letter case loses that one's notes too - more erased, never less); and the name
+        out of the requests the others' notes keep ("POST /settings/users/NAME/delete" -> ".../…/delete"). Returns
+        how many notes went. Blocking."""
+        name = username.casefold()
+
+        def mine(author: dict[str, Any]) -> bool:
+            user = str(author.get("user") or "").casefold()
+            return (user == name or user.startswith(f"{name} (")
+                    # (NODE has no "/": the user after the first one, which may have more)
+                    or (user.startswith("cluster-peer:") and user.partition("/")[2] == name))
+
+        def redacted(author: dict[str, Any]) -> dict[str, Any]:
+            what = str(author.get("what") or "")
+            method, _sp, path = what.partition(" ")
+            parts = path.split("/")
+            if not any(urllib.parse.unquote(p).casefold() == name for p in parts):
+                return author
+            path = "/".join("…" if urllib.parse.unquote(p).casefold() == name else p
+                            for p in parts)
+            return {**author, "what": f"{method} {path}"}
+        return self._rewrite_authors(
+            lambda kept: {k: redacted(v) for k, v in kept.items() if not mine(v)},
+            f"account {username}")
 
     def prune_backups(self, max_age_s: float, now: float) -> list[str]:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as
@@ -5830,6 +6681,8 @@ class ConfigStore:
                 with contextlib.suppress(OSError):
                     os.remove(os.path.join(self.backup_dir, name))
                     gone.append(name)
+        if gone:   # (who wrote them goes with them)
+            self._rewrite_authors(lambda kept: kept, "pruned backups")
         return gone
 
     def backup_names(self) -> list[str]:
@@ -5893,24 +6746,33 @@ class ConfigStore:
         return os.path.join(self.backup_dir, name)
 
     def delete_backup(self, name: str) -> None:
-        """Delete one backup (ConfigError for an unknown name)."""
+        """Delete one backup, and who wrote it (ConfigError for an unknown name)."""
         os.remove(self._known_backup(name))
+        self._rewrite_authors(lambda kept: kept, f"backup {name}")
 
     def delete_backups(self) -> int:
-        """Delete every backup; how many were deleted."""
+        """Delete every backup, and who wrote them (AUTHORS_FILE); how many were deleted."""
         gone = 0
         for name in self.backup_names():
             with contextlib.suppress(FileNotFoundError):
                 os.remove(os.path.join(self.backup_dir, name))
                 gone += 1
+        with self._authors_lock:
+            try:
+                remove_when_free(self._authors_path())
+            except FileNotFoundError:
+                pass
+            except OSError as e:   # (Windows: another handle has it open; the backups are gone)
+                self.log(f"WARNING: could not delete {self._authors_path()}: {e}")
         return gone
 
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
         account), rewriting each one atomically under its name with everything else as
-        it was: restoring those backups can't bring the account back. Returns how many
-        backups were changed."""
+        it was: restoring those backups can't bring the account back; and the notes of what
+        it wrote out of AUTHORS_FILE (remove_author). Returns how many backups were
+        changed."""
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
@@ -5922,6 +6784,7 @@ class ConfigStore:
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
                 _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
                 changed += 1
+        self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
         return changed
 
     def read_backup(self, name: str) -> str:
@@ -5929,6 +6792,80 @@ class ConfigStore:
         (only names this store generated are accepted: no path tricks)."""
         with open(self._known_backup(name), encoding="utf-8") as fh:
             return fh.read()
+
+
+def _item_identity(key: str, item: dict) -> str:
+    """What names a mapping (CAN bus) of a config.json that has no id, as fill_missing_ids
+    derives its id from: a mapping's kind, name, serial port(s) and network port; a CAN
+    bus's name and adapter (backend, channel, USB identity). Two items alike in all of these
+    would clash on their ports anyway; the order only tells such twins apart."""
+    def part(section: str, name: str) -> Any:
+        value = item.get(section)
+        return value.get(name) if isinstance(value, dict) else None
+    if key == "mappings":
+        what = [item.get("kind") or "net", item.get("name"), part("serial", "port"),
+                part("serial_b", "port"), part("network", "port")]
+    else:
+        what = [item.get("name"), part("adapter", "backend"), part("adapter", "channel"),
+                part("adapter", "match")]
+    return json.dumps([key, *what], sort_keys=True, default=str)
+
+
+def fill_missing_ids(doc: Any) -> bool:
+    """Give each mapping and CAN bus of a config.json's JSON (`doc`) that has no id one
+    derived from itself, in place (_item_identity: a mapping's kind, name, serial ports and
+    network port; a CAN bus's name and adapter), and among items alike in all of these from
+    their order. So every reading of a file names it alike (the start, a reload, a whole
+    backup restored, the change history reading a version), also after edits of other items
+    or settings; a change of one of those settings gives it another. Else from_dict makes a
+    random one each time. (A CAN bus's periodic frames and alert rules without an id get one
+    from their content: can/config.py.) Returns whether it gave any."""
+    if not isinstance(doc, dict):
+        return False
+    filled = False
+    for key in ("mappings", "can_buses"):
+        listed = doc.get(key)
+        items = [x for x in (listed if isinstance(listed, list) else ()) if isinstance(x, dict)]
+        # (an id of another type, even a list: from_dict derives one from it, _mapping_id_from)
+        taken = {x["id"] for x in items if isinstance(x.get("id"), str) and x["id"]}
+        seen: dict[str, int] = {}
+        for item in items:
+            if item.get("id"):
+                continue
+            identity = _item_identity(key, item)
+            n = seen.get(identity, 0)
+            while True:   # (the n-th alike; never an id another item has)
+                derived = hashlib.sha256(f"{identity}|{n}".encode()).hexdigest()[:12]
+                n += 1
+                if derived not in taken:
+                    break
+            seen[identity] = n
+            item["id"] = derived
+            taken.add(derived)
+            filled = True
+    return filled
+
+
+def _only_run_state(old: str, new: str) -> bool:
+    """Whether config.json text `new` differs from `old` only in what runs (a mapping's or
+    a CAN bus's `enabled`) or a timed capture's end (a mapping's options.trace_until):
+    what save(backup=False) may write under the newest backup's name and author."""
+    def strip(text: str) -> Any:
+        try:
+            doc = json.loads(text)
+        except ValueError:
+            return None
+        for key in ("mappings", "can_buses"):
+            items = doc.get(key) if isinstance(doc, dict) else None
+            for item in items if isinstance(items, list) else ():
+                if isinstance(item, dict):
+                    item.pop("enabled", None)
+                    opts = item.get("options")
+                    if isinstance(opts, dict):
+                        opts.pop("trace_until", None)
+        return doc
+    a = strip(old)
+    return a is not None and a == strip(new)
 
 
 def _backup_summary(path: str) -> dict[str, Any] | None:
@@ -6053,6 +6990,22 @@ def replace_when_free(src: str, dst: str,
         except PermissionError:
             if done is not None and done():
                 return
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
+
+
+def remove_when_free(path: str) -> None:
+    """os.remove(path), tried again while the file is in use (REPLACE_WAIT_S: Windows refuses
+    while a reader has it open); one that is gone already is fine."""
+    end = time.monotonic() + REPLACE_WAIT_S
+    while True:
+        try:
+            os.remove(path)
+            return
+        except FileNotFoundError:
+            return
+        except PermissionError:
             if time.monotonic() >= end:
                 raise
             time.sleep(0.05)

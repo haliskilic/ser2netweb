@@ -26,9 +26,17 @@ from . import auth, can_openapi, proxy
 from .starlette_compat import Route
 from .routes import can as can_routes
 from .routes import can_lend, ops
+from .routes import bootenv as bootenv_routes
+from .routes import console_seq as console_routes
+from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
+from .routes import replay as replay_routes
+from .routes import archive as archive_routes
+from .routes import history as history_routes
+from .routes import history_nodes as history_nodes_routes
 from .routes import rollout as rollout_routes
 from .routes import updates as updates_routes
+from .routes.common import acting_user
 from .routes.common import client_ip as _client_ip
 from .routes.mappings import snapshot_response
 from .routes.system import METRICS_TYPE, metrics_text
@@ -45,11 +53,15 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.9.0"
+API_VERSION = "1.10.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
-                "fleet")
+                "fleet", "history-replay", "traffic-history", "history-archive",
+                "history-fleet", "console-sequences", "change-history", "content-alerts",
+                "bootloader-env")
+# (features that are a preview: they work and are tested, and may still change)
+API_PREVIEW = ("bootloader-env",)
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -249,6 +261,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         try:
@@ -260,6 +273,7 @@ def build_api_routes(state: AppState) -> list[Route]:
                     raise ConfigError(conflict)
         except ConfigError as e:  # not saved: not created either
             return _not_saved(e)
+        await ops.record_change(state, mapping.id, "added", acting_user(request))
         await state.supervisor.apply_mapping(mapping)
         state.log(f"api: mapping created: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_create", f"{mapping.name} (live)",
@@ -292,6 +306,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             mapping.validate()
             mapping.validate_input()
             await _check_tls_files(mapping)
+            await ops.check_content_rules(mapping, stored)
         except _BAD_INPUT as e:  # ConfigError is a ValueError
             return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
         existing = None
@@ -316,6 +331,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         if not existing:
             return JSONResponse({"error": "not_found"}, status_code=404)
         same = existing.to_dict() == mapping.to_dict()
+        if not same:
+            await ops.record_change(state, mid, "changed", acting_user(request))
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping updated: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_update", f"{mapping.name} (live)",
@@ -346,6 +363,23 @@ def build_api_routes(state: AppState) -> list[Route]:
         body.pop("status", None)     # read-only fields
         body.pop("live_change", None)
         body.pop("saved", None)
+        # the probe of the new regular expressions before the lock (it may take seconds:
+        # every other change would wait); under it, a rule still untested means the mapping
+        # changed meanwhile (412: send it again)
+        tested: set[str] = set()
+        before = state.config.get_mapping(mid)
+        if before is not None:
+            try:
+                ahead = MappingConfig.from_dict({**merge_patch(before.to_dict(), body),
+                                                 "id": mid})
+            except _BAD_INPUT:
+                ahead = None   # (refused under the lock, with the reason)
+            if ahead is not None:
+                try:
+                    tested = await ops.check_content_rules(ahead, before)
+                except ConfigError as e:
+                    return JSONResponse({"error": "validation", "detail": str(e)},
+                                        status_code=400)
         try:
             async with state.edit_config():
                 existing = state.config.get_mapping(mid)
@@ -371,6 +405,8 @@ def build_api_routes(state: AppState) -> list[Route]:
                     await _check_tls_files(mapping)
                 except _BAD_INPUT as e:  # ConfigError is a ValueError
                     return JSONResponse({"error": "validation", "detail": str(e)}, status_code=400)
+                if ops.unprobed_rules(mapping, existing, tested):
+                    raise ops.StaleRevision(mid)
                 same = existing.to_dict() == mapping.to_dict()
                 if not same:
                     state.config.mappings[state.config.mappings.index(existing)] = mapping
@@ -382,6 +418,8 @@ def build_api_routes(state: AppState) -> list[Route]:
             return _not_saved(e)
         except ops.StaleRevision:
             return JSONResponse(_STALE, status_code=412)
+        if not same:
+            await ops.record_change(state, mid, "changed", acting_user(request))
         _ok, _msg, restarted = await state.supervisor.ensure_running(existing if same else mapping)
         state.log(f"api: mapping patched: {mapping.name}")
         state.audit(_client_ip(request), "api_mapping_patch", f"{mapping.name} (live)",
@@ -394,7 +432,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         mid = request.path_params["mid"]
         try:
             removed = await ops.delete_mapping(
-                state, mid, expected=lambda m: _if_match(request, state, m))
+                state, mid, expected=lambda m: _if_match(request, state, m),
+                user=acting_user(request))
         except ConfigError as e:  # not deleted
             return _not_saved(e)
         except ops.StaleRevision:
@@ -429,7 +468,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=[mid], can_buses=(), ip=_client_ip(request),
-                               user=_caller(request), api=True)
+                               user=_caller(request), api=True, actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _live_refused(e)
         return JSONResponse(live_answer(live.MAPPING, mid, outcome,
@@ -480,7 +519,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         op = live.save_default if save else live.revert
         try:
             outcome = await op(state, mappings=mids, can_buses=bids, ip=_client_ip(request),
-                               user=_caller(request), api=True)
+                               user=_caller(request), api=True, actor=acting_user(request))
         except (live.UnknownIds, ConfigError) as e:
             return _live_refused(e)
         out: dict[str, Any] = {**outcome.to_json(), "count": len(outcome.changed),
@@ -500,7 +539,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         action = request.path_params["action"]
         if action not in ("start", "stop", "restart"):
             return JSONResponse({"error": "unknown_action"}, status_code=400)
-        res = await ops.apply_action(state, mid, action)
+        res = await ops.apply_action(state, mid, action, acting_user(request))
         if not res.found:
             return JSONResponse({"error": "not_found"}, status_code=404)
         if res.error is not None:  # nothing changed
@@ -593,7 +632,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({"error": "validation", "detail": "minutes: a number from 1 to "
                                  f"{config.CAPTURE_MAX_S // 60} is expected"}, status_code=400)
         try:
-            until = await state.captures.begin(mid, minutes * 60)
+            until = await state.captures.begin(mid, minutes * 60, acting_user(request))
         except capture.CaptureRefused as e:
             if e.code == "not_found":
                 return JSONResponse(_NOT_FOUND, status_code=404)
@@ -621,7 +660,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse(_NOT_FOUND, status_code=404)
         warning = ""
         try:
-            ended = await state.captures.end(mid)
+            ended = await state.captures.end(mid, user=acting_user(request))
         except ConfigError as e:  # ended, but config.json could not keep it
             ended, warning = True, str(e)
         if ended:
@@ -669,7 +708,7 @@ def build_api_routes(state: AppState) -> list[Route]:
             return JSONResponse({**answer, "rows": rows, "summary": ops.import_counts(rows),
                                  "valid": problem is None, "problem": problem, "applied": False})
         try:
-            rows, _new, _edit = await ops.import_mappings(state, plan, mode)
+            rows, _new, _edit = await ops.import_mappings(state, plan, mode, acting_user(request))
         except ConfigError as e:
             return JSONResponse({**answer, "error": "validation", "detail": str(e),
                                  "applied": False}, status_code=400)
@@ -737,14 +776,17 @@ def build_api_routes(state: AppState) -> list[Route]:
 
     async def info(request: Request) -> JSONResponse:
         # (1.9.0: this node's name and id, and what the calling token is - its role and
-        # scope - which another node's Fleet updates page shows)
+        # scope - which another node's Fleet updates page shows; 1.10.0: "scopes", all of
+        # them, where "scope" stays the one a release before 3.6.0 goes by)
         token = getattr(request.state, "api_token", None)
         return JSONResponse({"version": __version__, "api": API_VERSION,
                              "features": list(API_FEATURES),
+                             "preview": list(API_PREVIEW),
                              "name": config.node_label(state.config.admin_ui),
                              "id": state.config.instance_id,
                              "caller": {"role": _token_role(request, state),
-                                        "scope": auth.token_scope(token)}})
+                                        "scope": auth.token_scope(token),
+                                        "scopes": list(auth.token_scopes(token))}})
 
     async def openapi(request: Request) -> JSONResponse:
         return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
@@ -794,6 +836,21 @@ def build_api_routes(state: AppState) -> list[Route]:
         *rollout_routes.api_routes(state),
         # the Fleet updates page's REST API, and the enrolment of another node's page
         *fleet_routes.api_routes(state),
+        # a mapping's traffic history replayed as a virtual device, /replays (routes/replay.py)
+        *replay_routes.api_routes(state),
+        # the traffic history's archive destinations (routes/archive.py; before the
+        # history's /history/{key})
+        *archive_routes.api_routes(state),
+        # the traffic history (routes/history.py)
+        # (the other nodes' history first: /history/{key} would take /history/overview)
+        *history_nodes_routes.api_routes(state),
+        *history_routes.api_routes(state),
+        # the console's command library, sequences, jobs and file transfers
+        *console_routes.api_routes(state),
+        # the change history: the configuration's versions, differences, a restore
+        *changes_routes.api_routes(state),
+        # a board's bootloader environment (profiles, pull, apply, variables, bulk)
+        *bootenv_routes.api_routes(state),
     ]
 
 
@@ -806,6 +863,7 @@ _MAPPING_CLASSES = {
     "SerialAdvanced": config.SerialAdvanced, "NetworkSettings": config.NetworkSettings,
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
+    "ContentRule": config.ContentRule,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -826,6 +884,8 @@ _ENUMS = {
     ("ModbusPoint", "fn"): (1, 2, 3, 4),
     ("ModbusPoint", "dtype"): config.MODBUS_DTYPES,
     ("ModbusPoint", "word_order"): config.MODBUS_WORD_ORDERS,
+    ("ContentRule", "match"): config.CONTENT_MATCH_TYPES,
+    ("ContentRule", "direction"): config.CONTENT_DIRECTIONS,
 }
 _NOTES = {
     ("MappingConfig", "id"): "Assigned by the server (1-64 letters, digits or _); "
@@ -893,6 +953,38 @@ _NOTES = {
     ("NetworkSettings", "tls_key_password"): "The password of an encrypted tls_key. Masked as "
                                              "******** for a viewer token; sent back so in a "
                                              "PUT or PATCH, the stored one stays.",
+    ("MappingOptions", "content_rules"): "Content alerts (at most 20, API feature "
+                                         "content-alerts): a match is written to the "
+                                         "mapping's log and sent as the notification "
+                                         "content_match. Left out of an answer when there "
+                                         "are none.",
+    ("ContentRule", "name"): "What the notification calls the rule (at most 64 characters); "
+                             "\"\" = its pattern.",
+    ("ContentRule", "match"): "text: the text as it is; regex: a regular expression (Python "
+                              "syntax; refused when it doesn't compile, matches an empty text "
+                              "or, new or changed, one search of a test text takes more than "
+                              "1 s on this node, twice, or its test can't be finished within "
+                              "the 5 s an edit's test may take; a shape that can take very long, such "
+                              "as (a+)+, or one whose test search took more than 25 ms gets a "
+                              "`warnings` entry; it runs in a process of its own, one search "
+                              "reads at most 1024 characters, and a rule with a search over "
+                              "100 ms of processor time in three batches within 10 minutes is "
+                              "switched off); hex: bytes such as \"02 FF 10\". Text and regex "
+                              "are matched line by line (CR or LF ends a line; a line once it "
+                              "is complete, and after a pause without new traffic: 1 s for "
+                              "what the device sends, such as a prompt, 5 s for what is sent "
+                              "to it) in the mapping's console_encoding, hex in the raw bytes.",
+    ("ContentRule", "disabled_reason"): "Why and when ser2netweb switched the rule off "
+                                        "(enabled false; notification content_rule_off). "
+                                        "Cleared when the rule is enabled again.",
+    ("ContentRule", "pattern"): "At most 256 characters (hex: at most 64 bytes, written in "
+                                "at most 320 characters).",
+    ("ContentRule", "direction"): "from_device: what the device sends; to_device: what is "
+                                  "sent to it (a serialbridge mapping: what port A / port B "
+                                  "sends); both.",
+    ("ContentRule", "min_interval_s"): "At most one notification of the rule per this many "
+                                       "seconds (1-86400); the matches in between are counted "
+                                       "in the next one (more_matches).",
 }
 # what the save-default and revert calls do (a mapping's; the CAN bus's alike)
 LIVE_SAVE_TEXT = (
@@ -1067,6 +1159,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(updates_routes.openapi_schemas())
     schemas.update(rollout_routes.openapi_schemas())
     schemas.update(fleet_routes.openapi_schemas())
+    schemas.update(replay_routes.openapi_schemas())
+    schemas.update(history_routes.openapi_schemas())
+    schemas.update(archive_routes.openapi_schemas())
+    schemas.update(console_routes.openapi_schemas())
+    schemas.update(changes_routes.openapi_schemas())
+    schemas.update(bootenv_routes.openapi_schemas())
+    schemas.update(history_nodes_routes.openapi_schemas())
     schemas.update(live_schemas())
     schemas.update({
         "MappingStatus": {"type": "object", "additionalProperties": True, "properties": {
@@ -1203,6 +1302,9 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "api": {"type": "string", "description": "this API's version (info.version)"},
             "features": {"type": "array", "items": {"type": "string"},
                          "description": "what it offers beyond 1.0.0"},
+            "preview": {"type": "array", "items": {"type": "string"},
+                        "description": "those of the features that are a preview: they work "
+                                       "and are tested, and may still change (1.10.0)"},
             "name": {"type": "string", "description": "this node's name (API 1.9.0)"},
             "id": {"type": "string", "description": "this node's id (instance_id; 1.9.0)"},
             "caller": {"type": "object", "description": "the calling token (1.9.0): its "
@@ -1300,6 +1402,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
         "TooManyRequests": _json("Error", "Too many failed attempts from this address or for "
                                           "this user name, or too many at the same time "
                                           "(too_many_attempts, busy): wait a few minutes."),
+        "HistoryBusy": {**_json("Error", "Too many traffic history reads or downloads run "
+                                         "now, the caller's own or everybody's (busy): try "
+                                         "again after Retry-After seconds."),
+                        "headers": {"Retry-After": {"description": "seconds to wait",
+                                                    "schema": {"type": "integer"}}}},
+        "InsufficientStorage": _json("Error", "No room on the data disk for what the call "
+                                              "makes (insufficient_storage): a traffic "
+                                              "history download in BLF."),
         "TooLarge": {"description": "The request body is larger than the server accepts.",
                      "content": {"text/plain": {"schema": {"type": "string"}}}},
         "SetupIncomplete": _json("Error", "The first-run setup is not done yet "
@@ -1410,7 +1520,30 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "state waiting-ring, `fleet` (1.9.0): the Fleet "
                                             "updates page's /fleet/... calls, tokens with a "
                                             "scope, `ring` in GET /updates in every mode, "
-                                            "`name`, `id` and `caller` here).")},
+                                            "`name`, `id` and `caller` here, "
+                                            "`history-replay` (1.10.0): POST "
+                                            "/history/{key}/replay and /replays, "
+                                            "`traffic-history` (1.10.0): the /history/... "
+                                            "calls and the token scope History: read, "
+                                            "`history-archive` (1.10.0): the "
+                                            "/history/archive/... calls, "
+                                            "`history-fleet` (1.10.0): the history of the "
+                                            "cluster's and the remote nodes through this one "
+                                            "(/history/overview, /history/search, "
+                                            "/history/nodes/...), tokens with several scopes "
+                                            "(`caller.scopes` here, `scopes` in POST "
+                                            "/fleet/enroll, /scoped-tokens), "
+                                            "`console-sequences` (1.10.0): the console's "
+                                            "command library, sequences, jobs and "
+                                            "XMODEM/YMODEM transfers under /console/..., "
+                                            "`change-history` (1.10.0): /config/versions, "
+                                            "/config/diff, /config/restore, "
+                                            "`content-alerts` (1.10.0): a mapping's "
+                                            "`options.content_rules`, "
+                                            "`bootloader-env` (1.10.0): a board's bootloader "
+                                            "environment under /bootenv/... and "
+                                            "/mappings/{id}/bootenv..., the token scope "
+                                            "bootenv-apply).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1632,5 +1765,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **updates_routes.openapi_paths(op),
             **rollout_routes.openapi_paths(op),
             **fleet_routes.openapi_paths(op),
+            **replay_routes.openapi_paths(op),
+            **history_routes.openapi_paths(op),
+            **archive_routes.openapi_paths(op),
+            **console_routes.openapi_paths(op),
+            **changes_routes.openapi_paths(op),
+            **bootenv_routes.openapi_paths(op),
+            **history_nodes_routes.openapi_paths(op),
         },
     }

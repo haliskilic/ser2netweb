@@ -234,7 +234,8 @@ def prepare_config(config_path: str, reconfigure: bool = False):
             # not validated: what this config breaks was accepted just above, so a check
             # could only fail on a file it looks for that went away since, and that must
             # not stop the start either (under a restart policy: over and over)
-            store.save(config, validate=False)
+            store.save(config, validate=False,  # (its author: ser2netweb itself, changes.py)
+                       author={"user": "", "via": "system", "ip": "", "what": "start-up"})
         except OSError as e:  # read-only/full data dir, config.json mounted on its own
             if first_run:
                 raise SystemExit(f"ser2netweb: cannot create the configuration: "
@@ -465,10 +466,19 @@ _as_service = False  # set by service_main so _serve can log the service-only wa
 _service_name = ""   # (and the service's name, for the Settings page's hints)
 
 # The most a stop takes (only a device, broker or client that stops answering makes it
-# take long): the admin UI's responses still under way, then everything else. The Docker
-# compose file gives the container 30 s (stop_grace_period) before it is killed.
+# take long): the admin UI's responses still under way, then everything else — and on top
+# of that the bootloader environment's waits (bootenv.save_wait_budget: up to 30 s for a
+# saveenv answer, up to 110 s for power-on requests) and the traffic history's own close
+# (SHUTDOWN_HISTORY_TIMEOUT_S): 5 + 20 + 30 + 110 + 4 = 169 s at most. docker-compose.yml's
+# stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it with a
+# margin of SHUTDOWN_MARGIN_S (tests/test_shutdown.py checks both).
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
+# ... and when that ran out before the traffic history was closed, it gets this long of its
+# own: what the lines recorded is closed with its footer (traffic that can't be written in
+# time is counted, a GAP)
+SHUTDOWN_HISTORY_TIMEOUT_S = 4.0
+SHUTDOWN_MARGIN_S = 10.0   # (the stop's longest time stays this far under the 180 s)
 # The admin UI's address can't be used at start-up (another program has the port, or the
 # address is not on this machine yet): the mappings run meanwhile, and the UI tries again
 # after a backoff of at most this many seconds (as a mapping's listener does)
@@ -478,12 +488,23 @@ UI_RETRY_MAX_S = 30.0
 async def stop_engine(state: AppState) -> None:
     """state.stop_engine(), for at most SHUTDOWN_ENGINE_TIMEOUT_S: the mappings stop side
     by side within their own budget (Supervisor.stop_all), so this only cuts off what
-    still hangs after that, and says so."""
+    still hangs after that, and says so. The bootloader environment's waits come on top
+    (bootenv.save_wait_budget: a job's saveenv answer before the jobs stop, the power-on
+    requests of two-step resets not answered yet at the very end), so the steps between
+    them keep their own time."""
+    bootenv = getattr(state, "bootenv", None)
+    limit = SHUTDOWN_ENGINE_TIMEOUT_S + (bootenv.save_wait_budget() if bootenv else 0.0)
     try:
-        await asyncio.wait_for(state.stop_engine(), timeout=SHUTDOWN_ENGINE_TIMEOUT_S)
+        await asyncio.wait_for(state.stop_engine(), timeout=limit)
     except asyncio.TimeoutError:
-        state.log(f"shutting down: still not done after {SHUTDOWN_ENGINE_TIMEOUT_S:g} s, "
-                  "exiting anyway")
+        state.log(f"shutting down: still not done after {limit:g} s, exiting anyway")
+        history = getattr(state, "history", None)
+        if history is not None:
+            try:
+                await asyncio.wait_for(history.close(SHUTDOWN_HISTORY_TIMEOUT_S - 1.0),
+                                       timeout=SHUTDOWN_HISTORY_TIMEOUT_S)
+            except (asyncio.TimeoutError, Exception) as e:
+                state.log(f"shutting down: the traffic history was not closed cleanly ({e!r})")
 
 
 def service_main(config_path: str, name: str = "ser2netweb") -> int:

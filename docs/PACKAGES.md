@@ -69,6 +69,8 @@ CAN interfaces `/etc/ser2netweb/helper.json` names) and examples of that file, o
 systemd-networkd's CAN settings and of the helper's USB/IP drop-in in
 `/usr/share/doc/ser2netweb/examples`. An upgrade restarts a running helper with the service;
 removing the package stops and disables both. Setting it up: [CAN.md](CAN.md#the-root-helper).
+The binary also carries the traffic history's SFTP and SMB archive packages (asyncssh with
+bcrypt, smbprotocol).
 
 ## The signing key
 `InRelease` and `Release.gpg` (APT), every `repodata/repomd.xml.asc` (DNF, zypper) and every

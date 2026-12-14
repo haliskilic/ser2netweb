@@ -11,7 +11,11 @@ those from a worker thread (asyncio.to_thread), not from the event loop.
 
 Loss is never silent: the backend's drops (kernel socket overflow, adapter overrun) are
 counted in the totals, and a LoopSink that has to drop frames for a slow reader says how
-many, in order, with a `lost` event."""
+many, in order, with a `lost` event.
+
+The traffic history (history.BusHistory, hub.history: given by CanManager before start())
+gets every frame, every transmit result, the sessions and what happens to the bus; the
+hub's threads only queue for it."""
 from __future__ import annotations
 
 import asyncio
@@ -32,6 +36,7 @@ from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters_fi
                      reported_state, trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
                     ORIGIN_LOCAL, Frame, TxRequest, fmt_id, frame_bits, parse_id, raw_dlc)
+from .history import BusHistory
 from .scheduler import (PERIOD_MAX_NS, PERIOD_MIN_NS, Pending, TxOutcome, TxScheduler,
                         frame_problem)
 from .sim import settings_of
@@ -114,6 +119,7 @@ class Session:
     opened: float = field(default_factory=time.time)
     closed: bool = False
     sink_errors: int = 0     # calls of its sink that raised (logged the first time only)
+    history_sid: int = 0     # its number in the bus's traffic history (0: none yet)
 
     def describe(self) -> dict[str, Any]:
         lost = getattr(self.sink, "lost", None)
@@ -125,7 +131,8 @@ class Session:
                 "rx_lost": lost if isinstance(lost, int) else self.rx_lost,
                 "tx_ok": self.tx_ok, "tx_refused": self.tx_refused,
                 "tx_expired": self.tx_expired, "tx_failed": self.tx_failed,
-                "sink_errors": self.sink_errors, "opened": self.opened}
+                "sink_errors": self.sink_errors, "opened": self.opened,
+                "history_sid": self.history_sid}
 
 
 @dataclass
@@ -492,6 +499,8 @@ class CanHub:
         self._job_session: Optional[Session] = None
         self._tx_audit: dict[int, list[Any]] = {}   # session id -> [count, ids]
         self._last_summary: dict[str, Any] = {}
+        # the bus's traffic history (history.BusHistory; CanManager gives it before start)
+        self.history: Optional[BusHistory] = None
         self.sched = TxScheduler(self)
 
     # ------------------------------------------------------------------ lifecycle
@@ -509,6 +518,13 @@ class CanHub:
             self._threads = [
                 threading.Thread(target=self._reader, name=f"can-rx-{name}", daemon=True),
                 threading.Thread(target=self._status, name=f"can-status-{name}", daemon=True)]
+        hist = self.history
+        if hist is not None:
+            hist.start()
+            wanted = self._wanted
+            hist.event("bus-start", adapter=self.bus.adapter.channel, bitrate=wanted.bitrate,
+                       fd=wanted.fd, data_bitrate=wanted.data_bitrate if wanted.fd else None,
+                       listen_only=wanted.listen_only)
         self.sched.start(f"can-tx-{name}")
         for t in self._threads:
             t.start()
@@ -528,6 +544,10 @@ class CanHub:
             t.join(max(0.1, deadline - time.monotonic()))
         with self._lock:
             self._set_state_locked("stopped", "")
+        hist = self.history
+        if hist is not None:
+            hist.event("bus-stop")
+            hist.stop(max(0.1, deadline - time.monotonic()))
 
     def update(self, bus: CanBusConfig) -> bool:
         """Takes over live changes (transmit policy, services, locks, notes, the name, the
@@ -574,6 +594,9 @@ class CanHub:
             self._next_sid += 1
             self._sessions[s.id] = s
             self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
+        hist = self.history
+        if hist is not None:
+            hist.session_open(s)
         return s
 
     def close_session(self, s: Session, reason: str = "") -> None:
@@ -587,8 +610,20 @@ class CanHub:
             self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
             if self._job_session is s:
                 self._job_session = None
-        self.sched.close_session(s.id)
+        # (under the delivery lock: an echo the scheduler has matched is then also queued for
+        # the history, or still counted in flight; the reader takes the same locks in this
+        # order)
+        with self._deliver_lock:
+            dropped, in_flight = self.sched.close_session(s.id)
         self._flush_tx_audit(only=s)
+        hist = self.history
+        if hist is not None:
+            # (what it had queued never goes: failed, before its close; what is in the
+            # adapter is recorded when its echo comes, and the close after it)
+            if dropped:
+                s.tx_failed += len(dropped)
+                hist.outcomes([p.outcome("failed", "session-closed") for p in dropped])
+            hist.session_close(s, reason, in_flight=in_flight)
         if reason and s.sink is not None:
             self._call_event(s, "closed", {"reason": reason})
 
@@ -624,6 +659,10 @@ class CanHub:
                 return tail[:limit]
             start = len(ring) - count
             return list(islice(ring, start, start + limit))
+
+    def last_seq(self) -> int:
+        """The sequence number of the newest frame delivered (0: none yet)."""
+        return self._seq
 
     def ids(self, only: Optional[Collection[int]] = None) -> list[dict[str, Any]]:
         """The per-identifier table, by identifier (`only`: just these identifiers, with
@@ -693,6 +732,7 @@ class CanHub:
             self.sched.resume("flush")
         self._audit_record(s.user, "can_flush", f"{count} frame(s) dropped"
                            + (f"; the adapter's queue stays: {error}" if error else ""), s.peer)
+        self._history("flush", s.user, s.id, flushed=count, error=error)
         self._state_event()
         return {"ok": not error, "flushed": count, "error": error}
 
@@ -723,6 +763,7 @@ class CanHub:
         finally:
             self.sched.resume("restart")
         self._audit_record(s.user, "can_busrestart", "left bus-off", s.peer)
+        self._history("bus-restart", s.user, s.id)
 
     def identify(self, s: Session, seconds: int = IDENTIFY_S) -> dict[str, Any]:
         """Blinks the adapter's LED for `seconds` (1..IDENTIFY_MAX_S), to find it among
@@ -749,6 +790,7 @@ class CanHub:
             raise HubError("failed", str(e) or type(e).__name__) from None
         self._audit_record(s.user, "can_identify", f"the adapter's LED blinks for {seconds} s",
                            s.peer)
+        self._history("identify", s.user, s.id, seconds=seconds)
         return {"ok": True, "seconds": seconds}
 
     def periodic_add(self, s: Session, request: TxRequest, period_ns: int,
@@ -831,6 +873,8 @@ class CanHub:
             self.sched.refuse_queued("locked", keep_user=user)
         self._audit_record(user, "can_lock", f"{', '.join(wanted)} for {int(seconds)} s"
                            + (f" ({note[:100]})" if note else ""), peer)
+        self._history("lock", user, action="take", kinds=list(wanted), until=lock.until,
+                      note=lock.note, peer=peer)
         self._broadcast("lock", {"action": "take", **lock.describe()})
         return lock
 
@@ -841,6 +885,7 @@ class CanHub:
         if isinstance(kinds, str):
             kinds = (kinds,)
         released = []
+        holders = set()
         with self._lock:
             for kind in LOCK_KINDS:
                 held = self._locks.get(kind)
@@ -848,8 +893,11 @@ class CanHub:
                         held.user == user or (force and role == "admin")):
                     del self._locks[kind]
                     released.append(kind)
+                    holders.add(held.user)
         if released:
             self._audit_record(user, "can_unlock", ", ".join(released), peer)
+            self._history("lock", user, action="release", kinds=released,
+                          holders=sorted(holders), peer=peer)
             self._broadcast("lock", {"action": "release", "kinds": released, "user": user})
         return released
 
@@ -913,6 +961,9 @@ class CanHub:
                   "differs": settings_differ(self._wanted, actual), "user": s.user}
         self._audit_record(s.user, "can_settings", _short(settings)
                            + (f" (not applied: {warning})" if warning else ""), s.peer)
+        self._history("settings", s.user, s.id, previous=_settings_dict(previous),
+                      wanted=result["wanted"], actual=result["actual"],
+                      differs=result["differs"], warning=warning)
         self._broadcast("settings", result)
         return result
 
@@ -951,6 +1002,8 @@ class CanHub:
                 "sessions": sessions, "locks": locks,
                 "since": self._since}
         snap["periodic"] = self.sched.jobs()
+        hist = self.history
+        snap["history"] = hist.describe() if hist is not None else None
         with self._deliver_lock:
             ring = self._ring
             snap["ring"] = {"frames": len(ring), "first_seq": ring[0].seq if ring else 0,
@@ -990,11 +1043,28 @@ class CanHub:
             return "raw-dlc-off"
         return None
 
-    def tx_outcomes(self, outcomes: list[TxOutcome]) -> None:
+    # the scheduler's results of frames it took out of the adapter's list come with
+    # handed= (and tx_estimated's): the hub hands them to the history and gives handed()
+    # back under the delivery lock, so a session's close counts each of them once
+    handles_handing = True
+
+    def tx_outcomes(self, outcomes: list[TxOutcome], handed: Optional[list[int]] = None,
+                    history: bool = True) -> None:
+        """Results of the transmit path: to the history (`history` false: _handle gave
+        them already), the sessions' counters and their sinks."""
+        hist = self.history
+        if handed is not None:
+            with self._deliver_lock:
+                if hist is not None and outcomes:
+                    hist.outcomes(outcomes)
+                if handed:
+                    self.sched.handed(handed)
+        elif history and hist is not None:
+            hist.outcomes(outcomes)
         sessions = self._sessions
         for o in outcomes:
             s = sessions.get(o.sid)
-            if s is None:
+            if s is None or o.job:   # (a periodic beat's end: the history's only)
                 continue
             if o.result == "sent":
                 s.tx_ok += 1
@@ -1122,6 +1192,9 @@ class CanHub:
             self._prev_error = False
             self._update_modes_locked()
             self._set_state_locked("running", "")
+        hist = self.history
+        if hist is not None and link is not None:
+            hist.link(link)
         if not quiet:
             self._told_open(backend, link)
         if link is not None and link.state == "bus-off":
@@ -1196,9 +1269,11 @@ class CanHub:
             one_shot = self._one_shot
             prev_error = self._prev_error
             seq = self._seq
+            below = 0   # frames the adapter / the kernel dropped before these
             for i, raw in enumerate(batch):
                 if raw.dropped:
                     stats.dropped += raw.dropped
+                    below += raw.dropped
                 can_id = raw.can_id
                 if can_id & CAN_ERR_FLAG:
                     seq += 1
@@ -1228,7 +1303,8 @@ class CanHub:
                     prev_error = False
                     if failed:
                         # one-shot: tried once, not acknowledged; it never was on the bus
-                        if p is not None and p.job is None:
+                        # (a periodic beat's: for the traffic history only)
+                        if p is not None:
                             outcomes.append(p.outcome("failed", "no-ack"))
                         continue
                     origin = p.sid if p is not None else ORIGIN_LOCAL
@@ -1282,6 +1358,15 @@ class CanHub:
             if frames:
                 self._ring.extend(frames)
                 self._fan_out(frames)
+            hist = self.history
+            if hist is not None and (frames or below):
+                hist.frames(frames, below)
+            # (under the same lock as their frames: a session's close counts them in flight
+            # or finds them queued for the history, never neither)
+            if hist is not None and outcomes:
+                hist.outcomes(outcomes)
+            if estimated is not None:
+                self.sched.handed(p.sid for p in estimated if p is not None)
         if new_link is not None:
             self._note_error_frame(*new_link)
         if bus_off:
@@ -1291,7 +1376,7 @@ class CanHub:
         elif restarted:
             self.sched.resume("bus-off")
         if outcomes:
-            self.tx_outcomes(outcomes)
+            self.tx_outcomes(outcomes, history=False)
         if unstuck:
             self._state_event()
 
@@ -1346,6 +1431,9 @@ class CanHub:
                 # passive: counters that don't fit the state are not known)
                 fit = counters_fit(link.state, *counts)
                 link.tec, link.rec = counts if fit else (None, None)
+        hist = self.history
+        if hist is not None:
+            hist.link(link)
 
     # ------------------------------------------------------------------ the status thread
     def _status(self) -> None:
@@ -1369,12 +1457,16 @@ class CanHub:
                 link = recovered(link, self._clean_tx, self._clean_rx,
                                  (link.settings or self._wanted).berr_reporting)
                 with self._lock:
-                    if self._backend is backend:
+                    current = self._backend is backend
+                    if current:
                         self._link = link
                         self._update_modes_locked()
                         if self._warning and link.settings is not None and \
                                 not settings_differ(self._wanted, link.settings):
                             self._warning = ""   # (the adapter runs them now after all)
+                hist = self.history
+                if hist is not None and current:
+                    hist.link(link)
                 if link.state == "bus-off":
                     self.sched.pause("bus-off")
                 else:
@@ -1484,6 +1576,8 @@ class CanHub:
                 del self._locks[kind]
                 if not any(x is lock for x in gone):
                     gone.append(lock)
+        for lock in gone:   # (whoever noticed it first: the status thread, a status read)
+            self._history("lock", action="expired", kinds=list(lock.kinds), holders=[lock.user])
         return gone
 
     @staticmethod
@@ -1494,29 +1588,34 @@ class CanHub:
             # a stored list this release can't read: nothing is allowed rather than all
             return [(-1, -1)]
 
+    def sends_own_frames(self) -> bool:
+        """Whether the bus sends its own periodic frames now: it runs, transmission is on
+        and the adapter takes part in the bus."""
+        return bool(self.bus.tx.enabled) and self.takes_part()
+
+    def takes_part(self) -> bool:
+        """Whether the bus runs and its adapter takes part in it (not listen-only)."""
+        return self._state == "running" and not self._listen_only()
+
     def _sync_jobs(self) -> None:
         """The hub's own periodic jobs follow tx.periodic of the bus config while
         transmission is allowed."""
         wanted: dict[str, tuple[Any, ...]] = {}
-        if self.bus.tx.enabled and self._state == "running" and not self._listen_only():
+        if self.sends_own_frames():
             for job in self.bus.tx.periodic:
                 if not job.enabled:
                     continue
                 try:
-                    can_id = parse_id(job.can_id)
-                    data = hex_bytes(job.data)
+                    spec = periodic_spec(job)
                 except (ValueError, ConfigError):
                     self.log.warning("CAN bus %s: periodic frame %s is not a valid frame; "
                                      "skipped", self.bus.label(), job.id)
                     continue
-                flags = (F_FD if job.fd else 0) | (F_BRS if job.fd and job.brs else 0)
-                period = int(float(job.period_ms) * 1e6)
-                if frame_problem(can_id, flags, len(data), data) or not \
-                        PERIOD_MIN_NS <= period <= PERIOD_MAX_NS:
+                if spec is None:
                     self.log.warning("CAN bus %s: periodic frame %s can't be sent; skipped",
                                      self.bus.label(), job.id)
                     continue
-                wanted[job.id] = (can_id, flags, data, period, job.note)
+                wanted[job.id] = (*spec, job.note)
         have = self.sched.owned_jobs()
         for job_id, spec in have.items():
             if wanted.get(job_id, (None,))[:4] != spec:
@@ -1550,6 +1649,14 @@ class CanHub:
             return   # (a reader thread late to notice the stop)
         self._state = state
         self._error = error
+        hist = self.history
+        if hist is not None:
+            # (confirms_tx false: the adapter gives no echoes, a frame counts as sent once
+            # its time on the wire is over, nobody may have acknowledged it)
+            backend = self._backend
+            hist.adapter(state, error, **({"confirms_tx": bool(getattr(
+                backend, "confirms_tx", True))} if state == "running" and backend is not None
+                else {}))
 
     def _summary(self) -> dict[str, Any]:
         sched = self.sched.snapshot()
@@ -1593,8 +1700,17 @@ class CanHub:
     def record_audit(self, user: str, action: str, detail: str, peer: str = "") -> None:
         """An audit record through the manager's callback, for the parts that act on the
         bus for a user (the rest-bus simulation, MQTT commands); the detail does not name
-        the bus."""
+        the bus. The traffic history gets it as a LINE_EVENT (can_restbus_start:
+        restbus-start)."""
         self._audit_record(user, action, detail, peer)
+        self._history(action.removeprefix("can_").replace("_", "-"), user, detail=detail,
+                      peer=peer)
+
+    def _history(self, what: str, user: str = "", hub_sid: int = 0, **details: Any) -> None:
+        """A LINE_EVENT in the bus's traffic history (only queued)."""
+        hist = self.history
+        if hist is not None:
+            hist.event(what, user, hub_sid, **details)
 
     def _audit_record(self, user: str, action: str, detail: str, peer: str) -> None:
         if self._audit is None:
@@ -1623,3 +1739,17 @@ class CanHub:
             shown = ", ".join(fmt_id(i) for i in sorted(ids, key=lambda x: x & ~CAN_EFF_FLAG)[:8])
             more = " …" if len(ids) > 8 else ""
             self._audit_record(user, "can_send", f"{count} frame(s), ids {shown}{more}", peer)
+
+
+def periodic_spec(job: Any) -> Optional[tuple[int, int, bytes, int]]:
+    """What the scheduler runs for periodic frame `job` (a PeriodicJob): (identifier, flags,
+    data, period in ns), as TxScheduler.owned_jobs() tells it; None when it can't be sent.
+    Raises ValueError (ConfigError) for an identifier or data that is none."""
+    can_id = parse_id(job.can_id)
+    data = hex_bytes(job.data)
+    flags = (F_FD if job.fd else 0) | (F_BRS if job.fd and job.brs else 0)
+    period = int(float(job.period_ms) * 1e6)
+    if frame_problem(can_id, flags, len(data), data) or not \
+            PERIOD_MIN_NS <= period <= PERIOD_MAX_NS:
+        return None
+    return can_id, flags, data, period

@@ -12,12 +12,16 @@ made from another site:
            admin        admin only
            cluster-key  other cluster nodes, with the shared cluster key; never a session
            token-public, token-read, token-write, token-operator, token-admin,
-           token-admin-read
+           token-admin-read, token-none
                         the REST API: no token / any token / an operator or admin token
                         (token-operator: a GET only they may make, refused by its
                         handler) / an admin token (a change an operator token is refused
                         by its handler; token-admin-read: a GET only an admin token may
-                        make, refused by its handler); never a session cookie
+                        make, refused by its handler) / no token at all (token-none: a
+                        change only an admin's web session makes, under /api/...: the
+                        traffic history's sizes and deletions, its archive destinations'
+                        changes, tests and uploads, a token's scopes; refused by its
+                        handler for every token, an admin's too); never a session cookie
            token-credentials
                         the REST API without a token: an admin's user name and password in
                         the body instead (POST /api/v1/fleet/enroll), with the sign-in's
@@ -58,6 +62,7 @@ import http.client
 import http.cookiejar
 import json
 import re
+import time
 import types
 import urllib.parse
 import urllib.request
@@ -74,8 +79,9 @@ TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE = "token-public", "token-read", "token-wri
 TOKEN_OPERATOR, TOKEN_ADMIN = "token-operator", "token-admin"
 TOKEN_ADMIN_READ = "token-admin-read"
 TOKEN_CREDENTIALS = "token-credentials"
+TOKEN_NONE = "token-none"
 TOKEN_CLASSES = (TOKEN_PUBLIC, TOKEN_READ, TOKEN_WRITE, TOKEN_OPERATOR, TOKEN_ADMIN,
-                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS)
+                 TOKEN_ADMIN_READ, TOKEN_CREDENTIALS, TOKEN_NONE)
 FORM, HEADER, ORIGIN, NONE = "form", "header", "origin", "none"
 ORIGIN_OR_TOKEN = "origin-or-token"
 
@@ -112,6 +118,7 @@ ROUTES = {
     ("POST", "/settings/api-token/revoke"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens"): (ADMIN, FORM),
     ("POST", "/settings/api-tokens/revoke"): (ADMIN, FORM),
+    ("POST", "/settings/api-tokens/scopes"): (ADMIN, FORM),  # a token's scopes (3.6.0)
     # an account's own access tokens (an admin also revokes the others')
     ("POST", "/settings/access-tokens"): (ACCOUNT, FORM),
     ("POST", "/settings/access-tokens/revoke"): (ACCOUNT, FORM),
@@ -124,6 +131,20 @@ ROUTES = {
     ("POST", "/settings/users/expiry"): (ADMIN, FORM),
     ("POST", "/settings/users/totp-reset"): (ADMIN, FORM),
     ("POST", "/settings/retention"): (ADMIN, FORM),
+    # Settings -> Traffic history (routes/history.py's data) and the dashboard's notice
+    ("POST", "/settings/history"): (ADMIN, FORM),
+    ("POST", "/settings/history/line"): (ADMIN, FORM),
+    ("POST", "/settings/history/delete"): (ADMIN, FORM),
+    ("POST", "/settings/history/notice"): (ADMIN, FORM),
+    # Settings -> Traffic history -> Archive destinations (routes/archive.py)
+    ("GET", "/settings/archive"): (ADMIN, NONE),
+    ("GET", "/settings/archive/new"): (ADMIN, NONE),
+    ("GET", "/settings/archive/{id}"): (ADMIN, NONE),
+    ("POST", "/settings/archive/save"): (ADMIN, FORM),
+    ("POST", "/settings/archive/delete"): (ADMIN, FORM),
+    ("POST", "/settings/archive/upload"): (ADMIN, FORM),
+    ("POST", "/settings/archive/host-key"): (ADMIN, FORM),
+    ("POST", "/settings/archive/passphrase"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/role"): (ADMIN, FORM),  # the same, by path
     ("POST", "/settings/users/{username}/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/{username}/signout"): (ADMIN, FORM),
@@ -203,6 +224,120 @@ ROUTES = {
     ("GET", "/api/v1/fleet/actions"): (TOKEN_ADMIN_READ, NONE),
     ("POST", "/api/v1/fleet/actions"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/fleet/enroll"): (TOKEN_CREDENTIALS, NONE),
+    # ---- routes/replay.py: a mapping's traffic history replayed as a virtual device, and
+    #      the replays (an operator token starts and stops one; any token lists them)
+    ("POST", "/api/v1/history/{key}/replay"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/replays"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/replays/{jid}"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/replays/{jid}/stop"): (TOKEN_WRITE, NONE),
+    # this node's tokens with scopes, their scopes changed in place (an admin's token)
+    ("GET", "/api/v1/scoped-tokens"): (TOKEN_ADMIN_READ, NONE),
+    ("PATCH", "/api/v1/scoped-tokens/{tid}"): (TOKEN_NONE, NONE),   # (credentials: a session)
+    # ---- routes/history_nodes.py: the traffic history of every node through this one
+    #      (each node's rules and the token's role decide what of it, by the handler)
+    ("GET", "/api/v1/history/overview"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/search"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/sessions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/events"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/export"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/nodes/{node}/{key}/verify"): (TOKEN_READ, NONE),
+    # ---- routes/history.py: the traffic history in the REST API (the traffic itself for
+    #      operator and admin tokens and the scope History: read, by the handler); its
+    #      sizes and deletions: an admin's web session only, no token
+    ("GET", "/api/v1/history"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/settings"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/history/settings"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/{key}"): (TOKEN_READ, NONE),
+    ("DELETE", "/api/v1/history/{key}"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/{key}/sessions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/events"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
+    ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
+    # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
+    #      admin token; changing, testing or running one an admin's web session only (no
+    #      token at all, refused by the handler)
+    ("GET", "/api/v1/history/archive"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/history/archive"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/archive/preview"): (TOKEN_ADMIN_READ, NONE),
+    ("POST", "/api/v1/history/archive/test"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/passphrase"): (TOKEN_NONE, NONE),
+    ("GET", "/api/v1/history/archive/{id}"): (TOKEN_ADMIN_READ, NONE),
+    ("PUT", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("DELETE", "/api/v1/history/archive/{id}"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/test"): (TOKEN_NONE, NONE),
+    ("POST", "/api/v1/history/archive/{id}/upload"): (TOKEN_NONE, NONE),
+    ("PUT", "/api/v1/history/archive/{id}/host-key"): (TOKEN_NONE, NONE),
+    # ---- routes/console_seq.py: the console's command library, jobs and file transfers
+    #      (operators and admins only, reading too; the shared library: admins, refused by
+    #      the handler) ----
+    ("GET", "/api/v1/console/library"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/library"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/library/{iid}"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/console/library/{iid}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/console/library/{iid}"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/console/preview"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/console/targets"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/console/run"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/jobs"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/console/jobs/{jid}"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/console/jobs/{jid}/transcript"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/jobs/{jid}/stop"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/bulks/{bid}"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/bulks/{bid}/stop"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/mappings"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/console/mappings/{mid}/writers"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/transfers"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/console/transfers/{jid}"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/console/transfers/{jid}/cancel"): (TOKEN_WRITE, NONE),
+    # ---- routes/changes.py: the change history (a CAN bus's restore: an admin token, as its
+    # edits; its handler refuses an operator's) ----
+    ("GET", "/api/v1/config/versions"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/config/diff"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/config/restore"): (TOKEN_WRITE, NONE),
+    # ---- routes/bootenv.py: a board's bootloader environment (operators; the admin ones refused
+    # by the handler; a token with the scope bootenv-apply: test_bootenv_rest)
+    ("GET", "/api/v1/bootenv/profiles"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/bootenv/profiles"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/bootenv/profiles/{name}"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/bootenv/profiles/{name}"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/bootenv/profiles/{name}"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/bootenv/preview"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/bootenv/snapshots"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/bootenv/snapshots/{sid}"): (TOKEN_OPERATOR, NONE),
+    ("DELETE", "/api/v1/bootenv/snapshots/{sid}"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/bootenv/diff"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/bootenv/defaults"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/bootenv/settings"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/bootenv/settings"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/bootenv/power-on/unreadable"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/power-on"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/power-on"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/bootenv/mappings"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/bootenv/apply-bulk"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/bootenv/jobs"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/bootenv/jobs/{jid}"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/bootenv/jobs/{jid}/transcript"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/bootenv/jobs/{jid}/stop"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/bootenv/bulks/{bid}"): (TOKEN_OPERATOR, NONE),
+    ("POST", "/api/v1/bootenv/bulks/{bid}/stop"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/pull"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/apply"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/factory"): (TOKEN_ADMIN, NONE),
+    ("POST", "/api/v1/mappings/{mid}/bootenv/vars/{name}/read"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/dirty"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/vars/{name}"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/mappings/{mid}/bootenv"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/mappings/{mid}/bootenv/{name}"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/mappings/{mid}/bootenv/{name}"): (TOKEN_WRITE, NONE),
+    ("DELETE", "/api/v1/mappings/{mid}/bootenv/{name}"): (TOKEN_WRITE, NONE),
     # ---- routes/can.py: the CAN buses in the REST API ----
     ("GET", "/api/v1/can/adapters"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses"): (TOKEN_READ, NONE),
@@ -274,6 +409,8 @@ ROUTES = {
     ("POST", "/api/v1/can/buses/{bid}/captures/{job}/fire"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/can/buses/{bid}/replays"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/replays"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/can/buses/{bid}/replays/history"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/replays/history/preview"): (TOKEN_OPERATOR, NONE),
     ("GET", "/api/v1/can/buses/{bid}/replays/{job}"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/replays/{job}/pause"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/can/buses/{bid}/replays/{job}/resume"): (TOKEN_WRITE, NONE),
@@ -361,6 +498,8 @@ ROUTES = {
     ("POST", "/api/can/buses/{bid}/captures/{job}/fire"): (OPERATOR, HEADER),
     ("GET", "/api/can/buses/{bid}/replays"): (VIEWER, NONE),
     ("POST", "/api/can/buses/{bid}/replays"): (OPERATOR, HEADER),
+    ("POST", "/api/can/buses/{bid}/replays/history"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/replays/history/preview"): (OPERATOR, NONE),
     ("GET", "/api/can/buses/{bid}/replays/{job}"): (VIEWER, NONE),
     ("POST", "/api/can/buses/{bid}/replays/{job}/pause"): (OPERATOR, HEADER),
     ("POST", "/api/can/buses/{bid}/replays/{job}/resume"): (OPERATOR, HEADER),
@@ -415,6 +554,62 @@ ROUTES = {
     ("POST", "/api/live/revert"): (OPERATOR, HEADER),
     ("DELETE", "/api/mappings/{mid}"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/{action}"): (OPERATOR, HEADER),
+    # ---- routes/console_seq.py: the console's commands panel (as the REST calls) ----
+    ("GET", "/api/console/library"): (OPERATOR, NONE),
+    ("POST", "/api/console/library"): (OPERATOR, HEADER),
+    ("GET", "/api/console/library/{iid}"): (OPERATOR, NONE),
+    ("PUT", "/api/console/library/{iid}"): (OPERATOR, HEADER),
+    ("DELETE", "/api/console/library/{iid}"): (OPERATOR, HEADER),
+    ("POST", "/api/console/preview"): (OPERATOR, HEADER),
+    ("POST", "/api/console/targets"): (OPERATOR, HEADER),
+    ("POST", "/api/console/run"): (OPERATOR, HEADER),
+    ("GET", "/api/console/jobs"): (OPERATOR, NONE),
+    ("GET", "/api/console/jobs/{jid}"): (OPERATOR, NONE),
+    ("GET", "/api/console/jobs/{jid}/transcript"): (OPERATOR, NONE),
+    ("POST", "/api/console/jobs/{jid}/stop"): (OPERATOR, HEADER),
+    ("GET", "/api/console/bulks/{bid}"): (OPERATOR, NONE),
+    ("POST", "/api/console/bulks/{bid}/stop"): (OPERATOR, HEADER),
+    ("GET", "/api/console/mappings"): (OPERATOR, NONE),
+    ("GET", "/api/console/mappings/{mid}/writers"): (OPERATOR, NONE),
+    ("POST", "/api/console/transfers"): (OPERATOR, HEADER),
+    ("GET", "/api/console/transfers/{jid}"): (OPERATOR, NONE),
+    ("POST", "/api/console/transfers/{jid}/cancel"): (OPERATOR, HEADER),
+    # ---- routes/bootenv.py: the Bootloader page and its calls (as the REST calls) ----
+    ("GET", "/bootenv"): (OPERATOR, NONE),
+    ("GET", "/api/bootenv/profiles"): (OPERATOR, NONE),
+    ("POST", "/api/bootenv/profiles"): (ADMIN, HEADER),
+    ("GET", "/api/bootenv/profiles/{name}"): (OPERATOR, NONE),
+    ("PUT", "/api/bootenv/profiles/{name}"): (ADMIN, HEADER),
+    ("DELETE", "/api/bootenv/profiles/{name}"): (ADMIN, HEADER),
+    ("POST", "/api/bootenv/preview"): (OPERATOR, HEADER),
+    ("GET", "/api/bootenv/snapshots"): (OPERATOR, NONE),
+    ("GET", "/api/bootenv/snapshots/{sid}"): (OPERATOR, NONE),
+    ("DELETE", "/api/bootenv/snapshots/{sid}"): (ADMIN, HEADER),
+    ("POST", "/api/bootenv/diff"): (OPERATOR, HEADER),
+    ("GET", "/api/bootenv/defaults"): (OPERATOR, NONE),
+    ("GET", "/api/bootenv/settings"): (OPERATOR, NONE),
+    ("PUT", "/api/bootenv/settings"): (ADMIN, HEADER),
+    ("DELETE", "/api/bootenv/power-on/unreadable"): (ADMIN, HEADER),
+    ("POST", "/api/mappings/{mid}/bootenv/power-on"): (ADMIN, HEADER),
+    ("DELETE", "/api/mappings/{mid}/bootenv/power-on"): (ADMIN, HEADER),
+    ("GET", "/api/bootenv/mappings"): (OPERATOR, NONE),
+    ("POST", "/api/bootenv/apply-bulk"): (OPERATOR, HEADER),
+    ("GET", "/api/bootenv/jobs"): (OPERATOR, NONE),
+    ("GET", "/api/bootenv/jobs/{jid}"): (OPERATOR, NONE),
+    ("GET", "/api/bootenv/jobs/{jid}/transcript"): (OPERATOR, NONE),
+    ("POST", "/api/bootenv/jobs/{jid}/stop"): (OPERATOR, HEADER),
+    ("GET", "/api/bootenv/bulks/{bid}"): (OPERATOR, NONE),
+    ("POST", "/api/bootenv/bulks/{bid}/stop"): (OPERATOR, HEADER),
+    ("POST", "/api/mappings/{mid}/bootenv/pull"): (OPERATOR, HEADER),
+    ("GET", "/api/mappings/{mid}/bootenv/default"): (OPERATOR, NONE),
+    ("PUT", "/api/mappings/{mid}/bootenv/default"): (ADMIN, HEADER),
+    ("DELETE", "/api/mappings/{mid}/bootenv/default"): (ADMIN, HEADER),
+    ("POST", "/api/mappings/{mid}/bootenv/apply"): (OPERATOR, HEADER),
+    ("POST", "/api/mappings/{mid}/bootenv/factory"): (ADMIN, HEADER),
+    ("POST", "/api/mappings/{mid}/bootenv/vars/{name}/read"): (OPERATOR, HEADER),
+    ("DELETE", "/api/mappings/{mid}/bootenv/dirty"): (ADMIN, HEADER),
+    ("PUT", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, HEADER),
+    ("DELETE", "/api/mappings/{mid}/bootenv/vars/{name}"): (OPERATOR, HEADER),
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
     ("WS", "/api/mappings/{mid}/console"): (VIEWER, ORIGIN),
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
@@ -440,6 +635,47 @@ ROUTES = {
     # a Fleet updates page's Check now and Approve (3.5.0; signed only, the same way)
     ("POST", "/api/cluster/update/check"): (CLUSTER_KEY, NONE),
     ("POST", "/api/cluster/update/approve"): (CLUSTER_KEY, NONE),
+    # the traffic history read through another node (3.6.0; signed only)
+    ("POST", "/api/cluster/history"): (CLUSTER_KEY, NONE),
+    # ---- routes/history_nodes.py: every node's history through this one, the overview and
+    #      the session search (open-access visitors: this node only, by the handler)
+    ("GET", "/history"): (VIEWER, NONE),
+    ("GET", "/history/nodes/{node}/{key}"): (VIEWER, NONE),
+    ("GET", "/api/history/overview"): (VIEWER, NONE),
+    ("GET", "/api/history/search"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/sessions"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/events"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/export"): (VIEWER, NONE),
+    ("GET", "/api/history/nodes/{node}/{key}/verify"): (VIEWER, NONE),
+    # ---- routes/history.py: a line's History tab (the traffic itself for operators and
+    #      admins, by the handler), its own page, a mapping's panel; sizes and deletions
+    #      for admins
+    ("GET", "/api/history"): (VIEWER, NONE),
+    ("GET", "/api/history/settings"): (VIEWER, NONE),
+    ("PUT", "/api/history/settings"): (ADMIN, HEADER),
+    ("GET", "/api/history/{key}"): (VIEWER, NONE),
+    ("DELETE", "/api/history/{key}"): (ADMIN, HEADER),
+    ("GET", "/api/history/{key}/sessions"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/events"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
+    ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
+    # ---- routes/archive.py: the archive destinations page's calls (admins)
+    ("GET", "/api/history/archive"): (ADMIN, NONE),
+    ("POST", "/api/history/archive"): (ADMIN, HEADER),
+    ("GET", "/api/history/archive/preview"): (ADMIN, NONE),
+    ("POST", "/api/history/archive/test"): (ADMIN, HEADER),
+    ("PUT", "/api/history/archive/passphrase"): (ADMIN, HEADER),
+    ("GET", "/api/history/archive/{id}"): (ADMIN, NONE),
+    ("PUT", "/api/history/archive/{id}"): (ADMIN, HEADER),
+    ("DELETE", "/api/history/archive/{id}"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/test"): (ADMIN, HEADER),
+    ("POST", "/api/history/archive/{id}/upload"): (ADMIN, HEADER),
+    ("PUT", "/api/history/archive/{id}/host-key"): (ADMIN, HEADER),
+    ("GET", "/history/{key}"): (VIEWER, NONE),
+    ("GET", "/api/mappings/{mid}/history"): (VIEWER, NONE),
     # ---- routes/fleet.py: the Fleet updates page (admins: it acts on other nodes; its
     #      GETs that ask the nodes check the CSRF header in their handler)
     ("GET", "/fleet"): (ADMIN, NONE),
@@ -453,10 +689,20 @@ ROUTES = {
     ("POST", "/api/fleet/remove"): (ADMIN, HEADER),
     ("POST", "/api/fleet/confirm"): (ADMIN, HEADER),
     ("POST", "/api/fleet/scan"): (ADMIN, HEADER),
+    ("PATCH", "/api/scoped-tokens/{tid}"): (ADMIN, HEADER),   # a token's scopes (3.6.0)
     ("GET", "/api/cluster/rollout"): (ADMIN, NONE),        # (its handler checks the CSRF header)
     ("GET", "/api/cluster/rollout-form"): (ADMIN, NONE),   # (the same: it asks every peer)
     ("POST", "/api/cluster/rollout"): (ADMIN, HEADER),
     ("POST", "/api/cluster/rollout/stop"): (ADMIN, HEADER),
+    # ---- routes/replay.py: the History tab's Replay box (the form and Stop: operators)
+    ("GET", "/api/history/{key}/replay"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/replays"): (VIEWER, NONE),
+    ("POST", "/api/history/{key}/replay"): (OPERATOR, HEADER),
+    ("POST", "/api/replays/{jid}/stop"): (OPERATOR, HEADER),
+    # ---- routes/changes.py: the change history (what each role sees: its handler; a CAN
+    # bus's restore needs an admin, as its edits) ----
+    ("GET", "/changes"): (VIEWER, NONE),
+    ("POST", "/changes/restore"): (OPERATOR, FORM),
     # ---- routes/system.py ----
     ("GET", "/lang/{code}"): (PUBLIC, NONE),
     ("GET", "/healthz"): (PUBLIC, NONE),
@@ -486,7 +732,8 @@ CLUSTER_PEER_PATHS = {"/api/cluster/local", "/api/cluster/control",
                       "/api/cluster/mapping-data", "/api/cluster/mapping-save",
                       "/api/cluster/mapping-save-default", "/api/cluster/mapping-revert",
                       "/api/cluster/update", "/api/cluster/update/install",
-                      "/api/cluster/update/check", "/api/cluster/update/approve"}
+                      "/api/cluster/update/check", "/api/cluster/update/approve",
+                      "/api/cluster/history"}
 CLUSTER_PEER_PREFIXES = ("/api/cluster/update/file/",)   # (the relayed files: GET only)
 PUBLIC_PATHS = {"/login", "/setup", "/healthz", "/favicon.ico"} | CLUSTER_PEER_PATHS
 
@@ -563,7 +810,7 @@ def test_inventory():
             continue
         if path.startswith("/api/v1"):  # token auth in the middleware, no cookies, no CSRF
             assert access in TOKEN_CLASSES and csrf == NONE, where
-            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS)) == (
+            assert (access in (TOKEN_WRITE, TOKEN_ADMIN, TOKEN_CREDENTIALS, TOKEN_NONE)) == (
                 method in WRITE_METHODS), where
             continue
         assert access not in TOKEN_CLASSES, where
@@ -626,7 +873,9 @@ VIEWER_TOKEN = "s2n_route-access-viewer-token"
 CLUSTER_KEY_VALUE = "route-access-cluster-key"
 PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-user",
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
-          "version": "9.9.9", "nid": "0000000000000000"}
+          "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
+          "jid": "0000000000000000", "id": "00000000000000ff", "iid": "0000000000000000",
+          "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000"}
 
 
 def probe_path(method: str, path: str) -> str:
@@ -658,6 +907,42 @@ class _OneWriteHandler(urllib.request.HTTPHandler):
         return self.do_open(_OneWriteConnection, req)
 
 
+# a request or WebSocket that takes this long is named when it ends (a run that comes near
+# run_all's time limit says where its time went; run_all's children write unbuffered)
+SLOW_S = 2.0
+
+
+# the time each route took since the last progress() line (by method and path pattern)
+_SPENT: dict[str, float] = {}
+_STARTED = [0.0]
+
+
+def note_slow(began: float, what: str, route: str = "") -> None:
+    took = time.monotonic() - began
+    if route:
+        _SPENT[route] = _SPENT.get(route, 0.0) + took
+    if took >= SLOW_S:
+        print(f"slow: {what} took {took:.1f} s", flush=True)
+
+
+def progress(srv, step: str) -> None:
+    """Where the time went (a run near run_all's time limit shows it): the seconds since
+    the live part began, the server's threads and CPU time, and the routes that took a
+    second or more in all since the last such line."""
+    import psutil
+
+    try:
+        proc = psutil.Process(srv.proc.pid)
+        cpu = proc.cpu_times()
+        server = f"server {proc.num_threads()} threads, {cpu.user + cpu.system:.1f} s CPU"
+    except (psutil.Error, OSError) as e:
+        server = f"server: {e!r}"
+    top = sorted(((t, r) for r, t in _SPENT.items() if t >= 1.0), reverse=True)[:5]
+    _SPENT.clear()
+    print(f"time: {step} at {time.monotonic() - _STARTED[0]:.1f} s; {server}"
+          + "".join(f"; {r} {t:.1f} s" for t, r in top), flush=True)
+
+
 class Client(Browser):
     """A browser (cookies, no redirects) that can leave out the CSRF token."""
 
@@ -675,8 +960,11 @@ class Client(Browser):
         if body is None and method != "GET":
             body = urllib.parse.urlencode(fields).encode()
             headers.setdefault("Content-Type", "application/x-www-form-urlencoded")
+        began = time.monotonic()
         st, h, raw = self._open(urllib.request.Request(self.base + path, data=body,
                                                        headers=headers, method=method))
+        note_slow(began, f"{self.name}: {method} {path} -> {st}",
+                  f"{method} {re.sub(r'/[0-9a-f]{12,16}|nosuch[a-z]+|no-such-[a-z]+', '/*', path)}")
         return st, h, raw.decode("utf-8", "replace")
 
 
@@ -758,11 +1046,16 @@ def ws_status(base: str, path: str, cookie: str | None = None, origin: str | Non
     headers = {"Cookie": f"{name}={cookie}"} if cookie else {}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    began = time.monotonic()
     try:
         with connect("ws" + base[len("http"):] + path, additional_headers=headers,
                      origin=origin, open_timeout=10):
-            return 101
+            note_slow(began, f"WebSocket {path}: its opening handshake")
+            began = time.monotonic()
+        note_slow(began, f"WebSocket {path}: its closing handshake")
+        return 101
     except InvalidStatus as e:
+        note_slow(began, f"WebSocket {path}: its refusal ({e.response.status_code})")
         return e.response.status_code
 
 
@@ -806,6 +1099,7 @@ def test_live():
 
 
 def _live(srv) -> None:
+    _STARTED[0] = time.monotonic()
     base = srv.base
     anon = Client(base, "no session (login required)")
     admin = Client(base, "admin", 3, True)
@@ -831,6 +1125,7 @@ def _live(srv) -> None:
     assert st == 403 and body.strip() == CSRF_DENIED, "a CSRF header must match the cookie"
     print(f"sessions: {len(routes)} routes x (no session, viewer, operator, admin) answer as the "
           "matrix says; a form a role may post is refused without its CSRF token  OK")
+    progress(srv, "sessions")
 
     # ---- a page of another site: every state-changing browser route refuses it ----
     writes = [(m, p) for (m, p), (a, _c) in ROUTES.items() if m in WRITE_METHODS
@@ -845,6 +1140,7 @@ def _live(srv) -> None:
                     f"{who.name}: {method} {path} {headers} -> {st} {body[:120]!r}"
     print(f"cross-site: all {len(writes)} state-changing browser routes refuse a request a page "
           "of another site made, with a valid CSRF token too  OK")
+    progress(srv, "cross-site")
 
     # ---- public routes and first-run setup (the gate's side: test_inventory) ----
     for (method, path), (access, csrf) in ROUTES.items():
@@ -857,6 +1153,7 @@ def _live(srv) -> None:
             st, h, _ = anon.send(method, path)
             assert st == 303 and h.get("Location") == "/", f"{method} {path} after setup -> {st}"
     print("public routes answer without a session; setup is closed once an admin exists  OK")
+    progress(srv, "public")
 
     # ---- cluster-key routes: never by a session, only with the key ----
     for (method, path), (access, _c) in ROUTES.items():
@@ -868,6 +1165,7 @@ def _live(srv) -> None:
             st, _, body = who.send(method, probe, csrf=False, headers=headers)
             assert st == 403 and body.strip() != CSRF_DENIED, f"{who.name} {method} {path} {headers} -> {st}"
     print("cluster peer routes: refused without the cluster key, sessions don't count  OK")
+    progress(srv, "cluster peer")
 
     # ---- REST API: bearer token only ----
     def api(method, path, token=None, cookie_client=None):
@@ -899,12 +1197,14 @@ def _live(srv) -> None:
                     f"{method} {probe} token={bad} cookie={who and who.name} -> {st}"
             st, text = api(method, probe, token)
             if (access in (TOKEN_WRITE, TOKEN_OPERATOR) and not may_write) or (
-                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token):
+                    access in (TOKEN_ADMIN, TOKEN_ADMIN_READ) and not admin_token) or (
+                    access == TOKEN_NONE):
                 assert st == 403 and json.loads(text)["error"] == "forbidden", f"{method} {probe} -> {st}"
             else:  # past the token check: the handler answers (404, 400 for the bad body)
                 assert st not in (401, 403) and st < 500, f"{method} {probe} -> {st} {text[:80]}"
 
     check_token(VIEWER_TOKEN, may_write=False)
+    progress(srv, "viewer token")
     tokens = {}
     for role in ("operator", "admin"):
         st, h, _ = admin.send("POST", "/settings/api-token", fields={"api_token_role": role})
@@ -912,6 +1212,7 @@ def _live(srv) -> None:
         page = admin.get("/settings")[2]
         tokens[role] = re.search(r"s2n_[A-Za-z0-9_\-]+", page).group(0)
         check_token(tokens[role], may_write=True, admin_token=role == "admin")
+        progress(srv, f"{role} token")
     print("REST API: no / a wrong token or a session cookie -> 401, a viewer token can't write, "
           "an operator token can, but not what is an admin token's  OK")
 
@@ -933,6 +1234,7 @@ def _live(srv) -> None:
             "a token that is sent is the one that counts"
     print("WebSockets: need a session (or, the CAN stream, a REST API token); a page of "
           "another site is refused  OK")
+    progress(srv, "WebSockets")
 
     # ---- open access: visitors without a session get a role ----
     for role, rank in (("viewer", 1), ("operator", 2)):
@@ -948,6 +1250,7 @@ def _live(srv) -> None:
     check_websockets(srv, Client(base, "no session (login required again)"), accepted=False)
     print(f"open access: visitors as viewer and as operator over all {len(routes)} routes; no "
           "peer actions, no account pages, nothing above their role  OK")
+    progress(srv, "open access")
 
 
 def main():

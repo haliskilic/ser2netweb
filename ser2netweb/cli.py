@@ -518,7 +518,8 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
 
         with _as_owner_of(data_dir):
             if os.path.isfile(config_path):
-                kept = ConfigStore(config_path).backup_current()
+                kept = ConfigStore(config_path).backup_current(author={  # (see updates/service.py)
+                    "user": "", "via": "file", "ip": "", "what": "kept before an update"})
                 if kept:
                     say(f"config.json is kept as backups/{kept}")
         if staged["state"] == stage.UNVERIFIED:
@@ -661,7 +662,9 @@ def print_about() -> int:
                   ("starlette", "starlette"), ("uvicorn", "uvicorn"), ("anyio", "anyio"),
                   ("psutil", "psutil"), ("paho-mqtt", "paho.mqtt"), ("ldap3", "ldap3"), ("pyasn1", "pyasn1"),
                   ("authlib", "authlib"), ("cryptography", "cryptography"),
-                  ("python-can", "can"), ("cantools", "cantools"))
+                  ("python-can", "can"), ("cantools", "cantools"),
+                  # the archive destinations' (SFTP; bcrypt: its keys with a passphrase; SMB)
+                  ("asyncssh", "asyncssh"), ("bcrypt", "bcrypt"), ("smbprotocol", "smbprotocol"))
     width = max(len(dist) for dist, _module in components)
     for dist, module in components:
         mod, problem = optional.load(module, dist, module)
@@ -716,8 +719,26 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
     if argv[:1] == ["--can-database-worker"]:  # a frozen build's CAN database parser process
         from .can.decode import dbc
         return dbc.worker_main()
+    if argv[:1] == ["--console-regex-worker"]:  # a frozen build's console regex process
+        from .sequences import regexwork
+        return regexwork.worker_main()
+    if argv[:1] == ["--change-history-worker"]:  # a frozen build's change history process
+        from . import changes
+        return changes.worker_main()
+    if argv[:1] == ["--content-regex-worker"]:  # a frozen build's content rules process
+        from . import contentworker
+        return contentworker.worker_main()
     if argv[:1] == ["helper"]:
         return run_helper(argv[1:])
+    if argv[:1] == ["history"]:  # stdlib only: no bootstrap needed
+        from ser2netweb.history import cli as history_cli
+
+        return history_cli.main(argv[1:])
+    if argv[:1] == ["backup"]:  # (cryptography: says so when it is missing)
+        apply_lib_override()
+        from ser2netweb.history.archive import crypto as backup_crypto
+
+        return backup_crypto.main(argv[1:])
     args = parse_args(argv)
     apply_lib_override()
     if args.licenses:

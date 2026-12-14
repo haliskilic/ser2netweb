@@ -58,6 +58,17 @@ PORTABLE = [
     "test_rbac.py",
     "test_route_access.py",   # every route and WebSocket against the access matrix
     "test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
+    "test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
+    "test_console_regex.py",  # the console's regexes in a killable worker process, time limits
+    "test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
+    "test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
+    "test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
+    "test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
+    "test_bootenv_sim3.py",   # ... the final check's findings and the preview's defaults
+    "test_bootenv_resetq.py",  # ... webhook resets: one/two steps, the queue per PDU (#221)
+    "test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
+    "test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
@@ -119,6 +130,7 @@ PORTABLE = [
     "test_upgrade_from_3_2.py",  # a 3.2.0 config.json with CAN buses and access tokens
     "test_upgrade_from_3_3.py",  # a 3.3.1 config.json with the updates section
     "test_upgrade_from_3_4.py",  # a 3.4.0 config.json; 3.5.0's rings and fleet sections
+    "test_upgrade_from_3_5.py",  # a v3.5.0 config.json: update ring, scoped tokens, a remote node; 3.6.0 scopes
     "test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
@@ -229,6 +241,7 @@ PORTABLE = [
     "test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
     "test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
+    "test_change_history.py",  # change history: versions, differences, restore of one item
     "test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
     "test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
@@ -280,8 +293,28 @@ PORTABLE = [
     "test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
     "test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
     "test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
-    "test_fleet_tokens.py",     # tokens with a scope (Fleet: monitor / and update), the enrolment
+    "test_fleet_tokens.py",     # tokens with scopes (several on one), edits, the enrolment
     "test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
+    "test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
+    "test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
+    "test_history_robust.py",   # traffic history: damage, crashes, untrusted input, sessions
+    "test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
+    "test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
+    "test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
+    "test_history_capture.py",  # what serial/network lines record: sessions, data, events
+    "test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
+    "test_history_events.py",   # line events with the acting user, the lines' wiring
+    "test_history_replay.py",   # a line's history replayed as a virtual device (#205)
+    "test_history_modbus_decode.py",  # traffic history: Modbus RTU / TCP decoded, pairs
+    "test_history_export.py",   # traffic history downloads: golden files, pcapng, raw, CLI
+    "test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
+    "test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
+    "test_history_bounds.py",   # traffic history: what bounds reads and downloads (#211 review)
+    "test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
+    "test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
+    "test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
+    "test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
+    "test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
@@ -293,6 +326,7 @@ SOCAT = [
     "test_options_engine.py",
     "test_access_priority.py",
     "test_fullduplex.py",
+    "test_history_perf.py",     # 24 full-duplex bridges, history off vs on (PTYs)
     "test_v2_transports.py",
     "test_tls_bridge.py",
     "test_v2_console.py",
@@ -300,6 +334,7 @@ SOCAT = [
     "test_web_e2e.py",
     "test_serial_reconnect.py",
     "test_no_data_alarm.py",
+    "test_content_alerts_e2e.py",  # content rules on a running mapping's traffic
 ]
 
 
@@ -322,8 +357,10 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
     what it wrote until then)."""
     # Children write UTF-8 regardless of the console code page (Windows: cp1252),
     # and undecodable bytes never crash the runner.
+    # -u (unbuffered, the test alone): one killed at its time limit has written what it
+    # printed until then.
     env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    proc = subprocess.Popen([sys.executable, path], stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen([sys.executable, "-u", path], stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             encoding="utf-8", errors="replace",
                             start_new_session=os.name == "posix")

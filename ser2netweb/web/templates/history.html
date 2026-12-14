@@ -1,0 +1,29 @@
+{% extends "_shell.html" %}
+{#- A line's History tab on a page of its own (/history/<key>): a mapping, a CAN bus, or a
+    line that is gone (from Settings → Traffic history). routes/history.py history_page();
+    a line of another node (/history/nodes/<node>/<key>, read through this one):
+    routes/history_nodes.py node_page() - `remote` (the node), `problem` (why it can't be
+    read: a node before 3.6.0, its token, no answer) #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("History — %(name)s", name=line.label) }}{% if remote %} · {{ remote.name }}{% endif %} — ser2netweb{% endblock %}
+{% block head %}
+  <script src="{{ base }}/static/history.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block main %}
+<section class="panel" id="history-page">
+  <div class="panel-head">
+    <h2>{{ _("History — %(name)s", name=line.label|softbreak) }}{% if remote %} <span class="tag" id="history-node" title="{{ _('read through this node') }}">{{ _("on %(node)s", node=remote.name) }}</span>{% endif %}{% if line.deleted %} <span class="tag tag-warn">{{ _("deleted") }}</span>{% endif %}</h2>
+    <div class="actions">
+      {% if remote %}<a class="btn sm" href="{{ base }}/history">{{ _("History overview →") }}</a>
+      {% if remote.url %}<a class="btn sm" href="{{ remote.url }}" target="_blank" rel="noopener noreferrer">{{ _("Open %(node)s", node=remote.name) }}</a>{% endif %}
+      {% elif line.kind == 'can' and not line.deleted %}<a class="btn sm" href="{{ base }}/can/{{ line.id }}">{{ _("The CAN bus →") }}</a>
+      {% elif not line.deleted %}<a class="btn sm" href="{{ base }}/">{{ _("Mappings →") }}</a>{% endif %}
+    </div>
+  </div>
+  {% if problem %}
+  <div class="banner warn" role="alert" id="history-problem">{{ problem }}</div>
+  {% else %}
+  {% if remote %}<p class="muted">{{ _("This line is on %(node)s: it is read through this node, and what you see of it goes by your role here and the rules of %(node)s. Its sizes and its deletion are changed on %(node)s itself.", node=remote.name) }}</p>{% endif %}
+  {% include "_history.html" %}
+  {% endif %}
+</section>
+{% endblock %}

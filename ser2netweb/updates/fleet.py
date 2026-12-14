@@ -57,6 +57,9 @@ from .version import parse
 ACTIONS = ("refresh", "check", "approve", "install")
 RESULT_STATES = ("waiting", "running", "ok", "skipped", "failed")
 PARALLEL = 8                # nodes asked at a time
+HISTORY_PARALLEL = 4        # requests for remote nodes' traffic history at a time (3.6.0:
+#                             web/routes/history_nodes.py) - a gate and threads of their
+#                             own, so they never wait in front of this page's requests
 FRESH_S = 15.0              # a remote node's answers are reused this long by the page
 CHECK_PATH = "/api/cluster/update/check"       # (a cluster node's, signed; 3.5.0)
 APPROVE_PATH = "/api/cluster/update/approve"
@@ -146,6 +149,8 @@ class Fleet:
         self._scan: Optional[dict[str, Any]] = None
         self._scan_task: Optional[asyncio.Task] = None
         self._gate: Optional[asyncio.Semaphore] = None
+        self._history_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._history_gate: Optional[asyncio.Semaphore] = None
 
     async def _offload(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
         if self._pool is None:
@@ -153,6 +158,18 @@ class Fleet:
                 max_workers=PARALLEL + 2, thread_name_prefix="fleet-http")
         return await asyncio.get_running_loop().run_in_executor(
             self._pool, functools.partial(fn, *args, **kwargs))
+
+    async def _history(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
+        """fn(*args) for a remote node's traffic history: HISTORY_PARALLEL at a time, in
+        threads of their own (never this page's gate and threads)."""
+        if self._history_gate is None:
+            self._history_gate = asyncio.Semaphore(HISTORY_PARALLEL)
+        async with self._history_gate:
+            if self._history_pool is None:
+                self._history_pool = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=HISTORY_PARALLEL, thread_name_prefix="fleet-history")
+            return await asyncio.get_running_loop().run_in_executor(
+                self._history_pool, functools.partial(fn, *args, **kwargs))
 
     # ------------------------------------------------------------------ remote nodes
     @property
@@ -168,12 +185,39 @@ class Fleet:
         return self._gate
 
     async def _call(self, node: Any, method: str, path: str,
-                    body: Optional[dict] = None) -> fleetnet.Reply:
+                    body: Optional[dict] = None, limit: int = fleetnet.REPLY_MAX,
+                    headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
         """One REST call to a remote node (fleetnet.call, in a worker thread)."""
         async with self._limit():
             return await self.offload(fleetnet.call, node.url, method, path, token=node.token,
                                       pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
-                                      body=body)
+                                      body=body, limit=limit, headers=headers)
+
+    async def get(self, node: Any, path: str, limit: int = fleetnet.REPLY_MAX,
+                  headers: Optional[dict[str, str]] = None,
+                  method: str = "GET") -> fleetnet.Reply:
+        """GET a path of a remote node's REST API with its token (3.6.0: its traffic
+        history, web/routes/history_nodes.py; _history: a gate and threads of its own): its
+        answer, read up to `limit`; `headers`: X-Ser2net-* ones (fleetnet._extra). Raises
+        NodeError."""
+        return await self._history(fleetnet.call, node.url, method, path, token=node.token,
+                                   pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
+                                   limit=limit, headers=headers)
+
+    async def head(self, node: Any, path: str,
+                   headers: Optional[dict[str, str]] = None) -> fleetnet.Reply:
+        """HEAD of a download of a remote node (its status and headers: Reply.headers), as
+        get(). Raises NodeError."""
+        return await self.get(node, path, headers=headers, method="HEAD")
+
+    async def stream(self, node: Any, path: str,
+                     headers: Optional[dict[str, str]] = None) -> fleetnet.Stream:
+        """GET a path of a remote node's REST API whose answer is a download, read as it
+        comes (fleetnet.open_stream, opened as get()'s; the caller reads and closes it).
+        Raises NodeError."""
+        return await self._history(fleetnet.open_stream, node.url, path, token=node.token,
+                                   pin=node.tls_sha256, plain_ok=node.plain_http_trusted,
+                                   headers=headers, read_timeout=fleetnet.STREAM_READ_S)
 
     async def look(self, node: Any, fresh: bool = True) -> dict[str, Any]:
         """What a remote node says now (or said within FRESH_S, unless `fresh`): its
@@ -234,27 +278,33 @@ class Fleet:
 
     async def _token_power(self, node: Any, info: dict[str, Any],
                            before: dict[str, Any]) -> dict[str, Any]:
-        """What the node's token may do there: {"role", "scope", "install" (check, approve
-        and install updates), "full" (an admin's token: more than the page needs)}. A node
-        of 3.5.0 or later says it in /api/v1/info ("caller"); an older one is asked
-        GET /api/v1/updates/rollout, which only an admin's token may read (once, until the
-        token changes)."""
+        """What the node's token may do there: {"role", "scope", "scopes" (every scope it
+        has: 3.6.0 says them, an older node its one scope), "install" (check, approve and
+        install updates), "history" (read the traffic history there: only with the scope
+        "History: read" - not a token without scopes, whatever its role), "full" (an
+        admin's token: more than the page needs)}. A node of 3.5.0 or later says it in
+        /api/v1/info ("caller"); an older one is asked GET /api/v1/updates/rollout, which
+        only an admin's token may read (once, until the token changes)."""
         caller = info.get("caller")
         if isinstance(caller, dict):
             role = str(caller.get("role")) if caller.get("role") in (
                 "viewer", "operator", "admin") else "viewer"
             scope = _text(caller.get("scope"), 32)
-            return {"role": role, "scope": scope,
-                    "install": scope == "fleet-update" or (role == "admin" and not scope),
-                    "full": role == "admin" and not scope}
+            raw = caller.get("scopes")
+            scopes = [_text(s, 32) for s in raw if isinstance(s, str)][:16] \
+                if isinstance(raw, list) else ([scope] if scope else [])
+            return {"role": role, "scope": scope, "scopes": scopes,
+                    "install": "fleet-update" in scopes or (role == "admin" and not scopes),
+                    "history": "history-read" in scopes,
+                    "full": role == "admin" and not scopes}
         which = hashlib.sha256(node.token.encode()).hexdigest()[:16]   # (not the token)
         kept = before.get("token")
         if isinstance(kept, dict) and kept.get("for") == which:
             return kept
         r = await self._call(node, "GET", "/api/v1/updates/rollout")
         admin = r.status == 200
-        return {"role": "admin" if admin else "viewer", "scope": "", "install": admin,
-                "full": admin, "for": which}
+        return {"role": "admin" if admin else "viewer", "scope": "", "scopes": [],
+                "install": admin, "history": False, "full": admin, "for": which}
 
     def can_install(self, node: Any, seen: Optional[dict[str, Any]]) -> bool:
         """May this node check, approve and install there? (Added "may install", and its
@@ -513,9 +563,11 @@ class Fleet:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-        pool, self._pool = self._pool, None
-        if pool is not None:   # (a request under way ends by its deadline)
-            pool.shutdown(wait=False, cancel_futures=True)
+        for name in ("_pool", "_history_pool"):
+            pool = getattr(self, name)
+            setattr(self, name, None)
+            if pool is not None:   # (a request under way ends by its deadline)
+                pool.shutdown(wait=False, cancel_futures=True)
 
     async def _run(self, action: str, plan: list[dict[str, Any]], version: str, force: bool,
                    by: str, ip: str) -> None:
@@ -717,31 +769,61 @@ class Fleet:
                 "health": r.data}
 
     async def enroll(self, *, url: str, tls_sha256: str, plain_http_trusted: bool,
-                     user: str, password: str, totp: str, scope: str, label: str) -> str:
+                     user: str, password: str, totp: str, scope: str = "", label: str,
+                     scopes: Optional[list[str]] = None) -> str:
         """Have the node make a token for this page (POST /api/v1/fleet/enroll there, 3.5.0
-        and later) with its admin's user name, password (and two-factor code): the token.
-        The credentials go to that node once, over the connection its confirmed
+        and later) with its admin's user name, password (and two-factor code): the token
+        (enroll_scopes: also the scopes it got). Raises FleetRefused as enroll_scopes."""
+        token, _got = await self.enroll_scopes(
+            url=url, tls_sha256=tls_sha256, plain_http_trusted=plain_http_trusted, user=user,
+            password=password, totp=totp, scopes=scopes or [scope], label=label)
+        return token
+
+    async def enroll_scopes(self, *, url: str, tls_sha256: str, plain_http_trusted: bool,
+                            user: str, password: str, totp: str, scopes: list[str],
+                            label: str) -> tuple[str, list[str]]:
+        """enroll(): (the token, the scopes it has there). One scope goes as "scope" (what
+        3.5.0 takes), several as "scopes" (3.6.0); a node before 3.6.0 refuses those, and
+        is then asked once more for the fleet scope among them alone - the token works
+        without the others (History: read needs 3.6.0 there). The credentials go to that
+        node once (twice for such an older node), over the connection its confirmed
         certificate protects, and are kept nowhere: only to an https:// address, never
         over plain HTTP (a token is pasted there). Raises FleetRefused ("https-only",
         "unreachable", "tls-mismatch", "credentials", "too-many", "forbidden", "old",
-        "invalid")."""
+        "old-scopes": a node before 3.6.0 asked for a scope it does not have, "invalid")."""
+        from ..config import FLEET_SCOPES, normalize_scopes
+
         if not url.lower().startswith("https://"):
             raise FleetRefused("https-only", "a user name and password are sent only over "
                                "https://: over plain HTTP, paste a token made on the node")
-        body = {"user": user, "password": password, "scope": scope, "label": label,
-                **({"totp": totp} if totp else {})}
+        wanted = list(normalize_scopes(scopes))
+        if not wanted:
+            raise FleetRefused("invalid", "no scope for the token")
+        body: dict[str, Any] = {"user": user, "password": password, "label": label,
+                                **({"totp": totp} if totp else {})}
         try:
-            r = await self.offload(fleetnet.call, url, "POST", "/api/v1/fleet/enroll",
-                                   pin=tls_sha256, plain_ok=plain_http_trusted, body=body)
-        except NodeError as e:
-            if e.code in ("tls-changed", "tls-unconfirmed"):
-                raise FleetRefused("tls-mismatch", str(e), fingerprint=e.fingerprint) from None
-            raise FleetRefused("unreachable", str(e)) from None
+            r = await self._enroll_call(url, tls_sha256, plain_http_trusted, {
+                **body, **({"scope": wanted[0]} if len(wanted) == 1 else {"scopes": wanted})})
+            data = r.data if isinstance(r.data, dict) else {}
+            # a node before 3.6.0: "scope" alone, of its fleet scopes (its answer does not
+            # name "scopes", as 3.6.0's does)
+            older = r.status == 400 and "scopes" not in str(data.get("detail") or "")
+            fleet = [s for s in wanted if s in FLEET_SCOPES]
+            if older and len(wanted) > 1 and fleet:
+                r = await self._enroll_call(url, tls_sha256, plain_http_trusted,
+                                            {**body, "scope": fleet[0]})
+                wanted = fleet[:1]
+            elif older and not fleet:
+                raise FleetRefused("old-scopes", "the node runs a release before 3.6.0, "
+                                   "which makes tokens with a fleet scope only: History: read "
+                                   "needs 3.6.0 there")
         finally:
             body.clear()
         data = r.data if isinstance(r.data, dict) else {}
         if r.status == 201 and isinstance(data.get("token"), str):
-            return str(data["token"])
+            got = data.get("scopes")
+            return str(data["token"]), [s for s in got if isinstance(s, str)] \
+                if isinstance(got, list) else wanted
         detail = _text(data.get("detail")) or f"HTTP {r.status}"
         if r.status == 404:
             raise FleetRefused("old", "the node runs a version before 3.5.0, which can't make "
@@ -754,6 +836,19 @@ class Fleet:
         if r.status == 403:
             raise FleetRefused("forbidden", detail)
         raise FleetRefused("invalid", detail)
+
+    async def _enroll_call(self, url: str, pin: str, plain: bool,
+                           body: dict[str, Any]) -> fleetnet.Reply:
+        """One POST /api/v1/fleet/enroll (enroll_scopes); its body is cleared after."""
+        try:
+            return await self.offload(fleetnet.call, url, "POST", "/api/v1/fleet/enroll",
+                                      pin=pin, plain_ok=plain, body=body)
+        except NodeError as e:
+            if e.code in ("tls-changed", "tls-unconfirmed"):
+                raise FleetRefused("tls-mismatch", str(e), fingerprint=e.fingerprint) from None
+            raise FleetRefused("unreachable", str(e)) from None
+        finally:
+            body.clear()
 
     async def add(self, *, name: str, url: str, token: str, may_install: bool,
                   plain_http_trusted: bool, tls_sha256: str, by: str, ip: str) -> Any:
@@ -826,7 +921,7 @@ class Fleet:
                        + (", plain HTTP on a trusted network" if not https else "") + ")")
         self.state.audit(ip, "fleet_node_add",
                          f"{node.name} {url} ({'may install' if node.may_install else 'monitor only'}; "
-                         f"token: {power.get('scope') or power.get('role', '?')}"
+                         f"token: {','.join(power.get('scopes') or []) or power.get('scope') or power.get('role', '?')}"
                          + ("; plain HTTP" if not https else f"; certificate {pin[:16]}…")
                          + ")", user=by)
         return node

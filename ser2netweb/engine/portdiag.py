@@ -267,20 +267,30 @@ _LOGIN_UNITS = ("serial-getty@{0}.service", "getty@{0}.service")
 _MM_IGNORE = ("E:ID_MM_DEVICE_IGNORE=1", "E:ID_MM_PORT_IGNORE=1")
 
 
-def _port_checks(device: str) -> list[tuple[str, str]]:
+def active_consoles() -> frozenset[str]:
+    """The ttys the kernel console writes to (CONSOLE_ACTIVE; Linux; empty when it can't
+    be read). A port list reads it once for all its ports (port_warnings' `consoles`)."""
+    if not sys.platform.startswith("linux"):
+        return frozenset()
+    try:
+        with open(CONSOLE_ACTIVE, encoding="ascii", errors="replace") as fh:
+            return frozenset(fh.read().split())
+    except OSError:
+        return frozenset()
+
+
+def _port_checks(device: str,
+                 consoles: Optional[frozenset[str]] = None) -> list[tuple[str, str]]:
     """(kind, detail) of what else may use ``device``: ("console", tty name),
-    ("getty", the unit), ("modemmanager", tty name). Linux only ([] elsewhere)."""
+    ("getty", the unit), ("modemmanager", tty name). Linux only ([] elsewhere).
+    `consoles`: active_consoles(), when the caller read it already (None: read it)."""
     if not sys.platform.startswith("linux"):
         return []
     real = os.path.realpath(device)  # /dev/serial0, a by-id link: the tty itself
     name = os.path.basename(real)
     found = []
-    try:
-        with open(CONSOLE_ACTIVE, encoding="ascii", errors="replace") as fh:
-            if name in fh.read().split():
-                found.append(("console", name))
-    except OSError:
-        pass
+    if name in (active_consoles() if consoles is None else consoles):
+        found.append(("console", name))
     for unit in (u.format(name) for u in _LOGIN_UNITS):
         if os.path.lexists(os.path.join(SYSTEMD_UNITS, f"invocation:{unit}")):
             found.append(("getty", unit))
@@ -305,10 +315,11 @@ def _mm_ignores(real: str) -> bool:
         return False
 
 
-def port_warnings(device: str) -> list[str]:
+def port_warnings(device: str, consoles: Optional[frozenset[str]] = None) -> list[str]:
     """What else may use ``device``, for the ports page: "console", "getty",
-    "modemmanager" (Linux; blocking, a few small reads)."""
-    return [kind for kind, _detail in _port_checks(device)]
+    "modemmanager" (Linux; blocking, a few small reads). `consoles`: active_consoles(),
+    read once per scan by the caller (None: read here)."""
+    return [kind for kind, _detail in _port_checks(device, consoles)]
 
 
 def port_notes(device: str) -> list[Note]:

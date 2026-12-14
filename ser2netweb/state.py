@@ -35,7 +35,7 @@ from contextlib import suppress as _suppress
 from logging.handlers import RotatingFileHandler
 from typing import Any, Optional
 
-from . import accounts, clock, clockwatch, envvars, logsetup, storage, tlsreload
+from . import accounts, changes, clock, clockwatch, envvars, logsetup, storage, tlsreload
 from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
@@ -43,6 +43,11 @@ from .config import (
     AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
     valid_mapping_id,
 )
+from .contentwatch import ContentWatch
+from .engine.replay import ReplayManager
+from .history.archive.manager import ArchiveManager
+from .history.capture import MappingLines
+from .history.manager import HistoryManager
 from .i18n import _
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
 from .engine.bridge import remove_files
@@ -51,6 +56,10 @@ from .engine.portlist import PortWatcher
 from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
+from .bootenv import section as bootenv_section
+from .bootenv.service import BootEnv
+from .sequences import library as console_library
+from .sequences.jobs import Jobs
 from .signins import SignIns
 from .updates.fleet import Fleet
 from .updates.rollout import Rollout
@@ -710,6 +719,14 @@ class AppState:
         self.ports = PortWatcher(interval=2.0, on_change=self.supervisor.ports_changed)
         # the hubs of the CAN buses (ser2netweb/can/manager.py); none runs while there is no bus
         self.can = CanManager(self)
+        # the traffic history of every mapping and CAN bus (ser2netweb/history/)
+        self.history = HistoryManager(self)
+        # each mapping's runner records into its line (opened before the runner starts)
+        self.supervisor.history = MappingLines(self.history)
+        # a mapping's history played as a virtual device on a temporary port (#205)
+        self.replays = ReplayManager(self)
+        # ... and its archive destinations (ser2netweb/history/archive/)
+        self.archive = ArchiveManager(self)
         self.cluster = ClusterDiscovery(self.config, self.log)
         self.cluster.serving = self.admin_serving  # (beacons name what the UI serves)
         self.rate_limiter = LoginRateLimiter()
@@ -757,6 +774,9 @@ class AppState:
         # uploaded imports waiting for the user to confirm the preview: token -> item
         self.pending_imports: dict[str, dict] = {}
         self.notifier = Notifier(self)
+        # the mappings' content rules on their traffic (ser2netweb/contentwatch.py); its
+        # add_recorder() hands each match to whoever records them
+        self.content = ContentWatch(self)
         self.captures = Captures(self)  # timed captures (ser2netweb/capture.py)
         self.certwatch = CertWatch(self)  # TLS certificates about to end (certwatch.py)
         # looking for a new release (ser2netweb/updates/service.py)
@@ -768,6 +788,10 @@ class AppState:
         self.fleet = Fleet(self)
         # steps of the system clock while this runs (ser2netweb/clockwatch.py)
         self.clockwatch = clockwatch.ClockWatch(clockwatch.Reporter(self))
+        # the console's commands, sequences and file transfers (ser2netweb/sequences/)
+        self.sequences = Jobs(self)
+        # a board's bootloader environment, on those jobs (ser2netweb/bootenv/)
+        self.bootenv = BootEnv(self)
         self.config_lock = asyncio.Lock()
         self.started_at = time.time()        # when this process started (wall clock)
         self.started_mono = time.monotonic()  # the same for how long it runs (uptime)
@@ -1412,7 +1436,8 @@ class AppState:
             except accounts.AccountError as e:
                 return False, str(e)
             try:  # like the command itself: an unrelated bad setting must not block this
-                await self.write_config(validate=False)
+                with changes.acting(accounts.ACTOR, via=changes.VIA_CLI):
+                    await self.write_config(validate=False)
             except OSError as e:
                 change.undo()
                 return False, f"could not save config.json: {e}"
@@ -1442,9 +1467,12 @@ class AppState:
         configuration). The atomic write does blocking file I/O plus two fsyncs, so it runs
         off the event loop. validate, backup and the result: ConfigStore.save, which also
         notes what is still accepted while broken (AppConfig.tolerated), here for the live
-        configuration as well. Raises ConfigError (validate), OSError."""
+        configuration as well. Who writes it (changes.current_author: the request's account
+        and way, else ser2netweb itself) is noted with its backup. Raises ConfigError
+        (validate), OSError."""
         disk = self.disk_config()
-        kept = await asyncio.to_thread(self.store.save, disk, validate=validate, backup=backup)
+        kept = await asyncio.to_thread(self.store.save, disk, validate=validate, backup=backup,
+                                       author=changes.current_author())
         self.config.tolerated = disk.tolerated
         return kept
 
@@ -1497,8 +1525,15 @@ class AppState:
             try:
                 yield edit
                 # an account deleted (or given another sign-in method): its access tokens go
-                # with it, in the same save
+                # with it, in the same save; so do its saved console commands, and those of
+                # a mapping that is gone from the live and the saved configuration
                 self.config.prune_personal_tokens()
+                mapping_ids = {m.id for m in self.config.mappings} | \
+                    {m.id for m in self.saved.mappings}
+                console_library.prune(self.config.console_library, mapping_ids,
+                                      {u.username for u in self.config.users})
+                # (and a gone mapping's default bootloader environment)
+                bootenv_section.prune(self.config.bootenv, mapping_ids)
             except BaseException:
                 undo()
                 raise
@@ -1550,16 +1585,22 @@ class AppState:
         self.prune_mapping_logs()
         self.prune_orphan_traces()
         self.can.prune_files()
+        self.sequences.prune_transfers()  # (uploads a file transfer did not get to send)
+        await self.sequences.load()  # (the console jobs kept on disk; interrupted ones)
+        await self.bootenv.load()  # (the snapshots of mappings that are gone)
         await self.captures.end_overdue()  # (before any of them is traced again)
+        await self.history.start()  # (the lines' stores, before any of them runs)
         await self.ports.start()
         await self.supervisor.start_all(self.config)
         await self.can.start_all()
         await self.cluster.start()  # no-op unless the LAN cluster is enabled + keyed
         await self.notifier.start()
+        await self.content.start()
         await self.captures.start()
         await self.clockwatch.start()
         await self.updates.start()  # (nothing at all while updates.mode is off)
         await self.rollout.resume()  # (a rollout under way before a restart goes on)
+        await self.archive.start()  # (the archive destinations' uploads)
         # run an immediate pass, then hourly, to enforce log retention
         self._maint_task = asyncio.create_task(self._log_maintenance_loop(), name="log-maintenance")
         self._requests_task = asyncio.create_task(self._account_requests_loop(),
@@ -1567,6 +1608,10 @@ class AppState:
 
     async def stop_engine(self) -> None:
         note_dropped(self)  # (the live changes this stop drops: a log line, an audit record)
+        changes.halt_background(self)  # (the change history's summaries: stop at once)
+        # (the power-on requests of two-step resets go first, beside all that follows:
+        # every reset in its off_s wait sends its own at once, the kept ones are tried)
+        self.bootenv.power.begin_stop()
         for task in (self._maint_task, self._requests_task):
             if task is not None:
                 task.cancel()
@@ -1577,12 +1622,26 @@ class AppState:
         for records in (self.view_records, self.console_writes, self.api_auth_failures):
             records.flush()
         await self.rollout.stop_task()   # (rollout.json says where it was)
+        await self.archive.close()       # (an upload under way ends here; its watermark stays)
         await self.fleet.stop_task()     # (an action or a scan under way ends here)
+        # (a bootloader environment job waiting for saveenv's answer gets it first, at most
+        # bootenv.STOP_SAVE_S: closing its port mid-write drops DTR/RTS, a reset)
+        await self.bootenv.wait_stop_first()
+        await self.sequences.stop_all()  # (console jobs: stopped, their ends audited)
         await self.updates.stop()
         await self.captures.stop()
         await self.clockwatch.stop()
+        await self.content.stop()
         await self.notifier.stop()
         await self.cluster.stop()
         await self.can.stop_all()  # (at most can.manager.STOP_TIMEOUT_S)
         await self.supervisor.stop_all()
+        await self.replays.close()  # (their ends are recorded in the lines' histories)
+        await self.history.close()  # (after the lines: what they closed is recorded)
         await self.ports.stop()
+        await changes.stop_background(self)   # (halted above: its thread is done by now)
+        # (last: the power-on requests not answered yet get their tail — scaled to how many
+        # are left and the admin's gap, at most bootenv.power.STOP_MAX_S; runtime adds it
+        # to the engine's limit, so nothing above is cut short for it. A service manager
+        # that kills the stop sooner leaves the ones not answered for the next start)
+        await self.bootenv.wait_power_on()

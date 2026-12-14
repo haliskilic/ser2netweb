@@ -14,6 +14,8 @@
   <script src="{{ base }}/static/can-signals.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-tools.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/can-record.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/can-history-replay.js?v={{ asset_version }}" defer></script>
+  <script src="{{ base }}/static/history.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
 {% include "_can_texts.html" %}
@@ -39,6 +41,7 @@
       {% if 'identify' in ((st.adapter or {}).caps or []) %}<button class="btn sm" type="button" id="bus-identify" data-can-call="identify" title="{{ _('Blinks the adapter’s LED for a few seconds, to find it among others') }}">{{ _("Blink its LED") }}</button>{% endif %}
       {% endif %}
       {% if is_admin %}<a class="btn sm" id="bus-edit" href="{{ base }}/can/{{ bus.id }}/edit">{{ _("Edit") }}</a>{% endif %}
+      <a class="btn sm" id="bus-history" href="{{ base }}/changes?can_bus={{ bus.id }}">{{ _("Change history") }}</a>
       <a class="btn sm" id="bus-all" href="{{ base }}/can">{{ _("All CAN buses") }}</a>
     </div>
   </div>
@@ -89,7 +92,7 @@
        + ([('transmit', _('Transmit')), ('replay', _('Replay')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
        + [('diagnosis', _('Diagnosis')), ('bittiming', _('Bit timing'))]
        + ([('settings', _('Settings'))] if may_configure else [])
-       + [('clients', _('Clients'))]
+       + [('clients', _('Clients')), ('history', _('History'))]
        + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []) %}
   <div class="tabs" role="tablist" aria-label="{{ _('What to show of the bus') }}">
     {% for key, label in tabs %}
@@ -443,6 +446,11 @@
     </div>
   </div>
 
+  {# ------------------------------------------------------------ History (#191) #}
+  <div class="tab-panel" role="tabpanel" id="panel-history" aria-labelledby="tab-history" data-tab-panel="history" hidden>
+    {% include "_history.html" %}
+  </div>
+
   {# ------------------------------------------------------------ Lending #}
   {% if bus.lend.enabled is sameas true %}
   <div class="tab-panel" role="tabpanel" id="panel-lending" aria-labelledby="tab-lending" data-tab-panel="lending" hidden>
@@ -461,5 +469,9 @@
     {% endif %}
   </div>
   {% endif %}
+
+  {# replay from the traffic history: one dialog for the page (the Replay tab's button, the
+     History tab's), outside the tab panels so it shows from any of them #}
+  {% include "_can_history_replay.html" %}
 </section>
 {% endblock %}

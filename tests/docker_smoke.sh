@@ -19,7 +19,7 @@
 #    dialout, not the image's 20): the server gets that group (not a console's tty
 #    group); a node it still can't open is reported;
 # 8. the image holds what it runs and the license texts, not the tests, the offline
-#    wheels or the docs, and the app is compiled already;
+#    wheels or the docs, and the app is compiled already; every optional package imports;
 # 9. a read-only /data whose config.json needs updating still starts, with a warning;
 # 10. a host folder mounted inside /data (certificates, say) is never taken over, and a new
 #    volume with one is private (0700) without a warning;
@@ -280,7 +280,15 @@ unhashed = [p for p in pycs if open(p, "rb").read(8)[4] != 3]  # 3 = checked-has
 print(f"{len(sources)} modules, {len(pycs)} compiled; missing {missing}, extra {extra}")
 sys.exit(1 if missing or extra or len(pycs) < len(sources) or unhashed else 0)' \
     || fail "image contents"
-echo "image: runtime files and license texts in, tests / wheels / docs out, app compiled  OK"
+# every optional package is inside and imports (MQTT, LDAP, OIDC, certificates, the CAN
+# buses', the archive destinations' SFTP / SMB): --about lists none as missing or broken
+about=$(docker run --rm --entrypoint python "$IMAGE" /app/ser2netweb.py --no-bootstrap --about) \
+    || fail "--about"
+for name in paho-mqtt ldap3 authlib cryptography python-can cantools asyncssh bcrypt smbprotocol; do
+    grep -qE "^  $name +[0-9]" <<<"$about" || fail "--about: no $name"$'\n'"$about"
+done
+grep -qE "not installed|failed to import" <<<"$about" && fail "--about:"$'\n'"$about"
+echo "image: runtime files and license texts in, tests / wheels / docs out, app compiled; every optional package imports  OK"
 
 echo "== 9. a read-only /data"
 docker run --rm --user 0 --entrypoint sh -v s2n-smoke-d:/data -v "$HERE/fixtures:/fx:ro" "$IMAGE" -c \

@@ -213,12 +213,34 @@ def _features_3_4_0(d: dict) -> None:
     d["personal_tokens_enabled"] = False
 
 
+def _features_3_5_0(d: dict) -> None:
+    """What 3.5.0 added to config.json: the update ring (early, with a wait), two tokens
+    with a scope (Fleet: monitor, Fleet: monitor and update; kept without a role, the scope
+    decides) and a remote node of the Fleet updates page (HTTPS with a confirmed
+    certificate, monitor only)."""
+    d["updates"]["ring"] = "early"
+    d["updates"]["ring_wait_days"] = 3
+    d["scoped_api_tokens"] = [
+        {"id": "00000000000000f1", "name": "fleet-watch",  # s2n_fleet-monitor-made-by-3.5.0-…
+         "sha256": "985b29e6e57314c8078bb0d53b598c8a2d1c88407ccb4802364e7c67cbed20d3",
+         "scope": "fleet-monitor", "created": 1765400000.0, "expires": 0.0},
+        {"id": "00000000000000f2", "name": "fleet-hq",  # s2n_fleet-update-made-by-3.5.0-…
+         "sha256": "8b73ce45f1153a5897460d0d57cafee90f070b12c9a337d65e71fcb4efdeb1d4",
+         "scope": "fleet-update", "created": 1765400100.0, "expires": 1893456000.0}]
+    d["fleet"] = {"nodes": [
+        {"id": "00000000000000a1", "name": "hall-b-gateway",
+         "url": "https://hall-b.example.invalid:8443",
+         "token": "s2n_dummy-remote-node-token-3.5.0",
+         "tls_sha256": "ab" * 32, "plain_http_trusted": False, "may_install": False}]}
+
+
 # version -> (the fixture it builds on, what the release added, an account made by it)
 FEATURES = {
     "2.8.0": ("2.7.1", _features_2_8_0, ("op28", "operator", "new-in-2.8.0-pass-1")),
     "3.2.0": ("2.8.0", _features_3_2_0, ("can32", "operator", "new-in-3.2.0-pass-1")),
     "3.3.1": ("3.2.0", _features_3_3_1, ("upd33", "admin", "new-in-3.3.1-pass-1")),
     "3.4.0": ("3.3.1", _features_3_4_0, ("live34", "operator", "new-in-3.4.0-pass-1")),
+    "3.5.0": ("3.4.0", _features_3_5_0, ("ring35", "admin", "new-in-3.5.0-pass-1")),
 }
 
 

@@ -72,12 +72,16 @@ ser2netweb, and none is.
 | exceptiongroup | 1.2.0 | Python 3.10 only | the backport of exception groups |
 | taskgroup | 0.2.2 | Python 3.10 only | the backports of `asyncio.TaskGroup` / `asyncio.Runner` |
 
-The extras (`ser2netweb[mqtt]`, `[ldap]`, `[oidc]`, `[tls]`, `[can]`, `[dbc]`, `[all]`): each
-feature says in the UI and the log what is missing without its package. The recipes here
-offer the first four (`Recommends`, `optdepends` ...), not `can` and `dbc`: the CAN buses'
-SocketCAN adapters need neither package (python-can is for adapters without a Linux driver,
-cantools for ARXML, KCD and SYM databases: DBC files are read without it), and the
-distributions' names and versions of them differ widely.
+The extras (`ser2netweb[mqtt]`, `[ldap]`, `[oidc]`, `[tls]`, `[can]`, `[dbc]`, `[sftp]`,
+`[smb]`, `[all]`): each feature says in the UI and the log what is missing without its
+package. The recipes here offer the first four (`Recommends`, `optdepends` ...), not `can`
+and `dbc`: the CAN buses' SocketCAN adapters need neither package (python-can is for
+adapters without a Linux driver, cantools for ARXML, KCD and SYM databases: DBC files are
+read without it), and the distributions' names and versions of them differ widely. Nor, for
+now, `sftp` and `smb` (the traffic history's archive destinations over SFTP and SMB; a
+folder, FTPS, WebDAV and S3 need neither): Debian and Ubuntu have no smbprotocol, and the
+recipes take them in a release of their own. The standalone executables, the Docker image
+and `pipx install "ser2netweb[all]"` have both.
 
 | Extra | Package | Floor | What sets it |
 |---|---|---|---|
@@ -87,6 +91,8 @@ distributions' names and versions of them differ widely.
 | tls | cryptography | 43.0.0 | Debian 13 |
 | can | python-can | 4.6.1 | 4.6.0 refuses an SLCAN adapter at a classic bit rate (it wants a data bit rate too) |
 | dbc | cantools | 40.0.0 | the first release of the 40 line |
+| sftp | asyncssh (with its `bcrypt` extra) | 2.20.0 | Debian 13 (Ubuntu 26.04: 2.21.1; Fedora 44, EPEL 10: 2.24.0); bcrypt, for OpenSSH keys with a passphrase: Debian 13's 4.2.0 |
+| smb | smbprotocol | 1.9.0 | EPEL 10 (Fedora 44 and 45: 1.15.0; not in Debian or Ubuntu); its pyspnego: Debian 13's 0.10.2 |
 
 How the floors are kept true:
 

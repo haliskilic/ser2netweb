@@ -38,6 +38,7 @@ import time
 import urllib.parse
 from typing import Any, Optional
 
+from ..engine.sockopts import end_reads
 from . import USER_AGENT
 
 TIMEOUT_S = 6.0                 # connect / each read of a node's REST call
@@ -80,6 +81,8 @@ class Reply:
     date: Optional[float]        # the node's clock (its Date header), epoch seconds
     fingerprint: str             # its certificate's SHA-256 ("" over http://)
     tls: str                     # "pinned", "ca" (issued by a trusted CA), "" (http://)
+    headers: dict[str, str] = dataclasses.field(default_factory=dict)   # (lower-case
+    # names: Content-Type and Content-Disposition, what a HEAD of a download answers)
 
 
 @dataclasses.dataclass
@@ -165,7 +168,8 @@ def _connect(w: Where, pin: str, timeout: float) -> tuple[http.client.HTTPConnec
 
 class _Deadline:
     """Ends a request that is not done by its deadline: its connection's socket is shut
-    down (from a timer thread), which makes the read under way fail at once."""
+    down for reading (from a timer thread: sockopts.end_reads), which makes the read under
+    way end at once."""
 
     def __init__(self, seconds: float) -> None:
         self.end = time.monotonic() + seconds
@@ -182,12 +186,7 @@ class _Deadline:
 
     def _fire(self) -> None:
         self.fired = True
-        sock = getattr(self._conn, "sock", None)
-        if sock is not None:
-            try:
-                sock.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
+        end_reads(getattr(self._conn, "sock", None))
 
     def left(self) -> float:
         return self.end - time.monotonic()
@@ -213,9 +212,19 @@ def _reason(e: BaseException) -> str:
     return str(e) or type(e).__name__
 
 
+def _extra(headers: Optional[dict[str, str]]) -> dict[str, str]:
+    """The caller's own headers a request may carry: X-Ser2net-* ones (3.6.0: who acts on
+    this node, X-Ser2net-Acting-User), printable ASCII only; nothing that could stand for
+    the request's authentication or framing."""
+    return {k: v for k, v in (headers or {}).items()
+            if k.lower().startswith("x-ser2net-") and k.isascii() and isinstance(v, str)
+            and v.isascii() and v.isprintable() and len(v) <= 600}
+
+
 def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
          plain_ok: bool = False, body: Optional[dict] = None, timeout: float = TIMEOUT_S,
-         limit: int = REPLY_MAX, deadline: float = DEADLINE_S) -> Reply:
+         limit: int = REPLY_MAX, deadline: float = DEADLINE_S,
+         headers: Optional[dict[str, str]] = None) -> Reply:
     """One request to a node's REST API (path: "/api/v1/..."), as the module docstring
     says, done within `deadline` seconds as a whole. A 401 is NodeError("token-refused");
     any other status is the Reply's (the caller reads its JSON). Raises NodeError."""
@@ -225,7 +234,7 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
                         "trusted network")
     end = _Deadline(deadline)
     try:
-        return _call(w, method, path, token, pin, body, timeout, limit, end)
+        return _call(w, method, path, token, pin, body, timeout, limit, end, headers)
     except NodeError:
         if end.fired:
             raise NodeError("unreachable", f"no whole answer within {deadline:g} s") from None
@@ -235,14 +244,15 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
 
 
 def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional[dict],
-          timeout: float, limit: int, end: _Deadline) -> Reply:
+          timeout: float, limit: int, end: _Deadline,
+          extra: Optional[dict[str, str]] = None) -> Reply:
     if w.https:
         conn, seen, tls = _connect(w, pin, min(timeout, max(0.1, end.left())))
     else:
         conn = http.client.HTTPConnection(w.host, w.port, timeout=timeout)
         seen, tls = "", ""
     end.watch(conn)
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    headers = {**_extra(extra), "User-Agent": USER_AGENT, "Accept": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     raw = None
@@ -273,8 +283,13 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
             if end.left() <= 0:
                 raise NodeError("unreachable", "the answer took too long", status=status,
                                 fingerprint=seen)
+        if end.fired:   # (its end came from the deadline: the read side shut down)
+            raise NodeError("unreachable", "the answer took too long", status=status,
+                            fingerprint=seen)
         data = b"".join(parts)
         date = resp.getheader("Date")
+        kept = {k.lower(): v for k, v in resp.getheaders()
+                if k.lower() in ("content-type", "content-disposition")}
     except NodeError:
         raise
     except (OSError, http.client.HTTPException, ssl.SSLError) as e:
@@ -294,7 +309,91 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
             when = email.utils.parsedate_to_datetime(date).timestamp()
         except (TypeError, ValueError, IndexError, OverflowError):
             when = None
-    return Reply(status, parsed, when, seen, tls)
+    return Reply(status, parsed, when, seen, tls, kept)
+
+
+STREAM_READ_S = 120.0           # a streamed answer: each read waits this long, at most
+
+
+class Stream:
+    """A node's answer read as it comes (open_stream; 3.6.0: a download of its traffic
+    history): `status`, `headers` (lower-case names), `data` (the JSON of an answer other
+    than 200, read whole up to REPLY_MAX), read() the body of a 200 a piece at a time
+    (blocking; b"" at its end; OSError when it breaks), close()."""
+
+    def __init__(self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse,
+                 data: Any = None) -> None:
+        self._conn, self._resp = conn, resp
+        self.status = resp.status
+        self.headers = {k.lower(): v for k, v in resp.getheaders()}
+        self.data = data
+
+    def read(self, size: int = _CHUNK) -> bytes:
+        try:
+            return self._resp.read1(size)
+        except Exception as e:  # (broken off, timed out, closed meanwhile by close())
+            raise OSError(_reason(e)) from None
+
+    def wake(self) -> None:
+        """Ends a read under way in another thread at once (the connection shut down for
+        reading: sockopts.end_reads); close() it after, best on the thread that read."""
+        end_reads(getattr(self._conn, "sock", None))
+
+    def close(self) -> None:
+        """Ends it: woken first (wake), so a read under way in another thread returns at
+        once - closing waits for that read."""
+        self.wake()
+        try:
+            self._resp.close()
+        finally:
+            self._conn.close()
+
+
+def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: bool = False,
+                timeout: float = TIMEOUT_S, read_timeout: float = STREAM_READ_S,
+                headers: Optional[dict[str, str]] = None) -> Stream:
+    """GET `path` of a node's REST API with its token, as call() does (the certificate
+    confirmed, plain HTTP only when trusted, no redirect), but not read whole: a 200's
+    body is read as it comes (Stream.read), so a large download passes through without
+    being held; any other answer is read (up to REPLY_MAX) as its JSON (Stream.data). A 401
+    is NodeError("token-refused"). The caller closes it. Raises NodeError."""
+    w = where(url)
+    if not w.https and not plain_ok:
+        raise NodeError("plain-http", "plain HTTP is used only for a node marked as on a "
+                        "trusted network")
+    if w.https:
+        conn, seen, _tls = _connect(w, pin, timeout)
+    else:
+        conn, seen = http.client.HTTPConnection(w.host, w.port, timeout=timeout), ""
+    headers = {**_extra(headers), "User-Agent": USER_AGENT, "Accept": "*/*",
+               "Authorization": f"Bearer {token}"}
+    try:
+        conn.request("GET", w.base + path, headers=headers)
+        resp = conn.getresponse()
+        if 300 <= resp.status < 400:
+            raise NodeError("redirect", f"the node answered with a redirect ({resp.status})",
+                            status=resp.status, fingerprint=seen)
+        if resp.status == 401:
+            raise NodeError("token-refused", "the node refused the token", status=401,
+                            fingerprint=seen)
+        if conn.sock is not None:   # (the download: longer gaps than a REST answer's)
+            conn.sock.settimeout(read_timeout)
+        if resp.status == 200:
+            return Stream(conn, resp)
+        raw = resp.read(REPLY_MAX + 1)
+        try:
+            data = json.loads(raw.decode("utf-8")) if raw and len(raw) <= REPLY_MAX else None
+        except (ValueError, UnicodeDecodeError, RecursionError):
+            data = None
+        stream = Stream(conn, resp, data)
+        stream.close()
+        return stream
+    except NodeError:
+        conn.close()
+        raise
+    except (OSError, http.client.HTTPException, ssl.SSLError) as e:
+        conn.close()
+        raise NodeError("unreachable", _reason(e), fingerprint=seen) from None
 
 
 def certificate(url: str, timeout: float = TIMEOUT_S) -> tuple[str, bool]:

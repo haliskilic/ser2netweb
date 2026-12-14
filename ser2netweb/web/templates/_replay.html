@@ -1,0 +1,49 @@
+{# The Replay box of a mapping's History tab (routes/replay.py): include it with
+   <div hx-get="{{ base }}/api/history/m-<id>/replay" hx-trigger="load" hx-swap="outerHTML"></div>
+   (?session=N or ?from=...&to=... fill the form in). #}
+<section class="replay" id="replay-{{ key|domid }}" data-replay>
+  <h3>{{ _("Replay as a virtual device") }}</h3>
+  {% if error %}<div class="banner error" data-replay-error>{{ error }}</div>{% endif %}
+  {% if done %}<div class="banner ok" data-replay-done>{{ done }}</div>{% endif %}
+  <p class="muted mb-sm">{{ _("A temporary TCP port where ser2netweb answers as the recorded device, for testing a client program without the device. Nothing is sent to the serial port. The port listens like the mapping (its address and allowed client IPs); for a mapping that does not listen itself (connect-out, UDP with a reply address, a serial pair, a disabled one) and for a deleted mapping it listens on 127.0.0.1 only. It closes when no client has been connected for a while, when the mapping is deleted or changed, and after %(hours)s hours at the latest.", hours=hours_max) }}</p>
+  {% if can_start %}
+  <form class="replay-form" id="replay-form-{{ key|domid }}" hx-post="{{ base }}/api/history/{{ key|urlencode }}/replay" hx-target="#replay-{{ key|domid }}" hx-swap="outerHTML">
+    <div class="toolbar">
+      <label>{{ _("What") }}
+        <select name="range" data-replay-range>
+          {% if session %}<option value="session" selected>{{ _("Session %(num)s", num=session) }}</option>{% endif %}
+          {% if start or end %}<option value="custom" selected>{{ _("The range shown") }}</option>{% endif %}
+          {% for n in ranges %}<option value="{{ n }}"{% if not session and not start and not end and n == 60 %} selected{% endif %}>{% if n < 60 %}{{ ngettext("The last %(num)s minute", "The last %(num)s minutes", n) }}{% else %}{{ ngettext("The last %(num)s hour", "The last %(num)s hours", n // 60) }}{% endif %}</option>{% endfor %}
+          {% if not session %}<option value="session">{{ _("One session") }}</option>{% endif %}
+          {% if not (start or end) %}<option value="custom">{{ _("From – to") }}</option>{% endif %}
+        </select></label>
+      <label>{{ _("Session") }} <input name="session" type="number" min="0" value="{{ session }}"></label>
+      <label>{{ _("Range start") }} <input name="from" type="text" class="mono" placeholder="2026-12-13T10:00:00Z" value="{{ start }}"></label>
+      <label>{{ _("Range end") }} <input name="to" type="text" class="mono" placeholder="2026-12-13T11:00:00Z" value="{{ end }}"></label>
+    </div>
+    <div class="toolbar">
+      <label>{{ _("Mode") }}
+        <select name="mode">
+          <option value="timed">{{ _("Timed: the device side as recorded") }}</option>
+          <option value="reply">{{ _("Request/response: the recorded answer to each recorded request") }}</option>
+        </select></label>
+      <label>{{ _("Speed") }} <input name="speed" type="number" min="0" max="1000" step="any" value="1" title="{{ _('1: as recorded, 2: twice as fast, 0: as fast as possible') }}"></label>
+      <label><input type="checkbox" name="loop" value="1"> {{ _("Loop") }}</label>
+      <label>{{ _("Port") }} <input name="port" type="number" min="0" max="65535" value="0" title="{{ _('0: any free port') }}"></label>
+      <label>{{ _("Close after (minutes without a client)") }} <input name="idle" type="number" min="1" max="1440" value="{{ idle_min }}"></label>
+      <label>{{ _("Open at most (hours)") }} <input name="hours" type="number" min="0.1" max="{{ hours_max }}" step="any" value="{{ hours }}"></label>
+      <button class="btn sm" id="replay-start-{{ key|domid }}">{{ _("▶ Start replay") }}</button>
+    </div>
+    {% if is_admin %}
+    <div class="toolbar" data-replay-bind>
+      <label>{{ _("Bind address (admins; with allowed client IPs)") }} <input name="bind" type="text" class="mono" placeholder="192.168.1.10"></label>
+      <label>{{ _("Allowed client IPs") }} <input name="allowed" type="text" class="mono" placeholder="192.168.1.0/24"></label>
+    </div>
+    {% endif %}
+    <p class="muted">{{ _("Times are RFC 3339 (2026-12-13T10:00:00Z, or with an offset such as +03:00). At most %(num)s replays run at once.", num=replays_max) }}</p>
+  </form>
+  {% endif %}
+  <div class="replay-list" id="replay-list-{{ key|domid }}" hx-get="{{ base }}/api/history/{{ key|urlencode }}/replays" hx-trigger="every 2s" hx-swap="innerHTML">
+    {% include "_replay_list.html" %}
+  </div>
+</section>

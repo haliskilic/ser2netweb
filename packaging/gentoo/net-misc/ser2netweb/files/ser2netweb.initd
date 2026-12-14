@@ -13,6 +13,9 @@ command_args="--data-dir ${SER2NETWEB_DATA_DIR} ${SER2NETWEB_OPTS}"
 command_user="ser2netweb:ser2netweb"
 command_background=true
 pidfile="/run/${RC_SVCNAME}.pid"
+# up to 180 s for a stop (a bootloader job's saveenv answer, power-on requests), as the
+# systemd unit's TimeoutStopSec=180
+retry="TERM/180/KILL/5"
 output_logger="logger -t ${RC_SVCNAME} -p daemon.info"
 error_logger="logger -t ${RC_SVCNAME} -p daemon.err"
 umask=0077

@@ -27,6 +27,8 @@
   <input type="hidden" name="name" value="{{ label }}">
   {% if may_install %}<input type="hidden" name="may_install" value="1">{% endif %}
   {% if plain_http_trusted %}<input type="hidden" name="plain_http_trusted" value="1">{% endif %}
+  {#- (the scopes of a token made on the node are the boxes below; "may install updates"
+      picks its fleet scope) #}
   <p><span class="mono">{{ url }}</span> {{ _("answers as ser2netweb.") }} {% if may_install %}{{ _("It may install updates.") }}{% else %}<span class="tag">{{ _("monitor only") }}</span>{% endif %}</p>
   {% if fingerprint %}
   <input type="hidden" name="tls_sha256" value="{{ fingerprint }}">
@@ -49,7 +51,16 @@
     <label>{{ _("User name") }} <input type="text" name="user" id="fleet-add-user" value="{{ user }}" autocomplete="off"{{ off }}></label>
     <label>{{ _("Password") }} <input type="password" name="password" id="fleet-add-password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore{{ off }}></label>
     <label>{{ _("Two-factor code") }} <span class="muted">({{ _("when the account has it") }})</span> <input type="text" name="totp" id="fleet-add-totp" inputmode="numeric" autocomplete="off" maxlength="12"{{ off }}></label>
+    {#- the scopes of the token the node makes (3.6.0: one token, several scopes) #}
+    <fieldset class="fleet-scopes" id="fleet-add-scopes">
+      <legend>{{ _("What the token made there may do") }}</legend>
+      <label class="chk"><input type="checkbox" checked disabled id="fleet-add-scope-monitor"> {{ _("Fleet: monitor") }}</label>
+      <label class="chk"><input type="checkbox" disabled id="fleet-add-scope-update"{% if may_install %} checked{% endif %}> {{ _("Fleet: monitor and update") }} <span class="muted">({{ _("by “May install updates” in the first step") }})</span></label>
+      <label class="chk"><input type="checkbox" name="history" value="1" id="fleet-add-scope-history"{% if history %} checked{% endif %}{{ off }}> {{ _("History: read") }}</label>
+      <p class="muted">{{ _("History: read lets this node show that node’s traffic history (the History overview, its lines’ History tabs); what each user here sees of it still goes by their role here. That node needs 3.6.0 or later for it.") }}</p>
+    </fieldset>
   </fieldset>
+  <p class="muted">{{ _("A pasted token reads the traffic history there only when it has the scope History: read (a token without scopes, whatever its role, does not); its scopes can be changed there later (Settings → REST API token), without a new token.") }}</p>
   <div class="actions">
     <button type="submit" class="btn primary" id="fleet-add-submit">{{ _("Add the node") }}</button>
   </div>

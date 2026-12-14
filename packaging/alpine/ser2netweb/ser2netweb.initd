@@ -15,6 +15,10 @@ command_args="--data-dir $SER2NETWEB_DATA_DIR $SER2NETWEB_ARGS"
 command_user="ser2netweb:ser2netweb"
 supervisor="supervise-daemon"
 respawn_delay=3
+# a stop gets up to 180 s before SIGKILL, as the systemd unit's TimeoutStopSec=180 (OpenRC's
+# default is 5 s): usually it is done in seconds, longer only while a bootloader job waits
+# for saveenv's answer or power-on requests of webhook resets are unanswered
+retry="TERM/180/KILL/5"
 # the admin UI's address and port (127.0.0.1 and 8080 unless /etc/conf.d/ser2netweb sets
 # them)
 supervise_daemon_args="${SER2NETWEB_BIND_IP:+--env SER2NETWEB_BIND_IP=$SER2NETWEB_BIND_IP} ${SER2NETWEB_PORT:+--env SER2NETWEB_PORT=$SER2NETWEB_PORT}"

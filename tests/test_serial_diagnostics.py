@@ -532,6 +532,48 @@ def test_port_warnings():
           "says to ignore it) are found, /dev/serial0 resolved to its tty  OK")
 
 
+def test_console_read_once_per_scan():
+    """A port list reads the kernel's active consoles once, not once per port (a USB hub
+    with many adapters: one small read per scan)."""
+    from serial.tools import list_ports
+
+    from ser2netweb.engine import portlist
+    if not sys.platform.startswith("linux"):
+        assert portdiag.active_consoles() == frozenset()
+        print("SKIP (part): the kernel console is looked for on Linux only")
+        return
+    folder = tempfile.mkdtemp(prefix="s2n_diag_")
+    try:
+        dev = os.path.join(folder, "dev")
+        os.makedirs(dev)
+        names = [f"ttyUSB{i}" for i in range(6)] + ["ttyAMA0"]
+        for name in names:
+            open(os.path.join(dev, name), "w").close()
+        ports = [types.SimpleNamespace(device=os.path.join(dev, n), name=n, description="",
+                                       hwid="", vid=None, pid=None, serial_number=None,
+                                       manufacturer=None, product=None, location=None)
+                 for n in names]
+        real_open, reads = open, []
+
+        def counting_open(path, *a, **k):
+            if path == portdiag.CONSOLE_ACTIVE:
+                reads.append(path)
+            return real_open(path, *a, **k)
+
+        with _system(os.path.join(folder, "sys"), consoles="tty1 ttyAMA0"), \
+                mock.patch.object(list_ports, "comports", lambda: ports), \
+                mock.patch.object(portlist, "serial_devices", lambda: []), \
+                mock.patch.object(portdiag, "access", lambda d: True), \
+                mock.patch("builtins.open", counting_open):
+            snap = portlist.snapshot()
+        assert len(reads) == 1, reads
+        assert {os.path.basename(p["device"]): p["warnings"] for p in snap} == {
+            **{n: [] for n in names[:-1]}, "ttyAMA0": ["console"]}, snap
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print("ports page: the kernel's active consoles are read once per scan, not per port  OK")
+
+
 def test_ports_page():
     from serial.tools import list_ports
 
@@ -542,7 +584,8 @@ def test_ports_page():
                                  manufacturer=None, product=None, location=None)
     with mock.patch.object(list_ports, "comports", lambda: [port]), \
             mock.patch.object(portlist, "serial_devices", lambda: []), \
-            mock.patch.object(portdiag, "port_warnings", lambda d: ["console", "getty"]), \
+            mock.patch.object(portdiag, "port_warnings",
+                              lambda d, consoles=None: ["console", "getty"]), \
             mock.patch.object(portdiag, "access", lambda d: False):
         ports = portlist.snapshot()
     assert ports[0]["warnings"] == ["console", "getty"] and ports[0]["access"] is False, ports
@@ -776,6 +819,7 @@ if __name__ == "__main__":
     test_port_in_use_hints()
     test_windows_in_use_hint()
     test_port_warnings()
+    test_console_read_once_per_scan()
     test_ports_page()
     test_open_port_says_what_else_uses_it()
     test_hangup_told_from_an_unplug()

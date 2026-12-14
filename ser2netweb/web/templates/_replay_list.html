@@ -1,0 +1,23 @@
+{% set whys = {"stopped": _("stopped"), "idle": _("no client for a while"), "time limit": _("time limit reached"), "shutdown": _("ser2netweb stopped"), "mapping deleted": _("the mapping was deleted"), "mapping changed": _("the mapping's address or allowed client IPs changed"), "port taken by a mapping": _("a mapping uses its port")} %}
+{% if jobs %}
+<div class="table-scroll">
+<table class="grid stackable" data-replays>
+  <thead><tr><th>{{ _("Port") }}</th><th>{{ _("Mode") }}</th><th>{{ _("State") }}</th><th>{{ _("Clients") }}</th><th>{{ _("Sent") }}</th><th>{{ _("Started by") }}</th><th class="col-actions"></th></tr></thead>
+  <tbody>
+  {% for j in jobs %}
+    <tr data-replay-job="{{ j.id }}">
+      <td class="mono nowrap">{% if j.address %}{{ j.address }}{% if j.local %} <span class="muted">({{ _("this computer only") }})</span>{% endif %}{% else %}—{% endif %}</td>
+      <td data-label="{{ _('Mode') }}">{% if j.mode == 'timed' %}{{ _("timed") }}{% if j.speed != 1 %} ×{{ j.speed }}{% endif %}{% if j.loop %} · {{ _("loop") }}{% endif %}{% else %}{{ _("request/response") }}{% if j.modbus_tcp %} (Modbus/TCP){% endif %}{% endif %}{% if j.session is not none %} · {{ _("session %(num)s", num=j.session) }}{% endif %}</td>
+      <td data-label="{{ _('State') }}">{% if j.state == 'ended' %}<span class="muted">{{ _("ended: %(why)s", why=whys.get(j.why, j.why)) }}</span>{% else %}{{ _("open, closes in %(left)s", left=(j.closes_at - now)|duration) }}{% if j.progress is not none %} · {{ (j.progress * 100)|round|int }} %{% endif %}{% endif %}{% if j.recorded.truncated %} · <span class="muted">{{ _("only the first part was loaded") }}</span>{% endif %}</td>
+      <td data-label="{{ _('Clients') }}">{{ j.clients }} / {{ j.served }}</td>
+      <td class="mono nowrap" data-label="{{ _('Sent') }}">{{ j.sent|bytesize }}{% if j.mode == 'reply' %} · {{ ngettext("%(num)s answer", "%(num)s answers", j.answered) }}{% endif %}</td>
+      <td data-label="{{ _('Started by') }}">{{ j.user or "—" }}</td>
+      <td class="col-actions">{% if can_start and j.state != 'ended' %}<button class="btn sm danger" id="replay-stop-{{ j.id }}" hx-post="{{ base }}/api/replays/{{ j.id }}/stop" hx-target="#replay-{{ key|domid }}" hx-swap="outerHTML">{{ _("Stop") }}</button>{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">{{ _("No replay of this line runs now.") }}</p>
+{% endif %}

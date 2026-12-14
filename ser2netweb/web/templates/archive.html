@@ -1,0 +1,219 @@
+{% extends "_shell.html" %}
+{#- Settings → Traffic history → Archive destinations (#197; routes/archive.py): the
+    destinations and their status, the form of one, the backup passphrase. Admins only. #}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Archive destinations") }} — ser2netweb{% endblock %}
+{% block head %}
+  <script src="{{ base }}/static/archive.js?v={{ asset_version }}" defer></script>
+{% endblock %}
+{% block main %}
+{% set unchanged = _('•••••• (unchanged)') %}
+{% set state_labels = {
+  'idle': _("waiting for its schedule"), 'uploading': _("sending"), 'ok': _("OK"),
+  'waiting': _("waiting for the segment to close"),
+  'failing': _("failing"), 'partial': _("some lines failed"), 'host-key': _("host key to confirm"),
+  'unavailable': _("package missing"), 'off': _("switched off")} %}
+{% set protocol_labels = {
+  'folder': _("Folder (this computer, a mounted share, a UNC path)"), 'sftp': _("SFTP (SSH)"),
+  'ftps': _("FTPS (FTP over TLS)"), 'ftp': _("FTP (no encryption)"),
+  'smb': _("SMB (Windows share)"), 'webdav': _("WebDAV (HTTPS)"),
+  's3': _("S3-compatible storage")} %}
+{% set schedule_labels = {'hourly': _("hourly"), 'daily': _("daily"), 'segment': _("when a segment closes")} %}
+{% set texts = {
+  'testing': _("Testing…"), 'ok': _("Connected:"), 'failed': _("Not connected:"),
+  'fingerprint': _("The server’s host key is not confirmed yet. Compare its fingerprint with the server’s own (ssh-keygen -lf on the server):"),
+  'changed': _("The server showed another host key than the confirmed one. If it was changed on purpose, compare the new fingerprint with the server’s own:"),
+  'confirm': _("Confirm this host key"),
+  'confirmed_new': _("The host key is confirmed when you save the destination."),
+  'changed_edit': _("A changed host key is confirmed only in the destination’s form: Edit, then Test connection there."),
+  'preview_error': _("Not a file name:"),
+  'no_change': _("Every file gets the same name (then “-2”, “-3” …): add {start}, {time} or {seq}.")} %}
+<section class="panel" id="archive-destinations" data-archive data-base="{{ base }}" data-texts="{{ texts|tojson|forceescape }}">
+  <div class="panel-head"><h2>{{ _("Archive destinations") }}</h2><a class="btn sm" href="{{ base }}/settings#traffic-history">{{ _("← Settings") }}</a></div>
+  {% if ok %}<div class="banner ok" role="status" tabindex="-1" data-feedback>{{ ok }}</div>{% endif %}
+  {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}
+  <p class="muted mb-sm">{{ _("Each line’s traffic history goes to these destinations, file after file: every upload begins where the one before ended, so nothing is sent twice or left out. A destination that can’t be reached is tried again; a line about to drop history a destination has not got yet sends a notification. Files go under a temporary name first and get a .sha256 file next to them (with the line’s chain head); ser2netweb never deletes or writes over a file there.") }}</p>
+  {% if destinations %}
+  <div class="table-scroll">
+  <table class="grid stackable th-wrap archive-destinations">
+    <thead><tr><th>{{ _("Destination") }}</th><th>{{ _("Status") }}</th><th></th></tr></thead>
+    <tbody>
+    {% for d in destinations %}
+      {% set st = d.status %}
+      <tr data-archive-row="{{ d.id }}">
+        <td class="col-name"><a href="{{ base }}/settings/archive/{{ d.id }}">{{ d.name|softbreak }}</a> <span class="tag">{{ d.protocol }}</span>
+          <div class="sub mono">{{ d.where }}</div>
+          <div class="sub">{{ schedule_labels.get(d.schedule, d.schedule) }} · {{ d.format }}{% if d.can_format %} / CAN {{ d.can_format }}{% endif %}{% if d.gzip %} · gzip{% endif %} · {% if d.lines %}{{ ngettext("%(num)s line", "%(num)s lines", d.lines|length) }}{% else %}{{ _("every line") }}{% endif %}{% if d.backups %} · {{ _("configuration backups") }}{% endif %}</div></td>
+        <td data-label="{{ _('Status') }}">
+          <span class="{{ 'tag-ok' if st.state == 'ok' else ('tag-warn' if st.state in ['failing', 'partial', 'host-key', 'unavailable'] else 'tag') }}">{{ state_labels.get(st.state, st.state) }}</span>
+          {% if st.last_ok %}<div class="sub">{{ _("last upload %(ago)s ago", ago=st.last_ok|since) }}{% if st.last_file %} · <span class="mono">{{ st.last_file }}</span>{% endif %}</div>{% endif %}
+          {% if st.error and st.state != 'ok' %}<div class="warn-small">⚠ {{ st.error }}{% if st.failures %} ({{ ngettext("%(num)s failure in a row", "%(num)s failures in a row", st.failures) }}){% endif %}</div>{% endif %}
+          {% for key, why in st.line_errors.items() %}<div class="warn-small">⚠ <span class="mono">{{ key }}</span>: {{ why }}{% if st.line_next_try.get(key, 0) > now %} ({{ _("tried again in %(wait)s; Upload now tries it at once", wait=(st.line_next_try[key] - now)|duration) }}){% endif %}</div>{% endfor %}
+          {% if st.behind %}<div class="warn-small">⚠ {{ _("About to drop history this destination has not got yet: %(lines)s", lines=st.behind|join(', ')) }}</div>{% endif %}
+          {% if st.missed %}<div class="warn-small">⚠ {{ ngettext("%(num)s record was dropped before it was sent (said in the next file)", "%(num)s records were dropped before they were sent (said in the next file)", st.missed) }}</div>{% endif %}
+          {% set unsent = st.unsent.values()|sum %}
+          {% if unsent %}<div class="sub">{{ _("not sent yet: %(size)s", size=unsent|bytesize) }}</div>{% endif %}
+          {% if st.host_key %}
+          <div class="warn-small">{% if st.host_key.changed %}{{ texts.changed }}{% else %}{{ texts.fingerprint }}{% endif %} <span class="mono">{{ st.host_key.fingerprint }}</span></div>
+          {% if st.host_key.changed %}
+          <div class="sub">{{ texts.changed_edit }}</div>
+          {% else %}
+          <form method="post" action="{{ base }}/settings/archive/host-key" class="inline">
+            <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+            <input type="hidden" name="id" value="{{ d.id }}">
+            <input type="hidden" name="host_key" value="{{ st.host_key.key }}">
+            <button class="btn sm" type="submit">{{ texts.confirm }}</button>
+          </form>
+          {% endif %}
+          {% endif %}
+          {% if st.state == 'unavailable' %}<div class="sub mono">{{ st.error }}</div>{% endif %}
+          <div class="sub" data-archive-result hidden></div>
+        </td>
+        <td class="col-actions"><div class="row-actions">
+          <a class="btn sm" href="{{ base }}/settings/archive/{{ d.id }}">{{ _("Edit") }}</a>
+          <button class="btn sm" type="button" data-archive-test="{{ d.id }}">{{ _("Test connection") }}</button>
+          {% if d.enabled %}
+          <form method="post" action="{{ base }}/settings/archive/upload" class="inline">
+            <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+            <input type="hidden" name="id" value="{{ d.id }}">
+            <button class="btn sm" type="submit">{{ _("Upload now") }}</button>
+          </form>
+          {% endif %}
+          <form method="post" action="{{ base }}/settings/archive/delete" class="inline"
+                data-confirm="{{ _('Delete the archive destination “%(name)s”? What it received stays there.', name=d.name) }}">
+            <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+            <input type="hidden" name="id" value="{{ d.id }}">
+            <button class="btn sm danger" type="submit">{{ _("Delete") }}</button>
+          </form>
+        </div></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p>{{ _("No archive destination yet.") }}</p>
+  {% endif %}
+  <form method="get" action="{{ base }}/settings/archive/new" class="authform mt-sm">
+    <label>{{ _("Add a destination") }}
+      <select name="protocol">
+        {% for p in protocols %}<option value="{{ p.name }}">{{ protocol_labels.get(p.name, p.title) }}{% if not p.available %} — {{ _("needs %(package)s", package=p.dist) }}{% endif %}</option>{% endfor %}
+      </select></label>
+    <button class="btn" type="submit">{{ _("Add…") }}</button>
+  </form>
+  {% for p in protocols if not p.available %}
+  <p class="muted">{{ _('%(title)s needs <span class="mono">%(package)s</span>: <span class="mono">%(command)s</span>', title=protocol_labels.get(p.name, p.title), package=p.dist, command=p.hint) }}</p>
+  {% endfor %}
+</section>
+
+{% if form %}
+{% set f = form %}
+{% set creds = f.credentials or {} %}
+<section class="panel panel-narrow" id="archive-form">
+  <div class="panel-head"><h2>{% if f.id %}{{ _("Archive destination — %(name)s", name=f.name) }}{% else %}{{ _("New archive destination") }}{% endif %}</h2></div>
+  <form method="post" action="{{ base }}/settings/archive/save" class="authform" data-archive-form>
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="id" value="{{ f.id }}">
+    <input type="hidden" name="host_key" value="{{ f.host_key }}" data-archive-host-key>
+    <label>{{ _("Name") }} <input type="text" name="name" value="{{ f.name }}" maxlength="64" required></label>
+    <label>{{ _("Kind") }}
+      <select name="protocol" data-archive-protocol>
+        {% for p in protocols %}<option value="{{ p.name }}"{% if p.name == f.protocol %} selected{% endif %}>{{ protocol_labels.get(p.name, p.title) }}{% if not p.available %} — {{ _("needs %(package)s", package=p.dist) }}{% endif %}</option>{% endfor %}
+      </select></label>
+    <label class="chk"><input type="checkbox" name="enabled" value="1" {% if f.enabled %}checked{% endif %}> {{ _("Switched on (uploads on its schedule)") }}</label>
+    <label data-for="sftp ftps ftp smb">{{ _("Server (host name or IP address)") }} <input type="text" name="host" value="{{ f.host }}" autocapitalize="none" spellcheck="false"></label>
+    <label data-for="sftp ftps ftp smb">{{ _("Port") }} <span class="muted">({{ _("blank: the protocol’s own") }})</span> <input type="number" name="port" min="0" max="65535" class="narrow" value="{{ f.port or '' }}" data-archive-port></label>
+    <label data-for="webdav">{{ _("WebDAV folder address (https://…)") }} <input type="url" name="url_webdav" value="{{ f.url if f.protocol == 'webdav' else '' }}" placeholder="https://cloud.example.com/remote.php/dav/files/archive/" data-archive-url="webdav"></label>
+    <label data-for="s3">{{ _("Endpoint (https://…)") }} <input type="url" name="url_s3" value="{{ f.url if f.protocol == 's3' else '' }}" placeholder="https://s3.eu-central-1.amazonaws.com" data-archive-url="s3"></label>
+    <label data-for="sftp ftps ftp smb webdav">{{ _("User name") }} <input type="text" name="dest_username" value="{{ f.username if f.protocol != 's3' else '' }}" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore autocapitalize="none" spellcheck="false" data-archive-user="other"></label>
+    <label data-for="s3">{{ _("Access key ID") }} <input type="text" name="access_key" value="{{ f.username if f.protocol == 's3' else '' }}" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore autocapitalize="none" spellcheck="false" data-archive-user="s3"></label>
+    <label data-for="sftp ftps ftp smb webdav">{{ _("Password") }} <input type="password" name="cred_password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{{ unchanged if creds.password else '' }}"></label>
+    <label data-for="sftp">{{ _("Private key (OpenSSH or PEM; instead of or besides the password)") }}
+      <textarea name="cred_ssh_key" rows="3" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore spellcheck="false" placeholder="{{ unchanged if creds.ssh_key else '-----BEGIN OPENSSH PRIVATE KEY-----' }}"></textarea></label>
+    <label data-for="sftp">{{ _("Passphrase of the private key") }} <input type="password" name="cred_ssh_key_passphrase" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{{ unchanged if creds.ssh_key_passphrase else '' }}"></label>
+    <label data-for="s3">{{ _("Secret access key") }} <input type="password" name="cred_secret_key" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{{ unchanged if creds.secret_key else '' }}"></label>
+    {% if creds.values()|select|list %}
+    <label class="chk"><input type="checkbox" name="forget_secrets" value="1"> {{ _("Forget the stored password and keys (those typed above are kept)") }}</label>
+    {% endif %}
+    <label data-for="folder">{{ _("Folder of this computer (a disk, a mounted SMB or NFS share, a Windows UNC path)") }} <input type="text" name="folder_local" value="{{ f.folder if f.protocol == 'folder' else '' }}" placeholder="/mnt/archive" data-archive-folder="folder" spellcheck="false"></label>
+    <label data-for="sftp ftps ftp webdav">{{ _("Remote folder") }} <span class="muted">({{ _("blank: where the account begins") }})</span> <input type="text" name="folder_remote" value="{{ f.folder if f.protocol in ['sftp', 'ftps', 'ftp', 'webdav'] else '' }}" data-archive-folder="remote" spellcheck="false"></label>
+    <label data-for="smb">{{ _("Share and folder (share/folder)") }} <input type="text" name="folder_smb" value="{{ f.folder if f.protocol == 'smb' else '' }}" placeholder="archive/ser2netweb" data-archive-folder="smb" spellcheck="false"></label>
+    <label data-for="s3">{{ _("Key prefix (a folder in the bucket)") }} <input type="text" name="folder_s3" value="{{ f.folder if f.protocol == 's3' else '' }}" data-archive-folder="s3" spellcheck="false"></label>
+    <label data-for="s3">{{ _("Bucket") }} <input type="text" name="bucket" value="{{ f.bucket }}" autocapitalize="none" spellcheck="false"></label>
+    <label data-for="s3">{{ _("Region") }} <span class="muted">({{ _("blank: us-east-1") }})</span> <input type="text" name="region" value="{{ f.region }}" placeholder="eu-central-1" autocapitalize="none" spellcheck="false"></label>
+    <label data-for="s3">{{ _("Addressing") }}
+      <select name="s3_addressing">
+        <option value="path"{% if f.s3_addressing != 'virtual' %} selected{% endif %}>{{ _("path (https://endpoint/bucket/…; MinIO and most others)") }}</option>
+        <option value="virtual"{% if f.s3_addressing == 'virtual' %} selected{% endif %}>{{ _("virtual-hosted (https://bucket.endpoint/…; AWS)") }}</option>
+      </select></label>
+    <label data-for="ftps webdav s3">{{ _("CA certificate file of this computer (a private CA; blank: the system’s CAs)") }} <input type="text" name="ca_file" value="{{ f.ca_file }}" spellcheck="false"></label>
+    <label class="chk" data-for="folder"><input type="checkbox" name="service_account" value="1" {% if f.service_account %}checked{% endif %}> {{ _("Authenticate as the service account (Windows, a UNC path to a server’s share: Windows signs in there with this computer’s own account; point it only at a server of your own)") }}</label>
+    <label class="chk" data-for="ftp smb webdav s3"><input type="checkbox" name="plain_trusted" value="1" {% if f.plain_trusted %}checked{% endif %}> {{ _("I trust this network: plain FTP, SMB without encryption, an http:// address (the password and the files cross the network in clear)") }}</label>
+    {% if f.protocol == 'sftp' and f.host_key %}
+    <p class="muted" data-for="sftp">{{ _("Confirmed host key:") }} <span class="mono">{{ f.host_key_fingerprint }}</span> <span class="muted">({{ _("another server name or port has to be confirmed again") }})</span></p>
+    {% endif %}
+    <div class="muted" data-archive-test-result hidden></div>
+    <h3 class="mt-sm">{{ _("Files") }}</h3>
+    <label>{{ _("Format of serial and network lines") }}
+      <select name="format" data-archive-format>
+        {% for x in formats.mapping %}<option value="{{ x.name }}"{% if x.name == f.format %} selected{% endif %}>{{ x.title }}</option>{% endfor %}
+      </select></label>
+    <label>{{ _("Format of CAN buses") }}
+      <select name="can_format">
+        {% for x in formats.can %}<option value="{{ x.name }}"{% if x.name == f.can_format %} selected{% endif %}>{{ x.title }}</option>{% endfor %}
+      </select></label>
+    <label class="chk"><input type="checkbox" name="gzip" value="1" {% if f.gzip %}checked{% endif %} data-archive-gzip> {{ _("gzip-compressed (.gz; not the raw archive, which is compressed already)") }}</label>
+    <p class="muted">{{ _("The raw archive (.zip of the segments as stored) is sent a segment at a time, once it is closed; `ser2netweb history verify` checks it on its own.") }}</p>
+    <label>{{ _("Schedule") }}
+      <select name="schedule">
+        {% for s in schedules %}<option value="{{ s }}"{% if s == f.schedule %} selected{% endif %}>{{ schedule_labels.get(s, s) }}</option>{% endfor %}
+      </select></label>
+    <p class="muted">{{ _("Whatever the schedule, a line uploads at once when what this destination has not got yet reaches half of the line’s size.") }}</p>
+    <fieldset class="archive-lines">
+      <legend>{{ _("Lines") }}</legend>
+      <label class="chk"><input type="radio" name="lines_mode" value="all" {% if not f.lines %}checked{% endif %} data-archive-lines-mode> {{ _("every line (also the ones added later, and deleted lines’ histories)") }}</label>
+      <label class="chk"><input type="radio" name="lines_mode" value="chosen" {% if f.lines %}checked{% endif %} data-archive-lines-mode> {{ _("these lines:") }}</label>
+      <div data-archive-lines>
+      {% for l in lines %}
+        <label class="chk"><input type="checkbox" name="lines" value="{{ l.key }}" {% if l.key in f.lines %}checked{% endif %}> {{ l.label }}{% if l.kind == 'can' %} <span class="tag">CAN</span>{% endif %} <span class="muted mono">{{ l.key }}</span></label>
+      {% endfor %}
+      </div>
+    </fieldset>
+    <label>{{ _("File name") }} <span class="muted">({{ _("“/” makes folders; local time; unsafe characters become “_”") }})</span>
+      <input type="text" name="template" value="{{ f.template or default_template }}" maxlength="500" spellcheck="false" data-archive-template></label>
+    <p class="muted mono">{% for x in fields %}{{ '{' ~ x ~ '}' }} {% endfor %}{{ '{date:%Y/%m}' }}</p>
+    <p><span class="muted">{{ _("Now it would be:") }}</span> <output class="mono" data-archive-preview></output></p>
+    <label class="chk"><input type="checkbox" name="backups" value="1" {% if f.backups %}checked{% endif %}{% if not passphrase %} disabled{% endif %}> {{ _("The configuration backups too (config.json each time it changes, encrypted with the backup passphrase)") }}</label>
+    {% if not passphrase %}<p class="muted">{{ _("Set the backup passphrase below first: backups are never sent unencrypted.") }}</p>{% endif %}
+    <div class="row-actions start">
+      <button class="btn primary" type="submit">{{ _("Save") }}</button>
+      <button class="btn" type="button" data-archive-test-form>{{ _("Test connection") }}</button>
+      <a class="btn" href="{{ base }}/settings/archive">{{ _("Cancel") }}</a>
+    </div>
+    <p class="muted">{{ _("Test connection signs in and checks the folder (made when it is not there); it writes no file.") }}</p>
+  </form>
+</section>
+{% endif %}
+
+<section class="panel panel-narrow" id="archive-passphrase">
+  <div class="panel-head"><h2>{{ _("Backup passphrase") }}</h2></div>
+  <p class="muted mb-sm">{{ _("Configuration backups go to a destination only encrypted and sealed with two keys this passphrase gives (X25519, HKDF-SHA256 and AES-256-GCM). ser2netweb keeps the public key and the sealing key: neither this node nor a copy of its configuration can decrypt a backup, and whoever reads the backups on a destination can't make one that decrypts. The passphrase alone decrypts one, so keep it somewhere safe, apart from the backups. The session key is left out of them. To decrypt one: ser2netweb backup decrypt FILE.") }}</p>
+  {% if crypto_missing %}
+  <div class="banner warn">{{ _('Encrypted backups need <span class="mono">cryptography</span>: <span class="mono">%(command)s</span>', command=crypto_missing.hint) }}</div>
+  {% endif %}
+  <p>{% if passphrase %}<span class="tag-ok">{{ _("set") }}</span>{% else %}<span class="tag">{{ _("not set") }}</span>{% endif %}</p>
+  <form method="post" action="{{ base }}/settings/archive/passphrase" class="authform">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label>{{ _("New passphrase (at least %(num)s characters)", num=passphrase_min) }} <input type="password" name="passphrase" minlength="{{ passphrase_min }}" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore required></label>
+    <label>{{ _("The passphrase again") }} <input type="password" name="passphrase2" minlength="{{ passphrase_min }}" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore required></label>
+    <button class="btn" type="submit">{{ _("Set the passphrase") }}</button>
+  </form>
+  {% if passphrase %}
+  <form method="post" action="{{ base }}/settings/archive/passphrase" class="authform mt-sm"
+        data-confirm="{{ _('Remove the backup passphrase? No destination receives the configuration backups then; those sent so far still decrypt with it.') }}">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="remove" value="1">
+    <button class="btn danger" type="submit">{{ _("Remove the passphrase") }}</button>
+  </form>
+  {% endif %}
+</section>
+{% endblock %}

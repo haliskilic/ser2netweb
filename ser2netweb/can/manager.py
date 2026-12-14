@@ -536,9 +536,11 @@ class CanManager:
 
     async def _start(self, bus: CanBusConfig) -> str:
         """Make and start the hub of `bus` ("" when it started, else why not, which its
-        status then says)."""
+        status then says). Its traffic history's store is opened first (a new bus: now,
+        not at the history's next look at the configuration), so the hub's start is in it."""
+        line = await self._history_line(bus.id)
         try:
-            hub = await asyncio.to_thread(self._make_hub, bus)
+            hub = await asyncio.to_thread(self._make_hub, bus, line)
         except Exception as e:  # its module missing, a backend this computer has none of
             why = str(e) or type(e).__name__
             self._errors[bus.id] = why
@@ -567,8 +569,23 @@ class CanManager:
                                            f"started: {e!r}")
         self._extras[bus.id] = extras
 
-    def _make_hub(self, bus: CanBusConfig) -> Any:
-        """A started hub for `bus`. Blocking (a worker thread)."""
+    async def _history_line(self, bus_id: str) -> Any:
+        """The bus's line of the traffic history (its store opened when the history is on),
+        None without a history (a stand-in state of the tests)."""
+        history = getattr(self.state, "history", None)
+        if history is None:
+            return None
+        from ..history.manager import bus_key
+        key = bus_key(bus_id)
+        try:
+            await history.ensure(key)
+        except Exception as e:  # (the bus runs without; the history says why in the log)
+            self.log(f"CAN bus {bus_id}: its traffic history could not be opened: {e!r}")
+        return history.line(key)
+
+    def _make_hub(self, bus: CanBusConfig, line: Any = None) -> Any:
+        """A started hub for `bus`, recording into the traffic history `line` (None: none).
+        Blocking (a worker thread)."""
         factory = self.hub_factory or _default_hub_factory()
         lg = self.bus_logger(bus)
         path = self.data_path(bus.id)
@@ -583,6 +600,9 @@ class CanManager:
         # (a copy: what the hub runs changes only through update())
         hub = factory(copy.deepcopy(bus), backend_factory=backend_factory, log=lg,
                       audit=self._audit(bus.id), data_dir=path)
+        if line is not None:
+            from .history import attach
+            attach(hub, line, lg)
         hub.start()
         return hub
 

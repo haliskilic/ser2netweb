@@ -123,7 +123,7 @@ def make_state(tmp, **updates):
     st.lines, st.audits = [], []
     st.log = st.lines.append
     st.audit = lambda ip, action, detail="", user="": st.audits.append((ip, action, detail, user))
-    st.store = types.SimpleNamespace(backup_current=lambda: "")
+    st.store = types.SimpleNamespace(backup_current=lambda **_kw: "")
     return st
 
 
@@ -683,7 +683,7 @@ def test_rest():
             st, _h, info = a.call("GET", "/api/v1/info",
                                   headers={"Authorization": f"Bearer {TOKENS['viewer']}"})
             info = json.loads(info)
-            assert info["api"] == "1.9.0" and "update-auto" in info["features"], info
+            assert info["api"] == "1.10.0" and "update-auto" in info["features"], info
             a.loop.run_until_complete(u.stop())
         # 409: another mode, updates off; a release that needs no approval
         for updates, error in (({"mode": "download"}, "not_auto"), ({"mode": "off"},

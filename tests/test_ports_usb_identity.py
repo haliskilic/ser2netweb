@@ -307,7 +307,7 @@ def test_by_path_names():
             mock.patch.object(portlist, "serial_devices", lambda: []), \
             mock.patch.object(portlist, "BY_ID_DIR", by_id), \
             mock.patch.object(portlist, "BY_PATH_DIR", by_path), \
-            mock.patch.object(portdiag, "port_warnings", lambda dev: []), \
+            mock.patch.object(portdiag, "port_warnings", lambda dev, consoles=None: []), \
             mock.patch.object(portdiag, "access", lambda dev: True):
         ports = portlist.snapshot()
     usb0, usb1 = ports
@@ -394,7 +394,7 @@ def test_serial_drivers_enumerated():
                            product=None, location=None)
     with mock.patch.object(list_ports, "comports", lambda: [uart]), \
             mock.patch.object(portlist, "serial_devices", lambda: ["/dev/ttyS0", "/dev/ttymxc1"]), \
-            mock.patch.object(portdiag, "port_warnings", lambda dev: []), \
+            mock.patch.object(portdiag, "port_warnings", lambda dev, consoles=None: []), \
             mock.patch.object(portdiag, "access", lambda dev: None):
         ports = portlist.snapshot()
     assert [p["device"] for p in ports] == ["/dev/ttyS0", "/dev/ttymxc1"], ports

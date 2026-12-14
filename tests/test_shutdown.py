@@ -9,14 +9,21 @@
     large trace download, can't hold up the stop);
   - POSIX: a SIGTERM that arrives while the engine is still starting (docker stop in the
     first seconds; Python is PID 1 in the container) is not lost and does not kill the
-    process: the admin UI is not started, the mappings are stopped, it exits with 0.
+    process: the admin UI is not started, the mappings are stopped, it exits with 0;
+  - the service managers wait for the longest stop before they kill it: docker-compose.yml's
+    stop_grace_period (and DOCKER.md's --stop-timeout), every server unit's TimeoutStopSec,
+    the snap's stop-timeout, the OpenRC scripts' retry and the Homebrew service's
+    stop_timeout (the HTTP stop, the engine, a saveenv answer and the power-on requests'
+    tail of the bootloader environment); FreeBSD's and MacPorts' recipes name their limits.
 The servers run in child processes on 127.0.0.1.
 
 Run: python3 tests/test_shutdown.py
 """
 import asyncio
+import glob
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -192,6 +199,56 @@ def _run_child(mode):
     return out, took, log
 
 
+def test_service_managers_wait_long_enough():
+    from ser2netweb.bootenv import power, service
+    # the longest a stop takes (runtime's comment), with a margin to the service managers'
+    # limits (#222: 179 s against 180 s before)
+    longest = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
+               + service.STOP_SAVE_S + power.STOP_MAX_S + runtime.SHUTDOWN_HISTORY_TIMEOUT_S)
+    assert longest <= 170, longest
+    longest += runtime.SHUTDOWN_MARGIN_S
+
+    def read(*parts):
+        with open(os.path.join(ROOT, *parts), encoding="utf-8") as fh:
+            return fh.read()
+    grace = re.search(r"(?m)^\s*stop_grace_period:\s*(\d+)s\s*$", read("docker-compose.yml"))
+    assert grace and int(grace.group(1)) >= longest, (grace, longest)
+    docker = read("docs", "DOCKER.md")
+    for said in re.findall(r"--stop-timeout (\d+)", docker) + re.findall(r"stop -t (\d+)",
+                                                                         docker):
+        assert int(said) >= longest, (said, longest)
+    units = [u for u in glob.glob(os.path.join(ROOT, "systemd", "ser2netweb*.service"))
+             if not re.search(r"-(helper|update)", os.path.basename(u))]
+    # (not the AUR's: make_pkgbuild.py makes it from the last release's unit at a release)
+    units += [u for u in glob.glob(os.path.join(ROOT, "packaging", "**", "ser2netweb.service"),
+                                   recursive=True)
+              if os.sep + "aur" + os.sep not in u]
+    assert len(units) >= 8, units
+    for unit in units:
+        found = re.findall(r"(?m)^TimeoutStopSec=(\d+)$", read(unit))
+        assert found and int(found[-1]) >= longest, (unit, found, longest)
+    nix = re.search(r"TimeoutStopSec = (\d+);", read("packaging", "nix", "module.nix"))
+    assert nix and int(nix.group(1)) >= longest
+    snap = re.search(r"(?m)^\s*stop-timeout:\s*(\d+)s\b", read("snap", "snapcraft.yaml"))
+    assert snap and int(snap.group(1)) >= longest, snap
+    # OpenRC (Alpine's supervise-daemon, Gentoo's start-stop-daemon; its default is 5 s)
+    for initd in (("packaging", "alpine", "ser2netweb", "ser2netweb.initd"),
+                  ("packaging", "gentoo", "net-misc", "ser2netweb", "files", "ser2netweb.initd")):
+        retry = re.search(r'(?m)^retry="TERM/(\d+)/KILL/\d+"$', read(*initd))
+        assert retry and int(retry.group(1)) >= longest, (initd, retry)
+    # the Homebrew formula's service (launchd's ExitTimeOut, systemd's TimeoutStopSec)
+    brew = re.search(r"(?m)^    stop_timeout (\d+)$", read("packaging", "homebrew", "make_formula.py"))
+    assert brew and int(brew.group(1)) >= longest, brew
+    # where the service manager can't be told (FreeBSD's shutdown, MacPorts' daemondo), the
+    # recipe says what limits a stop
+    assert "rcshutdown_timeout" in read("packaging", "freebsd", "net", "ser2netweb", "files",
+                                        "pkg-message.in")
+    assert "A stop gets 20 s" in read("packaging", "macports", "net", "ser2netweb", "Portfile")
+    print(f"docker-compose.yml, DOCKER.md, {len(units)} systemd units, the NixOS module, the "
+          f"snap, the OpenRC scripts and the Homebrew service wait at least {longest:g} s "
+          "before they kill a stop; FreeBSD and MacPorts say what limits it  OK")
+
+
 def test_uvicorn_graceful_timeout():
     out, _took, _log = _run_child("config")
     assert out.returncode == 0, out.stdout + out.stderr
@@ -219,6 +276,7 @@ def test_sigterm_while_starting():
 if __name__ == "__main__":
     test_stop_all()
     test_engine_budget()
+    test_service_managers_wait_long_enough()
     test_uvicorn_graceful_timeout()
     test_sigterm_while_starting()
     print("\nPASS: the stop has an overall time limit; a stop during start-up is kept")
