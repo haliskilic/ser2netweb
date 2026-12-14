@@ -1091,7 +1091,8 @@ Snap Store review the maintainer asks for; there is none.
 
 ### Command-line options
 `python3 ser2netweb.py [options]`, `ser2netweb-linux-x64 [options]`, `ser2netweb-windows-x64.exe
-[options]` (`--help` lists them). `ser2net.py`, the start script's name up to 2.9.x, still
+[options]` (`--help` lists them, and the commands `history verify`, `history export` and
+`backup decrypt`, each with its own `--help`). `ser2net.py`, the start script's name up to 2.9.x, still
 works and runs the same, so units and scripts that name it need no change:
 
 | Option | What it does |
@@ -1566,7 +1567,9 @@ once, and their indexes and what they keep in memory share 64 MB.
     viewer token gets no port or address); `GET /api/v1/replays/{id}`: one, with each
     client's progress; `POST /api/v1/replays/{id}/stop`: stop it.
 - **Recorded:** `replay_start` (with the address), `replay_stop` (by the user) and
-  `replay_end` (idle, time limit, the mapping deleted or changed) in the audit log;
+  `replay_end` (idle, time limit, the mapping deleted or changed, its port taken by a
+  mapping, the part of the history it replays dropped, the history cleared or deleted) in
+  the audit log;
   `replay-start`, `replay-client`, `replay-end` in the line's own history, without the port,
   its address or the clients' addresses (viewers read the history; the clients' addresses
   are in the app log).
@@ -2628,7 +2631,9 @@ A kind whose package is missing is listed as unavailable, with the command that 
   destination's status: *records were dropped before they were sent*;
   `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the next
   file (a `.sha256` line, and the first line of a text file) and written to the line's
-  history as a gap record.
+  history as a gap record. The count, and up to which record it went, is kept in
+  `data/history/archive-missed.json`: a restart neither counts nor says the same records
+  again.
   What a server answered goes into the status and the notifications only classified
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.
@@ -4859,8 +4864,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
   notice; `anchors.log`, each line's chain head every hour (a hash chain of its own, see
   *Hash chain*); `archive.json`, what each archive destination has of each line (its watermark,
-  [Archive destinations](#archive-destinations)), and `.archive-tmp/` while a file is made for
-  one. Private to ser2netweb's account, as the rest of the data folder.
+  [Archive destinations](#archive-destinations)), `archive-missed.json`, the records each
+  destination missed (counted once), and `.archive-tmp/` while a file is made for one. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while

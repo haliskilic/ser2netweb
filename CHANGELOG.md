@@ -6,6 +6,37 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+### Fixed
+- **The History tab answers in the page's language** (#225). Its refusals (busy, a filter
+  that is not one, a BLF range too long or BLF without python-can, the traffic for
+  operators and admins only) came in English in the Turkish UI, and an events page refused
+  as busy said "That did not work (HTTP 429)"; the download formats in the History tab and
+  in the archive destinations' form are titled in it too. The REST API stays English.
+- **A history the system can't delete says what failed** (#225): the 409 of
+  `DELETE /api/v1/history/{key}` (and the History tab's *Delete*) no longer carries the
+  system's error text with the file's path; the log has it.
+- **A replay ended by the history says why** (#225): "history trimmed / cleared / deleted"
+  are said in words in the replay list and named in the OpenAPI description of `why`, with
+  the other reasons it left out.
+- **OpenAPI** (#225): the history download lists its 501; the other nodes' history calls
+  (`/history/nodes/{node}/{key}/...`) list their query parameters and their 413, 501 and 502
+  answers (new responses `ReplyTooLarge`, `Unavailable`, `BadGateway`).
+- **`ser2netweb --help` names the `history verify`, `history export` and `backup decrypt`
+  commands** (#225), each with its own `--help`.
+- **The Bootloader page names the mappings** whose default environment a profile is
+  ("default of PLC-1", not the mapping's id) (#225); the profile's REST answer has
+  `used_by_names` next to `used_by`.
+- **An archive destination's count of records dropped before it got them survives a
+  restart** (#225): it is kept, with up to which record of each line it went, in
+  `data/history/archive-missed.json`, so a restart neither counts nor says (log,
+  *archive_behind*) the same records again.
+- **Hardening from code scanning** (#225): the bootloader guide link takes only an https:// or
+  this site's own address; the History tab's download address is built on this site with every
+  value encoded; a replay's free-port probe binds the loopback, not every address; the test
+  FTPS/WebDAV servers require TLS 1.2 or later.
+- **Tests:** `tests/test_update_follow.py` waits for the adopted update's line instead of
+  sleeping (a race on Python 3.15) (#225).
+
 ## [3.6.0] — 2026-12-14
 **Traffic history.** Every mapping and CAN bus now keeps a circular history of who connected,
 when and from where, what went to the device and what came back, and what happened on the
