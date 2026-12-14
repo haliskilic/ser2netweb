@@ -1328,6 +1328,14 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
            "(\"history needs 3.6 on <node>\"); one that does not answer: 502; a cluster "
            "node's answer larger than this node takes: 413. Feature `history-fleet`.")
     same = " As the same call of this node's lines (/history/{key}/...)."
+
+    def passed_on(o: dict[str, Any]) -> dict[str, Any]:
+        """The answers a call passed on to another node adds (`how`)."""
+        o["responses"].update({c: {"$ref": f"#/components/responses/{n}"} for c, n in (
+            ("413", "ReplyTooLarge"), ("429", "HistoryBusy"), ("501", "Unavailable"),
+            ("502", "BadGateway"))})
+        return o
+
     return {
         "/history/overview": {"get": op(
             "Every line of every node: size, limit, coverage, chain, last archive",
@@ -1347,22 +1355,24 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         q("limit", f"1..{SEARCH_MAX} ({SEARCH_DEFAULT})", "integer"),
                         q("nodes", "all (default), local, or node ids, comma-separated")],
             description="Sessions only, never the traffic: for every token." + how)},
-        "/history/nodes/{node}": {"get": op(
+        "/history/nodes/{node}": {"get": passed_on(op(
             "A node's lines", ("200", "HistoryLines", "its lines"), "NotFound",
-            parameters=[node], description=how.strip())},
-        "/history/nodes/{node}/{key}": {"get": op(
+            parameters=[node], description=how.strip()))},
+        "/history/nodes/{node}/{key}": {"get": passed_on(op(
             "A line of a node", ("200", "HistoryLine", "the line"), "NotFound",
-            parameters=[node, key], description=same + how)},
-        "/history/nodes/{node}/{key}/sessions": {"get": op(
+            parameters=[node, key], description=same + how))},
+        "/history/nodes/{node}/{key}/sessions": {"get": passed_on(op(
             "The sessions of a node's line", ("200", "HistorySessions", "newest first"),
-            "BadRequest", "NotFound", parameters=[node, key], description=same + how)},
-        "/history/nodes/{node}/{key}/events": {"get": op(
+            "BadRequest", "NotFound", parameters=[node, key, *H.query_parameters("sessions")],
+            description=same + how))},
+        "/history/nodes/{node}/{key}/events": {"get": passed_on(op(
             "The events of a node's line", ("200", "HistoryEvents", "a page"), "BadRequest",
-            "NotFound", operator=True, parameters=[node, key], description=same + how)},
+            "NotFound", operator=True, parameters=[node, key, *H.query_parameters("events")],
+            description=same + how))},
         "/history/nodes/{node}/{key}/export": {"get": {**op(
             "Download a node's line (streamed through this node)",
             ("200", "HistoryLines", "the file"), "BadRequest", "NotFound", operator=True,
-            parameters=[node, key],
+            parameters=[node, key, *H.query_parameters("export")],
             description=same + " Passed on as it comes, never held whole; a cluster node's "
                                "is signed piece by piece and a piece wrongly signed is never "
                                "passed on. One that breaks on the way (altered, cut off, the "
@@ -1375,11 +1385,12 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                         "format": "binary"}}}},
                 **{c: {"$ref": f"#/components/responses/{n}"} for c, n in (
                     ("400", "BadRequest"), ("401", "Unauthorized"), ("403", "Forbidden"),
-                    ("404", "NotFound"), ("429", "HistoryBusy"),
+                    ("404", "NotFound"), ("413", "ReplyTooLarge"), ("429", "HistoryBusy"),
+                    ("501", "Unavailable"), ("502", "BadGateway"),
                     ("503", "SetupIncomplete"))}}}},
-        "/history/nodes/{node}/{key}/verify": {"get": op(
+        "/history/nodes/{node}/{key}/verify": {"get": passed_on(op(
             "Check the hash chain of a node's line", ("200", "HistoryVerify", "the result"),
-            "NotFound", parameters=[node, key], description=same + how)},
+            "NotFound", parameters=[node, key], description=same + how))},
     }
 
 

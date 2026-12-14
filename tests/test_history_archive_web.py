@@ -280,6 +280,10 @@ def test_secrets_and_changes(a, sessions):
         no_secret(page, path)
     st, page, _ = ui(a, sessions["admin"], "GET", f"/settings/archive/{did}")
     assert "•••••• (unchanged)" in page and "sftp box" in page
+    # the formats titled in the page's language (3.6.1)
+    st, page, _ = ui(a, sessions["admin"] + "; ser2net_lang=tr", "GET",
+                     "/settings/archive/new?protocol=s3")
+    assert ">Ham arşiv (.zip)</option>" in page and ">Metin (iz kaydı biçimi)</option>" in page
     # a changed host key is confirmed only in the destination's form, never in one click
     st_ = a.state.archive._st(did)
     for changed in (False, True):

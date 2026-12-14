@@ -1379,8 +1379,34 @@ def test_parse_time() -> None:
     print("times: epoch ns or RFC 3339  OK")
 
 
+def test_end_reasons_named() -> None:
+    """3.6.1: every reason a replay ends for is said in words in the replay list and named
+    in the OpenAPI description of `why`."""
+    import inspect
+    import re
+
+    from ser2netweb.web.routes import replay as replay_routes
+
+    reasons = set(re.findall(r'return "([a-z ]+)"', inspect.getsource(
+        replay_mod.ReplayJob._over)))
+    reasons |= set(re.findall(r'": "(history [a-z]+)"', inspect.getsource(
+        replay_mod.ReplayManager.history_cleared)))
+    reasons |= {"stopped", "shutdown"}
+    assert {"history trimmed", "history cleared", "history deleted", "idle"} <= reasons, reasons
+    template = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ser2netweb",
+                            "web", "templates", "_replay_list.html")
+    with open(template, encoding="utf-8") as fh:
+        whys = fh.read().split("%}", 1)[0]
+    named = set(re.findall(r'"([a-z ]+)": _\(', whys))
+    assert reasons <= named, reasons - named
+    why = replay_routes.openapi_schemas()["Replay"]["properties"]["why"]["description"]
+    assert all(r in why for r in reasons), (reasons, why)
+    print(f"end reasons: all {len(reasons)} said in the replay list and in OpenAPI  OK")
+
+
 def main() -> int:
     test_parse_time()
+    test_end_reasons_named()
     test_replay()
     print("\nPASS")
     return 0

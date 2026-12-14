@@ -37,9 +37,12 @@ one whose client went away stops at the next block."""
 from __future__ import annotations
 
 import asyncio
+import contextvars
+import functools
 import inspect
 import json
 import os
+import re
 import threading
 import time
 import weakref
@@ -195,9 +198,15 @@ def _error(status: int, error: str, detail: str = "") -> JSONResponse:
 
 
 def _forbidden_content(who: Who) -> JSONResponse:
-    return _error(403, "forbidden", "the traffic itself (bytes, frames, a search in them, a "
-                  "download that holds them) is for operators and admins" + (
-                      " and tokens with the scope History: read" if who.rest else ""))
+    # (the details: in the page's language for the web UI, English for the REST API, as
+    # its requests run)
+    if who.rest:
+        return _error(403, "forbidden", "the traffic itself (bytes, frames, a search in "
+                      "them, a download that holds them) is for operators and admins and "
+                      "tokens with the scope History: read")
+    return _error(403, "forbidden", _(
+        "the traffic itself (bytes, frames, a search in them, a download that holds them) "
+        "is for operators and admins"))
 
 
 # ---------------------------------------------------------------------------- query values
@@ -207,7 +216,7 @@ def _flag(request: Request, name: str, default: bool = False) -> bool:
         return default
     value = _BOOL.get(raw.strip().lower())
     if value is None:
-        raise ValueError(f"{name} is true or false, not {raw!r}")
+        raise ValueError(_("{0} is true or false, not {1}").format(name, repr(raw)))
     return value
 
 
@@ -219,9 +228,9 @@ def _int(request: Request, name: str, default: Optional[int] = None, lo: int = 0
     try:
         value = int(raw.strip())
     except ValueError:
-        raise ValueError(f"{name} is a whole number, not {raw!r}") from None
+        raise ValueError(_("{0} is a whole number, not {1}").format(name, repr(raw))) from None
     if not lo <= value <= hi:
-        raise ValueError(f"{name} is from {lo} to {hi}")
+        raise ValueError(_("{0} is from {1} to {2}").format(name, lo, hi))
     return value
 
 
@@ -229,7 +238,8 @@ def _hex_int(raw: str, name: str) -> int:
     try:
         return int(raw.strip(), 16)
     except ValueError:
-        raise ValueError(f"{name} is a hexadecimal number, not {raw!r}") from None
+        raise ValueError(_("{0} is a hexadecimal number, not {1}").format(name, repr(raw))) \
+            from None
 
 
 def filters_of(request: Request) -> tuple[Optional[int], Optional[int], dict[str, Any]]:
@@ -247,10 +257,20 @@ def filters_of(request: Request) -> tuple[Optional[int], Optional[int], dict[str
     if q.get("q"):
         flt["text"] = q["q"]
     if q.get("qhex"):
+        try:   # (said here, as the reader would take it)
+            bytes.fromhex(re.sub(r"[\s:,-]", "", q["qhex"]))
+        except ValueError:
+            raise ValueError(_("qhex is bytes in hexadecimal (01 A2 ff), not {0}").format(
+                repr(q["qhex"]))) from None
         flt["hex"] = q["qhex"]
     if q.get("can_id"):
         from ...can.frame import parse_id
-        flt["can_id"] = parse_id(q["can_id"])
+        try:
+            flt["can_id"] = parse_id(q["can_id"])
+        except ValueError:
+            raise ValueError(_("can_id is a CAN identifier in hexadecimal (7FF; a 29-bit one "
+                               "ends in x, 1FFFFFFFx at most), not {0}").format(
+                repr(q["can_id"]))) from None
     if q.get("can_mask"):
         flt["can_mask"] = _hex_int(q["can_mask"], "can_mask")
     return start, end, flt
@@ -293,7 +313,9 @@ class Work:
         """fn(*args) in the history's threads for `kind` ("read"; "download" and "list"
         share the download threads)."""
         pool = self.pools["read" if kind == "read" else "download"]
-        return await asyncio.get_running_loop().run_in_executor(pool, fn, *args)
+        ctx = contextvars.copy_context()   # (the page's language for what it says)
+        return await asyncio.get_running_loop().run_in_executor(
+            pool, functools.partial(ctx.run, fn, *args))
 
     def _take(self, kind: str, user: str, group: str = "", privileged: bool = False) -> bool:
         per_user, everybody = self.limits[kind]
@@ -398,9 +420,9 @@ class Work:
 
 
 def _busy() -> JSONResponse:
-    return JSONResponse({"error": "busy", "detail": "too many traffic history calls run now "
-                         "(yours or everybody's): try again in a moment"},
-                        status_code=429, headers={"Retry-After": "2"})
+    return JSONResponse({"error": "busy", "detail": _(
+        "too many traffic history calls run now (yours or everybody's): try again in a "
+        "moment")}, status_code=429, headers={"Retry-After": "2"})
 
 
 def _dumps(obj: Any) -> bytes:
@@ -792,8 +814,12 @@ class HistoryCalls:
             done = await self.history.delete(key, user=who.label, ip=who.ip)
         except ConfigError as e:
             return _error(404, "not_found", str(e))
-        except OSError as e:
-            return _error(409, "conflict", f"its files can't be deleted now: {e}")
+        except OSError as e:   # (the system's text, with its path: in the log only)
+            self.state.log(f"history {key}: its files can't be deleted now: {e}")
+            return _error(409, "conflict", _(
+                "The files of this traffic history can't be deleted now: another program, or "
+                "a download, may have one open. Nothing was deleted; try again in a moment "
+                "(the log says what the system answered)."))
         return JSONResponse({"key": key, "done": done})
 
     # ------------------------------------------------------------ sessions, events
@@ -1110,6 +1136,15 @@ def api_routes(state: AppState) -> list[Route]:
 
 
 # ---------------------------------------------------------------------------- the pages
+def format_title(name: str) -> str:
+    """An export format's title in the page's language (FORMATS keeps the English one for
+    the REST API and the command line; a product's own name stays as it is)."""
+    titles = {"text": _("Text (trace format)"), "candump": _("candump log (can-utils)"),
+              "raw": _("Raw archive (.zip)"), "sessions-csv": _("Sessions (CSV)"),
+              "sessions-json": _("Sessions (JSON)")}
+    return titles.get(name) or hx.FORMATS[name].title
+
+
 def history_context(state: AppState, request: Request, key: str, label: str) -> dict[str, Any]:
     """What _history.html needs to show the History tab of a line (no I/O: the tab asks
     /api/history/<key> for the rest)."""
@@ -1120,7 +1155,8 @@ def history_context(state: AppState, request: Request, key: str, label: str) -> 
     return {"key": key, "label": label, "kind": kind, "content": content,
             "is_admin": rank >= ROLE_RANK["admin"], "modbus": modbus_mode(state, key),
             "encoding": encoding_of(state, key),
-            "formats": [{"name": f.name, "title": f.title} for f in hx.formats_for(kind, content)],
+            "formats": [{"name": f.name, "title": format_title(f.name)}
+                        for f in hx.formats_for(kind, content)],
             "default_mb": state.config.history.default_mb, "max_mb": HISTORY_MB_MAX,
             "page": EVENTS_DEFAULT}
 
@@ -1339,14 +1375,15 @@ def openapi_schemas() -> dict[str, Any]:
     }
 
 
-def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
-    key = {"name": "key", "in": "path", "required": True, "schema": {"type": "string"},
-           "description": "m-<mapping id> or c-<CAN bus id>"}
+def _q(name: str, description: str, kind: str = "string") -> dict[str, Any]:
+    return {"name": name, "in": "query", "required": False, "schema": {"type": kind},
+            "description": description}
 
-    def q(name: str, description: str, kind: str = "string") -> dict[str, Any]:
-        return {"name": name, "in": "query", "required": False, "schema": {"type": kind},
-                "description": description}
 
+def query_parameters(call: str) -> list[dict[str, Any]]:
+    """The OpenAPI query parameters of a line's `call` (sessions, events, export): this
+    node's lines' and, passed on as they are, another node's (history_nodes)."""
+    q = _q
     times = [q("from", "records from this time: RFC 3339 or epoch ns"),
              q("to", "records up to this time")]
     filters = [q("session", "one session's records and the device side's of its time",
@@ -1361,6 +1398,30 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                q("can_id", "CAN identifier (hex; a 29-bit one ends in x)"),
                q("can_mask", "the bits of can_id compared (hex; default the id and its "
                              "29-bit flag)")]
+    if call == "sessions":
+        return [*times, q("cursor", "a next of the page before"),
+                q("limit", "1..10000 (100)", "integer")]
+    if call == "events":
+        return [*times, *filters, q("cursor", "a next (or last) of a page before"),
+                q("limit", "1..5000 (500)", "integer"),
+                q("order", "asc (oldest first) or desc"),
+                q("text", "1: a mapping's bytes as text too (its console encoding)",
+                  "boolean"),
+                q("modbus", "1: Modbus decoded (a Modbus gateway: on unless 0)", "boolean")]
+    if call == "export":
+        return [q("format", "text, csv, jsonl, pcapng, candump, asc, trc, blf (CAN buses), "
+                            "raw (the segments as a .zip), sessions-csv, sessions-json"),
+                *times, *filters,
+                q("gzip", "1: gzip-compressed", "boolean"),
+                q("utc", "1: times in UTC (text)", "boolean"),
+                q("content", "text: hex, text or both"),
+                q("modbus", "1: Modbus decoded (text, csv, jsonl)", "boolean")]
+    raise ValueError(call)
+
+
+def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
+    key = {"name": "key", "in": "path", "required": True, "schema": {"type": "string"},
+           "description": "m-<mapping id> or c-<CAN bus id>"}
     never = (" No API token changes it (403 for every token): an admin's session in the "
              "web UI (Settings → Traffic history, a line's History tab) does, audited.")
     roles = (" A viewer token gets no traffic (no hex, text, modbus, can_id; a search in "
@@ -1404,20 +1465,12 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "get": limited(op("The sessions of a line (who, from where, when, how much)",
                               ("200", "HistorySessions", "newest first"), "BadRequest",
                               "NotFound",
-                              parameters=[key, *times, q("cursor", "a next of the page before"),
-                                          q("limit", "1..10000 (100)", "integer")]))},
+                              parameters=[key, *query_parameters("sessions")]))},
         "/history/{key}/events": {
             "get": limited(op("The events of a line, filtered, a page at a time",
                       ("200", "HistoryEvents", "a page"), "BadRequest", "NotFound",
                       operator=True,
-                      parameters=[key, *times, *filters,
-                                  q("cursor", "a next (or last) of a page before"),
-                                  q("limit", "1..5000 (500)", "integer"),
-                                  q("order", "asc (oldest first) or desc"),
-                                  q("text", "1: a mapping's bytes as text too (its console "
-                                            "encoding)", "boolean"),
-                                  q("modbus", "1: Modbus decoded (a Modbus gateway: on "
-                                              "unless 0)", "boolean")],
+                      parameters=[key, *query_parameters("events")],
                       description="A page reads for at most 3 s and answers about 8 MB at "
                                   "most: complete false and next say where to go on. A "
                                   "user's newer page of the same line ends the older one "
@@ -1427,16 +1480,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "get": {**op("Download a line's history (filtered range, streamed)",
                          ("200", "HistoryLines", "the file"), "BadRequest", "NotFound",
                          operator=True,
-                         parameters=[key, q("format", "text, csv, jsonl, pcapng, candump, "
-                                                      "asc, trc, blf (CAN buses), raw (the "
-                                                      "segments as a .zip), sessions-csv, "
-                                                      "sessions-json"),
-                                     *times, *filters,
-                                     q("gzip", "1: gzip-compressed", "boolean"),
-                                     q("utc", "1: times in UTC (text)", "boolean"),
-                                     q("content", "text: hex, text or both"),
-                                     q("modbus", "1: Modbus decoded (text, csv, jsonl)",
-                                       "boolean")],
+                         parameters=[key, *query_parameters("export")],
                          description="Audited (api_history_export; HEAD answers the "
                                      "headers, makes nothing and is not audited). The "
                                      "session lists are for every token; the others hold "
@@ -1454,6 +1498,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "403": {"$ref": "#/components/responses/Forbidden"},
                         "404": {"$ref": "#/components/responses/NotFound"},
                         "429": busy,
+                        "501": {"$ref": "#/components/responses/Unavailable"},
                         "507": {"$ref": "#/components/responses/InsufficientStorage"},
                         "503": {"$ref": "#/components/responses/SetupIncomplete"}}}},
         "/history/{key}/verify": {
@@ -1471,5 +1516,5 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
 
 
 __all__ = ["API_BASE", "UI_BASE", "CALLS", "HistoryCalls", "Who", "api_routes",
-           "dismiss_notice", "history_context", "line_view", "note_broken", "routes",
+           "dismiss_notice", "format_title", "history_context", "query_parameters", "line_view", "note_broken", "routes",
            "settings_view", "upgrade_notice"]

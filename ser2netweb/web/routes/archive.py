@@ -32,7 +32,7 @@ from ...history.archive.protocols import PROTOCOLS, default_port, describe, unav
 from ...i18n import _
 from .. import auth, proxy
 from .common import Ctx, csrf_failed, current_user, read_form
-from .history import Who, _error, who_of_session, who_of_token
+from .history import Who, _error, format_title, who_of_session, who_of_token
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -62,8 +62,10 @@ def protocols_view() -> list[dict[str, Any]]:
 
 
 def formats_view() -> dict[str, list[dict[str, str]]]:
-    return {"mapping": [{"name": f, "title": hx.FORMATS[f].title} for f in ARCHIVE_FORMATS],
-            "can": [{"name": f, "title": hx.FORMATS[f].title} for f in ARCHIVE_CAN_FORMATS]}
+    """The formats a destination may take, titled in the page's language (English in the
+    REST API's answers)."""
+    return {"mapping": [{"name": f, "title": format_title(f)} for f in ARCHIVE_FORMATS],
+            "can": [{"name": f, "title": format_title(f)} for f in ARCHIVE_CAN_FORMATS]}
 
 
 def _status_view(state: AppState, dest: Any) -> dict[str, Any]:

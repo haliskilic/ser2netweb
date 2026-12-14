@@ -351,6 +351,17 @@ def test_openapi_and_scope():
         paths = json.loads(text)["paths"]
         for method, path, _name in hn.CALLS:
             assert method.lower() in paths["/history" + path], (method, path)
+        # the query of the calls passed on, and what passing on adds (3.6.1)
+        node_events = paths["/history/nodes/{node}/{key}/events"]["get"]
+        assert {"from", "session", "qhex", "order", "limit"} <= {
+            p["name"] for p in node_events["parameters"]}, node_events["parameters"]
+        node_export = paths["/history/nodes/{node}/{key}/export"]["get"]
+        assert "format" in {p["name"] for p in node_export["parameters"]}
+        for one in (node_events, node_export, paths["/history/nodes/{node}"]["get"]):
+            assert {"413", "501", "502"} <= set(one["responses"]), one["responses"]
+        assert "501" in paths["/history/{key}/export"]["get"]["responses"]
+        responses = json.loads(text)["components"]["responses"]
+        assert {"ReplyTooLarge", "Unavailable", "BadGateway"} <= set(responses)
         assert "get" in paths["/scoped-tokens"] and "patch" in paths["/scoped-tokens/{tid}"]
         st, _h, text = a.call("GET", "/api/v1/info",
                               headers={"Authorization": f"Bearer {ADMIN}"})

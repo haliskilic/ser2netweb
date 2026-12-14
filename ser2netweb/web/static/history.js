@@ -146,6 +146,10 @@
     n.hidden = !text;
   };
   History.prototype.failed = function (r) {
+    // (busy and no room said as the page's own texts; the rest as the server says it, in
+    // the page's language)
+    if (r.status === 429) { this.notice(this.t("busy"), "warn"); return; }
+    if (r.status === 507) { this.notice(this.t("no_room"), "error"); return; }
     var detail = r.data && (r.data.detail || r.data.error);
     this.notice(detail ? String(detail) : this.t("failed", r.status), "error");
   };
