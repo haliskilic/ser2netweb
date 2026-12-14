@@ -912,10 +912,35 @@ class _OneWriteHandler(urllib.request.HTTPHandler):
 SLOW_S = 2.0
 
 
-def note_slow(began: float, what: str) -> None:
+# the time each route took since the last progress() line (by method and path pattern)
+_SPENT: dict[str, float] = {}
+_STARTED = [0.0]
+
+
+def note_slow(began: float, what: str, route: str = "") -> None:
     took = time.monotonic() - began
+    if route:
+        _SPENT[route] = _SPENT.get(route, 0.0) + took
     if took >= SLOW_S:
         print(f"slow: {what} took {took:.1f} s", flush=True)
+
+
+def progress(srv, step: str) -> None:
+    """Where the time went (a run near run_all's time limit shows it): the seconds since
+    the live part began, the server's threads and CPU time, and the routes that took a
+    second or more in all since the last such line."""
+    import psutil
+
+    try:
+        proc = psutil.Process(srv.proc.pid)
+        cpu = proc.cpu_times()
+        server = f"server {proc.num_threads()} threads, {cpu.user + cpu.system:.1f} s CPU"
+    except (psutil.Error, OSError) as e:
+        server = f"server: {e!r}"
+    top = sorted(((t, r) for r, t in _SPENT.items() if t >= 1.0), reverse=True)[:5]
+    _SPENT.clear()
+    print(f"time: {step} at {time.monotonic() - _STARTED[0]:.1f} s; {server}"
+          + "".join(f"; {r} {t:.1f} s" for t, r in top), flush=True)
 
 
 class Client(Browser):
@@ -938,7 +963,8 @@ class Client(Browser):
         began = time.monotonic()
         st, h, raw = self._open(urllib.request.Request(self.base + path, data=body,
                                                        headers=headers, method=method))
-        note_slow(began, f"{self.name}: {method} {path} -> {st}")
+        note_slow(began, f"{self.name}: {method} {path} -> {st}",
+                  f"{method} {re.sub(r'/[0-9a-f]{12,16}|nosuch[a-z]+|no-such-[a-z]+', '/*', path)}")
         return st, h, raw.decode("utf-8", "replace")
 
 
@@ -1073,6 +1099,7 @@ def test_live():
 
 
 def _live(srv) -> None:
+    _STARTED[0] = time.monotonic()
     base = srv.base
     anon = Client(base, "no session (login required)")
     admin = Client(base, "admin", 3, True)
@@ -1098,6 +1125,7 @@ def _live(srv) -> None:
     assert st == 403 and body.strip() == CSRF_DENIED, "a CSRF header must match the cookie"
     print(f"sessions: {len(routes)} routes x (no session, viewer, operator, admin) answer as the "
           "matrix says; a form a role may post is refused without its CSRF token  OK")
+    progress(srv, "sessions")
 
     # ---- a page of another site: every state-changing browser route refuses it ----
     writes = [(m, p) for (m, p), (a, _c) in ROUTES.items() if m in WRITE_METHODS
@@ -1112,6 +1140,7 @@ def _live(srv) -> None:
                     f"{who.name}: {method} {path} {headers} -> {st} {body[:120]!r}"
     print(f"cross-site: all {len(writes)} state-changing browser routes refuse a request a page "
           "of another site made, with a valid CSRF token too  OK")
+    progress(srv, "cross-site")
 
     # ---- public routes and first-run setup (the gate's side: test_inventory) ----
     for (method, path), (access, csrf) in ROUTES.items():
@@ -1124,6 +1153,7 @@ def _live(srv) -> None:
             st, h, _ = anon.send(method, path)
             assert st == 303 and h.get("Location") == "/", f"{method} {path} after setup -> {st}"
     print("public routes answer without a session; setup is closed once an admin exists  OK")
+    progress(srv, "public")
 
     # ---- cluster-key routes: never by a session, only with the key ----
     for (method, path), (access, _c) in ROUTES.items():
@@ -1135,6 +1165,7 @@ def _live(srv) -> None:
             st, _, body = who.send(method, probe, csrf=False, headers=headers)
             assert st == 403 and body.strip() != CSRF_DENIED, f"{who.name} {method} {path} {headers} -> {st}"
     print("cluster peer routes: refused without the cluster key, sessions don't count  OK")
+    progress(srv, "cluster peer")
 
     # ---- REST API: bearer token only ----
     def api(method, path, token=None, cookie_client=None):
@@ -1173,6 +1204,7 @@ def _live(srv) -> None:
                 assert st not in (401, 403) and st < 500, f"{method} {probe} -> {st} {text[:80]}"
 
     check_token(VIEWER_TOKEN, may_write=False)
+    progress(srv, "viewer token")
     tokens = {}
     for role in ("operator", "admin"):
         st, h, _ = admin.send("POST", "/settings/api-token", fields={"api_token_role": role})
@@ -1180,6 +1212,7 @@ def _live(srv) -> None:
         page = admin.get("/settings")[2]
         tokens[role] = re.search(r"s2n_[A-Za-z0-9_\-]+", page).group(0)
         check_token(tokens[role], may_write=True, admin_token=role == "admin")
+        progress(srv, f"{role} token")
     print("REST API: no / a wrong token or a session cookie -> 401, a viewer token can't write, "
           "an operator token can, but not what is an admin token's  OK")
 
@@ -1201,6 +1234,7 @@ def _live(srv) -> None:
             "a token that is sent is the one that counts"
     print("WebSockets: need a session (or, the CAN stream, a REST API token); a page of "
           "another site is refused  OK")
+    progress(srv, "WebSockets")
 
     # ---- open access: visitors without a session get a role ----
     for role, rank in (("viewer", 1), ("operator", 2)):
@@ -1216,6 +1250,7 @@ def _live(srv) -> None:
     check_websockets(srv, Client(base, "no session (login required again)"), accepted=False)
     print(f"open access: visitors as viewer and as operator over all {len(routes)} routes; no "
           "peer actions, no account pages, nothing above their role  OK")
+    progress(srv, "open access")
 
 
 def main():
