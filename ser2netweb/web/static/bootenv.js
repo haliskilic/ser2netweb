@@ -582,7 +582,7 @@
         if (p.problem) name.appendChild(el("span", "err", " — " + p.problem));
         tr.appendChild(name);
         tr.appendChild(el("td", "", p.type + " · " + t("count_vars", "", Object.keys(p.vars || {}).length)
-                          + (p.used_by && p.used_by.length ? " · " + t("used_by", "", p.used_by.join(", ")) : "")));
+                          + (p.used_by && p.used_by.length ? " · " + t("used_by", "", (p.used_by_names || p.used_by).join(", ")) : "")));
         var acts = el("td", "be-acts");
         acts.appendChild(btn(G.admin ? t("edit") : t("view"), "", function () { editor(p); }));
         if (G.admin) acts.appendChild(btn(t("delete"), "danger", function () {
