@@ -230,10 +230,13 @@ class WriterPool:
                     if self._ready:
                         store = self._ready.popleft()
                         break
-                    if (now - idle_since >= IDLE_EXIT_S
-                            and len(self._workers) > self.min_threads and me in self._workers):
-                        self._workers.remove(me)   # (nothing to do for a while: one less)
-                        return
+                    if now - idle_since >= IDLE_EXIT_S:
+                        if len(self._workers) > self.min_threads and me in self._workers:
+                            self._workers.remove(me)   # (nothing to do for a while: one less)
+                            return
+                        # one of the writers that stay: idle again from now (a wait of 0
+                        # from here on would spin this thread until the next work)
+                        idle_since = now
                     wait = IDLE_EXIT_S - (now - idle_since)
                     if self._timers:
                         wait = min(wait, self._timers[0][0] - now)

@@ -347,6 +347,10 @@ def test_pool_grows_and_shrinks():
             st.flush().result(10)   # (done by the new writers while the first one waits)
         gate.set()
         wait_for(lambda: pool.running == 1, timeout=10, what="the extra writers going")
+        # the writer that stays waits once it has been idle for IDLE_EXIT_S, it doesn't spin
+        cpu = time.process_time()
+        time.sleep(1.0)
+        assert time.process_time() - cpu < 0.3, time.process_time() - cpu
         stores[2].from_device(b"still written")
         stores[2].flush().result(10)
         assert [e.data for e in all_events(stores[2].folder) if e.is_data][-1] == b"still written"
@@ -357,7 +361,7 @@ def test_pool_grows_and_shrinks():
         pool.stop()
         shutil.rmtree(d, ignore_errors=True)
     print("the writer pool: one writer, more while they fall behind and none is free (up to "
-          "its most), back to one when idle  OK")
+          "its most), back to one when idle, which waits for work without spinning  OK")
 
 
 def test_every_record_type():
