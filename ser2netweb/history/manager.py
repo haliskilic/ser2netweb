@@ -59,6 +59,7 @@ from .. import storage
 from ..config import (ConfigError, HistorySettings, history_key_kind, history_line_entry,
                       history_mb, lock_down_dir)
 from ..i18n import _
+from . import budget
 from . import records as R
 from .pool import WriterPool
 from .reader import (HistoryReader, anchor_text, anchors_digest_text, anchors_log,
@@ -815,8 +816,8 @@ class HistoryManager:
         if st is not None:  # (what was anchored may still wait to be written)
             self.settle(key)
             await asyncio.wait_for(asyncio.wrap_future(st.flush()), STORE_WAIT_S)
-        result = await asyncio.get_running_loop().run_in_executor(
-            executor, reader.verify, self._anchors.get(key))
+        result = await budget.run(executor, "search",   # (the CPU budget's: budget.py)
+                                  reader.verify, self._anchors.get(key))
         if self.anchors_problem:
             result["anchors_log"] = "changed"
             result["warning"] = "; ".join(w for w in (result.get("warning"),

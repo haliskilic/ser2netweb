@@ -54,6 +54,7 @@ from starlette.routing import BaseRoute, Route
 
 from ...config import (CONSOLE_ENCODINGS, HISTORY_MB_MAX, ROLE_RANK, ConfigError,
                        history_key_kind)
+from ...history import budget
 from ...history import export as hx
 from ...history import records as R
 from ...history.manager import bus_key, mapping_key
@@ -189,6 +190,15 @@ def acting(request: Request, who: Who) -> Place:
     return Place(f"{who.user}|{claimed}" if claimed else who.user, who.user, privileged)
 
 
+def cpu_kind(kind: str, request: Request, who: Who) -> str:
+    """The CPU budget's kind of a call (history/budget.py): "relay" for another node's
+    (a cluster node's user, a node reading with a History: read token for its user), else
+    "search" for a read, "export" for a download."""
+    if who.user.startswith("cluster-peer") or claimed_actor(request, who):
+        return "relay"
+    return "search" if kind == "read" else "export"
+
+
 def _error(status: int, error: str, detail: str = "") -> JSONResponse:
     return JSONResponse({"error": error, **({"detail": detail} if detail else {})},
                         status_code=status)
@@ -289,11 +299,14 @@ class Work:
         self._flushed: dict[str, float] = {}
         self._heads: dict[str, tuple[float, Any]] = {}
 
-    async def run(self, kind: str, fn: Callable[..., Any], *args: Any) -> Any:
+    async def run(self, kind: str, fn: Callable[..., Any], *args: Any,
+                  cpu: str = "") -> Any:
         """fn(*args) in the history's threads for `kind` ("read"; "download" and "list"
-        share the download threads)."""
+        share the download threads), holding a place of the CPU budget (history/budget.py)
+        for `cpu` (default: "search" for a read, else "export"; cpu_kind())."""
         pool = self.pools["read" if kind == "read" else "download"]
-        return await asyncio.get_running_loop().run_in_executor(pool, fn, *args)
+        return await budget.run(pool, cpu or ("search" if kind == "read" else "export"), fn,
+                                *args)
 
     def _take(self, kind: str, user: str, group: str = "", privileged: bool = False) -> bool:
         per_user, everybody = self.limits[kind]
@@ -471,8 +484,9 @@ class _Pull:
     archive waits for its thread)."""
 
     def __init__(self, it: Iterator[bytes], cancel: Optional[threading.Event] = None,
-                 pool: Optional[ThreadPoolExecutor] = None) -> None:
+                 pool: Optional[ThreadPoolExecutor] = None, cpu: str = "export") -> None:
         self.it = it
+        self.cpu = cpu   # (the CPU budget's kind its pieces are made as)
         self.cancel = cancel if cancel is not None else threading.Event()
         self.pool = pool
         self.lock = threading.Lock()
@@ -557,7 +571,8 @@ class _Download(StreamingResponse):
     async def _pieces(self) -> AsyncIterator[bytes]:
         try:
             while True:
-                piece = await self._work.run("download", self._pull.next)
+                piece = await self._work.run("download", self._pull.next,
+                                             cpu=self._pull.cpu)
                 if piece is None:
                     break
                 yield piece
@@ -820,7 +835,7 @@ class HistoryCalls:
         if not await self.work.enter("read", *acting(request, who)):
             return _busy()
         try:
-            body = await self.work.run("read", answer)
+            body = await self.work.run("read", answer, cpu=cpu_kind("read", request, who))
         finally:
             self.work.leave("read", *acting(request, who))
         return Response(body, media_type="application/json")
@@ -856,7 +871,8 @@ class HistoryCalls:
             try:
                 job = asyncio.ensure_future(self.work.run(
                     "read", events_answer, reader, flt, start, end, cursor, limit, order,
-                    who.content, text, modbus, encoding, cancel))
+                    who.content, text, modbus, encoding, cancel,
+                    cpu=cpu_kind("read", request, who)))
                 while not job.done():
                     await asyncio.wait({job}, timeout=0.25)
                     if not job.done() and await request.is_disconnected():
@@ -913,12 +929,13 @@ class HistoryCalls:
         # place kept for operators and admins only theirs)
         kind = "read" if head_only else "download" if who.content else "list"
         slot = acting(request, who)
+        cpu = cpu_kind(kind, request, who)
         if not await self.work.enter(kind, *slot):
             return _busy()
         handed = False
         try:
             if head_only:   # (what a GET would answer, but nothing made and no audit)
-                await self.work.run(kind, made)
+                await self.work.run(kind, made, cpu=cpu)
                 return _head_answer(media, headers)
             head = None
             st = self.history.store(key)
@@ -928,7 +945,7 @@ class HistoryCalls:
                 elif self.work.flush_due(key):   # (what was collected in the last second)
                     await self._settle(key)
                     await asyncio.wrap_future(st.flush())
-            pieces = await self.work.run(kind, made, head)
+            pieces = await self.work.run(kind, made, head, cpu=cpu)
             span = (f"{hx.iso_utc(start) or '…'} .. {hx.iso_utc(end) or '…'}")
             shown = ", ".join(f"{k}={v}" for k, v in sorted(flt.items()))
             claimed = json.dumps(claimed_actor(request, who), ensure_ascii=False)[1:-1]
@@ -936,7 +953,7 @@ class HistoryCalls:
                         f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
                         + (f" [{shown}]" if shown else "")
                         + (f' (claimed by the calling node: "{claimed}")' if claimed else ""))
-            pull = _Pull(pieces, cancel, self.work.pools["download"])
+            pull = _Pull(pieces, cancel, self.work.pools["download"], cpu)
             handed = True
             return _Download(pull, self.work, lambda: self.work.leave(kind, *slot),
                              media_type=media, headers=headers)

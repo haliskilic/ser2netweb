@@ -96,6 +96,7 @@ from typing import Any, Callable, Optional
 
 from ... import __version__, storage
 from ...config import CONSOLE_ENCODINGS, ConfigError, history_key_kind, node_label
+from .. import budget
 from .. import export as hx
 from .. import records as R
 from ..reader import anchor_text, write_archive
@@ -815,7 +816,10 @@ class ArchiveManager(_Changes):
         return pool
 
     async def _in(self, kind: str, fn: Callable[..., Any], *args: Any) -> Any:
-        """fn(*args) in the archive's `kind` threads."""
+        """fn(*args) in the archive's `kind` threads (a file made: the CPU budget's,
+        history/budget.py, deferring to the event loop)."""
+        if kind == "make":
+            budget.follow()
         return await asyncio.get_running_loop().run_in_executor(self.pool(kind), fn, *args)
 
     async def start(self) -> None:
@@ -1769,8 +1773,10 @@ class ArchiveManager(_Changes):
             raise _Replan(p.after)   # (dropped meanwhile: the next plan says them missed)
         limit = self._reserve(dest, fmt == "raw", infos, p)   # (when the build starts)
         try:
-            return self._build(reader, key, label, fmt, gz, p, head, limit, dest.id,
-                               _Either(self._cancel, stop or threading.Event()))
+            cancel = _Either(self._cancel, stop or threading.Event())
+            with budget.slot("archive", cancel):   # (the CPU budget: history/budget.py)
+                return self._build(reader, key, label, fmt, gz, p, head, limit, dest.id,
+                                   cancel)
         finally:
             with self._reserved_lock:
                 self._reserved.pop(dest.id, None)

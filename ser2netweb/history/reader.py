@@ -49,6 +49,7 @@ from typing import IO, Any, Callable, Iterable, Iterator, Optional, Union
 
 from .. import storage
 from . import records as R
+from .budget import tick
 from .records import Event, FormatError, decode_block
 from .segment import (BLOCK_HEAD_LEN, MANIFEST, SEGMENT_FILE_MAX, ZERO_CHAIN, BlockRef, Footer,
                       SegHeader, SessionIndex, chain_next, check_block, footer_blocks,
@@ -666,6 +667,7 @@ class HistoryReader:
         for n, info in enumerate(infos):
             if cancel is not None and cancel.is_set():
                 raise Cancelled("the session list was cancelled")
+            tick()
             if n == 0:
                 held.update(self._snap_sessions(info))
             else:
@@ -706,6 +708,7 @@ class HistoryReader:
         infos = self.segments()
         table = {}
         for sid in self._sids(infos, None):
+            tick()
             s = self.session(sid, infos)
             if s is not None:
                 table[sid] = s
@@ -746,6 +749,7 @@ class HistoryReader:
                 stopped = True
                 break
             last = sid
+            tick()
             s = self.session(sid, infos)
             if s is None:
                 continue
@@ -828,6 +832,7 @@ class HistoryReader:
                 if cancel is not None and cancel.is_set():
                     scan.stopped = True
                     return
+                tick()   # (the CPU budget: budget.py)
                 edge = ref.last_no if asc else ref.first_no
                 if ref.max_ts < lo_ts or ref.min_ts > hi_ts:
                     scan.last = edge
@@ -1044,6 +1049,7 @@ class HistoryReader:
             return broken(seq0, f"segment {seq0} is missing")
         chain, expected = start, seq0
         for i, (seq, name, size, _mtime) in enumerate(segs):
+            tick()
             if seq != expected:
                 return broken(expected, f"segment {expected} is missing")
             if size > SEGMENT_FILE_MAX:
@@ -1199,6 +1205,7 @@ def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int
         zf.writestr(_zip_info(MANIFEST, time.time_ns()),
                     json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1) + "\n")
         for info in infos:
+            tick()
             try:
                 with reader._src.open(info.name) as fh:
                     whole = info.closed or info.header is None
