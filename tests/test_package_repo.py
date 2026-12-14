@@ -29,6 +29,7 @@ import datetime
 import gzip
 import hashlib
 import inspect
+import json
 import os
 import re
 import shutil
@@ -239,13 +240,14 @@ def _deb_tree(deb: str) -> None:
     _put(os.path.join(dists, "Release"), ("\n".join(release) + "\n").encode())
 
 
-def _rpm_tree(folder: str) -> None:
+def _rpm_tree(folder: str, version: str = "3.0.0") -> None:
     rpm = b"an rpm"
-    _put(os.path.join(folder, "ser2netweb-3.0.0-1.x86_64.rpm"), rpm)
+    name = f"ser2netweb-{version}-1.x86_64.rpm"
+    _put(os.path.join(folder, name), rpm)
     primary = gzip.compress(
         f'<metadata xmlns="http://linux.duke.edu/metadata/common" packages="1"><package>'
         f'<checksum type="sha256" pkgid="YES">{_sha(rpm)}</checksum>'
-        f'<size package="{len(rpm)}"/><location href="ser2netweb-3.0.0-1.x86_64.rpm"/>'
+        f'<size package="{len(rpm)}"/><location href="{name}"/>'
         f'</package></metadata>'.encode())
     name = f"repodata/{_sha(primary)}-primary.xml.gz"
     _put(os.path.join(folder, *name.split("/")), primary)
@@ -403,6 +405,14 @@ def test_mirror():
             # signed by a key, but not the expected one
             refused("signer", lambda: None, lambda: None, "the keyring holds",
                     fingerprint=pr.FINGERPRINT)
+            # one architecture's chain from another deployment (each chain signed and
+            # consistent on its own, as a stale cache could serve it): refused (last: the
+            # served tree stays changed)
+            aarch64 = os.path.join(served, "rpm", "aarch64")
+            shutil.rmtree(aarch64)
+            _rpm_tree(aarch64, "2.9.0")
+            _sign_metadata(served, gpg, key)
+            refused("mixed", lambda: None, lambda: None, "hold different releases")
         finally:
             pr.download, pr.check_rpms = saved
             gpg.close()
@@ -610,7 +620,8 @@ def test_workflow():
     assert permissions(build) == {"contents": "read", "attestations": "read"}, permissions(build)
     for block in (site, pages, test, live):
         assert permissions(block) == {}, "the workflow's contents: read"
-    assert permissions(deploy) == {"pages": "write", "id-token": "write"}, permissions(deploy)
+    assert permissions(deploy) == {"pages": "write", "id-token": "write",
+                                   "deployments": "read"}, permissions(deploy)
     writers = [j for j, b in all_jobs.items() if "write" in permissions(b).values()]
     assert writers == ["deploy"], writers
     # the secrets: in the signing step only, and only for a release or a run by hand on
@@ -714,8 +725,79 @@ def test_workflow():
     concurrency = wf.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
     assert "|| 'package-repo' }}" in concurrency
     assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in concurrency
+    # website-only runs wait in a group of their own: a docs push never replaces a waiting
+    # release run; the deploy jobs of both take turns, never cancelled
+    assert ("|| (github.event_name == 'push' || inputs.website_only) && 'package-repo-website'"
+            in concurrency), concurrency
+    assert ("    concurrency:\n      group: package-repo-pages\n      cancel-in-progress: false\n"
+            in deploy)
+    # the mirror's time, before its first try: the deploy job's guard compares with it
+    assert "      mirrored_at: ${{ steps.mirror.outputs.mirrored_at }}" in build
+    mirror_run = mirror.split("        run: |\n", 1)[1]
+    assert mirror_run.index('echo "mirrored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"') < \
+        mirror_run.index("for try in")
+    guard = steps(deploy)[0]
+    assert "if: needs.build.outputs.mirrored_at != ''" in guard
+    assert "SINCE: ${{ needs.build.outputs.mirrored_at }}" in guard
+    assert "actions/deploy-pages@" in steps(deploy)[1]
+    _guard_refuses_a_later_deployment(guard)
     print("package-repo.yml: secrets in the signing step only (never a PR's), pages write in the "
           "deploy job only, after the container tests  OK")
+
+
+def _guard_refuses_a_later_deployment(guard: str) -> None:
+    """The deploy job's guard, its script run with a stand-in for `gh api` (canned
+    deployments, filtered by the real jq): a github-pages deployment that succeeded, or
+    was superseded, after the mirror refuses the tree; an older one, the run's own (in
+    progress) and a failed one don't."""
+    bash, jq = shutil.which("bash"), shutil.which("jq")
+    if not bash or not jq or os.name == "nt":
+        print("SKIP (part): the deploy guard's script needs bash and jq")
+        return
+    script = textwrap.dedent(guard.split("        run: |\n", 1)[1])
+    since = "2026-12-14T20:00:00Z"
+    cases = {  # deployment id -> its newest status, newest deployment first
+        "passes": [(3, "in_progress", "2026-12-14T20:30:00Z"),
+                   (2, "failure", "2026-12-14T20:10:00Z"),
+                   (1, "success", "2026-12-14T19:00:00Z")],
+        "deployed": [(3, "in_progress", "2026-12-14T20:30:00Z"),
+                     (2, "success", "2026-12-14T20:10:00Z"),
+                     (1, "inactive", "2026-12-14T20:10:00Z")],
+        "superseded": [(3, "in_progress", "2026-12-14T20:30:00Z"),
+                       (1, "inactive", "2026-12-14T20:05:00Z")],
+        "at the second": [(2, "success", since)],
+    }
+    for name, deployments in cases.items():
+        with tempfile.TemporaryDirectory() as tmp:
+            _put(os.path.join(tmp, "deployments.json"),
+                 json.dumps([{"id": d} for d, _, _ in deployments]).encode())
+            for d, state, at in deployments:
+                _put(os.path.join(tmp, f"statuses-{d}.json"),
+                     json.dumps([{"state": state, "created_at": at},
+                                 {"state": "queued", "created_at": "2026-01-01T00:00:00Z"}]
+                                ).encode())
+            gh = os.path.join(tmp, "gh")
+            with open(gh, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\n[ "$1" = api ] && [ "$3" = --jq ] || exit 2\n'
+                         'case "$2" in\n'
+                         '  "repos/o/r/deployments?environment=github-pages&per_page=10") '
+                         'f=deployments.json ;;\n'
+                         '  repos/o/r/deployments/*/statuses?per_page=1) '
+                         'id=${2#repos/o/r/deployments/}; f=statuses-${id%%/*}.json ;;\n'
+                         '  *) echo "unexpected: $2" >&2; exit 3 ;;\n'
+                         'esac\n'
+                         f'exec {jq} -r "$4" "$DIR/$f"\n')
+            os.chmod(gh, 0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], DIR=tmp,
+                       GITHUB_REPOSITORY="o/r", GH_TOKEN="x", SINCE=since)
+            p = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                               env=env, capture_output=True, text=True, timeout=60)
+        if name == "passes":
+            assert p.returncode == 0 and not p.stdout.strip(), (name, p.returncode, p.stdout,
+                                                                p.stderr)
+        else:
+            assert p.returncode == 1 and "::error::GitHub Pages was deployed again" in p.stdout, \
+                (name, p.returncode, p.stdout, p.stderr)
 
 
 def _one_failing_start_keeps_the_rest(channels: str, loop: str) -> None:

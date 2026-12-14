@@ -26,9 +26,10 @@
         metadata names (InRelease, Release, Release.gpg, the indexes and their by-hash
         copies, the pool; each architecture's repomd.xml, .asc, the files it lists and the
         packages primary lists), the .sources / .repo files and the keyring, which must be
-        the committed one byte for byte; then `verify` (every file against its index, every
-        signature by FINGERPRINT) and packages/index.html for the versions found. Nothing is
-        built or signed: package-repo.yml's website-only runs publish the website around it.
+        the committed one byte for byte; the same versions in every architecture's index
+        (one deployment's); then `verify` (every file against its index, every signature
+        by FINGERPRINT) and packages/index.html for those versions. Nothing is built or
+        signed: package-repo.yml's website-only runs publish the website around it.
     python3 tools/package_repo.py fingerprint ASC
         the fingerprint of the key in ASC (an armored public key)
     python3 tools/package_repo.py commands FAMILY [--part install|update|remove]
@@ -1079,8 +1080,8 @@ def mirror(site: str, base: str = SITE_URL, keyring: str = COMMITTED_KEYRING,
     def get(rel: str) -> str:
         dest = os.path.join(site, *_inside(rel).split("/"))
         if not os.path.exists(dest):
-            os.makedirs(os.path.dirname(dest), exist_ok=True)
             try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
                 download(f"{base}/{rel}", dest)
             except (urllib.error.URLError, OSError) as e:
                 fail(f"{base}/{rel}: {e}")
@@ -1112,15 +1113,17 @@ def mirror(site: str, base: str = SITE_URL, keyring: str = COMMITTED_KEYRING,
         get(f"{dists}/{m.group(2)}")
         if fields.get("Acquire-By-Hash") == "yes":
             get(f"{dists}/{posixpath.dirname(m.group(2))}/by-hash/SHA256/{m.group(1)}")
-    versions: set[str] = set()
+    # the versions each architecture's index holds: one deployment's are the same everywhere
+    chains: dict[str, set[str]] = {}
     for arch in DEB_ARCHES:
         packages = os.path.join(site, *dists.split("/"), COMPONENT, f"binary-{arch}", "Packages")
+        chain = chains.setdefault(f"deb {arch}", set())
         for para in deb822(read(packages)):
             name = para.get("Filename", "")
             get(f"deb/{name}")
             m = DEB.fullmatch(posixpath.basename(name))
             if m:
-                versions.add(m["version"])
+                chain.add(m["version"])
     for arch in RPM_ARCHES:
         folder = f"rpm/{arch}"
         repomd = get(f"{folder}/repodata/repomd.xml")
@@ -1139,13 +1142,20 @@ def mirror(site: str, base: str = SITE_URL, keyring: str = COMMITTED_KEYRING,
                 listing = ET.parse(gz).getroot()  # noqa: S314 (verified below)
         except (ET.ParseError, OSError, EOFError) as e:
             fail(f"{folder}: {e}")
+        chain = chains.setdefault(f"rpm {arch}", set())
         for package in listing.iter(f"{COMMON_NS}package"):
             location = package.find(f"{COMMON_NS}location")
             href = location.get("href", "") if location is not None else ""
             get(f"{folder}/{href}")
             m = RPM.fullmatch(posixpath.basename(href))
             if m:
-                versions.add(m["version"])
+                chain.add(m["version"])
+    # (each chain is signed and checked on its own: a cache serving one of them from the
+    # deployment before would pass verify, but not this)
+    if len({frozenset(v) for v in chains.values()}) != 1:
+        fail("the repositories hold different releases (a cache serving an older deployment?): "
+             + "; ".join(f"{k}: {', '.join(sorted(v)) or 'none'}" for k, v in chains.items()))
+    versions = next(iter(chains.values()))
     verify(site, fingerprint)
     if not versions:
         fail(f"{base} holds no package")

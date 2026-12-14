@@ -240,17 +240,28 @@ built or signed again and the signing key is not used. `tools/package_repo.py mi
 fetches every file their metadata names (`InRelease`, `Release`, `Release.gpg`, the
 indexes and their by-hash copies, the pool; each architecture's `repomd.xml`, its `.asc`,
 the files it lists and the packages), the `.sources` / `.repo` files and the keyring, which
-must be the committed one byte for byte, then `verify` checks every signature and every
-file against its index, as for a build. A missing or changed file or a bad signature, and
-nothing is deployed (it tries again for some minutes, as GitHub Pages' cache may serve two
-deployments' files for a while). So a rollback stays published across later documentation
-changes, and the repository metadata dnf, zypper and apt have cached keeps matching. All
-runs share one concurrency group and are never cancelled while running, so a website-only
-run that waits behind a release's run fetches what that run deployed. GitHub keeps one
-waiting run per group, though: a push that comes while a release's run waits for another
-replaces it. A website-only run warns when a newer release than the published one is out
-(*… v3.x.y is out: unless that is a rollback …*); then run the workflow from `main` with
-that `tag`.
+must be the committed one byte for byte; every architecture's index (APT amd64 and arm64, DNF
+x86_64 and aarch64) must hold the same releases, as one deployment's do (a cache serving
+one of them from the deployment before is refused); then `verify` checks every signature
+and every file against its index, as for a build. A missing or changed file, a bad
+signature or a mix of deployments, and nothing is deployed (it tries again for some
+minutes, as GitHub Pages' cache may serve two deployments' files for a while). So a
+rollback stays published across later documentation changes, and the repository metadata
+dnf, zypper and apt have cached keeps matching.
+
+Full runs (a release's, one by hand with a `tag`) and website-only runs wait in
+concurrency groups of their own (`package-repo`, `package-repo-website`), so a
+documentation push never replaces a release's run that waits for another one (GitHub keeps
+one waiting run per group). Their deploy jobs take turns (`package-repo-pages`), and before
+deploying, a website-only run checks GitHub's deployments of `github-pages`: if one
+succeeded (or was replaced) after its repositories were fetched, a release's or a
+rollback's run has deployed meanwhile and this tree would put the repositories back, so it
+deploys nothing and fails (*GitHub Pages was deployed again …*). Run the workflow again as
+a whole (*website_only*, or push again), not only its failed job: a re-run job keeps the
+old fetch time. A full run publishes the website of the commit it started from. A
+website-only run also warns when a newer release than the published one is out (*…
+v3.x.y is out: unless that is a rollback …*); then run the workflow from `main` with that
+`tag`.
 
 A release published by hand for a tag older than the website (3.6.0 and before) runs that
 tag's copy of the workflow, which deploys the repositories alone, with the old instructions

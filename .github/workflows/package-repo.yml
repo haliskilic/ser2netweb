@@ -39,8 +39,10 @@ name: Package repositories
 # metadata names is fetched (tools/package_repo.py mirror) and verified (the committed
 # keyring, every signature, every file against its index; anything missing or wrong and
 # nothing is deployed), so a rollback stays as it is and dnf / zypper caches keep matching.
-# All runs share one concurrency group, so a website-only run that waits for a full one
-# fetches what that one deployed.
+# Full runs and website-only runs wait in concurrency groups of their own (a docs push
+# never replaces a waiting release run); their deploy jobs take turns, and a website-only
+# one refuses its tree when GitHub Pages was deployed after the repositories were mirrored
+# (a release's run meanwhile): such a run deploys nothing and is run again as a whole.
 # Each .rpm's signature is made at its package's build time (tools/package_repo.py), so a
 # package signed again is the same file and cached repodata keeps matching it.
 on:
@@ -78,9 +80,15 @@ on:
 permissions:
   contents: read
 
-# One deployment at a time, never cancelled; a pull request's runs replace each other
+# Never cancelled while running; a pull request's runs replace each other
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('package-repo-{0}', github.event.pull_request.number) || 'package-repo' }}
+  # full runs (a release's, one by hand) and website-only runs (a push to main, website_only)
+  # wait in groups of their own, so a docs push never replaces a waiting release run; their
+  # deploy jobs take turns in package-repo-pages (job deploy)
+  group: >-
+    ${{ github.event_name == 'pull_request' && format('package-repo-{0}', github.event.pull_request.number)
+    || (github.event_name == 'push' || inputs.website_only) && 'package-repo-website'
+    || 'package-repo' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -98,6 +106,7 @@ jobs:
     outputs:
       version: ${{ steps.fetch.outputs.version || steps.mirror.outputs.version }}
       deploy: ${{ steps.sign.outputs.deploy || steps.mirror.outputs.deploy }}
+      mirrored_at: ${{ steps.mirror.outputs.mirrored_at }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -175,6 +184,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REF: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
         run: |
+          # (job deploy refuses this tree if GitHub Pages was deployed after this moment)
+          echo "mirrored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           for try in 1 2 3 4 5 6 7 8 9 10; do
             rm -rf site
             if python3 tools/package_repo.py mirror site; then
@@ -306,13 +317,35 @@ jobs:
     needs: [build, pages, test]
     if: github.event_name != 'pull_request' && needs.build.outputs.deploy == 'true'
     runs-on: ubuntu-latest
+    # one deployment at a time, full and website-only runs alike, never cancelled: at most
+    # one deploy job of each group gets here, so none waits to be replaced
+    concurrency:
+      group: package-repo-pages
+      cancel-in-progress: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     permissions:
       pages: write           # the deployment
       id-token: write        # (deploy-pages proves the run with it)
+      deployments: read      # (website-only) the check below
     steps:
+      # Website-only: this tree holds the repositories as they were served when mirrored; if
+      # another run (a release's, a rollback) deployed since, it would put them back
+      - name: No deployment since the repositories were mirrored (website-only)
+        if: needs.build.outputs.mirrored_at != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SINCE: ${{ needs.build.outputs.mirrored_at }}
+        run: |
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=github-pages&per_page=10" --jq '.[].id'); do
+            at=$(gh api "repos/$GITHUB_REPOSITORY/deployments/$id/statuses?per_page=1" \
+                   --jq '.[0] | select((.state == "success" or .state == "inactive") and .created_at >= env.SINCE) | .created_at')
+            if [ -n "$at" ]; then
+              echo "::error::GitHub Pages was deployed again ($at) after the repositories were mirrored ($SINCE): nothing is deployed; run the workflow again (website_only)"
+              exit 1
+            fi
+          done
       - id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
 
