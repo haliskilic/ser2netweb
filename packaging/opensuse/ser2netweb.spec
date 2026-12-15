@@ -16,7 +16,7 @@
 #
 # Kept in packaging/opensuse/ of https://github.com/haliskilic/ser2netweb (CI builds it in
 # an openSUSE Tumbleweed container: .github/workflows/distro-packages.yml;
-# tools/bump_recipes.py moves it to a release).
+# tools/release/bump_recipes.py moves it to a release).
 
 # an application, built for the distribution's default Python only
 %define pythons python3
@@ -111,44 +111,44 @@ install -dm 0700 %{buildroot}%{_sharedstatedir}/ser2netweb
 %check
 # the tests that start no server and open no network socket (each a script)
 for t in \
-    test_access_policy.py \
-    test_clock_check.py \
-    test_cluster_peer_save.py \
-    test_config_types.py \
-    test_config_validation.py \
-    test_console_log.py \
-    test_dependency_internals.py \
-    test_env_bind.py \
-    test_explain.py \
-    test_kept_names.py \
-    test_live_table.py \
-    test_log_maintenance.py \
-    test_log_read.py \
-    test_log_rotation.py \
-    test_login_throttle.py \
-    test_mapping_form_roundtrip.py \
-    test_mixed_version_edit.py \
-    test_modbus_frame.py \
-    test_modbus_write.py \
-    test_password_hashing.py \
-    test_protocol_commands.py \
-    test_public_url.py \
-    test_retention.py \
-    test_rfc2217_readonly.py \
-    test_rfc2217_settings.py \
-    test_secure_cookies.py \
-    test_ser2net_import.py \
-    test_serial_compat.py \
-    test_serial_mqtt.py \
-    test_sparkplug.py \
-    test_sparkplug_node.py \
-    test_starlette_compat.py \
-    test_text_fold.py \
-    test_time_stamps.py \
-    test_traffic_counters.py \
-    test_trusted_proxies.py \
-    test_ui_contrast.py \
-    test_ui_markup.py \
+    cluster/test_cluster_peer_save.py \
+    cluster/test_mixed_version_edit.py \
+    config/test_config_types.py \
+    config/test_config_validation.py \
+    config/test_env_bind.py \
+    config/test_kept_names.py \
+    config/test_ser2net_import.py \
+    modbus/test_modbus_frame.py \
+    modbus/test_modbus_write.py \
+    mqtt/test_serial_mqtt.py \
+    mqtt/test_sparkplug.py \
+    mqtt/test_sparkplug_node.py \
+    ops/test_clock_check.py \
+    ops/test_console_log.py \
+    ops/test_explain.py \
+    ops/test_log_maintenance.py \
+    ops/test_log_read.py \
+    ops/test_log_rotation.py \
+    ops/test_retention.py \
+    ops/test_time_stamps.py \
+    packaging/test_dependency_internals.py \
+    serial/test_access_policy.py \
+    serial/test_protocol_commands.py \
+    serial/test_rfc2217_readonly.py \
+    serial/test_rfc2217_settings.py \
+    serial/test_serial_compat.py \
+    serial/test_traffic_counters.py \
+    web/test_live_table.py \
+    web/test_login_throttle.py \
+    web/test_mapping_form_roundtrip.py \
+    web/test_password_hashing.py \
+    web/test_public_url.py \
+    web/test_secure_cookies.py \
+    web/test_starlette_compat.py \
+    web/test_text_fold.py \
+    web/test_trusted_proxies.py \
+    web/test_ui_contrast.py \
+    web/test_ui_markup.py \
     ; do
     PYTHONDONTWRITEBYTECODE=1 python3 tests/$t
 done

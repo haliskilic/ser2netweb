@@ -48,9 +48,10 @@ def _inside(root: str, version: str) -> None:
     """Runs in a child process with the old release's code first on sys.path."""
     import importlib
 
+    sys.path.insert(0, ROOT)
     sys.path.insert(0, root)
-    import _form_cases as cases
-    from _formsubmit import browser_post
+    from tests import _form_cases as cases
+    from tests._formsubmit import browser_post
 
     package = "ser2netweb" if os.path.isdir(os.path.join(root, "ser2netweb")) else "app"
 

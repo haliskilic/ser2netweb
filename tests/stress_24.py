@@ -36,8 +36,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.supervisor import Supervisor
-from _server import free_port
-from _socat import pty_pair
+from tests._server import free_port
+from tests._socat import pty_pair
 
 _args = [a for a in sys.argv[1:] if not a.startswith("--")]
 N = int(_args[0]) if len(_args) > 0 else 24

@@ -930,7 +930,7 @@ class PtySim:
 def device_sim(sim: UBootSim):
     """The simulator as a tests/_device.py FakeDevice (in-process, any OS); a DTR or RTS
     pulse (the port's lines going inactive after active) resets it."""
-    from _device import FakeDevice, FakeSerial
+    from tests._device import FakeDevice, FakeSerial
 
     class LineSerial(FakeSerial):
         def __setattr__(self, name, value):

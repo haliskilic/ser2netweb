@@ -55,21 +55,21 @@ License: Expat
 Comment: @xterm/addon-fit 0.11.0 (lib/addon-fit.js); its TypeScript source is in
  debian/missing-sources/xterm-addon-fit.js/.
 
-Files: tools/licenses/npm/htmx.org.txt
+Files: packaging/assets/licenses/npm/htmx.org.txt
 Copyright: Big Sky Software <https://github.com/bigskysoftware/htmx>
 License: 0BSD
 
-Files: tools/licenses/npm/xterm.txt
+Files: packaging/assets/licenses/npm/xterm.txt
 Copyright: 2017-2019 The xterm.js authors <https://github.com/xtermjs/xterm.js>
  2014-2016 SourceLair Private Company <https://www.sourcelair.com>
  2012-2013 Christopher Jeffrey <https://github.com/chjj>
 License: Expat
 
-Files: tools/licenses/npm/xterm-addon-fit.txt
+Files: packaging/assets/licenses/npm/xterm-addon-fit.txt
 Copyright: 2019 The xterm.js authors <https://github.com/xtermjs/xterm.js>
 License: Expat
 
-Files: tools/licenses/pyserial.txt
+Files: packaging/assets/licenses/pyserial.txt
 Copyright: 2001-2020 Chris Liechti <cliechti@gmx.net>
 License: BSD-3-clause
 

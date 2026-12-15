@@ -84,7 +84,7 @@ bcrypt, smbprotocol).
 (https://github.com/haliskilic/ser2netweb)", valid until 2031-11-12. It signs these
 repositories and nothing else. The key: <https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.asc>, dearmored for
 APT's `Signed-By`: <https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg>; the same file is in this repository
-as [`packaging/ser2netweb-archive-keyring.asc`](../packaging/ser2netweb-archive-keyring.asc). To check the one you
+as [`packaging/linux/ser2netweb-archive-keyring.asc`](../packaging/linux/ser2netweb-archive-keyring.asc). To check the one you
 have:
 ```bash
 gpg --show-keys /usr/share/keyrings/ser2netweb-archive-keyring.gpg
@@ -174,7 +174,7 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
 `dnf … --refresh`), `sudo zypper refresh`.
 
 ## How the repositories are built (maintainers)
-`.github/workflows/package-repo.yml` runs `tools/package_repo.py`:
+`.github/workflows/package-repo.yml` runs `tools/release/package_repo.py`:
 1. **fetch**: the `.deb` / `.rpm` files of the newest three published releases (by
    version; pre-releases and drafts never), each checked against its release's
    `SHA256SUMS` and the digest GitHub lists, then their build provenance
@@ -188,7 +188,7 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
    again for the signed files), then `InRelease`, `Release.gpg`, `repomd.xml.asc` (SHA-512),
    with the key in the repository secrets `PACKAGES_GPG_PRIVATE_KEY` /
    `PACKAGES_GPG_PASSPHRASE` (only that step gets them; their fingerprint must be the one
-   above, the committed `packaging/ser2netweb-archive-keyring.asc`'s and
+   above, the committed `packaging/linux/ser2netweb-archive-keyring.asc`'s and
    `PACKAGES_GPG_FINGERPRINT`'s), in a temporary GnuPG home deleted afterwards (rpmsign's
    gpg reads the passphrase from a file there, never from its arguments); the published
    keyring is the committed file;
@@ -196,7 +196,7 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
    `.rpm` with `rpmkeys -K` (a good signature by the site's key, not the digests alone);
 5. **test**: `tests/package_repo_smoke.sh` serves the tree on 127.0.0.1 and, in clean
    Debian 12, Ubuntu 24.04, Fedora, AlmaLinux 9 and openSUSE Leap 15.6 containers (x64;
-   Debian and Fedora on arm64 too), runs the commands above (`tools/package_repo.py
+   Debian and Fedora on arm64 too), runs the commands above (`tools/release/package_repo.py
    commands`): a copy whose `InRelease` and `repomd.xml` were changed after signing must be
    refused, then ser2netweb is installed (dnf and zypper with `gpgcheck=1`),
    `ser2netweb --version` checked, the installed package's signature by the site's key,
@@ -211,7 +211,7 @@ release published by hand, and from *Actions → Package repositories → Run wo
 website-only, also on a push to `main` that changes the documentation or the site (below).
 Run it **from `main`** (the default) **with `tag`**, for a rollback or a redeployment too,
 never from an old tag's or branch's copy of the workflow: that runs the old
-`tools/package_repo.py`, and one from before the packages were signed deploys unsigned
+`tools/release/package_repo.py`, and one from before the packages were signed deploys unsigned
 `.rpm` files, which a `gpgcheck=1` system refuses.
 A pull request that changes the workflow, `packaging/`, the tool or the smoke test builds
 and tests a tree signed with a throwaway key made in the job (the `.rpm` files too, checked
@@ -219,13 +219,13 @@ with `rpmkeys -K` against that key and installed with `gpgcheck=1`) and deploys 
 do a run started by hand on another branch than `main` and a run without
 `PACKAGES_GPG_PRIVATE_KEY` (with a notice): only a release's run and one by hand on `main`
 or a `v*` tag get the signing key's secrets and sign with it. A pull request that changes
-the website (`website/`, `mkdocs.yml`, `requirements-docs.txt`, `tools/build_site.py`) runs
+the website (`website/`, `mkdocs.yml`, `requirements/docs.txt`, `tools/build/build_site.py`) runs
 it the same way.
 
 Every run publishes the whole site, the project website included: the landing page
 (`website/`) and the documentation at `/docs/` (`mkdocs.yml`, the guides in `docs/`) are
 built in a job of their own for the newest release in the repositories, without the signing
-key (`tools/build_site.py`, MkDocs from `requirements-docs.txt`), and merged around the
+key (`tools/build/build_site.py`, MkDocs from `requirements/docs.txt`), and merged around the
 repository tree, whose files keep their paths and bytes (`build_site.py merge` refuses a
 page at a repository path and checks every repository file's SHA-256 afterwards). The
 container tests and GitHub Pages get that merged tree. If the website's build fails
@@ -234,9 +234,9 @@ the repositories either: fix the site on `main`, then run the workflow from `mai
 release's `tag`.
 
 **Website-only runs.** A push to `main` that changes `docs/`, `website/`, `mkdocs.yml`,
-`requirements-docs.txt` or `tools/build_site.py`, and a run by hand with *website_only*,
+`requirements/docs.txt` or `tools/build/build_site.py`, and a run by hand with *website_only*,
 publish the website around the repositories GitHub Pages serves at that moment: nothing is
-built or signed again and the signing key is not used. `tools/package_repo.py mirror`
+built or signed again and the signing key is not used. `tools/release/package_repo.py mirror`
 fetches every file their metadata names (`InRelease`, `Release`, `Release.gpg`, the
 indexes and their by-hash copies, the pool; each architecture's `repomd.xml`, its `.asc`,
 the files it lists and the packages), the `.sources` / `.repo` files and the keyring, which
@@ -270,7 +270,7 @@ page at the root and no website: run the workflow from `main` with that `tag` af
 Each release adds about 95 MB (four packages); three releases stay well inside GitHub
 Pages' 1 GB site limit (`KEEP` in the tool; the website adds about 13 MB). Locally, with
 apt-ftparchive, createrepo_c and rpm (rpmsign, rpmkeys) on `PATH`: `python3
-tools/package_repo.py fetch dl`, `build dl site`, `sign site --test-key`, `verify site
+tools/release/package_repo.py fetch dl`, `build dl site`, `sign site --test-key`, `verify site
 --any-key`, or `mirror site` for the published tree; the smoke test needs Docker.
 
 Not here (yet): the distributions' own repositories (Debian, Ubuntu, Fedora: a long review

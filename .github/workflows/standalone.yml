@@ -1,13 +1,13 @@
 name: Standalone
 
 # Builds the standalone executables and proves they need nothing else installed
-# (tests/test_standalone.py), on Linux x86_64 + arm64 and Windows x64, and uploads them
+# (tests/packaging/test_standalone.py), on Linux x86_64 + arm64 and Windows x64, and uploads them
 # (+ license texts and SBOMs) as artifacts, with the .deb / .rpm packages of the Linux
 # ones (installed and checked on Debian, Ubuntu, Fedora and AlmaLinux). Called by ci.yml,
 # for pull requests / main and when release.yml runs ci.yml on a v* tag: release.yml's
 # own publish job attaches them to the release only after every check has passed. With
 # publish (a release) the Windows exe is code-signed when a signing service is configured
-# (docs/SIGNING.md).
+# (docs/maintainers/SIGNING.md).
 # This workflow only needs read access, so CI runs it with least privilege.
 on:
   workflow_call:
@@ -16,7 +16,7 @@ on:
         description: A release build (sign the Windows exe when configured)
         type: boolean
         default: false
-    secrets:  # code signing (docs/SIGNING.md); release.yml passes these, ci.yml none
+    secrets:  # code signing (docs/maintainers/SIGNING.md); release.yml passes these, ci.yml none
       AZURE_TENANT_ID:
         required: false
       AZURE_CLIENT_ID:
@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - name: Build inside AlmaLinux 8 (glibc 2.28) with python-build-standalone
         run: |
-          docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh
+          docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build/build_standalone_linux.sh
           sudo chown -R "$(id -u):$(id -g)" dist build
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
@@ -66,7 +66,7 @@ jobs:
       - name: Bundle contents, empty-PATH run, loaded libraries
         env:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb
-        run: python tests/test_standalone.py
+        run: python tests/packaging/test_standalone.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ser2netweb-linux-${{ matrix.arch }}
@@ -80,7 +80,7 @@ jobs:
             build/ser2netweb.cdx.json
           if-no-files-found: error
 
-  # The binary under systemd/ser2netweb-standalone.service on a real systemd (the runner's
+  # The binary under packaging/systemd/ser2netweb-standalone.service on a real systemd (the runner's
   # PID 1): installed as docs/GUIDE.md says, data in /var/lib/ser2netweb (tests/systemd_smoke.sh)
   linux-systemd:
     name: systemd unit (binary)
@@ -94,11 +94,11 @@ jobs:
         with:
           name: ser2netweb-linux-x64
           path: dist
-      - name: Install and run systemd/ser2netweb-standalone.service
+      - name: Install and run packaging/systemd/ser2netweb-standalone.service
         timeout-minutes: 10
         run: tests/systemd_smoke.sh dist/ser2netweb
 
-  # The binary installed by systemd/ser2netweb-install.sh from files laid out as a release has
+  # The binary installed by packaging/systemd/ser2netweb-install.sh from files laid out as a release has
   # them: over a 2.9.0 install made by that release's own files (the move to the new names),
   # again (an upgrade), a changed file, --uninstall --remove-old-user, fresh with a noexec
   # /tmp, beside a ser2net.service that isn't 2.9.x's (tests/install_smoke.sh)
@@ -119,7 +119,7 @@ jobs:
         run: tests/install_smoke.sh dist/ser2netweb
 
   # The binary updating itself, on the runner's real systemd as root: the binary built
-  # above (build A) installed by systemd/ser2netweb-install.sh with the updater's units,
+  # above (build A) installed by packaging/systemd/ser2netweb-install.sh with the updater's units,
   # the next version built here from the same tree, GitHub a stand-in on 127.0.0.1 that
   # only root's trust file names. Requests are handed over as the service hands them over:
   # a refused one changes nothing (not newer, unknown to GitHub, not attested, a staged
@@ -142,7 +142,7 @@ jobs:
         run: |
           next=$(python3 tests/update_smoke.py --next-version)
           sed -i "s/^__version__ = .*/__version__ = \"$next\"/" ser2netweb/__init__.py
-          docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh
+          docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build/build_standalone_linux.sh
           sudo chown -R "$(id -u):$(id -g)" dist build
           git checkout -- ser2netweb/__init__.py
           dist/ser2netweb --version | grep -qx "ser2netweb $next"
@@ -199,10 +199,10 @@ jobs:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb
           SER2NETWEB_STANDALONE_IMAGE: ${{ matrix.image }}
           SER2NETWEB_STANDALONE_CA: ${{ matrix.ca }}
-        run: python tests/test_standalone.py
+        run: python tests/packaging/test_standalone.py
 
-  # The .deb and .rpm packages of both Linux binaries (tools/build_packages.py, with the
-  # nfpm release it pins, checked by its sha256; packaging/nfpm.yaml): /usr/bin/ser2netweb,
+  # The .deb and .rpm packages of both Linux binaries (tools/build/build_packages.py, with the
+  # nfpm release it pins, checked by its sha256; packaging/linux/nfpm.yaml): /usr/bin/ser2netweb,
   # the unit, the account ser2netweb and /var/lib/ser2netweb. Called from release.yml,
   # these are the released packages, built from the released binaries.
   packages:
@@ -222,10 +222,10 @@ jobs:
           pattern: meta-linux-*
           path: artifacts
       - name: nfpm (the pinned release, its sha256 checked)
-        run: python3 tools/build_packages.py fetch-nfpm "$RUNNER_TEMP/nfpm"
+        run: python3 tools/build/build_packages.py fetch-nfpm "$RUNNER_TEMP/nfpm"
       - name: The packages of the x64 and arm64 binaries
         run: |
-          python3 tools/build_packages.py build --nfpm "$RUNNER_TEMP/nfpm/nfpm" --out packages \
+          python3 tools/build/build_packages.py build --nfpm "$RUNNER_TEMP/nfpm/nfpm" --out packages \
             --arch x64 --arch arm64 artifacts
           ls -l packages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -301,9 +301,9 @@ jobs:
         run: pip install -r requirements.txt cryptography pefile
       - name: Build with python-build-standalone (supported OpenSSL), version resource + icon, SBOM
         shell: pwsh
-        run: pwsh tools/build_standalone_windows.ps1
+        run: pwsh tools/build/build_standalone_windows.ps1
 
-      # ---- code signing (releases only, when configured; docs/SIGNING.md) ----
+      # ---- code signing (releases only, when configured; docs/maintainers/SIGNING.md) ----
       # A self-signed dry run (workflow_dispatch) exercises the version resource + the
       # Verify/copy steps on every change, without the signing account.
       - name: Create a self-signed code-signing certificate (dry run)
@@ -372,25 +372,25 @@ jobs:
       - name: Bundle contents, empty-PATH run, loaded libraries
         env:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
-        run: python tests/test_standalone.py
+        run: python tests/packaging/test_standalone.py
       - name: Windows service — install, crash restart, stop, uninstall (the exe)
         env:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
           SER2NETWEB_SERVICE_TESTS: "1"
-        run: python tests/test_windows_service.py
-      # The update the exe installs itself (tests/test_update_windows.py). It needs a newer
+        run: python tests/packaging/test_windows_service.py
+      # The update the exe installs itself (tests/updates/test_update_windows.py). It needs a newer
       # version to update to: the same sources built once more with the next version number
       # (copied, the number raised, PyInstaller run by the build's own Python) into
       # dist-next/; dist/ser2netweb.exe, the file that is uploaded below, is not touched.
       - name: Build the "next" version of the exe (what the update test updates to)
-        run: python tests/test_update_windows.py --build-next dist-next
+        run: python tests/updates/test_update_windows.py --build-next dist-next
       - name: Windows service — updates itself, rolls back; the exe run by hand replaces itself
         timeout-minutes: 30
         env:
           SER2NETWEB_STANDALONE_BIN: dist/ser2netweb.exe
           SER2NETWEB_STANDALONE_NEXT_BIN: dist-next/ser2netweb.exe
           SER2NETWEB_SERVICE_TESTS: "1"
-        run: python tests/test_update_windows.py
+        run: python tests/updates/test_update_windows.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ser2netweb-windows-x64

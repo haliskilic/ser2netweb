@@ -3,8 +3,8 @@ name: Dependency audit
 # pip-audit over the pinned dependencies: requirements.txt on Python 3.10 (the older pins
 # its markers select there) and 3.12 (the current ones), on Linux and on Windows (pip-audit
 # resolves for the platform it runs on, so only a Windows leg audits the Windows-only pins),
-# plus the hash-locked sets the image and the binaries install (requirements-lock.txt: the
-# optional packages too; requirements-build.txt: PyInstaller, whose runtime hooks the
+# plus the hash-locked sets the image and the binaries install (requirements/lock.txt: the
+# optional packages too; requirements/build.txt: PyInstaller, whose runtime hooks the
 # executables embed). Called by ci.yml
 # (pull requests, main, and a release tag through release.yml: nothing is published with
 # a known vulnerability in what it ships) and scheduled.yml (daily: an advisory published
@@ -36,8 +36,8 @@ jobs:
         run: pip-audit --strict -r requirements.txt
       - name: Known vulnerabilities in what the image and the binaries install (3.12)
         if: matrix.python-version == '3.12'
-        run: pip-audit --strict -r requirements-lock.txt -r requirements-build.txt
+        run: pip-audit --strict -r requirements/lock.txt -r requirements/build.txt
       # MkDocs and its dependencies: CI only, but what they write is published (the website)
       - name: Known vulnerabilities in the website's build tools (3.12, Linux)
         if: matrix.python-version == '3.12' && runner.os == 'Linux'
-        run: pip-audit --strict -r requirements-docs.txt
+        run: pip-audit --strict -r requirements/docs.txt

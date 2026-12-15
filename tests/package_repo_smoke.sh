@@ -171,13 +171,13 @@ commands() {  # commands DIR FAMILY BASE SUFFIX PART...: DIR/PART[SUFFIX].sh
     dir=$1 family=$2 url=$3 suffix=$4
     shift 4
     for part in "$@"; do
-        python3 tools/package_repo.py commands "$family" --part "$part" --base "$url" --batch \
+        python3 tools/release/package_repo.py commands "$family" --part "$part" --base "$url" --batch \
             --root >"$dir/$part$suffix.sh"
     done
 }
 
 key_of() {  # the fingerprint of SITE's keyring
-    python3 tools/package_repo.py fingerprint "$1/ser2netweb-archive-keyring.asc"
+    python3 tools/release/package_repo.py fingerprint "$1/ser2netweb-archive-keyring.asc"
 }
 
 local_test() {  # local_test SITE IMAGE VERSION

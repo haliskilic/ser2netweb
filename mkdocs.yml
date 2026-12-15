@@ -1,8 +1,8 @@
 # The documentation site, https://haliskilic.github.io/ser2netweb/docs/: the guides in docs/
 # (English) and docs/tr/ (Turkish) as they are, rendered with MkDocs and Material for MkDocs.
-# Built in CI only (tools/build_site.py, which .github/workflows/package-repo.yml publishes
+# Built in CI only (tools/build/build_site.py, which .github/workflows/package-repo.yml publishes
 # together with the landing page in website/ and the package repositories, and ci.yml checks);
-# the tools are pinned in requirements-docs.txt, not in the application's requirements.
+# the tools are pinned in requirements/docs.txt, not in the application's requirements.
 # website/docs_hooks.py adds the two start pages and points links to files outside docs/ at
 # GitHub. Nothing is loaded from another site: no web fonts (font: false), no repo_url (its
 # star counter would ask api.github.com), no analytics. English and Turkish: the sections of
@@ -16,6 +16,9 @@ site_description: >-
 site_author: Halis KILIÇ
 copyright: ser2netweb · AGPL-3.0 or a commercial license
 docs_dir: docs
+# docs/README.md is GitHub's directory index; website/docs_hooks.py generates /docs/ and /docs/tr/
+exclude_docs: |
+  /README.md
 edit_uri: ""
 strict: true
 
@@ -116,8 +119,8 @@ nav:
       - LDAP / AD and OIDC sign-in: SSO.md
       - Reverse proxy: REVERSE-PROXY.md
       - Personal data: PRIVACY.md
-      - Packaging: PACKAGING.md
-      - Code signing: SIGNING.md
+      - Packaging: maintainers/PACKAGING.md
+      - Code signing: maintainers/SIGNING.md
   - Türkçe:
       - tr/index.md
       - Rehber: tr/REHBER.md

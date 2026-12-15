@@ -2,7 +2,7 @@
 the real LDAPv3 wire format, so ser2netweb's ldap3 client code runs unchanged against it
 (in the test process, or in a ser2netweb server started by the test).
 
-    from _ldap_server import FakeDirectory
+    from tests._ldap_server import FakeDirectory
     with FakeDirectory(entries, passwords) as d:
         settings.server_uri = d.uri          # ldap://127.0.0.1:<port>
 

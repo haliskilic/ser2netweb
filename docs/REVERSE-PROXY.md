@@ -5,7 +5,7 @@ to give it HTTPS with a certificate your browsers already trust, or one name for
 services. ser2netweb itself then speaks plain HTTP to the proxy only. This page is what the
 web UI needs from the proxy, the settings for it in **Settings → Reverse proxy**, examples
 and what to look for when something doesn't work. (The examples follow what
-`tests/test_reverse_proxy.py` checks with a stand-in proxy. The two nginx blocks below run
+`tests/web/test_reverse_proxy.py` checks with a stand-in proxy. The two nginx blocks below run
 in CI as they are: `tests/nginx_proxy.py` takes them from this page, puts ser2netweb behind
 them and checks the web UI, sign-in, the console and the hex view, the REST API and the
 client's address with and without Trusted proxies, at `/` and under the path.)

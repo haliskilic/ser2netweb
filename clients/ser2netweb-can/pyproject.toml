@@ -7,7 +7,7 @@
 #
 # Built like the server's PyPI package, by CI's job "pypi package ser2netweb-can (build)"
 # (python -m build --no-isolation, with the hash-locked build and setuptools of
-# requirements-build.txt); release.yml publishes what it built and checked (not for a
+# requirements/build.txt); release.yml publishes what it built and checked (not for a
 # pre-release), once per version of ser2netweb_can/_version.py: a release that leaves the
 # version as it was uploads nothing.
 [build-system]

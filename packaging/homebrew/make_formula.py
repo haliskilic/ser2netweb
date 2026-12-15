@@ -291,9 +291,9 @@ def resolve(requirements: str, optional: str, lock: str,
     hashes = lock_hashes(lock)
     todo: list[tuple[str, str, str]] = []  # (name, version, who needs it)
     for source, text in (("requirements.txt", requirements),
-                         ("requirements-optional.txt", optional)):
+                         ("requirements/optional.txt", optional)):
         for name, version, marker in pins(text):
-            if needed(marker) and not (source == "requirements-optional.txt"
+            if needed(marker) and not (source == "requirements/optional.txt"
                                        and name in LEFT_OUT):
                 todo.append((name, version, source))
     formulae: set[str] = set()
@@ -308,7 +308,7 @@ def resolve(requirements: str, optional: str, lock: str,
                 raise Error(f"{name}: {found[name]['version']} and {version} ({why}) wanted")
             continue
         if locked.get(name) != version:
-            raise Error(f"{name}=={version} ({why}) is not what requirements-lock.txt pins "
+            raise Error(f"{name}=={version} ({why}) is not what requirements/lock.txt pins "
                         f"({locked.get(name, 'nothing')})")
         meta = json.loads(get(PYPI_JSON.format(name=name, version=version)))
         sdists = [u for u in meta.get("urls", []) if u.get("packagetype") == "sdist"]
@@ -320,7 +320,7 @@ def resolve(requirements: str, optional: str, lock: str,
         digest = sdist["digests"]["sha256"]
         if digest not in hashes.get(name, set()):
             raise Error(f"{name} {version}: PyPI's sdist sha256 {digest} is not one "
-                        "requirements-lock.txt records")
+                        "requirements/lock.txt records")
         filename = sdist["filename"]
         stem = re.sub(r"\.(tar\.gz|zip)$", "", filename)
         if not stem.endswith("-" + version):
@@ -337,7 +337,7 @@ def resolve(requirements: str, optional: str, lock: str,
                 continue
             if dep not in locked:
                 raise Error(f"{name} {version} needs {requirement!r}, which "
-                            "requirements-lock.txt doesn't pin")
+                            "requirements/lock.txt doesn't pin")
             if not satisfies(locked[dep], spec):
                 raise Error(f"{name} {version} needs {requirement!r}; the lock has "
                             f"{dep}=={locked[dep]}")
@@ -347,23 +347,6 @@ def resolve(requirements: str, optional: str, lock: str,
 
 
 # --- the formula -----------------------------------------------------------------------------
-def tarball_files(data: bytes, names: tuple[str, ...]) -> dict[str, str]:
-    """The text of `names` (paths in the repository) in a GitHub source tarball (whose
-    files are under one top folder), read without unpacking anything."""
-    out: dict[str, str] = {}
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member in tar:
-            top, _sep, rel = member.name.partition("/")
-            if rel in names and member.isfile():
-                f = tar.extractfile(member)
-                if f is not None:
-                    out[rel] = f.read().decode("utf-8")
-    missing = [n for n in names if n not in out]
-    if missing:
-        raise Error(f"the source tarball has no {', '.join(missing)}")
-    return out
-
-
 def render(tag: str, sha256: str, resources: list[dict[str, str]], formulae: list[str],
            build_line: str) -> str:
     """The formula's text. `build_line`: what this version's --about says on its Build:
@@ -461,14 +444,36 @@ def make(tag: str, tarball: Optional[bytes] = None, get: Fetch = fetch) -> str:
     if not m:
         raise Error(f"{tag!r} is not a release tag (vX.Y.Z)")
     data = tarball if tarball is not None else get(TARBALL_URL.format(tag=tag))
-    files = tarball_files(data, ("requirements.txt", "requirements-optional.txt",
-                                 "requirements-lock.txt", "ser2netweb/__init__.py",
-                                 "ser2netweb/layout.py"))
+    # 3.6.1+ keeps requirements/{optional,lock}.txt; older tags had requirements-{optional,lock}.txt
+    files = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        want = {"requirements.txt", "requirements/optional.txt", "requirements/lock.txt",
+                "requirements-optional.txt", "requirements-lock.txt",
+                "ser2netweb/__init__.py", "ser2netweb/layout.py"}
+        for member in tar:
+            _top, _sep, rel = member.name.partition("/")
+            if rel in want and member.isfile():
+                f = tar.extractfile(member)
+                if f is not None:
+                    files[rel] = f.read().decode("utf-8")
+    opt = (files["requirements/optional.txt"] if "requirements/optional.txt" in files
+           else files.get("requirements-optional.txt"))
+    lock = (files["requirements/lock.txt"] if "requirements/lock.txt" in files
+            else files.get("requirements-lock.txt"))
+    missing = [n for n, v in (("requirements.txt", files.get("requirements.txt")),
+                              ("requirements/optional.txt", opt),
+                              ("requirements/lock.txt", lock),
+                              ("ser2netweb/__init__.py", files.get("ser2netweb/__init__.py")),
+                              ("ser2netweb/layout.py", files.get("ser2netweb/layout.py")))
+               if v is None]
+    if missing:
+        raise Error(f"the source tarball has no {', '.join(missing)}")
     found = re.search(r'(?m)^__version__ = "([^"]+)"', files["ser2netweb/__init__.py"])
     if not found or found.group(1) != m.group(1):
         raise Error(f"the tarball of {tag} is version {found.group(1) if found else '?'}")
-    resources, formulae = resolve(files["requirements.txt"], files["requirements-optional.txt"],
-                                  files["requirements-lock.txt"], get)
+    if opt is None or lock is None:
+        raise Error("the source tarball has no requirements/optional.txt or requirements/lock.txt")
+    resources, formulae = resolve(files["requirements.txt"], opt, lock, get)
     return render(tag, hashlib.sha256(data).hexdigest(), resources, formulae,
                   build_line(files["ser2netweb/layout.py"]))
 

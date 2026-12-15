@@ -20,7 +20,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import _server  # noqa: F401  (the repo root on sys.path)
+from tests import _server  # noqa: F401  (the repo root on sys.path)
 
 from ser2netweb.updates import MANIFEST, REPO, SUMS
 from ser2netweb.updates.manifest import asset_names, build, dumps

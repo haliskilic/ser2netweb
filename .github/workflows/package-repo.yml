@@ -3,12 +3,12 @@ name: Package repositories
 # The project website on GitHub Pages, https://haliskilic.github.io/ser2netweb/: the landing
 # page (website/), the documentation at /docs/ (mkdocs.yml) and the signed APT and DNF / zypper
 # repositories (docs/PACKAGES.md, instructions at /packages/), published together as one
-# tree (job "pages": tools/build_site.py merge), in which the repositories keep their paths
+# tree (job "pages": tools/build/build_site.py merge), in which the repositories keep their paths
 # (deb/, rpm/, ser2netweb.sources, ser2netweb.repo, the keyring), as installed systems fetch
 # them; the merge refuses a page that would take one and checks that every repository file
 # is unchanged. The site is built in a job of its own (the MkDocs tools, hash-pinned in
-# requirements-docs.txt, never run where the signing key is), for the version of the
-# newest release in the repositories. tools/package_repo.py builds
+# requirements/docs.txt, never run where the signing key is), for the version of the
+# newest release in the repositories. tools/release/package_repo.py builds
 # them from the .deb / .rpm files of the newest three releases (not pre-releases), each
 # checked against its release's SHA256SUMS and build provenance and never rebuilt:
 # apt-ftparchive and createrepo_c write the indexes, and the package signing key signs
@@ -36,14 +36,14 @@ name: Package repositories
 # Website-only runs: a push to main that changes the documentation or the site, and a run
 # by hand with website_only, publish the website around the repositories GitHub Pages
 # serves now, never built or signed again (no signing key in such a run): every file their
-# metadata names is fetched (tools/package_repo.py mirror) and verified (the committed
+# metadata names is fetched (tools/release/package_repo.py mirror) and verified (the committed
 # keyring, every signature, every file against its index; anything missing or wrong and
 # nothing is deployed), so a rollback stays as it is and dnf / zypper caches keep matching.
 # Full runs and website-only runs wait in concurrency groups of their own (a docs push
 # never replaces a waiting release run); their deploy jobs take turns, and a website-only
 # one refuses its tree when GitHub Pages was deployed after the repositories were mirrored
 # (a release's run meanwhile): such a run deploys nothing and is run again as a whole.
-# Each .rpm's signature is made at its package's build time (tools/package_repo.py), so a
+# Each .rpm's signature is made at its package's build time (tools/release/package_repo.py), so a
 # package signed again is the same file and cached repodata keeps matching it.
 on:
   release:
@@ -64,18 +64,18 @@ on:
       - docs/**
       - website/**
       - mkdocs.yml
-      - requirements-docs.txt
-      - tools/build_site.py
+      - requirements/docs.txt
+      - tools/build/build_site.py
   pull_request:
     paths:
       - .github/workflows/package-repo.yml
       - packaging/**
-      - tools/package_repo.py
+      - tools/release/package_repo.py
       - tests/package_repo_smoke.sh
       - website/**
       - mkdocs.yml
-      - requirements-docs.txt
-      - tools/build_site.py
+      - requirements/docs.txt
+      - tools/build/build_site.py
 
 permissions:
   contents: read
@@ -124,7 +124,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-        run: python3 tools/package_repo.py fetch packages --tag "$TAG"
+        run: python3 tools/release/package_repo.py fetch packages --tag "$TAG"
       - name: Their build provenance (release.yml of this repository)
         if: env.WEBSITE_ONLY != 'true'
         env:
@@ -135,15 +135,15 @@ jobs:
               --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null
             echo "$f: build provenance OK"
           done
-      # (tests/test_package_repo.py's real-tools part: rpmsign, rpmkeys and a release's rpm)
+      # (tests/packaging/test_package_repo.py's real-tools part: rpmsign, rpmkeys and a release's rpm)
       - name: Signing an .rpm twice gives the same file
         if: env.WEBSITE_ONLY != 'true'
         run: |
           rpm=$(ls packages/*/ser2netweb-*.x86_64.rpm | head -1)
-          SER2NETWEB_TEST_RPM="$rpm" python3 tests/test_package_repo.py
+          SER2NETWEB_TEST_RPM="$rpm" python3 tests/packaging/test_package_repo.py
       - name: The repository tree
         if: env.WEBSITE_ONLY != 'true'
-        run: python3 tools/package_repo.py build packages site
+        run: python3 tools/release/package_repo.py build packages site
       - name: Sign it (the .rpm files, InRelease, Release.gpg, repomd.xml.asc)
         id: sign
         if: env.WEBSITE_ONLY != 'true'
@@ -159,18 +159,18 @@ jobs:
         run: |
           if [ "$EVENT" = pull_request ]; then
             echo "::notice::A pull request: the tree is signed with a throwaway key made here, tested and not deployed"
-            python3 tools/package_repo.py sign site --test-key
+            python3 tools/release/package_repo.py sign site --test-key
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           elif [ "$RELEASE_REF" != true ]; then
             echo "::notice::A run on $GITHUB_REF, not main or a release tag: the tree is signed with a throwaway key made here, tested and not deployed"
-            python3 tools/package_repo.py sign site --test-key
+            python3 tools/release/package_repo.py sign site --test-key
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           elif [ -z "$PACKAGES_GPG_PRIVATE_KEY" ]; then
             echo "::notice::The secret PACKAGES_GPG_PRIVATE_KEY is not set: the tree is signed with a throwaway key, tested and not deployed"
-            python3 tools/package_repo.py sign site --test-key
+            python3 tools/release/package_repo.py sign site --test-key
             echo "deploy=false" >> "$GITHUB_OUTPUT"
           else
-            python3 tools/package_repo.py sign site --keyring packaging/ser2netweb-archive-keyring.asc
+            python3 tools/release/package_repo.py sign site --keyring packaging/linux/ser2netweb-archive-keyring.asc
             echo "deploy=true" >> "$GITHUB_OUTPUT"
           fi
       # Website-only: every file the published metadata names, fetched from GitHub Pages
@@ -188,7 +188,7 @@ jobs:
           echo "mirrored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           for try in 1 2 3 4 5 6 7 8 9 10; do
             rm -rf site
-            if python3 tools/package_repo.py mirror site; then
+            if python3 tools/release/package_repo.py mirror site; then
               break
             fi
             if [ "$try" = 10 ]; then
@@ -209,9 +209,9 @@ jobs:
           DEPLOY: ${{ steps.sign.outputs.deploy || steps.mirror.outputs.deploy }}
         run: |
           if [ "$DEPLOY" = true ] || [ "$WEBSITE_ONLY" = true ]; then
-            python3 tools/package_repo.py verify site
+            python3 tools/release/package_repo.py verify site
           else
-            python3 tools/package_repo.py verify site --any-key
+            python3 tools/release/package_repo.py verify site --any-key
           fi
           du -sh site
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -221,7 +221,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # The landing page and the documentation (tools/build_site.py build: MkDocs --strict, then
+  # The landing page and the documentation (tools/build/build_site.py build: MkDocs --strict, then
   # every link, anchor and resource checked), for the newest release in the repositories.
   # No secret here: the MkDocs packages run in this job only.
   website:
@@ -237,11 +237,11 @@ jobs:
           python-version: "3.12"
       - name: MkDocs and Material for MkDocs (hash-pinned)
         run: |
-          pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
+          pip install --require-hashes --only-binary=:all: -r requirements/docs.txt
       - name: The landing page for the newest release, the documentation, their links
         env:
           VERSION: ${{ needs.build.outputs.version }}
-        run: python tools/build_site.py build web --version "$VERSION"
+        run: python tools/build/build_site.py build web --version "$VERSION"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: website
@@ -250,7 +250,7 @@ jobs:
           retention-days: 7
 
   # The one tree GitHub Pages serves: the website around the repository tree, whose files
-  # keep their paths and bytes (tools/build_site.py merge checks both, then every link)
+  # keep their paths and bytes (tools/build/build_site.py merge checks both, then every link)
   pages:
     name: the GitHub Pages tree (website + repositories)
     needs: [build, website]
@@ -269,7 +269,7 @@ jobs:
           path: web
       - name: The website merged into the repository tree, every repository file unchanged
         run: |
-          python3 tools/build_site.py merge web site
+          python3 tools/build/build_site.py merge web site
           du -sh site
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

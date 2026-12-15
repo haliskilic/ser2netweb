@@ -1,6 +1,6 @@
 # ser2net — runtime dependencies (pinned). All wheels are bundled in vendor/wheels/
 # for fully offline installation (see bootstrap.py); after changing a pin, run
-# `python tools/refresh_wheels.py` (tests/test_vendor_wheels.py checks they match).
+# `python tools/release/refresh_wheels.py` (tests/packaging/test_vendor_wheels.py checks they match).
 #
 # starlette / websockets / python-multipart: their current releases need Python 3.11+,
 # so Python 3.10 keeps the last release line that supports it.

@@ -77,8 +77,8 @@ def source_files() -> set[str]:
 
 
 def npm_licences() -> list[str]:
-    folder = os.path.join(ROOT, "tools", "licenses", "npm")
-    return sorted(f"tools/licenses/npm/{n}" for n in os.listdir(folder) if n.endswith(".txt"))
+    folder = os.path.join(ROOT, "packaging", "assets", "licenses", "npm")
+    return sorted(f"packaging/assets/licenses/npm/{n}" for n in os.listdir(folder) if n.endswith(".txt"))
 
 
 def check_contents(dist: str) -> tuple[str, str]:

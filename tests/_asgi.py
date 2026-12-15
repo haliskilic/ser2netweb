@@ -19,7 +19,7 @@ import shutil
 import tempfile
 import urllib.parse
 
-import _server  # noqa: F401  (puts the repo root and lib/ on sys.path)
+from tests import _server  # noqa: F401  (puts the repo root and lib/ on sys.path)
 
 from ser2netweb.config import AppConfig, ConfigStore
 from ser2netweb.state import AppState

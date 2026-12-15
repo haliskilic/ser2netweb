@@ -789,7 +789,7 @@ def _no_dfs() -> None:
 
     if not hasattr(smb_pool, "dfs_request"):
         raise UploadError("this smbclient can't be held to one server (no DFS hook): install "
-                          "the version requirements-optional.txt names")
+                          "the version requirements/optional.txt names")
     smb_pool.dfs_request = refused
     if hasattr(smb_io, "dfs_request"):
         smb_io.dfs_request = refused

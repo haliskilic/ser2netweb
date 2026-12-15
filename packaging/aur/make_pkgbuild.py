@@ -43,7 +43,7 @@ from typing import Callable, Optional
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-sys.path.insert(0, os.path.join(ROOT, "tools"))
+sys.path.insert(0, os.path.join(ROOT, "tools", "build"))
 
 import build_packages
 
@@ -59,8 +59,8 @@ ARCHES = {"x86_64": "ser2netweb-linux-x64", "aarch64": "ser2netweb-linux-arm64"}
 LICENCES = ("LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md")
 LOCAL = ("ser2netweb.service", "ser2netweb.sysusers", "ser2netweb.tmpfiles")
 UNIT_ASSET = "ser2netweb-standalone.service"
-ACCOUNT_FILES = {"ser2netweb.sysusers": "packaging/sysusers.conf",
-                 "ser2netweb.tmpfiles": "packaging/tmpfiles.conf"}
+ACCOUNT_FILES = {"ser2netweb.sysusers": "packaging/linux/sysusers.conf",
+                 "ser2netweb.tmpfiles": "packaging/linux/tmpfiles.conf"}
 INSTALL = f"{PKGNAME}.install"
 TAG = re.compile(r"v(\d+\.\d+\.\d+)")  # a release, not a pre-release
 PKGDESC = ("Serial-to-network bridge with a web UI: raw TCP, telnet, RFC 2217, UDP, Modbus, "
@@ -251,10 +251,18 @@ def make(tag: str, get: Fetch = fetch, sums_text: Optional[str] = None) -> dict[
     standalone = get(RELEASE.format(tag=tag, name=UNIT_ASSET))
     if hashlib.sha256(standalone).hexdigest() != released[UNIT_ASSET]:
         raise Error(f"{UNIT_ASSET} doesn't match the release's SHA256SUMS")
-    # (the files of the AUR repository besides PKGBUILD and .SRCINFO)
+    # (the files of the AUR repository besides PKGBUILD and .SRCINFO; tags before 3.6.1
+    # kept sysusers.conf / tmpfiles.conf directly under packaging/)
     files = {"ser2netweb.service": unit(standalone.decode("utf-8")), INSTALL: INSTALL_SCRIPT}
     for name, rel in ACCOUNT_FILES.items():
-        files[name] = get(RAW.format(tag=tag, name=rel)).decode("utf-8")
+        try:
+            data = get(RAW.format(tag=tag, name=rel))
+        except Error:
+            legacy = rel.replace("packaging/linux/", "packaging/", 1)
+            if legacy == rel:
+                raise
+            data = get(RAW.format(tag=tag, name=legacy))
+        files[name] = data.decode("utf-8")
     common, per_arch = sources(version)
     sums = {}
     for loc, url in common:

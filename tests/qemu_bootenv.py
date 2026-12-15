@@ -43,8 +43,9 @@ import sys
 import time
 import traceback
 
-import _server  # noqa: F401  (puts the repo root on sys.path)
-from _asgi import App
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tests import _server  # noqa: F401  (puts the repo root on sys.path)
+from tests._asgi import App
 
 from ser2netweb.web.auth import hash_password, hash_token
 

@@ -1,7 +1,7 @@
-"""Tests of features that need an optional package (requirements-optional.txt: ldap3,
+"""Tests of features that need an optional package (requirements/optional.txt: ldap3,
 authlib, paho-mqtt, cryptography).
 
-    from _optional import need
+    from tests._optional import need
     if not need("ldap3", what="LDAP bind and search"):
         return                  # printed: SKIP LDAP bind and search: ldap3 is not installed
 
@@ -41,5 +41,5 @@ def need(*modules: str, what: str) -> bool:
     why = " and ".join(missing) + (" is" if len(missing) == 1 else " are") + " not installed"
     if REQUIRED:
         raise AssertionError(f"SER2NETWEB_OPTIONAL_TESTS=1, but {why} (needed for: {what})")
-    print(f"SKIP {what}: {why} (pip install -r requirements-optional.txt)")
+    print(f"SKIP {what}: {why} (pip install -r requirements/optional.txt)")
     return False

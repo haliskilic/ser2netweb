@@ -1,6 +1,6 @@
 """A minimal MQTT 3.1.1 / 5.0 broker for tests, in threads on 127.0.0.1 (an OS-assigned port).
 
-    from _mqtt_broker import MqttBroker
+    from tests._mqtt_broker import MqttBroker
     with MqttBroker() as broker:              # ssl=<server SSLContext> for TLS
         ...  connect a client to 127.0.0.1:broker.port
         broker.wait(lambda: broker.topics("plant/a/status"))

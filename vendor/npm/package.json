@@ -1,7 +1,7 @@
 {
   "name": "ser2net-browser-assets",
   "private": true,
-  "description": "The browser libraries vendored in ser2netweb/web/static/ (not installed with npm): tools/refresh_assets.py copies them out of these npm releases, tests/test_vendor_assets.py checks them against the sha256 below, tools/third_party.py lists them in the executables' SBOM and --licenses.",
+  "description": "The browser libraries vendored in ser2netweb/web/static/ (not installed with npm): tools/release/refresh_assets.py copies them out of these npm releases, tests/packaging/test_vendor_assets.py checks them against the sha256 below, tools/build/third_party.py lists them in the executables' SBOM and --licenses.",
   "license": "AGPL-3.0-only",
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
@@ -36,21 +36,21 @@
         "version": "0.11.0",
         "integrity": "sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==",
         "license": "MIT",
-        "license_file": "tools/licenses/npm/xterm-addon-fit.txt",
+        "license_file": "packaging/assets/licenses/npm/xterm-addon-fit.txt",
         "commit": "f447274f430fd22513f6adbf9862d19524471c04"
       },
       "@xterm/xterm": {
         "version": "6.0.0",
         "integrity": "sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==",
         "license": "MIT",
-        "license_file": "tools/licenses/npm/xterm.txt",
+        "license_file": "packaging/assets/licenses/npm/xterm.txt",
         "commit": "f447274f430fd22513f6adbf9862d19524471c04"
       },
       "htmx.org": {
         "version": "2.0.11",
         "integrity": "sha512-Thx/WtpeOQqSrqBCw/A1cwGJGg4UrVa3+sW0GmrM3p4gJgO89ecH4qtbnyzDDWFvBTqjnIMCgELTNt636dtamA==",
         "license": "0BSD",
-        "license_file": "tools/licenses/npm/htmx.org.txt",
+        "license_file": "packaging/assets/licenses/npm/htmx.org.txt",
         "commit": "fa978b24e75fb03c137bf2cdae4fef0e711cf8a1"
       }
     }

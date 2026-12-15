@@ -497,7 +497,7 @@ _api = None
 def require_windows() -> None:
     if os.name != "nt":
         raise ServiceError("Windows services exist only on Windows (on Linux, use systemd: "
-                           "systemd/ser2netweb.service for a source checkout, "
+                           "packaging/systemd/ser2netweb.service for a source checkout, "
                            "ser2netweb-standalone.service for the binary, which "
                            "ser2netweb-install.sh installs, both attached to every release; "
                            "docs/GUIDE.md: Run as a service).")
