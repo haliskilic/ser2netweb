@@ -694,6 +694,8 @@ class CanRecordCalls(CanCalls):
             job = records.history_replay(bus.id, spec, user=c.user, role=c.role, peer=c.ip)
             return dict(job.status())
 
+        from ...history import budget
+        budget.follow()
         try:
             status = await asyncio.to_thread(start)
         except JobError as e:
@@ -721,6 +723,8 @@ class CanRecordCalls(CanCalls):
         except JobError as e:
             return _job_refused(c, e)
         records = self._records()
+        from ...history import budget
+        budget.follow()
         try:
             found = await asyncio.to_thread(records.history_preview, bus.id, spec)
         except JobError as e:

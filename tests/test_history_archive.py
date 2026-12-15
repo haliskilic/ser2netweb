@@ -1726,6 +1726,169 @@ def test_folder_links_and_leftovers():
           ".part left after a taken name  OK")
 
 
+def test_allowed_folders():
+    """#228: an allow list of folders for folder destinations, set only in config.json
+    (history.archive.allowed_folders) or SER2NETWEB_ARCHIVE_FOLDERS (which wins when set):
+    folders compared resolved (links, "..", on Windows letter case, slashes, \\\\?\\ and
+    UNC); a destination outside refused when saved and tested, a saved one's round and every
+    write checked again; unrestricted without it; kept through the web UI's saves."""
+    from ser2netweb.config import (AppConfig, ArchiveSettings, archive_allowed_folders,
+                                   archive_folder_inside, archive_folder_key,
+                                   archive_folder_refused)
+    # Windows' rules, as strings (elsewhere: ntpath, nothing resolved; on Windows the paths
+    # are resolved, which would look for the server "nas")
+    w = dict(windows=True)
+    if os.name != "nt":
+        assert archive_folder_key("D:/Archive/x/..\\y\\", **w) == "d:\\archive\\y"
+        assert archive_folder_inside("d:\\ARCHIVE\\line", ["D:\\archive"], **w)
+        assert archive_folder_inside("\\\\?\\D:\\archive\\l", ["D:\\archive\\"], **w)
+        assert archive_folder_inside("\\\\?\\UNC\\nas\\share\\s2n", ["\\\\NAS\\Share"], **w)
+        assert archive_folder_inside("\\\\.\\UNC\\nas\\share\\s2n", ["\\\\NAS\\Share"], **w)
+        assert archive_folder_key("\\\\.\\UNC\\nas\\share\\sub\\..\\x", **w) == "\\\\nas\\share\\x"
+        assert archive_folder_inside("//nas/share/x", ["\\\\nas\\share"], **w)
+        assert not archive_folder_inside("D:\\archive\\..\\Windows", ["D:\\archive"], **w)
+        assert not archive_folder_inside("D:\\archive2", ["D:\\archive"], **w)
+        assert not archive_folder_inside("\\\\nas\\other", ["\\\\nas\\share"], **w)
+    # the list: the environment wins when set and not empty; entries that are no full path
+    # are left out (a list with none left allows nothing); none set: any folder
+    s = ArchiveSettings(allowed_folders=["/mnt/a"])
+    env = {"SER2NETWEB_ARCHIVE_FOLDERS": "/srv/x:relative:/srv/y"}
+    assert archive_allowed_folders(s, env, windows=False) == (
+        ["/srv/x", "/srv/y"], "SER2NETWEB_ARCHIVE_FOLDERS")
+    assert archive_allowed_folders(s, {"SER2NET_ARCHIVE_FOLDERS": "/old"}, windows=False) == (
+        ["/old"], "SER2NET_ARCHIVE_FOLDERS")
+    assert archive_allowed_folders(s, {"SER2NETWEB_ARCHIVE_FOLDERS": " "}, windows=False) == (
+        ["/mnt/a"], "history.archive.allowed_folders")
+    assert archive_allowed_folders(ArchiveSettings(), {}, windows=False) == (None, "")
+    assert archive_allowed_folders(None, {"SER2NETWEB_ARCHIVE_FOLDERS": "D:\\a;\\\\n\\s"},
+                                   windows=True)[0] == ["D:\\a", "\\\\n\\s"]
+    assert archive_folder_refused("/anything", None, "") is None
+    # config.json: read, written back as it was, never added; a string is one folder,
+    # something else allows nothing (with a note)
+    said = []
+    a = ArchiveSettings.from_dict({"allowed_folders": [ABS_X, "rel", 5]}, said)
+    assert a.allowed_folders == [ABS_X] and len(said) == 2 and not a.empty(), (a, said)
+    assert a.to_dict()["allowed_folders"] == [ABS_X]
+    assert ArchiveSettings.from_dict({"allowed_folders": ABS_X}).allowed_folders == [ABS_X]
+    said = []
+    assert ArchiveSettings.from_dict({"allowed_folders": {"x": 1}}, said).allowed_folders == []
+    assert said and "no folder destination is used" in said[0], said
+    assert "allowed_folders" not in ArchiveSettings.from_dict({}).to_dict()
+    assert ArchiveSettings.from_dict({}).empty()
+    kept = os.environ.pop("SER2NETWEB_ARCHIVE_FOLDERS", None), \
+        os.environ.pop("SER2NET_ARCHIVE_FOLDERS", None)
+    try:
+        with App(config()) as app:
+            _start(app)
+            _traffic(app, MKEY, 20)
+            inside = os.path.join(app.tmp, "allowed")
+            outside = os.path.join(app.tmp, "elsewhere")
+            os.makedirs(inside)
+            os.makedirs(outside)
+            dest = _add(app, folder=os.path.join(inside, "nas"), lines=[MKEY])   # (none set)
+            arch = app.state.archive
+            app.state.config.history.archive.allowed_folders = [inside]
+            # a folder outside, by its path, through "..", through a link: refused, with why
+            ways = [outside, os.path.join(inside, "..", "elsewhere")]
+            if _symlink(outside, os.path.join(inside, "link")):
+                ways.append(os.path.join(inside, "link", "x"))
+            for path in ways:
+                try:
+                    _add(app, name="out", folder=path)
+                except ConfigError as e:
+                    assert "history.archive.allowed_folders" in str(e) and inside in str(e), e
+                else:
+                    raise AssertionError(f"{path} taken")
+            got = app.loop.run_until_complete(arch.test(types.SimpleNamespace(
+                **{**vars(dest), "folder": outside})))
+            assert not got["ok"] and "allowed_folders" in got["detail"], got
+            # localized test() refusal in Turkish UI (contextvars preserved into blocking())
+            from ser2netweb import i18n
+            tok = i18n.set_language("tr")
+            try:
+                got_tr = app.loop.run_until_complete(arch.test(types.SimpleNamespace(
+                    **{**vars(dest), "folder": outside})))
+            finally:
+                i18n.reset(tok)
+            assert not got_tr["ok"] and "allowed_folders" in got_tr["detail"] \
+                and got_tr["detail"] != got["detail"], (got_tr, got)
+            # inside: taken, and its round goes
+            ok = _add(app, name="in", folder=os.path.join(inside, "deeper", "nas2"))
+            assert app.loop.run_until_complete(arch.round(dest.id)) is True
+            assert _numbers(os.path.join(inside, "nas"))[1], "sent"
+            # the list changed (as config.json would): the saved destination's round fails
+            # with the reason, nothing written there
+            app.state.config.history.archive.allowed_folders = [outside]
+            _traffic(app, MKEY, 10, seed=3)
+            before = _numbers(os.path.join(inside, "nas"))[1]
+            assert app.loop.run_until_complete(arch.round(dest.id)) is False
+            st = arch.status(dest.id)
+            assert "allowed_folders" in (st.get("error") or ""), st
+            assert _numbers(os.path.join(inside, "nas"))[1] == before
+            # a write is checked again: the destination's folder a link that now leads out;
+            # nested subdirectories must NOT be created outside the allow list either (#228)
+            conn = arch._open(ok)
+            conn.allowed = ([inside], "history.archive.allowed_folders")
+            link = os.path.join(app.tmp, "moved")
+            if _symlink(outside, link):
+                conn.dest = types.SimpleNamespace(**{**vars(ok), "folder": link})
+                try:
+                    app.loop.run_until_complete(conn.put(b"x", "2026/12/a.log"))
+                except UploadError as e:
+                    assert "allowed_folders" in str(e), e
+                else:
+                    raise AssertionError("written through a link outside the list")
+                assert os.listdir(outside) == [], os.listdir(outside)
+                # _remove() also refuses paths outside the allow list
+                bait = os.path.join(outside, "keep.tmp")
+                with open(bait, "wb") as fh:
+                    fh.write(b"keep")
+                try:
+                    conn._remove("keep.tmp")
+                except UploadError as e:
+                    assert "allowed_folders" in str(e), e
+                else:
+                    raise AssertionError("_remove acted outside allow list")
+                assert os.path.exists(bait)
+                os.remove(bait)
+            # empty allow list survives save/reload and refuses every folder
+            app.state.config.history.archive.allowed_folders = []
+            app.loop.run_until_complete(app.state.write_config())
+            with open(app.state.store.path, encoding="utf-8") as fh:
+                reloaded = AppConfig.from_dict(json.load(fh))
+            assert reloaded.history.archive.allowed_folders == [], reloaded.history.archive
+            try:
+                _add(app, name="empty-deny", folder=os.path.join(inside, "nope"))
+            except ConfigError as e:
+                assert "history.archive.allowed_folders" in str(e), e
+            else:
+                raise AssertionError("empty allow list allowed a folder")
+            # the web UI's saves keep the list; the environment wins over it
+            app.state.config.history.archive.allowed_folders = [inside]
+            app.loop.run_until_complete(arch.save_destination({"schedule": "daily"}, ok.id))
+            with open(app.state.store.path, encoding="utf-8") as fh:
+                saved = json.load(fh)
+            assert saved["history"]["archive"]["allowed_folders"] == [inside], saved["history"]
+            os.environ["SER2NETWEB_ARCHIVE_FOLDERS"] = outside
+            try:
+                try:
+                    _add(app, name="env", folder=os.path.join(inside, "x"))
+                except ConfigError as e:
+                    assert "SER2NETWEB_ARCHIVE_FOLDERS" in str(e), e
+                else:
+                    raise AssertionError("the environment's list not used")
+            finally:
+                del os.environ["SER2NETWEB_ARCHIVE_FOLDERS"]
+            _stop(app)
+    finally:
+        for name, value in zip(("SER2NETWEB_ARCHIVE_FOLDERS", "SER2NET_ARCHIVE_FOLDERS"), kept):
+            if value is not None:
+                os.environ[name] = value
+    print("#228 allow list: compared resolved (links, .., Windows case, slashes, \\\\?\\, UNC); "
+          "outside refused when saved, tested, at a round and at a write, with the reason; "
+          "the environment wins; kept through the web UI's saves; unrestricted without it  OK")
+
+
 def test_host_key_change_needs_secrets():
     """N11: a confirmed SFTP host key changed (or cleared) needs the password and keys
     typed again; the first confirmation does not."""
@@ -2404,6 +2567,7 @@ if __name__ == "__main__":
     test_intent_names_the_file_tried()
     test_clock_back_and_room()
     test_folder_links_and_leftovers()
+    test_allowed_folders()
     test_host_key_change_needs_secrets()
     test_no_import_at_start()
     test_windows_folder_rule()

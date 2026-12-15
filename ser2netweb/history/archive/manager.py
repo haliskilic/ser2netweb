@@ -100,6 +100,7 @@ from typing import Any, Callable, Optional
 
 from ... import __version__, storage
 from ...config import CONSOLE_ENCODINGS, ConfigError, history_key_kind, node_label
+from .. import budget
 from .. import export as hx
 from .. import records as R
 from ..reader import anchor_text, write_archive
@@ -690,6 +691,19 @@ class _Changes:
             raise ConfigError(_("Configuration backups go to a destination only encrypted: "
                                 "set the backup passphrase first."))
         check_destination(dest)
+        if dest.protocol == "folder":   # (#228: only in the folders it may use)
+            from ...config import (archive_allowed_folders, archive_folder_inside,
+                                   archive_folder_refusal)
+            allowed, source = archive_allowed_folders(settings)
+            if allowed is not None:
+                try:   # (resolved: in a thread)
+                    inside = await self._in("check", archive_folder_inside,
+                                            dest.folder.strip(), allowed)
+                except (OSError, ValueError):
+                    inside = False
+                if not inside:
+                    raise ConfigError(archive_folder_refusal(dest.folder.strip(), allowed,
+                                                             source))
         if dest.can_format == "blf" and (base is None or base.can_format != "blf"):
             try:   # (BLF is written through python-can: refused here, not in every round;
                 # in the caller's context: the page's language)
@@ -824,7 +838,10 @@ class ArchiveManager(_Changes):
         return pool
 
     async def _in(self, kind: str, fn: Callable[..., Any], *args: Any) -> Any:
-        """fn(*args) in the archive's `kind` threads."""
+        """fn(*args) in the archive's `kind` threads (a file made: the CPU budget's,
+        history/budget.py, deferring to the event loop)."""
+        if kind == "make":
+            budget.follow()
         return await asyncio.get_running_loop().run_in_executor(self.pool(kind), fn, *args)
 
     async def start(self) -> None:
@@ -1320,6 +1337,12 @@ class ArchiveManager(_Changes):
             self._behind[(dest.id, key)] = bool(v["risk"])
         st["behind"] = behind
 
+    def urgent(self, dest_id: str) -> bool:
+        """Is a line of the destination about to drop records it has not got (its files
+        then go before all other history work: history/budget.py)?"""
+        st = self._status.get(dest_id)
+        return bool(st and st.get("behind"))
+
     def _notify(self, event: str, key: str, name: str, text: str) -> None:
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:
@@ -1342,9 +1365,12 @@ class ArchiveManager(_Changes):
             self._workers.pop(dest_id, None)
 
     def _open(self, dest: Any, pool: str = "upload") -> Any:
+        from ...config import archive_allowed_folders
+
         conn = open_destination(dest, salt=str(getattr(self.state.config, "instance_id", "")))
         conn.cancel = self._cancel
         conn.executor = self.pool(pool)
+        conn.allowed = archive_allowed_folders(self.state.config.history.archive)
         return conn
 
     async def round(self, dest_id: str, reasons: Optional[list[str]] = None) -> bool:
@@ -1361,6 +1387,8 @@ class ArchiveManager(_Changes):
         for key in [k for k in errors if k not in keys]:   # (taken off, or its history gone)
             errors.pop(key, None)
         todo = [k for k in keys if asked or not self._line_waits(dest.id, k, _mono())]
+        # (the lines about to drop records this destination has not got go first)
+        todo.sort(key=lambda k: not self._behind.get((dest.id, k), False))
         if keys and not todo and "backup" not in (reasons or []):
             if st.get("retry"):   # (the destination's next try: when the first line's is)
                 st["retry_at"] = min(float((errors.get(k) or {}).get("retry_at") or 0)
@@ -1882,8 +1910,13 @@ class ArchiveManager(_Changes):
             raise _Replan(p.after)   # (dropped meanwhile: the next plan says them missed)
         limit = self._reserve(dest, fmt == "raw", infos, p)   # (when the build starts)
         try:
-            return self._build(reader, key, label, fmt, gz, p, head, limit, dest.id,
-                               _Either(self._cancel, stop or threading.Event()))
+            cancel = _Either(self._cancel, stop or threading.Event())
+            # (the CPU budget, history/budget.py: before all other work while a line of the
+            # destination is about to drop records it has not got - archive_behind - since
+            # its lines are sent one after the other; asked again while the file is made)
+            with budget.slot("archive", cancel, urgent=lambda: self.urgent(dest.id)):
+                return self._build(reader, key, label, fmt, gz, p, head, limit, dest.id,
+                                   cancel)
         finally:
             with self._reserved_lock:
                 self._reserved.pop(dest.id, None)
@@ -1896,9 +1929,14 @@ class ArchiveManager(_Changes):
         os.close(fd)
         try:
             if fmt == "raw" and p.seqs is not None:
+                from ..reader import Cancelled
+
                 folder = os.path.join(self.folder, key)
                 try:   # (strict: a segment that can't be read fails the file)
-                    write_archive(folder, path, head=head, strict=True, seqs=p.seqs)
+                    write_archive(folder, path, head=head, strict=True, seqs=p.seqs,
+                                  cancel=cancel)
+                except Cancelled:
+                    raise NotMade("cancelled") from None
                 except OSError as e:
                     raise NotMade(f"the raw archive of segments {p.seqs[0]}-{p.seqs[1]} "
                                   f"could not be made whole ({reason(e)}): not sent, the "
@@ -1906,6 +1944,9 @@ class ArchiveManager(_Changes):
                 digest = hashlib.sha256()
                 with open(path, "rb") as fh:
                     while chunk := fh.read(1024 * 1024):
+                        if cancel.is_set():
+                            raise NotMade("cancelled")
+                        budget.tick()
                         digest.update(chunk)
                 return Made(path, digest.hexdigest(), os.path.getsize(path), p.first_ts,
                             p.last_ts, p.upto - p.after)

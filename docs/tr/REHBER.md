@@ -1165,6 +1165,7 @@ Bir konteynerin, servis unit'inin ya da bir script'in bir çalıştırma için v
 | `SER2NETWEB_WINDOWS_LOOP=proactor`, `SER2NETWEB_WINDOWS_SERIAL=pyserial` | Windows: olay döngüsü, seri port sınıfı |
 | `SER2NETWEB_LIB_OVERRIDE` | Python modülleri gömülü olanlardan önce yüklenen bir klasör (ldap3, LGPL) |
 | `SER2NETWEB_SOURCE_URL` | değiştirilmiş bir kopya için alt bilgideki kaynak kod bağlantısı |
+| `SER2NETWEB_ARCHIVE_FOLDERS` | bir klasör arşiv hedefinin kullanabileceği klasörler (`:` ile ayrılır, Windows'ta `;`; bkz. *Arşiv hedefleri*) |
 
 2.9.x'e kadar adları `SER2NET_` ile başlıyordu (`SER2NET_BIND_IP` vb.). Eski adlar
 çalışmaya devam ediyor; onları kullanan compose dosyaları, unit'ler ve script'ler değişiklik
@@ -1543,6 +1544,7 @@ değerini gösterir.
 | `replay-start`, `replay-client`, `replay-end` | hattın bir oynatması (aşağıda) |
 | `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
 | `hold-start`, `hold-end` | bir iş portu yalnızca kendisi için aldı ya da bıraktı; bitiş, o arada diğer yazanların gönderip kaybettiklerini söyler (`discarded`: bayt; `sources`: kimden, bayt, BREAK, ayar değişikliği, mesaj sayısıyla) |
+| `content-match`, `content-rule-off` | bir içerik uyarısının kuralı eşleşti (3.6.1'den beri), eşleştiği trafiğin zamanında: `rule` (adı, yoksa kısaltılmış deseni), `rule_index` (0'dan), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; seriden seriye bir köprüde `from_device` A portunun gönderdiğidir); alıntı yok, çünkü izleyiciler hat olaylarını görür. Trafiğin 10 saniyesinde kural başına en fazla 10; bir kuralın fazlası 10 saniyesi bitince kaydedilir (`why`: `held back`, `held`), hat başına dakikada en fazla 60 (sonra dakika bitince `held` ile bir `held back`); kapatılan bir kural (`reason`) — bkz. [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları) |
 
 Bir yapılandırma değişikliğinin olayları config.json değişikliği aldıktan sonra yazılır:
 başarısız bir silme ya da kaydetme bir şey kaydetmez. Bir silmeyi varsayılan olarak kaydetmek
@@ -1881,8 +1883,10 @@ Bir eşleme kendi trafiğinde bir metni, bir düzenli ifadeyi ya da hex baytlar�
 eşleme formundaki **İçerik uyarıları** (en fazla 20 kural; REST API'de
 `options.content_rules`). Bir eşleşme eşlemenin log'una (ve `all.log`'a) yazılır ve o olay
 Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeriği eşleşti**
-(`content_match`) bildirimi olarak gönderilir. CAN hatlarının kendi alarmları vardır
-([CAN hatları](#can-hatları)).
+(`content_match`) bildirimi olarak gönderilir. 3.6.1'den beri her eşleşme, hattın trafik
+geçmişinde de eşleştiği trafiğin zamanında bir `content-match` olayıdır (kural ve yön,
+alıntısız: 10 saniyede kural başına en fazla 10; bkz. [Seri ve ağ hatlarının trafik
+geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi), hat olayları). CAN hatlarının kendi alarmları vardır ([CAN hatları](#can-hatları)).
 
 - **Bir kural:** bir ad (boşsa bildirim onu deseniyle adlandırır), eşleşme türü — **Metin**
   (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa
@@ -2563,6 +2567,19 @@ sayfası en çok yaklaşık 8 MB tutar ve yanıtlar (sonra `next` ile erken bite
 bir istemci geçmişin daha kısa süre kapsamasına yol açmamalı); bir indirme onu hat başına 5
 saniyede en çok bir kez önce yazar, böylece dosya son birkaç saniyeye kadar uzanır.
 
+Geçmişin tüm ağır işleri tek bir işlemci bütçesini paylaşır (3.6.1'den beri): sayfalar,
+aramalar, indirmeler, zincir denetimleri, arşiv dosyaları, diğer düğümlerin çağrıları ve
+yeniden oynatmalar. Python'un genel kilidi (GIL, her olağan derlemede) olduğu yerde aynı anda
+bunlardan biri çalışır. Çalışan her çağrı onun zamanından eşit pay alır (dört indirme dört
+pay, bir yeniden oynatma bir pay), hiçbir iş türü aç kalmaz ve köprüleri ve web arayüzünü
+çalıştıran olay döngüsü geciktiğinde her biri ona yol verir. Hattı, bir hedefin henüz
+almadığı kayıtları silmek üzere olan (`archive_behind` durumundaki) bir hedefin arşiv dosyası
+hepsinden önce gelir: kayıt kaybetmek hızlı bir indirmeden daha ağır basar. Testlerde, kayıt
+yapan 12 hattın yanında indirmeler, aramalar, arşiv turları, küme okumaları ve bir yeniden
+oynatmadan oluşan birleşik bir yük `/healthz`'i 0,3–0,4 sn yerine yaklaşık 60 ms'de
+(medyan) tuttu ve köprüler geri kalmadı. Toplu işler işlemciyi yine köprülerle paylaşır: küçük bir
+kartta hatlar meşgulken büyük indirmeler daha uzun sürer.
+
 ### Kim neyi görür
 
 | | izleyici (viewer) | operatör | admin |
@@ -2654,6 +2671,29 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 | S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün. Her dosya tek bir PUT ile gider (çok parçalı yükleme yok): deponun tek bir PUT için sınırı (AWS S3'te 5 GB) en büyük dosyadır |
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
+
+**Bir klasör hedefinin kullanabileceği klasörler** (3.6.1'den beri): varsayılan olarak
+hesabın yazabildiği her klasör. Makineyi işleten kişi bunu bir klasör listesine (ve
+içlerindekilere) daraltabilir; bu `config.json`'da ya da ortamda yapılır, web arayüzünden
+ya da REST API'den hiçbir zaman yapılamaz; böylece web arayüzünün bir admini arşivi sistemin
+kendi klasörlerine yöneltemez:
+
+```json
+"history": {"archive": {"allowed_folders": ["/mnt/archive", "/srv/s2n"], "destinations": []}}
+```
+
+ya da `SER2NETWEB_ARCHIVE_FOLDERS=/mnt/archive:/srv/s2n` (Windows'ta `;` ile ayrılır:
+`D:\arsiv;\\nas\paylasim\s2n`); bu değişken ayarlı ve boş değilse `config.json`'ın
+önüne geçer. Bir klasör listeyle ikisi de çözüldükten sonra karşılaştırılır: sembolik
+bağlantılar ve Windows junction'ları izlenir, `..` çıkarılır; Windows'ta büyük/küçük harf,
+`/` ya da `\` ve `\\?\` / `\\?\UNC\` önekleri fark etmez (bir paylaşım
+`\\sunucu\paylaşım\…` olarak). Listenin dışındaki bir hedef kaydedilirken ya da
+sınanırken nedeni ve listeyle reddedilir; listenin bir değişikliği (ya da artık başka yere
+giden bir bağlantı) dışarıda bıraktığı kayıtlı bir hedefin sonraki turu aynı nedenle
+başarısız olur ve dosyaları oraya hiç yazılmaz. Tam yol olmayan bir girdi log'da bir notla
+atlanır; hiçbir girdisi kalmayan bir liste hiçbir klasöre izin vermez. Web arayüzü arşiv
+hedeflerini kaydederken ve bir yapılandırma yedeği geri yüklenirken bu ayar olduğu gibi
+kalır.
 
 - **Dosyalar:** seri ve ağ hatları için bir biçim (metin, CSV, JSON Lines, pcapng, ham arşiv)
   ve CAN hatları için bir biçim (candump, ASC, TRC, BLF ya da aynıları), gzip (ham arşiv

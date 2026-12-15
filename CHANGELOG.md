@@ -5,8 +5,33 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+### Added
+- **Content alerts in the traffic history** (#227). Each match of a mapping's content rule
+  is now also a `content-match` event in the line's history, at the time of the traffic it
+  matched: the rule, its place, the kind of match and the direction, no excerpt (viewers see
+  line events). At most 10 per rule in 10 s of traffic (what a rule had more is recorded
+  as `held back` when its 10 s are over) and 60 a minute per line; a rule switched off is a
+  `content-rule-off` event. They are in the History tab, its filters and every download.
+- **An allow list for folder archive destinations** (#228). `history.archive.allowed_folders`
+  in `config.json`, or `SER2NETWEB_ARCHIVE_FOLDERS` (folders separated by `:`, on Windows
+  `;`; it wins when set), names the folders a folder destination may write into, and what
+  is inside them. Paths are compared resolved (symbolic links, junctions, `..`, letter case
+  on Windows, `\\?\` and UNC paths). Neither the web UI nor the REST API changes it; a
+  destination outside it is refused when it is saved or tested, and a round of one that a
+  change of the list left outside fails, each with the reason. Without it any folder is
+  taken, as in 3.6.0.
 
 ### Fixed
+- **Heavy traffic-history work no longer slows the bridges and the web UI** (#226). Downloads,
+  searches and other reads, archive files, other nodes' calls and replays share one CPU
+  budget: one of them at a time where Python has the GIL, every running call with an equal
+  share (no kind starved), an archive file for a destination about to lose records
+  (`archive_behind`) before all of them, and each gives way while the event loop is late. In
+  the tests' combined load (12 recording lines, archive rounds, downloads, searches, cluster
+  reads and a replay at once) `/healthz` answered in a median of about 50 ms (at most about
+  80 ms) instead of 210–230 ms (at most 500–550 ms), the bridges kept up with their clients
+  again, and searches, cluster reads and the replay got two to four times more done while
+  at-risk archive rounds moved nearly twice as much data with fewer dropped records.
 - **The History tab answers in the page's language** (#225). Its refusals (busy, a filter
   that is not one, a BLF range too long or BLF without python-can, the traffic for
   operators and admins only, another node's errors) came in English in the Turkish UI, as
