@@ -5,7 +5,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases) and [ROADMAP.md](ROADMAP.md).
 
 ## [Unreleased]
+
+## [3.6.1] — 2026-12-15
 ### Added
+- **Project website and documentation site** (#220). Bilingual landing page (English and
+  Turkish) and searchable MkDocs Material documentation at
+  `https://haliskilic.github.io/ser2netweb/`, published together with the signed APT and
+  DNF / zypper package repositories. Documentation-only updates on `main` mirror and verify
+  the live signed repositories without re-signing or replacing them.
 - **Content alerts in the traffic history** (#227). Each match of a mapping's content rule
   is now also a `content-match` event in the line's history, at the time of the traffic it
   matched: the rule, its place, the kind of match and the direction, no excerpt (viewers see
@@ -20,6 +27,23 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   destination outside it is refused when it is saved or tested, and a round of one that a
   change of the list left outside fails, each with the reason. Without it any folder is
   taken, as in 3.6.0.
+
+### Changed
+- **Repository layout and shorter READMEs** (#209). Tool settings (`ruff`, `mypy`,
+  `coverage`) live in `pyproject.toml`; requirements files sit in `requirements/` (keeping
+  `requirements.txt` at the root); standalone, systemd, Docker and Linux packaging assets
+  live under `packaging/`; helper scripts are split into `tools/build/`, `tools/release/`
+  and `tools/dev/`; maintainer guides sit in `docs/maintainers/`; tests are grouped by area
+  under `tests/`. The English and Turkish READMEs are shorter with a screenshot gallery and
+  a bilingual documentation index (`docs/README.md`).
+- **SFTP and SMB archive extras in Homebrew and distribution recipes** (#229). The Homebrew
+  formula now includes pure-Python `asyncssh` (SFTP with passwords, unencrypted OpenSSH keys
+  and PEM/PKCS#8 keys) and `smbprotocol` + `pyspnego` (SMB), leaving out `bcrypt`
+  (passphrase-protected OpenSSH keys: building its Rust extension from PyPI's sdist needs
+  Rust and build-time network access). The distribution recipes (`debian`, `fedora`,
+  `opensuse`, `arch`, `alpine`, `nix`, `gentoo`, `freebsd`, `macports`, `conda-forge`) offer
+  `asyncssh`, `bcrypt` and `smbprotocol` where packaged and omit unavailable ones from
+  `distro.json` so missing-package hints say accurately when a distribution has no package.
 
 ### Fixed
 - **Heavy traffic-history work no longer slows the bridges and the web UI** (#226). Downloads,
@@ -65,7 +89,7 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   control character; the History tab's download address is built on this site with every
   value encoded; a replay's free-port probe binds the loopback, not every address; the test
   FTPS/WebDAV servers require TLS 1.2 or later.
-- **Tests:** `tests/test_update_follow.py` waits for the adopted update's line instead of
+- **Tests:** `tests/updates/test_update_follow.py` waits for the adopted update's line instead of
   sleeping (a race on Python 3.15) (#225).
 
 ## [3.6.0] — 2026-12-14
@@ -2321,7 +2345,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.6.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.6.1...HEAD
+[3.6.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.1
 [3.6.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.0
 [3.5.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.5.0
 [3.4.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.1
