@@ -24,7 +24,7 @@ and a stand-in for who may change which file):
 
 Windows part, with the built exe (the CI job 'build windows'; SER2NETWEB_STANDALONE_BIN
 and SER2NETWEB_STANDALONE_NEXT_BIN, the same program built with a higher version by
-`python tests/test_update_windows.py --build-next DIR`):
+`python tests/updates/test_update_windows.py --build-next DIR`):
   * the exe run by hand replaces itself and keeps running, the next start is the new
     version with the same data;
   * SER2NETWEB_SERVICE_TESTS=1, as Administrator: a service installed from the exe is
@@ -43,7 +43,7 @@ RESULT_BY (SER2NETWEB_UPDATE_RESULT_BY) says who writes the new version's result
 "app" (the default: its own check of itself, ser2netweb/updates/selfcheck.py) or "test"
 (this file; the new version then writes none).
 
-Run: python3 tests/test_update_windows.py
+Run: python3 tests/updates/test_update_windows.py
 """
 import contextlib
 import hashlib
@@ -1090,7 +1090,7 @@ import sys
 import threading
 import time
 
-_HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:] = [p for p in sys.path if os.path.abspath(p or ".") != _HERE]
 sys.modules.pop(__name__, None)
 importlib.invalidate_caches()
