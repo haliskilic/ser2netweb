@@ -1,10 +1,12 @@
 """The READMEs and docs/ point at what exists.
 
-  * every command-line option (ser2netweb/cli.py; but the hidden --service) is in both READMEs;
-  * every guide in docs/ is linked from both READMEs;
-  * every relative link in the READMEs, docs/*.md, the Turkish guide (docs/tr/*.md),
-    CONTRIBUTING.md and SECURITY.md leads to a file of the repository, and a link to a
-    heading of a Markdown file (#anchor) to a heading that file has (GitHub's anchors).
+  * every command-line option (ser2netweb/cli.py; but the hidden --service) is in both
+    guides (docs/GUIDE.md and docs/tr/REHBER.md);
+  * every guide in docs/ and docs/maintainers/ (plus docs/tr/REHBER.md) is linked from the
+    documentation index (docs/README.md), and both READMEs link the index and the guide;
+  * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
+    ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
+    (#anchor) to a heading that file has (GitHub's anchors).
 
 Pure file checks (no sockets).
 
@@ -71,19 +73,23 @@ def anchors(markdown: str) -> set[str]:
 def test_cli_options():
     opts = cli_options()
     assert "--data-dir" in opts and "--reload" in opts and "--service" not in opts, opts
-    for readme in READMES:
-        text = read(readme)
+    for guide in ("docs/GUIDE.md", "docs/tr/REHBER.md"):
+        text = read(guide)
         missing = [o for o in opts if not re.search(re.escape(o) + r"(?![a-z-])", text)]
-        assert not missing, f"{readme} doesn't name the command-line options {missing}"
-    print(f"both READMEs name every command-line option ({len(opts)})  OK")
+        assert not missing, f"{guide} doesn't name the command-line options {missing}"
+    print(f"both guides name every command-line option ({len(opts)})  OK")
 
 
 def test_guides_linked():
-    for readme in READMES:
+    index = read("docs/README.md")
+    indexed = [d for d in [*DOCS, *TR_DOCS] if d != "docs/README.md"]
+    missing = [d for d in indexed if f"]({d.removeprefix('docs/')}" not in index]
+    assert not missing, f"docs/README.md links no {missing}"
+    for readme, guide in (("README.md", "docs/tr/REHBER.md"), ("README.en.md", "docs/GUIDE.md")):
         text = read(readme)
-        missing = [d for d in DOCS if f"]({d}" not in text]
-        assert not missing, f"{readme} links no {missing}"
-    print(f"both READMEs link every guide in docs/ ({len(DOCS)})  OK")
+        assert "](docs/README.md" in text, f"{readme} doesn't link docs/README.md"
+        assert f"]({guide}" in text, f"{readme} doesn't link {guide}"
+    print(f"docs/README.md links every guide ({len(indexed)}); both READMEs link it  OK")
 
 
 def test_links():
