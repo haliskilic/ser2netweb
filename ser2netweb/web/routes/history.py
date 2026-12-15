@@ -320,14 +320,14 @@ class Work:
         self._heads: dict[str, tuple[float, Any]] = {}
 
     async def run(self, kind: str, fn: Callable[..., Any], *args: Any,
-                  cpu: str = "") -> Any:
+                  cpu: str = "", cancel: Optional[budget.Flag] = None) -> Any:
         """fn(*args) in the history's threads for `kind` ("read"; "download" and "list"
         share the download threads), holding a place of the CPU budget (history/budget.py)
         for `cpu` (default: "search" for a read, else "export"; cpu_kind())."""
         pool = self.pools["read" if kind == "read" else "download"]
         ctx = contextvars.copy_context()   # (the page's language for what it says)
         return await budget.run(pool, cpu or ("search" if kind == "read" else "export"),
-                                functools.partial(ctx.run, fn, *args))
+                                functools.partial(ctx.run, fn, *args), cancel=cancel)
 
     def _take(self, kind: str, user: str, group: str = "", privileged: bool = False) -> bool:
         per_user, everybody = self.limits[kind]
@@ -505,9 +505,11 @@ class _Pull:
     archive waits for its thread)."""
 
     def __init__(self, it: Iterator[bytes], cancel: Optional[threading.Event] = None,
-                 pool: Optional[ThreadPoolExecutor] = None, cpu: str = "export") -> None:
+                 pool: Optional[ThreadPoolExecutor] = None, cpu: str = "export",
+                 raw: bool = False) -> None:
         self.it = it
         self.cpu = cpu   # (the CPU budget's kind its pieces are made as)
+        self.raw = raw   # (raw archive: the producer thread holds the CPU budget place)
         self.cancel = cancel if cancel is not None else threading.Event()
         self.pool = pool
         self.lock = threading.Lock()
@@ -592,8 +594,13 @@ class _Download(StreamingResponse):
     async def _pieces(self) -> AsyncIterator[bytes]:
         try:
             while True:
-                piece = await self._work.run("download", self._pull.next,
-                                             cpu=self._pull.cpu)
+                if self._pull.raw:   # (the archive producer thread holds the budget place)
+                    budget.follow()
+                    piece = await asyncio.get_running_loop().run_in_executor(
+                        self._work.pools["download"], self._pull.next)
+                else:
+                    piece = await self._work.run("download", self._pull.next,
+                                                 cpu=self._pull.cpu, cancel=self._pull.cancel)
                 if piece is None:
                     break
                 yield piece
@@ -897,7 +904,7 @@ class HistoryCalls:
                 job = asyncio.ensure_future(self.work.run(
                     "read", events_answer, reader, flt, start, end, cursor, limit, order,
                     who.content, text, modbus, encoding, cancel,
-                    cpu=cpu_kind("read", request, who)))
+                    cpu=cpu_kind("read", request, who), cancel=cancel))
                 while not job.done():
                     await asyncio.wait({job}, timeout=0.25)
                     if not job.done() and await request.is_disconnected():
@@ -947,7 +954,9 @@ class HistoryCalls:
 
         def made(head: Any = None) -> Iterator[bytes]:
             # (checks the format, the filters and the range: nothing is read yet)
-            return hx.iter_export(reader, fmt, start, end, flt, gzip, head=head, **opts)
+            extra = {"budget_kind": cpu} if fmt == "raw" else {}
+            return hx.iter_export(reader, fmt, start, end, flt, gzip, head=head,
+                                  **opts, **extra)
 
         head_only = request.method == "HEAD"
         # (a HEAD a read's place; a viewer's session list a place of the viewers' own; the
@@ -978,7 +987,7 @@ class HistoryCalls:
                         f"{key} ({line['label']}): {fmt}{' gz' if gzip else ''} {span}"
                         + (f" [{shown}]" if shown else "")
                         + (f' (claimed by the calling node: "{claimed}")' if claimed else ""))
-            pull = _Pull(pieces, cancel, self.work.pools["download"], cpu)
+            pull = _Pull(pieces, cancel, self.work.pools["download"], cpu, raw=fmt == "raw")
             handed = True
             return _Download(pull, self.work, lambda: self.work.leave(kind, *slot),
                              media_type=media, headers=headers)
@@ -1005,7 +1014,9 @@ class HistoryCalls:
                 if last is not None and time.monotonic() - last[0] < VERIFY_FRESH_S:
                     result = last[1]
                 else:
-                    result = await self.history.verify(key, executor=self.work.pools["read"])
+                    result = await self.history.verify(
+                        key, executor=self.work.pools["read"],
+                        cpu=cpu_kind("read", request, who))
                     self._verified[key] = (time.monotonic(), result)
                     said = ((result.get("broken_at"), result.get("problem"))
                             if result.get("status") == "broken" else None)

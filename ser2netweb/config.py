@@ -175,11 +175,11 @@ def archive_folder_key(path: str, windows: bool = os.name == "nt") -> str:
     if windows:
         p = ntpath.realpath(path) if os.name == "nt" else ntpath.normpath(path)
         p = p.replace("/", "\\")
-        if p[:8].upper() == "\\\\?\\UNC\\":
+        if p[:8].upper() in ("\\\\?\\UNC\\", "\\\\.\\UNC\\"):
             p = "\\\\" + p[8:]
         elif p[:4] in ("\\\\?\\", "\\\\.\\"):
             p = p[4:]
-        return ntpath.normcase(p).rstrip("\\")
+        return ntpath.normcase(ntpath.normpath(p)).rstrip("\\")
     return posixpath.normpath(os.path.realpath(path) if os.name != "nt" else path).rstrip("/")
 
 

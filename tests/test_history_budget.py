@@ -14,9 +14,8 @@ Checked:
     archive files, relayed downloads and replay reads of real histories, each through the
     budget as the server runs them. The event loop's lag (a request answered on the loop,
     as /healthz) has a median under LAG_MAX and a maximum under 10 x LAG_MAX (generous:
-    S2N_BUDGET_LAG_MAX, default 0.1 s; the review measured 0.37 s / 0.75 s without the
-    budget on the server; a run prints both here, without and with), and every kind gets
-    work done.
+    S2N_BUDGET_LAG_MAX, default 0.1 s; measured 0.37 s / 0.75 s without the budget on the
+    server; a run prints both here, without and with), and every kind gets work done.
 
 Run: python3 tests/test_history_budget.py
 """
@@ -66,13 +65,20 @@ def test_places():
         t.join(10)
     assert most[0] == 1, most
     assert b.stats()["export"]["turns"] == 8 and "search" not in b.stats(), b.stats()
-    # a waiter whose cancel flag is set gives up (and the place is not lost)
+    # a waiter whose cancel flag is set gives up (and the place is not lost);
+    # an already-cancelled caller returns False immediately without blocking
+    pre = threading.Event()
+    pre.set()
+    t0 = time.monotonic()
+    assert b._acquire("search", pre) is False and time.monotonic() - t0 < 0.05
     cancel = threading.Event()
     got = []
     with b.slot("archive"):
         t = threading.Thread(target=lambda: got.append(b._acquire("search", cancel)))
         t.start()
-        time.sleep(0.05)
+        deadline = time.monotonic() + 2.0
+        while b.waiting() < 1 and time.monotonic() < deadline:
+            time.sleep(0.002)
         assert b.waiting() == 1
         cancel.set()
         t.join(2)
@@ -94,8 +100,11 @@ def test_still_holder():
     release = threading.Event()
     waited = []
 
+    entered = threading.Event()
+
     def blocked():
         with b.slot("replay"):
+            entered.set()
             release.wait(10)   # (a build held up, a disk that hangs)
 
     def waiter(kind):
@@ -104,29 +113,87 @@ def test_still_holder():
             waited.append(time.monotonic() - t0)
     first = threading.Thread(target=blocked)
     first.start()
-    time.sleep(0.05)
+    assert entered.wait(2)
     others = [threading.Thread(target=waiter, args=(k,)) for k in ("replay", "export", "search")]
     for t in others:
         t.start()
     for t in others:
         t.join(5)
     assert len(waited) == 3 and all(B.STALL_S * 0.8 < w < B.STALL_S * 4 for w in waited), waited
-    assert b.lent >= 1, b.lent
+    assert b.lent == 1, b.lent
+    # while `first` remains stalled, active work runs at full speed across quanta (no 500 ms
+    # wait per turn, no extra lending)
+    t_run = time.monotonic()
+    turns = 0
+    with b.slot("export"):
+        end = t_run + 0.08
+        while time.monotonic() < end:
+            sum(range(1000))
+            b.tick()
+            turns += 1
+    assert time.monotonic() - t_run < 0.35 and b.lent == 1 and turns >= 5, (b.lent, turns)
+    # a stalled holder is not counted in _holding, so it cannot anchor min(active) at 0
+    # and starve an already-active kind when a third kind arrives
+    stop_r = threading.Event()
+    got_r = {"search": 0, "export": 0}
+    lock_r = threading.Lock()
+
+    def spin_r(kind):
+        while not stop_r.is_set():
+            with b.slot(kind):
+                sum(range(2000))
+                b.tick()
+                with lock_r:
+                    got_r[kind] += 1
+
+    ts_s = [threading.Thread(target=spin_r, args=("search",)) for _ in range(2)]
+    for t in ts_s:
+        t.start()
+    time.sleep(0.2)
+    before_s = got_r["search"]
+    ts_e = [threading.Thread(target=spin_r, args=("export",)) for _ in range(2)]
+    for t in ts_e:
+        t.start()
+    time.sleep(0.25)
+    stop_r.set()
+    for t in ts_s + ts_e:
+        t.join(5)
+    assert got_r["search"] - before_s >= 3 and got_r["export"] >= 3, (before_s, got_r)
     release.set()
     first.join(5)
     assert b._free == 1 and not b._holders and b.waiting() == 0, (b._free, b._holders)
+    # suspend() hands the place to another thread at once and takes it back cleanly
+    b_sup = B.Budget(slots=1)
+    gate = threading.Event()
+    ran_during = threading.Event()
+
+    def susp():
+        with b_sup.slot("export"):
+            with b_sup.suspend():
+                gate.set()
+                assert ran_during.wait(2)
+
+    t_sup = threading.Thread(target=susp)
+    t_sup.start()
+    assert gate.wait(2)
+    with b_sup.slot("search"):
+        ran_during.set()
+    t_sup.join(2)
+    assert b_sup._free == 1 and not b_sup._holders and b_sup.waiting() == 0
     # a holder that ticks is not still: the waiter waits for its turn
     b2 = B.Budget(slots=1, quantum_s=10.0)
     stop = threading.Event()
+    busy_in = threading.Event()
 
     def busy():
         with b2.slot("export"):
+            busy_in.set()
             while not stop.is_set():
                 b2.tick()
                 time.sleep(0.01)
     t = threading.Thread(target=busy)
     t.start()
-    time.sleep(0.05)
+    assert busy_in.wait(2)
     got = []
     w = threading.Thread(target=lambda: got.append(b2._acquire("search")))
     w.start()
@@ -174,7 +241,7 @@ def test_fair_kinds():
     print(f"  turns {st['replay']['turns']} replay / {st['export']['turns']} export, "
           f"longest wait {st['export']['max_wait_s'] * 1000:.0f} ms (export), "
           f"{st['replay']['max_wait_s'] * 1000:.0f} ms (replay); done {done}")
-    assert done["replay"] >= 1 and done["export"] >= 100, done
+    assert done["replay"] >= 1 and done["export"] >= 40, done
     assert st["export"]["max_wait_s"] < 0.5, st
     # a kind that comes back after a pause starts level, with no credit saved up
     b._used = {"replay": 100.0}
@@ -183,6 +250,149 @@ def test_fair_kinds():
     assert b._used["export"] == 100.0, b._used
     print("kinds: the short calls are served between the long turns, no kind starved, no "
           "credit saved up  OK")
+
+
+def test_per_call_and_urgent():
+    """Shares per call: three calls of one kind get about three times the time of one call
+    of another (which is not starved). Urgent work (an archive file for a destination
+    about to lose records) gets the place at the holder's next tick() and keeps it past
+    its turn while no other urgent work waits."""
+    b = B.Budget(slots=1, quantum_s=0.01, pause_s=0.001)
+    stop = threading.Event()
+    held = {"export": 0.0, "replay": 0.0}
+    lock = threading.Lock()
+
+    def spin(kind):
+        while not stop.is_set():
+            with b.slot(kind):
+                for _ in range(20):
+                    t0 = time.monotonic()   # (the work's own time, not a wait in tick())
+                    sum(range(3000))
+                    with lock:
+                        held[kind] += time.monotonic() - t0
+                    b.tick()
+    threads = [threading.Thread(target=spin, args=("export",)) for _ in range(3)] + \
+        [threading.Thread(target=spin, args=("replay",))]
+    for t in threads:
+        t.start()
+    time.sleep(2.0)
+    # urgent work comes: it is served at once and keeps the place
+    got = []
+
+    def urgent():
+        t0 = time.monotonic()
+        with b.slot("archive", urgent=True):
+            got.append(time.monotonic() - t0)
+            before = dict(held)
+            end = time.monotonic() + 0.3
+            while time.monotonic() < end:
+                sum(range(3000))
+                b.tick()
+            got.append({k: held[k] - before[k] for k in held})
+    u = threading.Thread(target=urgent)
+    u.start()
+    u.join(5)
+    stop.set()
+    for t in threads:
+        t.join(10)
+    ratio = held["export"] / max(held["replay"], 1e-9)
+    print(f"  per call: export (3 calls) {held['export']:.2f} s, replay (1 call) "
+          f"{held['replay']:.2f} s, ratio {ratio:.1f}; urgent served after "
+          f"{got[0] * 1000:.0f} ms, the others meanwhile {got[1]}")
+    assert 2.0 < ratio < 4.5, held
+    assert held["replay"] > 0.1, "not starved"
+    assert got[0] < 0.2, got
+    assert all(v < 0.05 for v in got[1].values()), got   # (nobody else while it held)
+    # a call waiting inside tick() leaves promptly when cancelled, without double-release
+    b2 = B.Budget(slots=1, quantum_s=0.005, pause_s=0.001)
+    cancel = threading.Event()
+    urgent_hold = threading.Event()
+    urgent_entered = threading.Event()
+    non_urgent_entered = threading.Event()
+    left_at: list[float] = []
+
+    def long_urgent():
+        with b2.slot("archive", urgent=lambda: True):
+            urgent_entered.set()
+            urgent_hold.wait(5)
+
+    def cancellable():
+        with b2.slot("export", cancel):
+            non_urgent_entered.set()
+            while not b2.waiting():
+                time.sleep(0.005)
+            b2.tick()   # (yields to waiting urgent call, then waits with cancel)
+            left_at.append(time.monotonic())
+
+    t_nu = threading.Thread(target=cancellable)
+    t_nu.start()
+    assert non_urgent_entered.wait(2)
+    t_u = threading.Thread(target=long_urgent)
+    t_u.start()
+    assert urgent_entered.wait(2)
+    t_cancel = time.monotonic()
+    cancel.set()
+    t_nu.join(2)
+    assert not t_nu.is_alive() and left_at and left_at[0] - t_cancel < 1.0, left_at
+    urgent_hold.set()
+    t_u.join(2)
+    assert b2._free == 1 and not b2._holders and b2.waiting() == 0, (b2._free, b2._holders)
+    # solo run going idle clears historical debt (no starvation when returning later)
+    b3 = B.Budget(slots=1, quantum_s=0.01, pause_s=0.001)
+    b3._used["export"] = 60.0   # (simulates 60 s solo export before going idle)
+    stop3 = threading.Event()
+    got3 = {"export": 0, "replay": 0}
+    lock3 = threading.Lock()
+
+    def spin3(kind):
+        while not stop3.is_set():
+            with b3.slot(kind):
+                sum(range(2000))
+                b3.tick()
+                with lock3:
+                    got3[kind] += 1
+
+    ts3 = [threading.Thread(target=spin3, args=("replay",)) for _ in range(2)]
+    for t in ts3:
+        t.start()
+    time.sleep(0.05)
+    te3 = threading.Thread(target=spin3, args=("export",))
+    te3.start()
+    time.sleep(0.4)
+    stop3.set()
+    for t in ts3 + [te3]:
+        t.join(5)
+    assert got3["export"] >= 5 and got3["replay"] >= 5, got3
+    # urgent work does not build debt that starves non-urgent work of the same kind afterwards
+    b4 = B.Budget(slots=1, quantum_s=0.01, pause_s=0.001)
+    with b4.slot("archive", urgent=True):
+        end = time.monotonic() + 0.25
+        while time.monotonic() < end:
+            sum(range(2000))
+            b4.tick()
+    stop4 = threading.Event()
+    got4 = {"archive": 0, "export": 0}
+    lock4 = threading.Lock()
+
+    def spin4(kind):
+        while not stop4.is_set():
+            with b4.slot(kind):
+                sum(range(2000))
+                b4.tick()
+                with lock4:
+                    got4[kind] += 1
+
+    ts4 = [threading.Thread(target=spin4, args=("export",)) for _ in range(2)] + \
+        [threading.Thread(target=spin4, args=("archive",))]
+    for t in ts4:
+        t.start()
+    time.sleep(0.4)
+    stop4.set()
+    for t in ts4:
+        t.join(5)
+    assert got4["archive"] >= 5 and got4["export"] >= 5, got4
+    print("per call and urgent: three calls get about three shares, one is not starved; "
+          "urgent work goes first and keeps its place; no idle or urgent debt starvation  OK")
 
 
 def test_loop_first():
@@ -368,7 +578,7 @@ def test_combined_load():
         results = {}
         for name, budget in (("without", B.Budget(slots=64)), ("with", B.Budget())):
             if name == "without":
-                budget._late = lambda now: False   # (no deferring either)
+                budget._late = lambda now, late_s=0.0: False   # (no deferring either)
             B.BUDGET = budget
             try:
                 out = asyncio.run(combined(folders, LOAD_S))
@@ -396,6 +606,7 @@ if __name__ == "__main__":
     test_places()
     test_still_holder()
     test_fair_kinds()
+    test_per_call_and_urgent()
     test_loop_first()
     test_combined_load()
     print("\nPASS: the traffic history's shared CPU budget")

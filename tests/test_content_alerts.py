@@ -1362,7 +1362,7 @@ async def history_records(folder: str):
             store.event(what, user, sid, **details)
     st.history = SimpleNamespace(line=lambda k: Line())
     rec = ContentRecorder(st)
-    rec.PER_MINUTE, rec.EVERY_S = 4, 0.5
+    rec.PER_MINUTE, rec.EVERY_S = 4, 1.0
     cw = ContentWatch(st)
     cw.add_recorder(rec)
     await cw.start()
@@ -1375,11 +1375,11 @@ async def history_records(folder: str):
         for i in range(5):   # (3 over the line's 4 a minute: held back, said at its end)
             runner.send(FROM_DEVICE, f"ERR {i + 2}\n".encode())
         assert await until(lambda: rec._lines[m.id][2] == 3), rec._lines
-        assert await until(lambda: rec._lines[m.id][2] == 0, 3), rec._lines
-        now = time.time_ns()
+        assert await until(lambda: rec._lines[m.id][2] == 0, 5), rec._lines
+        past = time.time_ns() - 60 * 10**9
         rec(contentwatch.ContentSuppressed(m.id, m.name, 0, "Err", "text", "ERR",
-                                           "from_device", now - 10**10, now, 15, ""))
-        rec(ContentRuleOff(m.id, m.name, 1, "1B 5B", "hex", "1B 5B", "to_device", now,
+                                           "from_device", past - 10**10, past, 15, ""))
+        rec(ContentRuleOff(m.id, m.name, 1, "1B 5B", "hex", "1B 5B", "to_device", past,
                            "too slow", ""))
     finally:
         await cw.stop()
@@ -1392,15 +1392,17 @@ async def history_records(folder: str):
                        ("content-match", "1B 5B", "to_device", None)], got
     first = evs[0].attrs
     assert first["rule_index"] == 0 and first["match"] == "text" and \
-        "excerpt" not in first and "secret" not in json.dumps(first), first
+        "excerpt" not in first and "ts" not in first and "secret" not in json.dumps(first), first
     assert sent <= evs[0].ts <= time.time_ns(), "at the time of its traffic"
     assert evs[1].attrs["match"] == "hex" and evs[1].attrs["rule_index"] == 1, evs[1].attrs
     assert [g[0] for g in got[2:4]] == ["content-match", "content-match"], got
     assert ("content-match", None, None, 3) in got, got   # (the line's cap, said once)
-    held = [e.attrs for e in evs if e.attrs.get("held") == 15]
-    assert held and held[0]["why"] == "held back" and held[0]["rule"] == "Err", got
-    off = [e.attrs for e in evs if e.attrs["what"] == "content-rule-off"]
-    assert off and off[0]["reason"] == "too slow" and off[0]["rule_index"] == 1, got
+    held_ev = [e for e in evs if e.attrs.get("held") == 15]
+    assert held_ev and held_ev[0].attrs["why"] == "held back" and held_ev[0].attrs["rule"] == "Err" \
+        and held_ev[0].ts == past, got
+    off = [e for e in evs if e.attrs["what"] == "content-rule-off"]
+    assert off and off[0].attrs["reason"] == "too slow" and off[0].attrs["rule_index"] == 1 \
+        and off[0].ts == past, got
     viewer = evs[0].to_dict(content=False)
     assert viewer["attrs"]["what"] == "content-match", viewer   # (viewers see events)
     text = b"".join(hx.iter_export(r, "text", key=key, label="x")).decode()
@@ -1416,8 +1418,23 @@ def test_history_record():
     folder = tempfile.mkdtemp(prefix="s2n_content_history_")
     try:
         asyncio.run(history_records(folder))
-        # AppState hands every match to the traffic history
+        # ContentRecorder without a running event loop still flushes held-back counts on rollover
         from ser2netweb.history.capture import ContentRecorder
+        seen: list[tuple] = []
+        sync_st = SimpleNamespace(
+            history=SimpleNamespace(line=lambda k: SimpleNamespace(
+                event=lambda what, user="", sid=0, **d: seen.append((k, what, d)))))
+        sync_rec = ContentRecorder(sync_st)
+        sync_rec.PER_MINUTE, sync_rec.EVERY_S = 1, 0.05
+        m_ev = contentwatch.ContentMatch("m1", "L1", "net", 0, "R", "text", "ERR", "from_device",
+                                         1000, "x", "text", 0, "")
+        sync_rec(m_ev)
+        sync_rec(m_ev)
+        sync_rec(m_ev)
+        time.sleep(0.06)
+        sync_rec(m_ev)
+        assert any(d.get("held") == 2 and d.get("why") == "held back" for _, _, d in seen), seen
+        # AppState hands every match to the traffic history
         store = ConfigStore(os.path.join(folder, "config.json"))
         cfg = AppConfig.from_dict({})
         store.save(cfg)

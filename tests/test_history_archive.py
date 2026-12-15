@@ -1732,7 +1732,7 @@ def test_allowed_folders():
     folders compared resolved (links, "..", on Windows letter case, slashes, \\\\?\\ and
     UNC); a destination outside refused when saved and tested, a saved one's round and every
     write checked again; unrestricted without it; kept through the web UI's saves."""
-    from ser2netweb.config import (ArchiveSettings, archive_allowed_folders,
+    from ser2netweb.config import (AppConfig, ArchiveSettings, archive_allowed_folders,
                                    archive_folder_inside, archive_folder_key,
                                    archive_folder_refused)
     # Windows' rules, as strings (elsewhere: ntpath, nothing resolved; on Windows the paths
@@ -1743,6 +1743,8 @@ def test_allowed_folders():
         assert archive_folder_inside("d:\\ARCHIVE\\line", ["D:\\archive"], **w)
         assert archive_folder_inside("\\\\?\\D:\\archive\\l", ["D:\\archive\\"], **w)
         assert archive_folder_inside("\\\\?\\UNC\\nas\\share\\s2n", ["\\\\NAS\\Share"], **w)
+        assert archive_folder_inside("\\\\.\\UNC\\nas\\share\\s2n", ["\\\\NAS\\Share"], **w)
+        assert archive_folder_key("\\\\.\\UNC\\nas\\share\\sub\\..\\x", **w) == "\\\\nas\\share\\x"
         assert archive_folder_inside("//nas/share/x", ["\\\\nas\\share"], **w)
         assert not archive_folder_inside("D:\\archive\\..\\Windows", ["D:\\archive"], **w)
         assert not archive_folder_inside("D:\\archive2", ["D:\\archive"], **w)
@@ -1800,6 +1802,16 @@ def test_allowed_folders():
             got = app.loop.run_until_complete(arch.test(types.SimpleNamespace(
                 **{**vars(dest), "folder": outside})))
             assert not got["ok"] and "allowed_folders" in got["detail"], got
+            # localized test() refusal in Turkish UI (contextvars preserved into blocking())
+            from ser2netweb import i18n
+            tok = i18n.set_language("tr")
+            try:
+                got_tr = app.loop.run_until_complete(arch.test(types.SimpleNamespace(
+                    **{**vars(dest), "folder": outside})))
+            finally:
+                i18n.reset(tok)
+            assert not got_tr["ok"] and "allowed_folders" in got_tr["detail"] \
+                and got_tr["detail"] != got["detail"], (got_tr, got)
             # inside: taken, and its round goes
             ok = _add(app, name="in", folder=os.path.join(inside, "deeper", "nas2"))
             assert app.loop.run_until_complete(arch.round(dest.id)) is True
@@ -1813,19 +1825,44 @@ def test_allowed_folders():
             st = arch.status(dest.id)
             assert "allowed_folders" in (st.get("error") or ""), st
             assert _numbers(os.path.join(inside, "nas"))[1] == before
-            # a write is checked again: the destination's folder a link that now leads out
+            # a write is checked again: the destination's folder a link that now leads out;
+            # nested subdirectories must NOT be created outside the allow list either (#228)
             conn = arch._open(ok)
             conn.allowed = ([inside], "history.archive.allowed_folders")
             link = os.path.join(app.tmp, "moved")
             if _symlink(outside, link):
                 conn.dest = types.SimpleNamespace(**{**vars(ok), "folder": link})
                 try:
-                    app.loop.run_until_complete(conn.put(b"x", "a.log"))
+                    app.loop.run_until_complete(conn.put(b"x", "2026/12/a.log"))
                 except UploadError as e:
                     assert "allowed_folders" in str(e), e
                 else:
                     raise AssertionError("written through a link outside the list")
-                assert os.listdir(outside) == [] or "a.log" not in os.listdir(outside)
+                assert os.listdir(outside) == [], os.listdir(outside)
+                # _remove() also refuses paths outside the allow list
+                bait = os.path.join(outside, "keep.tmp")
+                with open(bait, "wb") as fh:
+                    fh.write(b"keep")
+                try:
+                    conn._remove("keep.tmp")
+                except UploadError as e:
+                    assert "allowed_folders" in str(e), e
+                else:
+                    raise AssertionError("_remove acted outside allow list")
+                assert os.path.exists(bait)
+                os.remove(bait)
+            # empty allow list survives save/reload and refuses every folder
+            app.state.config.history.archive.allowed_folders = []
+            app.loop.run_until_complete(app.state.write_config())
+            with open(app.state.store.path, encoding="utf-8") as fh:
+                reloaded = AppConfig.from_dict(json.load(fh))
+            assert reloaded.history.archive.allowed_folders == [], reloaded.history.archive
+            try:
+                _add(app, name="empty-deny", folder=os.path.join(inside, "nope"))
+            except ConfigError as e:
+                assert "history.archive.allowed_folders" in str(e), e
+            else:
+                raise AssertionError("empty allow list allowed a folder")
             # the web UI's saves keep the list; the environment wins over it
             app.state.config.history.archive.allowed_folders = [inside]
             app.loop.run_until_complete(arch.save_destination({"schedule": "daily"}, ok.id))

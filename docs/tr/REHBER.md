@@ -2570,9 +2570,11 @@ saniyede en çok bir kez önce yazar, böylece dosya son birkaç saniyeye kadar 
 Geçmişin tüm ağır işleri tek bir işlemci bütçesini paylaşır (3.6.1'den beri): sayfalar,
 aramalar, indirmeler, zincir denetimleri, arşiv dosyaları, diğer düğümlerin çağrıları ve
 yeniden oynatmalar. Python'un genel kilidi (GIL, her olağan derlemede) olduğu yerde aynı anda
-bunlardan biri çalışır; türler bütçeyi ne kadar tuttuklarına göre sırayla alır, böylece çok
-sayıda indirme bir aramayı ya da bir yeniden oynatmayı hiç aç bırakmaz; köprüleri ve web
-arayüzünü çalıştıran olay döngüsü geciktiğinde her biri ona yol verir. Testlerde, kayıt
+bunlardan biri çalışır. Çalışan her çağrı onun zamanından eşit pay alır (dört indirme dört
+pay, bir yeniden oynatma bir pay), hiçbir iş türü aç kalmaz ve köprüleri ve web arayüzünü
+çalıştıran olay döngüsü geciktiğinde her biri ona yol verir. Hattı, bir hedefin henüz
+almadığı kayıtları silmek üzere olan (`archive_behind` durumundaki) bir hedefin arşiv dosyası
+hepsinden önce gelir: kayıt kaybetmek hızlı bir indirmeden daha ağır basar. Testlerde, kayıt
 yapan 12 hattın yanında indirmeler, aramalar, arşiv turları, küme okumaları ve bir yeniden
 oynatmadan oluşan birleşik bir yük `/healthz`'i 0,3–0,4 sn yerine yaklaşık 60 ms'de
 (medyan) tuttu ve köprüler geri kalmadı. Toplu işler işlemciyi yine köprülerle paylaşır: küçük bir

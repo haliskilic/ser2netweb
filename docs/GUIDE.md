@@ -2484,10 +2484,13 @@ seconds per line, so a file reaches to the last few seconds.
 
 All the history's heavy work shares one CPU budget (since 3.6.1): pages, searches,
 downloads, chain checks, archive files, other nodes' calls and replays. Where Python has
-its global lock (the GIL, every usual build) one of them works at a time; the kinds take
-turns by how long each held the budget, so many downloads never starve a search or a
-replay, and each gives way while the event loop that runs the bridges and the web UI is
-late. In the tests, a combined load of exports, searches, archive rounds, cluster reads and
+its global lock (the GIL, every usual build) one of them works at a time. Every call
+running gets an equal share of its time (four downloads four shares, one replay one), no
+kind of work is starved, and each gives way while the event loop that runs the bridges and
+the web UI is late. An archive file for a destination whose line is about to drop records it
+has not got (the state behind `archive_behind`) goes before all of them: losing records
+weighs more than a fast download. In the tests, a combined load of exports, searches,
+archive rounds, cluster reads and
 a replay next to 12 recording lines kept `/healthz` at about 60 ms (median) instead of
 0.3–0.4 s, and the bridges kept up. Bulk work still shares the processor with the bridges: on a
 small board, large downloads take longer while the lines are busy.

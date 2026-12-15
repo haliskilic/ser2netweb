@@ -1164,7 +1164,8 @@ def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int
                   to_ns: Optional[int] = None,
                   head: Optional[dict[str, Any]] = None, *,
                   strict: bool = False,
-                  seqs: Optional[tuple[int, int]] = None) -> dict[str, Any]:
+                  seqs: Optional[tuple[int, int]] = None,
+                  cancel: Optional[Any] = None) -> dict[str, Any]:
     """Write the raw archive of a line's history to `out` (a path, or a binary file; a
     stream that can't seek works too): a .zip (stored, the segments are compressed
     already) of manifest.json and the segments as they are, the one being written up to its
@@ -1205,6 +1206,9 @@ def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int
         zf.writestr(_zip_info(MANIFEST, time.time_ns()),
                     json.dumps(doc, sort_keys=True, ensure_ascii=False, indent=1) + "\n")
         for info in infos:
+            if cancel is not None and cancel.is_set():
+                reader.close()
+                raise Cancelled()
             tick()
             try:
                 with reader._src.open(info.name) as fh:

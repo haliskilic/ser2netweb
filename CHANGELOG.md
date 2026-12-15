@@ -24,13 +24,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 ### Fixed
 - **Heavy traffic-history work no longer slows the bridges and the web UI** (#226). Downloads,
   searches and other reads, archive files, other nodes' calls and replays share one CPU
-  budget: one of them at a time where Python has the GIL, taking turns by how long each
-  kind held it, and each gives way while the event loop is late. In the review's combined
-  load (12 recording lines, archive rounds, downloads, searches, cluster reads and a replay at
-  once) `/healthz` answered in a median of about 60 ms (at most about 110 ms) instead of
-  260–400 ms (at most 670–860 ms), the bridges kept up with their clients again, and
-  searches, cluster reads and the replay got two to five times more done (JSON Lines
-  downloads and archive files, which share the turns of their kinds, less).
+  budget: one of them at a time where Python has the GIL, every running call with an equal
+  share (no kind starved), an archive file for a destination about to lose records
+  (`archive_behind`) before all of them, and each gives way while the event loop is late. In
+  the tests' combined load (12 recording lines, archive rounds, downloads, searches, cluster
+  reads and a replay at once) `/healthz` answered in a median of about 50 ms (at most about
+  80 ms) instead of 210–230 ms (at most 500–550 ms), the bridges kept up with their clients
+  again, and searches, cluster reads and the replay got two to four times more done while
+  at-risk archive rounds moved nearly twice as much data with fewer dropped records.
 - **The History tab answers in the page's language** (#225). Its refusals (busy, a filter
   that is not one, a BLF range too long or BLF without python-can, the traffic for
   operators and admins only, another node's errors) came in English in the Turkish UI, as

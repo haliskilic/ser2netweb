@@ -398,7 +398,9 @@ async def local_search(state: AppState, query: str, request: Optional[Request] =
                 "truncated": len(found) > f["limit"] or not complete, "complete": complete}
     try:
         items = await state.history.lines()
-        return await work.run("read", run)
+        cpu = H.cpu_kind("read", request, who) if request is not None and who is not None \
+            else "search"
+        return await work.run("read", run, cpu=cpu, cancel=cancel)
     finally:
         work.end(what, cancel)
         work.leave("read", *place)

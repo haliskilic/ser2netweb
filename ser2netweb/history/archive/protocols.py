@@ -302,8 +302,13 @@ class Destination:
         self.allowed: tuple[Optional[list[str]], str] = (None, "")
 
     async def blocking(self, fn: Any, *args: Any) -> Any:
-        """fn(*args) in a thread of `executor`."""
-        return await asyncio.get_running_loop().run_in_executor(self.executor, fn, *args)
+        """fn(*args) in a thread of `executor`, keeping the caller's context (language)."""
+        import contextvars
+        import functools
+
+        ctx = contextvars.copy_context()
+        return await asyncio.get_running_loop().run_in_executor(
+            self.executor, functools.partial(ctx.run, fn, *args))
 
     def token(self, path: str) -> str:
         """The temporary name's token of a file (see the module docstring)."""
@@ -484,8 +489,11 @@ class FolderDestination(_Blocking):
         import stat
 
         cur = self._base()
+        self._allowed(cur)
         os.makedirs(cur, exist_ok=True)   # (the folder itself: the admin's choice)
+        self._allowed(cur)
         for part in [p for p in folder.split("/") if p]:
+            self._inside(os.path.join(cur, "x"))
             cur = os.path.join(cur, part)
             try:
                 os.mkdir(cur)
@@ -545,6 +553,7 @@ class FolderDestination(_Blocking):
         import stat
 
         full = self._path(tmp)
+        self._inside(full)
         try:
             if stat.S_ISREG(os.lstat(full).st_mode):
                 os.unlink(full)

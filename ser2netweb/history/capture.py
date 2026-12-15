@@ -563,14 +563,15 @@ class ContentRecorder:
         now = time.monotonic()
         entry = self._lines.get(mapping_id)
         if entry is None or now - entry[0] >= self.EVERY_S:
-            if entry is not None and entry[3] is not None:
-                entry[3].cancel()
+            if entry is not None:
+                if entry[3] is not None:
+                    entry[3].cancel()
                 self._say(mapping_id, entry)
             entry = self._lines[mapping_id] = [now, 0, 0, None]
             if len(self._lines) > 1:   # (lines whose minute is over: forgotten)
                 for k in [k for k, e in self._lines.items()
                           if now - e[0] >= self.EVERY_S and e[3] is None]:
-                    del self._lines[k]
+                    self._say(k, self._lines.pop(k))
         if entry[1] < self.PER_MINUTE:
             entry[1] += 1
             return True

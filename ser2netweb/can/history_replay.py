@@ -52,6 +52,7 @@ from collections import Counter
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Iterator, Optional
 
+from ..history import budget
 from ..history import records as R
 from .frame import CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, TxRequest, fmt_id
 from .jobs import JobError
@@ -297,6 +298,17 @@ class _LoopCache:
                 start = end
 
 
+class _StopFlag:
+    """Adapt a callable stop predicate to budget.Flag."""
+    __slots__ = ("_fn",)
+
+    def __init__(self, fn: Callable[[], bool]) -> None:
+        self._fn = fn
+
+    def is_set(self) -> bool:
+        return bool(self._fn())
+
+
 class HistoryReplayJob(ReplayJob):
     """See the module docstring. `reader`: the bus's history.reader.HistoryReader; `flush`:
     has the bus's store write what it collected (None: it has no open store); `key`: the
@@ -347,8 +359,9 @@ class HistoryReplayJob(ReplayJob):
             raise JobError("not-found", f"The traffic history has no session "
                            f"{self.spec.session} (any more).")
         stopped = [False]
-        found = any(kind != "skip" and not f.can_id & CAN_ERR_FLAG and self._filter.match(f)
-                    for kind, f in self._history_frames(time.monotonic() + FIRST_S, stopped))
+        with budget.slot("replay", _StopFlag(self._ended)):
+            found = any(kind != "skip" and not f.can_id & CAN_ERR_FLAG and self._filter.match(f)
+                        for kind, f in self._history_frames(time.monotonic() + FIRST_S, stopped))
         if not found and not stopped[0]:
             raise JobError("bad-request", self.nothing_text())
         self.name = history_name(self.spec, self._to_ns)
@@ -365,8 +378,20 @@ class HistoryReplayJob(ReplayJob):
                               stop=self._ended)
 
     def _records(self) -> Generator[tuple[Frame, bool], None, None]:
-        for kind, f in self._history_frames():
-            yield f, kind != "skip"
+        it = self._history_frames()
+        flag = _StopFlag(self._ended)
+        while True:
+            batch: list[tuple[Frame, bool]] = []
+            with budget.slot("replay", flag):
+                for _ in range(STOP_EVERY):
+                    try:
+                        kind, f = next(it)
+                    except StopIteration:
+                        break
+                    batch.append((f, kind != "skip"))
+            if not batch:
+                break
+            yield from batch
 
     def _frames(self) -> Generator[tuple[int, Any], None, None]:
         """One loop's (offset, request): from the history, or the first loop's kept."""
@@ -389,8 +414,9 @@ class HistoryReplayJob(ReplayJob):
     def _scan(self) -> None:
         """No decode up front: the block index's estimate (records of the blocks the range
         touches) and the range's span; exact after the first loop."""
-        count, first, last = estimate_records(self.reader, self.spec, until_no=self._until_no,
-                                              to_ns=self._to_ns)
+        with budget.slot("replay", _StopFlag(self._ended)):
+            count, first, last = estimate_records(self.reader, self.spec, until_no=self._until_no,
+                                                  to_ns=self._to_ns)
         self.total = count
         self.estimated = True
         if first is not None and last is not None:
@@ -453,16 +479,17 @@ def preview(reader: Any, spec: HistoryReplaySpec, *, budget_s: float = PREVIEW_S
     skipped = 0
     ids: Counter[int] = Counter()
     first = last = None
-    for kind, f in history_frames(reader, spec, until_no=until_no, to_ns=to_ns,
-                                  deadline=time.monotonic() + budget_s, stopped=stopped):
-        if kind == "skip" or f.can_id & CAN_ERR_FLAG or not filt.match(f):
-            skipped += 1
-            continue
-        counts[kind] += 1
-        ids[f.can_id & ~CAN_RTR_FLAG] += 1
-        if first is None:
-            first = f.ts
-        last = f.ts
+    with budget.slot("replay"):
+        for kind, f in history_frames(reader, spec, until_no=until_no, to_ns=to_ns,
+                                      deadline=time.monotonic() + budget_s, stopped=stopped):
+            if kind == "skip" or f.can_id & CAN_ERR_FLAG or not filt.match(f):
+                skipped += 1
+                continue
+            counts[kind] += 1
+            ids[f.can_id & ~CAN_RTR_FLAG] += 1
+            if first is None:
+                first = f.ts
+            last = f.ts
     total = counts["rx"] + counts["tx"]
     return {"frames": total, "rx": counts["rx"], "tx": counts["tx"], "skipped": skipped,
             "first_ts": str(first) if first is not None else None,
