@@ -48,8 +48,8 @@ def _inside(root: str, version: str) -> None:
     """Runs in a child process with the old release's code first on sys.path."""
     import importlib
 
-    sys.path.insert(0, root)
     sys.path.insert(0, ROOT)
+    sys.path.insert(0, root)
     from tests import _form_cases as cases
     from tests._formsubmit import browser_post
 
