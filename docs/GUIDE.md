@@ -12,8 +12,8 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 [Linux serial ports](LINUX-SERIAL.md), [MQTT, Modbus and Sparkplug B](MODBUS-MQTT.md),
 [LDAP / AD and OIDC](SSO.md), [reverse proxy](REVERSE-PROXY.md),
 [moving from the classic ser2net](MIGRATING-FROM-SER2NET.md),
-[virtual COM ports](VIRTUAL-COM.md), [privacy](PRIVACY.md), [code signing](SIGNING.md),
-[packaging for a distribution](PACKAGING.md).
+[virtual COM ports](VIRTUAL-COM.md), [privacy](PRIVACY.md), [code signing](maintainers/SIGNING.md),
+[packaging for a distribution](maintainers/PACKAGING.md).
 
 ## Contents
 
@@ -106,8 +106,8 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 [LDAP / AD and OIDC sign-in](SSO.md) ·
 [moving from the classic ser2net](MIGRATING-FROM-SER2NET.md) ·
 [virtual COM ports on the client](VIRTUAL-COM.md) · [privacy](PRIVACY.md) ·
-[code signing](SIGNING.md) ·
-[packaging for a distribution](PACKAGING.md).
+[code signing](maintainers/SIGNING.md) ·
+[packaging for a distribution](maintainers/PACKAGING.md).
 
 ---
 
@@ -786,7 +786,7 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   A port that won't open, a device that disappears, a Raspberry Pi UART:
   [`docs/LINUX-SERIAL.md`](LINUX-SERIAL.md).
 - Windows: no extra privileges for COM ports.
-- Optional: `cryptography` (`requirements-optional.txt`) to generate a self-signed admin
+- Optional: `cryptography` (`requirements/optional.txt`) to generate a self-signed admin
   certificate, else the `openssl` command is used if there is one.
 
 ---
@@ -847,11 +847,11 @@ binaries, the packages and the manifest carry GitHub build provenance:
 `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. The Windows exe is **not
 code-signed yet** (it will be once a signing service is configured —
-[`docs/SIGNING.md`](SIGNING.md)), so SmartScreen may warn on first run; verify it on
+[`docs/maintainers/SIGNING.md`](maintainers/SIGNING.md)), so SmartScreen may warn on first run; verify it on
 Windows with `Get-FileHash` against `SHA256SUMS` and `gh attestation verify`, then *More
 info → Run anyway* ([`docs/WINDOWS.md`](WINDOWS.md)).
 
-Every pull request and release proves it (`tests/test_standalone.py`): the bundle may
+Every pull request and release proves it (`tests/packaging/test_standalone.py`): the bundle may
 need nothing but OS-base libraries (glibc ≤ 2.28 / Windows system DLLs; Linux on x86_64
 and arm64), the binary must
 work with an empty `PATH` (no Python, no `openssl`), and the Linux one must run in clean
@@ -878,10 +878,10 @@ executable (releases also attach it as `*.THIRD-PARTY-LICENSES.txt`).
 Build it yourself — Windows: `pwsh tools\build_standalone_windows.ps1` (what the release
 runs: the pinned python-build-standalone interpreter, the hash-locked packages, license
 texts and SBOM), or with a Python 3.12 of your own
-`pip install --require-hashes --only-binary=:all: -r requirements-lock.txt -r requirements-build.txt && pyinstaller ser2netweb.spec`
+`pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
 (the spec then writes the `--licenses` text itself, from that environment);
 Linux (in an old-glibc container, so the result runs on older distributions too):
-`docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh`.
+`docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build/build_standalone_linux.sh`.
 
 On first run:
 1. The **console** asks which local IP the admin UI binds to (machine IPs, every
@@ -960,7 +960,7 @@ switch with `sudo sh ser2netweb-install.sh --uninstall` (the data stays), then t
 
 ### Package repositories (apt, dnf, zypper)
 The same packages also come from signed repositories on GitHub Pages,
-<https://haliskilic.github.io/ser2netweb/>, so the package manager keeps them updated (the
+<https://haliskilic.github.io/ser2netweb/packages/>, so the package manager keeps them updated (the
 newest three releases, x86_64 and arm64; [docs/PACKAGES.md](PACKAGES.md) has updating,
 removing and how they are checked):
 ```bash
@@ -981,7 +981,7 @@ sudo systemctl enable --now ser2netweb             # installing it doesn't start
 ```
 They are signed with the key `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799` (RSA
 4096, until 2031-11-12; `ser2netweb-archive-keyring.asc` / `.gpg` on the site and
-[`packaging/ser2netweb-archive-keyring.asc`](../packaging/ser2netweb-archive-keyring.asc)):
+[`packaging/linux/ser2netweb-archive-keyring.asc`](../packaging/linux/ser2netweb-archive-keyring.asc)):
 dnf shows it on the first install, accept it only with this fingerprint. The `.rpm` files
 in the repository are signed with it too, and dnf and zypper check both: the repository
 metadata, which holds the SHA-256 of every package, and each package's own signature
@@ -1021,8 +1021,11 @@ Windows service (`--install-service` refuses), and it has no systemd unit of its
 
 ### Homebrew (macOS, Linux)
 The tap `haliskilic/tap` has a formula that builds ser2netweb from the release's source into
-a virtual environment of Homebrew's Python 3.15, with every component the binaries carry
-(MQTT, LDAP, OIDC; `cryptography` from Homebrew's own formula):
+a virtual environment of Homebrew's Python 3.15, with MQTT, LDAP, OIDC, SFTP (`asyncssh`),
+SMB (`smbprotocol`) and `cryptography` (from Homebrew's own formula); `bcrypt` (passphrase-protected
+OpenSSH keys for SFTP: needs Rust and build-time crates.io access to build from source) and
+the CAN extras (`python-can`, `cantools`) are left out (passwords, unencrypted OpenSSH keys
+and PEM/PKCS#8 keys work with SFTP):
 ```bash
 brew trust haliskilic/tap                 # once: Homebrew loads another tap's formulae once trusted
 brew install haliskilic/tap/ser2netweb
@@ -1091,12 +1094,13 @@ Snap Store review the maintainer asks for; there is none.
 
 ### Command-line options
 `python3 ser2netweb.py [options]`, `ser2netweb-linux-x64 [options]`, `ser2netweb-windows-x64.exe
-[options]` (`--help` lists them). `ser2net.py`, the start script's name up to 2.9.x, still
+[options]` (`--help` lists them, and the commands `history verify`, `history export` and
+`backup decrypt`, each with its own `--help`). `ser2net.py`, the start script's name up to 2.9.x, still
 works and runs the same, so units and scripts that name it need no change:
 
 | Option | What it does |
 |---|---|
-| `--data-dir DIR` | where `config.json`, its backups, the logs and traces live (default: `data/` next to `ser2netweb.py` or the binary, for Scoop's in its persist folder; `/var/lib/ser2netweb` for the `.deb` / `.rpm` / AUR package's; the data directory of its service for a distribution's package built from the recipes in `packaging/` (`/var/lib/ser2netweb`; FreeBSD `/var/db/ser2netweb`, MacPorts `/opt/local/var/db/ser2netweb`, or the user's data folder while only that has a `config.json`, as an older package left it; `--about` then says `Build: distribution package (<its name>)`, see [docs/PACKAGING.md](PACKAGING.md)); the user's data folder for a pip / pipx, winget or Chocolatey install, see *pipx / pip* and *Windows package managers*; `$(brew --prefix)/var/ser2netweb` for Homebrew's, or the user's data folder that 3.0.0 used there, see *Homebrew*; `/var/snap/ser2netweb/common/data` for the snap's, as root); give ser2netweb a folder of its own |
+| `--data-dir DIR` | where `config.json`, its backups, the logs and traces live (default: `data/` next to `ser2netweb.py` or the binary, for Scoop's in its persist folder; `/var/lib/ser2netweb` for the `.deb` / `.rpm` / AUR package's; the data directory of its service for a distribution's package built from the recipes in `packaging/` (`/var/lib/ser2netweb`; FreeBSD `/var/db/ser2netweb`, MacPorts `/opt/local/var/db/ser2netweb`, or the user's data folder while only that has a `config.json`, as an older package left it; `--about` then says `Build: distribution package (<its name>)`, see [docs/maintainers/PACKAGING.md](maintainers/PACKAGING.md)); the user's data folder for a pip / pipx, winget or Chocolatey install, see *pipx / pip* and *Windows package managers*; `$(brew --prefix)/var/ser2netweb` for Homebrew's, or the user's data folder that 3.0.0 used there, see *Homebrew*; `/var/snap/ser2netweb/common/data` for the snap's, as root); give ser2netweb a folder of its own |
 | `--config FILE` | a `config.json` elsewhere; its folder is the data directory then |
 | `--reconfigure` | ask again for the admin UI's address and port on the console, then start |
 | `--online` | let the dependency bootstrap fall back to PyPI for a wheel `vendor/wheels/` lacks (source installs) |
@@ -1133,6 +1137,7 @@ feature):
 | `SER2NETWEB_WINDOWS_LOOP=proactor`, `SER2NETWEB_WINDOWS_SERIAL=pyserial` | Windows: the event loop, the serial port class |
 | `SER2NETWEB_LIB_OVERRIDE` | a folder whose Python modules load before the bundled ones (ldap3, LGPL) |
 | `SER2NETWEB_SOURCE_URL` | the footer's source code link, for a modified copy |
+| `SER2NETWEB_ARCHIVE_FOLDERS` | the folders a folder archive destination may use (`:`-separated, on Windows `;`; see *Archive destinations*) |
 
 Up to 2.9.x their names began with `SER2NET_` (`SER2NET_BIND_IP` and so on). The old names
 still work, so compose files, units and scripts that use them need no change; when both
@@ -1150,13 +1155,13 @@ standard library, which may miss an interface (`--about` shows `psutil not insta
 `python3 bootstrap.py --online` adds it from PyPI where it has a wheel for the machine or a
 C compiler is there). CI runs this offline first start on Linux x86_64 and arm64, Windows,
 macOS and 32-bit ARM (armv7, emulated). After a `requirements.txt` change, refresh the set with
-`python3 tools/refresh_wheels.py` (`tests/test_vendor_wheels.py` checks it). Each wheel's
+`python3 tools/release/refresh_wheels.py` (`tests/packaging/test_vendor_wheels.py` checks it). Each wheel's
 sha256 is in `vendor/wheels/SHA256SUMS`, and the first launch refuses to install from a set
 where a listed wheel differs (CI compares every wheel with the file PyPI publishes); wheels
 you add yourself aren't listed and install as they are.
 To enable the optional features (MQTT/LDAP/OIDC) on an offline source install, download
-their wheels too: `pip download -r requirements-optional.txt -d vendor/wheels`, then
-`pip install --no-index --find-links vendor/wheels -r requirements-optional.txt`. (The
+their wheels too: `pip download -r requirements/optional.txt -d vendor/wheels`, then
+`pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`. (The
 standalone binary already bundles them.)
 
 ### Upgrading a source install
@@ -1484,6 +1489,7 @@ account that is merely named so shows its own `auth`.
 | `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
 | `job-start`, `job-end` | a console command, sequence, file transfer or bootloader environment job began or ended, in its session (`job`, `job_kind`, `title`; the end: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
 | `hold-start`, `hold-end` | a job took the port for itself or let it go; the end says what the other writers sent meanwhile and lost (`discarded`: bytes; `sources`: by whom, with bytes, BREAKs, setting changes, messages) |
+| `content-match`, `content-rule-off` | a content alert's rule matched (since 3.6.1), at the time of the traffic it matched: `rule` (its name, else its pattern shortened), `rule_index` (from 0), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; on a serial-to-serial bridge `from_device` is what port A sent); no excerpt, since viewers see line events. At most 10 per rule in 10 s of traffic; what a rule had more is recorded when its 10 s are over (`why`: `held back`, `held`), and at most 60 a minute per line (then one `held back` with `held` when the minute is over); a rule switched off (`reason`) — see [Content alerts](#content-alerts) |
 
 The events of a change of the configuration are written once config.json has the change: a
 deletion or a save that fails records nothing. Saving a deletion as default records nothing
@@ -1566,7 +1572,9 @@ once, and their indexes and what they keep in memory share 64 MB.
     viewer token gets no port or address); `GET /api/v1/replays/{id}`: one, with each
     client's progress; `POST /api/v1/replays/{id}/stop`: stop it.
 - **Recorded:** `replay_start` (with the address), `replay_stop` (by the user) and
-  `replay_end` (idle, time limit, the mapping deleted or changed) in the audit log;
+  `replay_end` (idle, time limit, the mapping deleted or changed, its port taken by a
+  mapping, the part of the history it replays dropped, the history cleared or deleted) in
+  the audit log;
   `replay-start`, `replay-client`, `replay-end` in the line's own history, without the port,
   its address or the clients' addresses (viewers read the history; the clients' addresses
   are in the app log).
@@ -1817,7 +1825,10 @@ A mapping can watch its own traffic for a text, a regular expression or hex byte
 mapping form's **Content alerts** (up to 20 rules; the REST API's `options.content_rules`).
 A match is written to the mapping's log (and `all.log`) and sent as the notification
 **Traffic content matched** (`content_match`) with a short excerpt, when that event is ticked
-in Settings → *Notifications*. CAN buses have their own alerts ([CAN buses](#can-buses)).
+in Settings → *Notifications*. Since 3.6.1 each match is also a `content-match` event in the
+line's traffic history, at the time of the traffic it matched (the rule and the direction, no
+excerpt: at most 10 per rule in 10 s; see the line events in [Traffic history of serial
+and network lines](#traffic-history-of-serial-and-network-lines)). CAN buses have their own alerts ([CAN buses](#can-buses)).
 
 - **A rule:** a name (blank: the notification names it by its pattern), the match type —
   **Text** (the text as it is, letter case counts), **Regular expression** (Python syntax;
@@ -2474,6 +2485,19 @@ download refused for another reason. An events page holds and answers about 8 MB
 not make the history cover less time); a download writes it first at most once in 5
 seconds per line, so a file reaches to the last few seconds.
 
+All the history's heavy work shares one CPU budget (since 3.6.1): pages, searches,
+downloads, chain checks, archive files, other nodes' calls and replays. Where Python has
+its global lock (the GIL, every usual build) one of them works at a time. Every call
+running gets an equal share of its time (four downloads four shares, one replay one), no
+kind of work is starved, and each gives way while the event loop that runs the bridges and
+the web UI is late. An archive file for a destination whose line is about to drop records it
+has not got (the state behind `archive_behind`) goes before all of them: losing records
+weighs more than a fast download. In the tests, a combined load of exports, searches,
+archive rounds, cluster reads and
+a replay next to 12 recording lines kept `/healthz` at about 60 ms (median) instead of
+0.3–0.4 s, and the bridges kept up. Bulk work still shares the processor with the bridges: on a
+small board, large downloads take longer while the lines are busy.
+
 ### Who sees what
 
 | | viewer | operator | admin |
@@ -2555,14 +2579,35 @@ circular store keeps it, and off this node. Each destination:
 | Kind | Where | Notes |
 |---|---|---|
 | Folder | a folder of this computer: a disk, a mounted SMB or NFS share; on Windows also a UNC path (`\\server\share\folder`) | the account ser2netweb runs as must be able to write there. Files are `0640`, never outside the folder: no folder is made through a symbolic link (or a Windows junction), and a planted link or second hard link at a temporary name is refused. On Windows only a drive's path (`D:\archive`) goes without **Authenticate as the service account**; a UNC path (also `\\?\UNC\…`) needs it ticked: Windows signs in to that server with this computer's own account, so point it only at a server of your own. A path without a drive or a server (`\archive`, `/archive`) is no full path, on every Python |
-| SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for). No SSH agent, no `~/.ssh/config`, no Kerberos. Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables and the image have them; it is loaded only once an SFTP destination is used) |
+| SFTP | a server over SSH; a password or a private key (OpenSSH, also with a passphrase, or PEM) | the **host key is pinned**: *Test connection* shows the server's fingerprint, an admin compares it with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) and confirms it; nothing is sent before, and a server that shows another key later is refused (and says so) until its new key is confirmed in the destination's form, with the password and keys typed again (a stored secret goes only to the server it was confirmed for). No SSH agent, no `~/.ssh/config`, no Kerberos. Runs in a thread of its own, off the event loop. Needs `asyncssh` and `bcrypt` (`pip install "ser2netweb[sftp]"`; the executables, the image and the package repositories' `.deb`/`.rpm` have both; Homebrew includes `asyncssh` without `bcrypt`, so passwords, unencrypted OpenSSH keys and PEM/PKCS#8 keys work there; loaded only once an SFTP destination is used) |
 | FTPS | FTP with explicit TLS (`AUTH TLS`), the data channel protected too; implicit FTPS (port 990) is not supported | the certificate is checked against the system's CAs, or a CA file of this computer (a private CA) |
 | FTP | plain FTP | only with **I trust this network**: the password and the files cross the network in clear |
-| SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`). Tested so far against a simulated server only: reports from real Windows and Samba servers are welcome |
+| SMB | a Windows or Samba share (`share/folder`) with a user name and a password (never this computer's own sign-in) | SMB 3 encryption required unless *I trust this network* is ticked. DFS referrals are not followed: name the server and share that hold the folder. Needs `smbprotocol` (`pip install "ser2netweb[smb]"`; the executables, the image, `.deb`/`.rpm` and Homebrew include it). Tested so far against a simulated server only: reports from real Windows and Samba servers are welcome |
 | WebDAV | an `https://` folder (Nextcloud, ownCloud, a NAS) | basic authentication over TLS; MKCOL, PUT, MOVE without overwriting |
 | S3-compatible | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 … : endpoint, region, bucket, key prefix, access key and secret key | requests signed with AWS Signature Version 4; path-style or virtual-hosted addressing. Every PUT is conditional (`If-None-Match: *`), so an object is never replaced, also with a key that may only write (`s3:PutObject`; its `HEAD` answers 403, which counts as "not there"), and carries its SHA-256 (`x-amz-meta-sha256`): a PUT sent again after its answer was lost finds its own object. With a key that may only write that can't be told, so the file goes again under another name (a duplicate, never a gap). A store that ignores the header (an old Ceph or MinIO) replaces an object of the same name: give such a key `s3:GetObject` too, so a name taken is seen. Each file goes in a single PUT (no multipart upload): the store's limit for one PUT (5 GB on AWS S3) is the largest file |
 
 A kind whose package is missing is listed as unavailable, with the command that installs it.
+
+**Which folders a folder destination may use** (since 3.6.1): by default any folder the
+account can write. Whoever runs the machine can narrow that to a list of folders (and what
+is inside them), in `config.json` or in the environment, never from the web UI or the REST
+API, so an admin of the web UI can't point the archive at the system's own folders:
+
+```json
+"history": {"archive": {"allowed_folders": ["/mnt/archive", "/srv/s2n"], "destinations": []}}
+```
+
+or `SER2NETWEB_ARCHIVE_FOLDERS=/mnt/archive:/srv/s2n` (on Windows separated by `;`:
+`D:\archive;\\nas\share\s2n`), which wins over `config.json` when it is set and not
+empty. A folder is compared with the list once both are resolved: symbolic links and Windows
+junctions followed, `..` taken out, on Windows without the letter case, `/` or `\`, and the
+`\\?\` / `\\?\UNC\` prefixes (a share as `\\server\share\…`). A destination outside them
+is refused when it is saved or tested, with the reason and the list; one already saved
+that a change of the list (or a link that now leads elsewhere) puts outside fails its next
+round with the same reason, and its files are never written there. An entry that is no
+full path is left out, with a note in the log; a list with no entry left allows no folder.
+The setting stays as it is when the web UI saves archive destinations and when a
+configuration backup is restored.
 
 - **Files:** one format for serial and network lines (text, CSV, JSON Lines, pcapng, raw
   archive) and one for CAN buses (candump, ASC, TRC, BLF, or the same ones), gzip (not for the
@@ -2628,7 +2673,13 @@ A kind whose package is missing is listed as unavailable, with the command that 
   destination's status: *records were dropped before they were sent*;
   `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the next
   file (a `.sha256` line, and the first line of a text file) and written to the line's
-  history as a gap record.
+  history as a gap record. The count, and up to which record it went, is kept in
+  `data/history/archive-missed.json`: a restart neither counts nor says the same records
+  again. The destination's warning stays, also over a restart, until an admin presses
+  *Acknowledge* next to it (audited as `archive_missed_ack` with the number acknowledged; a
+  later upload does not clear it, the records are still lost). The count stays in the status
+  and the metric; the next drop shows the warning again, with its own number, and is said
+  with *archive_behind* at once.
   What a server answered goes into the status and the notifications only classified
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.
@@ -2699,9 +2750,9 @@ A kind whose package is missing is listed as unavailable, with the command that 
   connects, signs in and checks the folder (it makes it when it is missing; it writes no
   file); at most 6 tests a minute for each admin. A confirmed SFTP host key that changes needs
   the secrets typed again too. Every change of a destination, every test, a confirmed host
-  key, the passphrase and *Upload now* are in the audit log (`archive_add`,
+  key, the passphrase, *Upload now* and *Acknowledge* are in the audit log (`archive_add`,
   `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`,
-  `archive_passphrase`, `archive_upload`).
+  `archive_passphrase`, `archive_upload`, `archive_missed_ack`).
 - **Metrics:** per destination `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`, and per
@@ -3111,7 +3162,9 @@ whose page makes the same calls under `/api/history/archive/...` (an admin's ses
 admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
 ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
-`next_due`, `files`, `bytes`, `missed`, `last_file`, `unsent` per line, `behind`, `lines`:
+`next_due`, `files`, `bytes`, `missed` and `missed_acknowledged` (the records dropped before
+they were sent, and of them what an admin acknowledged), `last_file`, `unsent` per line,
+`behind`, `lines`:
 each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
 package), the formats, schedules and template fields; `GET /history/archive/{id}` one
 destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
@@ -3127,7 +3180,10 @@ yet; `id` there takes a saved one's secrets) connects, signs in and checks the f
 no file: `ok`, `detail`, and for an SFTP server whose key is not the confirmed one
 `host_key`, `fingerprint`, `changed`; `PUT /history/archive/{id}/host-key` `{"host_key":
 "ssh-ed25519 AAAA…"}` confirms it; `POST /history/archive/{id}/upload` starts a round now
-(`202`); `PUT /history/archive/passphrase` `{"passphrase": "…"}` sets the backup passphrase
+(`202`); `POST /history/archive/{id}/acknowledge` (body `{}`, or `{"missed": N}`: the count
+shown, acknowledged up to it) clears the warning of the records dropped before they were
+sent (`acknowledged`: how many, and the `status`); `PUT /history/archive/passphrase`
+`{"passphrase": "…"}` sets the backup passphrase
 (`null` removes it), which is never answered. A failing line's own back-off is in its status
 as `line_next_try`, records of a block that can't be read as `damaged`.
 
@@ -3722,7 +3778,7 @@ is no account at all; later starts ignore it.
   `SupplementaryGroups=uucp`; `ser2netweb.service`'s comment has it). `ser2netweb-install.sh`
   stops on such a system (it needs a `dialout` group): install the binary by hand there.
   When a port doesn't open: [`docs/LINUX-SERIAL.md`](LINUX-SERIAL.md).
-  - *Source checkout* in `/opt/ser2netweb`: `systemd/ser2netweb.service`.
+  - *Source checkout* in `/opt/ser2netweb`: `packaging/systemd/ser2netweb.service`.
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
@@ -3735,7 +3791,7 @@ is no account at all; later starts ignore it.
     `ExecStart=` at a newer interpreter (RHEL: `dnf install python3.11`, then
     `/usr/bin/python3.11`) or use the binary.
   - *Standalone binary*: `ser2netweb-standalone.service` (attached to every release, and in
-    `systemd/`), installed as `ser2netweb.service`; its data is in `/var/lib/ser2netweb`,
+    `packaging/systemd/`), installed as `ser2netweb.service`; its data is in `/var/lib/ser2netweb`,
     which systemd makes. `ser2netweb-install.sh` (attached to every release too) does it all:
     download `ser2netweb-linux-x64` (or `-arm64`), `ser2netweb-standalone.service`,
     `ser2netweb-install.sh` and `SHA256SUMS` into one folder, then
@@ -3779,15 +3835,15 @@ is no account at all; later starts ignore it.
     directory's owner by themselves when run as root, but a start or `--reconfigure` as
     root would leave files the service can't read. Logs:
     `journalctl -u ser2netweb` and `all.log` in the data directory.
-  - Several instances: the template `systemd/ser2netweb@.service` (below).
-  - Optional: the drop-in `systemd/ser2netweb.service.d/notify.conf` (`Type=notify`,
+  - Several instances: the template `packaging/systemd/ser2netweb@.service` (below).
+  - Optional: the drop-in `packaging/systemd/ser2netweb.service.d/notify.conf` (`Type=notify`,
     `WatchdogSec=120`) makes systemd count ser2netweb as started only once its mappings run
     and its UI listens (or tries again to), and restart it when its event loop stops
     answering. Neither unit nor `ser2netweb-install.sh` installs it, and it is not a release
     file (take it from the source tree):
     ```bash
     sudo mkdir -p /etc/systemd/system/ser2netweb.service.d
-    sudo cp systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
+    sudo cp packaging/systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
     sudo systemctl daemon-reload && sudo systemctl restart ser2netweb
     ```
     (an instance: `ser2netweb@.service.d`). Remove it before going back to a version before
@@ -3965,7 +4021,7 @@ profiles.
 - **Windows:** `ser2netweb-windows-x64.exe --install-service --service-name line2`
   (data in `C:\ProgramData\ser2netweb\line2`) (and a firewall rule per service:
   [docs/WINDOWS.md](WINDOWS.md)).
-- **Linux (systemd):** the template `systemd/ser2netweb@.service` runs one instance per
+- **Linux (systemd):** the template `packaging/systemd/ser2netweb@.service` runs one instance per
   name, with its data in `/var/lib/ser2netweb/<name>` and its address in
   `/etc/ser2netweb/<name>.env` (`SER2NETWEB_BIND_IP=0.0.0.0`, `SER2NETWEB_PORT=8081`); the
   instance name is its name in notifications. Install the unit and the bundled
@@ -4859,8 +4915,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   line's until an admin deletes it; `notice.json` once an admin has read the dashboard's
   notice; `anchors.log`, each line's chain head every hour (a hash chain of its own, see
   *Hash chain*); `archive.json`, what each archive destination has of each line (its watermark,
-  [Archive destinations](#archive-destinations)), and `.archive-tmp/` while a file is made for
-  one. Private to ser2netweb's account, as the rest of the data folder.
+  [Archive destinations](#archive-destinations)), `archive-missed.json`, the records each
+  destination missed (counted once), and `.archive-tmp/` while a file is made for one. Private to ser2netweb's account, as the rest of the data folder.
 - `updates/` — a release that is installed by ser2netweb itself: `staged/<version>/` holds
   this installation's file of the release with its `update-manifest.json`, `SHA256SUMS`
   and `staged.json` (what was verified, and who approved a release that could not be); while
@@ -5029,7 +5085,7 @@ python3 tests/run_all.py --socat    # + socat-based data-path tests (Linux)
 python3 tests/run_all.py -v         # also show the output of passing tests
 ```
 The socat tests use virtual serial ports (Linux); no hardware needed, and single files run
-directly (`python3 tests/test_rest_api.py`). The browser layout test, the half-open TCP test,
+directly (`python3 tests/web/test_rest_api.py`). The browser layout test, the half-open TCP test,
 the standalone-executable test, what CI runs and the development setup:
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 

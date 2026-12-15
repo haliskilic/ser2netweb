@@ -117,7 +117,7 @@ if [ -n "$BINARY" ]; then
     echo "== binary unit: /usr/local/bin/ser2netweb, data in /var/lib/ser2netweb"
     sudo install -m 0755 "$BINARY" /usr/local/bin/ser2netweb
     sudo useradd --system --user-group --home-dir /var/lib/ser2netweb -M -s /usr/sbin/nologin ser2netweb
-    sudo cp "$REPO/systemd/ser2netweb-standalone.service" "$UNIT"
+    sudo cp "$REPO/packaging/systemd/ser2netweb-standalone.service" "$UNIT"
     sudo systemctl daemon-reload
     sudo systemctl start ser2netweb || fail "systemctl start failed"
     wait_healthy
@@ -128,7 +128,7 @@ if [ -n "$BINARY" ]; then
     systemd-analyze security --no-pager ser2netweb | tail -n 1 || true
     clean_stop
     echo "binary unit: StateDirectory 0700, /healthz, active without restarts, clean stop  OK"
-    helper_check "$REPO/systemd/ser2netweb-helper-standalone.service"
+    helper_check "$REPO/packaging/systemd/ser2netweb-helper-standalone.service"
     echo
     echo "PASS: systemd unit (binary)"
     exit 0
@@ -139,7 +139,7 @@ sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/no
 sudo mkdir /opt/ser2netweb
 git -C "$REPO" archive HEAD | sudo tar -x -C /opt/ser2netweb
 [ ! -e "$LIB" ] && [ ! -e "$DATA" ] || fail "the archive has lib/ or data/"
-sudo cp /opt/ser2netweb/systemd/ser2netweb.service "$UNIT"
+sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service "$UNIT"
 sudo systemctl daemon-reload
 started=$(date +%s)
 sudo systemctl start ser2netweb || fail "systemctl start failed"
@@ -267,6 +267,6 @@ clean_stop
 echo "stop: clean, no restart  OK"
 
 echo "== 9. the privileged helper"
-helper_check /opt/ser2netweb/systemd/ser2netweb-helper.service
+helper_check /opt/ser2netweb/packaging/systemd/ser2netweb-helper.service
 echo
 echo "PASS: systemd unit"

@@ -18,7 +18,7 @@ print(ser.read(16))
 ser.baudrate = 115200          # applied on the remote port over RFC2217
 ```
 
-This path is covered by `tests/test_rfc2217.py` (a real `rfc2217://` client against
+This path is covered by `tests/serial/test_rfc2217.py` (a real `rfc2217://` client against
 the server, including a live baud change), so interop is verified in CI.
 
 What the server does with an RFC 2217 client's settings:

@@ -1,7 +1,7 @@
 """What ser2netweb uses of Starlette that older Starlette releases lack.
 
 Linux distributions build ser2netweb against the Starlette they ship, which may be older
-than the pinned one (docs/PACKAGING.md: Debian 13 has 0.46). Each name here is
+than the pinned one (docs/maintainers/PACKAGING.md: Debian 13 has 0.46). Each name here is
 Starlette's own wherever the installed release has it (the pinned set: Starlette's,
 unchanged), and otherwise a stand-in that does the same:
   - ``RequestBodyLimitMiddleware`` (Starlette 1.6): a request whose body is over the limit
@@ -10,7 +10,7 @@ unchanged), and otherwise a stand-in that does the same:
     its licence);
   - ``Route`` with ``max_body_size=`` (Starlette 1.6): the route's endpoint wrapped in the
     middleware above, as Starlette's own Route does it (``_CopyRoute``).
-tests/test_starlette_compat.py checks the stand-ins against Starlette's own, and CI's
+tests/web/test_starlette_compat.py checks the stand-ins against Starlette's own, and CI's
 job "minimum dependencies" runs the suite with the oldest Starlette pyproject.toml allows.
 """
 from __future__ import annotations

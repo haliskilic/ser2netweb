@@ -14,7 +14,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 [reverse proxy](../REVERSE-PROXY.md),
 [klasik ser2net'ten geçiş](../MIGRATING-FROM-SER2NET.md),
 [sanal COM portları](../VIRTUAL-COM.md), [gizlilik](../PRIVACY.md),
-[kod imzalama](../SIGNING.md), [bir dağıtım için paketleme](../PACKAGING.md).
+[kod imzalama](../maintainers/SIGNING.md), [bir dağıtım için paketleme](../maintainers/PACKAGING.md).
 
 ## İçindekiler
 
@@ -113,8 +113,8 @@ düzenlemeye gerek yok.
 [LDAP / AD ve OIDC ile giriş](../SSO.md) ·
 [klasik ser2net'ten geçiş](../MIGRATING-FROM-SER2NET.md) ·
 [istemcide sanal COM port](../VIRTUAL-COM.md) · [gizlilik](../PRIVACY.md) ·
-[kod imzalama](../SIGNING.md) ·
-[bir dağıtım için paketleme](../PACKAGING.md).
+[kod imzalama](../maintainers/SIGNING.md) ·
+[bir dağıtım için paketleme](../maintainers/PACKAGING.md).
 
 ---
 
@@ -807,7 +807,7 @@ düzenlemeye gerek yok.
   [`docs/LINUX-SERIAL.md`](../LINUX-SERIAL.md) (İngilizce).
 - Windows'ta COM portları için ek yetki gerekmez.
 - (Opsiyonel) self-signed yönetim sertifikası üretmek için `cryptography`
-  (`requirements-optional.txt`); yoksa varsa `openssl` komutu kullanılır.
+  (`requirements/optional.txt`); yoksa varsa `openssl` komutu kullanılır.
 
 ---
 
@@ -866,11 +866,11 @@ binary'ler, paketler ve manifesto GitHub'ın derleme kaynağı imzasıyla (build
 doğrulanabilir: `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. Windows exe'si **henüz
 imzalanmıyor** (bir imzalama servisi tanımlanınca imzalanacak —
-[`docs/SIGNING.md`](../SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
+[`docs/maintainers/SIGNING.md`](../maintainers/SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
 Windows'ta `Get-FileHash` ile `SHA256SUMS`'a karşı ve `gh attestation verify` ile
 doğrulayın, sonra *Ek bilgi → Yine de çalıştır* ([`docs/WINDOWS.md`](../WINDOWS.md)).
 
-Bu, her PR'da ve her sürümde test edilir (`tests/test_standalone.py`):
+Bu, her PR'da ve her sürümde test edilir (`tests/packaging/test_standalone.py`):
 - paketin içindekiler işletim sisteminin temel kütüphanelerinden (glibc ≤ 2.28 / Windows
   sistem DLL'leri) başka bir şeye ihtiyaç duymamalı (Linux'ta x86_64 ve arm64);
 - binary boş bir `PATH` ile (Python yok, `openssl` yok) çalışmalı;
@@ -902,10 +902,10 @@ Kendin derlemek için:
 - Windows: `pwsh tools\build_standalone_windows.ps1` (sürümlerde çalışan derleme: sabitlenmiş
   python-build-standalone yorumlayıcısı, hash kilitli paketler, lisans metinleri ve SBOM) ya
   da kendi Python 3.12'nizle
-  `pip install --require-hashes --only-binary=:all: -r requirements-lock.txt -r requirements-build.txt && pyinstaller ser2netweb.spec`
+  `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
   (spec, `--licenses` metnini o ortamdan kendisi yazar)
 - Linux (eski dağıtımlarda da çalışsın diye eski glibc'li bir konteynerde):
-  `docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh`
+  `docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build/build_standalone_linux.sh`
 
 İlk çalıştırmada:
 1. **Konsolda** arayüzün hangi IP'den erişileceği sorulur (makine IP'leri; IPv4, IPv6 ya
@@ -986,7 +986,7 @@ yükseltme*). `ser2netweb-install.sh` ile kurulmuş bir binary'nin unit'i
 
 ### Paket depoları (apt, dnf, zypper)
 Aynı paketler GitHub Pages'teki imzalı depolardan da gelir,
-<https://haliskilic.github.io/ser2netweb/>; böylece paket yöneticisi onları güncel tutar (en
+<https://haliskilic.github.io/ser2netweb/packages/>; böylece paket yöneticisi onları güncel tutar (en
 yeni üç sürüm, x86_64 ve arm64; güncelleme, kaldırma ve nasıl denetlendikleri
 [docs/PACKAGES.md](../PACKAGES.md)'de):
 ```bash
@@ -1007,7 +1007,7 @@ sudo systemctl enable --now ser2netweb             # kurulum servisi kendisi ba�
 ```
 Depolar `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799` anahtarıyla imzalıdır
 (RSA 4096, 2031-11-12'ye kadar; sitede `ser2netweb-archive-keyring.asc` / `.gpg`, depoda
-[`packaging/ser2netweb-archive-keyring.asc`](../../packaging/ser2netweb-archive-keyring.asc)):
+[`packaging/linux/ser2netweb-archive-keyring.asc`](../../packaging/linux/ser2netweb-archive-keyring.asc)):
 dnf ilk kurulumda onu gösterir, yalnızca bu parmak iziyle onaylayın. Depodaki `.rpm`
 dosyaları da bu anahtarla imzalıdır; dnf ve zypper ikisini de denetler: her paketin
 SHA-256'sını taşıyan depo meta verisini ve her paketin kendi imzasını (`repo_gpgcheck=1`;
@@ -1050,8 +1050,11 @@ unit'i yoktur.
 
 ### Homebrew (macOS, Linux)
 `haliskilic/tap` tap'indeki formül ser2netweb'i sürümün kaynağından, Homebrew'un Python
-3.15'inin bir sanal ortamına derler; binary'lerin taşıdığı her bileşen de içindedir (MQTT,
-LDAP, OIDC; `cryptography` Homebrew'un kendi formülünden gelir):
+3.15'inin bir sanal ortamına derler; MQTT, LDAP, OIDC, SFTP (`asyncssh`), SMB (`smbprotocol`)
+ve `cryptography` (Homebrew'un kendi formülünden) içindedir; `bcrypt` (SFTP için parolalı
+OpenSSH anahtarları: kaynaktan derlemek için Rust ve derleme sırasında crates.io erişimi
+gerektirir) ve CAN ekleri (`python-can`, `cantools`) dışarıda bırakılır (parolalar, şifresiz
+OpenSSH anahtarları ve PEM/PKCS#8 anahtarları SFTP'de çalışır):
 ```bash
 brew trust haliskilic/tap                 # bir kez: Homebrew başka bir tap'in formüllerini ancak güvenilince yükler
 brew install haliskilic/tap/ser2netweb
@@ -1120,13 +1123,15 @@ bir snap için bakımcının isteyeceği bir Snap Store incelemesi gerekirdi; b�
 
 ### Komut satırı seçenekleri
 `python3 ser2netweb.py [seçenekler]`, `ser2netweb-linux-x64 [seçenekler]`,
-`ser2netweb-windows-x64.exe [seçenekler]` (`--help` hepsini listeler). Başlatma script'inin
+`ser2netweb-windows-x64.exe [seçenekler]` (`--help` hepsini, `history verify`, `history export`
+ve `backup decrypt` komutlarıyla birlikte listeler; her komutun kendi `--help`'i vardır).
+Başlatma script'inin
 2.9.x'e kadarki adı `ser2net.py` da çalışmaya devam eder ve aynısını yapar; onu kullanan
 unit'ler ve script'ler değişiklik gerektirmez:
 
 | Seçenek | Ne yapar |
 |---|---|
-| `--data-dir KLASÖR` | `config.json`, yedekleri, log'lar ve trace'lerin yeri (varsayılan: `ser2netweb.py`'nin ya da binary'nin yanındaki `data/`, Scoop'unki için onun persist klasöründe; `.deb` / `.rpm` / AUR paketininki için `/var/lib/ser2netweb`; `packaging/` içindeki tariflerle derlenmiş bir dağıtım paketi için o paketin servisinin veri dizini (`/var/lib/ser2netweb`; FreeBSD'de `/var/db/ser2netweb`, MacPorts'ta `/opt/local/var/db/ser2netweb`; daha eski bir paketin bıraktığı gibi yalnızca kullanıcının veri klasöründe bir `config.json` varken o klasör; `--about` o zaman `Build: distribution package (<dağıtımın adı>)` der, bkz. [docs/PACKAGING.md](../PACKAGING.md)); pip / pipx, winget ya da Chocolatey kurulumu için kullanıcının veri klasörü, bkz. *pipx / pip* ve *Windows paket yöneticileri*; Homebrew'unki için `$(brew --prefix)/var/ser2netweb` ya da 3.0.0'ın orada kullandığı kullanıcı veri klasörü, bkz. *Homebrew*; snap'inki için, root olarak, `/var/snap/ser2netweb/common/data`); ser2netweb'e kendine ait bir klasör verin |
+| `--data-dir KLASÖR` | `config.json`, yedekleri, log'lar ve trace'lerin yeri (varsayılan: `ser2netweb.py`'nin ya da binary'nin yanındaki `data/`, Scoop'unki için onun persist klasöründe; `.deb` / `.rpm` / AUR paketininki için `/var/lib/ser2netweb`; `packaging/` içindeki tariflerle derlenmiş bir dağıtım paketi için o paketin servisinin veri dizini (`/var/lib/ser2netweb`; FreeBSD'de `/var/db/ser2netweb`, MacPorts'ta `/opt/local/var/db/ser2netweb`; daha eski bir paketin bıraktığı gibi yalnızca kullanıcının veri klasöründe bir `config.json` varken o klasör; `--about` o zaman `Build: distribution package (<dağıtımın adı>)` der, bkz. [docs/maintainers/PACKAGING.md](../maintainers/PACKAGING.md)); pip / pipx, winget ya da Chocolatey kurulumu için kullanıcının veri klasörü, bkz. *pipx / pip* ve *Windows paket yöneticileri*; Homebrew'unki için `$(brew --prefix)/var/ser2netweb` ya da 3.0.0'ın orada kullandığı kullanıcı veri klasörü, bkz. *Homebrew*; snap'inki için, root olarak, `/var/snap/ser2netweb/common/data`); ser2netweb'e kendine ait bir klasör verin |
 | `--config DOSYA` | başka bir yerdeki `config.json`; veri klasörü o zaman onun klasörüdür |
 | `--reconfigure` | yönetim arayüzünün adresini ve portunu konsolda yeniden sorar, sonra başlar |
 | `--online` | bağımlılık kurulumu `vendor/wheels/`'te olmayan bir wheel için PyPI'ye başvurabilir (kaynak kurulum) |
@@ -1163,6 +1168,7 @@ Bir konteynerin, servis unit'inin ya da bir script'in bir çalıştırma için v
 | `SER2NETWEB_WINDOWS_LOOP=proactor`, `SER2NETWEB_WINDOWS_SERIAL=pyserial` | Windows: olay döngüsü, seri port sınıfı |
 | `SER2NETWEB_LIB_OVERRIDE` | Python modülleri gömülü olanlardan önce yüklenen bir klasör (ldap3, LGPL) |
 | `SER2NETWEB_SOURCE_URL` | değiştirilmiş bir kopya için alt bilgideki kaynak kod bağlantısı |
+| `SER2NETWEB_ARCHIVE_FOLDERS` | bir klasör arşiv hedefinin kullanabileceği klasörler (`:` ile ayrılır, Windows'ta `;`; bkz. *Arşiv hedefleri*) |
 
 2.9.x'e kadar adları `SER2NET_` ile başlıyordu (`SER2NET_BIND_IP` vb.). Eski adlar
 çalışmaya devam ediyor; onları kullanan compose dosyaları, unit'ler ve script'ler değişiklik
@@ -1180,14 +1186,14 @@ listeleri o zaman Python'un standart kütüphanesinden gelir ve bir arayüzü at
 (`--about` `psutil not installed` gösterir; `python3 bootstrap.py --online`, makine için
 PyPI'da wheel'i varsa ya da bir C derleyicisi kuruluysa onu ekler). CI bu offline ilk açılışı
 Linux x86_64 ve arm64, Windows, macOS ve 32-bit ARM'da (armv7, emülasyonla) çalıştırır.
-`requirements.txt` değişince set `python3 tools/refresh_wheels.py` ile yenilenir
-(`tests/test_vendor_wheels.py` denetler).
+`requirements.txt` değişince set `python3 tools/release/refresh_wheels.py` ile yenilenir
+(`tests/packaging/test_vendor_wheels.py` denetler).
 Her wheel'in sha256'sı `vendor/wheels/SHA256SUMS`'ta kayıtlıdır; listedeki bir wheel farklıysa
 ilk açılış o setten kurulum yapmaz (CI her wheel'i PyPI'ın yayımladığı dosyayla karşılaştırır).
 Kendi eklediğiniz wheel'ler listede olmadığı için olduğu gibi kurulur.
 Opsiyonel özellikleri (MQTT/LDAP/OIDC) offline kaynak kurulumunda etkinleştirmek için
-wheel'lerini de indirip kurun: `pip download -r requirements-optional.txt -d vendor/wheels`
-ardından `pip install --no-index --find-links vendor/wheels -r requirements-optional.txt`.
+wheel'lerini de indirip kurun: `pip download -r requirements/optional.txt -d vendor/wheels`
+ardından `pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`.
 (Standalone binary bunları zaten içerir.)
 
 ### Kaynak kurulumu yükseltmek
@@ -1541,6 +1547,7 @@ değerini gösterir.
 | `replay-start`, `replay-client`, `replay-end` | hattın bir oynatması (aşağıda) |
 | `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
 | `hold-start`, `hold-end` | bir iş portu yalnızca kendisi için aldı ya da bıraktı; bitiş, o arada diğer yazanların gönderip kaybettiklerini söyler (`discarded`: bayt; `sources`: kimden, bayt, BREAK, ayar değişikliği, mesaj sayısıyla) |
+| `content-match`, `content-rule-off` | bir içerik uyarısının kuralı eşleşti (3.6.1'den beri), eşleştiği trafiğin zamanında: `rule` (adı, yoksa kısaltılmış deseni), `rule_index` (0'dan), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; seriden seriye bir köprüde `from_device` A portunun gönderdiğidir); alıntı yok, çünkü izleyiciler hat olaylarını görür. Trafiğin 10 saniyesinde kural başına en fazla 10; bir kuralın fazlası 10 saniyesi bitince kaydedilir (`why`: `held back`, `held`), hat başına dakikada en fazla 60 (sonra dakika bitince `held` ile bir `held back`); kapatılan bir kural (`reason`) — bkz. [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları) |
 
 Bir yapılandırma değişikliğinin olayları config.json değişikliği aldıktan sonra yazılır:
 başarısız bir silme ya da kaydetme bir şey kaydetmez. Bir silmeyi varsayılan olarak kaydetmek
@@ -1623,7 +1630,8 @@ paylaşır.
     anahtarı port ve adres almaz); `GET /api/v1/replays/{id}`: biri, her istemcinin
     ilerlemesiyle; `POST /api/v1/replays/{id}/stop`: durdurur.
 - **Kayıt:** denetim kaydında `replay_start` (adresiyle), `replay_stop` (kullanıcıyla) ve
-  `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti); hattın kendi
+  `replay_end` (boşta kalma, süre sınırı, eşleme silindi ya da değişti, portunu bir eşleme
+  kullanıyor, oynattığı geçmiş kısmı silindi, geçmiş temizlendi ya da silindi); hattın kendi
   geçmişinde port, adresi ve istemcilerin adresleri olmadan `replay-start`, `replay-client`,
   `replay-end` (geçmişi izleyiciler de okur; istemcilerin adresleri uygulama günlüğündedir).
 
@@ -1878,8 +1886,10 @@ Bir eşleme kendi trafiğinde bir metni, bir düzenli ifadeyi ya da hex baytlar�
 eşleme formundaki **İçerik uyarıları** (en fazla 20 kural; REST API'de
 `options.content_rules`). Bir eşleşme eşlemenin log'una (ve `all.log`'a) yazılır ve o olay
 Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeriği eşleşti**
-(`content_match`) bildirimi olarak gönderilir. CAN hatlarının kendi alarmları vardır
-([CAN hatları](#can-hatları)).
+(`content_match`) bildirimi olarak gönderilir. 3.6.1'den beri her eşleşme, hattın trafik
+geçmişinde de eşleştiği trafiğin zamanında bir `content-match` olayıdır (kural ve yön,
+alıntısız: 10 saniyede kural başına en fazla 10; bkz. [Seri ve ağ hatlarının trafik
+geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi), hat olayları). CAN hatlarının kendi alarmları vardır ([CAN hatları](#can-hatları)).
 
 - **Bir kural:** bir ad (boşsa bildirim onu deseniyle adlandırır), eşleşme türü — **Metin**
   (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa
@@ -2560,6 +2570,19 @@ sayfası en çok yaklaşık 8 MB tutar ve yanıtlar (sonra `next` ile erken bite
 bir istemci geçmişin daha kısa süre kapsamasına yol açmamalı); bir indirme onu hat başına 5
 saniyede en çok bir kez önce yazar, böylece dosya son birkaç saniyeye kadar uzanır.
 
+Geçmişin tüm ağır işleri tek bir işlemci bütçesini paylaşır (3.6.1'den beri): sayfalar,
+aramalar, indirmeler, zincir denetimleri, arşiv dosyaları, diğer düğümlerin çağrıları ve
+yeniden oynatmalar. Python'un genel kilidi (GIL, her olağan derlemede) olduğu yerde aynı anda
+bunlardan biri çalışır. Çalışan her çağrı onun zamanından eşit pay alır (dört indirme dört
+pay, bir yeniden oynatma bir pay), hiçbir iş türü aç kalmaz ve köprüleri ve web arayüzünü
+çalıştıran olay döngüsü geciktiğinde her biri ona yol verir. Hattı, bir hedefin henüz
+almadığı kayıtları silmek üzere olan (`archive_behind` durumundaki) bir hedefin arşiv dosyası
+hepsinden önce gelir: kayıt kaybetmek hızlı bir indirmeden daha ağır basar. Testlerde, kayıt
+yapan 12 hattın yanında indirmeler, aramalar, arşiv turları, küme okumaları ve bir yeniden
+oynatmadan oluşan birleşik bir yük `/healthz`'i 0,3–0,4 sn yerine yaklaşık 60 ms'de
+(medyan) tuttu ve köprüler geri kalmadı. Toplu işler işlemciyi yine köprülerle paylaşır: küçük bir
+kartta hatlar meşgulken büyük indirmeler daha uzun sürer.
+
 ### Kim neyi görür
 
 | | izleyici (viewer) | operatör | admin |
@@ -2643,14 +2666,37 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 | Tür | Nereye | Notlar |
 |---|---|---|
 | Klasör | bu bilgisayarın bir klasörü: bir disk, bağlanmış bir SMB ya da NFS paylaşımı; Windows'ta bir UNC yolu da (`\\sunucu\paylaşım\klasör`) | ser2netweb'in çalıştığı hesap oraya yazabilmeli. Dosyalar `0640` olur, hiçbir zaman klasörün dışına yazılmaz: hiçbir klasör bir sembolik bağlantı (ya da bir Windows junction'ı) üzerinden oluşturulmaz, geçici bir adda bırakılmış bir bağlantı ya da ikinci bir sabit bağlantı reddedilir. Windows'ta yalnızca bir sürücü yolu (`D:\arsiv`) **Hizmet hesabıyla kimlik doğrula** olmadan kullanılabilir; bir UNC yolu (`\\?\UNC\…` da) için işaretlenmeli: Windows o sunucuda bu bilgisayarın kendi hesabıyla oturum açar; yalnızca kendi sunucularınızdan birini gösterin. Sürücüsü ya da sunucusu olmayan bir yol (`\arsiv`, `/arsiv`) hiçbir Python sürümünde tam yol sayılmaz |
-| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda ve imajda vardır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
+| SFTP | SSH üzerinden bir sunucu; parola ya da özel anahtar (OpenSSH, parolalı da, ya da PEM) | **ana makine anahtarı sabitlenir**: *Bağlantıyı sına* sunucunun parmak izini gösterir, bir admin onu sunucunun kendisindekiyle (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`) karşılaştırıp onaylar; ondan önce hiçbir şey gönderilmez, sonradan başka bir anahtar gösteren sunucu yeni anahtarı hedefin formunda, parola ve anahtarlar yeniden yazılarak onaylanana kadar reddedilir (ve bu söylenir; saklanan bir sır yalnızca onaylandığı sunucuya gider). SSH ajanı, `~/.ssh/config` ve Kerberos kullanılmaz. Kendi iş parçacığında, olay döngüsünün dışında çalışır. `asyncssh` ve `bcrypt` gerekir (`pip install "ser2netweb[sftp]"`; çalıştırılabilir dosyalarda, imajda ve paket depolarındaki `.deb`/`.rpm` paketlerinde ikisi de vardır; Homebrew `bcrypt` olmadan `asyncssh` içerir, bu yüzden parolalar, şifresiz OpenSSH anahtarları ve PEM/PKCS#8 anahtarları orada çalışır; yalnızca bir SFTP hedefi kullanıldığında yüklenir) |
 | FTPS | açık TLS'li FTP (`AUTH TLS`), veri kanalı da korunur; örtük FTPS (990 numaralı port) desteklenmez | sertifika sistemin CA'larına ya da bu bilgisayardaki bir CA dosyasına (özel bir CA) göre denetlenir |
 | FTP | düz FTP | yalnızca **Bu ağa güveniyorum** ile: parola ve dosyalar ağdan açık olarak geçer |
-| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`). Şimdiye kadar yalnızca benzetimli bir sunucuya karşı denendi: gerçek Windows ve Samba sunucularıyla ilgili bildirimler memnuniyetle karşılanır |
+| SMB | bir kullanıcı adı ve parolayla bir Windows ya da Samba paylaşımı (`paylaşım/klasör`; hiçbir zaman bu bilgisayarın kendi oturumu kullanılmaz) | *Bu ağa güveniyorum* işaretlenmedikçe SMB 3 şifrelemesi zorunludur. DFS yönlendirmeleri izlenmez: klasörü tutan sunucuyu ve paylaşımı yazın. `smbprotocol` gerekir (`pip install "ser2netweb[smb]"`; çalıştırılabilir dosyalar, imaj, `.deb`/`.rpm` ve Homebrew bunu içerir). Şimdiye kadar yalnızca benzetimli bir sunucuya karşı denendi: gerçek Windows ve Samba sunucularıyla ilgili bildirimler memnuniyetle karşılanır |
 | WebDAV | bir `https://` klasörü (Nextcloud, ownCloud, bir NAS) | TLS üzerinden temel kimlik doğrulama; MKCOL, PUT, üzerine yazmayan MOVE |
 | S3 uyumlu | AWS S3, MinIO, Ceph, Wasabi, Backblaze B2, Cloudflare R2 …: uç nokta, bölge, kova, anahtar öneki, erişim anahtarı ve gizli anahtar | istekler AWS Signature Version 4 ile imzalanır; path-style ya da virtual-hosted adresleme. Her PUT koşulludur (`If-None-Match: *`), böylece bir nesne hiçbir zaman değiştirilmez; yalnızca yazabilen bir anahtarla da (`s3:PutObject`; onun `HEAD` isteği 403 alır, bu "yok" sayılır) ve SHA-256'sını taşır (`x-amz-meta-sha256`): yanıtı kaybolduğu için yeniden gönderilen bir PUT kendi nesnesini tanır. Yalnızca yazabilen bir anahtarla bu anlaşılamaz, dosya başka bir adla yeniden gider (bir kopya, asla bir boşluk değil). Bu başlığı yok sayan bir depo (eski bir Ceph ya da MinIO) aynı adlı bir nesneyi değiştirir: böyle bir anahtara `s3:GetObject` de verin ki alınmış bir ad görülsün. Her dosya tek bir PUT ile gider (çok parçalı yükleme yok): deponun tek bir PUT için sınırı (AWS S3'te 5 GB) en büyük dosyadır |
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
+
+**Bir klasör hedefinin kullanabileceği klasörler** (3.6.1'den beri): varsayılan olarak
+hesabın yazabildiği her klasör. Makineyi işleten kişi bunu bir klasör listesine (ve
+içlerindekilere) daraltabilir; bu `config.json`'da ya da ortamda yapılır, web arayüzünden
+ya da REST API'den hiçbir zaman yapılamaz; böylece web arayüzünün bir admini arşivi sistemin
+kendi klasörlerine yöneltemez:
+
+```json
+"history": {"archive": {"allowed_folders": ["/mnt/archive", "/srv/s2n"], "destinations": []}}
+```
+
+ya da `SER2NETWEB_ARCHIVE_FOLDERS=/mnt/archive:/srv/s2n` (Windows'ta `;` ile ayrılır:
+`D:\arsiv;\\nas\paylasim\s2n`); bu değişken ayarlı ve boş değilse `config.json`'ın
+önüne geçer. Bir klasör listeyle ikisi de çözüldükten sonra karşılaştırılır: sembolik
+bağlantılar ve Windows junction'ları izlenir, `..` çıkarılır; Windows'ta büyük/küçük harf,
+`/` ya da `\` ve `\\?\` / `\\?\UNC\` önekleri fark etmez (bir paylaşım
+`\\sunucu\paylaşım\…` olarak). Listenin dışındaki bir hedef kaydedilirken ya da
+sınanırken nedeni ve listeyle reddedilir; listenin bir değişikliği (ya da artık başka yere
+giden bir bağlantı) dışarıda bıraktığı kayıtlı bir hedefin sonraki turu aynı nedenle
+başarısız olur ve dosyaları oraya hiç yazılmaz. Tam yol olmayan bir girdi log'da bir notla
+atlanır; hiçbir girdisi kalmayan bir liste hiçbir klasöre izin vermez. Web arayüzü arşiv
+hedeflerini kaydederken ve bir yapılandırma yedeği geri yüklenirken bu ayar olduğu gibi
+kalır.
 
 - **Dosyalar:** seri ve ağ hatları için bir biçim (metin, CSV, JSON Lines, pcapng, ham arşiv)
   ve CAN hatları için bir biçim (candump, ASC, TRC, BLF ya da aynıları), gzip (ham arşiv
@@ -2717,7 +2763,13 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   hemen yükleme yapar. Bir hattın gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır
   (hedefin durumu: *kayıt gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve
   *archive_behind* ile bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı
-  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır. Bir sunucunun yanıtı duruma ve bildirimlere
+  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır.
+  Sayı ve hangi kayda kadar sayıldığı `data/history/archive-missed.json`'da tutulur: yeniden
+  başlatma aynı kayıtları ne yeniden sayar ne yeniden bildirir. Hedefin uyarısı, yeniden
+  başlatmadan sonra da, bir admin yanındaki *Onayla*'ya basana kadar kalır (denetim kaydına
+  onaylanan sayıyla `archive_missed_ack` olarak yazılır; sonraki bir yükleme onu kaldırmaz,
+  kayıtlar yine kayıptır). Sayı durumda ve metrikte kalır; bir sonraki silinme uyarıyı kendi
+  sayısıyla yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve bildirimlere
   yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
   durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
 - **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`; bu düğümden o
@@ -2788,9 +2840,9 @@ Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listeleni
   oturum açar ve klasörü denetler (yoksa oluşturur; hiçbir dosya yazmaz); her admin için
   dakikada en fazla 6 sınama. Onaylanmış bir SFTP ana makine anahtarı değiştiğinde de sırlar
   yeniden yazılmalıdır. Bir hedefin her değişikliği, her sınama, onaylanan bir ana makine
-  anahtarı, parola ve *Şimdi yükle* denetim kaydındadır (`archive_add`, `archive_change`,
-  `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
-  `archive_upload`).
+  anahtarı, parola, *Şimdi yükle* ve *Onayla* denetim kaydındadır (`archive_add`,
+  `archive_change`, `archive_delete`, `archive_test`, `archive_host_key`, `archive_passphrase`,
+  `archive_upload`, `archive_missed_ack`).
 - **Metrikler:** hedef başına `ser2net_archive_up`, `ser2net_archive_failures`,
   `ser2net_archive_last_success_timestamp_seconds`, `ser2net_archive_files_total`,
   `ser2net_archive_uploaded_bytes_total`, `ser2net_archive_missed_records_total`; hedef ve hat
@@ -3223,7 +3275,8 @@ altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kayd
 `GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
 token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
 failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
-`files`, `bytes`, `missed`, `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
+`files`, `bytes`, `missed` ve `missed_acknowledged` (gönderilmeden silinen kayıtlar ve
+onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
 kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
 hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
 `GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
@@ -3240,6 +3293,9 @@ oturum açar ve klasörü denetler, hiçbir dosya yazmaz: `ok`, `detail` ve anah
 anahtar olmayan bir SFTP sunucusu için `host_key`, `fingerprint`, `changed`;
 `PUT /history/archive/{id}/host-key` `{"host_key": "ssh-ed25519 AAAA…"}` onu onaylar;
 `POST /history/archive/{id}/upload` hemen bir tur başlatır (`202`);
+`POST /history/archive/{id}/acknowledge` (gövde `{}` ya da `{"missed": N}`: gösterilen sayı,
+ona kadar onaylanır) gönderilmeden silinen kayıtların uyarısını kaldırır (`acknowledged`:
+kaç tanesi, ve `status`);
 `PUT /history/archive/passphrase` `{"passphrase": "…"}` yedek parolasını belirler (`null`
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
@@ -3851,7 +3907,7 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
   `SupplementaryGroups=uucp`; `ser2netweb.service`'in yorumunda yazıyor).
   `ser2netweb-install.sh` böyle bir sistemde durur (`dialout` grubu ister): orada binary'yi
   elle kurun. Port açılmıyorsa: [`docs/LINUX-SERIAL.md`](../LINUX-SERIAL.md).
-  - `/opt/ser2netweb` altında *kaynak kurulum*: `systemd/ser2netweb.service`.
+  - `/opt/ser2netweb` altında *kaynak kurulum*: `packaging/systemd/ser2netweb.service`.
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
@@ -3863,7 +3919,7 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
     Python 3.10 ya da daha yenisi gerekir: RHEL / AlmaLinux / Rocky 8 ve 9 ile Debian 11'de
     `ExecStart=` satırını daha yeni bir yorumlayıcıya yönlendirin (RHEL: `dnf install
     python3.11`, ardından `/usr/bin/python3.11`) ya da binary'yi kullanın.
-  - *Standalone binary*: `ser2netweb-standalone.service` (her release'e eklenir, `systemd/`
+  - *Standalone binary*: `ser2netweb-standalone.service` (her release'e eklenir, `packaging/systemd/`
     altında da var), `ser2netweb.service` adıyla kurulur; verisi systemd'nin oluşturduğu
     `/var/lib/ser2netweb` içindedir. Hepsini `ser2netweb-install.sh` (o da her release'e
     eklenir) yapar: `ser2netweb-linux-x64` (ya da `-arm64`), `ser2netweb-standalone.service`,
@@ -3907,15 +3963,15 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
     kendiliğinden veri dizininin sahibine geçer, ama root ile bir açılış ya da
     `--reconfigure` servisin okuyamayacağı dosyalar bırakır. Log'lar:
     `journalctl -u ser2netweb` ve veri dizinindeki `all.log`.
-  - Birden çok kurulum için: `systemd/ser2netweb@.service` şablonu (aşağıda).
-  - İsteğe bağlı: `systemd/ser2netweb.service.d/notify.conf` drop-in'i (`Type=notify`,
+  - Birden çok kurulum için: `packaging/systemd/ser2netweb@.service` şablonu (aşağıda).
+  - İsteğe bağlı: `packaging/systemd/ser2netweb.service.d/notify.conf` drop-in'i (`Type=notify`,
     `WatchdogSec=120`) systemd'nin ser2netweb'i ancak eşlemeleri çalışıp arayüzü dinlemeye
     başladığında (ya da yeniden denemeye geçtiğinde) başlamış saymasını ve event loop'u yanıt
     vermeyi bırakınca yeniden başlatmasını sağlar. Ne unit'ler ne `ser2netweb-install.sh` onu
     kurar, release dosyası da değildir (kaynak ağacından alın):
     ```bash
     sudo mkdir -p /etc/systemd/system/ser2netweb.service.d
-    sudo cp systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
+    sudo cp packaging/systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
     sudo systemctl daemon-reload && sudo systemctl restart ser2netweb
     ```
     (bir örnek için: `ser2netweb@.service.d`). 2.9.0'dan eski bir sürüme dönmeden önce
@@ -4096,7 +4152,7 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
 - **Windows:** `ser2netweb-windows-x64.exe --install-service --service-name line2`
   (verisi `C:\ProgramData\ser2netweb\line2` altında) (ve her servis için bir güvenlik duvarı
   kuralı: [docs/WINDOWS.md](../WINDOWS.md)).
-- **Linux (systemd):** `systemd/ser2netweb@.service` şablonu her ad için bir kurulum
+- **Linux (systemd):** `packaging/systemd/ser2netweb@.service` şablonu her ad için bir kurulum
   çalıştırır; verisi `/var/lib/ser2netweb/<ad>` altında, adresi `/etc/ser2netweb/<ad>.env`
   içinde durur (`SER2NETWEB_BIND_IP=0.0.0.0`, `SER2NETWEB_PORT=8081`); kurulum adı
   bildirimlerdeki adı olur. Unit'i ve paketlenmiş bağımlılıkları bir kez, bağımlılıkları her
@@ -5022,7 +5078,8 @@ klasörünü verin:
   boyutuna kadar tutulur; silinmiş bir hattınki bir admin silene kadar; bir admin panodaki
   bildirimi okuduğunda `notice.json`; her hattın zincir başı saatte bir `anchors.log`'da
   (kendi başına bir hash zinciri, bkz. *Hash zinciri*); her arşiv hedefinin her hattan neyi aldığı (kaldığı yer,
-  [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, onlardan biri için bir dosya
+  [Arşiv hedefleri](#arşiv-hedefleri)) `archive.json`'da, her hedefin kaçırdığı kayıtlar (bir
+  kez sayılır) `archive-missed.json`'da, onlardan biri için bir dosya
   hazırlanırken `.archive-tmp/`. Veri klasörünün geri kalanı gibi ser2netweb'in hesabına
   özeldir.
 - `updates/` — ser2netweb'in kendisinin kurduğu bir sürüm: `staged/<sürüm>/` içinde sürümün bu
@@ -5201,7 +5258,7 @@ python3 tests/run_all.py --socat    # + socat tabanlı veri-yolu testleri (Linux
 python3 tests/run_all.py -v         # geçen testlerin çıktısını da göster
 ```
 socat (Linux) ile sanal seri portlar kullanılır; donanım gerekmez, tek dosyalar doğrudan da
-çalışır (`python3 tests/test_rest_api.py`). Tarayıcıdaki yerleşim testi, yarı-açık TCP testi,
+çalışır (`python3 tests/web/test_rest_api.py`). Tarayıcıdaki yerleşim testi, yarı-açık TCP testi,
 standalone binary testi, CI'ın neleri koştuğu ve geliştirme ortamı:
 [CONTRIBUTING.md](../../CONTRIBUTING.md).
 

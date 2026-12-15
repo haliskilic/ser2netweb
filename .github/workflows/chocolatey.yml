@@ -21,7 +21,7 @@ on:
   pull_request:
     paths:
       - packaging/chocolatey/**
-      - tools/windows_channels.py
+      - tools/release/windows_channels.py
       - .github/workflows/chocolatey.yml
 
 permissions:
@@ -51,7 +51,7 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           TAG: ${{ inputs.tag || github.event.release.tag_name }}
-        run: python tools/windows_channels.py chocolatey "$env:TAG"
+        run: python tools/release/windows_channels.py chocolatey "$env:TAG"
       - name: choco pack
         id: pack
         run: |

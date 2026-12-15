@@ -48,9 +48,9 @@ import time
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
 
-from _server import ROOT, Server, free_port
+from tests._server import ROOT, Server, free_port
 
 from ser2netweb.web.auth import hash_password
 

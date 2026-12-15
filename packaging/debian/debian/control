@@ -38,7 +38,9 @@ Depends:
  ${misc:Depends},
  ${python3:Depends},
 Recommends:
+ python3-asyncssh (>= 2.20.0),
  python3-authlib (>= 1.4.0),
+ python3-bcrypt (>= 4.2.0),
  python3-cryptography (>= 43.0.0),
  python3-ldap3 (>= 2.9.1),
  python3-paho-mqtt (>= 1.6.1),
@@ -53,7 +55,7 @@ Description: serial-to-network bridge with a web UI
  The package installs a hardened systemd unit, which runs it as the system
  account ser2netweb with its data in /var/lib/ser2netweb; it is not enabled
  by default. The recommended packages add MQTT publishing, LDAP and OpenID
- Connect sign-in and self-signed TLS certificates.
+ Connect sign-in, self-signed TLS certificates and SFTP archive destinations.
  .
  ser2netweb is an independent project, not related to the ser2net daemon
  (package ser2net), whose configuration files it can import; the two

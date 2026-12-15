@@ -1,6 +1,6 @@
 name: Distribution packages
 
-# The recipes in packaging/ for the distributions' own repositories (docs/PACKAGING.md,
+# The recipes in packaging/ for the distributions' own repositories (docs/maintainers/PACKAGING.md,
 # "Recipes for distributions"), each built from source in a container of its distribution
 # with only that distribution's packages: Debian unstable and 13 and Ubuntu 26.04
 # (dpkg-buildpackage, lintian, autopkgtest), Fedora rawhide and the newest release, EPEL 10
@@ -11,11 +11,11 @@ name: Distribution packages
 # with docker.
 # The source is this commit's tree as the release tag's tarball holds it (git archive), or
 # with "tag" (Actions -> Distribution packages -> Run workflow) that tag's tarball from
-# GitHub; the recipes get its checksums (tools/bump_recipes.py, in the job only). It runs
+# GitHub; the recipes get its checksums (tools/release/bump_recipes.py, in the job only). It runs
 # for a pull request that changes a recipe, by hand, and every week, so a distribution's
 # new releases of the dependencies show up. Not a merge condition: ci.yml doesn't run it.
 # Every target has to pass (EPEL 10 too: its setuptools 69 builds the spec's patched
-# pyproject.toml, docs/PACKAGING.md).
+# pyproject.toml, docs/maintainers/PACKAGING.md).
 on:
   pull_request:
     paths:
@@ -27,7 +27,7 @@ on:
       - packaging/opensuse/**
       - tests/distro_build.sh
       - tests/distro_smoke.py
-      - tools/bump_recipes.py
+      - tools/release/bump_recipes.py
   workflow_dispatch:
     inputs:
       tag:

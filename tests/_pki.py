@@ -1,6 +1,6 @@
 """Test certificates (needs cryptography): a CA, and server certificates it issues.
 
-    from _pki import TestCA
+    from tests._pki import TestCA
     ca = TestCA(folder)                                   # folder/<name>.pem: the CA
     cert, key = ca.issue(folder, "dc", ["dc.corp.local", "127.0.0.1"])
     cert, key = ca.issue(folder, "gw", ["gateway"], password=b"pw")  # an encrypted key

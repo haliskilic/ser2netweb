@@ -46,7 +46,7 @@ from .config import (
 from .contentwatch import ContentWatch
 from .engine.replay import ReplayManager
 from .history.archive.manager import ArchiveManager
-from .history.capture import MappingLines
+from .history.capture import ContentRecorder, MappingLines
 from .history.manager import HistoryManager
 from .i18n import _
 from .live import LiveChanges, SavedLayer, live_changes, note_dropped
@@ -775,8 +775,10 @@ class AppState:
         self.pending_imports: dict[str, dict] = {}
         self.notifier = Notifier(self)
         # the mappings' content rules on their traffic (ser2netweb/contentwatch.py); its
-        # add_recorder() hands each match to whoever records them
+        # add_recorder() hands each match to whoever records them: the traffic history
+        # (a content-match line event, #227)
         self.content = ContentWatch(self)
+        self.content.add_recorder(ContentRecorder(self))
         self.captures = Captures(self)  # timed captures (ser2netweb/capture.py)
         self.certwatch = CertWatch(self)  # TLS certificates about to end (certwatch.py)
         # looking for a new release (ser2netweb/updates/service.py)

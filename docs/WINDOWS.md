@@ -334,5 +334,5 @@ Verify the download before trusting it:
   ```
 
 Once verified, run it past SmartScreen with **More info → Run anyway**. Signing will be
-added when a signing service is set up (see [`SIGNING.md`](SIGNING.md)); this section will
+added when a signing service is set up (see [`SIGNING.md`](maintainers/SIGNING.md)); this section will
 shrink then.

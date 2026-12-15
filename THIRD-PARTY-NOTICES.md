@@ -7,7 +7,7 @@ components are not covered by ser2netweb's license.
 **Full license texts:** every standalone executable carries the texts of everything it
 contains — run `ser2netweb --licenses` — and each release attaches the same file as
 `ser2netweb-<platform>.THIRD-PARTY-LICENSES.txt`. It is generated at build time from the
-build environment (`tools/third_party.py`), so it always matches the bundled versions. The
+build environment (`tools/build/third_party.py`), so it always matches the bundled versions. The
 release's SBOMs (`ser2netweb-<platform>.cdx.json`, CycloneDX) list the same components with SPDX
 license ids, the interpreter's native libraries (OpenSSL, zlib, expat, mpdecimal, SQLite as
 bundled) with their versions and CPEs, the OpenSSL that cryptography links in, and the
@@ -39,7 +39,7 @@ Two modules of ser2netweb hold code copied from these, with their BSD-3-Clause n
 used where pyserial-asyncio-fast isn't installed) and `ser2netweb/web/starlette_compat.py`
 (Starlette 1.10's request body limit, used with a Starlette older than 1.6).
 
-## Optional feature packages (`requirements-optional.txt`)
+## Optional feature packages (`requirements/optional.txt`)
 
 Not installed by the offline bootstrap; bundled into the standalone executables and the
 Docker image. Used unmodified, through their public APIs.
@@ -91,7 +91,7 @@ Each native library's own license text is included in `ser2netweb --licenses` an
 ## Browser assets (`ser2netweb/web/static/`)
 
 Copied unmodified from their npm releases; `vendor/npm/package.json` records the versions,
-the files and their sha256, and the license texts are in `tools/licenses/npm/` (and in
+the files and their sha256, and the license texts are in `packaging/assets/licenses/npm/` (and in
 `ser2netweb --licenses`).
 
 | Component | npm package | License |

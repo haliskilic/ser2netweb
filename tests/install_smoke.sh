@@ -44,8 +44,8 @@ fail() {
 UPDATE_UNITS=/etc/systemd/system/ser2netweb-update
 updater_installed() {  # the updater's units as the release has them, the path unit waiting
     for u in path service; do
-        sudo cmp -s "$REPO/systemd/ser2netweb-update.$u" "$UPDATE_UNITS.$u" \
-            || fail "$UPDATE_UNITS.$u is not systemd/ser2netweb-update.$u"
+        sudo cmp -s "$REPO/packaging/systemd/ser2netweb-update.$u" "$UPDATE_UNITS.$u" \
+            || fail "$UPDATE_UNITS.$u is not packaging/systemd/ser2netweb-update.$u"
     done
     [ "$(systemctl is-enabled ser2netweb-update.path)" = enabled ] \
         && [ "$(prop ActiveState ser2netweb-update.path)" = active ] \
@@ -67,7 +67,7 @@ done
 
 rel=$(mktemp -d)
 cp "$BINARY" "$rel/ser2netweb-linux-$arch"
-cp "$REPO/systemd/ser2netweb-standalone.service" "$REPO/systemd/ser2netweb-install.sh" "$rel/"
+cp "$REPO/packaging/systemd/ser2netweb-standalone.service" "$REPO/packaging/systemd/ser2netweb-install.sh" "$rel/"
 (cd "$rel" && sha256sum ser2netweb-linux-$arch ser2netweb-standalone.service ser2netweb-install.sh > SHA256SUMS)
 
 echo "== 0. 2.9.0, installed by its own release files"
@@ -121,7 +121,7 @@ printf '\n' >> "$rel/ser2netweb-standalone.service"
 if sudo sh "$rel/ser2netweb-install.sh" 2>"$rel/err"; then fail "a changed unit was installed"; fi
 grep -q "doesn't match" "$rel/err" || fail "no checksum message: $(cat "$rel/err")"
 [ "$(prop MainPID)" = "$pid" ] || fail "the running service was touched"
-cp "$REPO/systemd/ser2netweb-standalone.service" "$rel/"
+cp "$REPO/packaging/systemd/ser2netweb-standalone.service" "$rel/"
 echo "a changed file: refused, the service left running  OK"
 
 echo "== 4. --uninstall --remove-old-user"
@@ -143,7 +143,7 @@ sudo mount -o remount,bind,noexec /tmp
 trap 'sudo umount /tmp || true' EXIT
 sudo sh "$rel/ser2netweb-install.sh" --listen 127.0.0.1:18092 || fail "the install with a noexec /tmp failed"
 getent passwd ser2netweb >/dev/null || fail "no ser2netweb user"
-cmp -s "$REPO/systemd/ser2netweb-standalone.service" "$UNIT" || fail "$UNIT is not the release's unit"
+cmp -s "$REPO/packaging/systemd/ser2netweb-standalone.service" "$UNIT" || fail "$UNIT is not the release's unit"
 [ "$(sudo stat -c '%U %a' "$DATA")" = "ser2netweb 700" ] || fail "$DATA: $(sudo stat -c '%U %a' "$DATA")"
 grep -q "^Environment=TMPDIR=/var/cache/ser2netweb$" "$UNIT.d/tmpdir.conf" || fail "no tmpdir drop-in"
 [ "$(prop ActiveState)" = active ] && [ "$(prop NRestarts)" = 0 ] || fail "not running with a noexec /tmp"

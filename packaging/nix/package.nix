@@ -45,6 +45,11 @@ python3Packages.buildPythonApplication (finalAttrs: {
     ldap = [ ldap3 ];
     mqtt = [ paho-mqtt ];
     oidc = [ authlib ];
+    sftp = [
+      asyncssh
+      bcrypt
+    ];
+    smb = [ smbprotocol ];
     tls = [ cryptography ];
   };
 

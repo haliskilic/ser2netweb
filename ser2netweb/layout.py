@@ -80,15 +80,16 @@ PIP_KINDS = (PIP, HOMEBREW, DISTRO)
 #   "distribution"  its name ("Debian", "FreeBSD ports"), for --about
 #   "data_dir"      the data directory of the package's service, the default (absolute)
 #   "optional"      how to install an optional package (paho-mqtt, ldap3, authlib,
-#                   cryptography): a command with {dist} (that PyPI name) or {extra} (the
-#                   extra that brings it: mqtt, ldap, oidc, tls), or {PyPI name: command}
-#                   (python-can / cantools only by name: optional.NOT_PACKAGED)
+#                   cryptography, asyncssh, smbprotocol): a command with {dist} (that PyPI
+#                   name) or {extra} (the extra that brings it: mqtt, ldap, oidc, tls,
+#                   sftp, smb), or {PyPI name: command} (python-can / cantools only by name:
+#                   optional.NOT_PACKAGED)
 DISTRO_FILE = "distro.json"
 # the package's PackageIdentifier in winget (packaging/winget), which names the folder winget
 # puts a portable package in: <root>\<PackageIdentifier>_<source>
 WINGET_ID = "haliskilic.ser2netweb"
 # where the .deb / .rpm package (and the AUR's) puts the executable, and its service's data
-# directory (packaging/nfpm.yaml, packaging/aur; ser2netweb-install.sh and the standalone
+# directory (packaging/linux/nfpm.yaml, packaging/aur; ser2netweb-install.sh and the standalone
 # unit use /usr/local/bin)
 PACKAGE_EXECUTABLE = "/usr/bin/ser2netweb"
 PACKAGE_DATA_DIR = "/var/lib/ser2netweb"

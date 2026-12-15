@@ -88,6 +88,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, Sequence
 
 from ..config import (ConfigError, MappingConfig, client_networks, host_port, modbus_unit_map,
                       udp_peer_address)
+from ..history import budget
 from ..history import records as R
 from ..history.capture import line_of, mapping_event
 from ..history.reader import HistoryReader
@@ -293,7 +294,7 @@ async def _off_loop(fn: Any, *args: Any) -> Any:
     if not _POOL:
         _POOL.append(concurrent.futures.ThreadPoolExecutor(
             READ_THREADS, thread_name_prefix="replay-read"))
-    return await asyncio.get_running_loop().run_in_executor(_POOL[0], fn, *args)
+    return await budget.run(_POOL[0], "replay", fn, *args)   # (the CPU budget's)
 
 
 async def _build_off_loop(fn: Any, *args: Any) -> Any:
@@ -302,7 +303,7 @@ async def _build_off_loop(fn: Any, *args: Any) -> Any:
     if not _BUILD_POOL:
         _BUILD_POOL.append(concurrent.futures.ThreadPoolExecutor(
             1, thread_name_prefix="replay-index"))
-    return await asyncio.get_running_loop().run_in_executor(_BUILD_POOL[0], fn, *args)
+    return await budget.run(_BUILD_POOL[0], "replay", fn, *args)
 
 
 class BuildCancelled(Exception):
@@ -1398,7 +1399,9 @@ def _free_port() -> int:
         except OSError:  # (IPv6 switched off on this host)
             pass
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("0.0.0.0", 0))  # (a probe for a free port, closed at once)
+        # (a probe for a free port, closed at once; on the loopback: one taken on another
+        # address makes the bind fail, and open() tries another)
+        s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
 
 

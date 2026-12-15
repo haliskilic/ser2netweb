@@ -24,3 +24,8 @@ coverage-html/
 # a build of the CAN client package (pip install ./clients/ser2netweb-can)
 /clients/*/build/
 /clients/*/*.egg-info/
+
+# the website build (tools/build_site.py build web; a bare `mkdocs build` writes site/,
+# the folder package-repo.yml builds the repository tree in)
+/site/
+/web/

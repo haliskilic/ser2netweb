@@ -49,7 +49,14 @@
           {% if st.error and st.state != 'ok' %}<div class="warn-small">⚠ {{ st.error }}{% if st.failures %} ({{ ngettext("%(num)s failure in a row", "%(num)s failures in a row", st.failures) }}){% endif %}</div>{% endif %}
           {% for key, why in st.line_errors.items() %}<div class="warn-small">⚠ <span class="mono">{{ key }}</span>: {{ why }}{% if st.line_next_try.get(key, 0) > now %} ({{ _("tried again in %(wait)s; Upload now tries it at once", wait=(st.line_next_try[key] - now)|duration) }}){% endif %}</div>{% endfor %}
           {% if st.behind %}<div class="warn-small">⚠ {{ _("About to drop history this destination has not got yet: %(lines)s", lines=st.behind|join(', ')) }}</div>{% endif %}
-          {% if st.missed %}<div class="warn-small">⚠ {{ ngettext("%(num)s record was dropped before it was sent (said in the next file)", "%(num)s records were dropped before they were sent (said in the next file)", st.missed) }}</div>{% endif %}
+          {% set missed_new = (st.missed or 0) - (st.missed_acknowledged or 0) %}
+          {% if missed_new > 0 %}<div class="warn-small" data-archive-missed>⚠ {{ ngettext("%(num)s record was dropped before it was sent (said in the next file)", "%(num)s records were dropped before they were sent (said in the next file)", missed_new) }}
+            <form method="post" action="{{ base }}/settings/archive/acknowledge" class="inline">
+              <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+              <input type="hidden" name="id" value="{{ d.id }}">
+              <input type="hidden" name="missed" value="{{ st.missed }}">
+              <button class="btn sm" type="submit" title="{{ _('The records stay lost and counted (status, metrics); the warning comes back with the next drop.') }}">{{ _("Acknowledge") }}</button>
+            </form></div>{% endif %}
           {% set unsent = st.unsent.values()|sum %}
           {% if unsent %}<div class="sub">{{ _("not sent yet: %(size)s", size=unsent|bytesize) }}</div>{% endif %}
           {% if st.host_key %}

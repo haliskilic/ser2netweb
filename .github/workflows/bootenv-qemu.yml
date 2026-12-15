@@ -14,7 +14,7 @@ name: Bootloader environment (QEMU U-Boot)
 # leaves a continuation prompt, rolls a write stopped mid-line back, reads a hidden
 # ".name", refuses to save after a reset that shows "bad CRC", and reads it all again
 # after a power cycle. Odd cases (no env import, the simple parser, no crc32, keyed
-# autoboot, other media's saveenv answers, ...) are tests/test_bootenv_sim.py's.
+# autoboot, other media's saveenv answers, ...) are tests/bootenv/test_bootenv_sim.py's.
 #
 # QEMU comes from a Debian 13 container (QEMU 10.0): Ubuntu 24.04's QEMU 8.2 times out
 # U-Boot's buffered writes to the pflash drive, so saveenv fails there whatever the job

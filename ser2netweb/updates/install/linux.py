@@ -4,7 +4,7 @@
 ser2netweb-install.sh's installation: the service runs as the unprivileged account
 ser2netweb, and its program, /usr/local/bin/ser2netweb, is root's (a root helper unit runs
 the same file), so the service cannot replace it. It asks instead: request.json in
-<data>/updates/. systemd/ser2netweb-update.path sees that file and starts
+<data>/updates/. packaging/systemd/ser2netweb-update.path sees that file and starts
 ser2netweb-update.service, root's run of the INSTALLED binary with --apply-update
 (apply_update below).
 
@@ -124,7 +124,7 @@ from . import (FAILED, FORMAT, HEALTH_TIMEOUT_S, INSTALLED, JSON_MAX_BYTES, LINU
                ROLLED_BACK, STAGED_DIR, UPDATES_DIR, InstallError, Installer, new_outcome,
                new_pending, valid_pending, valid_request)
 
-# what ser2netweb-install.sh installs (systemd/ser2netweb-update.service has the same paths)
+# what ser2netweb-install.sh installs (packaging/systemd/ser2netweb-update.service has the same paths)
 BINARY = howto.INSTALL_SCRIPT_EXECUTABLE
 DATA_DIR = "/var/lib/ser2netweb"
 UNIT_DIR = "/etc/systemd/system"

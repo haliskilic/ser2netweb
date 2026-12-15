@@ -146,6 +146,10 @@
     n.hidden = !text;
   };
   History.prototype.failed = function (r) {
+    // (busy and no room said as the page's own texts; the rest as the server says it, in
+    // the page's language)
+    if (r.status === 429) { this.notice(this.t("busy"), "warn"); return; }
+    if (r.status === 507) { this.notice(this.t("no_room"), "error"); return; }
     var detail = r.data && (r.data.detail || r.data.error);
     this.notice(detail ? String(detail) : this.t("failed", r.status), "error");
   };
@@ -624,8 +628,8 @@
     if (fmt === "raw") parts = parts.filter(function (p) { return /^(format|from|to)=/.test(p); });
     if (form.elements.gzip.checked) parts.push("gzip=1");
     if (form.elements.utc.checked) parts.push("utc=1");
-    if (form.elements.content && fmt === "text") parts.push("content=" + form.elements.content.value);
-    if (this.kind === "mapping") parts.push("modbus=" + this.modbus());
+    if (form.elements.content && fmt === "text") parts.push("content=" + encodeURIComponent(form.elements.content.value));
+    if (this.kind === "mapping") parts.push("modbus=" + encodeURIComponent(this.modbus()));
     // HEAD first (the same checks, nothing made, not audited): a refusal (busy, no room, a
     // range too big for BLF) is said here and the tab stays as it is, instead of the
     // browser leaving it for the answer's JSON
@@ -633,7 +637,10 @@
     this.notice("");
     return this.api("HEAD", path).then(function (r) {
       if (r.ok) {
-        window.location.href = base() + self.apiPath + path;
+        // (this site's own path, never another site's or another kind of address)
+        var api = self.apiPath;
+        if (!/^\/(?![\/\\])/.test(api)) { self.failed({status: 0, data: null}); return; }
+        window.location.href = window.location.origin + base() + api + path;
         return;
       }
       if (r.status === 429) { self.notice(self.t("busy"), "warn"); return; }

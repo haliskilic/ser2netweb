@@ -205,7 +205,11 @@ def openapi_schemas() -> dict[str, Any]:
             "mapping_id": {"type": "string"}, "name": {"type": "string"},
             "state": {"type": "string", "enum": ["starting", "running", "ended"]},
             "why": {"type": "string", "description": "why it ended: stopped, idle, time "
-                                                     "limit, shutdown"},
+                                                     "limit, shutdown, mapping deleted, "
+                                                     "mapping changed, port taken by a "
+                                                     "mapping, history trimmed (the range "
+                                                     "it replays was dropped), history "
+                                                     "cleared, history deleted"},
             "user": {"type": "string"},
             "mode": {"type": "string", "enum": list(MODES)},
             "speed": {"type": "number"}, "loop": {"type": "boolean"},

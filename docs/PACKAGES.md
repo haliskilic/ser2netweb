@@ -1,6 +1,8 @@
 # Linux package repositories (APT, DNF, zypper)
 
-<https://haliskilic.github.io/ser2netweb/> serves signed APT and DNF / zypper repositories with the `.deb` and
+The project website on GitHub Pages, <https://haliskilic.github.io/ser2netweb/>, serves signed
+APT and DNF / zypper repositories (instructions:
+<https://haliskilic.github.io/ser2netweb/packages/>) with the `.deb` and
 `.rpm` packages of ser2netweb's newest three releases (not pre-releases), for x86_64 and
 arm64. They are the release files, the ones on GitHub Releases: each is checked against its
 release's `SHA256SUMS` and build provenance before it goes in, and nothing is rebuilt; the
@@ -82,7 +84,7 @@ bcrypt, smbprotocol).
 (https://github.com/haliskilic/ser2netweb)", valid until 2031-11-12. It signs these
 repositories and nothing else. The key: <https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.asc>, dearmored for
 APT's `Signed-By`: <https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg>; the same file is in this repository
-as [`packaging/ser2netweb-archive-keyring.asc`](../packaging/ser2netweb-archive-keyring.asc). To check the one you
+as [`packaging/linux/ser2netweb-archive-keyring.asc`](../packaging/linux/ser2netweb-archive-keyring.asc). To check the one you
 have:
 ```bash
 gpg --show-keys /usr/share/keyrings/ser2netweb-archive-keyring.gpg
@@ -172,7 +174,7 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
 `dnf … --refresh`), `sudo zypper refresh`.
 
 ## How the repositories are built (maintainers)
-`.github/workflows/package-repo.yml` runs `tools/package_repo.py`:
+`.github/workflows/package-repo.yml` runs `tools/release/package_repo.py`:
 1. **fetch**: the `.deb` / `.rpm` files of the newest three published releases (by
    version; pre-releases and drafts never), each checked against its release's
    `SHA256SUMS` and the digest GitHub lists, then their build provenance
@@ -186,7 +188,7 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
    again for the signed files), then `InRelease`, `Release.gpg`, `repomd.xml.asc` (SHA-512),
    with the key in the repository secrets `PACKAGES_GPG_PRIVATE_KEY` /
    `PACKAGES_GPG_PASSPHRASE` (only that step gets them; their fingerprint must be the one
-   above, the committed `packaging/ser2netweb-archive-keyring.asc`'s and
+   above, the committed `packaging/linux/ser2netweb-archive-keyring.asc`'s and
    `PACKAGES_GPG_FINGERPRINT`'s), in a temporary GnuPG home deleted afterwards (rpmsign's
    gpg reads the passphrase from a file there, never from its arguments); the published
    keyring is the committed file;
@@ -194,7 +196,7 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
    `.rpm` with `rpmkeys -K` (a good signature by the site's key, not the digests alone);
 5. **test**: `tests/package_repo_smoke.sh` serves the tree on 127.0.0.1 and, in clean
    Debian 12, Ubuntu 24.04, Fedora, AlmaLinux 9 and openSUSE Leap 15.6 containers (x64;
-   Debian and Fedora on arm64 too), runs the commands above (`tools/package_repo.py
+   Debian and Fedora on arm64 too), runs the commands above (`tools/release/package_repo.py
    commands`): a copy whose `InRelease` and `repomd.xml` were changed after signing must be
    refused, then ser2netweb is installed (dnf and zypper with `gpgcheck=1`),
    `ser2netweb --version` checked, the installed package's signature by the site's key,
@@ -205,23 +207,71 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
 It runs when release.yml has published a release (its job *start the release channels*
 starts it on `main`: GitHub starts no workflow for a release its own token created), for a
 release published by hand, and from *Actions → Package repositories → Run workflow*, whose
-`tag` builds the repositories as of that release (it and the two before it; a rollback).
+`tag` builds the repositories as of that release (it and the two before it; a rollback);
+website-only, also on a push to `main` that changes the documentation or the site (below).
 Run it **from `main`** (the default) **with `tag`**, for a rollback or a redeployment too,
 never from an old tag's or branch's copy of the workflow: that runs the old
-`tools/package_repo.py`, and one from before the packages were signed deploys unsigned
+`tools/release/package_repo.py`, and one from before the packages were signed deploys unsigned
 `.rpm` files, which a `gpgcheck=1` system refuses.
 A pull request that changes the workflow, `packaging/`, the tool or the smoke test builds
 and tests a tree signed with a throwaway key made in the job (the `.rpm` files too, checked
 with `rpmkeys -K` against that key and installed with `gpgcheck=1`) and deploys nothing; so
 do a run started by hand on another branch than `main` and a run without
-`PACKAGES_GPG_PRIVATE_KEY` (with a notice): only a release's run and one on `main` or a `v*`
-tag get the signing key's secrets and sign with it. Every run replaces the whole
-site, so anything else on GitHub Pages would have to be built here too.
+`PACKAGES_GPG_PRIVATE_KEY` (with a notice): only a release's run and one by hand on `main`
+or a `v*` tag get the signing key's secrets and sign with it. A pull request that changes
+the website (`website/`, `mkdocs.yml`, `requirements/docs.txt`, `tools/build/build_site.py`) runs
+it the same way.
+
+Every run publishes the whole site, the project website included: the landing page
+(`website/`) and the documentation at `/docs/` (`mkdocs.yml`, the guides in `docs/`) are
+built in a job of their own for the newest release in the repositories, without the signing
+key (`tools/build/build_site.py`, MkDocs from `requirements/docs.txt`), and merged around the
+repository tree, whose files keep their paths and bytes (`build_site.py merge` refuses a
+page at a repository path and checks every repository file's SHA-256 afterwards). The
+container tests and GitHub Pages get that merged tree. If the website's build fails
+(MkDocs, a broken link, PyPI), nothing is deployed, so a release's packages don't reach
+the repositories either: fix the site on `main`, then run the workflow from `main` with the
+release's `tag`.
+
+**Website-only runs.** A push to `main` that changes `docs/`, `website/`, `mkdocs.yml`,
+`requirements/docs.txt` or `tools/build/build_site.py`, and a run by hand with *website_only*,
+publish the website around the repositories GitHub Pages serves at that moment: nothing is
+built or signed again and the signing key is not used. `tools/release/package_repo.py mirror`
+fetches every file their metadata names (`InRelease`, `Release`, `Release.gpg`, the
+indexes and their by-hash copies, the pool; each architecture's `repomd.xml`, its `.asc`,
+the files it lists and the packages), the `.sources` / `.repo` files and the keyring, which
+must be the committed one byte for byte; every architecture's index (APT amd64 and arm64, DNF
+x86_64 and aarch64) must hold the same releases, as one deployment's do (a cache serving
+one of them from the deployment before is refused); then `verify` checks every signature
+and every file against its index, as for a build. A missing or changed file, a bad
+signature or a mix of deployments, and nothing is deployed (it tries again for some
+minutes, as GitHub Pages' cache may serve two deployments' files for a while). So a
+rollback stays published across later documentation changes, and the repository metadata
+dnf, zypper and apt have cached keeps matching.
+
+Full runs (a release's, one by hand with a `tag`) and website-only runs wait in
+concurrency groups of their own (`package-repo`, `package-repo-website`), so a
+documentation push never replaces a release's run that waits for another one (GitHub keeps
+one waiting run per group). Their deploy jobs take turns (`package-repo-pages`), and before
+deploying, a website-only run checks GitHub's deployments of `github-pages`: if one
+succeeded (or was replaced) after its repositories were fetched, a release's or a
+rollback's run has deployed meanwhile and this tree would put the repositories back, so it
+deploys nothing and fails (*GitHub Pages was deployed again …*). Run the workflow again as
+a whole (*website_only*, or push again), not only its failed job: a re-run job keeps the
+old fetch time. A full run publishes the website of the commit it started from. A
+website-only run also warns when a newer release than the published one is out (*…
+v3.x.y is out: unless that is a rollback …*); then run the workflow from `main` with that
+`tag`.
+
+A release published by hand for a tag older than the website (3.6.0 and before) runs that
+tag's copy of the workflow, which deploys the repositories alone, with the old instructions
+page at the root and no website: run the workflow from `main` with that `tag` afterwards.
 
 Each release adds about 95 MB (four packages); three releases stay well inside GitHub
-Pages' 1 GB site limit (`KEEP` in the tool). Locally, with apt-ftparchive, createrepo_c and
-rpm (rpmsign, rpmkeys) on `PATH`: `python3 tools/package_repo.py fetch dl`, `build dl site`,
-`sign site --test-key`, `verify site --any-key`; the smoke test needs Docker.
+Pages' 1 GB site limit (`KEEP` in the tool; the website adds about 13 MB). Locally, with
+apt-ftparchive, createrepo_c and rpm (rpmsign, rpmkeys) on `PATH`: `python3
+tools/release/package_repo.py fetch dl`, `build dl site`, `sign site --test-key`, `verify site
+--any-key`, or `mirror site` for the published tree; the smoke test needs Docker.
 
 Not here (yet): the distributions' own repositories (Debian, Ubuntu, Fedora: a long review
 with sponsors and source builds) and Flatpak (a desktop sandbox, not for a system service).

@@ -21,8 +21,8 @@ on:
     paths:
       - packaging/winget/**
       - packaging/scoop/**
-      - tools/windows_channels.py
-      - tests/test_windows_channels.py
+      - tools/release/windows_channels.py
+      - tests/packaging/test_windows_channels.py
       - .github/workflows/winget.yml
 
 permissions:
@@ -49,14 +49,14 @@ jobs:
       - name: The committed manifests are generated, consistent and conform to the schemas
         env:
           SER2NETWEB_SCHEMA_TESTS: "1"
-        run: python tests/test_windows_channels.py
+        run: python tests/packaging/test_windows_channels.py
       - name: The release's manifests
         if: github.event_name != 'pull_request'
         env:
           TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: |
           python packaging/winget/make_manifests.py "$TAG" --out out
-          python tools/windows_channels.py validate out
+          python tools/release/windows_channels.py validate out
           cat out/*.yaml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: github.event_name != 'pull_request'

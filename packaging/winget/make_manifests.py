@@ -19,7 +19,7 @@ import sys
 from typing import Union
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "tools", "release"))
 
 import windows_channels as wc
 

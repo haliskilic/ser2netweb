@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.6.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.6.1**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -26,7 +26,7 @@
 ### v1.2 — scale & perf
 - Per-mapping `client_queue_max`; serial read tuning (limit + `_max_read_size`)
 - Telnet negotiation buffer guard; Windows fd-limit docs
-- Verified 24 bridges full-duplex byte-exact (`tests/test_fullduplex.py`)
+- Verified 24 bridges full-duplex byte-exact (`tests/serial/test_fullduplex.py`)
 
 ### v2.0 — transports, observability, ops
 - **Transports:** TCP client (connect-out), UDP, serial↔serial bridge
@@ -343,13 +343,27 @@
   profiles, snapshots, rollback, webhook resets through a queue per PDU.
 - Python 3.15; stop timeouts of 180 s in the service definitions.
 
+### v3.6.1 — history polish, project website, repository layout, SFTP/SMB packaging (issues [#209](https://github.com/haliskilic/ser2netweb/issues/209), [#220](https://github.com/haliskilic/ser2netweb/issues/220), [#225](https://github.com/haliskilic/ser2netweb/issues/225)–[#229](https://github.com/haliskilic/ser2netweb/issues/229))
+- **Traffic history:** shared CPU budget with equal per-call shares and priority for
+  at-risk archive destinations (#226); content-alert matches recorded as line events in
+  history (#227); optional folder allow list (`history.archive.allowed_folders` /
+  `SER2NETWEB_ARCHIVE_FOLDERS`) for folder archive destinations (#228).
+- **Project website:** bilingual landing page and MkDocs documentation site at
+  `https://haliskilic.github.io/ser2netweb/` published alongside the signed package
+  repositories (#220).
+- **Repository layout & READMEs:** tool configs in `pyproject.toml`, grouped directories
+  for requirements, packaging, tools, maintainer docs and tests, shorter TR/EN READMEs with
+  screenshot gallery and `docs/README.md` index (#209).
+- **Packaging:** SFTP (`asyncssh`) and SMB (`smbprotocol`) archive extras added to the
+  Homebrew formula (pure Python; `bcrypt` left out) and distribution recipes wherever
+  packaged (#229).
+- **Fixes & hardening:** persisted archive-missed count with admin acknowledgement,
+  code-scanning hardenings, Turkish UI translations, OpenAPI and `--help` completeness,
+  bootloader profile mapping names, and `test_update_follow` race fix (#225).
+
 ---
 
 ## Planned
-
-### Later
-- A shared CPU budget for concurrent traffic history work (downloads, search, archive,
-  replay); content-alert matches in the history.
 
 ### When hardware is at hand
 - RTU inter-frame tuning for the Modbus gateway

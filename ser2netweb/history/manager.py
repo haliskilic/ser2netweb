@@ -59,6 +59,7 @@ from .. import storage
 from ..config import (ConfigError, HistorySettings, history_key_kind, history_line_entry,
                       history_mb, lock_down_dir)
 from ..i18n import _
+from . import budget
 from . import records as R
 from .pool import WriterPool
 from .reader import (HistoryReader, anchor_text, anchors_digest_text, anchors_log,
@@ -805,7 +806,7 @@ class HistoryManager:
         return {"used": used, "planned": planned, "free": free, "total": total,
                 "floor": floor, "fits": planned <= room, "short": max(0, planned - room)}
 
-    async def verify(self, key: str, executor: Any = None) -> dict[str, Any]:
+    async def verify(self, key: str, executor: Any = None, cpu: str = "search") -> dict[str, Any]:
         """HistoryReader.verify() of the line against its newest chain head (anchors.log;
         off the event loop: in `executor`, by default the loop's); the result is kept for
         lines(). "anchors_log": "changed" (and a warning) when anchors.log does not match
@@ -815,8 +816,8 @@ class HistoryManager:
         if st is not None:  # (what was anchored may still wait to be written)
             self.settle(key)
             await asyncio.wait_for(asyncio.wrap_future(st.flush()), STORE_WAIT_S)
-        result = await asyncio.get_running_loop().run_in_executor(
-            executor, reader.verify, self._anchors.get(key))
+        result = await budget.run(executor, cpu,   # (the CPU budget's: budget.py)
+                                  reader.verify, self._anchors.get(key))
         if self.anchors_problem:
             result["anchors_log"] = "changed"
             result["warning"] = "; ".join(w for w in (result.get("warning"),

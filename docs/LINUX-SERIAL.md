@@ -38,7 +38,7 @@ stat -L -c '%G (gid %g)' /dev/ttyUSB0      # dialout (gid 20) on Debian/Ubuntu, 
 sudo usermod -aG "$(stat -L -c %G /dev/ttyUSB0)" "$USER"     # then sign out and in again
 ```
 
-- **systemd** (`systemd/ser2netweb.service`, `ser2netweb@.service`, `ser2netweb-standalone.service`):
+- **systemd** (`packaging/systemd/ser2netweb.service`, `ser2netweb@.service`, `ser2netweb-standalone.service`):
   the unit gives the account the group with `SupplementaryGroups=dialout`. On a
   distribution whose serial group has another name (Arch, Manjaro, EndeavourOS: `uucp`) the
   unit fails with `status=216/GROUP`: set it with `sudo systemctl edit ser2netweb`:

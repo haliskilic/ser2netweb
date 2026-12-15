@@ -132,7 +132,7 @@ error counters, bus-off): good for trying the pages and clients.
 | cantools | ARXML, KCD and SYM databases (DBC files need nothing: ser2netweb reads them itself) | the same |
 
 pip / pipx: the extras `ser2netweb[can]`, `ser2netweb[dbc]`, or `ser2netweb[all]`. A source
-checkout: `requirements-optional.txt`. The Homebrew formula and the distribution recipes of
+checkout: `requirements/optional.txt`. The Homebrew formula and the distribution recipes of
 `packaging/` don't bring them (SocketCAN adapters need neither). `ser2netweb --about` lists
 both and says how to add a missing one to your install.
 
@@ -265,8 +265,8 @@ things for ser2netweb, for the interfaces an admin lists, and nothing else.
 
 - **Installed** by the `.deb` / `.rpm` (and the APT / DNF repositories) as
   `/usr/lib/systemd/system/ser2netweb-helper.service`, not enabled. A source checkout in
-  `/opt/ser2netweb`: `systemd/ser2netweb-helper.service`; the standalone binary in
-  `/usr/local/bin`: `systemd/ser2netweb-helper-standalone.service` (copy it as
+  `/opt/ser2netweb`: `packaging/systemd/ser2netweb-helper.service`; the standalone binary in
+  `/usr/local/bin`: `packaging/systemd/ser2netweb-helper-standalone.service` (copy it as
   `/etc/systemd/system/ser2netweb-helper.service`). The helper is the same program
   (`ser2netweb helper`, or `python3 -E -s -m ser2netweb.helper` from a checkout).
 - **The allow-list** `/etc/ser2netweb/helper.json` (root's, writable by nobody else; missing
@@ -1012,7 +1012,7 @@ lines). The History tab shows gaps where they are.
 
 **What it costs.** Measured on vcan with a sender at a steady rate, a periodic frame of the
 bus's own every 10 ms and sessions opening and closing (a shared 6-core desktop, the history
-on vs off, `tests/test_can_history_load.py`): at 1 Mbit/s full load (9000 classic frames of
+on vs off, `tests/can/test_can_history_load.py`): at 1 Mbit/s full load (9000 classic frames of
 8 bytes per second, 30 s) every frame was recorded, about 56 KB/s went to disk (6.3 bytes per
 frame, compressed 3 : 1), and ser2netweb took about 6 % more of one CPU core. When
 ser2netweb itself sends (9000 frames/s from a session), every echo was recorded and the

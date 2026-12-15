@@ -1,0 +1,113 @@
+/* The landing page of ser2netweb (website/page.html). System fonts only: nothing is loaded
+   from another site. Light and dark: the system's choice, or the button's
+   (data-theme on <html>, kept in localStorage by theme.js). */
+:root {
+  color-scheme: light;
+  --fg: #1f2328; --bg: #ffffff; --muted: #59636e; --soft: #f6f8fa; --line: #d1d9e0;
+  --link: #0969da; --accent: #3f51b5; --accent-fg: #ffffff; --shadow: rgba(31, 35, 40, .12);
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --fg: #f0f6fc; --bg: #0d1117; --muted: #9198a1; --soft: #151b23; --line: #3d444d;
+  --link: #4493f8; --accent: #7986cb; --accent-fg: #0d1117; --shadow: rgba(0, 0, 0, .5);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --fg: #f0f6fc; --bg: #0d1117; --muted: #9198a1; --soft: #151b23; --line: #3d444d;
+    --link: #4493f8; --accent: #7986cb; --accent-fg: #0d1117; --shadow: rgba(0, 0, 0, .5);
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--bg); color: var(--fg);
+  font: 16px/1.55 system-ui, -apple-system, "Segoe UI", "Noto Sans", Ubuntu, Cantarell,
+    Helvetica, Arial, sans-serif;
+}
+a { color: var(--link); }
+img { max-width: 100%; height: auto; }
+code, pre { font: .9em/1.45 ui-monospace, SFMono-Regular, "Cascadia Mono", Menlo, Consolas,
+  "Liberation Mono", monospace; }
+h1, h2, h3 { line-height: 1.25; }
+h2 { font-size: 1.6rem; margin: 3rem 0 1rem; }
+.wrap { max-width: 68rem; margin: 0 auto; padding: 0 1.25rem; }
+.narrow { max-width: 40rem; margin: 4rem auto; padding: 0 1.25rem; }
+.muted, .note { color: var(--muted); }
+.skip { position: absolute; left: -999px; top: 0; background: var(--bg); padding: .5rem; }
+.skip:focus { left: .5rem; z-index: 10; }
+
+/* header */
+.top { position: sticky; top: 0; z-index: 5; background: var(--bg);
+  border-bottom: 1px solid var(--line); }
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+  min-height: 3.5rem; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: .5rem; color: var(--fg);
+  text-decoration: none; font-weight: 700; font-size: 1.15rem; }
+nav { display: flex; align-items: center; gap: 1.1rem; flex-wrap: wrap; }
+nav a { color: var(--fg); text-decoration: none; }
+nav a:hover { color: var(--link); text-decoration: underline; }
+.theme { width: 2.1rem; height: 2.1rem; border: 1px solid var(--line); border-radius: 50%;
+  background: var(--soft); color: var(--fg); cursor: pointer; padding: 0; }
+.theme span::before { content: "\263E"; }  /* moon: switch to dark */
+:root[data-theme="dark"] .theme span::before { content: "\2600"; }  /* sun */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .theme span::before { content: "\2600"; }
+}
+
+/* hero */
+.hero { padding: 3rem 0 1rem;
+  background: linear-gradient(180deg, var(--soft), var(--bg) 70%); }
+.hero h1 { font-size: clamp(1.9rem, 4.5vw, 3rem); margin: 0 0 1rem; max-width: 46rem; }
+.lead { font-size: 1.15rem; max-width: 48rem; color: var(--muted); }
+.actions { display: flex; gap: .75rem; flex-wrap: wrap; margin: 1.5rem 0 1rem; }
+.button { display: inline-block; padding: .6rem 1.1rem; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--bg); color: var(--fg);
+  text-decoration: none; font-weight: 600; }
+.button:hover { border-color: var(--accent); }
+.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.release { margin: 0 0 1.5rem; }
+.shot { margin: 0 0 1rem; }
+.shot img { display: block; border: 1px solid var(--line); border-radius: 8px;
+  box-shadow: 0 8px 28px var(--shadow); }
+.note { font-size: .92rem; }
+
+/* features */
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 1rem; }
+.card { border: 1px solid var(--line); border-radius: 8px; padding: 1rem 1.1rem;
+  background: var(--soft); display: flex; flex-direction: column; }
+.card h3 { margin: 0 0 .5rem; font-size: 1.08rem; }
+.card p { margin: 0 0 .75rem; flex: 1; color: var(--muted); }
+
+/* install tabs: without JavaScript every panel shows, one after the other */
+.tablist { display: none; }
+.js .tablist { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: -1px; }
+.tablist button { font: inherit; padding: .45rem .8rem; cursor: pointer; color: var(--fg);
+  background: var(--soft); border: 1px solid var(--line); border-radius: 6px 6px 0 0; }
+.tablist button[aria-selected="true"] { background: var(--bg); border-bottom-color: var(--bg);
+  font-weight: 700; color: var(--accent); }
+.panel { border: 1px solid var(--line); border-radius: 0 6px 6px 6px; padding: .25rem 1.1rem;
+  margin-bottom: 1rem; }
+.js .panel-title { display: none; }
+.panel[hidden] { display: none; }
+.code { position: relative; }
+.code pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px;
+  padding: .85rem 1rem; padding-right: 5.5rem; overflow-x: auto; margin: .75rem 0; }
+.copy { position: absolute; top: .45rem; right: .45rem; font: inherit; font-size: .85rem;
+  padding: .2rem .6rem; border-radius: 5px; cursor: pointer; color: var(--fg);
+  background: var(--bg); border: 1px solid var(--line); display: none; }
+.js .copy { display: block; }
+p code, li code { background: var(--soft); border-radius: 4px; padding: .1em .3em; }
+.more { font-size: .95rem; }
+.block-label { margin: .9rem 0 -.35rem; font-weight: 600; }
+
+/* footer */
+.bottom { margin-top: 4rem; padding: 1.5rem 0 2.5rem; border-top: 1px solid var(--line);
+  background: var(--soft); font-size: .95rem; }
+
+@media (max-width: 40rem) {
+  .top { position: static; }
+  nav { gap: .7rem; font-size: .95rem; }
+  .hero { padding-top: 1.75rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

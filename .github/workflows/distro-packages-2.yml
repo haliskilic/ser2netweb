@@ -9,9 +9,9 @@ name: Distribution packages (nixpkgs, Void, Gentoo, FreeBSD, MacPorts)
 # release's package (the ports tree is MacPorts' current one, as a user gets it).
 #
 # The job "recipes" checks every checksum against the tag's real tarball
-# (tools/bump_recipes_2.py --check) and hands the recipes on. Run by hand with a tag, it
-# moves them to that release first (tools/bump_recipes_2.py X.Y.Z), which tries a new
-# release before its bump is committed. docs/PACKAGING.md: the recipes, the local builds
+# (tools/release/bump_recipes_2.py --check) and hands the recipes on. Run by hand with a tag, it
+# moves them to that release first (tools/release/bump_recipes_2.py X.Y.Z), which tries a new
+# release before its bump is committed. docs/maintainers/PACKAGING.md: the recipes, the local builds
 # and how each one is submitted.
 #
 # Not a merge condition: a workflow of its own that no required check names; a distribution
@@ -24,8 +24,8 @@ on:
       - "packaging/gentoo/**"
       - "packaging/freebsd/**"
       - "packaging/macports/**"
-      - "tools/bump_recipes_2.py"
-      - "tests/test_distro_recipes_2.py"
+      - "tools/release/bump_recipes_2.py"
+      - "tests/packaging/test_distro_recipes_2.py"
       - ".github/workflows/distro-packages-2.yml"
   workflow_dispatch:
     inputs:
@@ -64,17 +64,17 @@ jobs:
               echo "::error::the tag is vX.Y.Z, not $TAG"; exit 1
             fi
             version=${TAG#v}
-            python3 tools/bump_recipes_2.py "$version"
+            python3 tools/release/bump_recipes_2.py "$version"
           else
             version=$(sed -n 's/^  version = "\(.*\)";$/\1/p' packaging/nix/package.nix)
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: The recipes agree with each other and with pyproject.toml
-        run: python3 tests/test_distro_recipes_2.py
+        run: python3 tests/packaging/test_distro_recipes_2.py
       - name: Every checksum against the tag's tarball
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: python3 tools/bump_recipes_2.py "$VERSION" --check
+        run: python3 tools/release/bump_recipes_2.py "$VERSION" --check
       - name: A release newer than the recipes'
         if: github.event_name == 'schedule'
         env:
@@ -84,7 +84,7 @@ jobs:
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           if [ "$latest" != "v$VERSION" ]; then
             echo "::warning::the recipes build v$VERSION, the newest release is $latest:" \
-              "python3 tools/bump_recipes_2.py ${latest#v}"
+              "python3 tools/release/bump_recipes_2.py ${latest#v}"
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -324,7 +324,8 @@ jobs:
               /devel/py-Jinja2/ /textproc/py-markupsafe/ /sysutils/py-psutil/ \
               /devel/py-setuptools/ /devel/py-wheel/ /devel/py-build/ /devel/py-installer/ \
               /net/py-ldap3/ /net/py-paho-mqtt/ /security/py-authlib/ \
-              /security/py-cryptography/ > .git/info/sparse-checkout
+              /security/py-cryptography/ /security/py-asyncssh/ /security/py-bcrypt/ \
+              /net/py-smbprotocol/ > .git/info/sparse-checkout
             git fetch -q --depth 1 --filter=blob:none \
               https://github.com/freebsd/freebsd-ports.git "$PORTS_COMMIT"
             git checkout -q FETCH_HEAD

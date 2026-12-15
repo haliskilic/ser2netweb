@@ -1,6 +1,6 @@
 # ser2netweb for Fedora and EPEL, kept in packaging/fedora/ of
 # https://github.com/haliskilic/ser2netweb (CI builds it in Fedora and AlmaLinux containers:
-# .github/workflows/distro-packages.yml; tools/bump_recipes.py moves it to a release).
+# .github/workflows/distro-packages.yml; tools/release/bump_recipes.py moves it to a release).
 
 # the browser libraries in ser2netweb/web/static/ (vendor/npm/package.json); their npm
 # releases are the sources below, for the SRPM (the static files are those releases' own)
@@ -41,6 +41,9 @@ Recommends:     python3dist(paho-mqtt) >= 1.6.1
 Recommends:     python3dist(ldap3) >= 2.9.1
 Recommends:     python3dist(authlib) >= 1.4.0
 Recommends:     python3dist(cryptography) >= 43.0.0
+Recommends:     python3dist(asyncssh) >= 2.20.0
+Recommends:     python3dist(bcrypt) >= 4.2.0
+Recommends:     python3dist(smbprotocol) >= 1.9.0
 
 Provides:       bundled(js-htmx) = %{htmx_version}
 Provides:       bundled(js-xterm) = %{xterm_version}
@@ -77,7 +80,7 @@ sed -i -e 's|"setuptools>=77"|"setuptools"|' \
 # ser2netweb names in --about, its service's data directory (the default without
 # --data-dir) and how an optional package is installed, for the hint about a missing one
 cat >ser2netweb/distro.json <<'EOF'
-{"distribution": "%{?fedora:Fedora}%{?rhel:EPEL}", "data_dir": "%{_sharedstatedir}/ser2netweb", "optional": "sudo dnf install python3-{dist}"}
+{"distribution": "%{?fedora:Fedora}%{?rhel:EPEL}", "data_dir": "%{_sharedstatedir}/ser2netweb", "optional": {"paho-mqtt": "sudo dnf install python3-paho-mqtt", "ldap3": "sudo dnf install python3-ldap3", "authlib": "sudo dnf install python3-authlib", "cryptography": "sudo dnf install python3-cryptography", "asyncssh": "sudo dnf install python3-asyncssh python3-bcrypt", "smbprotocol": "sudo dnf install python3-smbprotocol"}}
 EOF
 
 %generate_buildrequires
@@ -92,7 +95,7 @@ EOF
 # the .dist-info's licenses/ folder, where the web UI's /licenses page reads them
 licenses=%{buildroot}%{python3_sitelib}/ser2netweb-%{version}.dist-info/licenses
 install -Dpm 0644 -t $licenses LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
-install -Dpm 0644 -t $licenses/tools/licenses/npm tools/licenses/npm/*.txt
+install -Dpm 0644 -t $licenses/packaging/assets/licenses/npm packaging/assets/licenses/npm/*.txt
 %endif
 %pyproject_save_files -l ser2netweb
 install -Dpm 0644 %{SOURCE1} %{buildroot}%{_unitdir}/ser2netweb.service
@@ -104,44 +107,44 @@ install -dm 0700 %{buildroot}%{_sharedstatedir}/ser2netweb
 %pyproject_check_import
 # the tests that start no server and open no network socket (each a script)
 for t in \
-    test_access_policy.py \
-    test_clock_check.py \
-    test_cluster_peer_save.py \
-    test_config_types.py \
-    test_config_validation.py \
-    test_console_log.py \
-    test_dependency_internals.py \
-    test_env_bind.py \
-    test_explain.py \
-    test_kept_names.py \
-    test_live_table.py \
-    test_log_maintenance.py \
-    test_log_read.py \
-    test_log_rotation.py \
-    test_login_throttle.py \
-    test_mapping_form_roundtrip.py \
-    test_mixed_version_edit.py \
-    test_modbus_frame.py \
-    test_modbus_write.py \
-    test_password_hashing.py \
-    test_protocol_commands.py \
-    test_public_url.py \
-    test_retention.py \
-    test_rfc2217_readonly.py \
-    test_rfc2217_settings.py \
-    test_secure_cookies.py \
-    test_ser2net_import.py \
-    test_serial_compat.py \
-    test_serial_mqtt.py \
-    test_sparkplug.py \
-    test_sparkplug_node.py \
-    test_starlette_compat.py \
-    test_text_fold.py \
-    test_time_stamps.py \
-    test_traffic_counters.py \
-    test_trusted_proxies.py \
-    test_ui_contrast.py \
-    test_ui_markup.py \
+    cluster/test_cluster_peer_save.py \
+    cluster/test_mixed_version_edit.py \
+    config/test_config_types.py \
+    config/test_config_validation.py \
+    config/test_env_bind.py \
+    config/test_kept_names.py \
+    config/test_ser2net_import.py \
+    modbus/test_modbus_frame.py \
+    modbus/test_modbus_write.py \
+    mqtt/test_serial_mqtt.py \
+    mqtt/test_sparkplug.py \
+    mqtt/test_sparkplug_node.py \
+    ops/test_clock_check.py \
+    ops/test_console_log.py \
+    ops/test_explain.py \
+    ops/test_log_maintenance.py \
+    ops/test_log_read.py \
+    ops/test_log_rotation.py \
+    ops/test_retention.py \
+    ops/test_time_stamps.py \
+    packaging/test_dependency_internals.py \
+    serial/test_access_policy.py \
+    serial/test_protocol_commands.py \
+    serial/test_rfc2217_readonly.py \
+    serial/test_rfc2217_settings.py \
+    serial/test_serial_compat.py \
+    serial/test_traffic_counters.py \
+    web/test_live_table.py \
+    web/test_login_throttle.py \
+    web/test_mapping_form_roundtrip.py \
+    web/test_password_hashing.py \
+    web/test_public_url.py \
+    web/test_secure_cookies.py \
+    web/test_starlette_compat.py \
+    web/test_text_fold.py \
+    web/test_trusted_proxies.py \
+    web/test_ui_contrast.py \
+    web/test_ui_markup.py \
     ; do
     PYTHONDONTWRITEBYTECODE=1 %{python3} tests/$t
 done

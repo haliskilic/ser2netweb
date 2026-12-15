@@ -14,34 +14,34 @@ WORKDIR /app
 
 # Install dependencies first for better layer caching. We install straight from
 # PyPI (the bundled vendor/wheels offline path is for air-gapped hosts, not the
-# image build), so the app runs with --no-bootstrap. requirements-lock.txt holds the
+# image build), so the app runs with --no-bootstrap. requirements/lock.txt holds the
 # pins of requirements.txt and of the optional feature packages (MQTT / LDAP / OIDC, the
 # CAN buses' python-can and cantools, the archive destinations' asyncssh, bcrypt and
-# smbprotocol: requirements-optional.txt), so those work in the container out of the box
+# smbprotocol: requirements/optional.txt), so those work in the container out of the box
 # (a CAN bus needs the host's network: docs/DOCKER.md), each with
 # the sha256 of its files: pip refuses any other file and any unlocked dependency.
 # linux/arm/v7 (32-bit ARM): PyPI has no wheel of psutil and cffi (cryptography's) for it,
 # so those two are built from their source releases, hash-checked by the same lock, with
-# setuptools from requirements-build.txt (hash-checked too) and a compiler that is removed
+# setuptools from requirements/build.txt (hash-checked too) and a compiler that is removed
 # again in the same layer; every other package is its locked wheel, as on amd64 / arm64.
 ARG TARGETARCH
-COPY requirements-lock.txt requirements-build.txt ./
+COPY requirements/lock.txt requirements/build.txt ./requirements/
 RUN set -e; \
     if [ "$TARGETARCH" = arm ]; then \
         apt-get update; \
         apt-get install -y --no-install-recommends gcc libc6-dev libffi-dev pkg-config; \
-        sed -n '/^setuptools==/,/[^\\]$/p' requirements-build.txt > /tmp/setuptools.txt; \
+        sed -n '/^setuptools==/,/[^\\]$/p' requirements/build.txt > /tmp/setuptools.txt; \
         pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/setuptools.txt; \
         pip install --no-cache-dir --require-hashes --only-binary=:all: \
-            --no-binary=cffi,psutil --no-build-isolation -r requirements-lock.txt; \
+            --no-binary=cffi,psutil --no-build-isolation -r requirements/lock.txt; \
         pip uninstall -y setuptools; \
         apt-get purge -y --auto-remove gcc libc6-dev libffi-dev pkg-config; \
         rm -rf /var/lib/apt/lists/* /tmp/setuptools.txt; \
     else \
-        pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements-lock.txt; \
+        pip install --no-cache-dir --require-hashes --only-binary=:all: -r requirements/lock.txt; \
     fi
 
-# ser2netweb runs as this unprivileged account (tools/docker-entrypoint.sh drops to it;
+# ser2netweb runs as this unprivileged account (packaging/docker/docker-entrypoint.sh drops to it;
 # it also takes over a /data volume that an older, root-running image wrote). /data is
 # private from the start, so a new volume is that also with a folder mounted inside it
 # (ser2netweb locks only a data directory that holds nothing but its own files). Up to 2.9.x
@@ -57,7 +57,7 @@ COPY . .
 # /app, so it would otherwise compile every module in memory at each start. checked-hash
 # .pyc files stay valid whatever timestamps the layers keep, and are checked against the
 # source, so sources mounted over /app/ser2netweb are still used.
-RUN chmod 0755 /app/tools/docker-entrypoint.sh \
+RUN chmod 0755 /app/packaging/docker/docker-entrypoint.sh \
  && python -m compileall -q -j0 --invalidation-mode checked-hash /app/ser2netweb
 
 # Config + logs live on a volume so they survive container recreation.
@@ -77,4 +77,4 @@ ENV SER2NET_BIND_IP=0.0.0.0 \
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["python", "/app/ser2netweb.py", "--no-bootstrap", "--data-dir", "/data", "--healthcheck"]
 
-ENTRYPOINT ["/app/tools/docker-entrypoint.sh"]
+ENTRYPOINT ["/app/packaging/docker/docker-entrypoint.sh"]

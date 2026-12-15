@@ -29,7 +29,9 @@ pyserial-asyncio-fast is not packaged in Debian: ser2netweb then uses its
 built-in copy of that library's serial transport (the start-up log and
 "ser2netweb --about" say so). The recommended packages add MQTT publishing
 (python3-paho-mqtt), LDAP sign-in (python3-ldap3), OpenID Connect sign-in
-(python3-authlib) and self-signed certificates (python3-cryptography); each
-feature says in the UI what is missing without its package.
+(python3-authlib), self-signed certificates (python3-cryptography) and SFTP
+archive destinations (python3-asyncssh, python3-bcrypt); smbprotocol for SMB
+archive destinations is not packaged in Debian. Each feature says in the UI
+what is missing without its package.
 
  -- Halis KILIÇ <mail@haliskilic.com.tr>  Fri, 13 Nov 2026 12:00:00 +0000

@@ -62,6 +62,7 @@ Standard library only (python-can for BLF, imported only then).
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import datetime
 import io
@@ -76,6 +77,7 @@ import time
 import zlib
 from typing import IO, Any, Callable, Iterable, Iterator, NamedTuple, Optional, cast
 
+from ..i18n import _
 from . import records as R
 from .modbus import ModbusDecoder
 from .records import Event
@@ -155,8 +157,8 @@ def check(fmt: str, kind: str) -> ExportFormat:
         try:
             import can  # noqa: F401
         except ImportError:
-            raise FormatUnavailable("BLF files are written through python-can, which is not "
-                                    "installed: pip install python-can") from None
+            raise FormatUnavailable(_("BLF files are written through python-can, which is not "
+                                      "installed: pip install python-can")) from None
     return info
 
 
@@ -879,17 +881,26 @@ class _QueueWriter(io.RawIOBase):
         if self.cancelled.is_set():
             raise OSError("the download was cancelled")
         data = bytes(b)
-        while True:
-            try:
-                self.q.put(data, timeout=0.5)
-                return len(data)
-            except queue.Full:
-                if self.cancelled.is_set():
-                    raise OSError("the download was cancelled") from None
+        try:
+            self.q.put_nowait(data)
+            return len(data)
+        except queue.Full:
+            pass
+        from . import budget
+        with budget.suspend():
+            while True:
+                try:
+                    self.q.put(data, timeout=0.5)
+                    return len(data)
+                except queue.Full:
+                    if self.cancelled.is_set():
+                        raise OSError("the download was cancelled") from None
 
 
-def _raw(line: _Line, start, end, head: Optional[dict[str, Any]]) -> Iterator[bytes]:
-    from .reader import write_archive
+def _raw(line: _Line, start, end, head: Optional[dict[str, Any]],
+         budget_kind: str = "") -> Iterator[bytes]:
+    from . import budget
+    from .reader import Cancelled, write_archive
     folder = getattr(getattr(line.reader, "_src", None), "folder", None)
     if folder is None:
         raise ValueError("a raw archive is made of a line's folder (this is an archive "
@@ -899,8 +910,13 @@ def _raw(line: _Line, start, end, head: Optional[dict[str, Any]]) -> Iterator[by
     failure: list[BaseException] = []
 
     def work() -> None:
+        cm = budget.slot(budget_kind, out.cancelled) if budget_kind else contextlib.nullcontext()
         try:
-            write_archive(folder, cast(IO[bytes], out), start, end, head, strict=True)
+            with cm:
+                write_archive(folder, cast(IO[bytes], out), start, end, head, strict=True,
+                              cancel=out.cancelled)
+        except Cancelled:
+            pass
         except BaseException as e:  # (handed to the reader of the queue)
             failure.append(e)
         finally:
@@ -950,12 +966,16 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
     them (one pass: each once it ended, those still open last; only the open ones held).
     A block of a segment being written that can't be read (its sessions would be missing)
     raises ExportError, so does `cancel` once set."""
+    from .budget import tick
     from .reader import Cancelled
     from .records import FormatError
     for info in reader.segments():
         if info.closed:   # (a closed segment's sessions are in its footer's index)
             continue
         for ref in info.blocks:
+            if cancel is not None and cancel.is_set():
+                raise ExportError("the session list was cancelled")
+            tick()
             try:
                 reader._records(info, ref)
             except (OSError, FormatError) as e:
@@ -1039,9 +1059,9 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
         from .. import storage
         storage.check_space(line.tmp_dir)   # (LowSpace: refused before the first byte)
     if fmt == "blf" and records_in(reader, start, end) > BLF_RECORDS_MAX:
-        raise ValueError(f"a BLF file of this range would be made whole before it is sent: "
-                         f"choose a range of at most {BLF_RECORDS_MAX} records, or take "
-                         "candump or ASC, which are sent as they are made")
+        raise ValueError(_("a BLF file of this range would be made whole before it is sent: "
+                           "choose a range of at most {0} records, or take candump or ASC, "
+                           "which are sent as they are made").format(BLF_RECORDS_MAX))
     makers: dict[str, Callable[[], Iterator[bytes]]] = {
         "text": lambda: _chunks(_text(line, start, end, flt)),
         "csv": lambda: _chunks(_csv(line, start, end, flt)),
@@ -1053,7 +1073,8 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
         "asc": lambda: _chunks(_can_encoded(line, "asc", start, end, flt)),
         "trc": lambda: _chunks(_can_encoded(line, "trc", start, end, flt)),
         "blf": lambda: _blf(line, start, end, flt),
-        "raw": lambda: _raw(line, start, end, opts.get("head")),
+        "raw": lambda: _raw(line, start, end, opts.get("head"),
+                            str(opts.get("budget_kind") or "")),
         "sessions-csv": lambda: _chunks(_sessions_csv(line, start, end)),
         "sessions-json": lambda: _chunks(_sessions_json(line, start, end)),
     }

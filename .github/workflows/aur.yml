@@ -29,7 +29,7 @@ on:
   pull_request:
     paths:
       - packaging/aur/**
-      - tools/build_packages.py
+      - tools/build/build_packages.py
       - tests/aur_smoke.sh
       - .github/workflows/aur.yml
 

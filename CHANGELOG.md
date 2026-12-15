@@ -6,6 +6,92 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.6.1] — 2026-12-15
+### Added
+- **Project website and documentation site** (#220). Bilingual landing page (English and
+  Turkish) and searchable MkDocs Material documentation at
+  `https://haliskilic.github.io/ser2netweb/`, published together with the signed APT and
+  DNF / zypper package repositories. Documentation-only updates on `main` mirror and verify
+  the live signed repositories without re-signing or replacing them.
+- **Content alerts in the traffic history** (#227). Each match of a mapping's content rule
+  is now also a `content-match` event in the line's history, at the time of the traffic it
+  matched: the rule, its place, the kind of match and the direction, no excerpt (viewers see
+  line events). At most 10 per rule in 10 s of traffic (what a rule had more is recorded
+  as `held back` when its 10 s are over) and 60 a minute per line; a rule switched off is a
+  `content-rule-off` event. They are in the History tab, its filters and every download.
+- **An allow list for folder archive destinations** (#228). `history.archive.allowed_folders`
+  in `config.json`, or `SER2NETWEB_ARCHIVE_FOLDERS` (folders separated by `:`, on Windows
+  `;`; it wins when set), names the folders a folder destination may write into, and what
+  is inside them. Paths are compared resolved (symbolic links, junctions, `..`, letter case
+  on Windows, `\\?\` and UNC paths). Neither the web UI nor the REST API changes it; a
+  destination outside it is refused when it is saved or tested, and a round of one that a
+  change of the list left outside fails, each with the reason. Without it any folder is
+  taken, as in 3.6.0.
+
+### Changed
+- **Repository layout and shorter READMEs** (#209). Tool settings (`ruff`, `mypy`,
+  `coverage`) live in `pyproject.toml`; requirements files sit in `requirements/` (keeping
+  `requirements.txt` at the root); standalone, systemd, Docker and Linux packaging assets
+  live under `packaging/`; helper scripts are split into `tools/build/`, `tools/release/`
+  and `tools/dev/`; maintainer guides sit in `docs/maintainers/`; tests are grouped by area
+  under `tests/`. The English and Turkish READMEs are shorter with a screenshot gallery and
+  a bilingual documentation index (`docs/README.md`).
+- **SFTP and SMB archive extras in Homebrew and distribution recipes** (#229). The Homebrew
+  formula now includes pure-Python `asyncssh` (SFTP with passwords, unencrypted OpenSSH keys
+  and PEM/PKCS#8 keys) and `smbprotocol` + `pyspnego` (SMB), leaving out `bcrypt`
+  (passphrase-protected OpenSSH keys: building its Rust extension from PyPI's sdist needs
+  Rust and build-time network access). The distribution recipes (`debian`, `fedora`,
+  `opensuse`, `arch`, `alpine`, `nix`, `gentoo`, `freebsd`, `macports`, `conda-forge`) offer
+  `asyncssh`, `bcrypt` and `smbprotocol` where packaged and omit unavailable ones from
+  `distro.json` so missing-package hints say accurately when a distribution has no package.
+
+### Fixed
+- **Heavy traffic-history work no longer slows the bridges and the web UI** (#226). Downloads,
+  searches and other reads, archive files, other nodes' calls and replays share one CPU
+  budget: one of them at a time where Python has the GIL, every running call with an equal
+  share (no kind starved), an archive file for a destination about to lose records
+  (`archive_behind`) before all of them, and each gives way while the event loop is late. In
+  the tests' combined load (12 recording lines, archive rounds, downloads, searches, cluster
+  reads and a replay at once) `/healthz` answered in a median of about 50 ms (at most about
+  80 ms) instead of 210–230 ms (at most 500–550 ms), the bridges kept up with their clients
+  again, and searches, cluster reads and the replay got two to four times more done while
+  at-risk archive rounds moved nearly twice as much data with fewer dropped records.
+- **The History tab answers in the page's language** (#225). Its refusals (busy, a filter
+  that is not one, a BLF range too long or BLF without python-can, the traffic for
+  operators and admins only, another node's errors) came in English in the Turkish UI, as
+  did BLF without python-can when an archive destination is saved, and an events page refused
+  as busy said "That did not work (HTTP 429)"; the download formats in the History tab and
+  in the archive destinations' form are titled in it too. The REST API stays English.
+- **A history the system can't delete says what failed** (#225): the 409 of
+  `DELETE /api/v1/history/{key}` (and the History tab's *Delete*) no longer carries the
+  system's error text with the file's path; the log has it.
+- **A replay ended by the history says why** (#225): "history trimmed / cleared / deleted"
+  are said in words in the replay list and named in the OpenAPI description of `why`, with
+  the other reasons it left out.
+- **OpenAPI** (#225): the history download lists its 501; the other nodes' history calls
+  (`/history/nodes/{node}/{key}/...`) list their query parameters and their 413, 501 and 502
+  answers (new responses `ReplyTooLarge`, `Unavailable`, `BadGateway`).
+- **`ser2netweb --help` names the `history verify`, `history export` and `backup decrypt`
+  commands** (#225), each with its own `--help`.
+- **The Bootloader page names the mappings** whose default environment a profile is
+  ("default of PLC-1", not the mapping's id) (#225); the profile's REST answer has
+  `used_by_names` next to `used_by`.
+- **An archive destination's count of records dropped before it got them survives a
+  restart** (#225): it is kept, with up to which record of each line it went, in
+  `data/history/archive-missed.json`, so a restart neither counts nor says (log,
+  *archive_behind*) the same records again. Its warning on the archive page stays until an
+  admin presses *Acknowledge* (audited as `archive_missed_ack`; `POST
+  /api/v1/history/archive/{id}/acknowledge`, an admin's web session only, as the other
+  changes); the count stays in the status (`missed`, new `missed_acknowledged`) and the
+  metric, and the next drop shows the warning again.
+- **Hardening from code scanning** (#225): the bootloader guide link takes only a web page
+  (http:// or https://, or this site's own path) as the browser reads it, nothing with a
+  control character; the History tab's download address is built on this site with every
+  value encoded; a replay's free-port probe binds the loopback, not every address; the test
+  FTPS/WebDAV servers require TLS 1.2 or later.
+- **Tests:** `tests/updates/test_update_follow.py` waits for the adopted update's line instead of
+  sleeping (a race on Python 3.15) (#225).
+
 ## [3.6.0] — 2026-12-14
 **Traffic history.** Every mapping and CAN bus now keeps a circular history of who connected,
 when and from where, what went to the device and what came back, and what happened on the
@@ -2259,7 +2345,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.6.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.6.1...HEAD
+[3.6.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.1
 [3.6.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.0
 [3.5.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.5.0
 [3.4.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.4.1
