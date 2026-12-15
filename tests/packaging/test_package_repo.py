@@ -327,8 +327,8 @@ def test_mirror():
     """mirror: the tree GitHub Pages serves, every file its metadata names, verified; a
     missing file, a changed one, a bad signature, another key or a path out of the tree
     is refused (served here from a folder instead of https://)."""
-    if not (shutil.which("gpg") and shutil.which("gpgv")):
-        print("SKIP (part): mirror's test signs a small tree with gpg")
+    if not (shutil.which("gpg") and shutil.which("gpgv")) or os.name == "nt":
+        print("SKIP (part): mirror's test signs a small tree with gpg (POSIX only)")
         return
     import urllib.error
     saved = pr.download, pr.check_rpms

@@ -1433,7 +1433,7 @@ def test_history_record():
         sync_rec(m_ev)
         sync_rec(m_ev)
         sync_rec(m_ev)
-        time.sleep(0.06)
+        time.sleep(0.15)
         sync_rec(m_ev)
         assert any(d.get("held") == 2 and d.get("why") == "held back" for _, _, d in seen), seen
         # AppState hands every match to the traffic history

@@ -63,6 +63,9 @@ URGENT_LOOK_S = 0.25  # whether work is urgent is asked again so often (urgent= 
 STALL_S = 0.5         # a holder without a tick() for so long: still (the waiters go on)
 LINGER_S = 1.0        # the beat goes on so long after the last work held a place
 CANCEL_LOOK_S = 0.25  # a waiter with a cancel flag looks at it so often
+# perf_counter() is monotonic and sub-microsecond on Windows Python 3.10-3.12, where
+# time.monotonic() has a 15.625 ms tick (larger than PAUSE_S, BEAT_S, LATE_S and short turns)
+_clock = time.perf_counter
 
 
 class Flag(Protocol):
@@ -139,19 +142,19 @@ class Budget:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 return
-        self._busy_at = time.monotonic()
+        self._busy_at = _clock()
         if self._loop is not loop:
             self._loop, self._beating = loop, False
         if not self._beating:
             self._beating = True
             with self._beat:
-                self._beat_at = time.monotonic()
+                self._beat_at = _clock()
             loop.call_soon(self._tick_loop, loop)
 
     def _tick_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         if self._loop is not loop:
             return
-        now = time.monotonic()
+        now = _clock()
         with self._beat:
             self._beat_at = now
             self._beat.notify_all()
@@ -176,7 +179,7 @@ class Budget:
         with self._beat:
             self.yields += 1
             while self._beat_at <= now:
-                left = deadline - time.monotonic()
+                left = deadline - _clock()
                 if left <= 0:
                     break
                 self._beat.wait(left)
@@ -238,7 +241,7 @@ class Budget:
         """A place (blocking); False when `cancel` was set first."""
         if cancel is not None and cancel.is_set():
             return False
-        t0 = time.monotonic()
+        t0 = _clock()
         with self._lock:
             if not self._holding.get(kind) and kind not in self._queues \
                     and not any(w.kind == kind for w in self._urgent):
@@ -266,9 +269,9 @@ class Budget:
                 break   # (handed its place just now: it keeps it)
             with self._lock:
                 if not w.granted:
-                    self._reclaim_stalled(time.monotonic())
+                    self._reclaim_stalled(_clock())
         with self._lock:
-            self._note(kind, time.monotonic() - t0)
+            self._note(kind, _clock() - t0)
         return True
 
     def _reclaim_stalled(self, now: float) -> None:
@@ -291,13 +294,13 @@ class Budget:
     def _hold(self, kind: str, urgent: bool = False,
               ask: Optional[Callable[[], bool]] = None,
               cancel: Optional[Flag] = None) -> "_Held":
-        held = self._local.held = _Held(kind, time.monotonic(), urgent, ask, cancel)
+        held = self._local.held = _Held(kind, _clock(), urgent, ask, cancel)
         with self._lock:
             self._holders.add(held)
         return held
 
     def _release(self, held: "_Held") -> None:
-        now = time.monotonic()
+        now = _clock()
         with self._lock:
             self._holders.discard(held)
             if not held.stalled:
@@ -386,7 +389,7 @@ class Budget:
         held: Optional[_Held] = getattr(self._local, "held", None)
         if held is None:
             return
-        now = time.monotonic()
+        now = _clock()
         with self._lock:
             held.last = now
             need_reacquire = False
@@ -419,7 +422,7 @@ class Budget:
         if now >= held.look and self._late(now, URGENT_LATE_S if held.urgent else LATE_S):
             before = now
             self._defer(now)
-            now = time.monotonic()
+            now = _clock()
             held.since += max(0.0, now - before)   # (waiting on the loop is not CPU time)
             with self._lock:
                 held.last = now

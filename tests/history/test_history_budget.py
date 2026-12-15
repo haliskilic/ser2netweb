@@ -17,7 +17,7 @@ Checked:
     S2N_BUDGET_LAG_MAX, default 0.1 s; measured 0.37 s / 0.75 s without the budget on the
     server; a run prints both here, without and with), and every kind gets work done.
 
-Run: python3 tests/test_history_budget.py
+Run: python3 tests/history/test_history_budget.py
 """
 from __future__ import annotations
 
@@ -266,10 +266,10 @@ def test_per_call_and_urgent():
         while not stop.is_set():
             with b.slot(kind):
                 for _ in range(20):
-                    t0 = time.monotonic()   # (the work's own time, not a wait in tick())
+                    t0 = time.perf_counter()   # (the work's own time, not a wait in tick())
                     sum(range(3000))
                     with lock:
-                        held[kind] += time.monotonic() - t0
+                        held[kind] += time.perf_counter() - t0
                     b.tick()
     threads = [threading.Thread(target=spin, args=("export",)) for _ in range(3)] + \
         [threading.Thread(target=spin, args=("replay",))]
@@ -403,7 +403,7 @@ def test_loop_first():
     class StuckLoop:   # (running, but it never runs a callback again)
         def is_running(self):
             return True
-    b._loop, b._beating, b._beat_at = StuckLoop(), True, time.monotonic() - 1.0
+    b._loop, b._beating, b._beat_at = StuckLoop(), True, B._clock() - 1.0
     cpu0, t0 = time.process_time(), time.monotonic()
     with b.slot("export"):
         end = t0 + 0.5
