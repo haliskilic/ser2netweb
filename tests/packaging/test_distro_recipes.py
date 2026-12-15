@@ -167,8 +167,8 @@ def pyproject():
             for text in reqs:
                 name, floor, _m, sub = _requirement(text)
                 extras[name] = floor
-                if sub == "bcrypt":
-                    extras["bcrypt"] = _min_pin("bcrypt")
+                for sub_extra in (s.strip().lower() for s in sub.split(",") if s.strip()):
+                    extras[sub_extra] = _min_pin(sub_extra)
     return runtime, extras
 
 

@@ -129,8 +129,8 @@ def test_dependencies():
             for req in reqs_:
                 name, floor, _m, sub = _requirement(req)
                 extras[name] = f">={floor}"
-                if sub == "bcrypt":
-                    extras["bcrypt"] = f">={_min_pin('bcrypt')}"
+                for sub_extra in (s.strip().lower() for s in sub.split(",") if s.strip()):
+                    extras[sub_extra] = f">={_min_pin(sub_extra)}"
     assert specs(section("run_constraints", reqs, "  ")) == extras
     host = specs(section("host", reqs, "  "))
     (backend,) = project["build-system"]["requires"]

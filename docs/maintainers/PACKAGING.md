@@ -37,11 +37,11 @@ packages it with the rest, and the check step's tests see it too):
   NixOS);
 - `optional`: how the distribution installs an optional package, for the hint about a missing
   one: a command with `{dist}` (the PyPI name: `paho-mqtt`, `ldap3`, `authlib`,
-  `cryptography`) or `{extra}` (`mqtt`, `ldap`, `oidc`, `tls`), or an object with a command per
-  PyPI name, where a name left out means the distribution has no package of it. The CAN
-  buses' `python-can` and `cantools` are left out of every recipe here (a SocketCAN adapter
-  needs neither): their hint says the package doesn't bring them, unless the object names a
-  command for one.
+  `cryptography`, `asyncssh`, `smbprotocol`) or `{extra}` (`mqtt`, `ldap`, `oidc`, `tls`,
+  `sftp`, `smb`), or an object with a command per PyPI name, where a name left out means the
+  distribution has no package of it. The CAN buses' `python-can` and `cantools` are left out
+  of every recipe here (a SocketCAN adapter needs neither): their hint says the package
+  doesn't bring them, unless the object names a command for one.
 
 Without the file (a package of another recipe, or one that can't be read) ser2netweb keeps
 pip's layout. A marker in the package was chosen over the `.dist-info`'s `INSTALLER`: not
@@ -172,7 +172,7 @@ release files run:
 
 ## The distributions' versions
 
-Looked up on 2026-11-13 in the distributions' package indexes (Debian's madison and
+Looked up on 2026-11-13 (and `asyncssh` / `bcrypt` / `smbprotocol` on 2026-12-15) in the distributions' package indexes (Debian's madison and
 sources.debian.org, Launchpad, Fedora's mdapi, CentOS Stream's repositories for RHEL,
 openSUSE's download server, archlinux.org, nixpkgs' `nixos-unstable` branch,
 pkgs.alpinelinux.org, the FreeBSD ports tree, anaconda.org for conda-forge). The version is
@@ -206,13 +206,13 @@ floor; †: from RHEL's own repositories (CentOS Stream), as EPEL doesn't carry 
 | | anyio | click | idna | typing_extensions | exceptiongroup | taskgroup | paho-mqtt | ldap3 | authlib | cryptography | asyncssh | bcrypt | smbprotocol |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | **floor** (pyproject.toml) | 4.8.0 ¹ | 8.1.7 ¹ | 3.7 ¹ | 4.9.0 ¹ | 1.2.0 (3.10) | 0.2.2 (3.10) | 1.6.1 | 2.9.1 | 1.4.0 | 43.0.0 | 2.20.0 | 4.2.0 ¹ | 1.9.0 |
-| **pinned** (Python 3.12) | 4.16.0 | 8.5.1 | 3.21 | 4.16.0 | 1.3.1 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.11 | 51.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
+| **pinned** (Python 3.12) | 4.16.0 | 8.5.1 | 3.21 | 4.16.0 | 1.3.2 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.11 | 51.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
 | Debian 13 trixie (stable) | 4.8.0 | 8.1.8 | 3.10 | 4.13.2 | 1.2.2 | not needed ² | 2.1.0 | 2.9.1 | 1.6.0 | 43.0.0 | 2.20.0 | 4.2.0 | **missing** |
 | Debian testing (forky) | 4.15.1 | 8.3.3 | 3.20 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 49.0.0 | 2.24.0 | 5.0.0 | **missing** |
 | Ubuntu 24.04 LTS | 4.2.0 ✗ | 8.1.6 ✗ | 3.6 ✗ | 4.10.0 | 1.2.0 | not needed ² | 1.6.1 | 2.9.1 | 1.3.0 ✗ | 41.0.7 ✗ | **missing** | 3.2.2 ✗ | **missing** |
 | Ubuntu 26.04 LTS | 4.11.0 | 8.1.8 | 3.11 | 4.15.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.6.7 | 46.0.5 | 2.21.1 | 5.0.0 | **missing** |
 | Ubuntu 26.10 | 4.15.1 | 8.3.3 | 3.18 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.7.2 | 49.0.0 | 2.23.0 | 5.0.0 | **missing** |
-| Fedora 43 | 4.13.0 | 8.1.7 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.4.0 | 46.0.7 | 2.24.0 | 4.3.0 | 1.15.0 |
+| Fedora 43 | 4.13.0 | 8.1.7 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.4.0 | 46.0.7 | 2.23.1 | 4.3.0 | 1.15.0 |
 | Fedora 44 | 4.13.0 | 8.3.1 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.0 | 2.24.0 | 4.3.0 | 1.15.0 |
 | Fedora 45 | 4.15.1 | 8.4.2 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.0 | 2.24.2 | 4.3.0 | 1.15.0 |
 | Fedora rawhide | 4.15.1 | 8.4.2 | 3.20 | 4.16.0 | 1.3.0 | not needed ² | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.0 | 2.24.2 | 4.3.0 | 1.15.0 |
@@ -221,7 +221,7 @@ floor; †: from RHEL's own repositories (CentOS Stream), as EPEL doesn't carry 
 | openSUSE Tumbleweed | 4.15.1 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 50.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
 | Arch Linux | 4.16.0 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 1.6.1 | 2.9.1 | 1.9.3 | 50.0.2 | 2.24.2 | 5.1.0 | 1.17.0 |
 | nixpkgs unstable | 4.15.1 | 8.4.2 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 50.0.2 | 2.24.1 | 5.0.0 | 1.17.0 |
-| Alpine edge | 4.16.0 | 8.4.2 | 3.20 | 4.16.0 | not needed ² | not needed ² | 1.6.1 | 2.9.1 | 1.6.11 | 50.0.0 | 2.24.1 | 5.0.0 | **missing** |
+| Alpine edge | 4.16.0 | 8.4.2 | 3.20 | 4.16.0 | not needed ² | not needed ² | 1.6.1 | 2.9.1 | 1.6.11 | 50.0.0 | 2.24.1 | 5.1.0 | **missing** |
 | FreeBSD ports | 4.16.0 | 8.5.0 | 3.20 | 4.16.0 | 1.3.1 | 0.2.2 | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.2 | 2.24.2 | 5.1.0 | 1.17.0 |
 | conda-forge | 4.16.0 | 8.5.1 | 3.19 | 4.16.0 | 1.3.1 | 0.2.2 | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.2 | 2.24.1 | 5.1.0 | 1.17.0 |
 

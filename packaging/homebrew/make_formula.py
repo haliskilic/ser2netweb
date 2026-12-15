@@ -8,7 +8,7 @@
 A Python virtualenv formula: the release tag's source tarball from GitHub (the formula's url,
 with its sha256), python@PYTHON, and a resource block for every package ser2netweb needs on
 macOS and Linux with that Python: the pins of the tag's requirements.txt and
-requirements-optional.txt whose markers hold there (MQTT, LDAP, OIDC and certificates work as
+requirements/optional.txt whose markers hold there (MQTT, LDAP, OIDC and certificates work as
 in the standalone executables), and what those need in turn by their PyPI metadata, each at
 the version the tag's requirements/lock.txt pins. A resource is the package's source release
 (sdist) as PyPI's JSON API lists it, url and sha256; that sha256 must be one the lock file
@@ -250,7 +250,7 @@ def pins(text: str) -> list[tuple[str, str, str]]:
 
 
 def lock_hashes(text: str) -> dict[str, set[str]]:
-    """name -> the sha256 values requirements-lock.txt records for its pin."""
+    """name -> the sha256 values requirements/lock.txt records for its pin."""
     out: dict[str, set[str]] = {}
     name = ""
     for raw in text.splitlines():
