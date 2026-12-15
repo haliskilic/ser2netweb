@@ -65,9 +65,12 @@ Requires:       python3-websockets >= 14.2
 Requires:       group(dialout)
 # the optional features (each says in the UI what is missing without its package)
 Recommends:     python3-Authlib >= 1.4.0
+Recommends:     python3-asyncssh >= 2.20.0
+Recommends:     python3-bcrypt >= 4.2.0
 Recommends:     python3-cryptography >= 43.0.0
 Recommends:     python3-ldap3 >= 2.9.1
 Recommends:     python3-paho-mqtt >= 1.6.1
+Recommends:     python3-smbprotocol >= 1.9.0
 Provides:       bundled(js-htmx) = 2.0.11
 Provides:       bundled(js-xterm) = 6.0.0
 Provides:       bundled(js-xterm-addon-fit) = 0.11.0
@@ -93,7 +96,7 @@ daemon (package ser2net), whose configuration files it can import.
 # ser2netweb names in --about, its service's data directory (the default without
 # --data-dir) and how an optional package is installed, for the hint about a missing one
 cat >ser2netweb/distro.json <<'EOF'
-{"distribution": "openSUSE", "data_dir": "%{_sharedstatedir}/ser2netweb", "optional": {"paho-mqtt": "sudo zypper install python3-paho-mqtt", "ldap3": "sudo zypper install python3-ldap3", "authlib": "sudo zypper install python3-Authlib", "cryptography": "sudo zypper install python3-cryptography"}}
+{"distribution": "openSUSE", "data_dir": "%{_sharedstatedir}/ser2netweb", "optional": {"paho-mqtt": "sudo zypper install python3-paho-mqtt", "ldap3": "sudo zypper install python3-ldap3", "authlib": "sudo zypper install python3-Authlib", "cryptography": "sudo zypper install python3-cryptography", "asyncssh": "sudo zypper install python3-asyncssh python3-bcrypt", "smbprotocol": "sudo zypper install python3-smbprotocol"}}
 EOF
 
 %build

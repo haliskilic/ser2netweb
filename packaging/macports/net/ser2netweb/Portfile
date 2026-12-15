@@ -52,7 +52,7 @@ destroot.keepdirs   ${destroot}${datadir}
 # --data-dir) and how an optional package is installed, for the hint about a missing one
 post-patch {
     set fd [open ${worksrcpath}/ser2netweb/distro.json w]
-    puts $fd "{\"distribution\": \"MacPorts\", \"data_dir\": \"${datadir}\", \"optional\": {\"ldap3\": \"sudo port install ${name} +ldap\", \"cryptography\": \"sudo port install ${name} +tls\"}}"
+    puts $fd "{\"distribution\": \"MacPorts\", \"data_dir\": \"${datadir}\", \"optional\": {\"ldap3\": \"sudo port install ${name} +ldap\", \"cryptography\": \"sudo port install ${name} +tls\", \"asyncssh\": \"sudo port install ${name} +sftp\"}}"
     close $fd
 }
 
@@ -67,6 +67,11 @@ startupitem.group       _${name}
 
 variant ldap description {LDAP / Active Directory sign-in} {
     depends_lib-append  port:py${python.version}-ldap3
+}
+
+variant sftp description {SFTP traffic-history archive destinations} {
+    depends_lib-append  port:py${python.version}-asyncssh \
+                        port:py${python.version}-bcrypt
 }
 
 variant tls description {Self-signed TLS certificates in-process} {

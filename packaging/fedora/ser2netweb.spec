@@ -41,6 +41,9 @@ Recommends:     python3dist(paho-mqtt) >= 1.6.1
 Recommends:     python3dist(ldap3) >= 2.9.1
 Recommends:     python3dist(authlib) >= 1.4.0
 Recommends:     python3dist(cryptography) >= 43.0.0
+Recommends:     python3dist(asyncssh) >= 2.20.0
+Recommends:     python3dist(bcrypt) >= 4.2.0
+Recommends:     python3dist(smbprotocol) >= 1.9.0
 
 Provides:       bundled(js-htmx) = %{htmx_version}
 Provides:       bundled(js-xterm) = %{xterm_version}
@@ -77,7 +80,7 @@ sed -i -e 's|"setuptools>=77"|"setuptools"|' \
 # ser2netweb names in --about, its service's data directory (the default without
 # --data-dir) and how an optional package is installed, for the hint about a missing one
 cat >ser2netweb/distro.json <<'EOF'
-{"distribution": "%{?fedora:Fedora}%{?rhel:EPEL}", "data_dir": "%{_sharedstatedir}/ser2netweb", "optional": "sudo dnf install python3-{dist}"}
+{"distribution": "%{?fedora:Fedora}%{?rhel:EPEL}", "data_dir": "%{_sharedstatedir}/ser2netweb", "optional": {"paho-mqtt": "sudo dnf install python3-paho-mqtt", "ldap3": "sudo dnf install python3-ldap3", "authlib": "sudo dnf install python3-authlib", "cryptography": "sudo dnf install python3-cryptography", "asyncssh": "sudo dnf install python3-asyncssh python3-bcrypt", "smbprotocol": "sudo dnf install python3-smbprotocol"}}
 EOF
 
 %generate_buildrequires

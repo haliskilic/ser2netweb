@@ -142,8 +142,18 @@ def test_classification():
                             "Debian's package of it"), hint
         named = {"distribution": "Void Linux", "optional": {dist: "sudo xbps-install x"}}
         assert optional.Problem(dist, True, "", distro=named).hint == "sudo xbps-install x"
+    # SFTP (asyncssh) and SMB (smbprotocol) are included in Homebrew and per-distro where packaged
+    for dist in ("asyncssh", "smbprotocol"):
+        assert dist not in optional.NOT_PACKAGED
+        assert optional.Problem(dist, True, "", homebrew=True).hint == (
+            f"the Homebrew formula installs {dist}: brew reinstall ser2netweb")
+        debian = {"distribution": "Debian",
+                  "optional": {"asyncssh": "sudo apt install python3-asyncssh python3-bcrypt"}}
+        got = optional.Problem(dist, True, "", distro=debian).hint
+        assert got == ("sudo apt install python3-asyncssh python3-bcrypt" if dist == "asyncssh"
+                       else "Debian has no package of it"), (dist, got)
     print("not installed only for the package itself; else the import error, with the hint; "
-          "the CAN packages' hints where the distributions' packages leave them out  OK")
+          "the CAN and SFTP/SMB packages' hints across channels  OK")
 
 
 def test_load():

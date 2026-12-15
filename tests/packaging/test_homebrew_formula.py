@@ -6,8 +6,8 @@
     and Linux with the formula's Python (also the optional ones, and what they need by their
     metadata), at the lock's versions, with a sha256 the lock records; cryptography (and
     cffi / pycparser, which it brings) is the Homebrew formula's, a depends_on; nothing
-    Windows- or Python-3.10-only, nor the CAN buses' python-can / cantools or the archive
-    destinations' asyncssh / smbprotocol (LEFT_OUT);
+    Windows- or Python-3.10-only, nor the CAN buses' python-can / cantools or bcrypt
+    (LEFT_OUT); asyncssh (SFTP) and smbprotocol + pyspnego (SMB) are included;
   * it refuses what it can't vouch for: a dependency the lock doesn't pin or pins at a
     version outside the requirement, an sdist whose sha256 the lock doesn't record, a
     pre-release tag, a tarball of another version;
@@ -41,6 +41,8 @@ from ser2netweb import __version__
 REQUIRES = {
     "anyio": ['exceptiongroup>=1.0.2; python_version < "3.11"', "idna>=2.8",
               'typing_extensions>=4.16.0; python_version < "3.15"', 'trio>=0.32.0; extra == "trio"'],
+    "asyncssh": ["cryptography>=48.0.1", "typing_extensions>=4.0.0",
+                 'bcrypt>=3.1.3; extra == "bcrypt"'],
     "authlib": ["cryptography>=45.0.1", "joserfc>=1.6.8"],
     "joserfc": ["cryptography>=45.0.1", 'pycryptodome; extra == "drafts"'],
     "jinja2": ["MarkupSafe>=2.0", 'Babel>=2.7; extra == "i18n"'],
@@ -49,15 +51,20 @@ REQUIRES = {
     "psutil": ['pywin32; (os_name == "nt" and implementation_name != "pypy") and extra == "dev"'],
     "pyserial": ["hidapi; extra == 'cp2110'"],
     "pyserial-asyncio-fast": ["pyserial"],
+    "pyspnego": ["cryptography", 'sspilib>=0.5.0; sys_platform == "win32"',
+                 'gssapi>=1.6.0; sys_platform != "win32" and extra == "kerberos"'],
+    "smbprotocol": ["cryptography>=2.0", "pyspnego",
+                    'pyspnego[kerberos]; extra == "kerberos"'],
     "starlette": ["anyio<5,>=4.0.0", 'typing-extensions>=4.10.0; python_version < "3.13"',
                   'httpx<0.29.0,>=0.27.0; extra == "full"'],
     "uvicorn": ["click>=7.0", "h11>=0.8", 'typing-extensions>=4.0; python_version < "3.11"',
                 'uvloop>=0.15.1; (sys_platform != "win32" and (sys_platform != "cygwin" and '
                 'platform_python_implementation != "PyPy")) and extra == "standard"'],
 }
-WANT = {"anyio", "authlib", "click", "h11", "idna", "jinja2", "joserfc", "ldap3", "markupsafe",
-        "paho-mqtt", "psutil", "pyasn1", "pyserial", "pyserial-asyncio-fast", "python-multipart",
-        "starlette", "typing-extensions", "uvicorn", "websockets"}
+WANT = {"anyio", "asyncssh", "authlib", "click", "h11", "idna", "jinja2", "joserfc", "ldap3",
+        "markupsafe", "paho-mqtt", "psutil", "pyasn1", "pyserial", "pyserial-asyncio-fast",
+        "pyspnego", "python-multipart", "smbprotocol", "starlette", "typing-extensions",
+        "uvicorn", "websockets"}
 
 
 def _text(name: str) -> str:
@@ -139,9 +146,13 @@ def test_requirements():
     req = {name: (version, marker) for name, version, marker in mf.pins(_text("requirements.txt"))}
     assert req["starlette"] == ("1.7.0", 'python_version < "3.11"'), "(the last line wins here)"
     assert req["pyserial"] == ("3.5", "") and req["colorama"][1] == 'platform_system == "Windows"'
-    optional = dict((n, v) for n, v, _m in mf.pins(_text("requirements/optional.txt")))
+    opt_pins = mf.pins(_text("requirements/optional.txt"))
+    optional = {n: v for n, v, m in opt_pins if mf.needed(m)}
     assert set(optional) == {"paho-mqtt", "ldap3", "pyasn1", "authlib", "joserfc",
-                             "cryptography", "cffi", "pycparser"} | mf.LEFT_OUT, optional
+                             "cryptography", "cffi", "pycparser", "asyncssh", "smbprotocol",
+                             "pyspnego"} | mf.LEFT_OUT, optional
+    win_only = {n for n, _v, m in opt_pins if not mf.needed(m)}
+    assert win_only == {"sspilib"}, win_only
     locked = {n: v for n, v, _m in mf.pins(LOCK)}
     assert locked["typing-extensions"] and "colorama" in locked
     assert all(len(HASHES[n]) >= 1 for n in locked), "every pin has its hashes"
@@ -168,9 +179,10 @@ def test_resolve():
         assert r["sha256"] in HASHES[name], r
         assert r["url"].startswith("https://files.pythonhosted.org/packages/"), r
         assert r["url"].endswith(f"-{r['version']}.tar.gz"), r
-    assert not any("cryptography" in u or "cffi" in u or "colorama" in u for u in asked), asked
+    assert not any("cryptography" in u or "cffi" in u or "colorama" in u or "sspilib" in u
+                   for u in asked), asked
     assert not set(names) & mf.LEFT_OUT and not any(f"/{n}/" in u for n in mf.LEFT_OUT
-                                                     for u in asked), "no CAN packages"
+                                                     for u in asked), "no CAN / bcrypt packages"
     assert len(asked) == len(WANT), "each package asked for once"
 
     def fails(why, **kw):
@@ -232,10 +244,10 @@ def test_formula():
     assert f'    assert_equal "ser2netweb {tag[1:]}", shell_output("#{{bin}}/ser2netweb --version").strip\n' \
         in text
     assert '    assert_match "Build: Homebrew formula", about\n' in text, "this version knows it"
-    # every component in --about but the ones it leaves out (the CAN buses', the archive
-    # destinations'), as cli.py names them
+    # every component in --about except the ones it leaves out (CAN buses and bcrypt),
+    # as cli.py names them
     assert "    refute_match(/failed to import/, about)\n" in text
-    assert ("    refute_match(/^  (?!(?:python-can|cantools|asyncssh|bcrypt|smbprotocol) )"
+    assert ("    refute_match(/^  (?!(?:python-can|cantools|bcrypt) )"
             "\\S+ +not installed/, about)\n") \
         in text
     assert set(mf.ABOUT_NAMES) <= mf.LEFT_OUT

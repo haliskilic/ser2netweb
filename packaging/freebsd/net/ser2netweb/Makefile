@@ -40,15 +40,20 @@ SUB_FILES=	pkg-message
 USERS=		ser2netweb
 GROUPS=		ser2netweb dialer
 
-OPTIONS_DEFINE=	LDAP MQTT OIDC TLS
+OPTIONS_DEFINE=	LDAP MQTT OIDC SFTP SMB TLS
 OPTIONS_DEFAULT=	MQTT
 LDAP_DESC=	LDAP / Active Directory sign-in
 MQTT_DESC=	MQTT publishing and Sparkplug B
 OIDC_DESC=	OpenID Connect sign-in
+SFTP_DESC=	SFTP archive destinations (with encrypted OpenSSH keys)
+SMB_DESC=	SMB archive destinations (Windows / Samba shares)
 TLS_DESC=	Self-signed TLS certificates in-process
 LDAP_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}ldap3>=0:net/py-ldap3@${PY_FLAVOR}
 MQTT_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}paho-mqtt>=0:net/py-paho-mqtt@${PY_FLAVOR}
 OIDC_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}authlib>=0:security/py-authlib@${PY_FLAVOR}
+SFTP_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}asyncssh>=0:security/py-asyncssh@${PY_FLAVOR} \
+			${PYTHON_PKGNAMEPREFIX}bcrypt>=0:security/py-bcrypt@${PY_FLAVOR}
+SMB_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}smbprotocol>=0:net/py-smbprotocol@${PY_FLAVOR}
 TLS_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}cryptography>=0:security/py-cryptography@${PY_FLAVOR}
 
 # the web UI's /licenses page reads the licence texts from the .dist-info's licenses
@@ -67,7 +72,7 @@ post-patch:
 	@${REINPLACE_CMD} -e 's|"setuptools>=77"|"setuptools"|' \
 		-e 's|^license = "\(.*\)"$$|license = {text = "\1"}|' \
 		-e '/^license-files = /,/]$$/d' ${WRKSRC}/pyproject.toml
-	@${PRINTF} '%s\n' '{"distribution": "FreeBSD ports", "data_dir": "/var/db/${PORTNAME}", "optional": "pkg install ${PYTHON_PKGNAMEPREFIX}{dist}"}' \
+	@${PRINTF} '%s\n' '{"distribution": "FreeBSD ports", "data_dir": "/var/db/${PORTNAME}", "optional": {"paho-mqtt": "pkg install ${PYTHON_PKGNAMEPREFIX}paho-mqtt", "ldap3": "pkg install ${PYTHON_PKGNAMEPREFIX}ldap3", "authlib": "pkg install ${PYTHON_PKGNAMEPREFIX}authlib", "cryptography": "pkg install ${PYTHON_PKGNAMEPREFIX}cryptography", "asyncssh": "pkg install ${PYTHON_PKGNAMEPREFIX}asyncssh ${PYTHON_PKGNAMEPREFIX}bcrypt", "smbprotocol": "pkg install ${PYTHON_PKGNAMEPREFIX}smbprotocol"}}' \
 		> ${WRKSRC}/ser2netweb/distro.json
 
 post-install:

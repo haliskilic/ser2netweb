@@ -23,11 +23,12 @@ LIB_OVERRIDE_ENV = "SER2NETWEB_LIB_OVERRIDE"
 # a pip install's extras that bring each package (pyproject.toml [project.optional-dependencies])
 EXTRAS = {"paho-mqtt": "mqtt", "ldap3": "ldap", "authlib": "oidc", "cryptography": "tls",
           "python-can": "can", "cantools": "dbc", "asyncssh": "sftp", "smbprotocol": "smb"}
-# the ones the recipes of packaging/ (a distribution's package) and the Homebrew formula
-# leave out: the CAN buses' (SocketCAN adapters need neither) and, for now, the archive
-# destinations' SFTP and SMB packages; the executables, the Docker image and the extras have
-# them
-NOT_PACKAGED = frozenset({"python-can", "cantools", "asyncssh", "smbprotocol"})
+# the ones every distribution recipe of packaging/ and the Homebrew formula leave out: the
+# CAN buses' (SocketCAN adapters need neither); the executables, the Docker image and the
+# extras have them. The archive destinations' asyncssh and smbprotocol are packaged where
+# the distribution (or Homebrew) carries them, and omitted from distro.json's optional map
+# where a distribution has no package of them
+NOT_PACKAGED = frozenset({"python-can", "cantools"})
 
 # asyncssh (2.24.2) names cryptography's DSA classes in its type hints, and cryptography 51
 # warns on each use of them: five warnings on stderr whenever asyncssh is imported (--about,

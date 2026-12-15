@@ -8,14 +8,16 @@
 A Python virtualenv formula: the release tag's source tarball from GitHub (the formula's url,
 with its sha256), python@PYTHON, and a resource block for every package ser2netweb needs on
 macOS and Linux with that Python: the pins of the tag's requirements.txt and
-requirements-optional.txt whose markers hold there (MQTT, LDAP, OIDC and certificates work as
+requirements/optional.txt whose markers hold there (MQTT, LDAP, OIDC and certificates work as
 in the standalone executables), and what those need in turn by their PyPI metadata, each at
-the version the tag's requirements-lock.txt pins. A resource is the package's source release
+the version the tag's requirements/lock.txt pins. A resource is the package's source release
 (sdist) as PyPI's JSON API lists it, url and sha256; that sha256 must be one the lock file
 records for the package. The packages a Homebrew formula provides (PROVIDED: cryptography,
 which needs Rust to build, with cffi and pycparser, which it brings) become a depends_on of
-that formula instead. The CAN buses' optional packages and, for now, the archive
-destinations' SFTP and SMB packages (LEFT_OUT) are not in the formula.
+that formula instead. The archive destinations' pure-Python SFTP (asyncssh) and SMB
+(smbprotocol, pyspnego) packages are included; the CAN buses' optional packages and bcrypt
+(passphrase-protected OpenSSH keys for SFTP: its sdist builds a Rust extension without
+vendored crates) stay in LEFT_OUT.
 
 The tap's workflow "bump" runs this file from the new release's tag when one comes out (it
 needs nothing but the standard library and the network: github.com and pypi.org) and opens a
@@ -43,16 +45,18 @@ PYPI_JSON = "https://pypi.org/pypi/{name}/{version}/json"
 PYTHON = "3.15"
 # PyPI package -> the Homebrew formula that provides it (a depends_on, not a resource)
 PROVIDED = {"cryptography": "cryptography", "cffi": "cryptography", "pycparser": "cryptography"}
-# requirements-optional.txt's pins the formula leaves out: the CAN buses' python-can and
-# cantools with what only they need (macOS has no SocketCAN), and for now the archive
-# destinations' asyncssh (SFTP) and smbprotocol (SMB) with theirs (ser2netweb/optional.py's
-# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" / "[sftp]" /
-# "[smb]" instead)
+# requirements/optional.txt's pins the formula leaves out: the CAN buses' python-can and
+# cantools with what only they need (macOS has no SocketCAN; ser2netweb/optional.py's
+# NOT_PACKAGED, whose hint names pipx install "ser2netweb[can]" / "[dbc]" instead), and
+# bcrypt (passphrase-protected OpenSSH keys for SFTP: its PyPI sdist compiles a Rust
+# extension without vendored crates, which would pull Rust and require build-time crates.io
+# access on every source install). asyncssh (SFTP with passwords, unencrypted OpenSSH keys
+# and PEM/PKCS#8 keys) and smbprotocol + pyspnego (SMB) are pure Python on macOS and Linux
+# and are included as resources; sspilib has a Windows-only marker so needed() skips it.
 LEFT_OUT = {"python-can", "wrapt", "packaging", "cantools", "bitstruct", "textparser",
-            "crccheck", "argparse-addons", "asyncssh", "bcrypt", "smbprotocol", "pyspnego",
-            "sspilib"}
+            "crccheck", "argparse-addons", "bcrypt"}
 # how `ser2netweb --about` (ser2netweb/cli.py print_about) names those of them it lists
-ABOUT_NAMES = ("python-can", "cantools", "asyncssh", "bcrypt", "smbprotocol")
+ABOUT_NAMES = ("python-can", "cantools", "bcrypt")
 # Where the formula is used: macOS and Linux (Intel and ARM), CPython PYTHON. A package any of
 # them needs is a resource (pip installs every resource on each).
 ENVIRONMENTS = [
@@ -246,7 +250,7 @@ def pins(text: str) -> list[tuple[str, str, str]]:
 
 
 def lock_hashes(text: str) -> dict[str, set[str]]:
-    """name -> the sha256 values requirements-lock.txt records for its pin."""
+    """name -> the sha256 values requirements/lock.txt records for its pin."""
     out: dict[str, set[str]] = {}
     name = ""
     for raw in text.splitlines():
@@ -408,7 +412,7 @@ class Ser2netweb < Formula
     about = shell_output("#{{bin}}/ser2netweb --about")
     assert_match "Build: {build_line}", about
     refute_match(/failed to import/, about)
-    # every component is there, but the CAN buses' and the archive destinations' (LEFT_OUT)
+    # every component is there, except the CAN buses' and bcrypt (LEFT_OUT)
     refute_match(/^  (?!(?:{"|".join(ABOUT_NAMES)}) )\\S+ +not installed/, about)
 
     port = free_port
