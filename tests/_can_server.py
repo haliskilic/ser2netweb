@@ -15,7 +15,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from _server import Browser, ui_cookie
+from tests._server import Browser, ui_cookie
 
 from ser2netweb.web.auth import hash_password, hash_token
 

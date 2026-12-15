@@ -281,6 +281,7 @@ Wireshark, `vcan` üzerinden can-utils, CanKing, Zephyr, adaptörü USB/IP ile �
 
 | Rehber | İçeriği |
 |---|---|
+| [docs/README.md](docs/README.md) | belge dizini (Türkçe ve İngilizce) |
 | [docs/tr/REHBER.md](docs/tr/REHBER.md) ([English](docs/GUIDE.md)) | her şeyin ayrıntısı: [özellikler](docs/tr/REHBER.md#özellikler), [gereklilikler](docs/tr/REHBER.md#gereklilikler), [bütün kurulumlar](docs/tr/REHBER.md#kurulum--çalıştırma), [kullanım](docs/tr/REHBER.md#kullanım), [REST API](docs/tr/REHBER.md#rest-api), [güvenlik](docs/tr/REHBER.md#güvenlik), [servis olarak çalıştırma](docs/tr/REHBER.md#servis-olarak-çalıştırma), [1024 altı portlar](docs/tr/REHBER.md#1024-altı-portlar), [dosyalar](docs/tr/REHBER.md#yapılandırma--durum-dosyaları), [test](docs/tr/REHBER.md#test) |
 | [docs/CAN.md](docs/CAN.md) | CAN hatları: gereklilikler, kurulum, paylaşımlı ve özel mod, istemci tarifleri, sorun giderme |
 | [docs/DOCKER.md](docs/DOCKER.md) | Docker ve compose: cihazlar, portlar, volume'lar, yükseltme |
@@ -293,8 +294,8 @@ Wireshark, `vcan` üzerinden can-utils, CanKing, Zephyr, adaptörü USB/IP ile �
 | [docs/MIGRATING-FROM-SER2NET.md](docs/MIGRATING-FROM-SER2NET.md) | klasik ser2net'ten geçiş |
 | [docs/VIRTUAL-COM.md](docs/VIRTUAL-COM.md) | istemcide sanal COM / tty portlar |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | neyin nerede ve ne kadar tutulduğu |
-| [docs/SIGNING.md](docs/SIGNING.md) | Windows exe'sinin kod imzalaması |
-| [docs/PACKAGING.md](docs/PACKAGING.md) | bir Linux ya da BSD dağıtımı için paketleme |
+| [docs/maintainers/SIGNING.md](docs/maintainers/SIGNING.md) | Windows exe'sinin kod imzalaması |
+| [docs/maintainers/PACKAGING.md](docs/maintainers/PACKAGING.md) | bir Linux ya da BSD dağıtımı için paketleme |
 
 `docs/` altındaki konu rehberleri İngilizcedir. Değişiklikler: [CHANGELOG.md](CHANGELOG.md) ·
 katkı: [CONTRIBUTING.md](CONTRIBUTING.md).

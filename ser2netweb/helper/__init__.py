@@ -5,7 +5,7 @@ interface's bit timing and modes, restarting it after bus-off, dropping its tran
 lending a USB adapter over USB/IP (binding it to usbip-host and handing the client's
 connection to the kernel; this needs the sysfs drop-in packaging/can/helper-usbip.conf).
 
-It is off by default. The packages and systemd/ install ser2netweb-helper.service without
+It is off by default. The packages and packaging/systemd/ install ser2netweb-helper.service without
 enabling it; `sudo systemctl enable --now ser2netweb-helper` starts it now and at boot.
 Without it ser2netweb only reads an interface's settings (set them with systemd-networkd,
 packaging/can/80-can.network, or `ip link`). Run it as: `ser2netweb helper` (the standalone

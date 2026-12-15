@@ -1,4 +1,4 @@
-"""MkDocs hooks of the documentation site (mkdocs.yml, built by tools/build_site.py).
+"""MkDocs hooks of the documentation site (mkdocs.yml, built by tools/build/build_site.py).
 
 The guides in docs/ are written for GitHub, where a link may point anywhere in the
 repository (../packaging/..., ../README.en.md, ../../SECURITY.md). On the site such a link
@@ -36,8 +36,8 @@ GUIDES = (
     ("SSO.md", "LDAP / AD and OIDC sign-in", "Single sign-on against a directory or an OIDC provider"),
     ("REVERSE-PROXY.md", "Reverse proxy", "nginx, Apache, Caddy, Traefik and IIS in front of the UI"),
     ("PRIVACY.md", "Personal data", "What is stored, what leaves the host (English and Turkish)"),
-    ("PACKAGING.md", "Packaging", "For distribution packagers"),
-    ("SIGNING.md", "Code signing", "Signing the Windows executable"),
+    ("maintainers/PACKAGING.md", "Packaging", "For distribution packagers"),
+    ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable"),
 )
 
 EN_START = """\
@@ -80,7 +80,7 @@ def on_files(files: Files, config) -> Files:
             ("tr/index.md", TR_START.format(home=HOME, repo=REPOSITORY, items=_items("../")))):
         files.append(File.generated(config, uri, content=content))
     files.append(File.generated(config, "assets/icon.png",
-                                abs_src_path=os.path.join(ROOT, "packaging", "ser2netweb.png")))
+                                abs_src_path=os.path.join(ROOT, "packaging", "assets", "ser2netweb.png")))
     return files
 
 

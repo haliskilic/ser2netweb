@@ -1,4 +1,4 @@
-"""The optional packages (requirements-optional.txt: paho-mqtt, ldap3, authlib,
+"""The optional packages (requirements/optional.txt: paho-mqtt, ldap3, authlib,
 cryptography, python-can, cantools, asyncssh, smbprotocol): ser2netweb runs without them, and
 a feature that needs one says why it can't work.
 
@@ -18,7 +18,7 @@ from typing import Optional
 
 from . import envvars, layout
 
-REQUIREMENTS = "requirements-optional.txt"
+REQUIREMENTS = "requirements/optional.txt"
 LIB_OVERRIDE_ENV = "SER2NETWEB_LIB_OVERRIDE"
 # a pip install's extras that bring each package (pyproject.toml [project.optional-dependencies])
 EXTRAS = {"paho-mqtt": "mqtt", "ldap3": "ldap", "authlib": "oidc", "cryptography": "tls",

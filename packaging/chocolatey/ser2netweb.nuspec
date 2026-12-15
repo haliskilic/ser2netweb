@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Chocolatey's package of the release's ser2netweb-windows-x64.exe: tools\chocolateyinstall.ps1
      downloads it (checked against its SHA-256) into the package's tools folder, and Chocolatey
-     puts a shim for it on PATH. For a release, `python tools/windows_channels.py chocolatey vX.Y.Z`
+     puts a shim for it on PATH. For a release, `python tools/release/windows_channels.py chocolatey vX.Y.Z`
      sets <version>, <releaseNotes> and the download from the release's SHA256SUMS;
      .github/workflows/chocolatey.yml packs, installs and pushes it. -->
 <package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
@@ -13,7 +13,7 @@
     <title>ser2netweb (serial-to-network bridge)</title>
     <authors>Halis KILIÇ</authors>
     <projectUrl>https://github.com/haliskilic/ser2netweb</projectUrl>
-    <iconUrl>https://cdn.jsdelivr.net/gh/haliskilic/ser2netweb@main/packaging/ser2netweb.png</iconUrl>
+    <iconUrl>https://cdn.jsdelivr.net/gh/haliskilic/ser2netweb@main/packaging/assets/ser2netweb.png</iconUrl>
     <copyright>Copyright (C) 2026 Halis KILIÇ</copyright>
     <licenseUrl>https://github.com/haliskilic/ser2netweb/blob/main/LICENSE</licenseUrl>
     <requireLicenseAcceptance>false</requireLicenseAcceptance>

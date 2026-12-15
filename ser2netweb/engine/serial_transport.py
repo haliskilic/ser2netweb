@@ -4,14 +4,14 @@ pyserial-asyncio-fast.
 ser2netweb's serial transport (serial_compat.Transport) builds on pyserial-asyncio-fast's
 SerialTransport, and pyserial-asyncio-fast is one of its dependencies: pip, the standalone
 executables and the Docker image install it (0.16, the pinned version). Some Linux and BSD
-distributions don't package it (docs/PACKAGING.md); built against one of them,
+distributions don't package it (docs/maintainers/PACKAGING.md); built against one of them,
 ser2netweb uses this copy instead (serial_compat imports it when serial_asyncio_fast
 doesn't import), so a distribution's package needs pyserial and nothing more.
 
 Below the licence, everything is upstream's serial_asyncio_fast/__init__.py of 0.16 from
 its module logger to the end of the SerialTransport class, unchanged
 (create_serial_connection, connection_for_serial and open_serial_connection are left out:
-serial_compat.open_stream does their part). tests/test_serial_compat.py checks that each
+serial_compat.open_stream does their part). tests/serial/test_serial_compat.py checks that each
 of its functions is upstream's (by a hash of its source, and against an installed 0.16)
 and runs the transport tests on it too; CI's job "minimum dependencies" runs the whole
 suite on it. When the pin moves to a release with changes ser2netweb takes, they are
@@ -57,7 +57,7 @@ copied here too (with the hashes).
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 # mypy: ignore-errors
 # ruff: noqa: S101
-# (upstream's code as it is: its typing is looser than mypy.ini's checks, its asserts stay)
+# (upstream's code as it is: its typing is looser than pyproject.toml's checks, its asserts stay)
 import asyncio
 import logging
 import os

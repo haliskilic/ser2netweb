@@ -23,7 +23,7 @@ on:
         description: A release build (standalone.yml signs the Windows exe when configured)
         type: boolean
         default: false
-    secrets:  # code signing (docs/SIGNING.md); handed on to standalone.yml for a release build
+    secrets:  # code signing (docs/maintainers/SIGNING.md); handed on to standalone.yml for a release build
       AZURE_TENANT_ID:
         required: false
       AZURE_CLIENT_ID:
@@ -70,7 +70,7 @@ jobs:
       # with the optional packages and pyserial's stubs, so the MQTT / OIDC / certificate
       # and serial code is checked against their real types instead of Any
       - run: >-
-          pip install -r requirements.txt -r requirements-optional.txt
+          pip install -r requirements.txt -r requirements/optional.txt
           types-pyserial==3.5.0.20261104 mypy==2.4.1
       - run: mypy
       # the Windows-only code paths, and POSIX-only calls (fcntl, os.getuid, ...) that
@@ -116,34 +116,34 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - run: python tests/test_vendor_wheels.py
-      - run: python tests/test_build_lock.py
-      - run: python tests/test_pyproject.py   # the PyPI package's ranges hold the pins
+      - run: python tests/packaging/test_vendor_wheels.py
+      - run: python tests/packaging/test_build_lock.py
+      - run: python tests/packaging/test_pyproject.py   # the PyPI package's ranges hold the pins
       # the asset and SBOM checks import the app (and serve a page)
       - run: pip install -r requirements.txt
-      - run: python tests/test_vendor_assets.py
-      - run: python tests/test_third_party.py   # the license overrides are for the pinned versions
+      - run: python tests/packaging/test_vendor_assets.py
+      - run: python tests/packaging/test_third_party.py   # the license overrides are for the pinned versions
       # every wheel is the file PyPI publishes (its sha256 from PyPI's JSON API), or the
       # byte-for-byte rebuild of the pure-Python repack from one
       - name: The wheels are PyPI's files
-        run: python tools/refresh_wheels.py --verify
+        run: python tools/release/refresh_wheels.py --verify
       # the image's and the binaries' hash locks: every hash is a file PyPI publishes for
       # that release, every target (Linux x86_64/aarch64, Windows x64) has a wheel among
       # them, and every dependency there is locked
       - name: The build locks match PyPI
-        run: python tools/refresh_locks.py --verify
+        run: python tools/release/refresh_locks.py --verify
       # the vendored htmx / xterm.js files are byte for byte those of the npm releases
       # vendor/npm/package.json pins (each tarball checked against the registry's sha512)
       - name: The browser libraries are the npm releases' files
-        run: python tools/refresh_assets.py --verify
+        run: python tools/release/refresh_assets.py --verify
       - name: The refreshed wheels and locks, as a patch (on failure)
         if: failure()
         run: |
-          python tools/refresh_wheels.py || true
-          python tools/refresh_locks.py --verify || python tools/refresh_locks.py || true
-          python tools/refresh_assets.py --check || python tools/refresh_assets.py || true
-          paths=(vendor/wheels requirements-lock.txt requirements-build.txt vendor/npm
-                 ser2netweb/web/static tools/licenses/npm)
+          python tools/release/refresh_wheels.py || true
+          python tools/release/refresh_locks.py --verify || python tools/release/refresh_locks.py || true
+          python tools/release/refresh_assets.py --check || python tools/release/refresh_assets.py || true
+          paths=(vendor/wheels requirements/lock.txt requirements/build.txt vendor/npm
+                 ser2netweb/web/static packaging/assets/licenses/npm)
           git add --intent-to-add "${paths[@]}"
           git diff --binary -- "${paths[@]}" > refreshed-pins.patch
           git diff --stat -- "${paths[@]}"
@@ -153,7 +153,7 @@ jobs:
             echo "Refresh them on the branch and commit the result:"
             echo
             echo '```'
-            echo 'python tools/refresh_wheels.py && python tools/refresh_locks.py && python tools/refresh_assets.py'
+            echo 'python tools/release/refresh_wheels.py && python tools/release/refresh_locks.py && python tools/release/refresh_assets.py'
             echo "git add ${paths[*]}"
             echo 'git commit -m "deps: refresh the offline wheels, build locks and browser libraries"'
             echo '```'
@@ -187,7 +187,7 @@ jobs:
         env:
           SER2NETWEB_UI_TESTS: "1"          # a missing browser fails here instead of skipping
           SER2NETWEB_UI_ARTIFACTS: ui-screenshots
-        run: python tests/test_ui_layout.py
+        run: python tests/web/test_ui_layout.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
@@ -212,11 +212,11 @@ jobs:
         # for a draft: an include that matches no leg would add one, without an os.)
         include: ${{ fromJSON(github.event.pull_request.draft && '[]' || '[{"python-version":"3.12","optional":true},{"python-version":"3.15","optional":true}]') }}
     env:
-      # tests/test_dead_peer.py: run the real half-open-connection scenarios (they
+      # tests/serial/test_dead_peer.py: run the real half-open-connection scenarios (they
       # blackhole a loopback flow — iptables via passwordless sudo on Linux, WinDivert
       # as Administrator on Windows). Set in CI, a missing backend fails, not skips.
       SER2NETWEB_BLACKHOLE_TESTS: "1"
-      # tests/test_windows_service.py: install / restart / remove a real service
+      # tests/packaging/test_windows_service.py: install / restart / remove a real service
       # (python + ser2netweb.py) on the Windows runner (Administrator)
       SER2NETWEB_SERVICE_TESTS: "1"
       # tests/_optional.py: where the optional packages are installed, a test that
@@ -249,11 +249,11 @@ jobs:
         run: pip install -r requirements.txt cryptography
       - name: Install the optional packages (MQTT / LDAP / OIDC / CAN / SFTP / SMB; py3.12 and py3.15 legs)
         if: matrix.optional
-        run: pip install -r requirements-optional.txt
+        run: pip install -r requirements/optional.txt
       - name: Install socat (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y socat
-      # tests/test_can_socketcan.py: two virtual CAN interfaces with the CAN FD MTU. Where
+      # tests/can/test_can_socketcan.py: two virtual CAN interfaces with the CAN FD MTU. Where
       # the runner's kernel can't have them (no vcan module), the test skips that part
       # with a warning here; where they were made, SER2NETWEB_VCAN_TESTS=1 makes a
       # missing one fail it instead.
@@ -291,12 +291,12 @@ jobs:
         run: python tests/stress_24.py 8 512 100 --cycles 2
 
   # The oldest dependencies pyproject.toml allows, the floors distributions build
-  # ser2netweb with (docs/PACKAGING.md): requirements-min.pins has each of them exactly,
+  # ser2netweb with (docs/maintainers/PACKAGING.md): requirements/min.pins has each of them exactly,
   # installed alone on the oldest supported Python, and the whole suite runs on them,
   # without pyserial-asyncio-fast (on ser2netweb's copy of its transport, as a distribution
   # that doesn't package it runs). A floor that no longer holds shows here without
   # blocking a merge (not in ci-ok's needs, continue-on-error): raise it in pyproject.toml
-  # and requirements-min.pins (and the table in docs/PACKAGING.md), or fix the code. Not
+  # and requirements/min.pins (and the table in docs/maintainers/PACKAGING.md), or fix the code. Not
   # run for a release, which it must not hold up.
   min-deps:
     name: minimum dependencies (py3.10, not required)
@@ -316,7 +316,7 @@ jobs:
           python-version: "3.10"
       - name: Exactly the floors (pip check - they fit together)
         run: |
-          pip install --no-deps -r requirements-min.pins
+          pip install --no-deps -r requirements/min.pins
           pip check
           pip list
       - name: Install socat
@@ -325,7 +325,7 @@ jobs:
         run: python tests/run_all.py --socat -v
 
   # requirements.txt allows paho-mqtt 1.6 or newer for source installs (the binaries and the
-  # image bundle requirements-optional.txt's 2.x): run the MQTT tests with the 1.x client too
+  # image bundle requirements/optional.txt's 2.x): run the MQTT tests with the 1.x client too
   paho1:
     name: MQTT with paho-mqtt 1.6
     if: ${{ !github.event.pull_request.draft }}
@@ -342,8 +342,8 @@ jobs:
       - run: pip install -r requirements.txt cryptography paho-mqtt==1.6.1
       - name: The MQTT tests (publisher, connection log, TLS, Modbus edge mode with a broker)
         run: |
-          for t in test_mqtt_pub test_mqtt_link test_mqtt5 test_mqtt_tls \
-                   test_modbus_mqtt_write test_modbus_mqtt_broker test_modbus_pulse_safe; do
+          for t in mqtt/test_mqtt_pub mqtt/test_mqtt_link mqtt/test_mqtt5 mqtt/test_mqtt_tls \
+                   modbus/test_modbus_mqtt_write modbus/test_modbus_mqtt_broker modbus/test_modbus_pulse_safe; do
             python "tests/$t.py" || exit 1
           done
 
@@ -363,7 +363,7 @@ jobs:
         with:
           python-version: "3.12"
       # with the optional packages, so the LDAP / OIDC / MQTT code is measured too
-      - run: pip install -r requirements.txt -r requirements-optional.txt coverage==7.17.1
+      - run: pip install -r requirements.txt -r requirements/optional.txt coverage==7.17.1
       - run: sudo apt-get update && sudo apt-get install -y socat
       # vcan0 / vcan1 as in the test job, so the SocketCAN backend is measured too
       - name: Virtual CAN interfaces vcan0 / vcan1
@@ -401,7 +401,7 @@ jobs:
       # Last, so the report above is uploaded also when it fails. Measured on Linux only
       # (the Windows-only modules count as missed); set with headroom below the 88.8% a
       # full run measured. Raise it by hand after pull requests that add tests. Not in
-      # .coveragerc, so a local run without socat or the blackhole tests doesn't fail.
+      # pyproject.toml, so a local run without socat or the blackhole tests doesn't fail.
       - name: Coverage floor
         run: coverage report --format=total --fail-under=87
 
@@ -419,7 +419,7 @@ jobs:
           persist-credentials: false
       - name: socat (the PTY a mapping opens), pip for the system Python
         run: sudo apt-get update && sudo apt-get install -y socat python3-pip
-      - name: Install and run systemd/ser2netweb.service from a fresh /opt/ser2netweb
+      - name: Install and run packaging/systemd/ser2netweb.service from a fresh /opt/ser2netweb
         timeout-minutes: 10
         run: tests/systemd_smoke.sh
 
@@ -531,7 +531,7 @@ jobs:
       SIGNPATH_API_TOKEN: ${{ inputs.publish && secrets.SIGNPATH_API_TOKEN || '' }}
 
   # The PyPI package (pyproject.toml): the sdist, then the wheel from it, built with the
-  # hash-locked build and setuptools (requirements-build.txt); what PyPI checks on upload
+  # hash-locked build and setuptools (requirements/build.txt); what PyPI checks on upload
   # (twine check) and their files (tests/pypi_smoke.py --contents-only: the package with its
   # templates, static files and translations, the licences; nothing else of the tree).
   # Called from release.yml, its artifact pypi-dist is what goes to PyPI.
@@ -548,7 +548,7 @@ jobs:
           python-version: "3.12"
       - name: build and setuptools, hash-locked
         run: |
-          pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+          pip install --require-hashes --only-binary=:all: -r requirements/build.txt
       - name: python -m build (the sdist, then the wheel from it)
         run: python -m build --no-isolation --outdir pypi-dist
       - name: twine check, as PyPI's upload checks them
@@ -595,10 +595,10 @@ jobs:
   # The CAN client package (clients/ser2netweb-can, its own MIT-licensed distribution
   # ser2netweb-can) the same way: the sdist, then the wheel from it, with the same
   # hash-locked build and setuptools; twine check; their files
-  # (tests/test_can_client_package.py --dist: the package byte for byte as this tree has it,
+  # (tests/can/test_can_client_package.py --dist: the package byte for byte as this tree has it,
   # so its stream.py is the server's ser2netweb/can/stream.py, the MIT LICENSE, METADATA,
   # the command and the python-can entry point; nothing else of the tree). Its own tests
-  # run in the test legs (tests/test_can_client_package.py). Called from release.yml, its
+  # run in the test legs (tests/can/test_can_client_package.py). Called from release.yml, its
   # artifact pypi-client-dist is what goes to PyPI as ser2netweb-can.
   pypi-client-build:
     name: pypi package ser2netweb-can (build)
@@ -613,7 +613,7 @@ jobs:
           python-version: "3.12"
       - name: build and setuptools, hash-locked
         run: |
-          pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+          pip install --require-hashes --only-binary=:all: -r requirements/build.txt
       - name: python -m build (the sdist, then the wheel from it)
         run: python -m build --no-isolation --outdir pypi-client-dist clients/ser2netweb-can
       - name: twine check, as PyPI's upload checks them
@@ -621,7 +621,7 @@ jobs:
           pip install twine==7.0.0
           twine check --strict pypi-client-dist/*
       - name: The files in the sdist and the wheel (stream.py is the server's)
-        run: python tests/test_can_client_package.py --dist pypi-client-dist
+        run: python tests/can/test_can_client_package.py --dist pypi-client-dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: pypi-client-dist
@@ -632,8 +632,8 @@ jobs:
   # package-repo.yml): the landing page from website/ and the documentation site from docs/
   # (mkdocs.yml, MkDocs --strict: links between the guides and their anchors), then every
   # link, anchor, image, script and stylesheet of the built pages, without the network, and
-  # nothing loaded from another site (tools/build_site.py). The MkDocs tools are hash-pinned
-  # in requirements-docs.txt (CI only).
+  # nothing loaded from another site (tools/build/build_site.py). The MkDocs tools are hash-pinned
+  # in requirements/docs.txt (CI only).
   website:
     name: website and documentation (build, links)
     if: ${{ !github.event.pull_request.draft }}
@@ -647,9 +647,9 @@ jobs:
           python-version: "3.12"
       - name: MkDocs and Material for MkDocs (hash-pinned)
         run: |
-          pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
+          pip install --require-hashes --only-binary=:all: -r requirements/docs.txt
       - name: Build the site and check its links, anchors and resources
-        run: python tools/build_site.py build web
+        run: python tools/build/build_site.py build web
 
   # The one check for branch protection to require (with license/cla): it passes only when
   # every job above passed, so jobs added to or renamed in this workflow need no settings

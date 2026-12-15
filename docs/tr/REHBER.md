@@ -14,7 +14,7 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 [reverse proxy](../REVERSE-PROXY.md),
 [klasik ser2net'ten geçiş](../MIGRATING-FROM-SER2NET.md),
 [sanal COM portları](../VIRTUAL-COM.md), [gizlilik](../PRIVACY.md),
-[kod imzalama](../SIGNING.md), [bir dağıtım için paketleme](../PACKAGING.md).
+[kod imzalama](../maintainers/SIGNING.md), [bir dağıtım için paketleme](../maintainers/PACKAGING.md).
 
 ## İçindekiler
 
@@ -113,8 +113,8 @@ düzenlemeye gerek yok.
 [LDAP / AD ve OIDC ile giriş](../SSO.md) ·
 [klasik ser2net'ten geçiş](../MIGRATING-FROM-SER2NET.md) ·
 [istemcide sanal COM port](../VIRTUAL-COM.md) · [gizlilik](../PRIVACY.md) ·
-[kod imzalama](../SIGNING.md) ·
-[bir dağıtım için paketleme](../PACKAGING.md).
+[kod imzalama](../maintainers/SIGNING.md) ·
+[bir dağıtım için paketleme](../maintainers/PACKAGING.md).
 
 ---
 
@@ -807,7 +807,7 @@ düzenlemeye gerek yok.
   [`docs/LINUX-SERIAL.md`](../LINUX-SERIAL.md) (İngilizce).
 - Windows'ta COM portları için ek yetki gerekmez.
 - (Opsiyonel) self-signed yönetim sertifikası üretmek için `cryptography`
-  (`requirements-optional.txt`); yoksa varsa `openssl` komutu kullanılır.
+  (`requirements/optional.txt`); yoksa varsa `openssl` komutu kullanılır.
 
 ---
 
@@ -866,11 +866,11 @@ binary'ler, paketler ve manifesto GitHub'ın derleme kaynağı imzasıyla (build
 doğrulanabilir: `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. Windows exe'si **henüz
 imzalanmıyor** (bir imzalama servisi tanımlanınca imzalanacak —
-[`docs/SIGNING.md`](../SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
+[`docs/maintainers/SIGNING.md`](../maintainers/SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
 Windows'ta `Get-FileHash` ile `SHA256SUMS`'a karşı ve `gh attestation verify` ile
 doğrulayın, sonra *Ek bilgi → Yine de çalıştır* ([`docs/WINDOWS.md`](../WINDOWS.md)).
 
-Bu, her PR'da ve her sürümde test edilir (`tests/test_standalone.py`):
+Bu, her PR'da ve her sürümde test edilir (`tests/packaging/test_standalone.py`):
 - paketin içindekiler işletim sisteminin temel kütüphanelerinden (glibc ≤ 2.28 / Windows
   sistem DLL'leri) başka bir şeye ihtiyaç duymamalı (Linux'ta x86_64 ve arm64);
 - binary boş bir `PATH` ile (Python yok, `openssl` yok) çalışmalı;
@@ -902,10 +902,10 @@ Kendin derlemek için:
 - Windows: `pwsh tools\build_standalone_windows.ps1` (sürümlerde çalışan derleme: sabitlenmiş
   python-build-standalone yorumlayıcısı, hash kilitli paketler, lisans metinleri ve SBOM) ya
   da kendi Python 3.12'nizle
-  `pip install --require-hashes --only-binary=:all: -r requirements-lock.txt -r requirements-build.txt && pyinstaller ser2netweb.spec`
+  `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
   (spec, `--licenses` metnini o ortamdan kendisi yazar)
 - Linux (eski dağıtımlarda da çalışsın diye eski glibc'li bir konteynerde):
-  `docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh`
+  `docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build/build_standalone_linux.sh`
 
 İlk çalıştırmada:
 1. **Konsolda** arayüzün hangi IP'den erişileceği sorulur (makine IP'leri; IPv4, IPv6 ya
@@ -1007,7 +1007,7 @@ sudo systemctl enable --now ser2netweb             # kurulum servisi kendisi ba�
 ```
 Depolar `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799` anahtarıyla imzalıdır
 (RSA 4096, 2031-11-12'ye kadar; sitede `ser2netweb-archive-keyring.asc` / `.gpg`, depoda
-[`packaging/ser2netweb-archive-keyring.asc`](../../packaging/ser2netweb-archive-keyring.asc)):
+[`packaging/linux/ser2netweb-archive-keyring.asc`](../../packaging/linux/ser2netweb-archive-keyring.asc)):
 dnf ilk kurulumda onu gösterir, yalnızca bu parmak iziyle onaylayın. Depodaki `.rpm`
 dosyaları da bu anahtarla imzalıdır; dnf ve zypper ikisini de denetler: her paketin
 SHA-256'sını taşıyan depo meta verisini ve her paketin kendi imzasını (`repo_gpgcheck=1`;
@@ -1128,7 +1128,7 @@ unit'ler ve script'ler değişiklik gerektirmez:
 
 | Seçenek | Ne yapar |
 |---|---|
-| `--data-dir KLASÖR` | `config.json`, yedekleri, log'lar ve trace'lerin yeri (varsayılan: `ser2netweb.py`'nin ya da binary'nin yanındaki `data/`, Scoop'unki için onun persist klasöründe; `.deb` / `.rpm` / AUR paketininki için `/var/lib/ser2netweb`; `packaging/` içindeki tariflerle derlenmiş bir dağıtım paketi için o paketin servisinin veri dizini (`/var/lib/ser2netweb`; FreeBSD'de `/var/db/ser2netweb`, MacPorts'ta `/opt/local/var/db/ser2netweb`; daha eski bir paketin bıraktığı gibi yalnızca kullanıcının veri klasöründe bir `config.json` varken o klasör; `--about` o zaman `Build: distribution package (<dağıtımın adı>)` der, bkz. [docs/PACKAGING.md](../PACKAGING.md)); pip / pipx, winget ya da Chocolatey kurulumu için kullanıcının veri klasörü, bkz. *pipx / pip* ve *Windows paket yöneticileri*; Homebrew'unki için `$(brew --prefix)/var/ser2netweb` ya da 3.0.0'ın orada kullandığı kullanıcı veri klasörü, bkz. *Homebrew*; snap'inki için, root olarak, `/var/snap/ser2netweb/common/data`); ser2netweb'e kendine ait bir klasör verin |
+| `--data-dir KLASÖR` | `config.json`, yedekleri, log'lar ve trace'lerin yeri (varsayılan: `ser2netweb.py`'nin ya da binary'nin yanındaki `data/`, Scoop'unki için onun persist klasöründe; `.deb` / `.rpm` / AUR paketininki için `/var/lib/ser2netweb`; `packaging/` içindeki tariflerle derlenmiş bir dağıtım paketi için o paketin servisinin veri dizini (`/var/lib/ser2netweb`; FreeBSD'de `/var/db/ser2netweb`, MacPorts'ta `/opt/local/var/db/ser2netweb`; daha eski bir paketin bıraktığı gibi yalnızca kullanıcının veri klasöründe bir `config.json` varken o klasör; `--about` o zaman `Build: distribution package (<dağıtımın adı>)` der, bkz. [docs/maintainers/PACKAGING.md](../maintainers/PACKAGING.md)); pip / pipx, winget ya da Chocolatey kurulumu için kullanıcının veri klasörü, bkz. *pipx / pip* ve *Windows paket yöneticileri*; Homebrew'unki için `$(brew --prefix)/var/ser2netweb` ya da 3.0.0'ın orada kullandığı kullanıcı veri klasörü, bkz. *Homebrew*; snap'inki için, root olarak, `/var/snap/ser2netweb/common/data`); ser2netweb'e kendine ait bir klasör verin |
 | `--config DOSYA` | başka bir yerdeki `config.json`; veri klasörü o zaman onun klasörüdür |
 | `--reconfigure` | yönetim arayüzünün adresini ve portunu konsolda yeniden sorar, sonra başlar |
 | `--online` | bağımlılık kurulumu `vendor/wheels/`'te olmayan bir wheel için PyPI'ye başvurabilir (kaynak kurulum) |
@@ -1183,14 +1183,14 @@ listeleri o zaman Python'un standart kütüphanesinden gelir ve bir arayüzü at
 (`--about` `psutil not installed` gösterir; `python3 bootstrap.py --online`, makine için
 PyPI'da wheel'i varsa ya da bir C derleyicisi kuruluysa onu ekler). CI bu offline ilk açılışı
 Linux x86_64 ve arm64, Windows, macOS ve 32-bit ARM'da (armv7, emülasyonla) çalıştırır.
-`requirements.txt` değişince set `python3 tools/refresh_wheels.py` ile yenilenir
-(`tests/test_vendor_wheels.py` denetler).
+`requirements.txt` değişince set `python3 tools/release/refresh_wheels.py` ile yenilenir
+(`tests/packaging/test_vendor_wheels.py` denetler).
 Her wheel'in sha256'sı `vendor/wheels/SHA256SUMS`'ta kayıtlıdır; listedeki bir wheel farklıysa
 ilk açılış o setten kurulum yapmaz (CI her wheel'i PyPI'ın yayımladığı dosyayla karşılaştırır).
 Kendi eklediğiniz wheel'ler listede olmadığı için olduğu gibi kurulur.
 Opsiyonel özellikleri (MQTT/LDAP/OIDC) offline kaynak kurulumunda etkinleştirmek için
-wheel'lerini de indirip kurun: `pip download -r requirements-optional.txt -d vendor/wheels`
-ardından `pip install --no-index --find-links vendor/wheels -r requirements-optional.txt`.
+wheel'lerini de indirip kurun: `pip download -r requirements/optional.txt -d vendor/wheels`
+ardından `pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`.
 (Standalone binary bunları zaten içerir.)
 
 ### Kaynak kurulumu yükseltmek
@@ -3904,7 +3904,7 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
   `SupplementaryGroups=uucp`; `ser2netweb.service`'in yorumunda yazıyor).
   `ser2netweb-install.sh` böyle bir sistemde durur (`dialout` grubu ister): orada binary'yi
   elle kurun. Port açılmıyorsa: [`docs/LINUX-SERIAL.md`](../LINUX-SERIAL.md).
-  - `/opt/ser2netweb` altında *kaynak kurulum*: `systemd/ser2netweb.service`.
+  - `/opt/ser2netweb` altında *kaynak kurulum*: `packaging/systemd/ser2netweb.service`.
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
@@ -3916,7 +3916,7 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
     Python 3.10 ya da daha yenisi gerekir: RHEL / AlmaLinux / Rocky 8 ve 9 ile Debian 11'de
     `ExecStart=` satırını daha yeni bir yorumlayıcıya yönlendirin (RHEL: `dnf install
     python3.11`, ardından `/usr/bin/python3.11`) ya da binary'yi kullanın.
-  - *Standalone binary*: `ser2netweb-standalone.service` (her release'e eklenir, `systemd/`
+  - *Standalone binary*: `ser2netweb-standalone.service` (her release'e eklenir, `packaging/systemd/`
     altında da var), `ser2netweb.service` adıyla kurulur; verisi systemd'nin oluşturduğu
     `/var/lib/ser2netweb` içindedir. Hepsini `ser2netweb-install.sh` (o da her release'e
     eklenir) yapar: `ser2netweb-linux-x64` (ya da `-arm64`), `ser2netweb-standalone.service`,
@@ -3960,15 +3960,15 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
     kendiliğinden veri dizininin sahibine geçer, ama root ile bir açılış ya da
     `--reconfigure` servisin okuyamayacağı dosyalar bırakır. Log'lar:
     `journalctl -u ser2netweb` ve veri dizinindeki `all.log`.
-  - Birden çok kurulum için: `systemd/ser2netweb@.service` şablonu (aşağıda).
-  - İsteğe bağlı: `systemd/ser2netweb.service.d/notify.conf` drop-in'i (`Type=notify`,
+  - Birden çok kurulum için: `packaging/systemd/ser2netweb@.service` şablonu (aşağıda).
+  - İsteğe bağlı: `packaging/systemd/ser2netweb.service.d/notify.conf` drop-in'i (`Type=notify`,
     `WatchdogSec=120`) systemd'nin ser2netweb'i ancak eşlemeleri çalışıp arayüzü dinlemeye
     başladığında (ya da yeniden denemeye geçtiğinde) başlamış saymasını ve event loop'u yanıt
     vermeyi bırakınca yeniden başlatmasını sağlar. Ne unit'ler ne `ser2netweb-install.sh` onu
     kurar, release dosyası da değildir (kaynak ağacından alın):
     ```bash
     sudo mkdir -p /etc/systemd/system/ser2netweb.service.d
-    sudo cp systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
+    sudo cp packaging/systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
     sudo systemctl daemon-reload && sudo systemctl restart ser2netweb
     ```
     (bir örnek için: `ser2netweb@.service.d`). 2.9.0'dan eski bir sürüme dönmeden önce
@@ -4149,7 +4149,7 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
 - **Windows:** `ser2netweb-windows-x64.exe --install-service --service-name line2`
   (verisi `C:\ProgramData\ser2netweb\line2` altında) (ve her servis için bir güvenlik duvarı
   kuralı: [docs/WINDOWS.md](../WINDOWS.md)).
-- **Linux (systemd):** `systemd/ser2netweb@.service` şablonu her ad için bir kurulum
+- **Linux (systemd):** `packaging/systemd/ser2netweb@.service` şablonu her ad için bir kurulum
   çalıştırır; verisi `/var/lib/ser2netweb/<ad>` altında, adresi `/etc/ser2netweb/<ad>.env`
   içinde durur (`SER2NETWEB_BIND_IP=0.0.0.0`, `SER2NETWEB_PORT=8081`); kurulum adı
   bildirimlerdeki adı olur. Unit'i ve paketlenmiş bağımlılıkları bir kez, bağımlılıkları her
@@ -5255,7 +5255,7 @@ python3 tests/run_all.py --socat    # + socat tabanlı veri-yolu testleri (Linux
 python3 tests/run_all.py -v         # geçen testlerin çıktısını da göster
 ```
 socat (Linux) ile sanal seri portlar kullanılır; donanım gerekmez, tek dosyalar doğrudan da
-çalışır (`python3 tests/test_rest_api.py`). Tarayıcıdaki yerleşim testi, yarı-açık TCP testi,
+çalışır (`python3 tests/web/test_rest_api.py`). Tarayıcıdaki yerleşim testi, yarı-açık TCP testi,
 standalone binary testi, CI'ın neleri koştuğu ve geliştirme ortamı:
 [CONTRIBUTING.md](../../CONTRIBUTING.md).
 

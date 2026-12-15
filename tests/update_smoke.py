@@ -628,7 +628,7 @@ def setup(build_a: str, build_next: str) -> None:
     os.chmod(S.release, 0o755)
     shutil.copy(build_a, os.path.join(S.release, ASSET))
     for name in ("ser2netweb-standalone.service", "ser2netweb-install.sh"):
-        shutil.copy(os.path.join(REPO, "systemd", name), S.release)
+        shutil.copy(os.path.join(REPO, "packaging", "systemd", name), S.release)
     names = [ASSET, "ser2netweb-standalone.service", "ser2netweb-install.sh"]
     write(os.path.join(S.release, "SHA256SUMS"), "".join(
         f"{sha(os.path.join(S.release, n))}  {n}\n" for n in names).encode(), 0o644)
@@ -651,8 +651,8 @@ def setup(build_a: str, build_next: str) -> None:
     say(out.rstrip())
     wait("the service answers on /healthz", healthy)
     for unit in (WATCH, UPDATER):
-        if read(os.path.join(UNITS, unit)) != read(os.path.join(REPO, "systemd", unit)):
-            fail(f"{UNITS}/{unit} is not systemd/{unit}")
+        if read(os.path.join(UNITS, unit)) != read(os.path.join(REPO, "packaging", "systemd", unit)):
+            fail(f"{UNITS}/{unit} is not packaging/systemd/{unit}")
     if run("systemctl", "is-enabled", WATCH, check=False).stdout.strip() != "enabled" \
             or prop(WATCH, "ActiveState") != "active":
         fail(f"{WATCH} is not enabled and waiting: {prop(WATCH, 'ActiveState')}")
@@ -676,7 +676,7 @@ def setup(build_a: str, build_next: str) -> None:
     as_service(seen)
 
     # the helper unit, which runs the same binary as root
-    shutil.copy(os.path.join(REPO, "systemd", "ser2netweb-helper-standalone.service"),
+    shutil.copy(os.path.join(REPO, "packaging", "systemd", "ser2netweb-helper-standalone.service"),
                 os.path.join(UNITS, HELPER))
     run("systemctl", "daemon-reload")
     run("systemctl", "start", HELPER)

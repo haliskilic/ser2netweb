@@ -56,7 +56,7 @@ prepare() {
             -o "$DIST/ser2netweb-$version.tar.gz" HEAD
     fi
     rm -rf "$DIST/recipes"
-    python3 tools/bump_recipes.py "$version" --tarball "$DIST/ser2netweb-$version.tar.gz" \
+    python3 tools/release/bump_recipes.py "$version" --tarball "$DIST/ser2netweb-$version.tar.gz" \
         --out "$DIST/recipes"
     printf '%s\n' "$version" >"$DIST/version"
     sha256sum "$DIST/ser2netweb-$version.tar.gz"

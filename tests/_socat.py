@@ -1,6 +1,6 @@
 """A socat-linked PTY pair for the data-path tests (Linux; needs the socat binary).
 
-    from _socat import pty_pair, pty_pair_sync
+    from tests._socat import pty_pair, pty_pair_sync
     proc, port, device = await pty_pair()     # asyncio: an asyncio subprocess
     proc, port, device = pty_pair_sync()      # blocking: a subprocess.Popen
     proc, port, device = await pty_pair(links=(port_path, device_path))

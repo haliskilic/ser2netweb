@@ -225,8 +225,8 @@ case "${1:-}" in
         inside "$@"
         ;;
     --host)
-        version=$(python3 tools/build_packages.py version)
-        host "packages/$(python3 tools/build_packages.py names --arch x64 --format deb)" "$version"
+        version=$(python3 tools/build/build_packages.py version)
+        host "packages/$(python3 tools/build/build_packages.py names --arch x64 --format deb)" "$version"
         ;;
     "" | -*)
         echo "usage: $0 IMAGE ARCH [systemd] | --host" >&2
@@ -235,8 +235,8 @@ case "${1:-}" in
     *)
         image=$1 arch=$2 with=${3:-}
         case "$image" in debian* | ubuntu*) fmt=deb ;; *) fmt=rpm ;; esac
-        version=$(python3 tools/build_packages.py version)
-        name=$(python3 tools/build_packages.py names --arch "$arch" --format "$fmt")
+        version=$(python3 tools/build/build_packages.py version)
+        name=$(python3 tools/build/build_packages.py names --arch "$arch" --format "$fmt")
         [ -f "packages/$name" ] || fail "no packages/$name"
         docker run --rm -v "$PWD:/src:ro" "$image" \
             sh /src/tests/package_smoke.sh --inside "/src/packages/$name" "$version" "$with"

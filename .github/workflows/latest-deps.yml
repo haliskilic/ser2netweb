@@ -4,12 +4,12 @@ name: Latest dependencies
 # of the pins. pyproject.toml's dependencies and extras are installed by name, without a
 # version, with pip install --upgrade (their own dependencies too) on the newest Python,
 # then pip check and the whole suite. An upstream release that breaks ser2netweb, or moves
-# the private parts it builds on (tests/test_dependency_internals.py), shows here within a
+# the private parts it builds on (tests/packaging/test_dependency_internals.py), shows here within a
 # week: before Dependabot's pull request for it, and as soon as a pip install would get it
-# (pyproject.toml has floors, no upper bounds; docs/PACKAGING.md).
+# (pyproject.toml has floors, no upper bounds; docs/maintainers/PACKAGING.md).
 #
 # Not a merge condition: a workflow of its own, so ci.yml (and its ci-ok) never runs it
-# and it runs nothing of ci.yml's (tests/test_ci_gate.py checks both). The other end of the
+# and it runs nothing of ci.yml's (tests/packaging/test_ci_gate.py checks both). The other end of the
 # ranges is ci.yml's job "minimum dependencies". GitHub turns scheduled workflows off after
 # 60 days without activity in the repository; Actions -> Latest dependencies -> "Enable
 # workflow" turns it back on.

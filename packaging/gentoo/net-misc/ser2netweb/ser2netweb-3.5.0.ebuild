@@ -56,7 +56,7 @@ python_test() {
 	# REST API (they start ser2netweb on 127.0.0.1)
 	local -x SER2NETWEB_SKIP_PIN_CHECKS=1
 	local t
-	for t in test_config_validation test_web_auth test_rest_api; do
+	for t in config/test_config_validation web/test_web_auth web/test_rest_api; do
 		"${EPYTHON}" "tests/${t}.py" || die "tests/${t}.py failed with ${EPYTHON}"
 	done
 }

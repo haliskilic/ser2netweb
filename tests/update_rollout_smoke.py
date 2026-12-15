@@ -292,7 +292,7 @@ def setup(build_a: str, build_next: str) -> None:
     shutil.copy(build_a, os.path.join(us.S.release, us.ASSET))
     os.chmod(os.path.join(us.S.release, us.ASSET), 0o755)
     for name in ("ser2netweb-standalone.service", "ser2netweb-install.sh"):
-        shutil.copy(os.path.join(us.REPO, "systemd", name), us.S.release)
+        shutil.copy(os.path.join(us.REPO, "packaging", "systemd", name), us.S.release)
     names = [us.ASSET, "ser2netweb-standalone.service", "ser2netweb-install.sh"]
     us.write(os.path.join(us.S.release, "SHA256SUMS"), "".join(
         f"{us.sha(os.path.join(us.S.release, n))}  {n}\n" for n in names).encode(), 0o644)

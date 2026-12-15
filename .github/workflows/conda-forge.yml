@@ -1,7 +1,7 @@
 name: conda-forge recipe
 
 # packaging/conda-forge/recipe.yaml, the recipe submitted to conda-forge (staged-recipes'
-# recipes/ser2netweb/recipe.yaml, docs/PACKAGING.md "conda-forge"), as conda-forge's CI
+# recipes/ser2netweb/recipe.yaml, docs/maintainers/PACKAGING.md "conda-forge"), as conda-forge's CI
 # treats it, in a clean Miniforge container (pinned by digest): conda-forge's linter
 # (conda-smithy recipe-lint --conda-forge), then rattler-build against the conda-forge
 # channel with conda-forge's pinning (python_min), which runs the recipe's tests (imports and
@@ -16,7 +16,7 @@ on:
     paths:
       - .github/workflows/conda-forge.yml
       - packaging/conda-forge/**
-      - tests/test_conda_recipe.py
+      - tests/packaging/test_conda_recipe.py
   workflow_dispatch:
   schedule:
     - cron: "43 5 * * 2"  # Tuesdays

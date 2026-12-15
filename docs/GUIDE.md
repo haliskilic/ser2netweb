@@ -12,8 +12,8 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 [Linux serial ports](LINUX-SERIAL.md), [MQTT, Modbus and Sparkplug B](MODBUS-MQTT.md),
 [LDAP / AD and OIDC](SSO.md), [reverse proxy](REVERSE-PROXY.md),
 [moving from the classic ser2net](MIGRATING-FROM-SER2NET.md),
-[virtual COM ports](VIRTUAL-COM.md), [privacy](PRIVACY.md), [code signing](SIGNING.md),
-[packaging for a distribution](PACKAGING.md).
+[virtual COM ports](VIRTUAL-COM.md), [privacy](PRIVACY.md), [code signing](maintainers/SIGNING.md),
+[packaging for a distribution](maintainers/PACKAGING.md).
 
 ## Contents
 
@@ -106,8 +106,8 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 [LDAP / AD and OIDC sign-in](SSO.md) ·
 [moving from the classic ser2net](MIGRATING-FROM-SER2NET.md) ·
 [virtual COM ports on the client](VIRTUAL-COM.md) · [privacy](PRIVACY.md) ·
-[code signing](SIGNING.md) ·
-[packaging for a distribution](PACKAGING.md).
+[code signing](maintainers/SIGNING.md) ·
+[packaging for a distribution](maintainers/PACKAGING.md).
 
 ---
 
@@ -786,7 +786,7 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
   A port that won't open, a device that disappears, a Raspberry Pi UART:
   [`docs/LINUX-SERIAL.md`](LINUX-SERIAL.md).
 - Windows: no extra privileges for COM ports.
-- Optional: `cryptography` (`requirements-optional.txt`) to generate a self-signed admin
+- Optional: `cryptography` (`requirements/optional.txt`) to generate a self-signed admin
   certificate, else the `openssl` command is used if there is one.
 
 ---
@@ -847,11 +847,11 @@ binaries, the packages and the manifest carry GitHub build provenance:
 `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. The Windows exe is **not
 code-signed yet** (it will be once a signing service is configured —
-[`docs/SIGNING.md`](SIGNING.md)), so SmartScreen may warn on first run; verify it on
+[`docs/maintainers/SIGNING.md`](maintainers/SIGNING.md)), so SmartScreen may warn on first run; verify it on
 Windows with `Get-FileHash` against `SHA256SUMS` and `gh attestation verify`, then *More
 info → Run anyway* ([`docs/WINDOWS.md`](WINDOWS.md)).
 
-Every pull request and release proves it (`tests/test_standalone.py`): the bundle may
+Every pull request and release proves it (`tests/packaging/test_standalone.py`): the bundle may
 need nothing but OS-base libraries (glibc ≤ 2.28 / Windows system DLLs; Linux on x86_64
 and arm64), the binary must
 work with an empty `PATH` (no Python, no `openssl`), and the Linux one must run in clean
@@ -878,10 +878,10 @@ executable (releases also attach it as `*.THIRD-PARTY-LICENSES.txt`).
 Build it yourself — Windows: `pwsh tools\build_standalone_windows.ps1` (what the release
 runs: the pinned python-build-standalone interpreter, the hash-locked packages, license
 texts and SBOM), or with a Python 3.12 of your own
-`pip install --require-hashes --only-binary=:all: -r requirements-lock.txt -r requirements-build.txt && pyinstaller ser2netweb.spec`
+`pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
 (the spec then writes the `--licenses` text itself, from that environment);
 Linux (in an old-glibc container, so the result runs on older distributions too):
-`docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build_standalone_linux.sh`.
+`docker run --rm -v "$PWD:/src" -w /src almalinux:8 bash tools/build/build_standalone_linux.sh`.
 
 On first run:
 1. The **console** asks which local IP the admin UI binds to (machine IPs, every
@@ -981,7 +981,7 @@ sudo systemctl enable --now ser2netweb             # installing it doesn't start
 ```
 They are signed with the key `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799` (RSA
 4096, until 2031-11-12; `ser2netweb-archive-keyring.asc` / `.gpg` on the site and
-[`packaging/ser2netweb-archive-keyring.asc`](../packaging/ser2netweb-archive-keyring.asc)):
+[`packaging/linux/ser2netweb-archive-keyring.asc`](../packaging/linux/ser2netweb-archive-keyring.asc)):
 dnf shows it on the first install, accept it only with this fingerprint. The `.rpm` files
 in the repository are signed with it too, and dnf and zypper check both: the repository
 metadata, which holds the SHA-256 of every package, and each package's own signature
@@ -1097,7 +1097,7 @@ works and runs the same, so units and scripts that name it need no change:
 
 | Option | What it does |
 |---|---|
-| `--data-dir DIR` | where `config.json`, its backups, the logs and traces live (default: `data/` next to `ser2netweb.py` or the binary, for Scoop's in its persist folder; `/var/lib/ser2netweb` for the `.deb` / `.rpm` / AUR package's; the data directory of its service for a distribution's package built from the recipes in `packaging/` (`/var/lib/ser2netweb`; FreeBSD `/var/db/ser2netweb`, MacPorts `/opt/local/var/db/ser2netweb`, or the user's data folder while only that has a `config.json`, as an older package left it; `--about` then says `Build: distribution package (<its name>)`, see [docs/PACKAGING.md](PACKAGING.md)); the user's data folder for a pip / pipx, winget or Chocolatey install, see *pipx / pip* and *Windows package managers*; `$(brew --prefix)/var/ser2netweb` for Homebrew's, or the user's data folder that 3.0.0 used there, see *Homebrew*; `/var/snap/ser2netweb/common/data` for the snap's, as root); give ser2netweb a folder of its own |
+| `--data-dir DIR` | where `config.json`, its backups, the logs and traces live (default: `data/` next to `ser2netweb.py` or the binary, for Scoop's in its persist folder; `/var/lib/ser2netweb` for the `.deb` / `.rpm` / AUR package's; the data directory of its service for a distribution's package built from the recipes in `packaging/` (`/var/lib/ser2netweb`; FreeBSD `/var/db/ser2netweb`, MacPorts `/opt/local/var/db/ser2netweb`, or the user's data folder while only that has a `config.json`, as an older package left it; `--about` then says `Build: distribution package (<its name>)`, see [docs/maintainers/PACKAGING.md](maintainers/PACKAGING.md)); the user's data folder for a pip / pipx, winget or Chocolatey install, see *pipx / pip* and *Windows package managers*; `$(brew --prefix)/var/ser2netweb` for Homebrew's, or the user's data folder that 3.0.0 used there, see *Homebrew*; `/var/snap/ser2netweb/common/data` for the snap's, as root); give ser2netweb a folder of its own |
 | `--config FILE` | a `config.json` elsewhere; its folder is the data directory then |
 | `--reconfigure` | ask again for the admin UI's address and port on the console, then start |
 | `--online` | let the dependency bootstrap fall back to PyPI for a wheel `vendor/wheels/` lacks (source installs) |
@@ -1152,13 +1152,13 @@ standard library, which may miss an interface (`--about` shows `psutil not insta
 `python3 bootstrap.py --online` adds it from PyPI where it has a wheel for the machine or a
 C compiler is there). CI runs this offline first start on Linux x86_64 and arm64, Windows,
 macOS and 32-bit ARM (armv7, emulated). After a `requirements.txt` change, refresh the set with
-`python3 tools/refresh_wheels.py` (`tests/test_vendor_wheels.py` checks it). Each wheel's
+`python3 tools/release/refresh_wheels.py` (`tests/packaging/test_vendor_wheels.py` checks it). Each wheel's
 sha256 is in `vendor/wheels/SHA256SUMS`, and the first launch refuses to install from a set
 where a listed wheel differs (CI compares every wheel with the file PyPI publishes); wheels
 you add yourself aren't listed and install as they are.
 To enable the optional features (MQTT/LDAP/OIDC) on an offline source install, download
-their wheels too: `pip download -r requirements-optional.txt -d vendor/wheels`, then
-`pip install --no-index --find-links vendor/wheels -r requirements-optional.txt`. (The
+their wheels too: `pip download -r requirements/optional.txt -d vendor/wheels`, then
+`pip install --no-index --find-links vendor/wheels -r requirements/optional.txt`. (The
 standalone binary already bundles them.)
 
 ### Upgrading a source install
@@ -3775,7 +3775,7 @@ is no account at all; later starts ignore it.
   `SupplementaryGroups=uucp`; `ser2netweb.service`'s comment has it). `ser2netweb-install.sh`
   stops on such a system (it needs a `dialout` group): install the binary by hand there.
   When a port doesn't open: [`docs/LINUX-SERIAL.md`](LINUX-SERIAL.md).
-  - *Source checkout* in `/opt/ser2netweb`: `systemd/ser2netweb.service`.
+  - *Source checkout* in `/opt/ser2netweb`: `packaging/systemd/ser2netweb.service`.
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
@@ -3788,7 +3788,7 @@ is no account at all; later starts ignore it.
     `ExecStart=` at a newer interpreter (RHEL: `dnf install python3.11`, then
     `/usr/bin/python3.11`) or use the binary.
   - *Standalone binary*: `ser2netweb-standalone.service` (attached to every release, and in
-    `systemd/`), installed as `ser2netweb.service`; its data is in `/var/lib/ser2netweb`,
+    `packaging/systemd/`), installed as `ser2netweb.service`; its data is in `/var/lib/ser2netweb`,
     which systemd makes. `ser2netweb-install.sh` (attached to every release too) does it all:
     download `ser2netweb-linux-x64` (or `-arm64`), `ser2netweb-standalone.service`,
     `ser2netweb-install.sh` and `SHA256SUMS` into one folder, then
@@ -3832,15 +3832,15 @@ is no account at all; later starts ignore it.
     directory's owner by themselves when run as root, but a start or `--reconfigure` as
     root would leave files the service can't read. Logs:
     `journalctl -u ser2netweb` and `all.log` in the data directory.
-  - Several instances: the template `systemd/ser2netweb@.service` (below).
-  - Optional: the drop-in `systemd/ser2netweb.service.d/notify.conf` (`Type=notify`,
+  - Several instances: the template `packaging/systemd/ser2netweb@.service` (below).
+  - Optional: the drop-in `packaging/systemd/ser2netweb.service.d/notify.conf` (`Type=notify`,
     `WatchdogSec=120`) makes systemd count ser2netweb as started only once its mappings run
     and its UI listens (or tries again to), and restart it when its event loop stops
     answering. Neither unit nor `ser2netweb-install.sh` installs it, and it is not a release
     file (take it from the source tree):
     ```bash
     sudo mkdir -p /etc/systemd/system/ser2netweb.service.d
-    sudo cp systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
+    sudo cp packaging/systemd/ser2netweb.service.d/notify.conf /etc/systemd/system/ser2netweb.service.d/
     sudo systemctl daemon-reload && sudo systemctl restart ser2netweb
     ```
     (an instance: `ser2netweb@.service.d`). Remove it before going back to a version before
@@ -4018,7 +4018,7 @@ profiles.
 - **Windows:** `ser2netweb-windows-x64.exe --install-service --service-name line2`
   (data in `C:\ProgramData\ser2netweb\line2`) (and a firewall rule per service:
   [docs/WINDOWS.md](WINDOWS.md)).
-- **Linux (systemd):** the template `systemd/ser2netweb@.service` runs one instance per
+- **Linux (systemd):** the template `packaging/systemd/ser2netweb@.service` runs one instance per
   name, with its data in `/var/lib/ser2netweb/<name>` and its address in
   `/etc/ser2netweb/<name>.env` (`SER2NETWEB_BIND_IP=0.0.0.0`, `SER2NETWEB_PORT=8081`); the
   instance name is its name in notifications. Install the unit and the bundled
@@ -5082,7 +5082,7 @@ python3 tests/run_all.py --socat    # + socat-based data-path tests (Linux)
 python3 tests/run_all.py -v         # also show the output of passing tests
 ```
 The socat tests use virtual serial ports (Linux); no hardware needed, and single files run
-directly (`python3 tests/test_rest_api.py`). The browser layout test, the half-open TCP test,
+directly (`python3 tests/web/test_rest_api.py`). The browser layout test, the half-open TCP test,
 the standalone-executable test, what CI runs and the development setup:
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 

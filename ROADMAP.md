@@ -26,7 +26,7 @@
 ### v1.2 — scale & perf
 - Per-mapping `client_queue_max`; serial read tuning (limit + `_max_read_size`)
 - Telnet negotiation buffer guard; Windows fd-limit docs
-- Verified 24 bridges full-duplex byte-exact (`tests/test_fullduplex.py`)
+- Verified 24 bridges full-duplex byte-exact (`tests/serial/test_fullduplex.py`)
 
 ### v2.0 — transports, observability, ops
 - **Transports:** TCP client (connect-out), UDP, serial↔serial bridge

@@ -1,7 +1,7 @@
 name: Refresh pinned files
 
 # A Dependabot pip pull request bumps requirements.txt (and, itself, the hashes in
-# requirements-lock.txt / requirements-build.txt), but the offline wheels in vendor/wheels
+# requirements/lock.txt / requirements/build.txt), but the offline wheels in vendor/wheels
 # have to follow: until they do, CI's "offline wheels match requirements.txt" fails. This
 # workflow refreshes them on each push to a Dependabot pull request's branch in this
 # repository, and on any other branch but main when started by hand (Actions -> Refresh
@@ -15,7 +15,7 @@ on:
   pull_request:
     paths:
       - requirements.txt
-      - requirements-optional.txt
+      - requirements/optional.txt
       - vendor/npm/package.json   # the browser libraries (Dependabot's npm updates)
   workflow_dispatch:
 
@@ -55,19 +55,19 @@ jobs:
       # pip download --no-deps --only-binary=:all: of the pinned versions: no package code runs
       - name: Refresh vendor/wheels (and the locks and browser libraries, if they don't match)
         run: |
-          python tools/refresh_wheels.py
-          python tools/refresh_locks.py --verify || python tools/refresh_locks.py   # e.g. a new PyInstaller dependency
-          python tools/refresh_assets.py --check || python tools/refresh_assets.py
-          python tools/refresh_wheels.py --verify
-          python tools/refresh_locks.py --verify
-          python tools/refresh_assets.py --verify
+          python tools/release/refresh_wheels.py
+          python tools/release/refresh_locks.py --verify || python tools/release/refresh_locks.py   # e.g. a new PyInstaller dependency
+          python tools/release/refresh_assets.py --check || python tools/release/refresh_assets.py
+          python tools/release/refresh_wheels.py --verify
+          python tools/release/refresh_locks.py --verify
+          python tools/release/refresh_assets.py --verify
       - id: push
         name: Commit and push them to the branch
         env:
           TOKEN: ${{ github.token }}
         run: |
-          git add vendor/wheels requirements-lock.txt requirements-build.txt vendor/npm \
-                  ser2netweb/web/static tools/licenses/npm
+          git add vendor/wheels requirements/lock.txt requirements/build.txt vendor/npm \
+                  ser2netweb/web/static packaging/assets/licenses/npm
           if git diff --cached --quiet; then
             echo "nothing to refresh on $BRANCH"
             exit 0

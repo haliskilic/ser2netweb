@@ -7,11 +7,11 @@
 !ser2net.py
 !bootstrap.py
 !requirements.txt
-!requirements-optional.txt
-!requirements-lock.txt
-!requirements-build.txt
-!tools/docker-entrypoint.sh
-!tools/licenses
+!requirements/optional.txt
+!requirements/lock.txt
+!requirements/build.txt
+!packaging/docker/docker-entrypoint.sh
+!packaging/assets/licenses
 !LICENSE
 !NOTICE
 !COMMERCIAL_LICENSE.md

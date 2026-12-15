@@ -56,7 +56,7 @@ class ManifestError(ValueError):
 
 def asset_names(version: str) -> dict[str, str]:
     """The installable files of a release of `version`, by their key in the manifest (as
-    tools/release_guard.py names the release's files)."""
+    tools/release/release_guard.py names the release's files)."""
     v, p = version, pep440(version)
     return {"windows-x64": "ser2netweb-windows-x64.exe",
             "linux-x64": "ser2netweb-linux-x64",

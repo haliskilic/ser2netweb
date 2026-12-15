@@ -1,7 +1,7 @@
 # ser2netweb for conda-forge: staged-recipes' recipes/ser2netweb/recipe.yaml, then its
 # feedstock's. Kept in packaging/conda-forge/ of https://github.com/haliskilic/ser2netweb
 # (CI lints it with conda-smithy and builds it with rattler-build:
-# .github/workflows/conda-forge.yml; docs/PACKAGING.md, "conda-forge").
+# .github/workflows/conda-forge.yml; docs/maintainers/PACKAGING.md, "conda-forge").
 schema_version: 1
 
 context:
@@ -84,9 +84,9 @@ about:
     - NOTICE
     - COMMERCIAL_LICENSE.md
     - THIRD-PARTY-NOTICES.md
-    - tools/licenses/npm/htmx.org.txt
-    - tools/licenses/npm/xterm-addon-fit.txt
-    - tools/licenses/npm/xterm.txt
+    - packaging/assets/licenses/npm/htmx.org.txt
+    - packaging/assets/licenses/npm/xterm-addon-fit.txt
+    - packaging/assets/licenses/npm/xterm.txt
   documentation: https://github.com/haliskilic/ser2netweb/blob/main/README.en.md
   repository: https://github.com/haliskilic/ser2netweb
 

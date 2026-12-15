@@ -274,6 +274,7 @@ Wireshark, can-utils over `vcan`, CanKing, Zephyr, lending the adapter over USB/
 
 | Guide | What it covers |
 |---|---|
+| [docs/README.md](docs/README.md) | documentation index (English and Turkish) |
 | [docs/GUIDE.md](docs/GUIDE.md) ([Türkçe](docs/tr/REHBER.md)) | everything in detail: [features](docs/GUIDE.md#features), [requirements](docs/GUIDE.md#requirements), [every install](docs/GUIDE.md#install--run), [usage](docs/GUIDE.md#usage), [REST API](docs/GUIDE.md#rest-api), [security](docs/GUIDE.md#security), [running as a service](docs/GUIDE.md#run-as-a-service), [ports below 1024](docs/GUIDE.md#ports-below-1024), [files](docs/GUIDE.md#configuration--state-files), [testing](docs/GUIDE.md#testing) |
 | [docs/CAN.md](docs/CAN.md) | CAN buses: requirements, set-up, shared and exclusive mode, client recipes, troubleshooting |
 | [docs/DOCKER.md](docs/DOCKER.md) | Docker and compose: devices, ports, volumes, upgrades |
@@ -286,8 +287,8 @@ Wireshark, can-utils over `vcan`, CanKing, Zephyr, lending the adapter over USB/
 | [docs/MIGRATING-FROM-SER2NET.md](docs/MIGRATING-FROM-SER2NET.md) | moving from the classic ser2net |
 | [docs/VIRTUAL-COM.md](docs/VIRTUAL-COM.md) | virtual COM / tty ports on the client |
 | [docs/PRIVACY.md](docs/PRIVACY.md) | what is kept where and for how long |
-| [docs/SIGNING.md](docs/SIGNING.md) | code signing of the Windows exe |
-| [docs/PACKAGING.md](docs/PACKAGING.md) | packaging for a Linux or BSD distribution |
+| [docs/maintainers/SIGNING.md](docs/maintainers/SIGNING.md) | code signing of the Windows exe |
+| [docs/maintainers/PACKAGING.md](docs/maintainers/PACKAGING.md) | packaging for a Linux or BSD distribution |
 
 Changes: [CHANGELOG.md](CHANGELOG.md) · contributing: [CONTRIBUTING.md](CONTRIBUTING.md).
 

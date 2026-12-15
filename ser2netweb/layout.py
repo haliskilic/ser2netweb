@@ -88,7 +88,7 @@ DISTRO_FILE = "distro.json"
 # puts a portable package in: <root>\<PackageIdentifier>_<source>
 WINGET_ID = "haliskilic.ser2netweb"
 # where the .deb / .rpm package (and the AUR's) puts the executable, and its service's data
-# directory (packaging/nfpm.yaml, packaging/aur; ser2netweb-install.sh and the standalone
+# directory (packaging/linux/nfpm.yaml, packaging/aur; ser2netweb-install.sh and the standalone
 # unit use /usr/local/bin)
 PACKAGE_EXECUTABLE = "/usr/bin/ser2netweb"
 PACKAGE_DATA_DIR = "/var/lib/ser2netweb"

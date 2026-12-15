@@ -267,9 +267,10 @@ docker run --rm --entrypoint python "$IMAGE" -c '
 import glob, os, sys
 os.chdir("/app")
 need = ["ser2netweb.py", "ser2net.py", "bootstrap.py", "requirements.txt",
-        "requirements-optional.txt", "requirements-lock.txt",
+        "requirements/optional.txt", "requirements/lock.txt",
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
-        "tools/docker-entrypoint.sh", "tools/licenses/pyserial.txt", "tools/licenses/npm/xterm.txt",
+        "packaging/docker/docker-entrypoint.sh", "packaging/assets/licenses/pyserial.txt",
+        "packaging/assets/licenses/npm/xterm.txt",
         "ser2netweb/locale/tr.json",
         "ser2netweb/web/templates/base.html", "ser2netweb/web/static/app.css"]
 missing = [f for f in need if not os.path.isfile(f)]
