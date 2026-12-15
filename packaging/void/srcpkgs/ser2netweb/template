@@ -36,7 +36,7 @@ do_check() {
 	# The whole suite (tests/run_all.py) also compares the pinned versions of the
 	# release files; these run on Void's own: the configuration, sign-in and the REST API
 	local t
-	for t in config/test_config_validation web/test_web_auth web/test_rest_api; do
+	for t in test_config_validation test_web_auth test_rest_api; do
 		SER2NETWEB_SKIP_PIN_CHECKS=1 python3 tests/${t}.py
 	done
 }
@@ -44,7 +44,7 @@ do_check() {
 post_install() {
 	vsv ser2netweb
 	vlicense THIRD-PARTY-NOTICES.md
-	vlicense packaging/assets/licenses/npm/htmx.org.txt
-	vlicense packaging/assets/licenses/npm/xterm.txt
-	vlicense packaging/assets/licenses/npm/xterm-addon-fit.txt
+	vlicense tools/licenses/npm/htmx.org.txt
+	vlicense tools/licenses/npm/xterm.txt
+	vlicense tools/licenses/npm/xterm-addon-fit.txt
 }

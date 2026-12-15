@@ -101,7 +101,7 @@ can still hold it. `tests/packaging/test_harness.py` fails on a fixed listening 
 ### Rules that keep upgrades painless
 - **Old `config.json` files must keep working.** Every new setting has a default; never
   add a validation rule that rejects a configuration an earlier release accepted —
-  normalise old values on load instead. `tests/test_upgrade_from_*.py` boot real older
+  normalise old values on load instead. `tests/config/test_upgrade_from_*.py` boot real older
   configs; extend them when you touch the config model.
 - The REST API (`/api/v1`) and the CLI only grow: no removed fields, routes or flags.
 - Logs, the audit log and REST API messages stay in English (they are searched and
@@ -397,7 +397,7 @@ Sunucu başlatan bir test `tests/_server.py`'yi kullanır (`Server` ya da çıkt
 ### Yükseltmeleri sorunsuz tutan kurallar
 - **Eski `config.json` dosyaları çalışmaya devam etmeli.** Her yeni ayarın varsayılanı
   olur; önceki bir sürümün kabul ettiği bir yapılandırmayı reddeden doğrulama kuralı
-  eklenmez — eski değerler yüklenirken düzeltilir. `tests/test_upgrade_from_*.py` gerçek
+  eklenmez — eski değerler yüklenirken düzeltilir. `tests/config/test_upgrade_from_*.py` gerçek
   eski config'lerle açılış yapar; config modeline dokunduğunuzda bu testleri genişletin.
 - REST API (`/api/v1`) ve komut satırı yalnızca büyür: alan, rota ya da seçenek kaldırılmaz.
 - Log'lar, audit log ve REST API mesajları İngilizce kalır (aranır ve işlenirler).

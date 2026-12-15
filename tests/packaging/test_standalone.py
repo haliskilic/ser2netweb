@@ -175,9 +175,10 @@ def spec_datas(exe=None, analysis_kw=None, collected=None):
     saved = {name: sys.modules.get(name) for name in fakes}
     sys.modules.update(fakes)
     try:
-        with open(os.path.join(ROOT, "packaging", "pyinstaller", "ser2netweb.spec"), encoding="utf-8") as fh:
+        spec_path = os.path.join(ROOT, "packaging", "pyinstaller", "ser2netweb.spec")
+        with open(spec_path, encoding="utf-8") as fh:
             exec(compile(fh.read(), "ser2netweb.spec", "exec"),
-                 {"Analysis": analysis, "PYZ": lambda *a, **k: None,
+                 {"__file__": spec_path, "Analysis": analysis, "PYZ": lambda *a, **k: None,
                   "EXE": lambda *a, **k: (exe if exe is not None else {}).update(k)})
     finally:
         for name, module in saved.items():

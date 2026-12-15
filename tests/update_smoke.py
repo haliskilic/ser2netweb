@@ -75,10 +75,10 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-sys.path.insert(0, HERE)
+sys.path.insert(0, REPO)
 
-from _fake_github import FakeGitHub, newer_than, release_files
-from _server import free_port  # (and the repo root on sys.path)
+from tests._fake_github import FakeGitHub, newer_than, release_files
+from tests._server import free_port
 
 from ser2netweb import __version__
 from ser2netweb.updates import MANIFEST, SUMS, install

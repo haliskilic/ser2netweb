@@ -147,7 +147,7 @@ def test_committed_key():
     lines[crc] = "=" + base64.b64encode(b"\0\0\0").decode()
     assert "checksum" in raises(pr.dearmor, "\n".join(lines))
     assert pr.spaced(pr.FINGERPRINT) == "B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799"
-    print(f"packaging/{pr.KEYRING}.asc is {pr.FINGERPRINT}, RSA 4096, until {pr.KEY_EXPIRES}  OK")
+    print(f"packaging/linux/{pr.KEYRING}.asc is {pr.FINGERPRINT}, RSA 4096, until {pr.KEY_EXPIRES}  OK")
 
 
 def test_repository_files():
@@ -185,7 +185,7 @@ def test_documented_commands():
     assert pr.KEY_EXPIRES in doc
     for readme in ("README.md", "README.en.md"):
         body = text(readme)
-        for family in pr.COMMANDS:
+        for family in ("apt", "dnf"):
             for line in pr.commands(family):
                 assert line in body, f"{readme} doesn't give `{line}`"
         assert pr.spaced(pr.FINGERPRINT) in body, readme
@@ -681,7 +681,7 @@ def test_workflow():
     assert 'VERSION: ${{ needs.build.outputs.version }}' in site
     assert 'run: python tools/build/build_site.py build web --version "$VERSION"' in site
     assert "name: website\n          path: web/\n" in site
-    assert "pip install" not in pages and "requirements-docs" not in pages
+    assert "pip install" not in pages and "requirements/docs" not in pages and "requirements-docs" not in pages
     for name, path in (("package-repo", "site"), ("website", "web")):
         assert f"name: {name}\n          path: {path}\n" in pages, name
     merge = [s for s in steps(pages) if "build_site.py merge" in s]

@@ -160,6 +160,12 @@ def test_noarch_entry_point_licence():
     for pattern in project["project"]["license-files"]:
         files += sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
                         for p in glob.glob(os.path.join(ROOT, *pattern.split("/"))))
+    # recipe.yaml builds a published PyPI tarball: releases before 3.6.1 carried npm
+    # licence texts under tools/licenses/npm/ instead of packaging/assets/licenses/npm/
+    ver_m = re.search(r'(?m)^  version:\s*"([^"]+)"', RECIPE)
+    ver_t = tuple(int(x) for x in ver_m.group(1).split(".")[:3]) if ver_m else (0, 0, 0)
+    if ver_t < (3, 6, 1):
+        files = [f.replace("packaging/assets/licenses/npm/", "tools/licenses/npm/") for f in files]
     assert items(section("license_file", about, "  ")) == files, files
     assert items(section("recipe-maintainers", section("extra"), "  ")) == ["haliskilic"]
     assert RECIPE.splitlines()[4] == "schema_version: 1", "the v1 format"

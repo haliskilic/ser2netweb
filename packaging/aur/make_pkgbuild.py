@@ -251,10 +251,18 @@ def make(tag: str, get: Fetch = fetch, sums_text: Optional[str] = None) -> dict[
     standalone = get(RELEASE.format(tag=tag, name=UNIT_ASSET))
     if hashlib.sha256(standalone).hexdigest() != released[UNIT_ASSET]:
         raise Error(f"{UNIT_ASSET} doesn't match the release's SHA256SUMS")
-    # (the files of the AUR repository besides PKGBUILD and .SRCINFO)
+    # (the files of the AUR repository besides PKGBUILD and .SRCINFO; tags before 3.6.1
+    # kept sysusers.conf / tmpfiles.conf directly under packaging/)
     files = {"ser2netweb.service": unit(standalone.decode("utf-8")), INSTALL: INSTALL_SCRIPT}
     for name, rel in ACCOUNT_FILES.items():
-        files[name] = get(RAW.format(tag=tag, name=rel)).decode("utf-8")
+        try:
+            data = get(RAW.format(tag=tag, name=rel))
+        except Error:
+            legacy = rel.replace("packaging/linux/", "packaging/", 1)
+            if legacy == rel:
+                raise
+            data = get(RAW.format(tag=tag, name=legacy))
+        files[name] = data.decode("utf-8")
     common, per_arch = sources(version)
     sums = {}
     for loc, url in common:

@@ -42,11 +42,11 @@ import urllib.parse
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
 
-import update_smoke as us  # (its helpers: the machine, the stand-in's releases)
-from _fake_github import FakeGitHub, newer_than
-from _server import free_port
+from tests import update_smoke as us  # (its helpers: the machine, the stand-in's releases)
+from tests._fake_github import FakeGitHub, newer_than
+from tests._server import free_port
 
 from ser2netweb.engine.cluster import (AUTH_HEADER, canonical_target,
                                        format_auth, request_mac)

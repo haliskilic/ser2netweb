@@ -173,6 +173,16 @@ def test_make():
         assert "has no ser2netweb-linux-arm64" in str(e), e
     else:
         raise AssertionError("a release without the arm64 executable")
+    # pre-3.6.1 tags kept sysusers.conf / tmpfiles.conf directly under packaging/
+    def legacy_get(url):
+        if "/packaging/linux/" in url:
+            raise mp.Error(f"{url}: HTTP Error 404")
+        if "/packaging/sysusers.conf" in url or "/packaging/tmpfiles.conf" in url:
+            return get(url.replace("/packaging/", "/packaging/linux/", 1))
+        return get(url)
+    legacy_files = mp.make("v" + version, legacy_get)
+    assert legacy_files["ser2netweb.sysusers"] == files["ser2netweb.sysusers"]
+    assert legacy_files["ser2netweb.tmpfiles"] == files["ser2netweb.tmpfiles"]
     print("make: the release's executables, unit and SHA256SUMS, the tag's texts; the "
           "PKGBUILD installs what the .deb does, .SRCINFO says the same  OK")
 

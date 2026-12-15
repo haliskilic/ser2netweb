@@ -23,7 +23,7 @@ else:
 
 # the files the app reads at run time: page templates, static assets, UI translations
 # (tests/packaging/test_standalone.py fails when a data file under ser2netweb/ is left out)
-datas = [(os.path.join(ROOT, d), d)
+datas = [(os.path.join(ROOT, *d.split("/")), d)
          for d in ("ser2netweb/web/templates", "ser2netweb/web/static", "ser2netweb/locale")]
 # every bundled component's license (tools/build/third_party.py; `ser2netweb --licenses` prints it).
 # The build scripts write it first; a plain `pyinstaller packaging/pyinstaller/ser2netweb.spec`

@@ -10,8 +10,8 @@ WWW=		https://github.com/haliskilic/ser2netweb
 LICENSE=	AGPLv3 BSD0CLAUSE BSD3CLAUSE MIT
 LICENSE_COMB=	multi
 LICENSE_FILE_AGPLv3=	${WRKSRC}/LICENSE
-LICENSE_FILE_BSD0CLAUSE=	${WRKSRC}/packaging/assets/licenses/npm/htmx.org.txt
-LICENSE_FILE_MIT=	${WRKSRC}/packaging/assets/licenses/npm/xterm.txt
+LICENSE_FILE_BSD0CLAUSE=	${WRKSRC}/tools/licenses/npm/htmx.org.txt
+LICENSE_FILE_MIT=	${WRKSRC}/tools/licenses/npm/xterm.txt
 
 BUILD_DEPENDS=	${PYTHON_PKGNAMEPREFIX}setuptools>=0:devel/py-setuptools@${PY_FLAVOR} \
 		${PYTHON_PKGNAMEPREFIX}wheel>=0:devel/py-wheel@${PY_FLAVOR}
@@ -55,8 +55,8 @@ TLS_RUN_DEPENDS=	${PYTHON_PKGNAMEPREFIX}cryptography>=0:security/py-cryptography
 # folder, where setuptools 77 and newer put them (the ports' 63 doesn't take PEP 639's
 # license and license-files)
 _LICENSES=	LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md \
-		packaging/assets/licenses/npm/htmx.org.txt packaging/assets/licenses/npm/xterm-addon-fit.txt \
-		packaging/assets/licenses/npm/xterm.txt
+		tools/licenses/npm/htmx.org.txt tools/licenses/npm/xterm-addon-fit.txt \
+		tools/licenses/npm/xterm.txt
 _LICENSEDIR=	${PYTHONPREFIX_SITELIBDIR:S;${PREFIX}/;;}/${PORTNAME}-${DISTVERSION}.dist-info/licenses
 PLIST_FILES=	${_LICENSES:S;^;${_LICENSEDIR}/;}
 
@@ -77,7 +77,7 @@ post-install:
 .endfor
 
 do-test:
-.for t in config/test_config_validation web/test_web_auth web/test_rest_api
+.for t in test_config_validation test_web_auth test_rest_api
 	cd ${WRKSRC} && ${SETENV} SER2NETWEB_SKIP_PIN_CHECKS=1 ${PYTHON_CMD} tests/${t}.py
 .endfor
 

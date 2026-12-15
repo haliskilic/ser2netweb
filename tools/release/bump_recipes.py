@@ -343,7 +343,7 @@ def main(argv: list[str]) -> int:
         print(f"{'out of date' if args.check else 'updated'}: {rel}"
               + (f" (in {args.out})" if args.out else ""))
     if args.check and changed:
-        print(f"run: python3 tools/bump_recipes.py {version}")
+        print(f"run: python3 tools/release/bump_recipes.py {version}")
         return 1
     if not changed:
         print(f"the recipes are at {version}")

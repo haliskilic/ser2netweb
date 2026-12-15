@@ -291,9 +291,9 @@ def resolve(requirements: str, optional: str, lock: str,
     hashes = lock_hashes(lock)
     todo: list[tuple[str, str, str]] = []  # (name, version, who needs it)
     for source, text in (("requirements.txt", requirements),
-                         ("requirements-optional.txt", optional)):
+                         ("requirements/optional.txt", optional)):
         for name, version, marker in pins(text):
-            if needed(marker) and not (source == "requirements-optional.txt"
+            if needed(marker) and not (source == "requirements/optional.txt"
                                        and name in LEFT_OUT):
                 todo.append((name, version, source))
     formulae: set[str] = set()
@@ -347,23 +347,6 @@ def resolve(requirements: str, optional: str, lock: str,
 
 
 # --- the formula -----------------------------------------------------------------------------
-def tarball_files(data: bytes, names: tuple[str, ...]) -> dict[str, str]:
-    """The text of `names` (paths in the repository) in a GitHub source tarball (whose
-    files are under one top folder), read without unpacking anything."""
-    out: dict[str, str] = {}
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member in tar:
-            top, _sep, rel = member.name.partition("/")
-            if rel in names and member.isfile():
-                f = tar.extractfile(member)
-                if f is not None:
-                    out[rel] = f.read().decode("utf-8")
-    missing = [n for n in names if n not in out]
-    if missing:
-        raise Error(f"the source tarball has no {', '.join(missing)}")
-    return out
-
-
 def render(tag: str, sha256: str, resources: list[dict[str, str]], formulae: list[str],
            build_line: str) -> str:
     """The formula's text. `build_line`: what this version's --about says on its Build:
@@ -473,8 +456,10 @@ def make(tag: str, tarball: Optional[bytes] = None, get: Fetch = fetch) -> str:
                 f = tar.extractfile(member)
                 if f is not None:
                     files[rel] = f.read().decode("utf-8")
-    opt = files.get("requirements/optional.txt") or files.get("requirements-optional.txt")
-    lock = files.get("requirements/lock.txt") or files.get("requirements-lock.txt")
+    opt = (files["requirements/optional.txt"] if "requirements/optional.txt" in files
+           else files.get("requirements-optional.txt"))
+    lock = (files["requirements/lock.txt"] if "requirements/lock.txt" in files
+            else files.get("requirements-lock.txt"))
     missing = [n for n, v in (("requirements.txt", files.get("requirements.txt")),
                               ("requirements/optional.txt", opt),
                               ("requirements/lock.txt", lock),

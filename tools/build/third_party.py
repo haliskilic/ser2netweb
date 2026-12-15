@@ -156,7 +156,7 @@ def license_of(dist: metadata.Distribution, warn=None) -> tuple[str, bool]:
             return override, True
         (warn or (lambda m: print(m, file=sys.stderr)))(
             f"warning: {name} {dist.version}: its license override was checked at {checked}; "
-            "check the license and update LICENSE_OVERRIDES in tools/third_party.py")
+            "check the license and update LICENSE_OVERRIDES in tools/build/third_party.py")
     lic = (_field(md, "License") or "").strip()
     if lic and is_spdx(lic):
         return lic, True

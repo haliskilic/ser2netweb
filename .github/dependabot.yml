@@ -6,10 +6,10 @@
 # requirements.txt" is red). See CONTRIBUTING.md.
 version: 2
 updates:
+  # Dependabot's pip file fetcher under directory: / also scans requirements/*.txt
+  # automatically and groups them with requirements.txt in one PR.
   - package-ecosystem: pip
-    directories:
-      - "/"
-      - "/requirements"
+    directory: /
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

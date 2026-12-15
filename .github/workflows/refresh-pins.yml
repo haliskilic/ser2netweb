@@ -16,6 +16,8 @@ on:
     paths:
       - requirements.txt
       - requirements/optional.txt
+      - requirements/lock.txt
+      - requirements/build.txt
       - vendor/npm/package.json   # the browser libraries (Dependabot's npm updates)
   workflow_dispatch:
 

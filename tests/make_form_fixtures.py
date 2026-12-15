@@ -49,8 +49,9 @@ def _inside(root: str, version: str) -> None:
     import importlib
 
     sys.path.insert(0, root)
-    import _form_cases as cases
-    from _formsubmit import browser_post
+    sys.path.insert(0, ROOT)
+    from tests import _form_cases as cases
+    from tests._formsubmit import browser_post
 
     package = "ser2netweb" if os.path.isdir(os.path.join(root, "ser2netweb")) else "app"
 

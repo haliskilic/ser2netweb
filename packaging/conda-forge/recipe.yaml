@@ -84,9 +84,9 @@ about:
     - NOTICE
     - COMMERCIAL_LICENSE.md
     - THIRD-PARTY-NOTICES.md
-    - packaging/assets/licenses/npm/htmx.org.txt
-    - packaging/assets/licenses/npm/xterm-addon-fit.txt
-    - packaging/assets/licenses/npm/xterm.txt
+    - tools/licenses/npm/htmx.org.txt
+    - tools/licenses/npm/xterm-addon-fit.txt
+    - tools/licenses/npm/xterm.txt
   documentation: https://github.com/haliskilic/ser2netweb/blob/main/README.en.md
   repository: https://github.com/haliskilic/ser2netweb
 

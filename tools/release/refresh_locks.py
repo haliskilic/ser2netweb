@@ -259,7 +259,7 @@ def closure(roots: dict[str, str], pinned: dict[str, str], target: str,
                 version = newest(dep, req.specifier, [target])
             else:
                 raise SystemExit(f"{name} {have[name]} needs {req} on {target}, which no "
-                                 "lock pins: run python tools/refresh_locks.py")
+                                 "lock pins: run python tools/release/refresh_locks.py")
             if not req.specifier.contains(Version(version), prereleases=True):
                 raise SystemExit(f"{name} {have[name]} needs {req} on {target}, but "
                                  f"{dep} {version} is pinned")

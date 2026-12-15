@@ -105,7 +105,7 @@ def check_interpreter(min_openssl: str) -> int:
     if have < want:
         print(f"release guard: {ssl.OPENSSL_VERSION} is older than the minimum supported "
               f"OpenSSL {min_openssl} series — build with python-build-standalone "
-              f"(tools/build_standalone_*), not a setup-python minor that pins an EOL "
+              f"(tools/build/build_standalone_*), not a setup-python minor that pins an EOL "
               f"OpenSSL.", file=sys.stderr)
         return 1
     print(f"release guard OK: Python {pyver}, {ssl.OPENSSL_VERSION}")

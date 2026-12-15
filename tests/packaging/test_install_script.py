@@ -158,20 +158,20 @@ def test_names_match_the_unit():
     assert f"DATA={exec_start.group(2)}\n" in script
     assert "StateDirectory=ser2netweb\n" in unit and "DATA=/var/lib/ser2netweb\n" in script
     assert re.search(r"(?m)^User=ser2netweb$", unit) and "USER_NAME=ser2netweb\n" in script
-    # the README's manual steps use the same names
-    for readme in ("README.md", "README.en.md"):
-        text = read(os.path.join(ROOT, readme))
+    # the guides' manual steps use the same names
+    for guide in (os.path.join("docs", "GUIDE.md"), os.path.join("docs", "tr", "REHBER.md")):
+        text = read(os.path.join(ROOT, guide))
         assert "sudo useradd --system --user-group --home-dir /var/lib/ser2netweb -M -s " \
-               "/usr/sbin/nologin ser2netweb" in text, readme
+               "/usr/sbin/nologin ser2netweb" in text, guide
         assert "/etc/systemd/system/ser2netweb.service" in text and "ser2netweb-install.sh" in text
     mode = os.stat(SCRIPT).st_mode
     assert mode & stat.S_IXUSR, "packaging/systemd/ser2netweb-install.sh is not executable"
-    # the updater's units: carried in the script, the same text as the files in systemd/
+    # the updater's units: carried in the script, the same text as the files in packaging/systemd/
     raw = read(SCRIPT)
     carried = re.findall(r"(?ms)^    cat <<'UNIT'\n(.*?\n)UNIT\n", raw)
     assert carried == [read(UPDATE_UNITS[UPDATE_PATH]), read(UPDATE_UNITS[UPDATE_SERVICE])], (
         "packaging/systemd/ser2netweb-install.sh carries another ser2netweb-update.path / .service "
-        "than systemd/ has: copy each file between its cat <<'UNIT' and UNIT lines")
+        "than packaging/systemd/ has: copy each file between its cat <<'UNIT' and UNIT lines")
     updater = read(UPDATE_UNITS[UPDATE_SERVICE])
     assert f"\nExecStart=/bin/sh -c '{exec_start.group(1)} --apply-update --data-dir " \
            f"{exec_start.group(2)} && exit 0; " in updater

@@ -346,8 +346,9 @@ def start_board(tmp: str):
     its own event loop, stopped at its prompt; the mapping opens the PTY through the link
     ttyBOARD0 in the nodes' folder. (stop, "ttyBOARD0")."""
     import asyncio
-    sys.path.insert(0, os.path.join(ROOT, "tests"))
-    from _uboot_sim import PtySim, UBootSim
+    import importlib
+    uboot_sim = importlib.import_module("tests._uboot_sim")
+    PtySim, UBootSim = uboot_sim.PtySim, uboot_sim.UBootSim
 
     loop = asyncio.new_event_loop()
     ready = threading.Event()
