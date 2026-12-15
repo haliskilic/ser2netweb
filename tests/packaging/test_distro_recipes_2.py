@@ -65,8 +65,9 @@ TAG_TARBALL = "https://github.com/haliskilic/ser2netweb/archive/refs/tags/v"
 
 # the extras' packages a distribution doesn't have (docs/maintainers/PACKAGING.md says so too)
 MISSING_EXTRAS = {
-    "void": {"authlib"},
-    "macports": {"authlib", "paho-mqtt"},  # (no py-authlib; py-paho-mqtt stops at 3.13)
+    "void": {"authlib", "asyncssh", "bcrypt", "smbprotocol"},
+    "gentoo": {"smbprotocol"},
+    "macports": {"authlib", "paho-mqtt", "smbprotocol"},  # (no py-authlib / py-smbprotocol; py-paho-mqtt stops at 3.13)
 }
 # the dependency a package may leave out (the built-in transport stands in), and the
 # recipes of the distributions that don't package it
@@ -108,11 +109,16 @@ def pyproject() -> tuple[set[str], set[str]]:
         return norm(re.match(r"[A-Za-z0-9._-]+", req).group(0))
 
     required = {name(r) for r in project["dependencies"] if 'python_version < "3.11"' not in r}
-    # (not the CAN buses' extras and, for now, the archive destinations' SFTP and SMB, which
-    # the recipes leave out: optional.NOT_PACKAGED)
-    left_out = ("can", "dbc", "sftp", "smb")
-    extras = {name(r) for extra, reqs in project["optional-dependencies"].items()
-              if extra not in ("all", *left_out) for r in reqs}
+    # (not the CAN buses' extras, which every recipe leaves out: optional.NOT_PACKAGED)
+    left_out = ("can", "dbc")
+    extras = set()
+    for extra, reqs in project["optional-dependencies"].items():
+        if extra not in ("all", *left_out):
+            for r in reqs:
+                extras.add(name(r))
+                m = re.match(r"[A-Za-z0-9._-]+\[([A-Za-z0-9._,-]+)\]", r)
+                if m:
+                    extras |= {norm(x) for x in m.group(1).split(",")}
     assert {name(r) for x in left_out for r in project["optional-dependencies"][x]} \
         == set(optional.NOT_PACKAGED)
     return required, extras
@@ -129,7 +135,8 @@ def nix() -> tuple[str, set[str], set[str]]:
     required = {norm(n) for n in block.split()}
     m = re.search(r"(?ms)^  optional-dependencies = with python3Packages; \{\n(.*?)^  \};", body)
     assert m, "package.nix: optional-dependencies"
-    extras = {norm(n) for n in re.findall(r"= \[ ([\w-]+) \];", m.group(1))}
+    extras = {norm(w) for blk in re.findall(r"(?s)= \[(.*?)\];", m.group(1))
+              for w in blk.split()}
     return version, required, extras
 
 
@@ -167,8 +174,9 @@ def freebsd() -> tuple[str, set[str], set[str]]:
     version = one(r"^DISTVERSION=\t(\S+)$", body, "Makefile")
     run = one(r"(?ms)^RUN_DEPENDS=\t(.*?[^\\])$", body, "RUN_DEPENDS")
     required = {norm(n) for n in re.findall(r"\$\{PYTHON_PKGNAMEPREFIX\}([\w.-]+?)>=", run)}
-    extras = {norm(n) for n in re.findall(
-        r"^[A-Z]+_RUN_DEPENDS=\t\$\{PYTHON_PKGNAMEPREFIX\}([\w.-]+?)>=", body, flags=re.M)}
+    extras = set()
+    for blk in re.findall(r"(?ms)^[A-Z]+_RUN_DEPENDS=\t(.*?[^\\])$", body):
+        extras |= {norm(n) for n in re.findall(r"\$\{PYTHON_PKGNAMEPREFIX\}([\w.-]+?)>=", blk)}
     return version, required, extras
 
 
@@ -217,7 +225,9 @@ def test_distro_file():
             elif dist in missing:
                 assert hint == f"{info['distribution']} has no package of it", (name, hint)
             elif command:
-                assert hint == command.format(dist), (name, hint)
+                want = (f"{command.format(dist)} {command.split()[-1].format('bcrypt')}"
+                        if dist == "asyncssh" else command.format(dist))
+                assert hint == want, (name, dist, hint, want)
             elif name == "macports":  # its variants
                 assert hint == f"sudo port install ser2netweb +{extra}", hint
             elif name == "void":

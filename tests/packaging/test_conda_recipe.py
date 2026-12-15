@@ -72,10 +72,20 @@ def pyproject() -> dict:
         return tomllib.load(fh)
 
 
-def _requirement(req: str) -> tuple[str, str, str]:
-    m = re.fullmatch(r"\s*([A-Za-z0-9._-]+)\s*>=\s*([0-9][\w.]*)\s*(?:;\s*(.+))?", req)
+def _requirement(req: str) -> tuple[str, str, str, str]:
+    m = re.fullmatch(
+        r"\s*([A-Za-z0-9._-]+)(?:\[([A-Za-z0-9._,-]+)\])?\s*>=\s*([0-9][\w.]*)\s*(?:;\s*(.+))?",
+        req)
     assert m, req
-    return m.group(1).lower(), m.group(2), m.group(3) or ""
+    return m.group(1).lower(), m.group(3), m.group(4) or "", m.group(2) or ""
+
+
+def _min_pin(dist: str) -> str:
+    for line in text(ROOT, "requirements", "min.pins").splitlines():
+        m = re.match(rf"^{re.escape(dist)}==([^\s;#]+)", line.strip())
+        if m:
+            return m.group(1)
+    raise AssertionError(f"requirements/min.pins has no pin for {dist}")
 
 
 def version_tuple(v: str) -> tuple[int, ...]:
@@ -101,7 +111,7 @@ def test_dependencies():
     project = pyproject()
     floors, py310 = {}, set()
     for req in project["project"]["dependencies"]:
-        name, floor, marker = _requirement(req)
+        name, floor, marker, _sub = _requirement(req)
         if marker:
             assert marker == 'python_version < "3.11"', marker
             py310.add(name)
@@ -113,13 +123,14 @@ def test_dependencies():
     assert run.pop("python") == ">=${{ python_min }}", run
     assert run == {name: f">={floor}" for name, floor in floors.items()}, run
     extras = {}
-    # (not the CAN buses' extras and, for now, the archive destinations' SFTP and SMB, which
-    # no recipe here carries: optional.NOT_PACKAGED)
+    # (not the CAN buses' extras, which every recipe leaves out: optional.NOT_PACKAGED)
     for extra, reqs_ in project["project"]["optional-dependencies"].items():
-        if extra not in ("all", "can", "dbc", "sftp", "smb"):
+        if extra not in ("all", "can", "dbc"):
             for req in reqs_:
-                name, floor, _m = _requirement(req)
+                name, floor, _m, sub = _requirement(req)
                 extras[name] = f">={floor}"
+                if sub == "bcrypt":
+                    extras["bcrypt"] = f">={_min_pin('bcrypt')}"
     assert specs(section("run_constraints", reqs, "  ")) == extras
     host = specs(section("host", reqs, "  "))
     (backend,) = project["build-system"]["requires"]

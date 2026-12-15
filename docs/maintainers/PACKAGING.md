@@ -74,14 +74,21 @@ ser2netweb, and none is.
 
 The extras (`ser2netweb[mqtt]`, `[ldap]`, `[oidc]`, `[tls]`, `[can]`, `[dbc]`, `[sftp]`,
 `[smb]`, `[all]`): each feature says in the UI and the log what is missing without its
-package. The recipes here offer the first four (`Recommends`, `optdepends` ...), not `can`
-and `dbc`: the CAN buses' SocketCAN adapters need neither package (python-can is for
-adapters without a Linux driver, cantools for ARXML, KCD and SYM databases: DBC files are
-read without it), and the distributions' names and versions of them differ widely. Nor, for
-now, `sftp` and `smb` (the traffic history's archive destinations over SFTP and SMB; a
-folder, FTPS, WebDAV and S3 need neither): Debian and Ubuntu have no smbprotocol, and the
-recipes take them in a release of their own. The standalone executables, the Docker image
-and `pipx install "ser2netweb[all]"` have both.
+package. The recipes here leave out `can` and `dbc`: the CAN buses' SocketCAN adapters need
+neither package (python-can is for adapters without a Linux driver, cantools for ARXML, KCD
+and SYM databases: DBC files are read without it), and the distributions' names and versions
+of them differ widely. The recipes offer `mqtt`, `ldap`, `oidc`, `tls`, `sftp` (`asyncssh`
+and `bcrypt`) and `smb` (`smbprotocol`) wherever the distribution packages them, and omit
+the missing ones from `ser2netweb/distro.json`'s `optional` map so the UI tells users the
+distribution has no package of them (`smbprotocol` is not in Debian, Ubuntu, Alpine, Void,
+Gentoo or MacPorts; `asyncssh` is not in Void). The Homebrew formula
+(`packaging/homebrew/make_formula.py`) includes pure-Python `asyncssh` (SFTP with passwords,
+unencrypted OpenSSH keys and PEM/PKCS#8 keys) and `smbprotocol` + `pyspnego` (SMB), leaving
+out `bcrypt` (passphrase-protected OpenSSH keys) because building `bcrypt`'s Rust extension
+from PyPI's sdist without vendored crates would pull Rust and require build-time network
+access on every source install. The standalone executables, the Docker image, `.deb`/`.rpm`,
+snap, AUR `-bin`, Scoop, winget, Chocolatey and `pipx install "ser2netweb[all]"` have all of
+them including `bcrypt`.
 
 | Extra | Package | Floor | What sets it |
 |---|---|---|---|
@@ -196,38 +203,40 @@ floor; †: from RHEL's own repositories (CentOS Stream), as EPEL doesn't carry 
 | FreeBSD ports | 3.12 | 3.5 | 0.16 | 1.10.0 | 0.54.0 | 0.16.0 | 17.4 | 0.0.33 | 3.1.6 | 3.0.4 | 7.2.2 |
 | conda-forge | 3.10+ | 3.5 | **missing** | 1.10.0 | 0.54.0 | 0.16.0 | 17.4 | 0.0.33 | 3.1.6 | 3.0.4 | 7.2.2 |
 
-| | anyio | click | idna | typing_extensions | exceptiongroup | taskgroup | paho-mqtt | ldap3 | authlib | cryptography |
-|---|---|---|---|---|---|---|---|---|---|---|
-| **floor** (pyproject.toml) | 4.8.0 ¹ | 8.1.7 ¹ | 3.7 ¹ | 4.9.0 ¹ | 1.2.0 (3.10) | 0.2.2 (3.10) | 1.6.1 | 2.9.1 | 1.4.0 | 43.0.0 |
-| **pinned** (Python 3.12) | 4.16.0 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.2 |
-| Debian 13 trixie (stable) | 4.8.0 | 8.1.8 | 3.10 | 4.13.2 | 1.2.2 | not needed ² | 2.1.0 | 2.9.1 | 1.6.0 | 43.0.0 |
-| Debian testing (forky) | 4.15.1 | 8.3.3 | 3.20 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 49.0.0 |
-| Ubuntu 24.04 LTS | 4.2.0 ✗ | 8.1.6 ✗ | 3.6 ✗ | 4.10.0 | 1.2.0 | not needed ² | 1.6.1 | 2.9.1 | 1.3.0 ✗ | 41.0.7 ✗ |
-| Ubuntu 26.04 LTS | 4.11.0 | 8.1.8 | 3.11 | 4.15.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.6.7 | 46.0.5 |
-| Ubuntu 26.10 | 4.15.1 | 8.3.3 | 3.18 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.7.2 | 49.0.0 |
-| Fedora 43 | 4.13.0 | 8.1.7 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.4.0 | 46.0.7 |
-| Fedora 44 | 4.13.0 | 8.3.1 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.0 |
-| Fedora 45 | 4.15.1 | 8.4.2 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.0 |
-| Fedora rawhide | 4.15.1 | 8.4.2 | 3.20 | 4.16.0 | 1.3.0 | not needed ² | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.0 |
-| EPEL 9 (RHEL 9) | 3.5.0 ✗ | 8.0.3 ✗ | 2.10† ✗ | 4.16.0 | not needed ² | not needed ² | 1.6.1 | 2.8.1 ✗ | 1.0.1 ✗ | 36.0.1† ✗ |
-| EPEL 10 (RHEL 10) | 4.8.0 | 8.1.7 | 3.7† | 4.9.0† | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.3.2 ✗ | 49.0.0† |
-| openSUSE Tumbleweed | 4.15.1 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 50.0.1 |
-| Arch Linux | 4.16.0 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 1.6.1 | 2.9.1 | 1.9.3 | 50.0.2 |
-| nixpkgs unstable | 4.15.1 | 8.4.2 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 50.0.2 |
-| Alpine edge | 4.16.0 | 8.4.2 | 3.20 | 4.16.0 | not needed ² | not needed ² | 1.6.1 | 2.9.1 | 1.6.11 | 50.0.0 |
-| FreeBSD ports | 4.16.0 | 8.5.0 | 3.20 | 4.16.0 | 1.3.1 | 0.2.2 | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.2 |
-| conda-forge | 4.16.0 | 8.5.1 | 3.19 | 4.16.0 | 1.3.1 | 0.2.2 | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.2 |
+| | anyio | click | idna | typing_extensions | exceptiongroup | taskgroup | paho-mqtt | ldap3 | authlib | cryptography | asyncssh | bcrypt | smbprotocol |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| **floor** (pyproject.toml) | 4.8.0 ¹ | 8.1.7 ¹ | 3.7 ¹ | 4.9.0 ¹ | 1.2.0 (3.10) | 0.2.2 (3.10) | 1.6.1 | 2.9.1 | 1.4.0 | 43.0.0 | 2.20.0 | 4.2.0 ¹ | 1.9.0 |
+| **pinned** (Python 3.12) | 4.16.0 | 8.5.1 | 3.21 | 4.16.0 | 1.3.1 (3.10) | 0.2.2 (3.10) | 2.2.0 | 2.9.1 | 1.9.11 | 51.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
+| Debian 13 trixie (stable) | 4.8.0 | 8.1.8 | 3.10 | 4.13.2 | 1.2.2 | not needed ² | 2.1.0 | 2.9.1 | 1.6.0 | 43.0.0 | 2.20.0 | 4.2.0 | **missing** |
+| Debian testing (forky) | 4.15.1 | 8.3.3 | 3.20 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 49.0.0 | 2.24.0 | 5.0.0 | **missing** |
+| Ubuntu 24.04 LTS | 4.2.0 ✗ | 8.1.6 ✗ | 3.6 ✗ | 4.10.0 | 1.2.0 | not needed ² | 1.6.1 | 2.9.1 | 1.3.0 ✗ | 41.0.7 ✗ | **missing** | 3.2.2 ✗ | **missing** |
+| Ubuntu 26.04 LTS | 4.11.0 | 8.1.8 | 3.11 | 4.15.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.6.7 | 46.0.5 | 2.21.1 | 5.0.0 | **missing** |
+| Ubuntu 26.10 | 4.15.1 | 8.3.3 | 3.18 | 4.16.0 | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.7.2 | 49.0.0 | 2.23.0 | 5.0.0 | **missing** |
+| Fedora 43 | 4.13.0 | 8.1.7 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.4.0 | 46.0.7 | 2.24.0 | 4.3.0 | 1.15.0 |
+| Fedora 44 | 4.13.0 | 8.3.1 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.0 | 2.24.0 | 4.3.0 | 1.15.0 |
+| Fedora 45 | 4.15.1 | 8.4.2 | 3.18 | 4.16.0 | 1.3.0 | not needed ² | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.0 | 2.24.2 | 4.3.0 | 1.15.0 |
+| Fedora rawhide | 4.15.1 | 8.4.2 | 3.20 | 4.16.0 | 1.3.0 | not needed ² | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.0 | 2.24.2 | 4.3.0 | 1.15.0 |
+| EPEL 9 (RHEL 9) | 3.5.0 ✗ | 8.0.3 ✗ | 2.10† ✗ | 4.16.0 | not needed ² | not needed ² | 1.6.1 | 2.8.1 ✗ | 1.0.1 ✗ | 36.0.1† ✗ | **missing** | **missing** | **missing** |
+| EPEL 10 (RHEL 10) | 4.8.0 | 8.1.7 | 3.7† | 4.9.0† | not needed ² | not needed ² | 2.1.0 | 2.9.1 | 1.3.2 ✗ | 49.0.0† | 2.24.0 | 4.3.0 | 1.9.0 |
+| openSUSE Tumbleweed | 4.15.1 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 50.0.1 | 2.24.2 | 5.0.0 | 1.17.0 |
+| Arch Linux | 4.16.0 | 8.5.1 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 1.6.1 | 2.9.1 | 1.9.3 | 50.0.2 | 2.24.2 | 5.1.0 | 1.17.0 |
+| nixpkgs unstable | 4.15.1 | 8.4.2 | 3.20 | 4.16.0 | 1.3.1 | not needed ² | 2.1.0 | 2.9.1 | 1.9.1 | 50.0.2 | 2.24.1 | 5.0.0 | 1.17.0 |
+| Alpine edge | 4.16.0 | 8.4.2 | 3.20 | 4.16.0 | not needed ² | not needed ² | 1.6.1 | 2.9.1 | 1.6.11 | 50.0.0 | 2.24.1 | 5.0.0 | **missing** |
+| FreeBSD ports | 4.16.0 | 8.5.0 | 3.20 | 4.16.0 | 1.3.1 | 0.2.2 | 2.1.0 | 2.9.1 | 1.9.5 | 50.0.2 | 2.24.2 | 5.1.0 | 1.17.0 |
+| conda-forge | 4.16.0 | 8.5.1 | 3.19 | 4.16.0 | 1.3.1 | 0.2.2 | 2.2.0 | 2.9.1 | 1.9.5 | 50.0.2 | 2.24.1 | 5.1.0 | 1.17.0 |
 
 ## What each distribution lacks
 
 Against the floors above (for the recipes of a package: `packaging/`):
 
 - **Debian 13 (stable), Debian testing, Ubuntu 26.04 LTS, Ubuntu 26.10:** only
-  pyserial-asyncio-fast, which a package can leave out. Everything else is in the archive
-  (Debian's binary packages: `python3-serial`, `python3-starlette`, `python3-uvicorn`,
-  `python3-h11`, `python3-websockets`, `python3-python-multipart` (not `python3-multipart`,
-  a different library), `python3-jinja2`, `python3-markupsafe`, `python3-psutil`; the
-  extras `python3-paho-mqtt`, `python3-ldap3`, `python3-authlib`, `python3-cryptography`).
+  pyserial-asyncio-fast (which a package can leave out) and the optional `smbprotocol`
+  (not in Debian or Ubuntu). Everything else is in the archive (Debian's binary packages:
+  `python3-serial`, `python3-starlette`, `python3-uvicorn`, `python3-h11`,
+  `python3-websockets`, `python3-python-multipart` (not `python3-multipart`, a different
+  library), `python3-jinja2`, `python3-markupsafe`, `python3-psutil`; the extras
+  `python3-paho-mqtt`, `python3-ldap3`, `python3-authlib`, `python3-cryptography`,
+  `python3-asyncssh`, `python3-bcrypt`).
 - **Ubuntu 24.04 LTS:** too old to build against: Starlette 0.31, uvicorn 0.27,
   websockets 10.4, python-multipart 0.0.9 and Jinja 3.1.2 are below the floors (and authlib
   1.3, cryptography 41 below the extras'). Ubuntu 24.04 machines run the release's `.deb`,
@@ -247,8 +256,10 @@ Against the floors above (for the recipes of a package: `packaging/`):
 - **Arch Linux:** only pyserial-asyncio-fast (leave it out). uvicorn's package is named
   `uvicorn`, Jinja's `python-jinja`.
 - **nixpkgs:** nothing: `pyserial-asyncio-fast` is in `python3Packages` too.
-- **Alpine edge:** pyserial-asyncio-fast (leave it out). uvicorn's package is named
-  `uvicorn` (community), the rest `py3-…`.
+- **Alpine edge:** pyserial-asyncio-fast (leave it out) and the optional `smbprotocol`
+  (not packaged). uvicorn's package is named `uvicorn` (community), the rest `py3-…`
+  (extras: `py3-paho-mqtt`, `py3-ldap3`, `py3-authlib`, `py3-cryptography`, `py3-asyncssh`,
+  `py3-bcrypt`).
 - **FreeBSD ports:** nothing: `comms/py-pyserial-asyncio-fast` is there too (the ports'
   default Python is 3.12).
 - **conda-forge:** only pyserial-asyncio-fast (leave it out; its `pyserial-asyncio` is the
@@ -430,8 +441,8 @@ as in ser2netweb's own CI, where a changed pin still fails.
   at the start, `reload` sends SIGHUP) and `ser2netweb.confd` (data directory, bind address
   and port, open files) stand in for the unit, and `ser2netweb.pre-install` makes the
   account and adds it to `dialout`. Alpine has no optional dependencies: install
-  `py3-paho-mqtt`, `py3-ldap3`, `py3-authlib` or `py3-cryptography` for the features that
-  need them.
+  `py3-paho-mqtt`, `py3-ldap3`, `py3-authlib`, `py3-cryptography`, or `py3-asyncssh` +
+  `py3-bcrypt` for the features that need them (`smbprotocol` is not packaged in Alpine).
 - **To submit:** an account on gitlab.alpinelinux.org, fork `alpine/aports`, add
   `testing/ser2netweb/` with the four files, commit as `testing/ser2netweb: new aport`,
   open a merge request; its CI builds every architecture.
@@ -478,10 +489,12 @@ the floor):
 | Gentoo | 3.14 | 3.5 | **missing** (GURU too) | 1.10.0 (~arch) | 0.54.0 | 0.16.0 | 17.4 (~arch) | 0.0.33 (~arch) | 3.1.6 | 3.0.4 | 7.2.2 | 84.2.1 |
 | MacPorts | 3.14 | 3.5 (py-serial) | **missing** | 1.10.0 | 0.54.0 | 0.16.0 | 17.2 | 0.0.33 | 3.1.6 | 3.0.4 | 7.2.2 | 84.2.1 |
 
-The extras there: Void has paho-mqtt 2.1.0 (`python3-paho_mqtt`), ldap3 2.8.1 ✗ and
-cryptography 48.0.0, no Authlib; Gentoo has paho-mqtt 2.2.0, ldap3 2.9.1, authlib 1.9.5 and
-cryptography 50.0.2; MacPorts has ldap3 2.9.1 and cryptography 48.0.0 for Python 3.14,
-paho-mqtt 2.1.0 only up to Python 3.13, and no Authlib. FreeBSD's `devel/py-setuptools` is
+The extras there (checked 2026-12-15): Void has paho-mqtt 2.1.0 (`python3-paho_mqtt`),
+ldap3 2.8.1 ✗, cryptography 48.0.0 and bcrypt 4.1.2 ✗, and no Authlib, asyncssh or
+smbprotocol; Gentoo has paho-mqtt 2.2.0, ldap3 2.9.1, authlib 1.9.5, cryptography 50.0.2,
+asyncssh 2.24.2 and bcrypt 5.1.0, and no smbprotocol; MacPorts has ldap3 2.9.1, cryptography
+48.0.0, asyncssh 2.24.2 and bcrypt 5.0.0 for Python 3.14, paho-mqtt 2.1.0 only up to Python
+3.13, and no Authlib or smbprotocol. FreeBSD's `devel/py-setuptools` is
 63.1.0, older than PEP 639's licence fields (setuptools 77): its port takes them out of
 `pyproject.toml` before the build and installs the licence texts itself.
 
@@ -529,7 +542,7 @@ paho-mqtt 2.1.0 only up to Python 3.13, and no Authlib. FreeBSD's `devel/py-setu
   void-packages' master of 2026-11-13, xlint clean, installs and runs under runit.
   **Missing in Void:** python-multipart newer than 0.0.9 (updated with it) and
   `python3-pyserial-asyncio-fast` (left out: the built-in transport); Authlib (the OIDC
-  extra) isn't packaged, ldap3 is 2.8.1.
+  extra), asyncssh (SFTP) and smbprotocol (SMB) aren't packaged, ldap3 is 2.8.1.
 - **Build it:** `git clone https://github.com/void-linux/void-packages`, copy
   `packaging/void/srcpkgs/*` into its `srcpkgs/`, then `./xbps-src binary-bootstrap`,
   `./xbps-src -Q pkg ser2netweb`, `sudo xbps-install -R hostdir/binpkgs ser2netweb` and
@@ -600,12 +613,12 @@ paho-mqtt 2.1.0 only up to Python 3.13, and no Authlib. FreeBSD's `devel/py-setu
 - **Files:** `net/ser2netweb/Portfile` (the github and python PortGroups,
   `python.default_version 314`, `depends_lib` on the py314 ports, the user `_ser2netweb`,
   `/opt/local/var/db/ser2netweb` 0700, a launchd startup item running as that user, the
-  `ldap` and `tls` variants).
+  `ldap`, `sftp` and `tls` variants).
 - **Status:** `port lint --nitpick` clean, `port install` on macOS 26 (arm64) with
   MacPorts 2.12.7, `port load` starts it under launchd. **Missing in MacPorts:**
   `py-pyserial-asyncio-fast` (left out: the built-in transport); `py-authlib` (no OIDC
-  variant); `py314-paho-mqtt` (`py-paho-mqtt` has Python 3.10 to 3.13 only: no MQTT
-  variant until it gets 3.14).
+  variant); `py-smbprotocol` (no SMB variant); `py314-paho-mqtt` (`py-paho-mqtt` has Python
+  3.10 to 3.13 only: no MQTT variant until it gets 3.14).
 - **Build it:** install MacPorts, put `file:///path/to/packaging/macports` above the
   `rsync://…` line in `/opt/local/etc/macports/sources.conf`, run `portindex` in that
   folder, then `port lint --nitpick ser2netweb`, `sudo port install ser2netweb` and `sudo

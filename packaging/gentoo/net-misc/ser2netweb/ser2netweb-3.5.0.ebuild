@@ -45,7 +45,7 @@ python_prepare_all() {
 	# ser2netweb/distro.json (pyproject.toml takes it into the wheel): the distribution
 	# ser2netweb names in --about, its service's data directory (the default without
 	# --data-dir) and how an optional package is installed, for the hint about a missing one
-	printf '%s\n' '{"distribution": "Gentoo", "data_dir": "/var/lib/ser2netweb", "optional": "emerge --ask dev-python/{dist}"}' \
+	printf '%s\n' '{"distribution": "Gentoo", "data_dir": "/var/lib/ser2netweb", "optional": {"paho-mqtt": "emerge --ask dev-python/paho-mqtt", "ldap3": "emerge --ask dev-python/ldap3", "authlib": "emerge --ask dev-python/authlib", "cryptography": "emerge --ask dev-python/cryptography", "asyncssh": "emerge --ask dev-python/asyncssh dev-python/bcrypt"}}' \
 		> ser2netweb/distro.json || die
 	distutils-r1_python_prepare_all
 }
@@ -74,6 +74,8 @@ pkg_postinst() {
 	optfeature "LDAP / Active Directory sign-in" dev-python/ldap3
 	optfeature "OpenID Connect sign-in" dev-python/authlib
 	optfeature "self-signed TLS certificates" dev-python/cryptography
+	optfeature "SFTP traffic-history archive destinations" dev-python/asyncssh
+	optfeature "passphrase-protected OpenSSH keys for SFTP" dev-python/bcrypt
 	elog "The web UI listens on 127.0.0.1:8080 at first (OpenRC: ${EROOT}/etc/conf.d/${PN};"
 	elog "systemd: systemctl edit ${PN}.service, Environment=SER2NETWEB_BIND_IP=...)."
 	elog "Set the first admin password in the browser, or as the service user:"

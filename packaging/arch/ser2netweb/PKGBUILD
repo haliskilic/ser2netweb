@@ -24,10 +24,13 @@ depends=('python'
          'python-websockets'
          'uvicorn')
 makedepends=('python-build' 'python-installer' 'python-setuptools' 'python-wheel')
-optdepends=('python-authlib: OpenID Connect sign-in'
+optdepends=('python-asyncssh: SFTP traffic-history archive destinations'
+            'python-authlib: OpenID Connect sign-in'
+            'python-bcrypt: passphrase-protected OpenSSH keys for SFTP'
             'python-cryptography: self-signed TLS certificates'
             'python-ldap3: LDAP / Active Directory sign-in'
-            'python-paho-mqtt: MQTT publishing and Sparkplug B')
+            'python-paho-mqtt: MQTT publishing and Sparkplug B'
+            'python-smbprotocol: SMB traffic-history archive destinations')
 # the AUR's ser2netweb-bin installs the standalone executable in the same places
 conflicts=('ser2netweb-bin')
 install=ser2netweb.install
@@ -84,7 +87,7 @@ prepare() {
   # ser2netweb/distro.json (pyproject.toml takes it into the wheel): the distribution
   # ser2netweb names in --about, its service's data directory (the default without
   # --data-dir) and how an optional package is installed, for the hint about a missing one
-  printf '%s\n' '{"distribution": "Arch Linux", "data_dir": "/var/lib/ser2netweb", "optional": "sudo pacman -S --asdeps python-{dist}"}' >ser2netweb/distro.json
+  printf '%s\n' '{"distribution": "Arch Linux", "data_dir": "/var/lib/ser2netweb", "optional": {"paho-mqtt": "sudo pacman -S --asdeps python-paho-mqtt", "ldap3": "sudo pacman -S --asdeps python-ldap3", "authlib": "sudo pacman -S --asdeps python-authlib", "cryptography": "sudo pacman -S --asdeps python-cryptography", "asyncssh": "sudo pacman -S --asdeps python-asyncssh python-bcrypt", "smbprotocol": "sudo pacman -S --asdeps python-smbprotocol"}}' >ser2netweb/distro.json
 }
 
 build() {
