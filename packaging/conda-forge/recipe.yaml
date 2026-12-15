@@ -5,7 +5,7 @@
 schema_version: 1
 
 context:
-  version: "3.5.0"
+  version: "3.6.1"
 
 package:
   name: ser2netweb
@@ -13,7 +13,7 @@ package:
 
 source:
   url: https://files.pythonhosted.org/packages/source/s/ser2netweb/ser2netweb-${{ version }}.tar.gz
-  sha256: 223bdad4e1c523e178c16e0ad7fd7fe1c09cebfa9695556e616b5c1a45120348
+  sha256: 52c8fa62bec81961591beeac05d9fb044bca81a1f325acc39c6103e487e7b4a7
   patches:
     # pyserial-asyncio-fast isn't on conda-forge: ser2netweb runs on its built-in copy of
     # that library's serial transport (ser2netweb/engine/serial_transport.py)
@@ -88,9 +88,9 @@ about:
     - NOTICE
     - COMMERCIAL_LICENSE.md
     - THIRD-PARTY-NOTICES.md
-    - tools/licenses/npm/htmx.org.txt
-    - tools/licenses/npm/xterm-addon-fit.txt
-    - tools/licenses/npm/xterm.txt
+    - packaging/assets/licenses/npm/htmx.org.txt
+    - packaging/assets/licenses/npm/xterm-addon-fit.txt
+    - packaging/assets/licenses/npm/xterm.txt
   documentation: https://github.com/haliskilic/ser2netweb/blob/main/README.en.md
   repository: https://github.com/haliskilic/ser2netweb
 
