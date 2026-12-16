@@ -656,9 +656,87 @@ def test_openapi(a):
     print("OpenAPI: every history call described  OK")
 
 
+def test_settings_only_deleted_lines():
+    """#241: Settings -> Traffic history must render (HTTP 200) when every mapping and CAN
+    bus has been deleted while deleted lines still hold history on disk."""
+    cfg = config(mappings=config()["mappings"][:1], can_buses=[])
+    with App(cfg) as a:
+        data.build_mapping(a.state.history.folder)
+        admin = sign_in(a, "admin")
+        st, _body, _h = a.call("DELETE", f"/api/mappings/{data.MAPPING_ID}",
+                               headers={"Cookie": admin, "X-CSRF-Token": CSRF})
+        assert st == 200, st
+        lines = a.loop.run_until_complete(a.state.history.lines())
+        assert [i for i in lines if not i["deleted"]] == [], lines
+        assert [i["key"] for i in lines if i["deleted"]] == [data.MAPPING_KEY], lines
+        for lang in ("en", "tr"):
+            st, page, _ = ui(a, f"{admin}; ser2net_lang={lang}", "GET", "/settings")
+            assert st == 200, (lang, st)
+            assert 'id="traffic-history"' in page, lang
+            assert ("history-deleted" in page and data.MAPPING_KEY in page
+                    and "UTC" in page), lang
+    print("Settings with zero active lines and deleted history lines (EN + TR): HTTP 200  OK")
+
+
+def test_template_macro_scopes():
+    """#241: no Jinja macro defined inside an if/for block may be called outside that block."""
+    import glob
+    from jinja2 import nodes
+    from ser2netweb.web.server import make_templates
+
+    env = make_templates().env
+    tpl_root = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "ser2netweb", "web", "templates")
+    for path in sorted(glob.glob(os.path.join(tpl_root, "**", "*.html"), recursive=True)):
+        with open(path, encoding="utf-8") as fh:
+            ast = env.parse(fh.read())
+        rel = os.path.relpath(path, tpl_root)
+        # Map each macro name -> tuple of enclosing If/For branch containers at its definition
+        defined: dict[str, list[tuple[tuple[int, str], ...]]] = {}
+        calls: list[tuple[str, int, tuple[tuple[int, str], ...]]] = []
+
+        def walk(node, scope: tuple[tuple[int, str], ...]) -> None:
+            if isinstance(node, nodes.Macro):
+                defined.setdefault(node.name, []).append(scope)
+                for child in node.body:
+                    walk(child, scope)
+                return
+            if isinstance(node, nodes.Call) and isinstance(node.node, nodes.Name):
+                calls.append((node.node.name, node.lineno, scope))
+            if isinstance(node, nodes.If):
+                walk(node.test, scope)
+                for child in node.body:
+                    walk(child, (*scope, (id(node), "body")))
+                for i, elif_node in enumerate(node.elif_):
+                    walk(elif_node, (*scope, (id(node), f"elif{i}")))
+                for child in node.else_:
+                    walk(child, (*scope, (id(node), "else")))
+                return
+            if isinstance(node, nodes.For):
+                walk(node.iter, scope)
+                for child in node.body:
+                    walk(child, (*scope, (id(node), "for")))
+                for child in node.else_:
+                    walk(child, (*scope, (id(node), "forelse")))
+                return
+            for child in node.iter_child_nodes():
+                walk(child, scope)
+
+        walk(ast, ())
+        for name, lineno, call_scope in calls:
+            if name not in defined:
+                continue
+            ok = any(call_scope[:len(def_scope)] == def_scope for def_scope in defined[name])
+            assert ok, (f"{rel}:{lineno}: macro {name!r} called outside the conditional block "
+                        "where it was defined")
+    print("templates: every Jinja macro is defined in a scope covering all its call sites  OK")
+
+
 if __name__ == "__main__":
     test_searches_one_per_user()
     test_replay_slot()
+    test_settings_only_deleted_lines()
+    test_template_macro_scopes()
     with App(config()) as a:
         fill(a)
         sessions = {u: sign_in(a, u) for u in ("admin", "op", "view")}

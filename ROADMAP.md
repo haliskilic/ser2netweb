@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.7.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.7.1**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -374,6 +374,12 @@
   CSP (#237).
 - **Hardening & maintenance:** CAN lend tick lock serialization, Docker OS security
   upgrades, and refreshed dependency locks (#231, #234).
+
+### v3.7.1 — Settings hotfix (issue [#241](https://github.com/haliskilic/ser2netweb/issues/241))
+- **Settings page HTTP 500 fix (#241):** moved the `since` and `chain` Jinja macros outside
+  `{% if hv.lines %}` in `settings.html` so **Settings → Traffic history** renders cleanly
+  when all mappings and CAN buses are deleted while deleted lines still hold history on disk,
+  with regression and template macro-scope checks.
 
 ---
 

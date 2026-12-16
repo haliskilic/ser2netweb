@@ -6,6 +6,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.7.1] — 2026-12-16
+### Fixed
+- **Settings page HTTP 500 after deleting all mappings** (#241). Moved the `since` and
+  `chain` Jinja macros in `ser2netweb/web/templates/settings.html` outside `{% if hv.lines %}`
+  so **Settings → Traffic history** renders cleanly when no active mappings or CAN buses
+  remain while deleted lines' traffic history is still on disk. Added a regression test and
+  an AST-based template macro-scope check across all templates.
+
 ## [3.7.0] — 2026-12-16
 ### Added
 - **Centralized Syslog (RFC 5424) streaming** (#235). Forward audit records (`audit`),
@@ -2382,7 +2390,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.7.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.7.1...HEAD
+[3.7.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.1
 [3.7.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.0
 [3.6.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.1
 [3.6.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.0
