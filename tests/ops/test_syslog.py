@@ -238,6 +238,7 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
     srv.settimeout(0.2)
     port = srv.getsockname()[1]
     stop_flag = threading.Event()
+    conns_lock = threading.Lock()
     conns: list[tuple[socket.socket, threading.Thread]] = []
 
     def accept_loop():
@@ -257,8 +258,9 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
                     continue
             conn.settimeout(0.05)
             rth = threading.Thread(target=read_conn, args=(conn,), daemon=True)
-            conns.append((conn, rth))
             rth.start()
+            with conns_lock:
+                conns.append((conn, rth))
 
     def read_conn(conn: socket.socket):
         try:
@@ -282,8 +284,9 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
     th.start()
 
     def close_clients():
-        items = list(conns)
-        conns.clear()
+        with conns_lock:
+            items = list(conns)
+            conns.clear()
         for c, _rth in items:
             try:
                 c.shutdown(socket.SHUT_RDWR)
@@ -298,9 +301,12 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
 
     def close_all():
         stop_flag.set()
-        close_clients()
-        srv.close()
+        try:
+            srv.close()
+        except OSError:
+            pass
         th.join(timeout=1.0)
+        close_clients()
 
     return port, received, close_all, close_clients
 
