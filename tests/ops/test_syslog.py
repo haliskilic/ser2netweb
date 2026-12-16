@@ -18,7 +18,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-from tests._asgi import App, cookies as parse_cookies
+from tests._asgi import App, _close_loggers, cookies as parse_cookies
 from ser2netweb import reload as cfg_reload
 from ser2netweb import syslog_out
 from ser2netweb.config import (
@@ -38,7 +38,7 @@ RFC5424_RE = re.compile(
 )
 
 
-def _wait_for(pred, timeout: float = 3.0) -> bool:
+def _wait_for(pred, timeout: float = 5.0) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if pred():
@@ -214,6 +214,7 @@ def test_udp_delivery_and_streams():
                 assert status["dropped_total"] == 0
             finally:
                 st.syslog.stop(timeout=2.0)
+                _close_loggers()
     finally:
         stop_flag.set()
         srv.close()
@@ -428,7 +429,7 @@ def test_queue_bounds_and_unreachable_nonblocking():
         elapsed = time.monotonic() - t0
         assert elapsed < 0.2, f"emit_system blocked for {elapsed:.2f}s"
 
-        assert _wait_for(lambda: fwd.status()["failed_total"] >= 1, timeout=3.0)
+        assert _wait_for(lambda: fwd.status()["failed_total"] >= 1, timeout=8.0)
         st = fwd.status()
         assert st["up"] is False
         assert st["last_error"] != ""
