@@ -269,15 +269,16 @@
       <input type="number" name="default_mb" min="1" max="{{ hv.max_mb }}" value="{{ hs.default_mb or hv.default_mb }}" required></label>
     <button class="btn" type="submit">{{ _("Save") }}</button>
   </form>
-  {% if hv.lines %}
-  <h3 class="mt-sm">{{ _("Lines") }}</h3>
-  {#- each line: its name, what it takes of its size, since when, its hash chain; its size #}
+  {#- macros shared by active lines and deleted lines (#241) -#}
   {% macro since(l) -%}
   {%- if l.coverage_s is not none %}{{ _("since %(time)s UTC", time=l.oldest_time[:16]|replace('T', ' ')) }}{% else %}{{ _("nothing recorded yet") }}{% endif -%}
   {%- endmacro %}
   {% macro chain(l) -%}
   {%- if l.chain == 'verified' %}{{ _("chain verified") }}{% elif l.chain == 'broken' %}<span class="tag-warn">{{ _("chain broken at segment %(seq)s", seq=l.broken_at) }}</span>{% elif l.chain == 'empty' %}{{ _("chain empty") }}{% else %}{{ _("chain not checked yet") }}{% endif -%}
   {%- endmacro %}
+  {% if hv.lines %}
+  <h3 class="mt-sm">{{ _("Lines") }}</h3>
+  {#- each line: its name, what it takes of its size, since when, its hash chain; its size #}
   <div class="table-scroll">
   <table class="grid stackable th-wrap history-lines">
     <thead><tr><th>{{ _("Line") }}</th><th>{{ _("Size") }}</th></tr></thead>
