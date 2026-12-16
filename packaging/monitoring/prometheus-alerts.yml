@@ -1,0 +1,151 @@
+# Prometheus alerting rules for ser2netweb
+# Load in prometheus.yml under rule_files:
+#   rule_files:
+#     - /etc/prometheus/rules/ser2netweb-alerts.yml
+groups:
+  - name: ser2netweb
+    interval: 30s
+    rules:
+      - alert: Ser2netwebDown
+        expr: up{job="ser2netweb"} == 0 or ser2net_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "ser2netweb instance {{ $labels.instance }} is down"
+          description: "Prometheus could not scrape ser2netweb (up == 0) or ser2net_up reported 0 for over 1 minute."
+
+      - alert: Ser2netwebEventLoopStall
+        expr: increase(ser2net_event_loop_stalls_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "ser2netweb event loop stalled on {{ $labels.instance }}"
+          description: "The asyncio event loop missed heartbeats by >= 2 seconds in the last 5 minutes."
+
+      - alert: Ser2netwebDiskSpaceLow
+        expr: (ser2net_data_free_bytes / ser2net_data_size_bytes) < 0.10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low disk space on ser2netweb data volume ({{ $labels.instance }})"
+          description: "Less than 10% free space remains on the data directory disk; traces and history may pause."
+
+      - alert: Ser2netwebFdUsageHigh
+        expr: (ser2net_open_fds / ser2net_fd_limit) > 0.85
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High open file descriptor usage on {{ $labels.instance }}"
+          description: "ser2netweb is using over 85% of its file descriptor limit."
+
+      - alert: Ser2netwebTlsCertExpiringSoon
+        expr: (ser2net_tls_certificate_expiry_seconds - time()) < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "TLS certificate expiring within 14 days ({{ $labels.instance }} / {{ $labels.use }})"
+          description: "A TLS certificate used by ser2netweb expires in less than 14 days."
+
+      - alert: Ser2netwebMappingNotRunning
+        expr: ser2net_mapping_enabled == 1 and ser2net_mapping_running == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Enabled mapping '{{ $labels.mapping }}' is not running ({{ $labels.instance }})"
+          description: "Mapping {{ $labels.mapping }} (id={{ $labels.id }}) is enabled but not in the running state."
+
+      - alert: Ser2netwebMappingNoData
+        expr: ser2net_mapping_no_data == 1
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No data from serial device on '{{ $labels.mapping }}' ({{ $labels.instance }})"
+          description: "Mapping {{ $labels.mapping }} has exceeded its configured no-data alarm threshold."
+
+      - alert: Ser2netwebModbusUnitOffline
+        expr: ser2net_modbus_unit_up == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Modbus unit {{ $labels.unit }} offline on '{{ $labels.mapping }}'"
+          description: "Polled Modbus unit {{ $labels.unit }} stopped answering on {{ $labels.instance }}."
+
+      - alert: Ser2netwebMqttDisconnected
+        expr: ser2net_mqtt_connected == 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "MQTT publisher disconnected on '{{ $labels.mapping }}' ({{ $labels.instance }})"
+          description: "Mapping {{ $labels.mapping }} lost its connection to the MQTT broker."
+
+      - alert: Ser2netwebCanBusOff
+        expr: ser2net_can_link_state{state="bus-off"} == 1
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: "CAN bus '{{ $labels.bus }}' is in bus-off state ({{ $labels.instance }})"
+          description: "CAN controller for bus {{ $labels.bus }} entered bus-off state; check termination and wiring."
+
+      - alert: Ser2netwebHistoryPaused
+        expr: ser2net_history_paused == 1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traffic history paused for '{{ $labels.name }}' ({{ $labels.instance }})"
+          description: "Traffic history recording for {{ $labels.line }} paused due to disk pressure or write errors."
+
+      - alert: Ser2netwebHistoryChainBroken
+        expr: ser2net_history_chain_ok == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Traffic history hash chain broken for '{{ $labels.name }}' ({{ $labels.instance }})"
+          description: "Integrity verification detected a broken hash chain on {{ $labels.line }}."
+
+      - alert: Ser2netwebArchiveFailing
+        expr: ser2net_archive_up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Traffic history archive destination '{{ $labels.name }}' failing"
+          description: "Archive destination {{ $labels.name }} ({{ $labels.protocol }}) on {{ $labels.instance }} is failing uploads."
+
+      - alert: Ser2netwebArchiveBehind
+        expr: ser2net_archive_behind == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Archive destination '{{ $labels.name }}' behind on line {{ $labels.line }}"
+          description: "Line {{ $labels.line }} on {{ $labels.instance }} is about to rotate history not yet uploaded to {{ $labels.name }} ({{ $labels.protocol }})."
+
+      - alert: Ser2netwebSyslogDown
+        expr: ser2net_syslog_up == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Syslog forwarding failing on {{ $labels.instance }}"
+          description: "RFC 5424 Syslog delivery over {{ $labels.transport }} on {{ $labels.instance }} has been failing for over 5 minutes."
+
+      - alert: Ser2netwebSyslogDropping
+        expr: increase(ser2net_syslog_dropped_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Syslog queue dropping messages on {{ $labels.instance }}"
+          description: "RFC 5424 Syslog queue over {{ $labels.transport }} on {{ $labels.instance }} dropped messages in the last 10 minutes."

@@ -1,0 +1,26 @@
+# Example Prometheus scrape configuration for ser2netweb.
+#
+# 1. In ser2netweb: Settings -> REST API tokens -> create a read-only 'viewer' token.
+# 2. Save that token in /etc/prometheus/ser2netweb.token (chmod 600, owned by prometheus).
+# 3. Copy prometheus-alerts.yml to /etc/prometheus/rules/ser2netweb-alerts.yml.
+# 4. Merge the snippet below into your prometheus.yml and reload Prometheus.
+
+rule_files:
+  - /etc/prometheus/rules/ser2netweb-alerts.yml
+
+scrape_configs:
+  - job_name: ser2netweb
+    scrape_interval: 15s
+    metrics_path: /api/v1/metrics
+    scheme: https
+    authorization:
+      type: Bearer
+      credentials_file: /etc/prometheus/ser2netweb.token
+    # For a self-signed admin UI certificate, point ca_file at the server cert/CA:
+    # tls_config:
+    #   ca_file: /etc/prometheus/ser2netweb-ca.crt
+    static_configs:
+      - targets:
+          - gateway-01.example.local:8080
+        labels:
+          env: lab

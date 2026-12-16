@@ -638,6 +638,11 @@ everything from a **password-protected web UI** — no CLI or hand-edited config
 
 ### Monitoring and traces
 
+- **Prometheus, Grafana & centralized Syslog (RFC 5424):** ready-to-import Grafana dashboard
+  (`packaging/monitoring/grafana-dashboard.json`), Prometheus alert rules & scrape config,
+  and built-in RFC 5424 Syslog forwarding (UDP / TCP / TLS 1.2+) for audit records, alerts,
+  and service logs under **Settings → Syslog (RFC 5424)** — see
+  [Monitoring & Syslog](MONITORING.md).
 - **Observability:** per-mapping traffic trace (hex/timestamp, rotated files, downloadable
   from the UI), Prometheus `/metrics`, an audit log page, live log viewer, an in-browser
   **serial console** (xterm.js over WebSocket — watch traffic or type to the device) and a
