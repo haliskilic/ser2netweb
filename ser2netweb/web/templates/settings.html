@@ -17,7 +17,7 @@
     of its <section>; another one, at the top), which takes the keyboard focus (app.js);
     `submitted`: what a refused form had, shown again in it #}
 {% macro feedback(name) -%}
-{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'updates', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups', 'traffic-history'] else 'account' -%}
+{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'syslog', 'updates', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups', 'traffic-history'] else 'account' -%}
 {%- if where == name -%}
 {% if ok %}<div class="banner ok" role="status" tabindex="-1" data-feedback>{{ ok }}</div>{% endif %}
 {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}
@@ -709,6 +709,70 @@
     </fieldset>
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Save notifications") }}</button>
+      <button class="btn" type="submit" name="then" value="test">{{ _("Save and send a test") }}</button>
+    </div>
+  </form>
+  {% endwith %}
+</section>
+
+<section class="panel panel-narrow" id="syslog">
+  <div class="panel-head"><h2>{{ _("Syslog (RFC 5424)") }}</h2></div>
+  {{ feedback('syslog') }}
+  <p class="muted mb-sm">{{ _("Stream audit records, operational & content alerts, and service logs in RFC 5424 format to a centralized collector or SIEM (rsyslog, syslog-ng, Graylog, Splunk, Vector). Delivery runs in a bounded background queue so an unreachable collector never blocks serial or CAN bridges.") }}</p>
+  {% if syslog_status and syslog_status.enabled %}
+  <p class="muted mb-sm">{{ _("Sent: %(sent)s · Failed: %(failed)s · Dropped: %(dropped)s · Queued: %(queued)s", sent=syslog_status.sent_total, failed=syslog_status.failed_total, dropped=syslog_status.dropped_total, queued=syslog_status.queued) }}</p>
+  {% if syslog_status.last_error %}
+  <div class="banner warn">{{ _("Last Syslog delivery error: %(error)s", error=syslog_status.last_error) }}</div>
+  {% endif %}
+  {% endif %}
+  {% with sys = submitted.syslog or syslog %}
+  <form method="post" action="{{ base }}/settings/syslog" class="authform">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label class="chk"><input type="checkbox" name="syslog_enabled" {% if sys.enabled %}checked{% endif %}> {{ _("Stream logs to a Syslog server") }}</label>
+    <div class="grid3">
+      <label>{{ _("Syslog server") }} <input type="text" name="syslog_host" value="{{ sys.host }}" placeholder="syslog.example.com" autocomplete="off" spellcheck="false"></label>
+      <label>{{ _("Port") }} <input type="number" name="syslog_port" min="1" max="65535" value="{{ sys.port }}"></label>
+      <label>{{ _("Transport") }}
+        <select name="syslog_transport">
+          {% set transport_labels = {'udp': 'UDP (514)', 'tcp': 'TCP (514)', 'tls': 'TLS (6514)'} %}
+          {% for t in syslog_transports %}<option value="{{ t }}" {% if t == sys.transport %}selected{% endif %}>{{ transport_labels[t] }}</option>{% endfor %}
+        </select></label>
+    </div>
+    <div class="grid3">
+      <label>{{ _("TCP / TLS framing") }}
+        <select name="syslog_framing">
+          {% set framing_labels = {'octet-counting': _('Octet-counting (RFC 6587 / TLS)'), 'newline': _('Newline-delimited')} %}
+          {% for f in syslog_framings %}<option value="{{ f }}" {% if f == sys.framing %}selected{% endif %}>{{ framing_labels[f] }}</option>{% endfor %}
+        </select></label>
+      <label>{{ _("Facility") }}
+        <select name="syslog_facility">
+          {% for fac in syslog_facilities %}<option value="{{ fac }}" {% if fac == sys.facility %}selected{% endif %}>{{ fac }}</option>{% endfor %}
+        </select></label>
+      <label>{{ _("App name") }} <input type="text" name="syslog_app_name" value="{{ sys.app_name }}" maxlength="48" placeholder="ser2netweb" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <fieldset>
+      <legend>{{ _("Streams") }}</legend>
+      {% set stream_labels = {
+        'audit': _("Audit log records (sign-ins, config changes, downloads, token failures)"),
+        'alerts': _("Operational & content alerts (device lost, failed sign-in, CAN alerts, content rules, history/archive warnings)"),
+        'system': _("Service log lines (all.log activity)"),
+      } %}
+      {% for st in syslog_streams %}
+      <label class="chk"><input type="checkbox" name="syslog_stream_{{ st }}" {% if st in sys.streams %}checked{% endif %}> {{ stream_labels[st] }}</label>
+      {% endfor %}
+    </fieldset>
+    <fieldset>
+      <legend>{{ _("TLS & privacy") }}</legend>
+      <label>{{ _("CA certificate file") }} <span class="muted">({{ _("TLS only; blank = system trust store; PEM or DER, relative to data directory") }})</span>
+        <input type="text" name="syslog_ca_file" value="{{ sys.ca_file }}" placeholder="/etc/ssl/certs/siem-ca.pem" autocomplete="off" spellcheck="false"></label>
+      <label class="chk"><input type="checkbox" name="syslog_tls_verify" {% if sys.tls_verify %}checked{% endif %}> {{ _("Verify the Syslog server’s TLS certificate and host name") }}</label>
+      <label class="chk"><input type="checkbox" name="syslog_mask_personal_data" {% if sys.mask_personal_data %}checked{% endif %}> {{ _("Leave out personal data in Syslog messages (IP addresses as /24 or /48, no account names, no traffic excerpts)") }}</label>
+      {% if sys.enabled and sys.transport == 'tls' and not sys.tls_verify %}
+      <div class="banner warn">{{ _("Certificate verification is off for Syslog TLS: the connection is encrypted, but anyone on the network path can pose as the collector.") }}</div>
+      {% endif %}
+    </fieldset>
+    <div class="row-actions start">
+      <button class="btn primary" type="submit">{{ _("Save Syslog") }}</button>
       <button class="btn" type="submit" name="then" value="test">{{ _("Save and send a test") }}</button>
     </div>
   </form>

@@ -47,6 +47,7 @@
     <a class="brand" href="{{home}}"><img src="{{up}}assets/icon.png" alt="" width="32" height="32"><span>ser2netweb</span></a>
     <nav aria-label="ser2netweb">
       <a href="#features">{{nav_features}}</a>
+      <a href="#screenshots">{{nav_screenshots}}</a>
       <a href="#install">{{nav_install}}</a>
       <a href="{{docs}}">{{nav_docs}}</a>
       <a href="{{github}}">{{nav_github}}</a>
@@ -79,6 +80,18 @@
     {{features}}
   </section>
 
+  <section id="architecture" class="wrap">
+    <h2>{{arch_title}}</h2>
+    <p class="muted">{{arch_intro}}</p>
+    {{architecture}}
+  </section>
+
+  <section id="screenshots" class="wrap">
+    <h2>{{screenshots_title}}</h2>
+    <p class="muted">{{screenshots_intro}}</p>
+    {{screenshots}}
+  </section>
+
   <section id="install" class="wrap">
     <h2>{{install_title}}</h2>
     <p>{{install_intro}} <a href="{{install_intro_href}}">{{install_intro_link}}</a>.</p>
@@ -101,5 +114,15 @@
     <p class="muted">© 2026 Halis KILIÇ</p>
   </div>
 </footer>
+<dialog class="lightbox" id="lightbox" aria-label="{{lightbox_label}}">
+  <div class="lightbox-bar">
+    <span class="lightbox-title" id="lightbox-title"></span>
+    <button type="button" class="lightbox-close" id="lightbox-close" aria-label="{{lightbox_close}}">&times;</button>
+  </div>
+  <figure class="lightbox-body">
+    <div class="lightbox-media" id="lightbox-media"></div>
+    <figcaption id="lightbox-caption"></figcaption>
+  </figure>
+</dialog>
 </body>
 </html>

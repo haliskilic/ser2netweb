@@ -692,6 +692,9 @@ class Notifier:
         (content_match: its rule limits it itself, 0). content_match (CONTENT_EVENTS) goes
         to a queue of its own. An event that is not queued (its queue full) doesn't count
         for its repeat interval."""
+        syslog = getattr(self.state, "syslog", None)
+        if syslog is not None:
+            syslog.emit_alert(event, mapping=mapping, detail=detail, extra=extra)
         s = self.settings
         # (a content rule switched off also goes to whoever gets its matches: else its alerts
         # would just stop)
@@ -778,7 +781,10 @@ class Notifier:
             return
         events = self.peers.beacons(cluster.peers(), time.monotonic())
         s = self.settings
-        if s.enabled and {"peer_offline", "peer_back"} & set(s.events):
+        syslog_cfg = getattr(self.state.config, "syslog", None)
+        syslog_alerts = bool(getattr(syslog_cfg, "enabled", False)) and (
+            "alerts" in getattr(syslog_cfg, "streams", ()))
+        if (s.enabled and {"peer_offline", "peer_back"} & set(s.events)) or syslog_alerts:
             events += await self.peers.probe(cluster, time.monotonic())
         for event, key, name, detail in events:
             self.state.log(f"cluster: node {name!r} "

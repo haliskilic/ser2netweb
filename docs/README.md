@@ -17,6 +17,7 @@ Online documentation / Çevrimiçi belgeler: https://haliskilic.github.io/ser2ne
 - **[MQTT, Modbus, Sparkplug B](MODBUS-MQTT.md)** — Topic layouts, Modbus point polling/writing, and Sparkplug B payloads.
 - **[LDAP / AD and OIDC sign-in](SSO.md)** — Single sign-on against Active Directory, LDAP, or an OpenID Connect provider.
 - **[Reverse proxy](REVERSE-PROXY.md)** — Running behind nginx, Apache, Caddy, Traefik, or IIS.
+- **[Monitoring & Syslog](MONITORING.md)** — Ready-to-import Grafana dashboard, Prometheus scrape/alert templates, and RFC 5424 Syslog streaming.
 - **[Personal data](PRIVACY.md)** — What is stored locally and what leaves the host (English & Turkish).
 
 ### Maintainers & Packagers
@@ -34,5 +35,5 @@ Online documentation / Çevrimiçi belgeler: https://haliskilic.github.io/ser2ne
 Diğer uzmanlık kılavuzları (İngilizce):
 
 - [CAN hatları](CAN.md) · [Docker](DOCKER.md) · [Windows](WINDOWS.md) · [Linux paket depoları](PACKAGES.md) · [Linux seri portları](LINUX-SERIAL.md)
-- [Sanal COM portları](VIRTUAL-COM.md) · [ser2net'ten geçiş](MIGRATING-FROM-SER2NET.md) · [MQTT, Modbus, Sparkplug B](MODBUS-MQTT.md) · [LDAP / AD ve OIDC](SSO.md) · [Reverse proxy](REVERSE-PROXY.md)
+- [Sanal COM portları](VIRTUAL-COM.md) · [ser2net'ten geçiş](MIGRATING-FROM-SER2NET.md) · [MQTT, Modbus, Sparkplug B](MODBUS-MQTT.md) · [LDAP / AD ve OIDC](SSO.md) · [Reverse proxy](REVERSE-PROXY.md) · [İzleme & Syslog](MONITORING.md)
 - Bakımcılar / Paketleyiciler: [Paketleme](maintainers/PACKAGING.md) · [Kod imzalama](maintainers/SIGNING.md)

@@ -70,4 +70,32 @@
       });
     });
   });
+
+  // Progressive screenshot lightbox (<dialog>): without JS links open the full PNG directly.
+  var dialog = document.getElementById("lightbox");
+  var media = document.getElementById("lightbox-media");
+  var titleEl = document.getElementById("lightbox-title");
+  var captionEl = document.getElementById("lightbox-caption");
+  var closeBtn = document.getElementById("lightbox-close");
+  if (dialog && dialog.showModal && media && titleEl && captionEl) {
+    document.querySelectorAll(".gallery-link").forEach(function (link) {
+      link.addEventListener("click", function (e) {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+        e.preventDefault();
+        var thumb = link.querySelector("img");
+        var img = document.createElement("img");
+        img.src = link.getAttribute("href");
+        img.alt = thumb ? thumb.alt : "";
+        media.textContent = "";
+        media.appendChild(img);
+        titleEl.textContent = link.getAttribute("data-title") || "";
+        captionEl.textContent = link.getAttribute("data-caption") || "";
+        dialog.showModal();
+      });
+    });
+    if (closeBtn) closeBtn.addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("click", function (e) {
+      if (e.target === dialog) dialog.close();
+    });
+  }
 })();

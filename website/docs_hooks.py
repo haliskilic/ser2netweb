@@ -35,6 +35,7 @@ GUIDES = (
     ("MODBUS-MQTT.md", "MQTT, Modbus, Sparkplug B", "What is published and accepted, point by point"),
     ("SSO.md", "LDAP / AD and OIDC sign-in", "Single sign-on against a directory or an OIDC provider"),
     ("REVERSE-PROXY.md", "Reverse proxy", "nginx, Apache, Caddy, Traefik and IIS in front of the UI"),
+    ("MONITORING.md", "Monitoring & Syslog", "Prometheus scrape/alert rules, Grafana dashboard, and RFC 5424 Syslog streaming"),
     ("PRIVACY.md", "Personal data", "What is stored, what leaves the host (English and Turkish)"),
     ("maintainers/PACKAGING.md", "Packaging", "For distribution packagers"),
     ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable"),

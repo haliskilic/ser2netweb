@@ -652,6 +652,11 @@ düzenlemeye gerek yok.
 
 ### Gözlemlenebilirlik ve trace
 
+- **Prometheus, Grafana ve merkezi Syslog (RFC 5424):** içe aktarmaya hazır Grafana panosu
+  (`packaging/monitoring/grafana-dashboard.json`), Prometheus uyarı kuralları ve tarama
+  şablonu ile denetim kayıtları, uyarılar ve servis günlükleri için dahili RFC 5424 Syslog
+  akışı (UDP / TCP / TLS 1.2+, **Ayarlar → Syslog (RFC 5424)**) — ayrıntılar için bkz.
+  [İzleme & Syslog](../MONITORING.md).
 - **Gözlemlenebilirlik:** per-mapping trafik trace (hex/timestamp, döner dosyalar,
   arayüzden indirilir), Prometheus `/metrics`, denetim kaydı ekranı, canlı log görüntüleyici,
   **tarayıcı-içi seri konsol** (xterm.js, WebSocket — trafiği izle veya cihaza yaz) ve

@@ -160,6 +160,8 @@ async def apply_changes(state, before: Before, renew_tls: bool = False) -> Appli
         state.revoked_sessions.clear()  # signed with the old key: dead anyway
     if "updates" in changed_parts and getattr(state, "updates", None) is not None:
         state.updates.settings_changed()
+    if "syslog" in changed_parts and getattr(state, "syslog", None) is not None:
+        state.syslog.reconfigure()
     for source in ("ldap", "oidc"):
         if source in changed_parts:  # (their Settings notes are about the old settings)
             for key in [k for k in state.group_warnings if k[0] == source]:

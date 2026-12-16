@@ -118,6 +118,7 @@ nav:
       - MQTT, Modbus, Sparkplug B: MODBUS-MQTT.md
       - LDAP / AD and OIDC sign-in: SSO.md
       - Reverse proxy: REVERSE-PROXY.md
+      - Monitoring & Syslog: MONITORING.md
       - Personal data: PRIVACY.md
       - Packaging: maintainers/PACKAGING.md
       - Code signing: maintainers/SIGNING.md

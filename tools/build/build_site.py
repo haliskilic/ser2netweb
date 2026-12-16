@@ -36,6 +36,7 @@ import os
 import posixpath
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.parse
@@ -62,6 +63,14 @@ LANGUAGES = ("en", "tr")
 SCREENSHOT = {"en": "docs/screenshots/02-dashboard.png",
               "tr": "docs/screenshots/tr/02-dashboard.png"}
 SCREENSHOT_SIZE = (1280, 900)
+GALLERY = (
+    ("console", "05-console.png"),
+    ("history", "08-history.png"),
+    ("can-trace", "can-02-trace.png"),
+    ("can-signals", "can-04-signals.png"),
+    ("bootloader", "12-bootloader.png"),
+    ("fleet", "07-fleet.png"),
+)
 # the guide each language's links go to, with its install section
 GUIDE = {"en": "GUIDE.md", "tr": "tr/REHBER.md"}
 
@@ -221,6 +230,58 @@ def features(t: dict, up: str) -> str:
     return '<div class="cards">' + "\n".join(cards) + "</div>"
 
 
+def png_size(path: str) -> tuple[int, int]:
+    """Read width and height from a PNG IHDR chunk (stdlib only)."""
+    with open(path, "rb") as fh:
+        hdr = fh.read(24)
+    if len(hdr) < 24 or hdr[:8] != b"\x89PNG\r\n\x1a\n" or hdr[12:16] != b"IHDR":
+        fail(f"{path}: not a PNG image")
+    w, h = struct.unpack(">II", hdr[16:24])
+    return int(w), int(h)
+
+
+def gallery_source(lang: str, filename: str) -> str:
+    parts = ("docs", "screenshots", filename) if lang == "en" else (
+        "docs", "screenshots", "tr", filename)
+    return os.path.join(ROOT, *parts)
+
+
+def gallery_asset_name(shot_id: str, lang: str) -> str:
+    return f"{shot_id}.png" if lang == "en" else f"{shot_id}-tr.png"
+
+
+def architecture(t: dict) -> str:
+    stages = []
+    for i, (title, items) in enumerate(t["arch_stages"], 1):
+        lis = "".join(f"<li>{esc(item)}</li>" for item in items)
+        stages.append(
+            f'<li class="arch-stage"><span class="arch-step">0{i}</span>'
+            f"<h3>{esc(title)}</h3><ul>{lis}</ul></li>"
+        )
+    return '<ol class="arch">' + "\n".join(stages) + "</ol>"
+
+
+def screenshots_html(t: dict, lang: str, up: str) -> str:
+    by_id = dict(GALLERY)
+    items = []
+    for shot_id, title, caption, alt in t["screenshots"]:
+        if shot_id not in by_id:
+            fail(f"website/text.json: unknown screenshot id {shot_id!r}")
+        src_path = gallery_source(lang, by_id[shot_id])
+        w, h = png_size(src_path)
+        href = f'{up}assets/shots/{gallery_asset_name(shot_id, lang)}'
+        items.append(
+            f'<figure class="gallery-item">'
+            f'<a class="gallery-link" href="{esc(href)}" data-title="{esc(title)}" '
+            f'data-caption="{esc(caption)}">'
+            f'<img src="{esc(href)}" width="{w}" height="{h}" loading="lazy" decoding="async" '
+            f'alt="{esc(alt)}"></a>'
+            f'<figcaption><strong>{esc(title)}</strong><span>{esc(caption)}</span></figcaption>'
+            f"</figure>"
+        )
+    return '<div class="gallery">' + "\n".join(items) + "</div>"
+
+
 def json_ld(t: dict, version: str, url: str) -> str:
     data = {
         "@context": "https://schema.org", "@type": "SoftwareApplication",
@@ -257,6 +318,7 @@ def landing(lang: str, version: str, texts: dict, template: str) -> str:
         "social": SITE_URL + "assets/social.png", "up": up, "home": up or "./",
         "json_ld": json_ld(t, version, url),
         "skip": esc(t["skip"]), "nav_features": esc(t["nav_features"]),
+        "nav_screenshots": esc(t["nav_screenshots"]),
         "nav_install": esc(t["nav_install"]), "nav_docs": esc(t["nav_docs"]),
         "nav_github": esc(t["nav_github"]), "github": GITHUB,
         "docs": up + ("docs/" if lang == "en" else "docs/tr/"),
@@ -273,6 +335,13 @@ def landing(lang: str, version: str, texts: dict, template: str) -> str:
         "screenshot_w": str(SCREENSHOT_SIZE[0]), "screenshot_h": str(SCREENSHOT_SIZE[1]),
         "screenshot_alt": esc(t["screenshot_alt"]), "independent": esc(t["independent"]),
         "features_title": esc(t["features_title"]), "features": features(t, up),
+        "arch_title": esc(t["arch_title"]), "arch_intro": esc(t["arch_intro"]),
+        "architecture": architecture(t),
+        "screenshots_title": esc(t["screenshots_title"]),
+        "screenshots_intro": esc(t["screenshots_intro"]),
+        "screenshots": screenshots_html(t, lang, up),
+        "lightbox_label": esc(t["lightbox_label"]),
+        "lightbox_close": esc(t["lightbox_close"]),
         "install_title": esc(t["install_title"]), "install_intro": esc(t["install_intro"]),
         "install_intro_href": up + esc(doc_url(guide + ("#install--run" if lang == "en"
                                                          else "#kurulum--çalıştırma"))),
@@ -363,9 +432,14 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
     shutil.copytree(os.path.join(SOURCE, "assets"), assets)
     shutil.copyfile(os.path.join(ROOT, "packaging", "assets", "ser2netweb.png"),
                     os.path.join(assets, "icon.png"))
+    shots_dir = os.path.join(assets, "shots")
+    os.makedirs(shots_dir, exist_ok=True)
     for lang in LANGUAGES:
         shutil.copyfile(os.path.join(ROOT, SCREENSHOT[lang]),
                         os.path.join(assets, screenshot_name(lang)))
+        for shot_id, filename in GALLERY:
+            shutil.copyfile(gallery_source(lang, filename),
+                            os.path.join(shots_dir, gallery_asset_name(shot_id, lang)))
         page = landing(lang, version, texts, template)
         write(os.path.join(out, "index.html" if lang == "en" else "tr/index.html"), page)
     write(os.path.join(out, "404.html"), not_found(texts))

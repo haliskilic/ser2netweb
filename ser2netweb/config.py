@@ -3754,6 +3754,79 @@ class NotificationSettings:
 
 
 # ---------------------------------------------------------------------------
+# Centralized Syslog (RFC 5424; ser2netweb/syslog_out.py)
+# ---------------------------------------------------------------------------
+SYSLOG_TRANSPORTS = ("udp", "tcp", "tls")
+SYSLOG_FRAMINGS = ("octet-counting", "newline")
+SYSLOG_STREAMS = ("audit", "alerts", "system")
+SYSLOG_DEFAULT_STREAMS = ("audit", "alerts")
+SYSLOG_FACILITIES = {
+    "kern": 0, "user": 1, "mail": 2, "daemon": 3, "auth": 4, "syslog": 5,
+    "lpr": 6, "news": 7, "uucp": 8, "cron": 9, "authpriv": 10, "ftp": 11,
+    "local0": 16, "local1": 17, "local2": 18, "local3": 19,
+    "local4": 20, "local5": 21, "local6": 22, "local7": 23,
+}
+_SYSLOG_APP_MAX = 48
+
+
+@dataclass
+class SyslogSettings:
+    """Centralized RFC 5424 Syslog forwarding (ser2netweb/syslog_out.py). Off by default;
+    written to config.json only when changed from its defaults so older versions see no
+    unknown section."""
+    enabled: bool = False
+    host: str = ""
+    port: int = 514
+    transport: str = "udp"            # udp | tcp | tls
+    framing: str = "octet-counting"   # octet-counting | newline (tcp & tls)
+    facility: str = "local0"
+    streams: list[str] = field(default_factory=lambda: list(SYSLOG_DEFAULT_STREAMS))
+    app_name: str = "ser2netweb"
+    ca_file: str = ""
+    tls_verify: bool = field(default=True, metadata=_PROTECTIVE)
+    mask_personal_data: bool = field(default=False, metadata=_PROTECTIVE)
+
+    @staticmethod
+    def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
+                  path: str = "") -> "SyslogSettings":
+        d = dict(d or {})
+        notes = [] if notes is None else notes
+        s = SyslogSettings(**_read_fields(SyslogSettings, d, notes, path))
+        seen: list[str] = []
+        for item in (s.streams or []):
+            if item in SYSLOG_STREAMS and item not in seen:
+                seen.append(item)
+        s.streams = seen
+        return s
+
+    def validate(self) -> None:
+        if not self.enabled:
+            return
+        host = self.host.strip()
+        if not host or any(ord(c) <= 32 or ord(c) == 127 for c in host):
+            raise ConfigError(_("Syslog needs a valid server host or IP address."))
+        if not _is_int(self.port) or not (1 <= self.port <= 65535):
+            raise ConfigError(_("Syslog port must be between 1 and 65535."))
+        if self.transport not in SYSLOG_TRANSPORTS:
+            raise ConfigError(_("Syslog transport must be one of {0}.").format(
+                _choices(SYSLOG_TRANSPORTS)))
+        if self.framing not in SYSLOG_FRAMINGS:
+            raise ConfigError(_("Syslog TCP/TLS framing must be one of {0}.").format(
+                _choices(SYSLOG_FRAMINGS)))
+        if self.facility not in SYSLOG_FACILITIES:
+            raise ConfigError(_("Syslog facility must be one of {0}.").format(
+                _choices(tuple(SYSLOG_FACILITIES))))
+        if not self.streams or any(st not in SYSLOG_STREAMS for st in self.streams):
+            raise ConfigError(_("Choose at least one Syslog stream ({0}).").format(
+                _choices(SYSLOG_STREAMS)))
+        app = self.app_name.strip()
+        if not app or len(app) > _SYSLOG_APP_MAX or any(
+                not (33 <= ord(c) <= 126) for c in app):
+            raise ConfigError(_("Syslog app name must be 1 to {0} printable ASCII characters "
+                                "without spaces.").format(_SYSLOG_APP_MAX))
+
+
+# ---------------------------------------------------------------------------
 # Updates (ser2netweb/updates/): telling the admins about a new release
 # ---------------------------------------------------------------------------
 # off: nothing is checked; notify (the default): check, show, notify, and download a
@@ -5294,6 +5367,8 @@ class AppConfig:
     oidc: OidcSettings = field(default_factory=OidcSettings)
     cluster: ClusterSettings = field(default_factory=ClusterSettings)
     notifications: NotificationSettings = field(default_factory=NotificationSettings)
+    # centralized RFC 5424 Syslog forwarding (3.7.0; written only when not default)
+    syslog: SyslogSettings = field(default_factory=SyslogSettings)
     # looking for a new release (written only when it differs from the default: notify,
     # from GitHub, which is also what a config.json without it reads as)
     updates: UpdateSettings = field(default_factory=UpdateSettings)
@@ -5342,7 +5417,7 @@ class AppConfig:
         own = ("admin_ui", "api_token_role", "api_tokens", "personal_tokens", "pools",
                "scoped_api_tokens", "fleet", "history", "session_timeout_s",
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
-               "notifications", "updates", "mappings", "can_buses", "load_notes",
+               "notifications", "syslog", "updates", "mappings", "can_buses", "load_notes",
                "console_library", "bootenv",
                "ids_created", "tolerated", "unknown_keys", "newer_writer")
         top = _read_fields(AppConfig, d, notes, skip=own,
@@ -5388,6 +5463,7 @@ class AppConfig:
             cluster=ClusterSettings.from_dict(_section(d, "cluster"), notes, "cluster."),
             notifications=NotificationSettings.from_dict(_section(d, "notifications"), notes,
                                                          "notifications."),
+            syslog=SyslogSettings.from_dict(_section(d, "syslog"), notes, "syslog."),
             updates=updates,
             fleet=fleet,
             history=history,
@@ -5630,6 +5706,8 @@ class AppConfig:
             "oidc": asdict(self.oidc),
             "cluster": asdict(self.cluster),
             "notifications": asdict(self.notifications),
+            # only when it is not the default (a release before 3.7.0 drops the key)
+            **({"syslog": asdict(self.syslog)} if self.syslog != SyslogSettings() else {}),
             # only when it is not the default (a release without it drops the key, and
             # checks nothing)
             **({"updates": self.updates.to_dict()} if self.updates != UpdateSettings() else {}),
@@ -5785,6 +5863,7 @@ class AppConfig:
                              "directory is used (the data directory was moved or restored)")
 
         take(self.admin_ui, "admin_ui.", ("tls_cert", "tls_key"))
+        take(self.syslog, "syslog.", ("ca_file",))
         for m in self.mappings:
             label = f"mapping '{m.name}': "
             take(m.network, label, ("tls_cert", "tls_key"))
@@ -6090,8 +6169,9 @@ class AppConfig:
                lambda: [scoped_token_dict(t) for t in self.scoped_api_tokens],
                self._validate_scoped_tokens)
         for key, label in (("ldap", "LDAP"), ("oidc", "OIDC"), ("cluster", "LAN cluster"),
-                           ("notifications", "notifications"), ("updates", "updates"),
-                           ("fleet", "fleet updates"), ("history", "traffic history")):
+                           ("notifications", "notifications"), ("syslog", "syslog"),
+                           ("updates", "updates"), ("fleet", "fleet updates"),
+                           ("history", "traffic history")):
             section = getattr(self, key)
             yield key, label, functools.partial(asdict, section), section.validate
         for m in self.mappings:

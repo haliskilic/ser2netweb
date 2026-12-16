@@ -161,6 +161,7 @@ ROUTES = {
     ("POST", "/settings/pools"): (OPERATOR, FORM),  # as the mappings they hand clients to
     ("POST", "/settings/config/import/apply"): (OPERATOR, FORM),
     ("POST", "/settings/notifications"): (ADMIN, FORM),
+    ("POST", "/settings/syslog"): (ADMIN, FORM),
     ("POST", "/settings/updates"): (ADMIN, FORM),
     ("POST", "/settings/updates/check"): (ADMIN, FORM),  # asks the update sources
     ("POST", "/settings/updates/install"): (ADMIN, FORM),  # installs the release found

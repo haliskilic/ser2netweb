@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.6.1**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.7.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -360,6 +360,20 @@
 - **Fixes & hardening:** persisted archive-missed count with admin acknowledgement,
   code-scanning hardenings, Turkish UI translations, OpenAPI and `--help` completeness,
   bootloader profile mapping names, and `test_update_follow` race fix (#225).
+
+### v3.7.0 — centralized RFC 5424 Syslog, Prometheus/Grafana templates, website gallery (issues [#235](https://github.com/haliskilic/ser2netweb/issues/235)–[#237](https://github.com/haliskilic/ser2netweb/issues/237))
+- **Centralized Syslog (RFC 5424):** non-blocking background streaming of audit records,
+  alerts, and service logs over UDP, TCP (octet-counting/newline), and TLS 1.2+ with
+  optional CA verification, personal-data masking, live reload, Settings UI + test button,
+  and `ser2net_syslog_*` Prometheus metrics (#235).
+- **Prometheus & Grafana monitoring pack:** official importable Grafana dashboard (28
+  panels, 54 metrics), 16 Prometheus alert rules, scrape job snippet, and `docs/MONITORING.md`
+  validated against `METRIC_INFO` (#236).
+- **Website enrichment:** bilingual EN/TR screenshot gallery with progressive `<dialog>`
+  lightbox, 3-stage architecture diagram, and Monitoring & Syslog feature card under strict
+  CSP (#237).
+- **Hardening & maintenance:** CAN lend tick lock serialization, Docker OS security
+  upgrades, and refreshed dependency locks (#231, #234).
 
 ---
 

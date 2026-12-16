@@ -27,6 +27,7 @@ import os
 import re
 import secrets
 import shutil
+import socket
 import stat
 import sys
 import threading
@@ -41,7 +42,7 @@ from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
     AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
-    valid_mapping_id,
+    node_name as configured_name, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
 from .engine.replay import ReplayManager
@@ -56,6 +57,7 @@ from .engine.portlist import PortWatcher
 from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
+from .syslog_out import SyslogForwarder
 from .bootenv import section as bootenv_section
 from .bootenv.service import BootEnv
 from .sequences import library as console_library
@@ -774,6 +776,13 @@ class AppState:
         # uploaded imports waiting for the user to confirm the preview: token -> item
         self.pending_imports: dict[str, dict] = {}
         self.notifier = Notifier(self)
+        # centralized RFC 5424 Syslog forwarding (ser2netweb/syslog_out.py); off by default
+        self.syslog = SyslogForwarder(
+            lambda: self.config.syslog,
+            hostname_fn=lambda: configured_name(self.config.admin_ui) or socket.gethostname(),
+            instance_id_fn=lambda: self.config.instance_id,
+            on_error=self._logger.info,
+        )
         # the mappings' content rules on their traffic (ser2netweb/contentwatch.py); its
         # add_recorder() hands each match to whoever records them: the traffic history
         # (a content-match line event, #227)
@@ -912,6 +921,9 @@ class AppState:
         if len(msg) > LOG_MESSAGE_MAX:
             msg = f"{msg[:LOG_MESSAGE_MAX]}… ({len(msg) - LOG_MESSAGE_MAX} more characters)"
         self._logger.info(msg)
+        syslog = getattr(self, "syslog", None)
+        if syslog is not None:
+            syslog.emit_system(msg)
 
     def log_refused(self, key: tuple, msg: str) -> None:
         """log() a request refused before it reached a handler: one line per `key` (its
@@ -932,6 +944,9 @@ class AppState:
             max_age_s=self.config.log_max_age_days * 86400)
         who = f" by {user}" if user else ""
         self._logger.info(f"AUDIT {ip} {action} {detail}{who}".rstrip())
+        syslog = getattr(self, "syslog", None)
+        if syslog is not None:
+            syslog.emit_audit(ip, action, detail, user)
 
     def read_audit(self) -> list[dict]:
         """Every audit record (audit.log.<AUDIT_FILES_KEPT> ... audit.log.1 + audit.log),
@@ -1596,6 +1611,7 @@ class AppState:
         await self.supervisor.start_all(self.config)
         await self.can.start_all()
         await self.cluster.start()  # no-op unless the LAN cluster is enabled + keyed
+        self.syslog.start()  # no-op unless centralized Syslog forwarding is enabled
         await self.notifier.start()
         await self.content.start()
         await self.captures.start()
@@ -1641,6 +1657,7 @@ class AppState:
         await self.replays.close()  # (their ends are recorded in the lines' histories)
         await self.history.close()  # (after the lines: what they closed is recorded)
         await self.ports.stop()
+        await asyncio.to_thread(self.syslog.stop)  # drain queued Syslog records cleanly
         await changes.stop_background(self)   # (halted above: its thread is done by now)
         # (last: the power-on requests not answered yet get their tail — scaled to how many
         # are left and the admin's gap, at most bootenv.power.STOP_MAX_S; runtime adds it

@@ -115,12 +115,16 @@ def test_settings_named():
 def test_off_by_default():
     cfg = AppConfig()
     assert not cfg.notifications.enabled and not cfg.cluster.enabled
+    assert not cfg.syslog.enabled and cfg.syslog.tls_verify is True
+    assert not cfg.syslog.mask_personal_data
     assert not MqttSettings().enabled
     assert not cfg.notifications.mask_personal_data and not cfg.notifications.email_separately
     assert cfg.admin_ui.request_log == "all" and not cfg.admin_ui.login_notice
     assert cfg.external_users_expire_days == 0
     en, tr = _text()
     assert re.search(r"Notifications\*\* \(Settings → \*Notifications\*, off by default\)", en)
+    assert "**Syslog (RFC 5424)** (Settings → *Syslog (RFC 5424)*, off by default)" in en
+    assert "**Syslog (RFC 5424)** (Ayarlar → *Syslog (RFC 5424)*, varsayılan kapalı)" in tr
     assert "LAN cluster** (off by default)" in en and "LAN cluster** (varsayılan kapalı)" in tr
     # the one exception, named as such: the update check is on (notify, from GitHub)
     assert cfg.updates.mode == "notify" and [s.kind for s in cfg.updates.sources] == ["github"]
