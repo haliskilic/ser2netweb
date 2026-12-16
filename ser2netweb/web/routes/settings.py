@@ -22,20 +22,24 @@ from starlette.datastructures import UploadFile
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 
 from ... import (
-    clock, console, envvars, i18n, importer, live, optional, reload, storage, tlsreload,
+    clock, console, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
+    tlsreload,
 )
 from ...config import (
     API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKEN_SCOPES, API_TOKENS_MAX,
     BACKUPS_MIN_KEPT,
     EXPIRE_DAYS_MAX, EXPIRE_DAYS_MIN, HSTS_MAX_AGE_MAX, LOG_DAYS_MAX, NODE_NAME_ENV,
-    NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY, TRACE_DAYS_MAX,
+    NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY,
+    SYSLOG_FACILITIES, SYSLOG_FRAMINGS, SYSLOG_STREAMS, SYSLOG_TRANSPORTS, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
-    NotificationSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS, backup_time,
+    NotificationSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
+    backup_time,
     clean_login_notice, data_path, fill_missing_ids, host_port, update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
-    node_name_from_env, node_name_problem, normalize_public_url, normalize_scopes,
+    node_name as configured_name, node_name_from_env, node_name_problem, normalize_public_url,
+    normalize_scopes,
     parse_cluster_peer,
     pools_from_text, pools_text, proxy_entry_problem, public_url_problem, split_proxy_entries,
     tls_file_message,
@@ -276,6 +280,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       session_minutes=state.config.session_timeout_s // 60,
                       notify=state.config.notifications, notify_events=NOTIFY_EVENTS,
                       webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY,
+                      syslog=state.config.syslog,
+                      syslog_status=state.syslog.status() if admin else None,
+                      syslog_transports=SYSLOG_TRANSPORTS, syslog_framings=SYSLOG_FRAMINGS,
+                      syslog_facilities=tuple(SYSLOG_FACILITIES), syslog_streams=SYSLOG_STREAMS,
                       updates=updates_view.view(state) if admin else None,
                       install_preview=install_preview if admin else None,
                       weekdays=WEEKDAYS)
@@ -1888,6 +1896,88 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return _done(request, "notifications", ok=_("Saved; the test notification was sent."))
         return _done(request, "notifications", ok=_("Notification settings saved."))
 
+    # ---------------- syslog (admin) ----------------
+    def _syslog_from_form(form: Form) -> tuple[SyslogSettings | None, Any, str | None]:
+        """Parse Settings -> Syslog form: (settings, shown_for_refill, error_message)."""
+        raw_port = (form.get("syslog_port") or "514").strip()
+        enabled = _checkbox(form, "syslog_enabled")
+        host = (form.get("syslog_host") or "").strip()
+        transport = (form.get("syslog_transport") or "udp").strip()
+        framing = (form.get("syslog_framing") or "octet-counting").strip()
+        facility = (form.get("syslog_facility") or "local0").strip()
+        streams = [st for st in SYSLOG_STREAMS if _checkbox(form, f"syslog_stream_{st}")]
+        app_name = (form.get("syslog_app_name") or "ser2netweb").strip()
+        ca_file = (form.get("syslog_ca_file") or "").strip()
+        tls_verify = _checkbox(form, "syslog_tls_verify")
+        mask_personal_data = _checkbox(form, "syslog_mask_personal_data")
+        shown = types.SimpleNamespace(
+            enabled=enabled, host=host, port=raw_port, transport=transport, framing=framing,
+            facility=facility, streams=streams, app_name=app_name, ca_file=ca_file,
+            tls_verify=tls_verify, mask_personal_data=mask_personal_data,
+        )
+        try:
+            port = int(raw_port)
+        except ValueError:
+            return None, shown, _("Syslog port must be a whole number.")
+        if not (1 <= port <= 65535):
+            return None, shown, _("Syslog port must be between 1 and 65535.")
+        s = SyslogSettings(
+            enabled=enabled, host=host, port=port, transport=transport, framing=framing,
+            facility=facility, streams=streams, app_name=app_name, ca_file=ca_file,
+            tls_verify=tls_verify, mask_personal_data=mask_personal_data,
+        )
+        return s, s, None
+
+    def _syslog_ca_problem(s: SyslogSettings) -> str | None:
+        if not (s.enabled and s.transport == "tls" and s.tls_verify and s.ca_file.strip()):
+            return None
+        try:
+            syslog_out.build_tls_context(s)
+        except tls.TlsFileError as e:
+            return tls_file_message(e)
+        return None
+
+    async def settings_syslog_post(request: Request) -> Response:
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        sent, shown, parse_err = _syslog_from_form(form)
+        if parse_err is not None or sent is None:
+            return await _failed(request, "syslog", parse_err or "", syslog=shown)
+        want_test = form.get("then") == "test"
+        try:
+            async with state.edit_config():
+                check_target = dataclasses.replace(sent, enabled=True) if want_test else sent
+                if want_test:
+                    check_target.validate()
+                if problem := _syslog_ca_problem(check_target):
+                    raise ConfigError(problem)
+                state.config.syslog = sent
+        except ConfigError as e:
+            return await _failed(request, "syslog", str(e), syslog=shown)
+        new = state.config.syslog
+        state.syslog.reconfigure()
+        state.log(f"syslog settings saved (enabled={new.enabled}, transport={new.transport}, "
+                  f"target={new.host}:{new.port}, streams={','.join(new.streams)}, "
+                  f"personal data {'masked' if new.mask_personal_data else 'sent'})")
+        ctx.audit(request, "syslog_settings", "; ".join(
+            [f"enabled ({new.transport}://{host_port(new.host, new.port)})"
+             if new.enabled else "disabled"]
+            + ([f"streams={','.join(new.streams)}"] if new.enabled else [])
+            + (["personal data masked"] if new.mask_personal_data else [])))
+        if want_test:
+            host_label = configured_name(state.config.admin_ui) or socket.gethostname()
+            err = await asyncio.to_thread(
+                syslog_out.test_send, new, host_label, state.config.instance_id)
+            if err:
+                state.log(f"syslog: test failed: {err}")
+                return _done(request, "syslog",
+                             error=_("Saved, but the Syslog test failed: {0}").format(err))
+            return _done(request, "syslog", ok=_("Saved; a test Syslog record was sent."))
+        return _done(request, "syslog", ok=_("Syslog settings saved."))
+
     # ---------------- updates (admin) ----------------
     def _updates_from_form(form: Form) -> UpdateSettings:
         """Settings -> Updates' form as settings (checked when they are saved). Raises
@@ -2580,6 +2670,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
               max_body_size=IMPORT_MAX_BYTES),
         Route("/settings/config/import/apply", config_import_apply, methods=["POST"]),
         Route("/settings/notifications", settings_notifications_post, methods=["POST"]),
+        Route("/settings/syslog", settings_syslog_post, methods=["POST"]),
         Route("/settings/updates", settings_updates_post, methods=["POST"]),
         Route("/settings/updates/check", settings_updates_check, methods=["POST"]),
         Route("/settings/updates/install", settings_updates_install, methods=["POST"]),
@@ -2681,6 +2772,20 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
     diff(f"{cluster} · {_('Advertise IP')}", oc.advertise_ip or "—", nc.advertise_ip or "—")
     diff(f"{cluster} · {_('Manual peers')}", ", ".join(oc.peers) or "—",
          ", ".join(nc.peers) or "—")
+    osys = getattr(old, "syslog", None) or SyslogSettings()
+    nsys = getattr(new, "syslog", None) or SyslogSettings()
+    syslog_lbl = _("Syslog (RFC 5424)")
+    diff(syslog_lbl, onoff(osys.enabled), onoff(nsys.enabled))
+    if osys.enabled or nsys.enabled:
+        diff(f"{syslog_lbl} · {_('Server')}",
+             f"{osys.transport}://{host_port(osys.host, osys.port)}" if osys.host else "—",
+             f"{nsys.transport}://{host_port(nsys.host, nsys.port)}" if nsys.host else "—")
+        diff(f"{syslog_lbl} · {_('Streams')}",
+             ", ".join(osys.streams) or "—", ", ".join(nsys.streams) or "—")
+        diff(f"{syslog_lbl} · {_('Server certificate check')}",
+             onoff(osys.tls_verify), onoff(nsys.tls_verify))
+        diff(f"{syslog_lbl} · {_('Leave out personal data')}",
+             onoff(osys.mask_personal_data), onoff(nsys.mask_personal_data))
     return out
 
 

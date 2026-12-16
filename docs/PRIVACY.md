@@ -130,6 +130,13 @@ itself.
   excerpts; *Send each recipient a message of their own* keeps the
   e-mail recipients from seeing each other. Where the data goes (and whether abroad) is up
   to the service you choose.
+- **Syslog (RFC 5424)** (Settings → *Syslog (RFC 5424)*, off by default): streams the chosen
+  streams (*audit* records, *alerts*, and/or *system* `all.log` lines) over UDP, TCP or TLS
+  to the collector you configure. Every message carries the host/instance name and structured
+  data for the stream. *Leave out personal data in Syslog messages* masks IP addresses to
+  their network (`10.0.5.x`, IPv6 /48) and omits account names and traffic excerpts. Over UDP
+  or plain TCP, records cross the network unencrypted; use TLS (with certificate verification
+  on by default) across untrusted networks.
 - **LDAP sign-in:** the user name and password go to the directory server you set; its
   groups are read to choose the role. Only the name and the role are kept.
 - **SSO (OIDC) sign-in:** the browser goes to the identity provider; ser2netweb keeps only the
@@ -205,6 +212,7 @@ itself.
 | `SER2NETWEB_LOG_STDOUT=off` (systemd: a commented line in `ser2netweb.service` and `ser2netweb@.service`; add it to `ser2netweb-standalone.service` with `systemctl edit`) | the log lines only in `all.log`, no journal / Docker copy | on |
 | Settings → *Notifications* → *Leave out personal data* | addresses as their network, no account names, no traffic excerpts | off |
 | Settings → *Notifications* → *Send each recipient a message of their own* | one e-mail per recipient | off |
+| Settings → *Syslog (RFC 5424)* → *Leave out personal data in Syslog messages* | IP addresses as their network, no account names, no traffic excerpts | off |
 | Settings → *Retention* | no log record, backup or trace older than that many days | off |
 | Settings → *Traffic history* → a line's size, or *off* (also on its History tab; admins) | a smaller history, or none, of that line's sessions and traffic (what it has stays until deleted there). These settings are in `config.json`'s `history` section, which 3.5 and older drop at their first save: once 3.5 or older has saved a change and the node is upgraded again, every line records again with the default size, a line an admin had turned off too, until it is turned off again | 100 MB per line, on |
 | Settings → *Users* → *Remove LDAP / OIDC accounts not signed in for (days)* | unused directory accounts removed (never an admin, a local account or the last accounts) | off |
@@ -396,6 +404,13 @@ başka hiçbiri varsayılan olarak açık değildir.
   gönderir, hesap adlarını ve trafik alıntılarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
   alıcılarının birbirini görmesini önler. Verinin nereye (ve yurt dışına) gideceği
   seçtiğiniz servise bağlıdır.
+- **Syslog (RFC 5424)** (Ayarlar → *Syslog (RFC 5424)*, varsayılan kapalı): seçilen akışları
+  (*audit* denetim kayıtları, *alerts* uyarılar ve/veya *system* `all.log` satırları) UDP, TCP
+  ya da TLS üzerinden ayarladığınız toplayıcıya aktarır. Her ileti host/kurulum adını ve akışa
+  ait yapılandırılmış alanları taşır. *Syslog iletilerinde kişisel verileri gönderme*, IP
+  adreslerini yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48) gönderir, hesap adlarını ve trafik
+  alıntılarını çıkarır. UDP ya da düz TCP üzerinden kayıtlar ağda şifresiz gider; güvenilmeyen
+  ağlarda TLS (sertifika doğrulaması varsayılan açık) kullanın.
 - **LDAP girişi:** kullanıcı adı ve parola ayarladığınız dizin sunucusuna gider; rolü seçmek
   için grupları okunur. Yalnızca ad ve rol saklanır.
 - **SSO (OIDC) girişi:** tarayıcı kimlik sağlayıcıya gider; ser2netweb yalnızca kullanıcı adını
@@ -473,6 +488,7 @@ başka hiçbiri varsayılan olarak açık değildir.
 | `SER2NETWEB_LOG_STDOUT=off` (systemd: `ser2netweb.service` ve `ser2netweb@.service`'te yorum satırı olarak; `ser2netweb-standalone.service`'e `systemctl edit` ile ekleyin) | log satırları yalnızca `all.log`'da, journal / Docker kopyası yok | açık |
 | Ayarlar → *Bildirimler* → *Kişisel verileri gönderme* | adresler ağlarıyla, hesap adları ve trafik alıntıları yok | kapalı |
 | Ayarlar → *Bildirimler* → *Her alıcıya ayrı bir mesaj gönder* | her alıcıya ayrı e-posta | kapalı |
+| Ayarlar → *Syslog (RFC 5424)* → *Syslog iletilerinde kişisel verileri gönderme* | IP adresleri ağlarıyla, hesap adları ve trafik alıntıları yok | kapalı |
 | Ayarlar → *Saklama süresi* | o kadar günden eski log kaydı, yedek ya da trace kalmaz | kapalı |
 | Ayarlar → *Trafik geçmişi* → bir hattın boyutu ya da *kapalı* (Geçmiş sekmesinde de; admin'ler) | o hattın oturumlarının ve trafiğinin daha küçük bir geçmişi ya da hiç geçmişi (kaydettikleri orada silinene kadar kalır). Bu ayarlar `config.json`'ın `history` bölümündedir; 3.5 ve öncesi onu ilk kayıtta siler: 3.5 ya da öncesi bir değişiklik kaydettikten sonra düğüm yeniden yükseltildiğinde her hat, bir admin'in kapattığı bir hat da, yeniden kapatılana kadar varsayılan boyutla yeniden kaydeder | hat başına 100 MB, açık |
 | Ayarlar → *Kullanıcılar* → *Giriş yapılmayan LDAP / OIDC hesaplarını kaldırma süresi* | kullanılmayan dizin hesapları kaldırılır (bir admin, yerel bir hesap ya da son hesaplar hiçbir zaman) | kapalı |

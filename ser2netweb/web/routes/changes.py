@@ -64,7 +64,8 @@ def section_label(section: str) -> str:
               "personal_tokens": _("Access tokens"),
               "scoped_api_tokens": _("Tokens with a scope"), "pools": _("Port pools"),
               "ldap": "LDAP", "oidc": "OIDC", "cluster": _("LAN cluster"),
-              "notifications": _("Notifications"), "updates": _("Updates"),
+              "notifications": _("Notifications"), "syslog": _("Syslog"),
+              "updates": _("Updates"),
               "fleet": _("Fleet updates"), "defaults": _("Serial defaults"),
               "console_library": _("Commands")}
     return labels.get(section, section)

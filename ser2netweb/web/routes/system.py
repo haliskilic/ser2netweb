@@ -192,6 +192,7 @@ async def metrics_text(state: AppState) -> str:
     lines += can_metrics(state)
     lines += await history_metrics(state)
     lines += archive_metrics(state)
+    lines += syslog_metrics(state)
     return exposition(lines)
 
 
@@ -258,6 +259,22 @@ def archive_metrics(state: AppState) -> list[str]:
             lines.append(f"ser2net_archive_unsent_bytes{{{ll}}} {int(unsent)}")
             lines.append(f"ser2net_archive_behind{{{ll}}} {1 if key in behind else 0}")
     return lines
+
+
+def syslog_metrics(state: AppState) -> list[str]:
+    """Centralized RFC 5424 Syslog forwarding (ser2netweb/syslog_out.py): only while enabled."""
+    syslog = getattr(state, "syslog", None)
+    cfg = getattr(getattr(state, "config", None), "syslog", None)
+    if syslog is None or cfg is None or not cfg.enabled:
+        return []
+    st = syslog.status()
+    lbl = f'transport="{_metric_label(str(st.get("transport") or cfg.transport))}"'
+    return [
+        f"ser2net_syslog_up{{{lbl}}} {1 if st.get('up') else 0}",
+        f"ser2net_syslog_sent_total{{{lbl}}} {int(st.get('sent_total') or 0)}",
+        f"ser2net_syslog_failed_total{{{lbl}}} {int(st.get('failed_total') or 0)}",
+        f"ser2net_syslog_dropped_total{{{lbl}}} {int(st.get('dropped_total') or 0)}",
+    ]
 
 
 # The states of a CAN bus's engine (CanHub.state) and of its link (LinkInfo.state):
@@ -405,6 +422,14 @@ METRIC_INFO = {
                                               "destination has not got yet (bytes)"),
     "ser2net_archive_behind": ("gauge", "1 while the line is about to drop traffic history the "
                                         "archive destination has not got yet"),
+    "ser2net_syslog_up": ("gauge", "1 while RFC 5424 Syslog forwarding has no active delivery "
+                                   "error (only while enabled)"),
+    "ser2net_syslog_sent_total": ("counter", "RFC 5424 Syslog messages delivered since "
+                                             "ser2netweb started"),
+    "ser2net_syslog_failed_total": ("counter", "RFC 5424 Syslog delivery attempts that failed "
+                                               "since ser2netweb started"),
+    "ser2net_syslog_dropped_total": ("counter", "RFC 5424 Syslog messages dropped because the "
+                                                "send queue was full since ser2netweb started"),
 }
 
 # The states a mapping's runner has (RunnerStatus.state): ser2net_mapping_state has one

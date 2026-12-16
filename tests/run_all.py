@@ -149,6 +149,8 @@ PORTABLE = [
     "packaging/test_snap_package.py",     # the snap: snapcraft.yaml, its service and hook, snap.yml
     "ops/test_single_instance.py",
     "ops/test_notifications.py",
+    "ops/test_syslog.py",
+    "ops/test_monitoring_templates.py",
     "serial/test_ports_usb_identity.py",
     "serial/test_port_watcher.py",
     "serial/test_port_picker.py",
