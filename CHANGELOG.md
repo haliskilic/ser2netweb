@@ -6,6 +6,43 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.7.0] — 2026-12-16
+### Added
+- **Centralized Syslog (RFC 5424) streaming** (#235). Forward audit records (`audit`),
+  operational and content-watch alerts (`alerts`, active even when webhook/e-mail
+  notifications are off), and service log lines (`system`) to any SIEM or collector
+  (rsyslog, syslog-ng, Graylog, Splunk, Vector) over UDP (RFC 5426), TCP (RFC 6587
+  octet-counting or newline framing), or TLS 1.2+ (RFC 5425, certificate & hostname
+  verification on by default, optional custom CA file). Delivery runs on a non-blocking
+  bounded background queue with reconnect backoff, live reload (`SIGHUP` / `--reload`),
+  optional personal-data masking (`mask_personal_data`: IPv4 `/24`, IPv6 `/48`, no
+  usernames or traffic excerpts), an admin UI panel (**Settings → Syslog (RFC 5424)**) with
+  one-click test delivery, and `ser2net_syslog_*` Prometheus metrics when enabled.
+- **Official Prometheus & Grafana monitoring templates and guide** (#236). Ready-to-import
+  Grafana 10/11/12 dashboard (`packaging/monitoring/grafana-dashboard.json` — 28 panels
+  covering process health, serial bridges, Modbus & MQTT, CAN buses, traffic history,
+  archive sync, and Syslog), 16 Prometheus alerting rules
+  (`packaging/monitoring/prometheus-alerts.yml`), copy-paste scrape configuration
+  (`packaging/monitoring/prometheus-scrape.yml`), and the
+  [Monitoring & Syslog](docs/MONITORING.md) guide, validated automatically against
+  `METRIC_INFO`.
+- **Project website screenshot gallery and architecture overview** (#237). Enriched the
+  bilingual static site (`https://haliskilic.github.io/ser2netweb/`, English and Turkish)
+  with a 6-screen interactive interface tour (with progressive `<dialog>` lightbox zoom
+  and zero-JS fallback), a 3-stage architecture overview, and a Monitoring & Syslog feature
+  card while preserving zero external requests and strict Content Security Policy.
+
+### Changed
+- **Docker base image and dependency updates** (#231, #234). Applied Debian base OS
+  security upgrades (`apt-get upgrade`) during Docker image builds and refreshed locked
+  Python dependencies, offline wheels, and GitHub Actions workflows.
+
+### Fixed
+- **CAN adapter lending tick serialization** (#234). Serialized background idle/deadline
+  checks in `ser2netweb/can/lend.py` under `self._lock` so concurrent timeout/release
+  operations cannot race on shared lease state, and stabilized Windows Python 3.10
+  Proactor teardown and openSUSE package smoke tests.
+
 ## [3.6.1] — 2026-12-15
 ### Added
 - **Project website and documentation site** (#220). Bilingual landing page (English and
@@ -2345,7 +2382,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.6.1...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.7.0...HEAD
+[3.7.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.0
 [3.6.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.1
 [3.6.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.0
 [3.5.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.5.0
