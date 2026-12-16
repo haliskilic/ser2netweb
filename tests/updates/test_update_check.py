@@ -507,7 +507,22 @@ def test_checker():
                 st5.notifier.settings.events = ["update_available"]
                 await c5.check()
                 assert [e for e, _k, _d in st5.notifier.sent] == ["update_available"]
-            asyncio.run(scenario())
+            if sys.platform == "win32" and sys.version_info < (3, 11):
+                # CPython 3.10's ProactorEventLoop can crash on teardown (gh-87224) with
+                # pending self-pipe overlapped I/O after asyncio.to_thread.
+                loop = asyncio.SelectorEventLoop()
+                asyncio.set_event_loop(loop)
+                try:
+                    loop.run_until_complete(scenario())
+                finally:
+                    try:
+                        loop.run_until_complete(loop.shutdown_asyncgens())
+                        loop.run_until_complete(loop.shutdown_default_executor())
+                    finally:
+                        asyncio.set_event_loop(None)
+                        loop.close()
+            else:
+                asyncio.run(scenario())
     finally:
         service.FIRST_DELAY_S, service.IDLE_S = first, idle
         shutil.rmtree(tmp, ignore_errors=True)
