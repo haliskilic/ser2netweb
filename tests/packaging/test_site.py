@@ -93,6 +93,20 @@ def test_landing(out):
             assert not ("dnf install" in block and "zypper" in block), block
         assert page.count('href="' + ("" if lang == "en" else "../") + 'packages/"') >= 2
     assert re.findall(r'<article class="card">', en) == re.findall(r'<article class="card">', tr)
+    assert len(re.findall(r'<article class="card">', en)) == 9
+    assert 'href="docs/MONITORING/"' in en and 'href="../docs/MONITORING/"' in tr
+    assert 'id="architecture"' in en and 'id="architecture"' in tr
+    assert len(re.findall(r'<li class="arch-stage">', en)) == 3
+    assert len(re.findall(r'<li class="arch-stage">', tr)) == 3
+    assert 'id="screenshots"' in en and 'id="screenshots"' in tr
+    assert len(re.findall(r'<figure class="gallery-item">', en)) == len(bs.GALLERY)
+    assert len(re.findall(r'<figure class="gallery-item">', tr)) == len(bs.GALLERY)
+    assert '<dialog class="lightbox" id="lightbox"' in en and '<dialog class="lightbox" id="lightbox"' in tr
+    for shot_id, _fn in bs.GALLERY:
+        assert os.path.isfile(os.path.join(out, "assets", "shots", f"{shot_id}.png"))
+        assert os.path.isfile(os.path.join(out, "assets", "shots", f"{shot_id}-tr.png"))
+        assert f'assets/shots/{shot_id}.png' in en
+        assert f'../assets/shots/{shot_id}-tr.png' in tr
     assert 'href="docs/GUIDE/#serial-and-network"' in en
     assert 'href="../docs/tr/REHBER/#seri-port-ve-ağ"' in tr
     assert 'href="tr/" hreflang="tr"' in en and 'href="../" hreflang="en"' in tr

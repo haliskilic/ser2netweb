@@ -6,6 +6,7 @@
     "description": "ser2netweb bridges serial ports (RS-232/485, USB-serial) and CAN buses to TCP and UDP, with a web UI, a REST API and a LAN cluster. Free and open source, for Windows, Linux and macOS.",
     "skip": "Skip to the content",
     "nav_features": "Features",
+    "nav_screenshots": "Screenshots",
     "nav_install": "Install",
     "nav_docs": "Docs",
     "nav_github": "GitHub",
@@ -33,8 +34,28 @@
       ["Traffic history and replay", "Every line keeps a circular, hash-chained history of its sessions and traffic: search it, export it (pcapng, CSV, candump …), play it back as a virtual device.", "GUIDE.md#traffic-history"],
       ["Modbus and MQTT", "Several Modbus/TCP masters on one RTU bus, Modbus points published to MQTT or as a Sparkplug B edge node, serial lines on MQTT.", "GUIDE.md#modbus-and-mqtt"],
       ["Security and accounts", "On 127.0.0.1 by default; scrypt passwords, two-factor sign-in, roles, LDAP / Active Directory and OIDC, admin and per-mapping TLS.", "GUIDE.md#security-and-accounts"],
-      ["Updates and fleets", "A daily check for new releases, one-click installs checked against GitHub's checksums and attestations, and a fleet page for many nodes.", "GUIDE.md#updates"]
+      ["Updates and fleets", "A daily check for new releases, one-click installs checked against GitHub's checksums and attestations, and a fleet page for many nodes.", "GUIDE.md#updates"],
+      ["Monitoring and Syslog", "Prometheus /api/v1/metrics with an official Grafana dashboard, 16 alert rules, and built-in RFC 5424 Syslog streaming (UDP, TCP, TLS) for SIEMs.", "MONITORING.md"]
     ],
+    "arch_title": "How it fits together",
+    "arch_intro": "Connect local serial ports and CAN adapters once; ser2netweb handles framing, access control, recording, and operational telemetry in a single lightweight service.",
+    "arch_stages": [
+      ["Hardware & Field Buses", ["RS-232 / RS-485 & USB-serial adapters", "Modbus RTU sensors & PLCs", "SocketCAN & Kvaser USB-CAN buses", "Embedded bootloaders & serial consoles"]],
+      ["ser2netweb Engine", ["Async serial & CAN bridge supervisor", "Web UI, live console & timestamped hex", "Circular hash-chained history & replay", "RBAC, TLS, LDAP/OIDC & change history"]],
+      ["Clients, Automation & Ops", ["Raw TCP, Telnet, RFC 2217 & TLS clients", "Modbus/TCP, MQTT & Sparkplug B brokers", "Network CAN (ser2netweb-can / DBC signals)", "Prometheus / Grafana & RFC 5424 Syslog"]]
+    ],
+    "screenshots_title": "Interface tour",
+    "screenshots_intro": "Everything runs in a lightweight web interface with light and dark themes, no browser plugins, and full English and Turkish localization. Select any view to inspect it full size.",
+    "screenshots": [
+      ["console", "Live Serial Console & Hex View", "Interactive xterm.js terminal over WebSocket with saved command sequences, BREAK/DTR/RTS controls, and simultaneous timestamped hex inspection.", "Live serial console in the browser"],
+      ["history", "Traffic History & Replay", "Circular, hash-chained traffic log per serial line and CAN bus with full-text/hex search, session audit, export, and virtual-device replay.", "Traffic history sessions and search"],
+      ["can-trace", "CAN Bus Live Trace", "Real-time SocketCAN and Kvaser frame stream with delta timestamps, identifier filtering, transmit locks, and recording controls.", "CAN bus live frame trace"],
+      ["can-signals", "CAN Signal Decoding & Plots", "Live engineering-unit decoding from DBC, ARXML, KCD, and SYM databases with interactive signal charts.", "CAN bus decoded signals and live plots"],
+      ["bootloader", "Bootloader Environment", "Inspect, edit, diff, and back up U-Boot environment variables across lab boards with safety guards and webhook power-cycle support.", "Bootloader environment management"],
+      ["fleet", "Fleet Updates & Multi-Node", "Track versions across LAN cluster peers and remote nodes, manage update rings, and roll out verified releases from one screen.", "Fleet updates across multiple nodes"]
+    ],
+    "lightbox_label": "Full-size screenshot preview",
+    "lightbox_close": "Close preview",
     "install_title": "Install",
     "install_intro": "Pick a channel; every way, what it installs and where it keeps its data is in the guide's",
     "install_intro_link": "Install & run",
@@ -80,6 +101,7 @@
     "description": "ser2netweb seri portları (RS-232/485, USB-serial) ve CAN hatlarını TCP ve UDP'ye köprüler; web arayüzü, REST API ve LAN cluster ile gelir. Özgür ve açık kaynak; Windows, Linux ve macOS için.",
     "skip": "İçeriğe geç",
     "nav_features": "Özellikler",
+    "nav_screenshots": "Ekran Görüntüleri",
     "nav_install": "Kurulum",
     "nav_docs": "Belgeler",
     "nav_github": "GitHub",
@@ -107,8 +129,28 @@
       ["Trafik geçmişi ve yeniden oynatma", "Her hat oturumlarının ve trafiğinin dairesel, hash zincirli geçmişini tutar: arayın, dışa aktarın (pcapng, CSV, candump …), sanal bir cihaz olarak yeniden oynatın.", "tr/REHBER.md#trafik-geçmişi"],
       ["Modbus ve MQTT", "Tek RTU hattında birden çok Modbus/TCP master, MQTT'ye ya da Sparkplug B edge düğümü olarak yayımlanan Modbus noktaları, MQTT'de seri hatlar.", "tr/REHBER.md#modbus-ve-mqtt"],
       ["Güvenlik ve hesaplar", "Varsayılan olarak 127.0.0.1'de; scrypt parolalar, iki adımlı giriş, roller, LDAP / Active Directory ve OIDC, admin ve eşleme başına TLS.", "tr/REHBER.md#güvenlik-ve-hesaplar"],
-      ["Güncellemeler ve filolar", "Yeni sürümler için günlük denetim, GitHub'ın sağlama toplamları ve attestation'larıyla denetlenen tek tık kurulum ve çok düğüm için bir filo sayfası.", "tr/REHBER.md#güncellemeler"]
+      ["Güncellemeler ve filolar", "Yeni sürümler için günlük denetim, GitHub'ın sağlama toplamları ve attestation'larıyla denetlenen tek tık kurulum ve çok düğüm için bir filo sayfası.", "tr/REHBER.md#güncellemeler"],
+      ["İzleme ve Syslog", "Prometheus /api/v1/metrics, resmi Grafana panosu, 16 uyarı kuralı ve SIEM'ler için dahili RFC 5424 Syslog akışı (UDP, TCP, TLS).", "MONITORING.md"]
     ],
+    "arch_title": "Mimari genel bakış",
+    "arch_intro": "Yerel seri portları ve CAN adaptörlerini bir kez bağlayın; çerçeveleme, erişim denetimi, kayıt ve gözlemlenebilirlik tek bir hafif serviste birleşir.",
+    "arch_stages": [
+      ["Donanım ve Saha Hatları", ["RS-232 / RS-485 ve USB-seri adaptörler", "Modbus RTU sensörler ve PLC'ler", "SocketCAN ve Kvaser USB-CAN hatları", "Gömülü önyükleyiciler ve seri konsollar"]],
+      ["ser2netweb Çekirdeği", ["Asenkron seri ve CAN köprü yöneticisi", "Web arayüzü, canlı konsol ve hex görünümü", "Hash zincirli trafik geçmişi ve oynatma", "RBAC, TLS, LDAP/OIDC ve değişiklik geçmişi"]],
+      ["İstemciler, Otomasyon ve İzleme", ["Raw TCP, Telnet, RFC 2217 ve TLS istemcileri", "Modbus/TCP, MQTT ve Sparkplug B broker'ları", "Ağ CAN erişimi (ser2netweb-can / DBC sinyalleri)", "Prometheus / Grafana ve RFC 5424 Syslog"]]
+    ],
+    "screenshots_title": "Arayüz turu",
+    "screenshots_intro": "Her şey açık ve koyu temalı, eklenti gerektirmeyen, tam Türkçe ve İngilizce destekli hafif bir web arayüzünde çalışır. Tam boyutta incelemek için herhangi bir ekrana tıklayın.",
+    "screenshots": [
+      ["console", "Canlı Seri Konsol ve Hex Görünümü", "WebSocket üzerinden etkileşimli xterm.js terminali, kayıtlı komut dizileri, BREAK/DTR/RTS kontrolü ve zaman damgalı canlı hex inceleme.", "Tarayıcıda canlı seri konsol"],
+      ["history", "Trafik Geçmişi ve Yeniden Oynatma", "Her seri hat ve CAN hattı için dairesel, hash zincirli trafik kaydı: metin/hex arama, oturum denetimi, dışa aktarım ve sanal cihaz oynatma.", "Trafik geçmişi oturumları ve arama"],
+      ["can-trace", "CAN Hattı Canlı İzleme", "Gerçek zamanlı SocketCAN ve Kvaser çerçeve akışı, fark zamanları, kimlik filtreleme, gönderim kilidi ve kayıt kontrolleri.", "CAN hattı canlı çerçeve izleme"],
+      ["can-signals", "CAN Sinyal Çözümleme ve Grafikler", "DBC, ARXML, KCD ve SYM veritabanlarıyla mühendislik biriminde canlı sinyal çözümleme ve etkileşimli grafikler.", "CAN hattı çözümlenmiş sinyaller ve grafikler"],
+      ["bootloader", "Önyükleyici Ortam Yönetimi", "Laboratuvar kartlarındaki U-Boot ortam değişkenlerini güvenlik kontrolleri ve webhook güç çevrimi desteğiyle inceleyin, karşılaştırın ve yedekleyin.", "Önyükleyici ortam yönetimi"],
+      ["fleet", "Filo Güncellemeleri ve Çoklu Düğüm", "LAN küme eşleri ve uzak düğümlerdeki sürümleri izleyin, güncelleme halkalarını yönetin ve doğrulanmış sürümleri tek ekrandan dağıtın.", "Çoklu düğüm filo güncellemeleri"]
+    ],
+    "lightbox_label": "Tam boyut ekran görüntüsü önizlemesi",
+    "lightbox_close": "Önizlemeyi kapat",
     "install_title": "Kurulum",
     "install_intro": "Bir kanal seçin; bütün yollar, neyi nereye kurdukları ve veriyi nerede tuttukları rehberin şu bölümünde:",
     "install_intro_link": "Kurulum & Çalıştırma",
