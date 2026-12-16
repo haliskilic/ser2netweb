@@ -48,7 +48,12 @@ prepare() {  # prepare FAMILY: curl (and the CA certificates) from the distribut
             apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
             ;;
         dnf) command -v curl >/dev/null || dnf install -y -q curl >/dev/null ;;
-        zypper) command -v curl >/dev/null || zypper --non-interactive -q install curl >/dev/null ;;
+        zypper)
+            command -v curl >/dev/null || zypper --non-interactive -q install curl >/dev/null
+            # ser2netweb is a standalone executable (glibc only): disable openSUSE's default
+            # mirrors in the test container so `zypper refresh` checks only our repository.
+            zypper --non-interactive modifyrepo --disable --all >/dev/null
+            ;;
     esac
 }
 

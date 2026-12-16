@@ -326,6 +326,7 @@ class LendService:
         self._buses: dict[str, CanBusConfig] = {}     # the lending buses (copies)
         self._lock = threading.Lock()                 # the two above, for the threads
         self._ops: Optional[asyncio.Lock] = None      # take / give back / end: one at a time
+        self._tick_lock: Optional[asyncio.Lock] = None  # serialize overlapping tick() calls
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._task: Optional[asyncio.Task] = None
         self._last_poll = 0.0
@@ -360,6 +361,11 @@ class LendService:
         if self._ops is None:
             self._ops = asyncio.Lock()
         return self._ops
+
+    def _tick_mutex(self) -> asyncio.Lock:
+        if self._tick_lock is None:
+            self._tick_lock = asyncio.Lock()
+        return self._tick_lock
 
     def is_lent(self, bus_id: str) -> bool:
         return bus_id in self.leases
@@ -637,6 +643,10 @@ class LendService:
         """One look at the leases: their holders (holder_problem), their time, what the
         helper says of attached ones, a detached one past lend.reattach_seconds; a listener
         that could not bind."""
+        async with self._tick_mutex():
+            await self._tick_once()
+
+    async def _tick_once(self) -> None:
         now = self.clock()
         if not self._editing():  # (first: a token's expiry is also its lease's end)
             cfg = self.manager.state.config

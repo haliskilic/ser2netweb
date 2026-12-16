@@ -742,6 +742,48 @@ def test_end_waits_for_an_extension():
           "the token that extended it  OK")
 
 
+def test_overlapping_ticks_wait_for_end():
+    """A second tick() while an earlier tick is suspended inside manager.end_lend()
+    must wait until the hub is started again, not return early because leases is already empty."""
+    with Lab(bus()) as lab:
+        admin, op = lab.sign_in("admin"), lab.sign_in("op")
+        assert lab.ui(op, "POST")[0] == 201
+        st = lab.state
+        real_end_lend = st.can.end_lend
+
+        async def race() -> None:
+            entered = asyncio.Event()
+            release = asyncio.Event()
+
+            async def slow_end_lend(bus_id: str) -> None:
+                entered.set()
+                await release.wait()
+                await real_end_lend(bus_id)
+
+            st.can.end_lend = slow_end_lend
+            st_code, _h, _text = await lab.app._call(
+                "POST", "/settings/users/role",
+                {"username": "op", "role": "viewer", "_csrf": CSRF},
+                {"Cookie": admin}, "127.0.0.1", "127.0.0.1:8080")
+            assert st_code == 303, st_code
+            first = asyncio.create_task(lab.lend.tick())
+            await asyncio.wait_for(entered.wait(), timeout=5.0)
+            assert lab.lend.lease("lab") is None and st.can.hub("lab") is None
+            second = asyncio.create_task(lab.lend.tick())
+            await asyncio.sleep(0.05)
+            assert not second.done(), "second tick() returned before end_lend() restarted the hub"
+            release.set()
+            await first
+            await second
+            assert st.can.hub("lab") is not None
+
+        try:
+            lab.run(race())
+        finally:
+            st.can.end_lend = real_end_lend
+    print("overlapping tick() calls wait for an in-flight end_lend() to restart the hub  OK")
+
+
 def test_refusals():
     with Lab(bus(), bus("simbus"), bus("off", enabled=False),
              bus("lab9", allowed_client_ips=["10.0.0.0/8"], max_minutes=30)) as lab:
@@ -974,6 +1016,7 @@ if __name__ == "__main__":
         test_ends()
         test_ends_with_its_holder()
         test_end_waits_for_an_extension()
+        test_overlapping_ticks_wait_for_end()
     test_refusals()
     if linux:
         test_status_says_why()
