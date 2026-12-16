@@ -59,7 +59,7 @@ LICENSE_OVERRIDES = {
     # license for the program it builds); the runtime hooks: Apache-2.0
     "pyinstaller": ("6.22.3", "GPL-2.0-or-later WITH Bootloader-exception AND Apache-2.0"),
     # the part in the executable: its runtime hooks (the build-time hooks are GPL-2.0+)
-    "pyinstaller-hooks-contrib": ("2026.10", "Apache-2.0"),
+    "pyinstaller-hooks-contrib": ("2026.11", "Apache-2.0"),
 }
 # the SPDX ids a License field may consist of to count as an expression
 _SPDX_IDS = {"0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "EPL-2.0", "ISC",
