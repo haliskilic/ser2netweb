@@ -26,6 +26,7 @@ from ser2netweb.config import (
 )
 from ser2netweb.state import AppState
 from ser2netweb.web import auth, selfsigned
+from ser2netweb.web.routes.settings import _setting_changes
 from ser2netweb.web.routes.system import METRIC_INFO, metrics_text
 
 
@@ -76,9 +77,14 @@ def test_format_and_framing():
     assert m.group(7) == r'[ser2netweb@32473 stream="audit" detail="a=\"1\" \\ \]  line2"]'
     assert m.group(8) == "hello  world — türkçe"
 
-    # Empty SD renders as '-'
+    # Empty SD renders as '-' and header-only message (empty body) stays valid
     no_sd = syslog_out.format_rfc5424(sd_params=None, message="plain").decode("utf-8")
     assert " - plain" in no_sd
+    hdr_only = syslog_out.format_rfc5424(
+        sd_params={"==": "skip", "ok": "1"}, message="",
+    ).decode("utf-8")
+    assert hdr_only.endswith('[ser2netweb@32473 ok="1"]')
+    assert RFC5424_RE.match(hdr_only)
 
     # Octet-counting framing
     oct_framed = syslog_out.frame_message(raw, "tcp", "octet-counting")
@@ -88,11 +94,12 @@ def test_format_and_framing():
     nl_framed = syslog_out.frame_message(raw, "tcp", "newline")
     assert nl_framed.endswith(b"\n") and b"\n" not in nl_framed[:-1]
 
-    # UDP UTF-8 safe truncation
-    big = ("ş" * 40000).encode("utf-8")  # 80,000 bytes (2 bytes per char)
-    udp_cut = syslog_out.frame_message(big, "udp", "octet-counting")
-    assert len(udp_cut) <= syslog_out.UDP_MAX_BYTES
-    udp_cut.decode("utf-8")  # must not cut mid-codepoint
+    # UDP UTF-8 safe truncation (2-byte and 3-byte codepoints)
+    for ch, count in (("ş", 40000), ("€", 25000)):
+        big = (ch * count).encode("utf-8")
+        udp_cut = syslog_out.frame_message(big, "udp", "octet-counting")
+        assert len(udp_cut) <= syslog_out.UDP_MAX_BYTES
+        udp_cut.decode("utf-8")  # must not cut mid-codepoint
     print("RFC 5424 formatting & framing (octet-counting, newline, UDP UTF-8 cut)  OK")
 
 
@@ -231,7 +238,8 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
     srv.settimeout(0.2)
     port = srv.getsockname()[1]
     stop_flag = threading.Event()
-    conns: list[socket.socket] = []
+    conns_lock = threading.Lock()
+    conns: list[tuple[socket.socket, threading.Thread]] = []
 
     def accept_loop():
         while not stop_flag.is_set():
@@ -248,9 +256,11 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
                 except OSError:
                     raw_conn.close()
                     continue
-            conn.settimeout(0.2)
-            conns.append(conn)
-            threading.Thread(target=read_conn, args=(conn,), daemon=True).start()
+            conn.settimeout(0.05)
+            rth = threading.Thread(target=read_conn, args=(conn,), daemon=True)
+            rth.start()
+            with conns_lock:
+                conns.append((conn, rth))
 
     def read_conn(conn: socket.socket):
         try:
@@ -265,28 +275,46 @@ def _start_tcp_collector(ssl_ctx: ssl.SSLContext | None = None):
                     break
                 received.append(bytes(chunk))
         finally:
-            conn.close()
+            try:
+                conn.close()
+            except OSError:
+                pass
 
     th = threading.Thread(target=accept_loop, daemon=True)
     th.start()
 
-    def close_all():
-        stop_flag.set()
-        for c in list(conns):
+    def close_clients():
+        with conns_lock:
+            items = list(conns)
+            conns.clear()
+        for c, _rth in items:
+            try:
+                c.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 c.close()
             except OSError:
                 pass
-        srv.close()
-        th.join(timeout=1.0)
+        for _c, rth in items:
+            rth.join(timeout=1.0)
 
-    return port, received, close_all
+    def close_all():
+        stop_flag.set()
+        try:
+            srv.close()
+        except OSError:
+            pass
+        th.join(timeout=1.0)
+        close_clients()
+
+    return port, received, close_all, close_clients
 
 
 def test_tcp_framing_and_tls():
     # 1. TCP octet-counting + newline
     for framing in ("octet-counting", "newline"):
-        port, chunks, close_srv = _start_tcp_collector()
+        port, chunks, close_srv, _close_clients = _start_tcp_collector()
         try:
             s = SyslogSettings(
                 enabled=True, host="127.0.0.1", port=port,
@@ -319,7 +347,7 @@ def test_tcp_framing_and_tls():
         server_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         server_ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         server_ctx.load_cert_chain(cert_path, key_path)
-        port, chunks, close_srv = _start_tcp_collector(ssl_ctx=server_ctx)
+        port, chunks, close_srv, close_tls_clients = _start_tcp_collector(ssl_ctx=server_ctx)
         try:
             # Without CA file & tls_verify=True -> must reject self-signed cert
             bad_tls = SyslogSettings(
@@ -329,7 +357,7 @@ def test_tcp_framing_and_tls():
             err = syslog_out.test_send(bad_tls, "tls-host", "inst1")
             assert err != "", "expected certificate verification failure"
 
-            # With custom CA file -> succeeds over TLS 1.2+
+            # With custom CA file -> succeeds over TLS 1.2+ and survives half-closed idle TLS peer
             good_tls = SyslogSettings(
                 enabled=True, host="127.0.0.1", port=port,
                 transport="tls", framing="octet-counting",
@@ -340,9 +368,18 @@ def test_tcp_framing_and_tls():
             fwd.start()
             try:
                 assert fwd.emit_alert("can_alert", mapping="can0", detail="bus-off")
-                assert _wait_for(lambda: b"can_alert" in b"".join(chunks))
+                assert _wait_for(
+                    lambda: b"can_alert" in b"".join(chunks) and fwd.status()["sent_total"] == 1
+                )
                 assert fwd.status()["connected"] is True
-                assert fwd.status()["sent_total"] == 1
+                # Collector closes the idle TLS socket; forwarder detects EOF and reconnects
+                close_tls_clients()
+                time.sleep(0.15)
+                assert fwd.emit_alert("can_alert_cleared", mapping="can0", detail="recovered")
+                assert _wait_for(
+                    lambda: (b"can_alert_cleared" in b"".join(chunks)
+                             and fwd.status()["sent_total"] == 2)
+                )
             finally:
                 fwd.stop(timeout=2.0)
 
@@ -354,11 +391,136 @@ def test_tcp_framing_and_tls():
             assert syslog_out.test_send(unverified, "tls-host", "inst1") == ""
         finally:
             close_srv()
-    print("TCP (octet-counting + newline) and TLS 1.2+ (CA verify + reject + no-verify)  OK")
+    print("TCP (octet-counting + newline) and TLS 1.2+ (CA verify + half-closed reconnect)  OK")
+
+
+def test_half_closed_tcp_idle_reconfigure_and_edge_cases():
+    # 1. Half-closed idle TCP socket detected cleanly without dropping post-idle frame
+    port1, chunks1, close_srv1, close_clients1 = _start_tcp_collector()
+    port2, chunks2, close_srv2, _close_clients2 = _start_tcp_collector()
+    try:
+        current = [SyslogSettings(
+            enabled=True, host="127.0.0.1", port=port1,
+            transport="tcp", framing="newline", streams=["system"],
+        )]
+        fwd = syslog_out.SyslogForwarder(lambda: current[0], hostname_fn=lambda: "edge-gw")
+        fwd.start()
+        try:
+            assert fwd.emit_system("first-before-close")
+            assert _wait_for(
+                lambda: b"first-before-close" in b"".join(chunks1)
+                and fwd.status()["sent_total"] == 1
+            )
+            assert fwd.status()["connected"] is True
+
+            # Peer closes idle connection; forwarder detects dead socket and reconnects
+            close_clients1()
+            time.sleep(0.15)
+            assert fwd.emit_system("second-after-peer-close")
+            assert _wait_for(
+                lambda: b"second-after-peer-close" in b"".join(chunks1)
+                and fwd.status()["sent_total"] == 2
+            )
+            assert fwd.status()["failed_total"] == 0
+
+            # Idle reconfigure to port2 closes idle socket immediately even before new message
+            current[0] = SyslogSettings(
+                enabled=True, host="127.0.0.1", port=port2,
+                transport="tcp", framing="newline", streams=["system"],
+            )
+            fwd.reconfigure()
+            assert _wait_for(lambda: fwd.status()["connected"] is False)
+            assert fwd.emit_system("third-on-new-collector")
+            assert _wait_for(
+                lambda: b"third-on-new-collector" in b"".join(chunks2)
+                and fwd.status()["sent_total"] == 3
+            )
+
+            # Tolerated broken config (enabled=True, host=""): up=False and emit returns False
+            current[0] = SyslogSettings(enabled=True, host="", port=port2, transport="tcp")
+            fwd.reconfigure()
+            assert fwd.status()["up"] is False
+            assert fwd.emit_system("ignored-empty-host") is False
+            # Even if queued directly while host becomes empty, worker clears queue safely
+            fwd._enqueue(b"<134>1 - - - - - - orphan")
+            assert _wait_for(lambda: fwd.status()["queued"] == 0)
+        finally:
+            fwd.stop(timeout=2.0)
+
+        # Direct _stream_socket_alive check on a closed socket returns False
+        s_closed = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s_closed.close()
+        assert syslog_out._stream_socket_alive(s_closed) is False
+
+        # test_send validation edge cases: empty host, out-of-range port, bad CA file
+        assert syslog_out.test_send(SyslogSettings(enabled=True, host="")) != ""
+        assert syslog_out.test_send(SyslogSettings(enabled=True, host="127.0.0.1", port=0)) != ""
+        assert syslog_out.test_send(
+            SyslogSettings(enabled=True, host="127.0.0.1", port=70000)
+        ) != ""
+        err_ca = syslog_out.test_send(SyslogSettings(
+            enabled=True, host="127.0.0.1", port=port1,
+            transport="tls", tls_verify=True, ca_file="/nonexistent/syslog-ca.pem",
+        ))
+        assert "syslog-ca.pem" in err_ca
+
+        # Reused-socket sendall OSError triggers single reconnect retry on fresh socket
+        s_retry = SyslogSettings(
+            enabled=True, host="127.0.0.1", port=port1,
+            transport="tcp", framing="newline", streams=["system"],
+        )
+        orig_open = syslog_out._open_stream
+        orig_alive = syslog_out._stream_socket_alive
+        fail_first_reused = [True]
+
+        class _WrapSock:
+            def __init__(self, inner: socket.socket) -> None:
+                self._inner = inner
+
+            def settimeout(self, t: float) -> None:
+                self._inner.settimeout(t)
+
+            def sendall(self, data: bytes) -> None:
+                if b"trigger-retry" in data and fail_first_reused[0]:
+                    fail_first_reused[0] = False
+                    raise BrokenPipeError("simulated mid-send reset")
+                self._inner.sendall(data)
+
+            def close(self) -> None:
+                self._inner.close()
+
+        syslog_out._open_stream = lambda cfg, connect_timeout=10.0, send_timeout=10.0: (
+            _WrapSock(orig_open(cfg, connect_timeout, send_timeout))  # type: ignore[return-value]
+        )
+        syslog_out._stream_socket_alive = lambda _sock: True
+        try:
+            fwd_r = syslog_out.SyslogForwarder(lambda: s_retry, hostname_fn=lambda: "retry-gw")
+            fwd_r.start()
+            try:
+                assert fwd_r.emit_system("warmup-sock")
+                assert _wait_for(
+                    lambda: b"warmup-sock" in b"".join(chunks1)
+                    and fwd_r.status()["sent_total"] == 1
+                )
+                assert fwd_r.emit_system("trigger-retry")
+                assert _wait_for(
+                    lambda: b"trigger-retry" in b"".join(chunks1)
+                    and fwd_r.status()["sent_total"] == 2
+                )
+                assert fwd_r.status()["failed_total"] == 0
+            finally:
+                fwd_r.stop(timeout=2.0)
+        finally:
+            syslog_out._open_stream = orig_open
+            syslog_out._stream_socket_alive = orig_alive
+    finally:
+        close_srv1()
+        close_srv2()
+    print("Half-closed TCP reconnect, idle reconfigure, retry & test_send edges  OK")
 
 
 def test_mask_personal_data():
-    port, chunks, close_srv = _start_tcp_collector()
+    port, chunks, close_srv, _close_clients = _start_tcp_collector()
     try:
         s = SyslogSettings(
             enabled=True, host="127.0.0.1", port=port,
@@ -372,6 +534,8 @@ def test_mask_personal_data():
             fwd.emit_audit("10.0.5.77", "login_failed", "user 'secretuser' from 10.0.5.77",
                            user="secretuser")
             fwd.emit_audit("10.0.5.77", "user_delete", "alice (operator)", user="admin")
+            fwd.emit_audit("10.0.5.77", "mapping_save",
+                           "tty0 updated from 10.0.5.78 by user 'dave'", user="dave")
             fwd.emit_alert("client_connected", mapping="m1", detail="10.0.5.99:54321")
             fwd.emit_alert("client_disconnected", mapping="m1",
                            detail="[2001:db8:5:1234::9]:9000")
@@ -383,17 +547,20 @@ def test_mask_personal_data():
                            detail="rule 'pw' matched: PASSWORD=topsecret",
                            extra={"rule": "pw", "direction": "from_device",
                                   "excerpt": "PASSWORD=topsecret"})
+            fwd.emit_alert("content_match", mapping="m1",
+                           detail="rule 'pw2' matched: SECOND_SECRET", extra=None)
             fwd.emit_system("client 10.20.30.40 connected")
             fwd.emit_system("[m1] content rule 'pw' matched from device: RAW_SECRET_EXCERPT")
             fwd.emit_system("login: carol (admin, local) from 10.20.30.41")
-            assert _wait_for(lambda: b"".join(chunks).count(b"\n") >= 10)
+            assert _wait_for(lambda: b"".join(chunks).count(b"\n") >= 12)
             blob = b"".join(chunks).decode("utf-8")
-            for forbidden in ("secretuser", "alice", "O'Brien", "carol",
-                              "10.0.5.77", "10.0.5.88", "10.0.5.99", "192.0.2.128",
+            for forbidden in ("secretuser", "alice", "dave", "O'Brien", "carol",
+                              "10.0.5.77", "10.0.5.78", "10.0.5.88", "10.0.5.99", "192.0.2.128",
                               "2001:db8:5:1234::9", "2001:db8:1:2:3:4:5:6",
-                              "192.168.9.44", "topsecret", "RAW_SECRET_EXCERPT",
-                              "10.20.30.40", "10.20.30.41"):
+                              "192.168.9.44", "topsecret", "SECOND_SECRET",
+                              "RAW_SECRET_EXCERPT", "10.20.30.40", "10.20.30.41"):
                 assert forbidden not in blob, f"personal data leaked ({forbidden!r}) in:\n{blob}"
+            assert "tty0 updated" in blob
             assert "10.0.5.x" in blob
             assert "192.0.2.x" in blob
             assert "2001:db8:5::/48" in blob
@@ -435,13 +602,27 @@ def test_queue_bounds_and_unreachable_nonblocking():
         assert st["last_error"] != ""
         assert st["dropped_total"] >= 5
         assert len(errors) == 1  # rate-limited to once per ERROR_LOG_S
+        # Rate-limit suppresses repeated _log_error calls and callback exceptions never propagate
+        fwd._log_error("suppressed-within-window")
+        assert len(errors) == 1
+        fwd_none = syslog_out.SyslogForwarder(lambda: s, on_error=None)
+        fwd_none._log_error("noop-without-callback")
+        fwd_boom = syslog_out.SyslogForwarder(
+            lambda: s, on_error=lambda _m: (_ for _ in ()).throw(RuntimeError("log boom")),
+        )
+        fwd_boom._log_error("swallowed-callback-error")
     finally:
         fwd.stop(timeout=0.0)  # zero timeout exits immediately without blocking
     print("Non-blocking bounded queue, drop counter & immediate stop(0)  OK")
 
 
 def test_settings_ui_reload_and_metrics():
-    port, chunks, close_srv = _start_tcp_collector()
+    port, chunks, close_srv, _close_clients = _start_tcp_collector()
+    # Find a closed TCP port for testing failed-test flash path
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    closed_port = probe.getsockname()[1]
+    probe.close()
     try:
         cfg_dict = {
             "users": [{
@@ -509,6 +690,35 @@ def test_settings_ui_reload_and_metrics():
                 }, headers={"Cookie": cookie_hdr})
                 assert st == 400
 
+                # Plain Save (without test) + valid custom CA file over TLS -> 303 + ok flash
+                ca_cert = os.path.join(a.tmp, "syslog-ca.crt")
+                ca_key = os.path.join(a.tmp, "syslog-ca.key")
+                selfsigned.generate(ca_cert, ca_key, common_name="127.0.0.1")
+                st, hdrs, _body = a.call("POST", "/settings/syslog", fields={
+                    "_csrf": csrf, "syslog_enabled": "1", "syslog_host": "127.0.0.1",
+                    "syslog_port": str(port), "syslog_transport": "tls",
+                    "syslog_framing": "octet-counting", "syslog_facility": "local0",
+                    "syslog_stream_audit": "1", "syslog_app_name": "ser2netweb",
+                    "syslog_tls_verify": "1", "syslog_ca_file": ca_cert,
+                }, headers={"Cookie": cookie_hdr})
+                assert st == 303 and dict(hdrs).get("location", "").endswith("/settings#syslog")
+                st, _hdrs, page_saved = a.call("GET", "/settings",
+                                               headers={"Cookie": cookie_hdr})
+                assert st == 200 and "Syslog settings saved." in page_saved
+
+                # Save + Test to unreachable port -> 303 + error flash banner
+                st, hdrs, _body = a.call("POST", "/settings/syslog", fields={
+                    "_csrf": csrf, "syslog_enabled": "1", "syslog_host": "127.0.0.1",
+                    "syslog_port": str(closed_port), "syslog_transport": "tcp",
+                    "syslog_framing": "newline", "syslog_facility": "local0",
+                    "syslog_stream_audit": "1", "syslog_app_name": "ser2netweb",
+                    "then": "test",
+                }, headers={"Cookie": cookie_hdr})
+                assert st == 303 and dict(hdrs).get("location", "").endswith("/settings#syslog")
+                st, _hdrs, page_err = a.call("GET", "/settings",
+                                             headers={"Cookie": cookie_hdr})
+                assert st == 200 and "Saved, but the Syslog test failed:" in page_err
+
                 # Valid POST + Test button -> 303 redirect to #syslog & test record received
                 old_env = os.environ.get("SER2NETWEB_NODE_NAME")
                 os.environ["SER2NETWEB_NODE_NAME"] = "env-node-name"
@@ -547,6 +757,22 @@ def test_settings_ui_reload_and_metrics():
                                               headers={"Cookie": cookie_hdr})
                 assert st == 200 and 'id="syslog"' in page_body
 
+                # Backup restore preview diff (_setting_changes) covers all Syslog fields & IPv6
+                cfg_old = AppConfig()
+                cfg_new = AppConfig()
+                cfg_new.syslog = SyslogSettings(
+                    enabled=True, host="::1",
+                    port=6514,  # fixed port: config diff formatting only, never bound
+                    transport="tls",
+                    streams=["audit", "system"], tls_verify=False, mask_personal_data=True,
+                )
+                diffs = "\n".join(_setting_changes(cfg_old, cfg_new))
+                assert "Syslog (RFC 5424): disabled → enabled" in diffs, diffs
+                assert "tls://[::1]:6514" in diffs, diffs
+                assert "audit, system" in diffs, diffs
+                assert "Server certificate check: enabled → disabled" in diffs, diffs
+                assert "Leave out personal data: disabled → enabled" in diffs, diffs
+
                 # Live reload disabling syslog stops forwarding cleanly
                 before = cfg_reload.capture(state.config)
                 state.config.syslog = SyslogSettings(enabled=False)
@@ -557,7 +783,7 @@ def test_settings_ui_reload_and_metrics():
                 state.syslog.stop(timeout=2.0)
     finally:
         close_srv()
-    print("Settings UI POST/test, /metrics series & live reload  OK")
+    print("Settings UI POST/Save/test/CA/backup-diff, /metrics series & live reload  OK")
 
 
 def main():
@@ -565,6 +791,7 @@ def main():
     test_config_validation_and_defaults()
     test_udp_delivery_and_streams()
     test_tcp_framing_and_tls()
+    test_half_closed_tcp_idle_reconfigure_and_edge_cases()
     test_mask_personal_data()
     test_queue_bounds_and_unreachable_nonblocking()
     test_settings_ui_reload_and_metrics()

@@ -125,6 +125,12 @@ def test_landing(out):
         assert not f.endswith((".woff", ".woff2", ".ttf", ".otf")), "system fonts only"
     for path in bs.files(out):
         assert not bs.reserved(path), path
+    # png_size and screenshots_html reject invalid inputs cleanly
+    bad_png = os.path.join(os.path.dirname(out), "not-a-png.bin")
+    bs.write(bad_png, "not a png")
+    expect_fail(bs.png_size, bad_png, contains="not a PNG")
+    expect_fail(bs.screenshots_html, {"screenshots": [["no-such-shot", "t", "c", "a"]]},
+                "en", "", contains="unknown screenshot id")
     print("landing page: English and Turkish, the release's version, metadata, CSP, tabs  OK")
 
 

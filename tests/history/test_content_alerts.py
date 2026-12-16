@@ -1313,7 +1313,9 @@ async def watcher_masked():
     await cw.start()
     try:
         st.runners[m.id].send(TO_DEVICE, b"set password hunter2\n")
-        assert await until(lambda: st.notifier.emitted), st.logs
+        assert await until(
+            lambda: st.notifier.emitted and seen and any("hunter2" in ln for ln in st.logs)
+        ), st.logs
         _event, _key, _name, detail, kw = st.notifier.emitted[0]
         assert "hunter2" not in detail and "excerpt is left out" in detail, detail
         assert "excerpt" not in kw["extra"] and "excerpt_format" not in kw["extra"] and \

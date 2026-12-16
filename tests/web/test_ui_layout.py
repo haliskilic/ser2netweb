@@ -2054,6 +2054,7 @@ def main():
                                 for a, b in zip(before, after, strict=True) if a != b)
             print("mapping form: the browser posts what tests/_formsubmit.py computes; an "
                   "unchanged save keeps every setting, on this node and on the peer")
+            _check_website_landing(browser, problems, browser_errors)
             browser.close()
 
         assert not problems, "layout problems:\n  " + "\n  ".join(problems)
@@ -2071,6 +2072,81 @@ def main():
                 proc.kill()
             log.close()
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _check_website_landing(browser, problems: list[str], browser_errors: list[str]) -> None:
+    """Build the static project landing page (EN + TR) and verify zero overflow, decoded
+    gallery screenshots, strict CSP, and <dialog id="lightbox"> open/close in Chromium."""
+    import functools
+    import http.server
+    import socketserver
+    import threading
+
+    tools_build = os.path.join(ROOT, "tools", "build")
+    if tools_build not in sys.path:
+        sys.path.insert(0, tools_build)
+    import build_site
+
+    class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+    class _ReuseServer(socketserver.TCPServer):
+        allow_reuse_address = True
+
+    with tempfile.TemporaryDirectory(prefix="s2n-site-ui-") as site_tmp:
+        site_out = os.path.join(site_tmp, "web")
+        build_site.build(site_out, build_site.default_version(), docs=False)
+        handler = functools.partial(_QuietHandler, directory=site_out)
+        srv = _ReuseServer(("127.0.0.1", 0), handler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            for lang, path in (("en", "/"), ("tr", "/tr/")):
+                for label, vp in (("1280", {"width": 1280, "height": 900}),
+                                  ("320", {"width": 320, "height": 640})):
+                    pg = browser.new_page(viewport=vp)
+                    pg.on("pageerror",
+                          lambda e, lg=lang, lb=label: browser_errors.append(
+                              f"website {lg}@{lb}: {e}"))
+                    pg.on("console",
+                          lambda m, lg=lang, lb=label: browser_errors.append(
+                              f"website {lg}@{lb}: {m.text}") if m.type == "error" else None)
+                    try:
+                        pg.goto(f"http://127.0.0.1:{port}{path}", wait_until="networkidle")
+                        pg.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                        pg.wait_for_timeout(150)
+                        overflow = pg.evaluate(
+                            "document.documentElement.scrollWidth > "
+                            "document.documentElement.clientWidth")
+                        if overflow:
+                            problems.append(f"website {lang} @{label}: horizontal overflow")
+                        broken = pg.evaluate(
+                            "() => [...document.querySelectorAll('img')]"
+                            ".filter(i => !i.complete || i.naturalWidth === 0)"
+                            ".map(i => i.getAttribute('src'))")
+                        if broken:
+                            problems.append(f"website {lang} @{label}: broken images {broken}")
+                        if label == "1280":
+                            pg.locator(".gallery-link").first.click()
+                            pg.wait_for_timeout(150)
+                            is_open = pg.evaluate("document.getElementById('lightbox').open")
+                            img_ok = pg.evaluate(
+                                "() => { const i = document.querySelector('#lightbox-media img');"
+                                " return Boolean(i && i.complete && i.naturalWidth > 0); }")
+                            if not is_open or not img_ok:
+                                problems.append(
+                                    f"website {lang}: lightbox failed to open/load image")
+                            pg.locator("#lightbox-close").click()
+                            if pg.evaluate("document.getElementById('lightbox').open"):
+                                problems.append(f"website {lang}: lightbox did not close")
+                    finally:
+                        pg.close()
+            print("website landing (EN + TR, 1280 & 320 px, gallery images & lightbox): OK")
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":
