@@ -300,10 +300,18 @@ def _stream_socket_alive(sock: socket.socket) -> bool:
         prev = sock.gettimeout()
         try:
             sock.settimeout(0.0)
-            data = sock.recv(1)
-            return len(data) > 0
-        except ssl.SSLWantReadError:
-            # Post-handshake control message (e.g. TLS 1.3 NewSessionTicket) consumed cleanly.
+            for _ in range(8):
+                try:
+                    data = sock.recv(1)
+                    return len(data) > 0
+                except ssl.SSLWantReadError:
+                    # Consumed a post-handshake control record (e.g. TLS 1.3 NewSessionTicket);
+                    # re-check readiness in case close_notify / FIN sits right behind it.
+                    r, _, err = select.select([sock], [], [sock], 0.0)
+                    if err:
+                        return False
+                    if not r:
+                        return True
             return True
         except OSError:
             return False
