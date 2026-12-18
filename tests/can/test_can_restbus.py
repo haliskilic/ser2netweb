@@ -11,10 +11,12 @@ Checked:
   * one job of one user: one session of kind "job" for that user, one audit record at the
     start and one at the stop (none per message), the frames stop with it;
   * refused while the bus may not transmit (transmission off, listen-only, a viewer,
-    another user's transmit lock), for an unknown node, when it already runs;
+    another user's transmit lock), for an unknown node, when it already runs, without a
+    database, when the policy refuses every message of the node;
   * the bus's max_load_percent holds the frames back while the bus is busy;
   * the database replaced while it runs: it starts again with the new definitions, for
-    the same user, the values set live kept;
+    the same user, the values set live kept; replaced by one without the node: it stops
+    and the status says why;
   * signals.autostart plays signals.simulate once the bus can transmit (user "restbus"),
     and not again after a user stopped it until the settings change; a change that comes
     while a start is under way is tried after it; once it runs, the status no longer
@@ -28,6 +30,7 @@ Run: python3 tests/test_can_restbus.py
 import json
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -272,6 +275,71 @@ def test_autostart():
           "holds until the settings change  OK")
 
 
+SIMLESS_DBC = """VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: GW DUT
+
+BO_ 512 DutStatus: 8 DUT
+ SG_ State : 0|8@1+ (1,0) [0|255] "" GW
+
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_ "GenMsgCycleTime" BO_ 512 100;
+"""
+
+
+def test_no_database_and_restarts():
+    # no database yet: nothing to simulate
+    name = "rb-nodb"
+    SimNode(name, "peer", RATE)
+    hub = make_hub(name)
+    sig = sg.BusSignals(hub)
+    sig.start()
+    rb = RestBus(sig)
+    assert "no database" in _refused(lambda: rb.start("alice", nodes=["SIM"]),
+                                     "no-database").detail
+    _done(hub, sig, name, rb)
+    # every cyclic message of the node refused by the bus's policy: nothing to send
+    name = "rb-none"
+    peer, hub, sig, rb = _setup(name, tx={"allow_ids": "100-1FF"})
+    e = _refused(lambda: rb.start("alice", nodes=["DUT"]), "nothing-to-send")
+    assert e.detail == "None of the messages of DUT can be sent on this bus.", e.detail
+    assert not [x for x in hub.sessions() if x.kind == "job"], "no session left behind"
+    _done(hub, sig, name, rb)
+    # the databases replaced by ones without the node: not started again, the status
+    # says why
+    name = "rb-gone"
+    peer, hub, sig, rb = _setup(name)
+    rb.start("alice", nodes=["SIM"])
+    assert peer.wait(lambda p: len(_of(p, 0x100)) >= 2, 2)
+    sig.attach_models([("bus.dbc", load_db(SIMLESS_DBC))])
+    assert sig.wait_loaded(10)
+    assert wait(lambda: "No node SIM" in rb.error, 3), rb.error
+    assert not rb.running and "No node SIM" in rb.snapshot()["error"]
+    _done(hub, sig, name, rb)
+    # an automatic start overtaken by the bus's stop: it does not start
+    name = "rb-overtaken"
+    peer, hub, sig, rb = _setup(name, signals={"simulate": ["SIM"], "autostart": False})
+    on = CanBusConfig.from_dict(dict(hub.bus.to_dict(), signals={"simulate": ["SIM"],
+                                                                  "autostart": True}))
+    with rb._starting:      # (the automatic start waits here ...)
+        sig.configure(on)
+        rb.maybe_autostart()
+        rb._closed = True   # (... while the bus stops)
+    for t in threading.enumerate():
+        if t.name == "can-restbus-start":
+            t.join(5)
+    assert not rb.running and not [x for x in hub.sessions() if x.kind == "job"]
+    rb._closed = False
+    _done(hub, sig, name, rb)
+    print("no database, every message refused by the policy, databases without the node "
+          "(not started again, said why), an automatic start the stop overtakes  OK")
+
+
 def test_periodic_source():
     """The hub's part: a periodic job whose data is made at each beat (None skips the
     beat, a source that raises is logged once and its beats skipped, data that is no frame
@@ -326,6 +394,7 @@ def main():
     test_max_load_holds_back()
     test_database_replaced_while_running()
     test_autostart()
+    test_no_database_and_restarts()
     print("\nPASS: CAN rest-bus simulation")
 
 

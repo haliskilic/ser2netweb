@@ -1,0 +1,434 @@
+"""A CAN bus on MQTT (ser2netweb/can/mqtt.py) at its edges, the bus on the simulated bus:
+
+  * pure parts: booleans as numbers, a message's signals that are no object or unknown,
+    a command's ref that is no scalar, a Sparkplug Double;
+  * the plain bridge with a stand-in publisher (no broker, no paho): an mqtt.frame_ids it
+    can't read publishes no frame; with mqtt.signals off no signal is published; the bus's
+    state goes out again when it changes; frames beyond the queue are dropped and counted;
+    a publishing step that fails is logged and the next one runs; a command while the bus
+    has no session is answered "stopped"; one whose frame is never acknowledged is
+    answered "pending" after RESULT_TIMEOUT_S, one whose frame a settings change drops
+    "failed" with the reason; batches of BATCH_MAX frames go out at once;
+  * Sparkplug B through the test broker (paho-mqtt): with a primary host, the node
+    subscribes to its STATE topics and births only once it is online (values seen before
+    are in the DBIRTH); DCMDs for an unknown device, that can't be decoded, with an unknown
+    or null metric (ignored, logged), a boolean, a signed value carried in the unsigned
+    field without a datatype, a value out of the signal's range (refused, the bus's value
+    reported back; nothing reported for a message never seen); databases read again: the
+    devices of the new ones are born again, the old ones' values forgotten.
+
+The broker part needs paho-mqtt (SKIP without it; SER2NETWEB_OPTIONAL_TESTS=1 makes that a
+failure) and binds 127.0.0.1. Run: python3 tests/can/test_can_mqtt_edges.py
+"""
+import asyncio
+import json
+import logging
+import os
+import sys
+import threading
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._can_db import DBC, RATE, load_db, make_hub
+from tests._optional import need
+
+from ser2netweb.can import mqtt as cm
+from ser2netweb.can import signals as sg
+from ser2netweb.can.backend import BusSettings
+from ser2netweb.can.decode import dbc
+from ser2netweb.can.frame import Frame
+from ser2netweb.can.hub import CollectSink
+from ser2netweb.can.sim import SimBus, SimNode
+from ser2netweb.engine import sparkplug
+
+
+class _Records(logging.Handler):
+    def __init__(self):
+        super().__init__(logging.DEBUG)
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+    def lines(self):
+        return [r.getMessage() for r in list(self.records)]
+
+
+def _logger(name):
+    log = logging.getLogger(f"test_can_mqtt_edges.{name}")
+    log.setLevel(logging.DEBUG)
+    log.propagate = False
+    records = _Records()
+    log.handlers = [records]
+    return log, records
+
+
+async def until(predicate, timeout=8.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    return False
+
+
+def _refused(fn, fragment):
+    try:
+        fn()
+    except cm.CommandError as e:
+        assert fragment in str(e), (fragment, str(e))
+        return
+    raise AssertionError(f"not refused: {fragment}")
+
+
+def test_pure_parts():
+    assert cm.number_text(True) == "1" and cm.number_text(False) == "0"
+    assert cm.number_text(float("nan")) == "nan" and cm.number_text(7) == "7"
+    name = "mqtte-pure"
+    SimNode(name, "peer", RATE)
+    hub = make_hub(name)
+    sig = sg.BusSignals(hub)
+    sig.start()
+    try:
+        sig.attach_models([("bus.dbc", load_db())])
+        assert sig.wait_loaded(10)
+        _refused(lambda: cm.parse_frame({"message": "Fast", "signals": [1, 2]}, sig, 1),
+                 "signals is an object")
+        _refused(lambda: cm.parse_frame({"message": "Fast", "signals": {"Nope": 1}}, sig, 1),
+                 "message Fast has no signal 'Nope'")
+        _refused(lambda: cm.parse_frame({"message": "Fast", "signals": {"Speed": 1e9}}, sig, 1),
+                 "")
+        req = cm.parse_frame({"message": "Fast", "signals": {"Speed": 12.5}}, sig, 9)
+        assert req.ref == 9 and req.can_id == 0x100 and req.length == 8
+    finally:
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+    ref, items, single = cm.parse_command(b'{"ref": {"a": 1}, "id": "1"}')
+    assert ref is None and single and items == [{"ref": {"a": 1}, "id": "1"}], \
+        "a ref that is no scalar is dropped"
+    ref, items, single = cm.parse_command(b'[{"id": "1"}, {"id": "2"}]')
+    assert ref is None and not single and len(items) == 2
+    assert cm.metric_value(sparkplug.DataType.Double, "1.5") == 1.5
+    assert cm.metric_value(sparkplug.DataType.Boolean, 2) is True
+    assert cm.metric_value(sparkplug.DataType.UInt64, 3.0) == 3
+    print("pure parts: booleans as numbers, signals refused (not an object, unknown, out of "
+          "range), a ref that is no scalar, Sparkplug values  OK")
+
+
+# ------------------------------------------------------------------ the plain bridge
+class FakePub:
+    """MqttPublisher as the bridge uses it, recording what it publishes."""
+
+    def __init__(self, cfg, logger=None, subscriptions=None, accept_retained=False,
+                 on_connect=None, **_kw):
+        self.cfg, self.subs, self.on_connect = cfg, dict(subscriptions or {}), on_connect
+        self.state = {"state": "connected", "error": ""}
+        self._lock = threading.Lock()
+        self.out = []
+
+    def connect(self):
+        if self.on_connect is not None:
+            self.on_connect()
+        return True
+
+    def publish_raw(self, topic, payload, qos=None, retain=False):
+        with self._lock:
+            self.out.append((topic, payload, qos, retain))
+
+    async def aclose(self):
+        self.state = {"state": "off", "error": ""}
+
+    def payloads(self, topic):
+        with self._lock:
+            return [p for t, p, _q, _r in self.out if t == topic]
+
+    def json(self, topic):
+        return [json.loads(p) for p in self.payloads(topic)]
+
+    def command(self, body):
+        self.subs[f"{self.cfg.base_topic}/send"](f"{self.cfg.base_topic}/send",
+                                                 json.dumps(body).encode())
+
+
+async def plain_bridge():
+    name = "mqtte-plain"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "port": 1883, "base_topic": "t",
+                               "frames": "json", "frame_ids": "zz", "commands": True,
+                               "signals": False})
+    sig = sg.BusSignals(hub)
+    sig.start()
+    sig.attach_models([("bus.dbc", load_db())])
+    assert sig.wait_loaded(10)
+    log, records = _logger("plain")
+    bridge = cm.CanMqttBridge(hub, signals=sig, log=log, publisher_factory=FakePub)
+    saved = (cm.FRAME_QUEUE, cm.RESULT_TIMEOUT_S)
+    try:
+        assert await bridge.start()
+        pub = bridge.pub
+        assert await until(lambda: pub.json("t/bus"))
+        assert pub.json("t/bus")[-1]["state"] == "running"
+        db = load_db()
+        peer.send(0x100, dbc.encode(db, "Fast", {"Counter": 1, "Speed": 10, "Mode": 1,
+                                                 "Crc": 0}))
+        assert await until(lambda: hub.snapshot()["totals"]["rx"] >= 1
+                           and sig.last_data("Fast") is not None and not bridge._frames)
+        await asyncio.sleep(0.2)   # (a few publishing steps: nothing for the frame)
+        assert not [t for t, *_ in pub.out if t.startswith("t/frames/")], \
+            "frame_ids it can't read: no frame"
+        assert not [t for t, *_ in pub.out if t.startswith("t/signals/")], "signals off"
+        # the bus's state changes: published again
+        SimBus.get(name).set_present(False)
+        assert await until(lambda: pub.json("t/bus")[-1]["state"] == "adapter-missing", 5)
+        SimBus.get(name).set_present(True)
+        assert await until(lambda: pub.json("t/bus")[-1]["state"] == "running", 5)
+        # more frames than the queue holds: the oldest are dropped and counted
+        cm.FRAME_QUEUE = 3
+        batch = [Frame(i, 0, 0, 0x100, 0, 1, b"\x01", 0) for i in range(5)]
+        bridge.frames(batch)
+        assert bridge.counts["frames_dropped"] >= 5, bridge.counts
+        assert bridge.status()["frames_dropped"] == bridge.counts["frames_dropped"]
+        cm.FRAME_QUEUE = saved[0]
+        # a failing publishing step is logged, the next ones run
+        real, calls = bridge._publish_status, []
+
+        def once(now):
+            calls.append(now)
+            if len(calls) == 1:
+                raise RuntimeError("a bug while publishing")
+            return real(now)
+
+        bridge._publish_status = once
+        assert await until(lambda: len(calls) >= 3)
+        assert any("publishing to MQTT failed" in m for m in records.lines()), records.lines()
+        bridge._publish_status = real
+        # a command while the bridge has no session: answered "stopped"
+        s, bridge.session = bridge.session, None
+        pub.command({"ref": "x", "id": "123", "data": "01"})
+        reply = pub.json("t/send/result")[-1]
+        assert reply == {"result": "stopped", "error": "the bus is not running", "ok": False,
+                         "ref": "x"}, reply
+        bridge.session = s
+        # nobody acknowledges: answered "pending" once RESULT_TIMEOUT_S is over
+        peer.close()
+        cm.RESULT_TIMEOUT_S = 0.3
+        pub.command({"ref": "late", "frames": [{"id": "124", "data": "02"}]})
+        assert await until(lambda: any(r.get("ref") == "late" for r in pub.json(
+            "t/send/result")), 5)
+        late = [r for r in pub.json("t/send/result") if r.get("ref") == "late"][0]
+        assert late == {"ref": "late", "ok": False, "results": [{"result": "pending"}]}, late
+        cm.RESULT_TIMEOUT_S = saved[1]
+        # a frame a settings change drops: failed, with the reason (the change before it
+        # drops the late one: its command was answered already, nothing more is said)
+        admin = hub.open_session("api", "root", "admin", "", True, CollectSink())
+        same = BusSettings(bitrate=RATE, listen_only=False, berr_reporting=False)
+        hub.settings_set(admin, same)
+        assert await until(lambda: hub.sched.snapshot()["in_flight"] == 0, 5)
+        pub.command({"ref": "drop", "id": "125", "data": "03"})
+        assert await until(lambda: (hub.sched.snapshot()["stuck_frame"] or {}).get("id")
+                           == "125", 5), hub.sched.snapshot()
+        hub.settings_set(admin, same)
+        assert await until(lambda: any(r.get("ref") == "drop" for r in pub.json(
+            "t/send/result")), 5), (pub.json("t/send/result"), hub.sched.snapshot())
+        drop = [r for r in pub.json("t/send/result") if r.get("ref") == "drop"][0]
+        assert drop["ok"] is False and drop["result"] == "failed" and \
+            drop["error"] == "settings", drop
+        hub.close_session(admin)
+        await bridge.stop()
+        assert bridge.status()["connection"]["state"] == "off"
+    finally:
+        cm.FRAME_QUEUE, cm.RESULT_TIMEOUT_S = saved
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+
+
+async def batch_bridge():
+    name = "mqtte-batch"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "base_topic": "b",
+                               "frames": "batch", "batch_ms": 60000, "status": False})
+    bridge = cm.CanMqttBridge(hub, publisher_factory=FakePub)
+    saved = cm.BATCH_MAX
+    cm.BATCH_MAX = 3
+    try:
+        assert await bridge.start()
+        for i in range(7):
+            peer.send(0x300, bytes([i]))
+        assert await until(lambda: len(bridge.pub.payloads("b/frames")) == 2)
+        batches = bridge.pub.json("b/frames")
+        assert [[f["data"] for f in b] for b in batches] == [["00", "01", "02"],
+                                                              ["03", "04", "05"]], batches
+        await asyncio.sleep(0.2)
+        assert len(bridge.pub.payloads("b/frames")) == 2, "the 7th waits for batch_ms"
+        await bridge.stop()
+    finally:
+        cm.BATCH_MAX = saved
+        hub.stop()
+        SimBus.discard(name)
+
+
+def test_plain_bridge():
+    asyncio.run(plain_bridge())
+    asyncio.run(batch_bridge())
+    print("the plain bridge: unreadable frame_ids, signals off, the bus's state again, the "
+          "queue's drops, a failing step, commands stopped / pending / failed with the "
+          "reason, batches of BATCH_MAX  OK")
+
+
+# ------------------------------------------------------------------ Sparkplug B
+SMALL_DBC = """VERSION ""
+
+NS_ :
+
+BS_:
+
+BU_: SIM DUT
+
+BO_ 259 Event: 2 SIM
+ SG_ Code : 0|8@1+ (1,0) [0|255] "" DUT
+
+BO_ 1024 Other: 1 SIM
+ SG_ Level : 0|8@1+ (1,0) [0|255] "" DUT
+"""
+
+
+def node_topic(kind, dev=None):
+    return sparkplug.topic("plant", kind, "can1", dev)
+
+
+def _metrics(broker, kind, dev=None):
+    return [sparkplug.decode_payload(p) for p in broker.payloads(node_topic(kind, dev))]
+
+
+def _command(*metrics, include_datatype=True):
+    return sparkplug.encode_payload(sparkplug.Payload(timestamp=1, seq=None,
+                                                      metrics=list(metrics)),
+                                    include_datatype=include_datatype)
+
+
+async def sparkplug_edges(broker, tmp):
+    name = "mqtte-spb"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "127.0.0.1", "port": broker.port,
+                               "payload_format": "sparkplug_b", "base_topic": "",
+                               "sparkplug_group_id": "plant", "sparkplug_node_id": "can1",
+                               "sparkplug_primary_host_id": "scada", "commands": True,
+                               "signals_ms": 0}, data_dir=tmp)
+    sig = sg.BusSignals(hub)
+    sig.start()
+    sig.attach_models([("bus.dbc", load_db())])
+    assert sig.wait_loaded(10)
+    log, records = _logger("spb")
+    bridge = cm.CanMqttBridge(hub, signals=sig, log=log)
+    db = load_db()
+    try:
+        assert await bridge.start()
+        state = sparkplug.state_topic("scada")
+        assert await until(lambda: state in broker.subscriptions
+                           and "STATE/scada" in broker.subscriptions)
+        # values before the primary host is online: kept, nothing born or published
+        peer.send(0x102, dbc.encode(db, "Slow", {"Flag": 1, "Value": 33}))
+        assert await until(lambda: sig.last_data("Slow") is not None)
+        await asyncio.sleep(0.2)
+        assert not broker.payloads(node_topic("NBIRTH")) and not _metrics(broker, "DDATA",
+                                                                          "Slow")
+        assert any("waiting for primary host 'scada'" in m for m in records.lines())
+        broker.publish(state, json.dumps({"online": True, "timestamp": 1}).encode())
+        assert await until(lambda: len([t for t, *_ in broker.messages if "/DBIRTH/" in t])
+                           == 6)
+        births = {t.rsplit("/", 1)[1]: sparkplug.decode_payload(p)
+                  for t, p, _q, _r in broker.messages if "/DBIRTH/" in t}
+        assert {m.name: m.value for m in births["Slow"].metrics} == {"Flag": True,
+                                                                     "Value": 33}
+        dcmd = "spBv1.0/plant/DCMD/can1/+"
+        assert await until(lambda: dcmd in broker.subscriptions)
+
+        def sent(can_id):
+            return [f for f in peer.frames() if f.can_id == can_id]
+
+        # an unknown device, a payload that is none
+        broker.publish(node_topic("DCMD", "Nope"), _command(sparkplug.Metric(
+            name="X", datatype=sparkplug.DataType.Int64, value=1)))
+        broker.publish(node_topic("DCMD", "Medium"), b"\xff\xff\xff")
+        assert await until(lambda: any("unknown device 'Nope'" in m for m in records.lines())
+                           and any("DCMD for Medium ignored" in m for m in records.lines()))
+        # an unknown metric (ignored), the value in the unsigned field (no datatype); a
+        # DCMD has at most as many metrics as its device has signals
+        broker.publish(node_topic("DCMD", "Slow"), _command(
+            sparkplug.Metric(name="Nope", datatype=sparkplug.DataType.Int64, value=1),
+            sparkplug.Metric(name="Value", datatype=sparkplug.DataType.Int64, value=-5),
+            include_datatype=False))
+        assert await until(lambda: len(sent(0x102)) == 1, 3), records.lines()
+        assert dbc.decode_message(db.message("Slow"), sent(0x102)[0].data) == {
+            "Flag": 1, "Value": -5}, "Flag as the bus had it, Value -5 from the wire field"
+        assert any("Nope" in m and "ignored (no such signal)" in m for m in records.lines())
+        # a null metric: nothing to send
+        broker.publish(node_topic("DCMD", "Slow"), _command(sparkplug.Metric(
+            name="Flag", datatype=sparkplug.DataType.Boolean, is_null=True)))
+        assert await until(lambda: any("Flag" in m and "null, no value to send" in m
+                                       for m in records.lines()), 3), records.lines()
+        # a boolean
+        broker.publish(node_topic("DCMD", "Slow"), _command(sparkplug.Metric(
+            name="Flag", datatype=sparkplug.DataType.Boolean, value=False)))
+        assert await until(lambda: len(sent(0x102)) == 2, 3)
+        assert dbc.decode_message(db.message("Slow"), sent(0x102)[1].data)["Flag"] == 0
+        # out of the signal's range: refused, the bus's value comes back
+        assert await until(lambda: sig.last_data("Slow") is not None and dbc.decode_message(
+            db.message("Slow"), sig.last_data("Slow"))["Flag"] == 0, 3)
+        n = len(_metrics(broker, "DDATA", "Slow"))
+        broker.publish(node_topic("DCMD", "Slow"), _command(sparkplug.Metric(
+            name="Value", datatype=sparkplug.DataType.Int64, value=5000)))
+        assert await until(lambda: len(_metrics(broker, "DDATA", "Slow")) > n, 3)
+        back = {m.name: m.value for m in _metrics(broker, "DDATA", "Slow")[-1].metrics}
+        assert back == {"Value": -5}, back
+        assert len(sent(0x102)) == 2, "nothing sent"
+        assert any("DCMD for Slow refused" in m for m in records.lines())
+        # ... for a message never seen on the bus: refused, nothing to report back
+        broker.publish(node_topic("DCMD", "Event"), _command(sparkplug.Metric(
+            name="Code", datatype=sparkplug.DataType.Int64, value=999)))
+        assert await until(lambda: any("DCMD for Event refused" in m
+                                       for m in records.lines()), 3)
+        await asyncio.sleep(0.2)
+        assert not _metrics(broker, "DDATA", "Event") and not sent(0x103)
+        # the databases are read again: born again with the new devices only
+        births_before = len(_metrics(broker, "NBIRTH"))
+        sig.attach_models([("small.dbc", load_db(SMALL_DBC))])
+        assert await until(lambda: len(_metrics(broker, "NBIRTH")) > births_before, 5)
+        assert await until(lambda: "Other" in bridge.node.devices, 3)
+        assert set(bridge.node.devices) == {"Event", "Other"}
+        assert not [k for k in bridge.node.values if k.startswith("Slow/")], "forgotten"
+        assert await until(lambda: any(t.endswith("/DBIRTH/plant/can1/Other") or
+                                       t == node_topic("DBIRTH", "Other")
+                                       for t, *_ in broker.messages), 3)
+        await bridge.stop()
+    finally:
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+
+
+def test_sparkplug_with_broker():
+    if not need("paho.mqtt.client", what="CAN on MQTT (Sparkplug B) through a broker"):
+        return
+    import tempfile
+
+    from tests._mqtt_broker import MqttBroker
+    with tempfile.TemporaryDirectory() as tmp, MqttBroker() as broker:
+        asyncio.run(sparkplug_edges(broker, tmp))
+    print("Sparkplug B: a primary host gates the births (values kept), DCMDs for an unknown "
+          "device / undecodable / unknown and null metrics / a boolean / the unsigned field / "
+          "out of range, databases read again  OK")
+
+
+def main():
+    assert DBC
+    test_pure_parts()
+    test_plain_bridge()
+    test_sparkplug_with_broker()
+    print("\nPASS: CAN on MQTT at its edges")
+
+
+if __name__ == "__main__":
+    main()

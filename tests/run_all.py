@@ -72,6 +72,8 @@ PORTABLE = [
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
+    "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
+    "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
     "mqtt/test_mqtt_pub.py",
@@ -268,6 +270,7 @@ PORTABLE = [
     "can/test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
     "can/test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "can/test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
+    "can/test_can_lend_edges.py",   # lending at its edges: pure checks, a listener that can't bind, a failing helper
     "can/test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
     "can/test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
     "can/test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
@@ -276,6 +279,7 @@ PORTABLE = [
     "can/test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "can/test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
     "can/test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
+    "can/test_can_mqtt_edges.py",   # CAN on MQTT at its edges: stand-in publisher; Sparkplug DCMDs, primary host
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
     "can/test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
