@@ -67,6 +67,9 @@ PORTABLE = [
     "serial/test_console_regex.py",  # the console's regexes in a killable worker process, time limits
     "serial/test_console_regex_worker.py",  # ... the worker's side in-process, start failures, workerproc
     "serial/test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
+    "serial/test_console_rest_edges.py",  # ... refusals, failed writes, uploads; console WebSocket input
+    "serial/test_console_jobs.py",   # ... jobs on runners: status, repeats, programs, transfers, bulks
+    "serial/test_console_port_store.py",  # ... a job's port, the writer hold, hooks, jobs on disk
     "bootenv/test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
     "bootenv/test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
     "bootenv/test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
@@ -215,6 +218,7 @@ PORTABLE = [
     "web/test_cookie_names.py",    # cookie names per port, path and scheme; 2.8 names moved
     "cluster/test_node_name.py",       # Settings -> Admin interface -> Name of this instance
     "serial/test_console_port_picker.py",  # the console picker tries the admin UI port it offers
+    "serial/test_console_picker_edges.py",  # ... wrong answers, ports, the reconfigure hint per install
     "web/test_save_start_result.py",  # a mapping save says when the mapping didn't start
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
