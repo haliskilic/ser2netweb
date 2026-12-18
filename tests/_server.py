@@ -203,16 +203,61 @@ class Server:
 
     def start(self, served: bool = True) -> "Server":
         """Start it and wait until the admin UI answers (its mappings have started then);
-        served=False: only until its port takes a connection."""
+        served=False: only until its port takes a connection (whoever has it).
+
+        A port free when free_port() gave it can be taken before the server binds it (by a
+        test file running next to this one under run_all -j, or another program): the
+        server then keeps trying, and what answers there is not this server. Seen that
+        way, it is started again on another free port (self.port, self.base change; only
+        with served=True, and while the port is the one it is given, SER2NETWEB_PORT)."""
         self.log_path = os.path.join(self.tmp, "server.log")
-        self._log = open(self.log_path, "wb")
-        self.proc = subprocess.Popen(
-            [sys.executable, self.script, "--no-bootstrap", "--data-dir", self.data],
-            cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=self._log,
-            stderr=subprocess.STDOUT)
-        if not (wait_served(self.port) if served else wait_port(self.port)):
-            raise AssertionError("server did not start:\n" + self.output()[-2000:])
+        for attempt in range(3):
+            self._log = open(self.log_path, "wb")
+            self.proc = subprocess.Popen(
+                [sys.executable, self.script, "--no-bootstrap", "--data-dir", self.data],
+                cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=self._log,
+                stderr=subprocess.STDOUT)
+            if not (wait_served(self.port) if served else wait_port(self.port)):
+                raise AssertionError("server did not start:\n" + self.output()[-2000:])
+            if (not served or self.env.get("SER2NETWEB_PORT") != str(self.port)
+                    or attempt == 2 or not self._port_taken()):
+                return self
+            print(f"(_server: port {self.port} was taken by another process: started again "
+                  "on another one)", flush=True)
+            self.stop()
+            self.port = free_port()
+            self.env["SER2NETWEB_PORT"] = str(self.port)
+            self.base = f"http://127.0.0.1:{self.port}"
         return self
+
+    def _port_taken(self, wait: float = 20) -> bool:
+        """The port answered: has another process got it? Yes once the server logs that its
+        admin UI can't listen; no once it listens there itself (psutil: the process, or a
+        child of it, as a venv's python.exe launcher on Windows starts) or after `wait`
+        seconds; without psutil, from the log alone."""
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
+        end = time.monotonic() + wait
+        while True:
+            if "admin UI: " in (out := self.output()) and "cannot listen on" in out:
+                return True
+            if psutil is None:
+                return False
+            try:
+                proc = psutil.Process(self.proc.pid)
+                for p in [proc, *proc.children(recursive=True)]:
+                    # (psutil before 6.0, requirements/min.pins': connections())
+                    listing = getattr(p, "net_connections", None) or p.connections
+                    if any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == self.port
+                           for c in listing(kind="tcp")):
+                        return False
+            except psutil.Error:  # (it ended: the caller sees that)
+                return False
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.1)
 
     def output(self) -> str:
         self._log.flush()

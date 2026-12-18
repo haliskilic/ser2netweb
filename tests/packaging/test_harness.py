@@ -11,6 +11,8 @@ Checked:
     longest first (DURATIONS), the SERIAL ones apart, every name there a listed file; -j
     parsed (auto, bad values refused); free_port() / free_udp_port() claim their port in
     run_all's folder of ports, so two files running at once never get the same one;
+  * _server.Server: a port taken (by something that answers) before the server binds it
+    is noticed, and the server started again on another free port;
   * _server.Server cleans up (the process, its temp folder) when its start fails, and
     show_log_on_failure prints the server's log only while a test fails;
   * no test starts the server with its output on a pipe it never reads;
@@ -24,8 +26,11 @@ import contextlib
 import io
 import os
 import re
+import socket
 import tempfile
+import threading
 import time
+import urllib.request
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -214,6 +219,44 @@ def test_port_claims():
         os.rmdir(d)
     print("_server: free_port() / free_udp_port() claim their port among the files run_all "
           "-j runs at once (a stale claim is free again)  OK")
+
+
+def test_server_moves_off_a_taken_port():
+    srv = Server({})
+    taken = srv.port
+    holder = socket.socket()
+    holder.bind(("127.0.0.1", taken))
+    holder.listen()
+    holder.settimeout(0.2)
+    answered = []
+    stop = threading.Event()
+
+    def answer() -> None:   # (another process's server: it answers wait_served)
+        while not stop.is_set():
+            try:
+                conn, _ = holder.accept()
+            except OSError:
+                continue
+            with conn:
+                conn.sendall(b"HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nno")
+            answered.append(1)
+
+    thread = threading.Thread(target=answer, daemon=True)
+    thread.start()
+    out = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), srv:
+            assert answered, "the stand-in never answered (the case was not made)"
+            assert srv.port != taken and srv.base.endswith(f":{srv.port}"), (taken, srv.port)
+            assert srv.env["SER2NETWEB_PORT"] == str(srv.port)
+            with urllib.request.urlopen(srv.base + "/healthz", timeout=10) as r:
+                assert r.read().decode().strip() != "no", "the stand-in answered"
+    finally:
+        stop.set()
+        thread.join(5)
+        holder.close()
+    assert f"port {taken} was taken by another process" in out.getvalue(), out.getvalue()
+    print("_server: a port taken before the server bound it: started again on another one  OK")
 
 
 class _FailsAfterStart(Server):
@@ -442,6 +485,7 @@ if __name__ == "__main__":
     test_parallel_runs()
     test_parallel_plan_and_jobs()
     test_port_claims()
+    test_server_moves_off_a_taken_port()
     test_server_cleans_up_a_failed_start()
     test_no_unread_server_pipes()
     test_no_fixed_listening_ports()
