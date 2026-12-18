@@ -93,6 +93,7 @@ PORTABLE = [
     "packaging/test_optional_packages.py",
     "cluster/test_cluster.py",
     "ops/test_netinfo.py",        # interface lists also where /proc/net is hidden (systemd unit)
+    "ops/test_net_helpers.py",    # keepalive / bind-IP / low-port / open-file helpers on every OS's path
     "ops/test_bind_hint.py",      # a refused low port says why (CAP_NET_BIND_SERVICE), UI + log
     "web/test_ui_markup.py",
     "web/test_ui_layout.py",      # browser layout check; skips without Playwright (CI 'ui' job runs it)
@@ -189,6 +190,7 @@ PORTABLE = [
     "mqtt/test_serial_mqtt.py",         # MQTT line ends, <topic>/tx writes, the poll string
     "serial/test_packing.py",             # pack_gap_ms / pack_delimiter / pack_max_bytes (raw TCP, UDP)
     "serial/test_writer_clients.py",      # writer_client_ips: one writer, read-only listeners
+    "serial/test_bridge_paths.py",        # the bridge's rare paths: traces, slow/failing clients, holds, MQTT tx, UDP
     "serial/test_open_on_connect.py",     # the serial port only while a client is connected
     "serial/test_connect_failover.py",    # connect-out: remote_targets, failover_return_s
     "serial/test_port_pools.py",          # port pools (rotators): config, engine, REST, Settings
@@ -196,6 +198,7 @@ PORTABLE = [
     "serial/test_rfc2217_settings.py",
     "serial/test_serial_fd_ceiling.py",  # POSIX PTYs (os.openpty); skips on Windows
     "serial/test_serial_compat.py",      # PTY parts POSIX only; the transport parts run on Windows too
+    "serial/test_serial_transport_unit.py",  # built-in transport copy, PosixSerial on PTYs, WindowsSerial stand-ins
     "serial/test_blocked_output.py",   # a device that takes no data stalls nothing (POSIX PTYs)
     "ops/test_fd_limits.py",
     "serial/test_tls_admission.py",
@@ -211,6 +214,7 @@ PORTABLE = [
     "web/test_admin_ui_first.py",
     "serial/test_connect_out_link.py",
     "serial/test_serial_diagnostics.py",  # PTY parts POSIX / Linux only; the rest runs on Windows too
+    "serial/test_portdiag_unit.py",       # port diagnostics: holders, UUCP locks, unknown users, unreadable sources
     "serial/test_serial_retries.py",      # PTY parts POSIX only; the rest runs on Windows too
     "serial/test_ipv6.py",                # IPv6 parts skip where the machine has no IPv6 loopback
     "serial/test_tls_mapping.py",         # a mapping's TLS files; needs cryptography (SKIP without)
@@ -230,6 +234,7 @@ PORTABLE = [
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
     "config/test_backup_erasure.py",  # deleting backups, a deleted account out of every backup
+    "config/test_config_store_edges.py",  # config.json store: odd backups/authors.json, unreadable files
     "packaging/test_privacy_doc.py",     # docs/PRIVACY.md's numbers and settings match the code
     "packaging/test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
     "web/test_licenses_page.py",   # footer: licence + source link (SER2NETWEB_SOURCE_URL); /licenses
@@ -241,16 +246,19 @@ PORTABLE = [
     "web/test_text_fold.py",      # Turkish / Unicode search and sort (app.js part with node)
     "ops/test_explain.py",        # OS / network errors explained in the page's language
     "config/test_config_types.py",
+    "config/test_config_rules.py",    # validate / validate_input rules and messages; seeded fuzz of the readers
     "config/test_ignored_settings.py",
     "config/test_allow_list_unusable.py",
     "config/test_downgrade.py",
     "serial/test_supervisor_turns.py",
+    "serial/test_engine_edges.py",    # supervisor retries, serial link, port list/watcher, pool, hold, RFC 2217, TLS
     "config/test_config_edits.py",
     "serial/test_start_idempotent.py",
     "web/test_mapping_form_roundtrip.py",  # every setting survives an unchanged form save
     "cluster/test_mixed_version_edit.py",   # fleet-view edits with 2.7.1 / 2.8.0 / 2.8.1 nodes
     "config/test_edit_conflicts.py",
     "ops/test_storage.py",         # disk space and retention (no real disk filled)
+    "ops/test_disk_space_lock.py",  # disk-space floors and the data-dir lock at their edges
     "ops/test_retention.py",       # all.log / audit.log / backups / mapping logs by age
     "ops/test_metrics.py",         # /metrics: HELP/TYPE, states, 401 for scrapers, quiet scrapes
     "ops/test_console_log.py",     # the console copy of the log is written off the event loop
@@ -261,6 +269,7 @@ PORTABLE = [
     "ops/test_health_events.py",   # no-data alarm, offline cluster nodes, start-up summary
     "web/test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "config/test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
+    "config/test_state_reload_edges.py",  # AppState housekeeping and reloads where something fails (in-process)
     "config/test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
