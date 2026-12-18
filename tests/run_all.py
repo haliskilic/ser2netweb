@@ -56,6 +56,7 @@ PORTABLE = [
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
+    "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace
     "web/test_rbac.py",
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
