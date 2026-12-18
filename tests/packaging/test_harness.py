@@ -6,6 +6,11 @@ Checked:
   * a test that runs past the timeout is killed with everything it started (servers,
     socat): run_all kills its process group (POSIX) or its process tree (Windows
     taskkill /T), so nothing is left holding ports, devices or the output pipes;
+  * -j N: files run N at a time (two that wait for each other both pass), each one's
+    PASS / FAIL block (stdout and stderr) printed whole, failures and skips collected; the
+    longest first (DURATIONS), the SERIAL ones apart, every name there a listed file; -j
+    parsed (auto, bad values refused); free_port() / free_udp_port() claim their port in
+    run_all's folder of ports, so two files running at once never get the same one;
   * _server.Server cleans up (the process, its temp folder) when its start fails, and
     show_log_on_failure prints the server's log only while a test fails;
   * no test starts the server with its output on a pipe it never reads;
@@ -25,6 +30,7 @@ import time
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import run_all
+from tests import _server
 from tests._server import Server, show_log_on_failure
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -96,6 +102,118 @@ def test_timeout_kills_what_the_test_started():
             except OSError:
                 time.sleep(0.2)
     print("run_all: a test past its timeout is killed with what it started, its output kept  OK")
+
+
+# two "tests" that each wait for the other to have started: they pass only side by side
+_MEETS = """
+import os, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+me, other = sys.argv[0][-4:-3], {"x": "y", "y": "x"}[sys.argv[0][-4:-3]]
+open(os.path.join(here, me + ".started"), "w").close()
+end = time.monotonic() + 60
+while not os.path.exists(os.path.join(here, other + ".started")):
+    if time.monotonic() > end:
+        sys.exit("the other never ran next to me")
+    time.sleep(0.05)
+print("met", other)
+"""
+
+
+def test_parallel_runs():
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    scripts = {
+        "meet_x.py": _MEETS, "meet_y.py": _MEETS,
+        "skips.py": 'print("one part")\nprint("SKIP: the other part (no such tool)")\n',
+        "fails.py": ('import sys\nprint("what it printed")\n'
+                     'sys.stderr.write("Traceback: the reason\\n")\nsys.exit(3)\n'),
+    }
+    for name, text in scripts.items():
+        with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+            fh.write(text)
+    here = run_all.HERE
+    out = io.StringIO()
+    try:
+        run_all.HERE = d
+        skipped: list = []
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            failed = run_all.run_many(["meet_x.py", "meet_y.py", "skips.py", "fails.py",
+                                       "gone.py"], 2, skipped=skipped)
+    finally:
+        run_all.HERE = here
+        for name in os.listdir(d):
+            os.remove(os.path.join(d, name))
+        os.rmdir(d)
+    text = out.getvalue()
+    assert sorted(failed) == ["fails.py", "gone.py"] and skipped == ["skips.py"], (failed, text)
+    blocks = re.split(r"(?m)^(?=PASS|FAIL)", text)[1:]
+    assert len(blocks) == 5, text
+    by_name = {b.split()[1]: b for b in blocks}
+    assert by_name["meet_x.py"].startswith("PASS  meet_x.py  ("), text
+    assert by_name["meet_y.py"].startswith("PASS  meet_y.py  ("), text
+    # a failure's stdout and stderr right under its FAIL line, before the next file's block
+    assert re.match(r"FAIL  fails\.py  \([\d.]+s\)\nwhat it printed\nTraceback: the reason\n$",
+                    by_name["fails.py"]), text
+    assert by_name["skips.py"].endswith("\n      SKIP: the other part (no such tool)\n"), text
+    assert by_name["gone.py"].startswith("FAIL  gone.py  (missing"), text
+    print("run_all -j: files side by side, each one's block whole (stdout + stderr), failures "
+          "and skipped parts collected  OK")
+
+
+def test_parallel_plan_and_jobs():
+    listed = run_all.PORTABLE + run_all.SOCAT
+    unknown = [n for n in list(run_all.SERIAL) + list(run_all.DURATIONS) if n not in listed]
+    assert not unknown, f"SERIAL / DURATIONS name files run_all doesn't list: {unknown}"
+    assert len(set(run_all.SERIAL)) == len(run_all.SERIAL), run_all.SERIAL
+    rest, alone = run_all.schedule(listed)
+    assert alone == [n for n in listed if n in run_all.SERIAL] and not set(rest) & set(alone)
+    assert sorted(rest + alone) == sorted(listed)
+    times = [run_all.DURATIONS.get(n, 0) for n in rest]
+    assert times == sorted(times, reverse=True), "the longest first"
+    short = [n for n in rest if n not in run_all.DURATIONS]
+    assert short == [n for n in listed if n not in run_all.DURATIONS and n not in alone], \
+        "the others as listed"
+    cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
+    for argv, want in ((["-j", "3"], 3), (["-j3"], 3), (["--jobs=2", "-v"], 2),
+                       (["--socat", "--jobs", "5"], 5), (["-j", "auto"], cpus), (["-v"], 1)):
+        assert run_all.jobs_from(argv) == want, (argv, want)
+    for bad in (["-j", "0"], ["-j", "x"], ["-j"], ["--jobs=-2"]):
+        try:
+            run_all.jobs_from(bad)
+        except SystemExit as e:
+            assert "-j takes a number" in str(e), e
+        else:
+            raise AssertionError(f"{bad} accepted")
+    print("run_all -j: the longest files first, the SERIAL ones apart, -j N / auto parsed, "
+          "a bad value refused  OK")
+
+
+def test_port_claims():
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    old = os.environ.get("SER2NETWEB_TEST_PORTS")
+    try:
+        os.environ["SER2NETWEB_TEST_PORTS"] = d
+        assert _server._claimed("40001") is True
+        assert _server._claimed("40001") is False, "another file running now has it"
+        past = time.time() - _server.CLAIM_S - 5   # a claim of a file that has ended
+        os.utime(os.path.join(d, "40001"), (past, past))
+        assert _server._claimed("40001") is True and _server._claimed("40001") is False
+        tcp, udp = _server.free_port(), _server.free_udp_port()
+        assert os.path.exists(os.path.join(d, str(tcp))), os.listdir(d)
+        assert os.path.exists(os.path.join(d, f"udp-{udp}")), os.listdir(d)
+        os.environ["SER2NETWEB_TEST_PORTS"] = os.path.join(d, "gone")
+        assert _server._claimed("40002") is True, "run_all has ended: no claims"
+        del os.environ["SER2NETWEB_TEST_PORTS"]
+        assert _server._claimed("40001") is True, "not run by run_all -j: no claims"
+    finally:
+        if old is None:
+            os.environ.pop("SER2NETWEB_TEST_PORTS", None)
+        else:
+            os.environ["SER2NETWEB_TEST_PORTS"] = old
+        for name in os.listdir(d):
+            os.remove(os.path.join(d, name))
+        os.rmdir(d)
+    print("_server: free_port() / free_udp_port() claim their port among the files run_all "
+          "-j runs at once (a stale claim is free again)  OK")
 
 
 class _FailsAfterStart(Server):
@@ -321,6 +439,9 @@ def test_no_fixed_listening_ports():
 if __name__ == "__main__":
     test_every_test_is_registered()
     test_timeout_kills_what_the_test_started()
+    test_parallel_runs()
+    test_parallel_plan_and_jobs()
+    test_port_claims()
     test_server_cleans_up_a_failed_start()
     test_no_unread_server_pipes()
     test_no_fixed_listening_ports()

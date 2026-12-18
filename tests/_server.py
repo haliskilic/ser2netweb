@@ -30,6 +30,34 @@ sys.path.insert(0, ROOT)
 
 
 _GIVEN: set = set()  # the ports free_port() handed out in this process
+# A claim in run_all's folder of ports (SER2NETWEB_TEST_PORTS) older than this belongs to
+# a test file that has ended: run_all stops every file after its TEST_TIMEOUT (240 s).
+CLAIM_S = 300
+
+
+def _claimed(name: str) -> bool:
+    """Claim the port `name` for this test file among the files run_all -j runs at the
+    same time (the folder SER2NETWEB_TEST_PORTS they share; one file each, made with
+    O_EXCL): False when another file running now has it. Linux hands out the ports of
+    bind(("127.0.0.1", 0)) at random, so two files could be given the same free port and
+    both bind it later. Always True outside run_all -j."""
+    folder = os.environ.get("SER2NETWEB_TEST_PORTS")
+    if not folder:
+        return True
+    path = os.path.join(folder, name)
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        try:
+            if time.time() - os.path.getmtime(path) > CLAIM_S:
+                os.utime(path)
+                return True
+        except OSError:
+            pass
+        return False
+    except OSError:  # (the folder is gone: run_all has ended)
+        return True
 
 
 def free_port() -> int:
@@ -38,13 +66,14 @@ def free_port() -> int:
     TIME_WAIT, and then refuses the bind). Never one handed out before in this process: a
     port a test only writes into a config (a mapping whose device is missing never binds
     it) is still free for the OS, which may give it again, and two mappings of the test
-    then clash."""
+    then clash. Nor one that another test file run_all -j runs at the same time was given
+    (_claimed)."""
     for _ in range(100):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
         s.close()
-        if port not in _GIVEN:
+        if port not in _GIVEN and _claimed(str(port)):
             break
     _GIVEN.add(port)
     return port
@@ -53,11 +82,15 @@ def free_port() -> int:
 def free_udp_port(host: str = "127.0.0.1") -> int:
     """A UDP port free on ``host`` right now ("" for every address, as the cluster's
     discovery listens). A port free_port() found free for TCP may still be in use for UDP
-    (by another program on Windows, where the server's SO_REUSEADDR then shares it)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind((host, 0))
-    port = s.getsockname()[1]
-    s.close()
+    (by another program on Windows, where the server's SO_REUSEADDR then shares it). Not
+    one another test file run_all -j runs at the same time was given (_claimed)."""
+    for _ in range(100):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind((host, 0))
+        port = s.getsockname()[1]
+        s.close()
+        if _claimed(f"udp-{port}"):
+            break
     return port
 
 
