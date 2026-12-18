@@ -76,6 +76,8 @@ PORTABLE = [
     "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
+    "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
+    "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
     "mqtt/test_mqtt_pub.py",
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
@@ -268,6 +270,7 @@ PORTABLE = [
     "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
     "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
     "can/test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
+    "can/test_can_helperclient_faults.py",  # the helper's client vs misbehaving helpers: refusal, long answer, reset
     "can/test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
     "can/test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
     "can/test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
