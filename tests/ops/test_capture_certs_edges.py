@@ -62,6 +62,7 @@ class _State:
 
 
 def _mapping(name, until=0.0):
+    # fixed port: a configuration value only; no mapping is started here
     m = MappingConfig.from_dict({"name": name, "serial": {"port": f"/dev/{name}"},
                                  "network": {"port": 4000 + len(name)}})
     m.options.trace_until = until

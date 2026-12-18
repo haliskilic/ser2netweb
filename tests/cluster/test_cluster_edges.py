@@ -158,6 +158,7 @@ def signed(ok_answer):
 def node(peers=(), key=KEY, log=None, instance_id="self0000", **cluster):
     cfg = AppConfig()
     cfg.instance_id = instance_id
+    # fixed port: discovery only starts on stand-in sockets here (FakeSock), nothing binds it
     cfg.cluster = ClusterSettings(enabled=True, key=key, discovery_port=41750, peers=list(peers),
                                   **cluster)
     return ClusterDiscovery(cfg, log or (lambda m: None))

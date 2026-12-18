@@ -69,6 +69,7 @@ async def until(check, timeout=10.0):
         await asyncio.sleep(0.01)
 
 
+# fixed port: a value in the configuration only; the runners are stand-ins that bind nothing
 def mapping(mid, port=4001, enabled=True, name=None):
     return MappingConfig.from_dict({
         "id": mid, "name": name or mid, "enabled": enabled,
@@ -210,6 +211,7 @@ def test_retry_paths():
 
 async def _start_all_and_stops():
     logs = []
+    # fixed port: configuration values only (scripted runners bind nothing)
     config = AppConfig.from_dict({"mappings": [mapping("a", 4101).to_dict(),
                                                mapping("gone", 4102).to_dict(),
                                                mapping("off", 4103, enabled=False).to_dict()]})
@@ -237,6 +239,7 @@ async def _start_all_and_stops():
             "no TLS listener: nothing to renew"
         assert built == [], "nothing is built for a mapping without a TLS listener"
         # a placeholder of a mapping the order doesn't have yet is added to it
+        # fixed port: a stopped placeholder, nothing listens
         late = mapping("late", 4104, enabled=False)
         sup._ensure_stopped_placeholder(late)
         assert "late" in sup._order and sup.get_runner("late").status.state == "stopped"
