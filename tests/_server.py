@@ -31,8 +31,9 @@ sys.path.insert(0, ROOT)
 
 _GIVEN: set = set()  # the ports free_port() handed out in this process
 # A claim in run_all's folder of ports (SER2NETWEB_TEST_PORTS) older than this belongs to
-# a test file that has ended: run_all stops every file after its TEST_TIMEOUT (240 s).
-CLAIM_S = 300
+# a test file that has ended: run_all stops every file after its time limit (TEST_TIMEOUT,
+# TIMEOUTS: 600 s at most).
+CLAIM_S = 660
 
 
 def _claimed(name: str) -> bool:

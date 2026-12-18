@@ -166,8 +166,11 @@ def test_parallel_runs():
 
 def test_parallel_plan_and_jobs():
     listed = run_all.PORTABLE + run_all.SOCAT
-    unknown = [n for n in list(run_all.SERIAL) + list(run_all.DURATIONS) if n not in listed]
-    assert not unknown, f"SERIAL / DURATIONS name files run_all doesn't list: {unknown}"
+    unknown = [n for n in [*run_all.SERIAL, *run_all.DURATIONS, *run_all.TIMEOUTS]
+               if n not in listed]
+    assert not unknown, f"SERIAL / DURATIONS / TIMEOUTS name files run_all doesn't list: {unknown}"
+    assert _server.CLAIM_S > max([run_all.TEST_TIMEOUT, *run_all.TIMEOUTS.values()]), \
+        "a port claim must outlive the longest time limit of a test file"
     assert len(set(run_all.SERIAL)) == len(run_all.SERIAL), run_all.SERIAL
     rest, alone = run_all.schedule(listed)
     assert alone == [n for n in listed if n in run_all.SERIAL] and not set(rest) & set(alone)

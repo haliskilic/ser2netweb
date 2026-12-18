@@ -33,7 +33,12 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-TEST_TIMEOUT = 240  # seconds; longest real tests finish in ~7s, so this only traps hangs
+# seconds a test file may run: the longest take about 2.5 min (one at a time, coverage), so
+# this traps hangs; TIMEOUTS: files that need longer
+TEST_TIMEOUT = 240
+TIMEOUTS = {
+    "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
+}
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
 
 # Confirmed cross-platform (stdlib + ./lib; no socat, no real serial device).
@@ -368,6 +373,7 @@ SERIAL = [
 # listed counts as short (they keep the lists' order). Rough values are enough; correct
 # one that changed much.
 DURATIONS = {
+    "web/test_ui_layout.py": 260,   # (with Playwright, locally; CI's test jobs skip it)
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
     "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
@@ -397,7 +403,11 @@ DURATIONS = {
     "can/test_can_api.py": 15,
 }
 
-# -j when none is given (see main)
+# -j when none is given: one file at a time, as before. Many tests here assert times (time
+# limits, timers, a simulated board's countdown, event loop lags), with margins made for
+# one test on the machine; side by side on a busy laptop or a shared build machine they get
+# less of it. Whoever runs the suite on a machine of known size asks for more (CI: -j 4 on
+# its 4-vCPU runners).
 DEFAULT_JOBS = "1"
 
 _RUNNING: set = set()           # the tests running now: Ctrl+C kills them all
@@ -474,10 +484,11 @@ def _result(name: str, verbose: bool = False) -> tuple[bool, str, str, bool]:
     t0 = time.time()
     # Per-test wall-clock cap: a wedged test must fail loudly (with its partial
     # output) rather than hang the whole CI job until the 6-hour runner limit.
-    code, stdout, stderr = run_test(path)
+    limit = TIMEOUTS.get(name, TEST_TIMEOUT)
+    code, stdout, stderr = run_test(path, limit)
     dt = time.time() - t0
     if code is None:
-        return (False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {TEST_TIMEOUT}s)\n"
+        return (False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
                 + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False)
     ok = code == 0
     head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s)\n"
