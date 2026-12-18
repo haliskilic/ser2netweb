@@ -125,6 +125,11 @@ def run(a: App, coro):
 
 
 REAL_NOW, REAL_STAMP = config_module.now, clock.stamp
+# A listing waits SUMMARY_WAIT_S (1 s) for what changed into each backup (worked out by a
+# process); what is not done by then is pending and comes with a later listing
+# (test_lazy_summaries checks that with waits of its own). The other tests here want it
+# in the first listing, which a busy machine (run_all -j) can take longer than 1 s for.
+changes.SUMMARY_WAIT_S = 60.0
 
 
 def at(epoch: float | None) -> None:
