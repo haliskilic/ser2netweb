@@ -391,11 +391,15 @@ async def t_port_events() -> None:
             await until(lambda: runner.status.device_lost == 1)
         evs = hist.events()
         errors = line_events(evs, "port-error")
+        shown = [(e.no, e.attrs.get("what"), e.attrs.get("error"), e.attrs.get("lost"))
+                 for e in evs if e.type == R.LINE_EVENT]
         first = [e for e in errors if not e.attrs["lost"]]
         texts = [e.attrs["error"] for e in first]
-        assert len(texts) == len(set(texts)) >= 1, errors   # (not again while the same)
+        # (not again while the same: a failed open is recorded when its text differs from
+        # the last one recorded; on Windows a missing device's error may alternate, A B A)
+        assert texts and all(a != b for a, b in zip(texts, texts[1:])), shown
         lost = [e for e in errors if e.attrs["lost"]]
-        assert len(lost) == 1, errors
+        assert len(lost) == 1, shown
         assert line_events(evs, "port-open") and line_events(evs, "port-close"), evs
         order = [e.attrs["what"] for e in evs if e.type == R.LINE_EVENT]
         assert order.index("port-open") > order.index("port-error"), order
