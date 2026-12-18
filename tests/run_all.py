@@ -253,11 +253,16 @@ PORTABLE = [
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
     "can/test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
+    "can/test_can_config_rules.py",  # CAN bus settings: record, signals, alerts and MQTT rules; warnings; lists
     "can/test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
+    "can/test_can_manager_errors.py",  # CAN manager when parts fail: hub, extras, services, lending, history, logs
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
+    "can/test_can_routes_edges.py",  # CAN REST/UI calls at their edges, in process: bodies, clashes, saves, send
     "can/test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
+    "can/test_can_stream_edges.py",  # CAN stream in process: bad messages, controls, rechecks, failing connection
     "can/test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
     "can/test_can_tools.py",       # CAN tools via REST and pages: diagnosis, health, bit timing, jobs
+    "can/test_can_tools_edges.py",  # CAN tools' calls at their edges: result CSV, bit timing, jobs, databases
     "can/test_can_signals_api.py",  # CAN databases, signals, rest-bus, alerts, MQTT secrets via REST
     "packaging/test_ci_gate.py",          # ci.yml: ci-ok needs every job; required names kept
     "packaging/test_harness.py",          # run_all itself: every test listed, timeouts kill what tests start
@@ -280,6 +285,7 @@ PORTABLE = [
     "can/test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "can/test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
     "can/test_can_lend_edges.py",   # lending at its edges: pure checks, a listener that can't bind, a failing helper
+    "can/test_can_lend_routes.py",  # lending via REST and the bus page: bodies, 413, command host, giving back
     "can/test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
     "can/test_can_services_socketcand.py",  # socketcand edges: input, syntax errors, BCM limits, ISO-TP, beacon
     "can/test_can_services_slcan.py",       # SLCAN edges: seeded line round trips, acceptance filter, overrun
