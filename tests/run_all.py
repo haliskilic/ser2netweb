@@ -101,6 +101,7 @@ PORTABLE = [
     "web/test_settings_prg.py",   # Settings forms: redirect after a change, a refused one refilled
     "web/test_tls_selfsigned.py",
     "packaging/test_standalone.py",     # binary part needs a build; CI 'standalone' workflow runs it
+    "packaging/test_standalone_unpacked.py",  # one-file build's unpacked dir: lock, refresh (no build)
     "packaging/test_vendor_wheels.py",
     "packaging/test_lib_refresh.py",    # ./lib follows the pins after an upgrade (real pip, vendor/wheels)
     "config/test_old_names.py",      # ser2net.py and the SER2NET_* variables of 2.9.x keep working
@@ -150,6 +151,7 @@ PORTABLE = [
     "ops/test_single_instance.py",
     "ops/test_notifications.py",
     "ops/test_syslog.py",
+    "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
     "ops/test_monitoring_templates.py",
     "serial/test_ports_usb_identity.py",
     "serial/test_port_watcher.py",
@@ -193,6 +195,7 @@ PORTABLE = [
     "cluster/test_cluster_settings.py",
     "packaging/test_changelog.py",
     "ops/test_shutdown.py",         # SIGTERM-during-start part: POSIX
+    "ops/test_runtime_edges.py",    # start/stop edges: env port, cut-off stop, service main, ready hooks
     "serial/test_listener_retry.py",
     "web/test_admin_ui_first.py",
     "serial/test_connect_out_link.py",
@@ -211,6 +214,7 @@ PORTABLE = [
     "web/test_cookie_names.py",    # cookie names per port, path and scheme; 2.8 names moved
     "cluster/test_node_name.py",       # Settings -> Admin interface -> Name of this instance
     "serial/test_console_port_picker.py",  # the console picker tries the admin UI port it offers
+    "ops/test_console_answers.py",         # ... asks again after a wrong selection, IP or port
     "web/test_save_start_result.py",  # a mapping save says when the mapping didn't start
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
@@ -222,6 +226,7 @@ PORTABLE = [
     "ops/test_clock_ages.py",     # ages and client order by the monotonic clock (no wall clock)
     "ops/test_time_stamps.py",    # log/audit times with their UTC offset; old lines still read
     "ops/test_clock_check.py",    # a clock that reads earlier than it can: start-up log, Settings
+    "ops/test_clock_fallbacks.py",   # odd backup names, no CLOCK_BOOTTIME, no boot id
     "web/test_text_fold.py",      # Turkish / Unicode search and sort (app.js part with node)
     "ops/test_explain.py",        # OS / network errors explained in the page's language
     "config/test_config_types.py",
@@ -238,6 +243,7 @@ PORTABLE = [
     "ops/test_retention.py",       # all.log / audit.log / backups / mapping logs by age
     "ops/test_metrics.py",         # /metrics: HELP/TYPE, states, 401 for scrapers, quiet scrapes
     "ops/test_console_log.py",     # the console copy of the log is written off the event loop
+    "ops/test_library_logs.py",    # library records cut / limited; console records that can't be written
     "ops/test_error_logs.py",      # library warnings, 500s, reset at the banner, all.log rotation blocked
     "ops/test_liveness.py",        # event loop watchdog, hang.log, sd_notify, readiness hooks
     "ops/test_health_events.py",   # no-data alarm, offline cluster nodes, start-up summary
