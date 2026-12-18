@@ -74,6 +74,7 @@ PORTABLE = [
     "bootenv/test_bootenv_validation.py",  # ... every profile check named; seeded fuzz
     "bootenv/test_bootenv_power.py",  # ... power-on records: retries, admins, stops (no server)
     "bootenv/test_bootenv_stores.py",  # ... snapshots and power-on.json on disk, queue details
+    "bootenv/test_bootenv_console.py",  # ... the console driver on the simulator (no port)
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
