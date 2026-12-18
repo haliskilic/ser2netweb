@@ -281,11 +281,13 @@ PORTABLE = [
     "can/test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
     "can/test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
+    "can/test_can_record_edge.py",  # CAN recordings: trace files, specs, ring, captures, failures, the manager
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
     "can/test_can_replay_edge.py",  # CAN log replay: settings, unreadable files, no ack, the bus gone, uploads
     "can/test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
     "can/test_can_timeline_edge.py",  # serial + CAN timeline: refusals, bus restarts, states, loss, export
     "can/test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
+    "can/test_can_record_api_edge.py",  # CAN recordings via REST and the UI (in process): refusals, busy, disk, uploads
     "updates/test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
     "updates/test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
     "updates/test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
