@@ -249,6 +249,7 @@ PORTABLE = [
     "ops/test_library_logs.py",    # library records cut / limited; console records that can't be written
     "ops/test_error_logs.py",      # library warnings, 500s, reset at the banner, all.log rotation blocked
     "ops/test_liveness.py",        # event loop watchdog, hang.log, sd_notify, readiness hooks
+    "ops/test_ops_edges.py",       # watchdog off / bad value / held-up beat, healthcheck answer, q= not a number
     "ops/test_health_events.py",   # no-data alarm, offline cluster nodes, start-up summary
     "web/test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "config/test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
