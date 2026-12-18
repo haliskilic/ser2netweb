@@ -139,6 +139,7 @@ PORTABLE = [
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
     "packaging/test_install_layout.py",   # default data folder per installation (source, binary, package, pip)
+    "packaging/test_layout_edges.py",     # licence folders, snap data dirs, RELOADING=1 without a clock reading
     "packaging/test_windows_channels.py",  # winget / Scoop / Chocolatey packages and their workflows
     "packaging/test_packages.py",         # .deb / .rpm: packaging/, the unit, the scripts (CI installs them)
     "packaging/test_package_repo.py",     # APT / DNF repositories on Pages: releases, files, docs, workflow
