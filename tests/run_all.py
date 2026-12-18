@@ -263,6 +263,7 @@ PORTABLE = [
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
     "can/test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
     "can/test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
+    "can/test_can_formats_edge.py",  # CAN log files: every reader's edges, pcapng / BLF blocks, seeded fuzz
     "can/test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
     "can/test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
     "can/test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
@@ -273,12 +274,15 @@ PORTABLE = [
     "can/test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
     "can/test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
     "can/test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
+    "can/test_can_signals_edge.py",  # CAN signals: store errors, J1939 index, E2E warnings, listeners, bounds
     "can/test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "can/test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
     "can/test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
+    "can/test_can_replay_edge.py",  # CAN log replay: settings, unreadable files, no ack, the bus gone, uploads
     "can/test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
+    "can/test_can_timeline_edge.py",  # serial + CAN timeline: refusals, bus restarts, states, loss, export
     "can/test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
     "updates/test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
     "updates/test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
@@ -303,6 +307,8 @@ PORTABLE = [
     "history/test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
     "history/test_history_robust.py",   # traffic history: damage, crashes, untrusted input, sessions
     "can/test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
+    "can/test_can_history_feed_edge.py",  # CAN history feed: ring fills, gaps, refusals, late sessions, grace
+    "can/test_can_history_replay_edge.py",  # CAN history replay: times, stops, refusals, loop cache, preview
     "can/test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
     "can/test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
     "history/test_history_capture.py",  # what serial/network lines record: sessions, data, events
