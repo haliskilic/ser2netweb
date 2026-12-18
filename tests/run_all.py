@@ -62,6 +62,7 @@ PORTABLE = [
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
     "serial/test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
     "serial/test_console_regex.py",  # the console's regexes in a killable worker process, time limits
+    "serial/test_console_regex_worker.py",  # ... the worker's side in-process, start failures, workerproc
     "serial/test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
     "bootenv/test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
     "bootenv/test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
