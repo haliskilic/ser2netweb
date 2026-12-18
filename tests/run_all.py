@@ -263,6 +263,10 @@ PORTABLE = [
     "packaging/test_pin_workflows.py",    # a pin bump fails one job; Dependabot branches get wheels
     "packaging/test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
+    "can/test_can_pythoncan_units.py",  # python-can backend's pure parts: bit timing, errors, CANlib frames (seeded)
+    "can/test_can_pythoncan_generic.py",  # python-can backend on scripted interfaces: open, rx/tx failures, flush, restart
+    "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
+    "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
     "can/test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
     "can/test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
     "can/test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
