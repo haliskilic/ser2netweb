@@ -121,6 +121,7 @@ PORTABLE = [
     "web/test_session_timeout.py",
     "web/test_session_revocation.py",
     "web/test_account_recovery.py",
+    "web/test_account_commands.py",   # account commands in-process: hand-over files, refusals, --reload
     "web/test_totp.py",           # two-factor sign-in (TOTP) for local accounts
     "web/test_first_run_setup.py",
     "config/test_backups_import.py",
@@ -152,6 +153,8 @@ PORTABLE = [
     "packaging/test_aur_package.py",      # the AUR package ser2netweb-bin: generator, PKGBUILD, aur.yml
     "packaging/test_snap_package.py",     # the snap: snapcraft.yaml, its service and hook, snap.yml
     "ops/test_single_instance.py",
+    "ops/test_helper_service.py",     # the privileged helper's service: programs, socket, limits, CLI (Linux)
+    "ops/test_helper_usb_edges.py",   # the helper's USB/IP lending vs a stand-in kernel that resists (Linux)
     "ops/test_notifications.py",
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
     "ops/test_syslog.py",
@@ -198,6 +201,7 @@ PORTABLE = [
     "web/test_admin_limits.py",
     "ops/test_event_loop.py",       # real-server part (600 idle sockets, proactor): Windows CI
     "cluster/test_cluster_peer_calls.py",
+    "cluster/test_cluster_edges.py",  # cluster edges: streams, downloads, raw-key lessons, bounds, discovery start
     "cluster/test_cluster_settings.py",
     "packaging/test_changelog.py",
     "ops/test_shutdown.py",         # SIGTERM-during-start part: POSIX
