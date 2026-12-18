@@ -266,6 +266,8 @@ PORTABLE = [
     "can/test_can_formats_edge.py",  # CAN log files: every reader's edges, pcapng / BLF blocks, seeded fuzz
     "can/test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
     "can/test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
+    "can/test_can_dbc_edge.py",     # CAN databases: parser process protocol, DBC / KCD edges, seeded fuzz
+    "can/test_can_decode_edge.py",  # ISO-TP, UDS, J1939, CANopen: edges, seeded round trips and fuzz
     "can/test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
     "can/test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "can/test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
