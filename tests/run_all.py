@@ -246,6 +246,7 @@ PORTABLE = [
     "config/test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
+    "config/test_change_history_edges.py",  # ... the summaries' pass, refusals, odd versions
     "can/test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "can/test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
@@ -300,26 +301,37 @@ PORTABLE = [
     "updates/test_fleet_tokens.py",     # tokens with scopes (several on one), edits, the enrolment
     "updates/test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
     "history/test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
+    "history/test_history_store_edges.py",   # ... write failures, odd files, the pool's make_room, stop
+    "history/test_history_segment_fuzz.py",  # ... seeded damage of segments: detected, skipped, never a crash
     "history/test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
+    "history/test_history_manager_edges.py",  # ... the manager, the CPU budget and the CLI at their edges
     "history/test_history_robust.py",   # traffic history: damage, crashes, untrusted input, sessions
     "can/test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
     "can/test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
     "can/test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
     "history/test_history_capture.py",  # what serial/network lines record: sessions, data, events
+    "history/test_history_capture_edges.py",  # ... capture points and Modbus decoding at their edges
     "history/test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
     "history/test_history_events.py",   # line events with the acting user, the lines' wiring
     "history/test_history_replay.py",   # a line's history replayed as a virtual device (#205)
+    "history/test_history_replay_edges.py",   # ... a replay's refusals, ports, timing, stops
     "history/test_history_modbus_decode.py",  # traffic history: Modbus RTU / TCP decoded, pairs
     "history/test_history_export.py",   # traffic history downloads: golden files, pcapng, raw, CLI
+    "history/test_history_reader_edges.py",   # ... reader and downloads: damage, paging, empty ranges
     "history/test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
+    "history/test_history_web_edges.py",      # ... query values, busy, a client gone, a live line, replay form
     "history/test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
     "history/test_history_bounds.py",   # traffic history: what bounds reads and downloads (#211 review)
     "history/test_history_budget.py",   # traffic history: one CPU budget for its heavy work (#226)
     "history/test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
+    "history/test_history_archive_edges.py",  # ... archive runs, crypto and templates at their edges
     "history/test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
+    "history/test_history_archive_protocols_edges.py",  # ... each kind's failures, quirky servers (SMB mocked)
     "history/test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
+    "history/test_history_archive_routes.py",  # ... unknown destinations, refused bodies, test limit, flash
     "history/test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
     "history/test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
+    "history/test_history_nodes_edges.py",    # ... other nodes' answers that go wrong (stand-ins)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the
