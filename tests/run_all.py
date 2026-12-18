@@ -71,10 +71,12 @@ PORTABLE = [
     "bootenv/test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
+    "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
     "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
+    "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
     "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
     "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
@@ -284,8 +286,13 @@ PORTABLE = [
     "can/test_can_services_cannelloni.py",  # cannelloni edges: seeded codec, UDP peers live, TCP handshake
     "can/test_can_services_base.py",        # what the services share: client endings, bind retries; pcap drops
     "can/test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
+    "can/test_can_bittiming_fuzz.py",  # CAN bit timing on seeded random input: rows, register round trips, bounds
     "can/test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
+    "can/test_can_drivertest_params.py",  # CAN driver test tools: every parameter bound, frame files, compare()
+    "can/test_can_drivertest_scripted.py",  # CAN driver test tools against DUTs scripted frame by frame
+    "can/test_can_jobs.py",         # CAN jobs on a stand-in hub: parameters, inbox, life, settings lock, registry
     "can/test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
+    "can/test_can_diag_rules.py",   # CAN diagnosis rules that hold back, rarer evidence; health probes that fail
     "can/test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
     "can/test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "can/test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
