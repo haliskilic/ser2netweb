@@ -70,6 +70,7 @@ PORTABLE = [
     "bootenv/test_bootenv_resetq.py",  # ... webhook resets: one/two steps, the queue per PDU (#221)
     "bootenv/test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
+    "bootenv/test_bootenv_routes.py",  # ... REST refusals, roles, power-on requests, silent jobs
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
