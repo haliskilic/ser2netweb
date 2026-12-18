@@ -115,6 +115,7 @@ PORTABLE = [
     "serial/test_trace_files.py",
     "serial/test_trace_api.py",      # trace files in the REST API, timed captures
     "ops/test_cert_expiry.py",    # the cert_expiring notification
+    "ops/test_capture_certs_edges.py",  # capture end / notice record that can't be written, odd notice files
     "ops/test_clock_step.py",     # the clock-step watch
     "web/test_tls_upload.py",     # TLS files uploaded in the browser
     "web/test_session_timeout.py",
