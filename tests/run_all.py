@@ -327,6 +327,8 @@ PORTABLE = [
     "history/test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
     "history/test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
     "history/test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
+    "history/test_content_worker.py",   # ... the regex process, both sides in-process, stand-in processes
+    "history/test_content_watch.py",    # ... matching and watcher edges: warnings, backlog, strikes
     "history/test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
 ]
 
