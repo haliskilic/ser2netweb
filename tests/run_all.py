@@ -279,6 +279,10 @@ PORTABLE = [
     "can/test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
     "can/test_can_lend_edges.py",   # lending at its edges: pure checks, a listener that can't bind, a failing helper
     "can/test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
+    "can/test_can_services_socketcand.py",  # socketcand edges: input, syntax errors, BCM limits, ISO-TP, beacon
+    "can/test_can_services_slcan.py",       # SLCAN edges: seeded line round trips, acceptance filter, overrun
+    "can/test_can_services_cannelloni.py",  # cannelloni edges: seeded codec, UDP peers live, TCP handshake
+    "can/test_can_services_base.py",        # what the services share: client endings, bind retries; pcap drops
     "can/test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
     "can/test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
     "can/test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
