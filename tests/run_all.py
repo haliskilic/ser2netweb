@@ -76,6 +76,7 @@ PORTABLE = [
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
     "mqtt/test_mqtt_pub.py",
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
+    "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
     "mqtt/test_mqtt_tls.py",       # MQTT TLS options; needs cryptography, broker parts paho
     "mqtt/test_mqtt_identity.py",  # MQTT topics, client IDs, Sparkplug nodes apart; Copy
@@ -150,6 +151,7 @@ PORTABLE = [
     "packaging/test_snap_package.py",     # the snap: snapcraft.yaml, its service and hook, snap.yml
     "ops/test_single_instance.py",
     "ops/test_notifications.py",
+    "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
     "ops/test_monitoring_templates.py",
@@ -161,6 +163,7 @@ PORTABLE = [
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s
     "modbus/test_modbus_write.py",
+    "modbus/test_modbus_parse_fuzz.py",  # MQTT write payloads / JSON requests / register data: seeded fuzz
     "mqtt/test_sparkplug.py",
     "mqtt/test_sparkplug_node.py",
     "config/test_ser2net_import.py",
