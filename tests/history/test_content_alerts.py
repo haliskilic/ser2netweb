@@ -2001,9 +2001,14 @@ async def live_checks(d: str):
     cw.add_recorder(seen.append)
     await cw.start()
     try:
-        def on_disk() -> list:
-            return json.load(open(store.path, encoding="utf-8"))["mappings"][0]["options"].get(
-                "content_rules")
+        def on_disk() -> list | None:
+            # (Windows: the file can't be opened while the app replaces it — read again)
+            try:
+                with open(store.path, encoding="utf-8") as fh:
+                    doc = json.load(fh)
+            except (PermissionError, ValueError):
+                return None
+            return doc["mappings"][0]["options"].get("content_rules")
         async with state.edit_config() as edit:
             state.config.mappings[0].options.content_rules = [
                 ContentRule(name="Panic", pattern="Kernel panic", direction="both",
@@ -2043,7 +2048,8 @@ async def live_checks(d: str):
         for k in (1, 2, 3):   # (a strike a batch: three switch it off)
             runner.send(FROM_DEVICE, CATASTROPHIC)
             assert await until(lambda: strikes(cw, "live00000001", 1) in (k, -1), 15), k
-        assert await until(lambda: on_disk()[1]["enabled"] is False, 10), on_disk()
+        assert await until(lambda: ((on_disk() or [{}, {}])[1].get("enabled") is False), 10), \
+            on_disk()
         assert SLOW in on_disk()[1]["disabled_reason"], on_disk()
         assert state.config.mappings[0].options.content_rules[1].enabled is False
         assert live.mapping_change(state, "live00000001") is None, "the default is off too"
