@@ -167,6 +167,7 @@ PORTABLE = [
     "modbus/test_modbus_parse_fuzz.py",  # MQTT write payloads / JSON requests / register data: seeded fuzz
     "mqtt/test_sparkplug.py",
     "mqtt/test_sparkplug_node.py",
+    "mqtt/test_sparkplug_units.py",   # units without a device, offline twice, values held until DBIRTH
     "config/test_ser2net_import.py",
     "config/test_import_safety.py",
     "web/test_i18n.py",
