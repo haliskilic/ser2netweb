@@ -44,12 +44,15 @@ PORTABLE = [
     "ops/test_log_rotation.py",
     "ops/test_log_maintenance.py",
     "web/test_web_auth.py",
+    "web/test_web_helpers.py",        # web helpers with odd input: sessions, certificates, OIDC/LDAP, parsers
     "web/test_open_access.py",
     "web/test_form_validation.py",
     "web/test_form_uploads.py",    # form posts refuse file parts (400, not 500)
     "web/test_starlette_compat.py",  # body limits: Starlette's, or the stand-ins for one before 1.6
+    "web/test_body_limit_copy.py",   # ... the copy's rarer cases, each also against Starlette's own
     "packaging/test_dependency_internals.py",  # the undocumented parts of dependencies ser2netweb builds on
     "web/test_rest_api.py",
+    "web/test_rest_edges.py",         # REST mapping calls: non-object bodies, masked secrets, 413, failed saves
     "web/test_api_token_role.py",
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
@@ -102,6 +105,8 @@ PORTABLE = [
     "web/test_live_table.py",     # polled tables: 204 / counters only / whole table, off the loop
     "web/test_confirmations.py",  # disruptive actions ask first (only those)
     "web/test_settings_prg.py",   # Settings forms: redirect after a change, a refused one refilled
+    "web/test_settings_backups_tls.py",  # Settings: admin TLS, imports, backups when they change nothing
+    "web/test_settings_refusals.py",     # Settings forms whose save fails, limits and races under the lock
     "web/test_tls_selfsigned.py",
     "packaging/test_standalone.py",     # binary part needs a build; CI 'standalone' workflow runs it
     "packaging/test_standalone_unpacked.py",  # one-file build's unpacked dir: lock, refresh (no build)
@@ -130,6 +135,7 @@ PORTABLE = [
     "ops/test_audit_log.py",
     "web/test_sign_in_limits.py",  # request body limits, failed sign-in records, log caps
     "web/test_login_throttle.py",  # sign-in attempt limits (address, name), password work
+    "web/test_login_races.py",     # sign-in / sign-out / setup / two-factor races and failed saves
     "web/test_password_hashing.py",  # hash format and cost, older hashes, renewal at sign-in
     "ops/test_healthcheck.py",
     "config/test_upgrade_from_2_7.py",
@@ -207,6 +213,7 @@ PORTABLE = [
     "ops/test_fd_limits.py",
     "serial/test_tls_admission.py",
     "web/test_admin_limits.py",
+    "web/test_httpguard_unit.py",     # admin UI sockets, TLS context, 100-continue, drains, shutdown (in-process)
     "ops/test_event_loop.py",       # real-server part (600 idle sockets, proactor): Windows CI
     "cluster/test_cluster_peer_calls.py",
     "cluster/test_cluster_edges.py",  # cluster edges: streams, downloads, raw-key lessons, bounds, discovery start
