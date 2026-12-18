@@ -60,7 +60,10 @@ PORTABLE = [
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
+    "serial/test_console_model_fuzz.py",  # ... the model under seeded fuzz: round trip, junk, every refusal
+    "serial/test_console_engine_edges.py",  # ... the step engine's bounds, link errors, last looks, stops
     "serial/test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
+    "serial/test_console_xmodem_frames.py",  # ... every frame under seeded fuzz; the failures
     "serial/test_console_regex.py",  # the console's regexes in a killable worker process, time limits
     "serial/test_console_regex_worker.py",  # ... the worker's side in-process, start failures, workerproc
     "serial/test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
