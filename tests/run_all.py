@@ -155,6 +155,7 @@ PORTABLE = [
     "packaging/test_aur_package.py",      # the AUR package ser2netweb-bin: generator, PKGBUILD, aur.yml
     "packaging/test_snap_package.py",     # the snap: snapcraft.yaml, its service and hook, snap.yml
     "ops/test_single_instance.py",
+    "ops/test_cli_main.py",           # the command line in-process: options, --licenses, --update failures, services
     "ops/test_helper_service.py",     # the privileged helper's service: programs, socket, limits, CLI (Linux)
     "ops/test_helper_usb_edges.py",   # the helper's USB/IP lending vs a stand-in kernel that resists (Linux)
     "ops/test_notifications.py",
@@ -176,6 +177,9 @@ PORTABLE = [
     "mqtt/test_sparkplug_units.py",   # units without a device, offline twice, values held until DBIRTH
     "config/test_ser2net_import.py",
     "config/test_import_safety.py",
+    "config/test_ser2net_import_yaml.py",  # ser2net.yaml's YAML subset: round trips of random documents, errors
+    "config/test_ser2net_import_cases.py",  # classic ser2net import: rarer settings, seeded fuzz of damaged files
+    "config/test_importer_plans.py",       # import plans: CAN buses in files, classic merges, apply modes, preview
     "web/test_i18n.py",
     "config/test_mapping_ids.py",
     "serial/test_serial_url_ports.py",
