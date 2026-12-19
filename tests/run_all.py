@@ -366,6 +366,8 @@ SERIAL = [
     "can/test_can_history_load.py",    # vcan0 at a high rate: none missing, latency
     "can/test_can_client_package.py",  # the client's vcan bridge tests: frames on vcan0 both ways
     "history/test_history_perf.py",    # 24 bridges' throughput, history off vs on
+    "history/test_content_alerts.py",  # regex searches timed by CPU; the worker's no-answer limit
+    "history/test_content_alerts_e2e.py",  # ... the same on a running mapping; event loop lag
     "web/test_ui_layout.py",           # (with Playwright) a CAN burst's frames in the page in time
 ]
 
@@ -375,28 +377,26 @@ SERIAL = [
 # one that changed much.
 DURATIONS = {
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
-    "bootenv/test_bootenv_sim2.py": 133, "history/test_content_alerts.py": 88,
-    "bootenv/test_bootenv_resetq2.py": 79, "bootenv/test_bootenv_sim3.py": 73,
-    "history/test_history_bounds.py": 69, "history/test_history_replay.py": 67,
-    "web/test_admin_limits.py": 66, "history/test_history_nodes.py": 46,
-    "modbus/test_modbus_pulse_safe.py": 44, "history/test_history_archive.py": 43,
-    "can/test_can_record.py": 42, "config/test_backups_import.py": 42,
-    "updates/test_update_install.py": 39, "bootenv/test_bootenv_rest.py": 38,
-    "packaging/test_harness.py": 36, "modbus/test_modbus_mqtt_broker.py": 36,
-    "web/test_account_recovery.py": 34, "web/test_ui_markup.py": 34,
-    "config/test_config_reload.py": 32, "web/test_external_accounts.py": 31,
-    "history/test_history_perf.py": 31, "serial/test_serial_compat.py": 29,
+    "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
+    "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
+    "history/test_history_replay.py": 67, "web/test_admin_limits.py": 66,
+    "history/test_history_nodes.py": 46, "modbus/test_modbus_pulse_safe.py": 44,
+    "history/test_history_archive.py": 43, "can/test_can_record.py": 42,
+    "config/test_backups_import.py": 42, "updates/test_update_install.py": 39,
+    "bootenv/test_bootenv_rest.py": 38, "packaging/test_harness.py": 36,
+    "modbus/test_modbus_mqtt_broker.py": 36, "web/test_account_recovery.py": 34,
+    "web/test_ui_markup.py": 34, "config/test_config_reload.py": 32,
+    "web/test_external_accounts.py": 31, "serial/test_serial_compat.py": 29,
     "can/test_can_pythoncan.py": 29, "updates/test_fleet_tokens.py": 27,
     "web/test_session_revocation.py": 27, "config/test_change_history.py": 26,
     "web/test_route_access.py": 26, "serial/test_dead_peer.py": 25,
     "web/test_settings_prg.py": 25, "history/test_history_budget.py": 25,
     "web/test_api_tokens.py": 24, "serial/test_trace_files.py": 23,
     "web/test_ui_feedback.py": 23, "modbus/test_modbus_gateway.py": 23,
-    "can/test_can_client_package.py": 23, "modbus/test_modbus_unit_health.py": 22,
-    "updates/test_update_linux.py": 21, "web/test_login_throttle.py": 21,
-    "cluster/test_cluster.py": 21, "can/test_can_drivertest.py": 20,
-    "web/test_directory_login.py": 19, "can/test_can_lend.py": 19,
-    "can/test_can_history.py": 18, "can/test_can_scheduler.py": 18,
+    "modbus/test_modbus_unit_health.py": 22, "updates/test_update_linux.py": 21,
+    "web/test_login_throttle.py": 21, "cluster/test_cluster.py": 21,
+    "can/test_can_drivertest.py": 20, "web/test_directory_login.py": 19,
+    "can/test_can_lend.py": 19, "can/test_can_scheduler.py": 18,
     "modbus/test_modbus_point_reads.py": 18, "web/test_first_run_setup.py": 17,
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
     "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
