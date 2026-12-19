@@ -655,25 +655,56 @@ def _forged(first_no: int, text: bytes = b"FORGED RECORD") -> bytes:
     return S.build_block(bytes(raw), 1_000_000_000, 1_000_000_000, 1, first_no, 1)
 
 
+class _StoredZlib:
+    """zlib, with compress() keeping the bytes as they came (deflate's stored blocks, level
+    0): what zlib's level 1 does with bytes that don't compress, and zlib-ng's does not
+    (Python 3.15's Windows build: it codes them all the same, so no device's bytes stand
+    in a segment as they came there)."""
+
+    def __getattr__(self, name: str):
+        return getattr(zlib, name)
+
+    @staticmethod
+    def compress(data, level: int = -1) -> bytes:
+        return zlib.compress(data, 0)
+
+
+def _zlib_keeps_as_it_came() -> bool:
+    probe = _forged(1)
+    return probe in zlib.compress(os.urandom(8000) + probe + os.urandom(8000), 1)
+
+
 def _crash_with(f: str, crashed: str, middle, after: int = 0) -> tuple[bytes, str]:
     """A history whose second block holds random bytes, a forged block (middle(next_no):
     its bytes) and random bytes, then `after` blocks of one record each; copied while it
-    is written (no footer: what a crash leaves). (the forged bytes, the copy's segment)"""
-    st = HistoryStore(f, KEY, limit=10**8)
-    st.from_device(b"before")
-    st.flush().result(10)
-    (_seq, path), = S.list_segments(f)
-    with open(path, "rb") as fh:
-        data = fh.read()
-    done, _end, _why = S.scan_blocks(data, 0, S.parse_header(data).length)
-    forged = middle(done[-1].first_no + done[-1].nrec)
-    st.from_device(os.urandom(8000) + forged + os.urandom(8000))
-    st.flush().result(10)
-    for i in range(after):
-        st.from_device(b"after %d" % i)
+    is written (no footer: what a crash leaves). (the forged bytes, the copy's segment)
+    With a zlib that codes bytes which don't compress (zlib-ng), its blocks are written
+    as zlib writes them (_StoredZlib)."""
+    keeps = _zlib_keeps_as_it_came()
+    if not keeps:
+        S.zlib = _StoredZlib()  # type: ignore[assignment]
+    try:
+        st = HistoryStore(f, KEY, limit=10**8)
+        # (no clock watch: a step of the machine's wall clock - a time sync - would end the
+        # block and write a CLOCK record in one of its own, and the blocks would not be the
+        # ones these tests make)
+        st._look_at_clock = lambda: None  # type: ignore[method-assign]
+        st.from_device(b"before")
         st.flush().result(10)
-    shutil.copytree(f, crashed)
-    assert st.close(30)
+        (_seq, path), = S.list_segments(f)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        done, _end, _why = S.scan_blocks(data, 0, S.parse_header(data).length)
+        forged = middle(done[-1].first_no + done[-1].nrec)
+        st.from_device(os.urandom(8000) + forged + os.urandom(8000))
+        st.flush().result(10)
+        for i in range(after):
+            st.from_device(b"after %d" % i)
+            st.flush().result(10)
+        shutil.copytree(f, crashed)
+        assert st.close(30)
+    finally:
+        S.zlib = zlib
     (_seq, path), = S.list_segments(crashed)
     return forged, path
 
@@ -694,7 +725,9 @@ def test_forged_block_in_a_torn_tail():
             blocks, _end, _why = S.scan_blocks(data, 0, head.length)
             last = blocks[-1]
             at = data.find(forged, last.offset)
-            assert at > last.offset, "the forged bytes are stored as they came"
+            assert at > last.offset, ("the forged bytes are stored as they came, in the last "
+                                      "block", name, data.find(forged), len(data),
+                                      [(b.offset, b.end, b.first_no, b.nrec) for b in blocks])
             if name == "next":   # (its numbers go on from the block it is in)
                 assert S.check_block(forged, 0, 0)[0].first_no == last.first_no + last.nrec
             cut = at + len(forged) + 100   # (a power cut as the block was written)
