@@ -1,0 +1,370 @@
+"""config.json's store where files are not what it expects, and small readers of
+config.py whose odd inputs only a hand-edited file or a model built in code gives.
+
+Checked here (in-process, files in a temporary data directory):
+  * changed_on_disk(): a config.json that is no UTF-8 any more counts as changed (its
+    mtime), one that can't be reached (a folder without access, POSIX) as unknown (None);
+  * backups/: a "backup" that is a folder, a backup whose name is no real time, one that is
+    no JSON, a link to nothing (POSIX): listed, pruned, searched for an account and saved
+    next to without an exception, each with what can be told of it;
+  * who wrote the backups (authors.json): a file that holds no object, one that is a folder
+    (each save and deleting every backup log a WARNING and go on), the last note taken out;
+  * save(backup=False) over a config.json that is no JSON keeps it in backups/;
+  * remove_when_free() tries a refused removal again for REPLACE_WAIT_S, then raises;
+  * small readers: a big int for a float setting, values JSON can't write in messages, a
+    fleet / archive address with a port that is none, proxies in other digits, a valid
+    backup key, content rules, unit maps, TLS file messages, LDAP / OIDC names, the ports
+    of pools, CAN services and cluster discovery next to odd bind IPs.
+
+Run: python3 tests/config/test_config_store_edges.py
+"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
+
+from ser2netweb import config as C
+from ser2netweb.config import AppConfig, ConfigStore, MappingConfig
+
+POSIX = os.name == "posix"
+ROOT = POSIX and os.geteuid() == 0  # (root reads and writes past the permissions)
+
+
+class Store:
+    """A ConfigStore in a fresh data directory, with what it logs."""
+
+    def __init__(self):
+        self.dir = tempfile.mkdtemp(prefix="s2n_store_")
+        self.store = ConfigStore(os.path.join(self.dir, "config.json"))
+        self.logged: list[str] = []
+        self.store.log = self.logged.append
+
+    def write(self, name: str, data) -> str:
+        path = os.path.join(self.dir, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(data if isinstance(data, bytes) else data.encode("utf-8"))
+        return path
+
+    def close(self):
+        for root, dirs, _files in os.walk(self.dir):
+            for d in dirs:  # (a test may have taken the permissions away)
+                try:
+                    os.chmod(os.path.join(root, d), 0o700)
+                except OSError:
+                    pass
+        shutil.rmtree(self.dir, ignore_errors=True)
+        C.set_data_dir(None)
+
+
+def config_with(name="m", port=4001) -> AppConfig:
+    return AppConfig.from_dict({"mappings": [{"name": name, "serial": {"port": "/dev/ttyS1"},
+                                              "network": {"bind_ip": "127.0.0.1",
+                                                          "port": port}}]})
+
+
+def test_changed_on_disk_edges():
+    s = Store()
+    try:
+        s.store.save(config_with())
+        assert s.store.changed_on_disk() is None
+        time.sleep(0.01)
+        s.write("config.json", b"\xff\xfe not UTF-8 \x80")  # (a stat that differs)
+        st = os.stat(s.store.path)
+        os.utime(s.store.path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+        changed = s.store.changed_on_disk()
+        assert changed == os.stat(s.store.path).st_mtime, changed
+        if POSIX and not ROOT:
+            os.chmod(s.dir, 0)
+            try:
+                assert s.store.changed_on_disk() is None, "an unreachable file was 'changed'"
+            finally:
+                os.chmod(s.dir, 0o700)
+        else:
+            print("SKIP: an unreachable config.json (POSIX, not as root)")
+    finally:
+        s.close()
+    print("changed_on_disk: no UTF-8 -> its mtime; an unreachable folder -> unknown  OK")
+
+
+def test_odd_entries_in_backups():
+    s = Store()
+    try:
+        st = s.store
+        st.save(config_with(port=4001))
+        st.save(config_with(port=4002))
+        assert len(st.backup_names()) == 2
+        bdir = st.backup_dir
+        # a name that matches the backups' but is no time, a file that is no JSON, a folder
+        os.makedirs(os.path.join(bdir, "config-29991231T235959Z.json"))
+        s.write("backups/config-20261399T999999Z.json", "{not json")
+        s.write("backups/config-19991399T000000Z.json", "{}")  # (old, past the newest kept)
+        s.write("backups/config-19990101T000000Z-3.json", json.dumps(
+            {"users": [{"username": "gone", "role": "admin"}], "mappings": []}))
+        if POSIX:
+            os.symlink(os.path.join(bdir, "nowhere"),
+                       os.path.join(bdir, "config-20000101T000000Z.json"))
+        listed = {b["name"]: b for b in st.backups()}
+        folder = listed["config-29991231T235959Z.json"]
+        assert folder["mappings"] is None and folder["accounts"] == [], folder
+        bad_time = listed["config-20261399T999999Z.json"]
+        assert bad_time["mappings"] is None and bad_time["file_time"] == "", bad_time
+        assert bad_time["size"] == len("{not json")
+        if POSIX:
+            dangling = listed["config-20000101T000000Z.json"]
+            assert dangling["size"] == 0 and dangling["mappings"] is None, dangling
+        else:
+            print("SKIP: a backup that links to nothing (symbolic links: POSIX)")
+        # removing an account: the unreadable ones are left as they are, the others searched
+        assert st.remove_account("gone") == 1
+        with open(os.path.join(bdir, "config-19990101T000000Z-3.json"), encoding="utf-8") as fh:
+            assert json.load(fh)["users"] == []
+        # the newest "backup" is a folder: a save still writes config.json and keeps a backup
+        kept = st.save(config_with(port=4003))
+        assert kept is True and st.load().mappings[0].network.port == 4003
+        # pruning by age: a name that is no time is never pruned (nor counted as old)
+        gone = st.prune_backups(3600, time.time())
+        assert "config-20261399T999999Z.json" not in gone
+        assert "config-19991399T000000Z.json" not in gone
+        assert "config-19991399T000000Z.json" in st.backup_names()
+        assert "config-19990101T000000Z-3.json" in gone, gone
+        assert not any("WARNING" in line for line in s.logged), s.logged
+    finally:
+        s.close()
+    print("backups/: a folder, a name that is no time, no JSON, a link to nothing — listed, "
+          "searched, pruned, saved next to  OK")
+
+
+def test_authors_file_edges():
+    s = Store()
+    try:
+        st = s.store
+        st.save(config_with(port=4001), author={"user": "ann", "via": "web"})
+        first = st.backup_names()[0]
+        assert st.authors()[first]["user"] == "ann"
+        authors = os.path.join(st.backup_dir, C.AUTHORS_FILE)
+        # a file that holds no object: no author is known, and the next note replaces it
+        with open(authors, "w", encoding="utf-8") as fh:
+            fh.write("[1, 2]")
+        assert st.authors() == {}
+        st.save(config_with(port=4002), author={"user": "bob", "via": "api"})
+        assert [a["user"] for a in st.authors().values()] == ["bob"], st.authors()
+        # taking out the last note removes the file
+        assert st.remove_author("bob") == 1
+        assert not os.path.exists(authors)
+        # authors.json is a folder: saves still work, each logs that the note was not kept
+        os.makedirs(authors)
+        st.save(config_with(port=4003), author={"user": "cy", "via": "web"})
+        assert st.load().mappings[0].network.port == 4003
+        warned = [line for line in s.logged if "could not update who wrote" in line]
+        assert warned and C.AUTHORS_FILE in warned[0], s.logged
+        assert not [n for n in os.listdir(st.backup_dir) if n.endswith(".tmp")], \
+            "a temporary file was left behind"
+        # deleting every backup: the backups go, the folder in the way is said
+        n = len(st.backup_names())
+        assert st.delete_backups() == n and st.backup_names() == []
+        assert any("could not delete" in line and C.AUTHORS_FILE in line for line in s.logged), \
+            s.logged
+    finally:
+        s.close()
+    print("authors.json: no object, the last note out, a folder in its place (saves and "
+          "deleting backups go on, logged)  OK")
+
+
+def test_run_state_save_over_text_that_is_no_json():
+    s = Store()
+    try:
+        st = s.store
+        st.save(config_with())
+        broken = "{ this is no JSON"
+        s.write("config.json", broken)
+        newest = os.path.join(st.backup_dir, st.backup_names()[0])
+        with open(newest, "w", encoding="utf-8") as fh:
+            fh.write(broken)  # the newest backup is the file replaced, as after a start
+        before = set(st.backup_names())
+        assert st.save(config_with(), backup=False) is True
+        after = st.backup_names()
+        kept = [n for n in after if n in before]
+        assert len(after) == len(before) + 1 and len(kept) == len(before), (before, after)
+        with open(os.path.join(st.backup_dir, after[1]), encoding="utf-8") as fh:
+            assert fh.read() == broken, "the file that is no JSON was not kept"
+    finally:
+        s.close()
+    print("save(backup=False) over a config.json that is no JSON: kept as a backup  OK")
+
+
+def test_remove_when_free_retries_then_raises():
+    if not POSIX or ROOT:
+        print("SKIP: a removal the folder refuses (POSIX permissions, not as root)")
+        return
+    d = tempfile.mkdtemp(prefix="s2n_rm_")
+    path = os.path.join(d, "f")
+    with open(path, "w") as fh:
+        fh.write("x")
+    os.chmod(d, 0o500)
+    saved = C.REPLACE_WAIT_S
+    try:
+        C.REPLACE_WAIT_S = 0.3  # (as on Windows, where a reader holds it for a moment)
+        t0 = time.monotonic()
+        try:
+            C.remove_when_free(path)
+            raise AssertionError("a refused removal reported success")
+        except PermissionError:
+            pass
+        assert time.monotonic() - t0 >= 0.25, "it gave up without trying again"
+        assert os.path.exists(path)
+        C.REPLACE_WAIT_S = 0.0
+        try:
+            C.remove_when_free(path)
+            raise AssertionError("a refused removal reported success")
+        except PermissionError:
+            pass
+        C.remove_when_free(os.path.join(d, "never-there"))  # gone already: fine
+    finally:
+        C.REPLACE_WAIT_S = saved
+        os.chmod(d, 0o700)
+        shutil.rmtree(d, ignore_errors=True)
+    # a folder that is not there: nothing to make durable, no exception
+    C._fsync_dir(os.path.join(d, "gone"))
+    print("remove_when_free: tried again while refused, then PermissionError; a missing "
+          "file is fine  OK")
+
+
+def test_small_readers():
+    # a whole number too large for any float, for a float setting: refused by an edit
+    m = MappingConfig.from_dict({"name": "m", "serial": {"port": "/dev/ttyS1"},
+                                 "network": {"port_linger_s": 10 ** 400}})
+    note = next(n for n in m.input_notes if n.path == "network.port_linger_s")
+    assert note.kind == "invalid" and m.network.port_linger_s == 2.0, note
+    try:
+        m.validate_input()
+        raise AssertionError("an edit took 10**400 seconds")
+    except C.ConfigError as e:
+        assert "network.port_linger_s" in str(e) and "a finite number" in str(e), e
+    assert C.FieldNote("x.y", "unknown").text() == \
+        "x.y is not a setting of this version and is ignored"
+    # values JSON can't write still make a message
+    said = []
+    C.FleetSettings.from_dict({"nodes": [object()]}, said)
+    assert said and "<object object at" in said[0] and "is not an object" in said[0], said
+    # addresses: a port that is none, digits of another script
+    assert "is not an http:// or https:// address of a node" in \
+        C.fleet_url_problem("https://node:99999")
+    assert C.proxy_entry_problem("１０.0.0.1") is not None
+    assert C.proxy_entry_problem("10.0.0.0/8") is None
+    assert C.ArchiveSettings.from_dict(None).empty()
+    # a backup key that is one is kept (only its shape is checked here)
+    from ser2netweb.history.archive import crypto
+    secret = {"v": crypto.SECRET_VERSION, "kdf": "scrypt", "salt": "00" * crypto.SALT_LEN,
+              "log2_n": crypto.LOG2_N_RANGE[0], "r": crypto.R, "p": crypto.P,
+              "public": "11" * crypto.KEY_LEN, "auth": "22" * crypto.KEY_LEN}
+    said = []
+    assert C.ArchiveSettings.from_dict({"backup_secret": secret}, said).backup_secret == secret
+    assert said == [], said
+    # an archive folder whose path can't be resolved: refused, not an exception
+    why = C.archive_folder_refused("/srv/arch\x00ive", ["/srv"], "test")
+    assert why and "is not in the folders archive destinations may use" in why, why
+    # a content rule switched on by a model built in code with text
+    rule = C.ContentRule(name="r", pattern="x")
+    rule.enabled = "yes"
+    assert C.content_rule_problem(rule) == "enabled must be true or false"
+    # unit maps as stored: "2.0" is 2, "inf" / "x" / 1000 are left out
+    opts = C.MappingOptions()
+    opts.modbus_unit_map = {"2.0": 3, "inf": 4, "x": 5, "1e3": 6, 7.0: 8, " 9 ": 9, "2.5": 1}
+    assert C.modbus_unit_map(opts) == {2: 3, 7: 8, 9: 9}, C.modbus_unit_map(opts)
+    # TLS file errors as the UI says them
+    from ser2netweb.engine.tls import TlsFileError
+    assert C.tls_file_message(TlsFileError("no_cert", "x")) == \
+        "Enable TLS requires both a certificate and a key."
+    assert C.tls_file_message(TlsFileError("odd", "the log's text")) == "the log's text"
+    # ids derived for what has none; a document that is no object has nothing to fill
+    doc = {"mappings": [{"name": "a"}, {"name": "a"}, {"id": "keep", "name": "b"}]}
+    assert C.fill_missing_ids(doc) is True
+    ids = [m["id"] for m in doc["mappings"]]
+    assert ids[2] == "keep" and len(set(ids)) == 3, ids
+    again = {"mappings": [{"name": "a"}, {"name": "a"}, {"id": "keep", "name": "b"}]}
+    C.fill_missing_ids(again)
+    assert [m["id"] for m in again["mappings"]] == ids, "a reading derived other ids"
+    assert C.fill_missing_ids(["not", "an", "object"]) is False
+    # a stored time that is true is no time
+    cfg = AppConfig.from_dict({"users": [{"username": "a", "password_hash": "x"}],
+                               "personal_tokens": [{"sha256": "ab" * 32, "user": "a",
+                                                    "name": "t", "role": "viewer",
+                                                    "created": True, "expires": "never"}]})
+    t = cfg.personal_tokens[0]
+    assert (t.created, t.expires) == (0.0, 0.0), (t.created, t.expires)
+    print("small readers: 10**400 for a float, values JSON can't write, odd addresses, a "
+          "backup key, archive folders, content rules, unit maps, TLS messages, times  OK")
+
+
+def test_external_names_and_key_reuse():
+    cfg = AppConfig()
+    for bad in ("", "(no login)", "api-token:x", "a‮b"):
+        try:
+            cfg.upsert_external_user(bad, "viewer", "ldap")
+            raise AssertionError(f"{bad!r} became an account")
+        except C.AccountNameError as e:
+            assert str(e), bad
+    assert cfg.users == []
+    u = cfg.upsert_external_user("DOMAIN\\ann", "operator", "ldap")
+    assert u.username == "DOMAIN\\ann" and u.source == "ldap" and u.role == "operator"
+    # a mapping's TLS key next to the admin UI's: missing files are not "the same file"
+    d = tempfile.mkdtemp(prefix="s2n_tls_")
+    try:
+        cfg.admin_ui.tls_cert = os.path.join(d, "admin-cert.pem")
+        cfg.admin_ui.tls_key = os.path.join(d, "admin-key.pem")
+        m = MappingConfig.from_dict({"name": "t", "serial": {"port": "/dev/ttyS1"},
+                                     "network": {"tls": True,
+                                                 "tls_cert": os.path.join(d, "c.pem"),
+                                                 "tls_key": os.path.join(d, "k.pem")}})
+        assert cfg.admin_key_reuse(m) == ""
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("LDAP/OIDC names that can't be accounts; a TLS key compared with missing files  OK")
+
+
+def test_ports_next_to_odd_addresses():
+    cfg = AppConfig.from_dict({"pools": [{"name": "p", "port": 6000}]})
+    udp = MappingConfig.from_dict({"name": "u", "serial": {"port": "/dev/ttyS1"},
+                                   "network": {"mode": "udp", "port": 6000}})
+    client = MappingConfig.from_dict({"name": "c", "serial": {"port": "/dev/ttyS2"},
+                                      "network": {"mode": "client", "remote_host": "h",
+                                                  "remote_port": 1}})
+    assert cfg.pool_port_conflict(udp) == "" and cfg.pool_port_conflict(client) == ""
+    assert cfg.can_port_conflict(client) == ""
+    # the cluster's discovery port as a model built in code may hold: nothing compared
+    cfg.cluster = C.ClusterSettings(enabled=True, key="k", discovery=True,
+                                    discovery_port="many")
+    assert cfg.own_port_conflict(udp) == ""
+    assert cfg._can_clashes() == []
+    # a pool on a bind IP that is no address: compared as text only
+    pool_a = C.PortPool(name="a", bind_ip="not-ip", port=6100)
+    assert C._listens_wider("not-ip", "127.0.0.1") is False
+    assert C._ip_overlaps("not-ip", "0.0.0.0") is False and C._ip_overlaps("x", "x") is True
+    member = MappingConfig.from_dict({"name": "m", "serial": {"port": "/dev/ttyS3"},
+                                      "network": {"bind_ip": "127.0.0.1", "port": 4001,
+                                                  "pool": "a"}})
+    cfg2 = AppConfig(pools=[pool_a], mappings=[member])
+    assert cfg2.pool_exposures() == [], cfg2.pool_exposures()
+    print("ports: pools vs UDP / connect-out, discovery port that is none, odd bind IPs  OK")
+
+
+def main():
+    test_changed_on_disk_edges()
+    test_odd_entries_in_backups()
+    test_authors_file_edges()
+    test_run_state_save_over_text_that_is_no_json()
+    test_remove_when_free_retries_then_raises()
+    test_small_readers()
+    test_external_names_and_key_reuse()
+    test_ports_next_to_odd_addresses()
+    print("\nPASS: config.json's store at its edges; small readers of config.py")
+
+
+if __name__ == "__main__":
+    main()
