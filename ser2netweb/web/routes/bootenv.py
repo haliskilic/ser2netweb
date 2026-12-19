@@ -475,6 +475,11 @@ class BootenvCalls:
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
+        # (?wait= checked before the job starts, as every other job's call does: a request
+        # refused for it starts nothing)
+        wait = _wait_s(request)
+        if isinstance(wait, Response):
+            return wait
         q = request.query_params
         try:
             reset = bool_field(q.get("reset"))

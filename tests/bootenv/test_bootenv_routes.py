@@ -1025,6 +1025,14 @@ def test_jobs_on_a_silent_device():
             # (the pages' session first: a job runs while the event loop does)
             st, out = ui_op.call("GET", "/bootenv/jobs")
             assert st == 200 and out == {"jobs": []}, out
+            # a pull whose ?wait= is refused starts no job (3.7.2: it started one, then
+            # answered 400), in each of its forms
+            for c, method, path in ((op, "POST", f"/mappings/{R}/bootenv/pull?wait=999"),
+                                    (op, "GET", f"/mappings/{R}/bootenv?wait=abc"),
+                                    (ui_op, "POST", f"/mappings/{R}/bootenv/pull?wait=-1")):
+                st, out = c.call(method, path)
+                check(st, out, 400, "validation", "wait must be 0 to")
+                assert a.state.bootenv.listing(R) == [], (path, a.state.bootenv.listing(R))
             # factory with nothing on top: the job's title says so; a second job is
             # refused while it holds the port (409 busy, naming it)
             st, out = admin.call("POST", f"/mappings/{R}/bootenv/factory")
