@@ -138,6 +138,8 @@ def test_status_handles():
             assert info.state == "error-active" and info.settings.bitrate == 500_000, info
             assert "canOpenChannel" in info.detail["status_handle_error"], info.detail
             assert "canERR_NOHANDLES" in info.detail["status_handle_error"], info.detail
+            # (this very poll read through the write handle: it says so)
+            assert info.detail["status_from"] == "write-handle", info.detail
             # from then on (every thread) through python-can's write handle
             for info in (in_thread(b.link_info), b.link_info()):
                 assert info.state == "error-active", info
