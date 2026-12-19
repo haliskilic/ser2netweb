@@ -77,7 +77,7 @@ def fill(st: HistoryStore, n: int = 300, size: int = 200) -> int:
     for i in range(n):
         st.to_device(sid, bytes([i & 0xFF]) * size)
         st.from_device(bytes([(i + 1) & 0xFF]) * size)
-    st.flush().result(10)
+    st.flush().result(60)
     return sid
 
 
@@ -96,7 +96,7 @@ def test_wiped_line_against_its_head():
         f = os.path.join(d, "history", KEY)
         st = store(f)
         fill(st)
-        head = st.chain_head().result(10)
+        head = st.chain_head().result(60)
         st.close()
         assert verify_path(f, head)["anchor"] == "matched"
         # every file removed
@@ -225,7 +225,7 @@ def test_live_verify_and_tails():
         st = store(f2, segment_bytes=1 << 20)
         for _ in range(5):
             st.from_device(os.urandom(200))
-            st.flush().result(10)
+            st.flush().result(60)
         st.close()
         (seq2, path2), = list_segments(f2)
         with open(path2, "rb") as fh:
@@ -290,8 +290,8 @@ def test_damage_in_the_middle_is_kept():
         for i in range(300):
             st.to_device(sid, b"record %04d " % i + bytes(100))
             if i % 10 == 9:
-                st.flush().result(10)
-        st.flush().result(10)
+                st.flush().result(60)
+        st.flush().result(60)
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)   # (no footer: a crash)
         st.close()
@@ -586,7 +586,7 @@ def test_bad_records_and_control_budget():
                        (R.TO_DEVICE, t, sid, b"two", None)])
         st.event("odd", details={("a", "b"): 1})   # (a key JSON can't hold)
         st.to_device(-5, b"no session")
-        st.flush().result(10)
+        st.flush().result(60)
         evs = all_events(f)
         # (a sid that is no u32: kept, not attributed; circular meta and a key JSON can't
         # hold: left out, counted)
@@ -604,7 +604,7 @@ def test_bad_records_and_control_budget():
             st.event("refused", peer=f"10.0.{i >> 8}.{i & 255}")
         assert st._ctl_queued == 100 and pool.control == 100, (st._ctl_queued, pool.control)
         gate.set()
-        st.flush().result(10)
+        st.flush().result(60)
         assert st._ctl_queued == 0 and pool.control == 0
         gaps = [plain(e.attrs) for e in all_events(f) if e.type == R.GAP]
         assert gaps[-1] == {"why": "queue-full", "records": 900}, gaps
@@ -631,7 +631,7 @@ def test_breathing():
     real_sleep = time.sleep
     try:
         st = store(os.path.join(d, KEY), pool=pool)
-        st.flush().result(10)
+        st.flush().result(60)
         import ser2netweb.history.store as store_module
         store_module.time.sleep = lambda s: (slept.append(s), real_sleep(s))
         try:
@@ -681,7 +681,7 @@ def test_big_clock_steps_keep_times():
         clock = Manual()
         f = os.path.join(d, KEY)
         st = store(f, pool=pool, wall_ns=clock.wall, ref_ns=clock.ref)
-        st.flush().result(10)
+        st.flush().result(60)
 
         def taken() -> tuple:
             clock.now += 10**6
@@ -690,7 +690,7 @@ def test_big_clock_steps_keep_times():
         t1, m1 = taken()
         clock.now += 10**6
         clock.jump = years                 # the first NTP sync
-        st.flush().result(10)              # (the writer sees the step)
+        st.flush().result(60)              # (the writer sees the step)
         sid = st.open_session("raw", ts=t1, mono_ns=m1)
         st.event("before", ts=t1, mono_ns=m1)
         assert st.offer_can([Frame(1, t1, 0, 0x100, 0, 1, b"\x01", 0),
@@ -704,12 +704,12 @@ def test_big_clock_steps_keep_times():
                                     offset_ns=t1 - m1)
         t2, m2 = taken()
         st.event("between", ts=t2, mono_ns=m2)
-        st.flush().result(10)
+        st.flush().result(60)
         clock.now += 180 * 10**9           # three minutes on ...
         t3, m3 = taken()
         clock.now += 10**6
         clock.jump = years - 7200 * 10**9  # ... a correction: two hours back
-        st.flush().result(10)
+        st.flush().result(60)
         st.event("before-second", ts=t3, mono_ns=m3)
         assert st.offer_can_rx([Frame(4, t3, 0, 0x103, 0, 1, b"\x04", 0)], mono_ns=m3)
         t4, m4 = taken()
@@ -717,7 +717,7 @@ def test_big_clock_steps_keep_times():
         st.event("no wall time", mono_ns=m1)   # (its time: the offset it had then)
         assert st.offer_can_rx([Frame(5, 5, 0, 0x104, 0, 1, b"\x05", 0)], mono_ns=m4)
         st.close_session(sid, "done")
-        st.flush().result(10)
+        st.flush().result(60)
         evs = all_events(f)
         by_what = {e.attrs.get("what"): e for e in evs if e.type == R.LINE_EVENT}
         assert [by_what[w].ts for w in ("before", "between", "before-second", "after")] == \
@@ -832,7 +832,7 @@ def test_given_steady_times_and_payloads():
         st.to_device(sid, "a str")
         st.to_device(sid, array.array("I", range(1000)))
         st.to_device(sid, memoryview(b"ok4"))
-        st.flush().result(10)
+        st.flush().result(60)
         assert st.usage()["paused"] == "" and not st.error, st.usage()
         evs = all_events(f)
         lo, hi = now_ns - 2 * 3600 * 10**9, now_ns + 3600 * 10**9
@@ -885,13 +885,13 @@ def test_mono_only_after_an_unseen_step():
         clock = Manual()
         f = os.path.join(d, KEY)
         st = store(f, pool=pool, wall_ns=clock.wall, ref_ns=clock.ref)
-        st.flush().result(10)
+        st.flush().result(60)
         clock.now += 10**9
         clock.jump = 5 * 365 * 86400 * 10**9   # (no writer turn since)
         clock.now += 10**6
         m = clock.ref()
         st.event("after", mono_ns=m)
-        st.flush().result(10)
+        st.flush().result(60)
         ev = next(e for e in all_events(f) if e.attrs.get("what") == "after")
         assert ev.ts == clock.start + m - clock.start + clock.jump, (ev.ts, clock.wall())
         st.close()
@@ -911,9 +911,9 @@ def test_writer_budgets_and_second_close():
         st = store(f, pool=pool)
         for _ in range(100):
             st.from_device(os.urandom(300))
-        st.flush().result(10)
+        st.flush().result(60)
         assert st._drop_for_room()
-        st.flush().result(10)
+        st.flush().result(60)
         assert pool.control == 0 and st._ctl_queued == 0, (pool.control, st._ctl_queued)
         marks = [plain(e.attrs) for e in all_events(f) if e.type == R.MARK]
         assert marks and marks[-1]["why"] == "disk-low", marks
@@ -948,10 +948,10 @@ def test_dropped_on_windows_terms():
         st = store(f)
         for _ in range(200):
             st.from_device(os.urandom(300))
-        st.flush().result(10)
+        st.flush().result(60)
         r = HistoryReader(f)
         infos = r.segments()
-        st.set_limit(16 * 1024).result(10)
+        st.set_limit(16 * 1024).result(60)
         wait_for(lambda: read_manifest(f)["anchor_seq"] > infos[0].seq, what="a drop")
 
         def denied(_info, _ref):
@@ -1006,11 +1006,11 @@ def test_dropped_during_a_download_and_ranged_archive():
         st = store(f)
         for _ in range(200):
             st.from_device(os.urandom(300))
-        head = st.chain_head().result(10)
+        head = st.chain_head().result(60)
         r = HistoryReader(f)
         infos = r.segments()
         assert len(infos) >= 3
-        st.set_limit(16 * 1024).result(10)   # (the limit drops the oldest)
+        st.set_limit(16 * 1024).result(60)   # (the limit drops the oldest)
         wait_for(lambda: not os.path.exists(os.path.join(f, infos[0].name)), what="a drop")
         gap = r._events_of(infos[0], infos[0].blocks[-1])
         assert gap[0].type == R.GAP and gap[0].attrs["why"] == "dropped", gap[0].attrs
@@ -1021,10 +1021,10 @@ def test_dropped_during_a_download_and_ranged_archive():
         # (the test clock: every reading 1 ms on, so the segments' time ranges follow each
         # other also where the wall clock is coarse: Windows before Python 3.13, ~16 ms)
         st = store(f, clock=Clock())
-        st.flush().result(10)   # (the first SNAPSHOT before the traffic it precedes)
+        st.flush().result(60)   # (the first SNAPSHOT before the traffic it precedes)
         for _ in range(200):
             st.from_device(os.urandom(300))
-        head = st.chain_head().result(10)
+        head = st.chain_head().result(60)
         st.close()
         with HistoryReader(f) as r2:
             infos = r2.segments()

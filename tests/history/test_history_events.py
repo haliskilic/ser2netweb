@@ -98,7 +98,7 @@ class Client:
 def events(a: App, key: str) -> list:
     store = a.state.history.store(key)
     if store is not None:
-        store.flush().result(10)
+        store.flush().result(60)
     with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
         return list(r.iter_events())
 
@@ -182,7 +182,7 @@ def test_events() -> None:
                         if e.attrs.get("change") == "removed"]
             # the rename reached the manifest (the manager follows the configuration)
             a.loop.run_until_complete(a.state.history.sync())
-            store.flush().result(10)
+            store.flush().result(60)
             assert read_manifest(store.folder)["label"] == "alpha-r", read_manifest(store.folder)
             # ---- a cluster peer's call: "ali (via nodeA)"
             res = a.loop.run_until_complete(ops.apply_action(

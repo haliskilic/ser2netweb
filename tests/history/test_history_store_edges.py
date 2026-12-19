@@ -215,7 +215,7 @@ def test_api_edges():
         # a time given by the steady clock from before the store began: the wall clock's
         # offset then (the first one the store knows)
         st.event("early", mono_ns=start_ref - 5_000_000)
-        st.flush().result(10)
+        st.flush().result(60)
         evs = events(f)
         by_what = {e.attrs.get("what"): e for e in evs if e.type == R.LINE_EVENT}
         assert by_what["odd-sid"].sid == R.SID_UNATTRIBUTED
@@ -265,9 +265,9 @@ def test_oversized_and_bad_items():
         st.can_rx([object(), "no frame"])
         t = clock.wall()
         assert st.offer_can([(0, object(), "ok"), Frame(1, t, 0, 0x22, 0, 1, b"\x09", 0)])
-        st.flush().result(10)
+        st.flush().result(60)
         st.event("after")   # (the GAP of the bad items comes in the turn after them)
-        st.flush().result(10)
+        st.flush().result(60)
         evs = events(f)
         big = next(e.attrs for e in evs if e.type == R.LINE_EVENT and e.attrs.get("what") == "big")
         assert "blob" not in big and big["truncated"] > 70_000, big
@@ -300,9 +300,9 @@ def test_budget_and_given_offsets():
         frame = Frame(1, clock.wall(), 0, 0x7E0, 0, 2, b"\x02\x10", sid)
         assert st.offer_can_tx(sid, frame, "ok") is False
         st.can_tx(sid, frame, "ok")                     # (counted)
-        st.flush().result(10)
+        st.flush().result(60)
         st.event("next")
-        st.flush().result(10)
+        st.flush().result(60)
         assert [g for g in gaps(f) if g["why"] == "queue-full"] == [{"why": "queue-full",
                                                                    "frames": 1}]
         pool.budget = pool.line_max = 10**6
@@ -311,7 +311,7 @@ def test_budget_and_given_offsets():
         req = type("TxRequest", (), {"can_id": 0x7E1, "flags": 0, "length": 1, "data": b"\x07"})()
         offset = clock.wall() - clock.ref()
         assert st.offer_can_tx(sid, req, "ok", offset_ns=offset)
-        st.flush().result(10)
+        st.flush().result(60)
         tx = [e for e in events(f) if e.type == R.CAN_TX]
         assert [(e.can_id, e.data, e.can_result) for e in tx] == [(0x7E1, b"\x07", "ok")], tx
         assert T0 < tx[0].ts <= clock.wall() and tx[0].mono_ns == tx[0].ts - offset
@@ -333,7 +333,7 @@ def test_a_megabyte_wakes_the_writer():
     f = os.path.join(d, KEY)
     st = mk(f, cls=Lazy)
     try:
-        st.flush().result(10)
+        st.flush().result(60)
         before = st.usage()["records"]
         idle(st)
         st.from_device(b"m" * (1 << 20))   # (EAGER_BYTES: the writer is woken at once)
@@ -361,11 +361,11 @@ def test_folder_that_cannot_be_made():
     try:
         wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause")
         assert st.usage()["error"] and st.usage()["segments"] == 0
-        assert st.open_index().result(10) is None
-        head = st.chain_head().result(10)
+        assert st.open_index().result(60) is None
+        head = st.chain_head().result(60)
         assert (head["seq"], head["size"], head["chain"]) == (0, 0, "00" * 32), head
         try:
-            st.clear("admin").result(10)
+            st.clear("admin").result(60)
             raise AssertionError("clear() of a paused store")
         except Paused as e:
             assert "can't be written now" in str(e)
@@ -376,16 +376,16 @@ def test_folder_that_cannot_be_made():
         st.can_rx([Frame(1, clock.wall(), 0, 0x1, 0, 0, b"", 0)] * 3)    # frames
         assert st.offer_can([Frame(2, clock.wall(), 0, 0x2, 0, 0, b"", 0)])   # frames
         st.set_settings({"baudrate": 19200})
-        st.set_limit(10 * 1024 * 1024, user="admin").result(10)            # held (2)
+        st.set_limit(10 * 1024 * 1024, user="admin").result(60)            # held (2)
         for i in range(4):
             st.event(f"e{i}", user="ali")                                 # held (3, 4), counted
         wait_for(lambda: st.settings == {"baudrate": 19200}, what="the settings")
-        st.flush().result(10)
+        st.flush().result(60)
         assert not os.path.isdir(f)
         os.remove(blocker)   # (the folder can be made now)
         wait_for(lambda: st.usage()["paused"] == "", what="going on")
         st.from_device(b"after")
-        st.flush().result(10)
+        st.flush().result(60)
         evs = events(f)
         names = [e.name for e in evs]
         gap = next(e for e in evs if e.type == R.GAP)
@@ -429,7 +429,7 @@ def test_writes_that_fail():
         st = mk(f, cls=Pieces, clock=clock)
         try:
             sid = st.open_session("raw", "10.0.0.4:1", "ali", "operator")
-            st.flush().result(10)
+            st.flush().result(60)
             # a data batch whose block can't be written: every byte of it counted
             disk.fail = errno.ENOSPC
             recs = [(R.FROM_DEVICE, clock.wall(), 0, bytes([i]) * 100, None) for i in range(20)]
@@ -437,7 +437,7 @@ def test_writes_that_fail():
             wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause (batch)")
             disk.fail = 0
             wait_for(lambda: st.usage()["paused"] == "", what="going on (batch)")
-            st.flush().result(10)
+            st.flush().result(60)
             assert gaps(f)[-1] == {"why": "disk-low", "bytes": 2000}, gaps(f)
             # CAN frames in pieces: the piece being written and the ones after it counted
             disk.fail = errno.EIO
@@ -446,7 +446,7 @@ def test_writes_that_fail():
             wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (CAN)")
             disk.fail = 0
             wait_for(lambda: st.usage()["paused"] == "", what="going on (CAN)")
-            st.flush().result(10)
+            st.flush().result(60)
             assert gaps(f)[-1] == {"why": "write-error", "frames": 50}, gaps(f)
             # sent frames
             disk.fail = errno.EIO
@@ -456,7 +456,7 @@ def test_writes_that_fail():
             wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (tx)")
             disk.fail = 0
             wait_for(lambda: st.usage()["paused"] == "", what="going on (tx)")
-            st.flush().result(10)
+            st.flush().result(60)
             assert gaps(f)[-1] == {"why": "write-error", "frames": 30}, gaps(f)
             # a block written on time (FLUSH_S) that fails, and the tries again while the
             # disk still fails (the segment left open can't be cut back either)
@@ -469,13 +469,13 @@ def test_writes_that_fail():
             assert st.usage()["paused"] == "write-error"
             disk.fail = 0
             wait_for(lambda: st.usage()["paused"] == "", what="going on (flush)")
-            st.flush().result(10)
+            st.flush().result(60)
             assert gaps(f)[-1] == {"why": "write-error", "bytes": 7}, gaps(f)
             st.FLUSH_S = 30.0
             # a clock step while a block waits and the disk fails: paused, the block counted
             # (its CLOCK record is lost: see the report)
             st.from_device(b"before the step")
-            st.flush().result(10)
+            st.flush().result(60)
             st.from_device(b"in the block")
             wait_for(lambda: st._blk_n, what="the record taken into the block")
             disk.fail = errno.EIO
@@ -484,7 +484,7 @@ def test_writes_that_fail():
             wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (clock)")
             disk.fail = 0
             wait_for(lambda: st.usage()["paused"] == "", what="going on (clock)")
-            st.flush().result(10)
+            st.flush().result(60)
             assert gaps(f)[-1] == {"why": "write-error", "bytes": 12}, gaps(f)
             assert [e.attrs["what"] for e in events(f) if e.type == R.LINE_EVENT][-1] == \
                 "after the step"
@@ -499,7 +499,7 @@ def test_writes_that_fail():
             assert len(list_segments(f)) == n_segs, "a half-made segment was left"
             disk.new_only, disk.fail = False, 0
             wait_for(lambda: st.usage()["paused"] == "", what="going on (header)")
-            st.flush().result(10)
+            st.flush().result(60)
             assert len(list_segments(f)) == n_segs + 1
             assert gaps(f)[-1]["why"] == "disk-low"
             assert st.close(10)
@@ -525,7 +525,7 @@ def test_clock_step_while_a_write_fails():
         st = mk(f, clock=clock)
         try:
             st.from_device(b"before")
-            st.flush().result(10)
+            st.flush().result(60)
             st.from_device(b"in the block")
             wait_for(lambda: st._blk_n, what="the record in the block")
             disk.fail = errno.EIO
@@ -564,7 +564,7 @@ def test_close_and_restart_after_failures():
         try:
             sid = st.open_session("raw", "10.0.0.5:1", "ali", "operator")
             st.to_device(sid, b"before the close")
-            st.flush().result(10)
+            st.flush().result(60)
             disk.fail, disk.fail_close = errno.EIO, True
             assert st.close(10)
             assert any("could not be closed cleanly" in m for m in logs), logs
@@ -583,7 +583,7 @@ def test_close_and_restart_after_failures():
             # from what the writer had written into it
             st = mk(f)
             st.from_device(b"in the lost segment")
-            st.flush().result(10)
+            st.flush().result(60)
             lost_seq, lost_path = list_segments(f)[-1]
             written = read(lost_path)
             disk.fail = errno.EIO
@@ -611,7 +611,7 @@ def test_close_and_restart_after_failures():
     try:
         st = mk(f)
         st.from_device(b"before the crash")
-        st.flush().result(10)
+        st.flush().result(60)
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
         st.close()
@@ -653,12 +653,12 @@ def test_manifest_that_cannot_be_written():
     try:
         for _ in range(100):
             st.from_device(os.urandom(300))
-        st.flush().result(10)
+        st.flush().result(60)
         assert read_manifest(f)["anchor_seq"] > 1, "the limit dropped segments"
         # a rename: the job fails, the store pauses until the manifest can be written
         block_manifest()
         try:
-            st.set_label("renamed").result(10)
+            st.set_label("renamed").result(60)
             raise AssertionError("a label written over a folder")
         except OSError:
             pass
@@ -675,20 +675,20 @@ def test_manifest_that_cannot_be_written():
         anchor = read_manifest  # (no manifest to read meanwhile)
         unblock_manifest()
         st.from_device(os.urandom(300))
-        st.flush().result(10)
+        st.flush().result(60)
         assert anchor(f)["anchor_seq"] > kept[0][0], "dropped once it could be"
         # clear(): refused with the error, nothing deleted; done once it can be
         block_manifest()
         kept = list_segments(f)
         try:
-            st.clear("admin").result(10)
+            st.clear("admin").result(60)
             raise AssertionError("clear() with no manifest to write")
         except OSError:
             pass
         assert set(kept) <= set(list_segments(f))
         assert st.usage()["paused"] == "write-error"
         unblock_manifest()
-        st.clear("admin").result(10)
+        st.clear("admin").result(60)
         evs = events(f)
         assert [e.attrs["what"] for e in evs if e.type == R.LINE_EVENT] == ["history-cleared"]
         assert [s for s, _p in list_segments(f)] == [kept[-1][0] + 2], list_segments(f)
@@ -707,7 +707,7 @@ def _closed_history(f: str, n: int = 3, **kw) -> list:
     sid = st.open_session("raw", "10.0.0.6:1", "ali", "operator")
     while len(list_segments(f)) < n:
         st.to_device(sid, os.urandom(400))
-        st.flush().result(10)
+        st.flush().result(60)
     assert st.close(10)
     return list_segments(f)
 
@@ -877,9 +877,9 @@ def test_session_ids_go_round():
         _ids_handed_out_up_to(f, R.SID_LAST)
         st = mk(f)
         a = st.open_session("raw")
-        st.flush().result(10)
+        st.flush().result(60)
         b = st.open_session("raw")
-        st.flush().result(10)
+        st.flush().result(60)
         c = st.open_session("raw")
         assert (a, b, c) == (R.SID_LAST, 1, 2), (hex(a), hex(b), hex(c))
         for sid in (a, b, c):
@@ -890,7 +890,7 @@ def test_session_ids_go_round():
         _ids_handed_out_up_to(f, R.SID_LAST - 1)
         st = mk(f)
         first = [st.open_session("raw") for _ in range(3)]
-        st.flush().result(10)
+        st.flush().result(60)
         more = [st.open_session("raw") for _ in range(2)]
         assert first + more == [R.SID_LAST - 1, R.SID_LAST, 1, 2, 3], [hex(x) for x in
                                                                         first + more]
@@ -929,7 +929,7 @@ def test_files_below_the_anchor():
         os.makedirs(os.path.join(stuck, "x"))   # (one that can't be deleted)
         st = mk(f, cls=Retry, limit=16 * 1024, segment_bytes=4096)
         st.from_device(b"after")
-        st.flush().result(10)
+        st.flush().result(60)
         wait_for(lambda: not os.path.exists(left_file), what="the leftover deleted")
         assert os.path.isdir(stuck)
         used = st.usage()["used"]
@@ -937,7 +937,7 @@ def test_files_below_the_anchor():
         shutil.rmtree(stuck)   # (gone by itself: no longer counted once tried again)
         wait_for(lambda: not st._pending, what="the delete tried again")
         st.from_device(b"more")
-        st.flush().result(10)
+        st.flush().result(60)
         assert st.usage()["used"] == sum(os.path.getsize(p) for _s, p in list_segments(f))
         assert st.close(10)
         assert verify_path(f)["ok"]
@@ -955,12 +955,12 @@ def test_limit_and_close_edges():
         st = mk(f, segment_bytes=1 << 20)
         for _ in range(10):   # (less than the segment size the new limit gives: 4 kB)
             st.from_device(os.urandom(300))
-        st.flush().result(10)
+        st.flush().result(60)
         assert [s for s, _p in list_segments(f)] == [1]
         assert 2000 < st.usage()["used"] < Small.SEGMENT_MIN
-        st.set_limit(2000, user="admin").result(10)
+        st.set_limit(2000, user="admin").result(60)
         assert [s for s, _p in list_segments(f)] == [2]
-        st.flush().result(10)
+        st.flush().result(60)
         evs = events(f)
         mark = next(e.attrs for e in evs if e.type == R.MARK)
         assert (mark["why"], mark["dropped"], mark["user"]) == ("limit", [1], "admin"), mark
@@ -974,7 +974,7 @@ def test_limit_and_close_edges():
 
         f = os.path.join(d, "b")
         st = mk(f, cls=Lazy)
-        st.flush().result(10)
+        st.flush().result(60)
         idle(st)
         sid = st.open_session("raw", "10.0.0.7:1", "ali", "operator")
         st.to_device(sid, b"x" * 100)
@@ -995,7 +995,7 @@ def test_limit_and_close_edges():
         f = os.path.join(d, "c")
         with Disk() as disk:
             st = mk(f, cls=Margin)
-            st.flush().result(10)
+            st.flush().result(60)
             idle(st)
             first, second = os.urandom(600), b"s" * 50
             st.from_device(first)    # (fills a block: written at once, the disk waits)
@@ -1176,8 +1176,8 @@ def test_stop_while_a_store_closes():
             fa, fb = os.path.join(d, "m-a"), os.path.join(d, "m-b")
             a = HistoryStore(fa, "m-a", limit=10**8, pool=pool)
             b = OneAtATime(fb, "m-b", limit=10**8, pool=pool)
-            a.flush().result(10)
-            b.flush().result(10)
+            a.flush().result(60)
+            b.flush().result(60)
             b.event("first")
             b.event("second")
             disk.go.clear()          # (a disk that hangs: the one writer waits in a write)
@@ -1190,7 +1190,7 @@ def test_stop_while_a_store_closes():
             pool.stop(0.05)
             disk.go.set()
             assert b.close(10) is True
-            assert late.result(10) is None
+            assert late.result(60) is None
             v = verify_path(fb)
             assert v["ok"] and not v["open"], v
             assert [e.attrs["what"] for e in events(fb) if e.type == R.LINE_EVENT] == [

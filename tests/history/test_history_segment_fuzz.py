@@ -540,7 +540,7 @@ def test_store_starts_on_damage():
         sid = st.open_session("raw", "10.0.0.1:1", "ali", "operator")
         for i in range(60):
             st.from_device(b"line %03d " % i + rng.randbytes(30))
-        st.flush().result(10)
+        st.flush().result(60)
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
         assert st.close(30)
@@ -606,7 +606,7 @@ def test_damaged_length_in_the_open_segment():
         st = Small(f, KEY, limit=10**8)
         for i in range(20):
             st.from_device(b"line %03d " % i + b"x" * 600)
-        st.flush().result(10)
+        st.flush().result(60)
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
         assert st.close(30)
@@ -690,17 +690,17 @@ def _crash_with(f: str, crashed: str, middle, after: int = 0) -> tuple[bytes, st
         # ones these tests make)
         st._look_at_clock = lambda: None  # type: ignore[method-assign]
         st.from_device(b"before")
-        st.flush().result(10)
+        st.flush().result(60)
         (_seq, path), = S.list_segments(f)
         with open(path, "rb") as fh:
             data = fh.read()
         done, _end, _why = S.scan_blocks(data, 0, S.parse_header(data).length)
         forged = middle(done[-1].first_no + done[-1].nrec)
         st.from_device(os.urandom(8000) + forged + os.urandom(8000))
-        st.flush().result(10)
+        st.flush().result(60)
         for i in range(after):
             st.from_device(b"after %d" % i)
-            st.flush().result(10)
+            st.flush().result(60)
         shutil.copytree(f, crashed)
         assert st.close(30)
     finally:

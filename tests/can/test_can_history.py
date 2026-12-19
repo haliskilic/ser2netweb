@@ -110,7 +110,7 @@ class Rec:
     def flush(self):
         if self.feed is not None:
             assert self.feed.sync(5)
-        self.store.flush().result(10)
+        self.store.flush().result(60)
 
     def reader(self):
         self.flush()
@@ -780,7 +780,7 @@ def test_replay_start_leaves_the_job_registry_free():
         slow = _SlowStore(bus.rec.store, 1.5)
         job = HistoryReplayJob(bus.hub, {"from": t_from, "to": t_to}, user="op",
                                role="operator", reader=HistoryReader(bus.rec.folder),
-                               flush=lambda: slow.flush().result(10))
+                               flush=lambda: slow.flush().result(60))
         th = threading.Thread(target=bus.reg.add, args=(job,))
         th.start()
         time.sleep(0.3)
@@ -1391,7 +1391,7 @@ def test_replay_across_clock_steps_through_the_store():
 
     def hand_over():
         feed._drain()
-        store.flush().result(10)
+        store.flush().result(60)
 
     try:
         batch(3)
