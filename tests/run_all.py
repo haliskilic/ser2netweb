@@ -7,24 +7,38 @@ tests (Linux only; requires the `socat` binary on PATH).
     python3 tests/run_all.py            # portable suite (cross-platform)
     python3 tests/run_all.py --socat    # + socat data-path tests (Linux)
     python3 tests/run_all.py -v         # also show the output of passing tests
+    python3 tests/run_all.py -j 4       # 4 test files at a time (-j auto: one per CPU)
 
 Exit code is non-zero if any selected test fails, so CI can gate on it. A passing test
 that skipped a part (a line starting with SKIP: an optional package, a tool or an opt-in
 environment variable is missing) has those lines repeated under its PASS line, and the
 summary lists it.
+
+-j N (N > 1; default DEFAULT_JOBS) runs N files at a time, each in a process of its own as
+always, the longest first (DURATIONS), and prints each file's PASS / FAIL block whole when
+the file ends; then the SERIAL files run one by one with nothing next to them. -j 1 runs
+every file one after the other in the order of the lists.
 """
 import contextlib
 import os
+import queue
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-TEST_TIMEOUT = 240  # seconds; longest real tests finish in ~7s, so this only traps hangs
+# seconds a test file may run: the longest take about 2.5 min (one at a time, coverage), so
+# this traps hangs; TIMEOUTS: files that need longer
+TEST_TIMEOUT = 240
+TIMEOUTS = {
+    "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
+}
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
 
 # Confirmed cross-platform (stdlib + ./lib; no socat, no real serial device).
@@ -460,6 +474,70 @@ SOCAT = [
 ]
 
 
+# With -j N these run alone, one by one, after the others: they use something the whole
+# machine shares (vcan0 / vcan1: frames another test puts there arrive too; /dev/pts numbers,
+# given again at once), or what they assert is a time or a rate that other tests busy on the
+# same CPUs would change. (A test whose device goes away while a mapping still tries it names
+# its PTYs itself: tests/_socat.py links=, a symlink it removes with the PTY.)
+SERIAL = [
+    "can/test_can_socketcan.py",       # vcan0 / vcan1: the frames on them, exactly
+    "can/test_can_history.py",         # vcan0: what another program sends, recorded and replayed
+    "can/test_can_history_load.py",    # vcan0 at a high rate: none missing, latency
+    "can/test_can_client_package.py",  # the client's vcan bridge tests: frames on vcan0 both ways
+    "history/test_history_perf.py",    # 24 bridges' throughput, history off vs on
+    "history/test_content_alerts.py",  # regex searches timed by CPU; the worker's no-answer limit
+    "history/test_content_alerts_e2e.py",  # ... the same on a running mapping; event loop lag
+    "web/test_ui_layout.py",           # (with Playwright) a CAN burst's frames in the page in time
+    # a PTY unplugged while its port is tried again (fast) by its raw /dev/pts/N path: Linux
+    # gives that number to the next PTY made, which would be another file's
+    "serial/test_serial_diagnostics.py",  # hang-up vs unplug, by the device's number
+    "serial/test_serial_fd_ceiling.py",   # a mapping's port at fd >= 1024 unplugged
+]
+
+# Seconds a file took in CI (Linux, the coverage job, one file at a time): with -j N the
+# longest start first, so that none starts near the end and then runs on alone. A file not
+# listed counts as short (they keep the lists' order). Rough values are enough; correct
+# one that changed much.
+DURATIONS = {
+    "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
+    "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
+    "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
+    "history/test_history_replay.py": 67, "web/test_admin_limits.py": 66,
+    "history/test_history_nodes.py": 46, "modbus/test_modbus_pulse_safe.py": 44,
+    "history/test_history_archive.py": 43, "can/test_can_record.py": 42,
+    "config/test_backups_import.py": 42, "updates/test_update_install.py": 39,
+    "bootenv/test_bootenv_rest.py": 38, "packaging/test_harness.py": 36,
+    "modbus/test_modbus_mqtt_broker.py": 36, "web/test_account_recovery.py": 34,
+    "web/test_ui_markup.py": 34, "config/test_config_reload.py": 32,
+    "web/test_external_accounts.py": 31, "serial/test_serial_compat.py": 29,
+    "can/test_can_pythoncan.py": 29, "updates/test_fleet_tokens.py": 27,
+    "web/test_session_revocation.py": 27, "config/test_change_history.py": 26,
+    "web/test_route_access.py": 26, "serial/test_dead_peer.py": 25,
+    "web/test_settings_prg.py": 25, "history/test_history_budget.py": 25,
+    "web/test_api_tokens.py": 24, "serial/test_trace_files.py": 23,
+    "web/test_ui_feedback.py": 23, "modbus/test_modbus_gateway.py": 23,
+    "modbus/test_modbus_unit_health.py": 22, "updates/test_update_linux.py": 21,
+    "web/test_login_throttle.py": 21, "cluster/test_cluster.py": 21,
+    "can/test_can_drivertest.py": 20, "web/test_directory_login.py": 19,
+    "can/test_can_lend.py": 19, "can/test_can_scheduler.py": 18,
+    "modbus/test_modbus_point_reads.py": 18, "web/test_first_run_setup.py": 17,
+    "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
+    "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
+    "can/test_can_api.py": 15,
+}
+
+# -j when none is given: one file at a time, as before. Many tests here assert times (time
+# limits, timers, a simulated board's countdown, event loop lags), with margins made for
+# one test on the machine; side by side on a busy laptop or a shared build machine they get
+# less of it. Whoever runs the suite on a machine of known size asks for more (CI: -j 4 on
+# its 4-vCPU runners).
+DEFAULT_JOBS = "1"
+
+_RUNNING: set = set()           # the tests running now: Ctrl+C kills them all
+_RUNNING_LOCK = threading.Lock()
+_STOP = threading.Event()       # Ctrl+C: start no more tests
+
+
 def _kill_tree(proc: subprocess.Popen) -> None:
     """Kill a test and everything it started (servers, socat), which a kill of the test
     alone would leave running, holding their ports, devices and its output pipes."""
@@ -487,7 +565,12 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
                             encoding="utf-8", errors="replace",
                             start_new_session=os.name == "posix")
+    with _RUNNING_LOCK:
+        _RUNNING.add(proc)
+        stopped = _STOP.is_set()
     try:
+        if stopped:  # (Ctrl+C came while it started: _stop_all did not see it)
+            _kill_tree(proc)
         out, err = proc.communicate(timeout=timeout)
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
@@ -500,37 +583,131 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
     except BaseException:  # Ctrl+C: the test runs in a session of its own, take it along
         _kill_tree(proc)
         raise
+    finally:
+        with _RUNNING_LOCK:
+            _RUNNING.discard(proc)
 
 
-def run_one(name: str, verbose: bool = False, skipped: list | None = None) -> bool:
+def _stop_all() -> None:
+    """Ctrl+C: start no more tests, kill the running ones with what they started."""
+    _STOP.set()
+    with _RUNNING_LOCK:
+        running = list(_RUNNING)
+    for proc in running:
+        _kill_tree(proc)
+
+
+def _result(name: str, verbose: bool = False) -> tuple[bool, str, str, bool]:
+    """Run one listed file: (passed, its block for stdout, for stderr, a pass that skipped
+    a part)."""
     path = os.path.join(HERE, *name.split("/"))
     if not os.path.exists(path):  # listed above but gone: a test that never runs
-        print(f"FAIL  {name}  (missing: remove it from tests/run_all.py or restore it)")
-        return False
+        return (False, f"FAIL  {name}  (missing: remove it from tests/run_all.py or restore it)\n",
+                "", False)
     t0 = time.time()
     # Per-test wall-clock cap: a wedged test must fail loudly (with its partial
     # output) rather than hang the whole CI job until the 6-hour runner limit.
-    code, stdout, stderr = run_test(path)
-    if code is None:
-        dt = time.time() - t0
-        print(f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {TEST_TIMEOUT}s)")
-        sys.stdout.write(stdout[-2000:])
-        sys.stderr.write(stderr[-2000:])
-        return False
+    limit = TIMEOUTS.get(name, TEST_TIMEOUT)
+    code, stdout, stderr = run_test(path, limit)
     dt = time.time() - t0
+    if code is None:
+        return (False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
+                + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False)
     ok = code == 0
-    print(f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s)")
+    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s)\n"
     if not ok:
-        sys.stdout.write(stdout[-2000:])
-        sys.stderr.write(stderr[-2000:])
-        return ok
+        return False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False
     tail = stdout[-4000:] if verbose else ""
     skips = [ln.strip() for ln in stdout.splitlines() if _SKIP_LINE.match(ln)]
     shown = tail.splitlines() + [ln for ln in skips if ln not in tail]
-    sys.stdout.write("".join(f"      {ln}\n" for ln in shown))
-    if skips and skipped is not None:
+    return True, head + "".join(f"      {ln}\n" for ln in shown), "", bool(skips)
+
+
+def _ended(text: str) -> str:
+    """`text` ending with a line break (the next file's block starts on a line of its own)."""
+    return text if not text or text.endswith("\n") else text + "\n"
+
+
+def _show(out: str, err: str) -> None:
+    """One file's block, whole: its stdout part, then its stderr part, each flushed."""
+    sys.stdout.write(out)
+    sys.stdout.flush()
+    if err:
+        sys.stderr.write(err)
+        sys.stderr.flush()
+
+
+def run_one(name: str, verbose: bool = False, skipped: list | None = None) -> bool:
+    ok, out, err, skip = _result(name, verbose)
+    _show(out, err)
+    if skip and skipped is not None:
         skipped.append(name)
     return ok
+
+
+def run_many(names: list[str], jobs: int, verbose: bool = False,
+             skipped: list | None = None) -> list[str]:
+    """Run `names` `jobs` at a time, in this order, each one's block printed whole once it
+    ended (by this thread, the one Ctrl+C interrupts); the names that failed."""
+    todo: queue.SimpleQueue = queue.SimpleQueue()
+    for name in names:
+        todo.put(name)
+    done: queue.SimpleQueue = queue.SimpleQueue()
+
+    def worker() -> None:
+        while not _STOP.is_set():
+            try:
+                name = todo.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                done.put((name, _result(name, verbose)))
+            except BaseException as e:  # (never a file without its result)
+                done.put((name, (False, f"FAIL  {name}  (run_all: {e!r})\n", "", False)))
+
+    for _ in range(min(jobs, len(names))):
+        threading.Thread(target=worker, daemon=True).start()
+    failed = []
+    for _ in names:
+        while True:
+            try:  # (with a timeout: Windows delivers Ctrl+C only between waits)
+                name, (ok, out, err, skip) = done.get(timeout=0.5)
+                break
+            except queue.Empty:
+                continue
+        _show(out, err)
+        if not ok:
+            failed.append(name)
+        elif skip and skipped is not None:
+            skipped.append(name)
+    return failed
+
+
+def schedule(selected: list[str]) -> tuple[list[str], list[str]]:
+    """-j N: (the files to run N at a time, the longest first by DURATIONS and else in the
+    lists' order; the SERIAL ones, to run alone after them, in the lists' order)."""
+    rest = sorted((name for name in selected if name not in SERIAL),
+                  key=lambda name: -DURATIONS.get(name, 0))   # (a stable sort)
+    return rest, [name for name in selected if name in SERIAL]
+
+
+def jobs_from(argv) -> int:
+    """-j N, -jN, --jobs N, --jobs=N (else DEFAULT_JOBS); auto: one per CPU it may use."""
+    value = DEFAULT_JOBS
+    for i, arg in enumerate(argv):
+        if arg in ("-j", "--jobs"):
+            value = argv[i + 1] if i + 1 < len(argv) else ""
+        elif arg.startswith("--jobs="):
+            value = arg.split("=", 1)[1]
+        elif arg.startswith("-j"):
+            value = arg[2:]
+    if value == "auto":
+        count = getattr(os, "process_cpu_count", os.cpu_count)()
+        return max(1, count or 1)
+    if not value.isdigit() or int(value) < 1:
+        raise SystemExit(f"run_all.py: -j takes a number of test files to run at a time "
+                         f"(1 or more) or auto, not {value!r}")
+    return int(value)
 
 
 def main(argv) -> int:
@@ -538,6 +715,7 @@ def main(argv) -> int:
         sys.stdout.reconfigure(errors="replace")
     want_socat = "--socat" in argv
     verbose = "-v" in argv or "--verbose" in argv
+    jobs = jobs_from(argv)
     selected = list(PORTABLE)
     if want_socat:
         if shutil.which("socat"):
@@ -545,9 +723,31 @@ def main(argv) -> int:
         else:
             print("note: --socat given but socat binary not found; skipping socat tests")
 
-    print(f"running {len(selected)} test file(s)\n")
     skipped: list[str] = []
-    failed = [name for name in selected if not run_one(name, verbose, skipped)]
+    if jobs == 1:
+        print(f"running {len(selected)} test file(s)\n")
+        failed = [name for name in selected if not run_one(name, verbose, skipped)]
+    else:
+        rest, alone = schedule(selected)
+        print(f"running {len(selected)} test file(s), {jobs} at a time"
+              + (f", then {len(alone)} alone (SERIAL)" if alone else "") + "\n", flush=True)
+        t0 = time.monotonic()
+        # the ports _server.free_port() hands out, so that two files running at once never
+        # get the same one
+        ports = tempfile.mkdtemp(prefix="s2n_run_all_ports_")
+        os.environ["SER2NETWEB_TEST_PORTS"] = ports
+        try:
+            failed = run_many(rest, jobs, verbose, skipped) + run_many(alone, 1, verbose, skipped)
+        except BaseException:
+            _stop_all()
+            raise
+        finally:
+            del os.environ["SER2NETWEB_TEST_PORTS"]
+            shutil.rmtree(ports, ignore_errors=True)
+        order = {name: i for i, name in enumerate(selected)}
+        failed.sort(key=lambda name: order[name])
+        skipped.sort(key=lambda name: order[name])
+        print(f"\n(wall time {time.monotonic() - t0:.0f}s)", end="")
     print(f"\n{'-' * 40}\n{len(selected) - len(failed)} passed, {len(failed)} failed")
     if skipped:
         print(f"{len(skipped)} passed with skipped parts (SKIP lines above): " + ", ".join(skipped))

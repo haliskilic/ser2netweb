@@ -125,6 +125,11 @@ def run(a: App, coro):
 
 
 REAL_NOW, REAL_STAMP = config_module.now, clock.stamp
+# A listing waits SUMMARY_WAIT_S (1 s) for what changed into each backup (worked out by a
+# process); what is not done by then is pending and comes with a later listing
+# (test_lazy_summaries checks that with waits of its own). The other tests here want it
+# in the first listing, which a busy machine (run_all -j) can take longer than 1 s for.
+changes.SUMMARY_WAIT_S = 60.0
 
 
 def at(epoch: float | None) -> None:
@@ -1258,7 +1263,7 @@ def test_lazy_summaries() -> None:
             assert len(calls) == 1, f"one task for both listings: {calls}"
             assert all(v.pending for v in first[2:-1]) and first[-1].pending is False, \
                 [(v.id, v.pending) for v in first]
-            changes.SUMMARY_WAIT_S = 5.0
+            changes.SUMMARY_WAIT_S = 60.0   # (at most: the listing returns once they are done)
             vs = run(a, changes.versions(a.state, "admin"))
             assert not any(v.pending for v in vs) and all(
                 v.changes is not None and v.changes.settings == ["general"] for v in vs[2:-1]), \
@@ -1311,7 +1316,9 @@ def test_lazy_summaries() -> None:
     try:
         with App(config()) as a:
             _versions(a, 8)
-            changes.PASS_DELAY_S = 0.3
+            # (1 s after each pair: the whole pass of 7 would take 7 s; the stop, much less
+            # even on a busy machine)
+            changes.PASS_DELAY_S = 1.0
             changes.SUMMARY_WAIT_S = 0.05
             vs = run(a, changes.versions(a.state, "admin"))
             assert any(v.pending for v in vs)
@@ -1319,7 +1326,7 @@ def test_lazy_summaries() -> None:
             run(a, changes.stop_background(a.state))
             took = time.monotonic() - started
             n = len(changes._SUMMARIES.get(a.state.store.backup_dir, {}))
-            assert took < 1.0 and n < 7, (took, n)
+            assert took < 3.0 and n < 7, (took, n)
             assert not changes._PROCS, "the pass's process is gone"
             time.sleep(0.5)
             vs = run(a, changes.versions(a.state, "admin"))

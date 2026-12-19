@@ -157,13 +157,22 @@ def test_server():
     srv.start()
     try:
         port = srv.port
-        got = exchange(port, struct.pack(">HHI", 0x0111, 0x8005, 0))
+
+        def ask(data: bytes, **kw) -> bytes:
+            # (the server frees a connection's handshake slot just after closing it: a client
+            # that saw the close can come back before that, and on a busy machine two such
+            # slots made the next one "too many")
+            end = time.monotonic() + 10
+            while srv._slots._value < 2 and time.monotonic() < end:  # type: ignore[attr-defined]
+                time.sleep(0.005)
+            return exchange(port, data, **kw)
+
+        got = ask(struct.pack(">HHI", 0x0111, 0x8005, 0))
         assert got == usbip.devlist_reply([("1-2.abcdefghijkm", RECORD)]), got.hex()
         assert reg.calls == [("admits", "127.0.0.1"), ("devlist", "127.0.0.1")], reg.calls
         # an import, a byte at a time, from another address of the loopback
         reg.calls.clear()
-        got = exchange(port, import_request(b"1-2.abcdefghijkm"), slow=True,
-                       source="127.0.0.5")
+        got = ask(import_request(b"1-2.abcdefghijkm"), slow=True, source="127.0.0.5")
         assert got == usbip.import_reply(usbip.ST_OK, RECORD, "1-2.abcdefghijkm"), got.hex()
         assert got[8 + 256:8 + 256 + 16] == b"1-2.abcdefghijkm", "the bus id asked for"
         assert reg.calls == [("admits", "127.0.0.5"),
@@ -171,20 +180,20 @@ def test_server():
         # what follows the request in the same write is left for the kernel
         reg.calls.clear()
         reg.after = b"\x00\x00\x00\x01URB-of-the-client"
-        got = exchange(port, import_request(b"1-2.k") + reg.after)
+        got = ask(import_request(b"1-2.k") + reg.after)
         assert ("after", reg.after) in reg.calls, reg.calls
         reg.after = b""
         # refused: 8 bytes, no record
         for status in (usbip.ST_NODEV, usbip.ST_DEV_BUSY, usbip.ST_NA):
             reg.status = status
-            assert exchange(port, import_request(b"1-2")) == usbip.import_reply(status)
+            assert ask(import_request(b"1-2")) == usbip.import_reply(status)
         reg.status = usbip.ST_OK
         # closed without a reply
-        assert exchange(port, struct.pack(">HHI", 0x0106, 0x8005, 0)) == b""
-        assert exchange(port, struct.pack(">HHI", 0x0111, 0x8004, 0)) == b""   # devinfo
-        assert exchange(port, b"\x01\x11") == b"", "a client that stops talking is dropped"
+        assert ask(struct.pack(">HHI", 0x0106, 0x8005, 0)) == b""
+        assert ask(struct.pack(">HHI", 0x0111, 0x8004, 0)) == b""   # devinfo
+        assert ask(b"\x01\x11") == b"", "a client that stops talking is dropped"
         reg.admit = False
-        assert exchange(port, struct.pack(">HHI", 0x0111, 0x8005, 0)) == b""
+        assert ask(struct.pack(">HHI", 0x0111, 0x8005, 0)) == b""
         reg.admit = True
         text = "\n".join(lines)
         for want in ("version 0x0106", "request 0x8004 is not supported",

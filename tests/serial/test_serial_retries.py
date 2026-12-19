@@ -108,7 +108,10 @@ async def _bridge_side_missing(folder):
             assert opens.count(a.path) == 2 and opens[-2:] == [missing, a.path], opens
             assert any(ln.startswith("serial bridge open:") and "(back after " in ln
                        for ln in logs), logs
-            b.close()  # B unplugged while the bridge runs
+            # B unplugged while the bridge runs: its name goes with it (a /dev/pts number is
+            # given to the next PTY made at once, another test's under run_all -j)
+            os.unlink(missing)
+            b.close()
             await until(lambda: st.device_lost == 1)
             await until(lambda: st.state == "device-missing")
             await runner.stop()
@@ -190,7 +193,8 @@ async def _states_and_counters(folder):
             assert len(opened) == 1 and " (back after " in opened[0], opened
 
             seen.clear()
-            pty.close()  # unplugged while open
+            os.unlink(link)  # unplugged while open (the name with it: see _bridge_side_missing)
+            pty.close()
             pty = None
             await until(lambda: st.device_lost == 1)
             assert "reconnecting" in seen, seen

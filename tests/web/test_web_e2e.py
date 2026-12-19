@@ -167,13 +167,15 @@ def main():
 
         print("\nPASS: web end-to-end (setup -> auth -> mapping CRUD -> live bridge)")
     finally:
-        if socat:
-            socat.terminate()
+        # the server first: a mapping whose PTY went away would try its /dev/pts/N again,
+        # which the next PTY made on the machine gets (another test's, run_all -j)
         server.terminate()
         try:
             server.wait(timeout=5)
         except subprocess.TimeoutExpired:
             server.kill()
+        if socat:
+            socat.terminate()
         show_log_on_failure(tmp)
         shutil.rmtree(tmp, ignore_errors=True)
 

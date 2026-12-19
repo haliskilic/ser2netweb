@@ -277,12 +277,14 @@ jobs:
       - name: Install pydivert (Windows dead-peer test)
         if: runner.os == 'Windows'
         run: pip install pydivert==4.0.1
+      # -j 4: four test files at a time, one per vCPU of the runner (the SERIAL ones of
+      # tests/run_all.py then alone)
       - name: Run portable test suite (Windows)
         if: runner.os == 'Windows'
-        run: python tests/run_all.py -v
+        run: python tests/run_all.py -j 4 -v
       - name: Run full test suite incl. socat data-path (Linux)
         if: runner.os == 'Linux'
-        run: python tests/run_all.py --socat -v
+        run: python tests/run_all.py --socat -j 4 -v
       # 8 serial bridges at once under request/response load, then every device unplugged
       # and plugged back twice (socat); the full size runs weekly in scheduled.yml
       - name: Stress, 8 bridges with device loss and return (Linux)
@@ -322,7 +324,7 @@ jobs:
       - name: Install socat
         run: sudo apt-get update && sudo apt-get install -y socat
       - name: Run full test suite incl. socat data-path
-        run: python tests/run_all.py --socat -v
+        run: python tests/run_all.py --socat -j 4 -v
 
   # requirements.txt allows paho-mqtt 1.6 or newer for source installs (the binaries and the
   # image bundle requirements/optional.txt's 2.x): run the MQTT tests with the 1.x client too
@@ -383,13 +385,17 @@ jobs:
             echo "::warning::no vcan on this runner (kernel $(uname -r)): the SocketCAN tests on vcan skip"
           fi
       - name: Run the suite under coverage (servers the tests spawn are measured too)
-        run: python tests/coverage_run.py
+        run: python tests/coverage_run.py -j 4
+      # Statements and branches are measured (pyproject.toml: branch = true); the TOTAL of
+      # coverage's report counts both, the floor below the statements (lines) alone.
       - name: Report
         run: |
           coverage report --skip-empty --sort=cover > coverage.txt
           grep '^TOTAL' coverage.txt
+          echo '### Coverage' >> "$GITHUB_STEP_SUMMARY"
+          python tests/coverage_run.py --totals --summary
           # the whole table, least-covered modules first
-          { echo '### Coverage'; echo; coverage report --skip-empty --sort=cover --format=markdown; } >> "$GITHUB_STEP_SUMMARY"
+          coverage report --skip-empty --sort=cover --format=markdown >> "$GITHUB_STEP_SUMMARY"
           coverage html --skip-empty -d coverage-html
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -398,12 +404,14 @@ jobs:
             coverage.txt
             coverage-html
           retention-days: 14
-      # Last, so the report above is uploaded also when it fails. Measured on Linux only
-      # (the Windows-only modules count as missed); set with headroom below the 88.8% a
-      # full run measured. Raise it by hand after pull requests that add tests. Not in
-      # pyproject.toml, so a local run without socat or the blackhole tests doesn't fail.
+      # Last, so the report above is uploaded also when it fails. The line coverage
+      # (statements run of all statements, from coverage json; the branches don't count
+      # here). Measured on Linux only (the Windows-only modules count as missed); set with
+      # headroom below the 98.8% a full run measured. Raise it by hand after pull requests
+      # that add tests. Not in pyproject.toml, so a local run without socat or the
+      # blackhole tests doesn't fail.
       - name: Coverage floor
-        run: coverage report --format=total --fail-under=87
+        run: python tests/coverage_run.py --totals --fail-under 95
 
   # The systemd unit as it ships, on a real systemd (the runner's PID 1): a fresh
   # /opt/ser2netweb from git archive, the sandbox seen from inside, data through a mapping,

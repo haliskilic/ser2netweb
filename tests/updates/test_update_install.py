@@ -379,11 +379,12 @@ def test_pip():
         finally:
             (pipmod.site.getsitepackages, pipmod.site.getusersitepackages,
              pipmod._has_pip, pipmod._externally_managed) = kept
-    # a command that can't be started, and one that does not end
+    # a command that can't be started, and one that does not end (its time limit long
+    # enough for a Python to start and print on a busy machine: run_all -j, coverage)
     code, said = pipmod._run([os.path.join(os.sep, "no", "such", "python")], 5.0)
     assert code == 127 and said, (code, said)
     code, said = pipmod._run([sys.executable, "-c", "import time; print('x', flush=True); "
-                              "time.sleep(30)"], 0.5)
+                              "time.sleep(30)"], 5.0)
     assert code == 124 and "not finished" in said and "x" in said, (code, said)
     # a Ctrl-C (KeyboardInterrupt) while pip runs: pip goes on to its end, then the
     # interrupt goes on
