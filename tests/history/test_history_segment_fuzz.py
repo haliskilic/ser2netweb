@@ -8,9 +8,9 @@ Checked, on bytes in memory and files in a temporary folder:
     with a stop: "cut off"), one that does not inflate or has the wrong number of records;
     resync() looks at RESYNC_TRIES places at most;
   * seeded fuzz of a segment's blocks (bit flips, cuts, bytes put in or taken out): the
-    scan never raises, hands out only whole blocks, every block before the damage and (but
-    for a length pointing past the end, see the report) every block after it, and a block
-    it hands out decodes to the records written into it;
+    scan never raises, hands out only whole blocks, every block before the damage and
+    every block after it (also after a length that points past the end), and a block it
+    hands out decodes to the records written into it;
   * records: a CAN batch record cut off or too long, a record running past its block,
     first_record() of both formats and of bytes that are none, payloads as memoryviews,
     varints of three bytes in format 1, an Event's repr and its JSON that is no object;
@@ -243,15 +243,13 @@ def test_block_fuzz():
             assert set(before) <= offsets, f"seed {seed}: a block before the damage lost"
             assert end <= len(data)
             if kind == 0:
-                # (a length that points past the end reads as a block cut off: the walk
-                # ends there; known, see the report)
+                # (also a length that now points past the end: whole blocks after it make it
+                # damage, not a block cut off)
                 o = blocks[k][0]
-                comp = struct.unpack_from("<I", data, o + 8)[0]
-                if not o + 8 <= at < o + 12 or o + S.BLOCK_HEAD_LEN + comp <= len(data):
-                    after = {o2 for o2, _b in blocks[k + 1:]}
-                    assert after <= offsets, f"seed {seed}: a block after the damage lost"
-                    assert o not in offsets
-                    assert damaged or k == len(blocks) - 1 or why, f"seed {seed}"
+                after = {o2 for o2, _b in blocks[k + 1:]}
+                assert after <= offsets, f"seed {seed}: a block after the damage lost"
+                assert o not in offsets
+                assert damaged or k == len(blocks) - 1 or why, f"seed {seed}"
         except AssertionError:
             print(f"seed {seed}: kind {kind}, block {k}, at {at}")
             raise
@@ -598,6 +596,56 @@ def test_store_starts_on_damage():
           "on, sessions are closed unclean-stop, nothing read back was never written  OK")
 
 
+def test_damaged_length_in_the_open_segment():
+    """A block of the segment a crash left whose length field now points past the end of
+    the file, with whole blocks after it: damage, not a torn tail - verify says broken, and
+    the next start keeps every whole block after it (closing that segment as it is)."""
+    d = tmpdir()
+    try:
+        f = os.path.join(d, "orig")
+        st = Small(f, KEY, limit=10**8)
+        for i in range(20):
+            st.from_device(b"line %03d " % i + b"x" * 600)
+        st.flush().result(10)
+        crashed = os.path.join(d, "crashed")
+        shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
+        assert st.close(30)
+        (seq, path), = S.list_segments(crashed)
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        found, _end, _why = S.scan_blocks(bytes(data), 0, S.parse_header(bytes(data)).length)
+        assert len(found) >= 6, found
+        bad = found[3]
+        lost = {payload for rtype, _ts, _sid, payload in S.block_records(bytes(data), bad.offset,
+                                                                         bad)
+                if rtype == R.FROM_DEVICE}
+        struct.pack_into("<I", data, bad.offset + 8, len(data))   # (comp_len: past the end)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        blocks, end, damaged, why = S.scan_resync(bytes(data), S.parse_header(bytes(data)).length)
+        assert [b.offset for b in blocks] == [b.offset for b in found if b is not bad], blocks
+        assert damaged == [(bad.offset, found[4].offset - bad.offset)] and end == len(data) \
+            and why == "", (damaged, end, why)
+        v = verify_path(crashed)
+        assert not v["ok"] and v["broken_at"] == seq and "wrong length" in v["problem"], v
+        logs: list = []
+        Small(crashed, KEY, limit=10**8, log=logs.append).close(30)
+        evs = all_events(crashed)
+        kept = [e.data for e in evs if e.type == R.FROM_DEVICE]
+        assert lost and len(kept) == 20 - len(lost) and not set(kept) & lost, \
+            (len(kept), len(lost))
+        assert kept[-1] == b"line 019 " + b"x" * 600, kept[-1][:10]
+        gap = [e.attrs for e in evs if e.type == R.GAP and e.attrs.get("why") == "damaged"]
+        assert gap and gap[0]["seq"] == seq and gap[0]["at"] == [bad.offset], gap
+        assert not any(e.type == R.GAP and e.attrs.get("why") == "torn-tail" for e in evs)
+        assert any("damaged place" in m for m in logs), logs
+        assert verify_path(crashed)["broken_at"] == seq   # (the damage stays for verify)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a damaged block length in the segment a crash left: damage (verify broken), the "
+          "whole blocks after it kept at the next start  OK")
+
+
 def main() -> None:
     started = time.monotonic()
     test_header_refusals()
@@ -608,6 +656,7 @@ def main() -> None:
     test_manifest()
     test_flips_in_a_closed_history()
     test_store_starts_on_damage()
+    test_damaged_length_in_the_open_segment()
     print(f"\nPASS: the traffic history's file format where it is damaged "
           f"({time.monotonic() - started:.1f} s)")
 

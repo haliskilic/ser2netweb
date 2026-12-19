@@ -49,6 +49,7 @@ import urllib.request
 from dataclasses import asdict, dataclass
 from typing import Any, Callable, Optional
 
+from .. import asyncwait
 from .profile import OFF_S_DEFAULT, OFF_S_MAX, WEBHOOK_MODES, webhook_body, webhook_url
 
 __all__ = ["OFF_S_DEFAULT", "OFF_S_MAX", "WEBHOOK_MODES", "HookRequest", "PowerOnStore",
@@ -286,8 +287,9 @@ class ResetQueue:
                 if first:
                     wait = min(wait, ready - now)
                 event = t.changed
+                # (asyncwait: a request cancelled here ends, never sent after all)
                 with contextlib.suppress(asyncio.TimeoutError):
-                    await asyncio.wait_for(event.wait(), max(wait, 0.001))
+                    await asyncwait.wait_for(event.wait(), max(wait, 0.001))
         except BaseException:
             with contextlib.suppress(ValueError):
                 t.waiting.remove(entry)

@@ -87,7 +87,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, AsyncIterator, Optional, Sequence
 
 from ..config import (ConfigError, MappingConfig, client_networks, host_port, modbus_unit_map,
-                      udp_peer_address)
+                      tls_file_message, udp_peer_address)
 from ..history import budget
 from ..history import records as R
 from ..history.capture import line_of, mapping_event
@@ -95,6 +95,7 @@ from ..history.reader import HistoryReader
 from ..i18n import _
 from . import modbus, netguard
 from .access import AccessPolicy, ip_in_nets, parse_nets, server_ssl
+from .tls import TlsFileError
 
 if TYPE_CHECKING:
     from ..config import NetworkSettings
@@ -887,18 +888,27 @@ def _tls_print(m: Optional[MappingConfig]) -> tuple:
     return (net.tls_cert, net.tls_key, net.tls_client_ca)
 
 
+def _server_ssl(net: Any) -> Any:
+    """server_ssl(net), its TLS files' TlsFileError (a ValueError) as the ConfigError that
+    binding()'s callers refuse the replay with (as an edit's check_tls_files says it)."""
+    try:
+        return server_ssl(net)
+    except TlsFileError as e:
+        raise ConfigError(tls_file_message(e)) from None
+
+
 def binding(m: Optional[MappingConfig], spec: ReplaySpec) -> Binding:
     """See the module docstring. Raises ConfigError (TLS files that can't be used)."""
     exists = m is not None
     if spec.bind:   # (a TLS server mapping's replay keeps its TLS)
         nets = parse_nets(spec.allowed)
-        ssl = server_ssl(m.network) if m is not None and _tls(m) else None
+        ssl = _server_ssl(m.network) if m is not None and _tls(m) else None
         return Binding([spec.bind], lambda ip: ip_in_nets(ip, nets), ssl, spec.bind, False,
                        ("explicit", exists, _tls_print(m)))
     if m is not None and _listens(m):
         net = m.network
         policy = AccessPolicy(net)
-        ssl = server_ssl(net) if net.mode == "server" else None
+        ssl = _server_ssl(net) if net.mode == "server" else None
         return Binding(netguard.listen_hosts(net), policy.allowed, ssl,
                        "*" if net.both_families else net.bind_ip, False,
                        ("mapping", _net_print(net)))

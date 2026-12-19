@@ -515,6 +515,46 @@ def test_writes_that_fail():
           "segment, verified  OK")
 
 
+def test_clock_step_while_a_write_fails():
+    """The writer notices a step of the wall clock in the turn whose block can't be written:
+    the store pauses, and the CLOCK record is written once it goes on (after the GAP)."""
+    d = tmpdir()
+    f = os.path.join(d, KEY)
+    with Disk() as disk:
+        clock = Clock()
+        st = mk(f, clock=clock)
+        try:
+            st.from_device(b"before")
+            st.flush().result(10)
+            st.from_device(b"in the block")
+            wait_for(lambda: st._blk_n, what="the record in the block")
+            disk.fail = errno.EIO
+            clock.jump += 5 * 10**9           # (the wall clock steps 5 s)
+            st.event("after the step")
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on")
+        finally:
+            assert st.close(10)
+    try:
+        evs = events(f)
+        kinds = [e.type for e in evs]
+        clocks = [e for e in evs if e.type == R.CLOCK]
+        assert len(clocks) == 1 and abs(clocks[0].attrs["step_ns"] - 5 * 10**9) < 10**8, \
+            [e.attrs for e in clocks]
+        assert kinds.index(R.GAP) < kinds.index(R.CLOCK), kinds
+        assert gaps(f)[-1] == {"why": "write-error", "bytes": len(b"in the block")}, gaps(f)
+        assert [e.attrs["what"] for e in evs if e.type == R.LINE_EVENT] == ["after the step"]
+        with HistoryReader(f) as r:
+            steps = r.clock_steps()
+        assert len(steps) == 1, steps
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a step of the wall clock noticed as the block's write fails: its CLOCK record "
+          "written after the GAP once the store goes on  OK")
+
+
 def test_close_and_restart_after_failures():
     d = tmpdir()
     f = os.path.join(d, KEY)
@@ -811,6 +851,62 @@ def test_begun_again_and_crafted_footer():
         shutil.rmtree(d, ignore_errors=True)
     print("a segment begun but not written whose file went meanwhile is begun again as a new "
           "file; a footer with a damaged block index: its sessions closed unclean-stop  OK")
+
+
+def _ids_handed_out_up_to(f: str, next_sid: int) -> None:
+    """A closed history of `f` whose footer says the session ids go on at `next_sid`."""
+    st = mk(f)
+    st.from_device(b"x")
+    assert st.close(10)
+    _seq, path = list_segments(f)[-1]
+    data = read(path)
+    head = parse_header(data)
+    foot = read_footer(lambda o, n: data[o:o + n], len(data), head.length)
+    body = data[:foot.body_end]
+    digest = hashlib.sha256(body).digest()
+    with open(path, "wb") as fh:
+        fh.write(body + build_footer({**foot.meta, "next_sid": next_sid}, digest,
+                                     chain_next(head.prev_chain, digest)))
+
+
+def test_session_ids_go_round():
+    d = tmpdir()
+    try:
+        # the last id, written, then the next: 1 (never SID_UNATTRIBUTED, 0xFFFFFFFF)
+        f = os.path.join(d, "a")
+        _ids_handed_out_up_to(f, R.SID_LAST)
+        st = mk(f)
+        a = st.open_session("raw")
+        st.flush().result(10)
+        b = st.open_session("raw")
+        st.flush().result(10)
+        c = st.open_session("raw")
+        assert (a, b, c) == (R.SID_LAST, 1, 2), (hex(a), hex(b), hex(c))
+        for sid in (a, b, c):
+            st.close_session(sid, "client-closed")
+        assert st.close(10)
+        # ids from before the round written after it: none given twice
+        f = os.path.join(d, "b")
+        _ids_handed_out_up_to(f, R.SID_LAST - 1)
+        st = mk(f)
+        first = [st.open_session("raw") for _ in range(3)]
+        st.flush().result(10)
+        more = [st.open_session("raw") for _ in range(2)]
+        assert first + more == [R.SID_LAST - 1, R.SID_LAST, 1, 2, 3], [hex(x) for x in
+                                                                        first + more]
+        for sid in first + more:
+            st.close_session(sid, "client-closed")
+        assert st.close(10)
+        with HistoryReader(f) as r:
+            table = r.session_table()
+        assert set(table) == {R.SID_LAST - 1, R.SID_LAST, 1, 2, 3}, sorted(table)
+        assert all(not s["open"] and s["reason"] == "client-closed" for s in table.values()), \
+            table
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("session ids go round after the last one: 1, 2, ... - never the id of unattributed "
+          "parties, never one given already; each closes  OK")
 
 
 def test_files_below_the_anchor():
@@ -1122,10 +1218,12 @@ def main() -> None:
     test_a_megabyte_wakes_the_writer()
     test_folder_that_cannot_be_made()
     test_writes_that_fail()
+    test_clock_step_while_a_write_fails()
     test_close_and_restart_after_failures()
     test_manifest_that_cannot_be_written()
     test_start_on_odd_files()
     test_begun_again_and_crafted_footer()
+    test_session_ids_go_round()
     test_files_below_the_anchor()
     test_limit_and_close_edges()
     test_dormant_folders()

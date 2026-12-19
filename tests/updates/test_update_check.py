@@ -387,6 +387,16 @@ async def _until(cond, timeout=10.0):
         await asyncio.sleep(0.05)
 
 
+def _awaits(task, name: str) -> bool:
+    """Is `task` suspended somewhere in the coroutine `name` (its chain of awaits)?"""
+    aw = task.get_coro() if task is not None else None
+    while aw is not None:
+        if getattr(getattr(aw, "cr_code", None), "co_name", "") == name:
+            return True
+        aw = getattr(aw, "cr_await", None)
+    return False
+
+
 def test_checker():
     first, idle = service.FIRST_DELAY_S, service.IDLE_S
     tmp = tempfile.mkdtemp(prefix="s2n-upd-")
@@ -469,18 +479,30 @@ def test_checker():
                 assert len(gh.requests) == n + 1
                 # a change that comes in together with a sleep's timeout counts, and is not
                 # left set for the sleep after it (which would plan once more)
-                kept = asyncio.wait_for
+                # (the wait _sleep makes: ser2netweb.asyncwait's, asyncio.wait_for on 3.12+)
+                kept = service.asyncwait.wait_for
 
                 async def timed_out_with_a_change(waiting, timeout):
                     waiting.close()
                     c2.settings_changed()
                     raise asyncio.TimeoutError
-                asyncio.wait_for = timed_out_with_a_change
+                service.asyncwait.wait_for = timed_out_with_a_change
                 try:
                     assert await c2._sleep(0.01) is True
                 finally:
-                    asyncio.wait_for = kept
+                    service.asyncwait.wait_for = kept
                 assert await c2._sleep(0.01) is False
+                # a stop right after a change ends: Python 3.10 / 3.11's asyncio.wait_for lost
+                # the cancellation that came as the sleep was woken, and stop() waited for good
+                for turns in range(3):
+                    await c2.start()
+                    await _until(lambda: _awaits(c2._task, "_sleep"))
+                    c2.settings_changed()
+                    for _ in range(turns):
+                        await asyncio.sleep(0)
+                    stopping = asyncio.ensure_future(c2.stop())
+                    done, _ = await asyncio.wait({stopping}, timeout=10)
+                    assert done, f"stop() {turns} loop turn(s) after a change did not end"
 
                 # update_installed: the first start of a newer version than the last
                 data = service.load_state(c.path)

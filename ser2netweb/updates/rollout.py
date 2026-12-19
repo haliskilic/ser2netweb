@@ -57,7 +57,7 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any, Optional
 
-from .. import __version__
+from .. import __version__, asyncwait
 from ..engine.cluster import peer_addr
 from . import install as _install
 from .service import InstallRefused
@@ -486,8 +486,9 @@ class Rollout:
         if wake is None:
             await asyncio.sleep(seconds)
             return
+        # (stop_task() cancels the run here: asyncwait, whose cancellation is never lost)
         with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(wake.wait(), seconds)
+            await asyncwait.wait_for(wake.wait(), seconds)
 
     def _stopping(self) -> bool:
         return self._data is not None and self._data["state"] == "stopping"

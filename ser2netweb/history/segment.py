@@ -229,10 +229,11 @@ def scan_resync(buf: bytes, start: int) -> tuple[list[BlockRef], int, list[tuple
     damage: (the whole blocks, the offset after the last of them, the damaged places with
     whole blocks after them as (offset, bytes), why the walk ended before the end of buf:
     "" when it reached it or a block cut off there, else the damage after the last whole
-    block: a torn tail either way)."""
+    block: a torn tail either way). A block that reads as cut off (its length runs past
+    the end of buf) with whole blocks after it is damage too: a damaged length."""
     blocks, end, why = scan_blocks(buf, 0, start)
     damaged: list[tuple[int, int]] = []
-    while why:
+    while end < len(buf):
         ref = resync(buf, 0, end)
         if ref is None:
             break
