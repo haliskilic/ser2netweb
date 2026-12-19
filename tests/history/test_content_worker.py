@@ -232,10 +232,12 @@ def test_limit_and_progress():
     p = contentworker._Progress(out)
     p.tick()
     assert out.getvalue() == "", "not yet"
-    p.last -= contentworker.PROGRESS_S
+    # (more than PROGRESS_S back: Windows' coarse clock before Python 3.13 may give the
+    # same time twice, and now - (now - PROGRESS_S) can come out a hair under it)
+    p.last -= 2 * contentworker.PROGRESS_S
     p.tick()
     p.tick()
-    assert out.getvalue() == '{"p": 1}\n', out.getvalue()
+    assert out.getvalue() == '{"p": 1}\n', repr(out.getvalue())
     print("_limit: the time measured after (over the budget: slow), the CPU timer stops a "
           "search and is switched off after; progress at most every PROGRESS_S  OK")
 
