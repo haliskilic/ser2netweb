@@ -8,7 +8,9 @@ Checks:
   * quoted keys, "- key: value" and "- - a" items, a list at its key's indentation, a
     value on the line below its key, an empty value, anchors and tags before a value;
   * '' inside a single-quoted string in a flow collection, a quoted string with an escaped
-    quote before ': ' (a string, no key), quoted keys with escapes;
+    quote before ': ' (a string, no key), quoted keys with escapes; escapes of no character
+    (past U+10FFFF, half a UTF-16 pair) kept as written, in values and keys (also in the
+    random documents);
   * double-quoted escapes YAML does not have are kept for ser2net (\\p, \\d), and an escaped
     line break joins the lines directly;
   * broken YAML is refused with the line and what is wrong: indentation, text after a
@@ -63,6 +65,8 @@ UNICODE = "éçğışü€ →"
 DQ_OUT = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\t": "\\t", "\r": "\\r", "\x07": "\\a",
           "\x1b": "\\e", " ": "\\L"}
 CONTROL = "\n\t\r\x07\x1b "
+# escapes of no character (past U+10FFFF, half of a UTF-16 pair): kept as written
+NO_CHAR = ("\\UFFFFFFFF", "\\U00110000", "\\uD800", "\\udfff")
 
 
 def word(r, chars=SAFE, lo=1, hi=8):
@@ -81,9 +85,10 @@ def text_value(r):
     else:
         s = "\n".join(" ".join(word(r) for _ in range(r.randint(1, 3)))
                       for _ in range(r.randint(1, 3))) + r.choice(["", "\n"])
-    # (not generated: '"' followed by ': ' in a quoted list item, which the reader takes
-    # for a quoted key)
-    return s.replace('": ', '" ;')
+    if r.random() < 0.1:  # (the text of an escape of no character, as it was written)
+        i = r.randint(0, len(s))
+        s = s[:i] + r.choice(NO_CHAR) + s[i:]
+    return s
 
 
 def plain_ok(s, flow=False):
@@ -100,9 +105,15 @@ def plain_ok(s, flow=False):
 def double_quoted(r, s, indent):
     """s in "..." with escapes; sometimes over several lines (a backslash at the end of
     a line joins it to the next one directly; an escaped space keeps a leading space)."""
-    parts = []
-    for ch in s:
-        if ch in DQ_OUT:
+    parts, i = [], 0
+    while i < len(s):
+        ch = s[i]
+        i += 1
+        raw = next((t for t in NO_CHAR if s.startswith(t, i - 1)), None)
+        if raw is not None and r.random() < 0.5:  # written as it is: read back as it is
+            parts.append(raw)
+            i += len(raw) - 1
+        elif ch in DQ_OUT:
             parts.append(DQ_OUT[ch])
         elif ord(ch) > 127 and r.random() < 0.5:
             parts.append(f"\\x{ord(ch):02x}" if ord(ch) < 256 else
@@ -372,6 +383,27 @@ def test_quotes_in_flows_and_keys():
           "read as quoted values  OK")
 
 
+def test_escapes_of_no_character():
+    """\\U past 10FFFF and \\u of half a UTF-16 pair are no character: kept as written, in a
+    value and in a key (chr() raised ValueError, which the import answered with a 500),
+    also through the import itself; \\U0010FFFF is the last character there is."""
+    for esc in NO_CHAR:
+        assert read(f'k: "a{esc}b"\n') == [[("k", f"a{esc}b")]], esc
+        assert read(f'"{esc}": 1\n') == [[(esc, "1")]], esc
+        assert read(f'k: ["{esc}", {{"{esc}": x}}]\n') == [[("k", [esc, [(esc, "x")]])]], esc
+    assert read('k: "\\U0010FFFF\\uD7FF\\uE000"\n') == [[("k", "\U0010ffff\ud7ff\ue000")]]
+    from ser2netweb.importer import parse_mappings_file
+    text = ('connection: &c\n  accepter: tcp,2000\n  connector: serialdev,/dev/ttyS0\n'
+            '  options:\n    banner: "port \\UFFFFFFFF \\uD800"\n"\\UFFFFFFFF": 1\n')
+    maps, _w = parse_ser2net_config(text, "ser2net.yaml")
+    banner = maps[0]["options"]["banner"]   # (then read as a banner, with its own escapes)
+    assert banner.startswith("port ") and "FFFFFFFF" in banner and "D800" in banner, banner
+    plan = parse_mappings_file(text.encode("utf-8"), "ser2net.yaml")
+    assert [m.name for m in plan.mappings] == ["c"], plan.mappings
+    print("escapes of no character: kept as written in values, keys and flows; through "
+          "the import  OK")
+
+
 def test_broken():
     assert "line 2" in refused("  a: 1\nb: 2\n", "unexpected indentation")
     assert "line 3" in refused("- a: 1\n  b: 2\n  - c\n", "unexpected indentation")
@@ -418,6 +450,7 @@ def main():
     test_structures()
     test_quoted_scalars()
     test_quotes_in_flows_and_keys()
+    test_escapes_of_no_character()
     test_broken()
     test_through_parse_ser2net()
     test_round_trips()
