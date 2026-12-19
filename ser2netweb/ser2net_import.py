@@ -192,7 +192,11 @@ def _dq_unescape(s: str) -> str:
         if e in _DQ_ESCAPES:
             return _DQ_ESCAPES[e]
         if e[0] in "xuU" and len(e) > 1:
-            return chr(int(e[1:], 16))
+            code = int(e[1:], 16)
+            # (past U+10FFFF, or half of a UTF-16 pair, is no character: chr() refuses the
+            # one, the other can't be saved as UTF-8; kept as written, as an unknown escape)
+            if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+                return chr(code)
         return "\\" + e  # not a YAML escape: keep it, it may be a ser2net one (\p, \d)
     return re.sub(r"\\(x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|.)", one, s, flags=re.S)
 
