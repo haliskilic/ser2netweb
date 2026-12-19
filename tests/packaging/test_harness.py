@@ -250,7 +250,8 @@ def test_server_moves_off_a_taken_port():
     try:
         with contextlib.redirect_stdout(out), srv:
             assert answered, "the stand-in never answered (the case was not made)"
-            assert srv.port != taken and srv.base.endswith(f":{srv.port}"), (taken, srv.port)
+            assert srv.port != taken and srv.base.endswith(f":{srv.port}"), (
+                taken, srv.port, srv.output()[-1500:])
             assert srv.env["SER2NETWEB_PORT"] == str(srv.port)
             with urllib.request.urlopen(srv.base + "/healthz", timeout=10) as r:
                 assert r.read().decode().strip() != "no", "the stand-in answered"

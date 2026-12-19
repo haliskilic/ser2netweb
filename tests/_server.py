@@ -246,16 +246,22 @@ class Server:
                 return True
             if psutil is None:
                 return False
+            if self.proc.poll() is not None:  # (it ended: the caller sees that)
+                return False
             try:
                 proc = psutil.Process(self.proc.pid)
-                for p in [proc, *proc.children(recursive=True)]:
-                    # (psutil before 6.0, requirements/min.pins': connections())
-                    listing = getattr(p, "net_connections", None) or p.connections
-                    if any(c.status == psutil.CONN_LISTEN and c.laddr and c.laddr.port == self.port
-                           for c in listing(kind="tcp")):
-                        return False
-            except psutil.Error:  # (it ended: the caller sees that)
-                return False
+                family = [proc, *proc.children(recursive=True)]
+            except psutil.Error:
+                family = []
+            for p in family:
+                # (psutil before 6.0, requirements/min.pins': connections())
+                listing = getattr(p, "net_connections", None) or p.connections
+                try:
+                    listening = [c for c in listing(kind="tcp") if c.status == psutil.CONN_LISTEN]
+                except psutil.Error:  # (a child of it that ended meanwhile: not an answer)
+                    continue
+                if any(c.laddr and c.laddr.port == self.port for c in listening):
+                    return False
             if time.monotonic() > end:
                 return False
             time.sleep(0.1)
