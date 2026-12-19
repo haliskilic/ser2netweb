@@ -151,10 +151,12 @@ def _cut_comment(s: str) -> str:
 def _key(body: str) -> Optional[tuple[str, str]]:
     """(key, text after the colon) for a 'key: value' line, else None."""
     if body[0] in "\"'":
-        end = body.find(body[0], 1)
+        # (its closing quote is past \" and '' in it: - "say \": hi" is a string, no key;
+        # the key is read as a quoted value is)
+        end = _close_quote(body, body[0], 1)
         rest = body[end + 1:].lstrip(" \t") if end > 0 else ""
         if rest.startswith(":") and (len(rest) == 1 or rest[1] in " \t"):
-            return body[1:end], rest[1:]
+            return _fold_quoted([body[1:end]], body[0]), rest[1:]
         return None
     if body[0] in "[]{},&*!|>%@`#" or _is_item(body):
         return None
@@ -239,6 +241,8 @@ class _FlowEnd:
             if quote:
                 if c == "\\" and quote == '"':
                     j += 1  # (at the end of a line: the line break is escaped)
+                elif c == quote and quote == "'" and line[j + 1:j + 2] == "'":
+                    j += 1  # '' in a single-quoted string: a quote, the string goes on
                 elif c == quote:
                     quote = ""
             elif c in "\"'" and (j == 0 or line[j - 1] in " \t,[{:"):
