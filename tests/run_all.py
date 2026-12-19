@@ -299,23 +299,36 @@ PORTABLE = [
     "can/test_can_record_api_edge.py",  # CAN recordings via REST and the UI (in process): refusals, busy, disk, uploads
     "updates/test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
     "updates/test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
+    "updates/test_update_manifest_fuzz.py",  # ... refusals, main(), seeded fuzzing of manifest / SHA256SUMS / versions
     "updates/test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
+    "updates/test_update_net.py",       # update requests vs misbehaving servers; GitHub's answers; the mirror
     "updates/test_update_ui.py",        # updates in the REST API, Settings, the dashboard, the cluster
     "updates/test_update_cli.py",       # --check-update, --make-update-mirror (a GitHub stand-in)
     "updates/test_update_files.py",     # the files an update's processes hand to each other; --apply-update
     "updates/test_update_stage.py",     # staging a release: download, verify, staged.json; the update lock
+    "updates/test_update_edges.py",     # staging / check / policy / guards edges; refusal texts; Settings forms
     "updates/test_update_install.py",   # installing one: the flow, the check of itself, REST, pages, --update
+    "updates/test_update_pip.py",       # a pip environment: what it is, how pip starts, the kept copy's refusals
+    "updates/test_update_faults.py",    # the checker when something fails: loop, state file, installers, races, restarts
     "updates/test_update_relay.py",     # the cluster relay: a node serves a release it verified to its peers
+    "updates/test_update_relay_edges.py",  # ... a damaged or changed folder, disk space, peers' lookup and download
     "updates/test_update_windows.py",   # a Windows service / exe installs an update; the built-exe parts: CI
+    "updates/test_update_windows_edges.py",  # ... its edges: msvcrt lock, --version, --apply-update faults, hand-overs
     "updates/test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
+    "updates/test_update_linux_edges.py",  # ... its edges: trust, sources, lock, faults, finishing, signals
     "updates/test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
     "updates/test_update_auto.py",      # the mode auto: the window, approvals, a rollout's request, REST
+    "updates/test_update_auto_edges.py",  # ... at the install, rings with a failing cluster, approvals, peers' requests
     "updates/test_update_follow.py",    # an update another process handed over is followed at once
     "updates/test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
+    "updates/test_update_rollout_edges.py",  # ... twice, cluster off, busy / failed own install, stop, rollout.json
     "cluster/test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
     "updates/test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
     "updates/test_fleet_tokens.py",     # tokens with scopes (several on one), edits, the enrolment
     "updates/test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
+    "updates/test_fleet_actions.py",    # ... its logic vs stand-in nodes: looks, actions, add, enrolment, scan
+    "updates/test_fleetnet.py",         # ... its requests: odd answers, deadlines, streams, the scan's probe
+    "updates/test_fleet_routes.py",     # ... its routes and REST API: refusals, statuses, roles, enrolment limits
     "history/test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
     "history/test_history_store_edges.py",   # ... write failures, odd files, the pool's make_room, stop
     "history/test_history_segment_fuzz.py",  # ... seeded damage of segments: detected, skipped, never a crash
