@@ -285,12 +285,16 @@ def test_call_answers():
         # closed without an answer
         e = raises("unreachable", fleetnet.call, s.url, "GET", "/close", plain_ok=True)
         assert "closed" in str(e).lower() or "without response" in str(e), str(e)
-        # an answer that stalls after its headers: ended by the deadline
+        # an answer that stalls after its headers: past the deadline it is "no whole answer
+        # within" the deadline; the deadline's shutdown of the socket ends the read under way
+        # at once on POSIX, Windows lets that read run to its own timeout (CI: 5.0 s) - so
+        # there the bound is the read's timeout
         t0 = time.monotonic()
         e = raises("unreachable", fleetnet.call, s.url, "GET", "/stall", plain_ok=True,
                    timeout=5, deadline=0.5)
+        took = time.monotonic() - t0
         assert str(e) == "no whole answer within 0.5 s", str(e)
-        assert time.monotonic() - t0 < 4, time.monotonic() - t0
+        assert took < (5 + 3 if sys.platform == "win32" else 4), took
         # a refused token
         e = raises("token-refused", fleetnet.call, s.url, "GET", "/refused", token="t",
                    plain_ok=True)
