@@ -336,7 +336,14 @@ def test_other_form_refusals() -> None:
             # (the language switch leads back to this very address)
             return "\n".join(ln for ln in body.splitlines() if "lang-switch" not in ln)
 
-        assert audit("two") == audit("1") == audit("999")
+        # (an audit record of the steps above may still be on its way: until it is written
+        # the pages can differ for that alone)
+        for _ in range(50):
+            if audit("two") == audit("1") == audit("999"):
+                break
+            time.sleep(0.1)
+        else:
+            raise AssertionError("page 'two' / '999' are not the first / last page")
         # (the audit log is the admins')
         op = Ui(a, "op")
         st, _h, _b = op.get("/settings/audit")
