@@ -77,7 +77,13 @@ class ProbeClient(base.TcpClient):
             self.writer.write_eof()
             self.send(b"after the end\n")
         elif word == b"flood":
-            self.send(b"x" * (8 << 20))
+            # a burst of replies in one step of the event loop: past what the kernel takes
+            # they wait in the transport (one large write is no test of that: Windows'
+            # proactor may hand all of it to the kernel at once, and nothing waits)
+            for _ in range(128):
+                if self._closing:
+                    break
+                self.send(b"x" * (64 << 10))
         elif word == b"kick":
             self.kick()
 
@@ -228,7 +234,8 @@ def test_client_endings():
 
 def test_client_that_does_not_read():
     """Replies pile up past WRITE_LIMIT: the client is dropped; its connection can't be
-    closed in time (CLOSE_S) and is aborted."""
+    closed in time (CLOSE_S) and is aborted (Linux: the kernel's buffers are bounded;
+    Windows may take what was waiting and close the connection at once)."""
     bench = Bench("svc-probe-slow", {})
     with Collect() as log:
         try:
@@ -242,7 +249,8 @@ def test_client_that_does_not_read():
             s.sendall(b"flood")
             assert _wait(lambda: log.count("disconnected: it does not read what it is sent")
                          == 1), log.lines
-            assert time.monotonic() - started >= base.CLOSE_S * 0.9, "not waited for"
+            if sys.platform != "win32":
+                assert time.monotonic() - started >= base.CLOSE_S * 0.9, "not waited for"
             assert _wait(lambda: not svc.clients and not _probe_sessions(bench))
             # the connection was aborted: reading what came ends in a reset or EOF
             deadline = time.monotonic() + TIMEOUT
@@ -255,7 +263,7 @@ def test_client_that_does_not_read():
         finally:
             bench.close()
     print("services: a client that does not read is dropped past WRITE_LIMIT, its connection "
-          "aborted after CLOSE_S  OK")
+          "aborted after CLOSE_S (Linux)  OK")
 
 
 # ---------------------------------------------------------------------------- start
