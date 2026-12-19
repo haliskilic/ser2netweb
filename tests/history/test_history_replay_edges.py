@@ -388,6 +388,31 @@ def test_port_refusals():
         run(two())
 
 
+def test_tls_files_unreadable():
+    """A TLS server mapping whose certificate and key can't be read (gone, or no longer
+    readable since it was saved): its replay is refused ("port", the files' text), never an
+    error out of start() (the REST API's 500), and nothing is kept."""
+    with Tmp() as tmp:
+        gone = os.path.join(tmp, "gone.pem")
+        state, mgr = manager_for(tmp, mapping(A, "alpha", tls=True, tls_cert=gone,
+                                              tls_key=os.path.join(tmp, "gone.key")))
+        for spec in ({}, {"mode": "reply"}, {"bind": "127.0.0.1"}):
+            try:   # (an explicit bind is an admin's)
+                run(mgr.start(RP.ReplaySpec(f"m-{A}", **spec), user="ali", admin=True))
+            except RP.ReplayRefused as e:
+                assert e.code == "port" and f"The TLS file {gone} can't be read" in str(e), \
+                    (spec, e.code, str(e))
+            else:
+                raise AssertionError(f"a replay {spec} was started")
+            assert mgr.memory == 0 and not mgr.running(), (spec, mgr.memory)
+        try:
+            RP.binding(state.config.get_mapping(A), RP.ReplaySpec(f"m-{A}"))
+        except RP.ConfigError as e:
+            assert gone in str(e), str(e)
+        else:
+            raise AssertionError("a binding with TLS files that can't be read")
+
+
 def test_port_tried_again():
     with Tmp() as tmp:
         state, mgr = manager_for(tmp, mapping(A, "alpha"))
