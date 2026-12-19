@@ -10,8 +10,9 @@ bad request (no internal error, no traceback); frames nobody acknowledges expire
 (max_age_ms) or are flushed by an operator (counted as failed), none counted as sent; the
 bus stopping while a replay waits for a step ends it ("closed"), also when it stops while
 the last frame is due (that frame is never handed over); a replay stopped while it counts
-its frames ends cancelled without sending any, its status naming who stopped it; an
-upload's file and folder go when it ends.
+its frames ends cancelled without sending any, its status naming who stopped it (and its
+frames and duration as unknown, not the part counted); an upload's file and folder go
+when it ends.
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_replay_edge.py
 """
@@ -319,10 +320,14 @@ def test_stopped_while_counting():
         assert job.yielded < 10_000, "the count stopped early"
         r = job.status()["result"]
         assert r["submitted"] == 0 and r["sent"] == 0 and r["stopped_by"] == "op", r
+        # (counted only in part: how many frames the file has and how long are unknown,
+        # not the part counted so far)
+        assert r["frames"] is None and r["duration_s"] is None, r
         assert env.got() == []
     finally:
         env.close()
-    print("stopped while it counts the frames: cancelled, none sent  OK")
+    print("stopped while it counts the frames: cancelled, none sent, who stopped it said, "
+          "frames and duration unknown  OK")
 
 
 class _Catch(logging.Handler):
