@@ -1,14 +1,17 @@
 """Replay of CAN log files (ser2netweb/can/replay.py): the edges, on the simulated bus.
 
 Checked: the refusals of a replay's settings (remap, max_age_ms, loops, direction, asap with
-a gap, the window) with their messages, and the settings as JSON read back the same; a log
-file that can't be read is refused as bad-request with its name (a .gz that holds no CAN
-log, a .gz that isn't gzip, a .gz cut short before its first frame, a missing file, a
-file with no frame and the reason why); frames nobody acknowledges expire (max_age_ms) or
-are flushed by an operator (counted as failed), none counted as sent; the bus stopping
-while a replay waits for a step ends it ("closed"), also when it stops while the last
-frame is due (that frame is never handed over); a replay stopped while it counts its
-frames ends cancelled without sending any; an upload's file and folder go when it ends.
+a gap, the window, a format no reader has) with their messages, and the settings as JSON
+read back the same; a log file that can't be read is refused as bad-request with its name
+(a .gz that holds no CAN log, a .gz that isn't gzip, one whose compressed data is broken,
+one cut short before its first frame, a missing file, a file with no frame and the reason
+why, CSV rows cut short), and one cut short after the start's check ends the replay as a
+bad request (no internal error, no traceback); frames nobody acknowledges expire
+(max_age_ms) or are flushed by an operator (counted as failed), none counted as sent; the
+bus stopping while a replay waits for a step ends it ("closed"), also when it stops while
+the last frame is due (that frame is never handed over); a replay stopped while it counts
+its frames ends cancelled without sending any; an upload's file and folder go when it
+ends.
 
 Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_replay_edge.py
 """
@@ -121,11 +124,15 @@ def test_spec_refusals_and_json():
             ({"asap": True, "gap_ms": 5}, "replay.asap and replay.gap_ms don't go together"),
             ({"start_s": 2, "end_s": 2}, "replay.end_s must be after start_s"),
             ({"ids": "xyz"}, ""),
+            ({"format": "xyz"}, "replay.format must be one of candump, asc, csv, trc, pcapng, "
+                                "pcap, blf (or empty: told from the file)."),
             ({"turbo": True}, "replay: unknown key(s) turbo"),
             ("fast", "replay must be an object")):
         _refused(lambda bad=bad: ReplaySpec.from_dict(bad), text=text)
     for good in (0, 600_000):
         assert ReplaySpec.from_dict({"max_age_ms": good}).max_age_ms == good
+    for fmt in ("", "pcap", "blf", "candump"):
+        assert ReplaySpec.from_dict({"format": fmt}).format == fmt
     assert ReplaySpec.from_dict({"max_age_ms": None}).max_age_ms == 0
     spec = ReplaySpec.from_dict({"speed": 2.5, "loops": 0, "start_s": 1, "end_s": 3,
                                  "ids": "100-1FF", "exclude": True, "remap": {"123": "18DAF110x"},
@@ -157,6 +164,13 @@ def test_unreadable_files():
         with open(p, "wb") as f:
             f.write(b"(1.000000) can0 123#00\n")
         _refused(lambda: open_log(p), text="plain.log.gz: Not a gzipped file")
+        # a .gz whose compressed data is broken (zlib's error): refused as well
+        packed = gzip.compress(b"".join(b"(%d.000000) can0 123#00\n" % i for i in range(5000)))
+        p = os.path.join(d, "broken.log.gz")
+        with open(p, "wb") as f:
+            f.write(packed[:200] + bytes(x ^ 0xFF for x in packed[200:400]) + packed[400:])
+        _refused(lambda: open_log(p), text="broken.log.gz: Error -3 while decompressing data")
+        os.remove(p)
         # a missing file
         _refused(lambda: open_log(os.path.join(d, "gone.log")), text="gone.log:")
         # a .gz whose first frame comes after the place it was cut: the format is told from
@@ -185,14 +199,21 @@ def test_unreadable_files():
             job = ReplayJob(hub.hub, {}, user="op", role="operator", path=p2, log=LOG)
             detail = _refused(job.check_source, text="empty.log: no CAN frame in it (")
             assert detail.endswith(").")
+            # a CSV whose rows end before their id cell: no frame in it (the reason said)
+            with open(p2, "w") as f:
+                f.write("time,id,data\n1.5\n")
+            job = ReplayJob(hub.hub, {}, user="op", role="operator", path=p2, log=LOG,
+                            name="cut.csv")
+            _refused(job.check_source, text="cut.csv: no CAN frame in it (line 2: no id cell).")
             job = ReplayJob(hub.hub, {}, user="op", role="operator", path="", log=LOG)
             _refused(job.check_source, code="not-found", text="No such file")
         finally:
             hub.close()
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    print("files: a .gz with no log, not gzip, cut before its first frame, a missing file, "
-          "a file with no frame: refused with the file's name and the reason  OK")
+    print("files: a .gz with no log, not gzip, broken compressed data, cut before its first "
+          "frame, a missing file, a file with no frame, CSV rows cut short: refused with the "
+          "file's name and the reason  OK")
 
 
 # ------------------------------------------------------------------------ the bus
@@ -305,6 +326,43 @@ def test_stopped_while_counting():
     print("stopped while it counts the frames: cancelled, none sent  OK")
 
 
+class _Catch(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+def test_damaged_after_the_start():
+    """A .gz cut short after its first frames: the start's check reads it well, the replay
+    then ends as a bad request with the reason (no "internal" error, no traceback)."""
+    env = Env("rp-edge-cut")
+    catch = _Catch()
+    jobs_log = logging.getLogger("ser2net.can.jobs")
+    jobs_log.addHandler(catch)
+    try:
+        body = b"".join(b"(%d.%06d) can0 1%02X#%02X\n" % (1_700_000_000 + i // 1000, i % 1000,
+                                                         i & 0xFF, i & 0xFF)
+                        for i in range(20_000))
+        packed = gzip.compress(body)
+        path = os.path.join(env.dir, "cut.log.gz")
+        with open(path, "wb") as f:
+            f.write(packed[:len(packed) * 3 // 5])
+        job = env.replay(path, {"asap": True})
+        assert job.wait(15) and job.state == "error", job.status()
+        assert job.error["code"] == "bad-request", job.error
+        assert job.error["detail"].startswith("cut.log.gz: Compressed file ended"), job.error
+        assert not [r for r in catch.records if r.exc_info], "no traceback in the log"
+        assert env.got() == [], "it ended while it counted the frames"
+    finally:
+        jobs_log.removeHandler(catch)
+        env.close()
+    print("a .gz cut short after the start's check: the replay ends as a bad request with "
+          "the reason, no traceback  OK")
+
+
 def test_upload_discarded_when_done():
     env = Env("rp-edge-upload")
     try:
@@ -332,6 +390,7 @@ def main():
     test_bus_stops_while_waiting_for_a_step()
     test_bus_stops_before_the_last_frame()
     test_stopped_while_counting()
+    test_damaged_after_the_start()
     test_upload_discarded_when_done()
     print("\nPASS: CAN replay edges")
 
