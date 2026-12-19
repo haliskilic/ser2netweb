@@ -5088,6 +5088,8 @@ Unified test runner — the portable suite (no hardware, no socat) runs on every
 python3 tests/run_all.py            # portable suite (Windows + Linux)
 python3 tests/run_all.py --socat    # + socat-based data-path tests (Linux)
 python3 tests/run_all.py -v         # also show the output of passing tests
+python3 tests/run_all.py -j 4       # 4 files at a time (-j auto: one per CPU); the files that
+                                    # need the machine to themselves run alone at the end
 ```
 The socat tests use virtual serial ports (Linux); no hardware needed, and single files run
 directly (`python3 tests/web/test_rest_api.py`). The browser layout test, the half-open TCP test,

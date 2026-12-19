@@ -5261,6 +5261,8 @@ sisteminde çalışır:
 python3 tests/run_all.py            # taşınabilir takım (Windows + Linux)
 python3 tests/run_all.py --socat    # + socat tabanlı veri-yolu testleri (Linux)
 python3 tests/run_all.py -v         # geçen testlerin çıktısını da göster
+python3 tests/run_all.py -j 4       # aynı anda 4 dosya (-j auto: CPU başına bir); makineyi
+                                    # yalnız isteyen dosyalar sonda tek başına çalışır
 ```
 socat (Linux) ile sanal seri portlar kullanılır; donanım gerekmez, tek dosyalar doğrudan da
 çalışır (`python3 tests/web/test_rest_api.py`). Tarayıcıdaki yerleşim testi, yarı-açık TCP testi,
