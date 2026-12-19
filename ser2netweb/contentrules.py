@@ -659,6 +659,9 @@ class HexMatcher:
 
     def __init__(self, needle: bytes) -> None:
         self.needle = needle
+        # it can overlap itself (00 00, AB AB): its last occurrence need not be the last one
+        # counted
+        self.overlaps = any(needle[:k] == needle[-k:] for k in range(1, len(needle)))
         self.reset()
 
     def reset(self) -> None:
@@ -690,6 +693,18 @@ class HexMatcher:
             i = buf.find(self.needle, after)
         if count > len(out):   # (the last occurrence's end: none may begin before it)
             after = buf.rfind(self.needle) + n
+            if self.overlaps:
+                # (count() takes them from the left without overlap: the last one it took
+                # begins at most n - 1 before the last occurrence, and ends where the count
+                # up to there is the whole count)
+                lo, hi = after - n + 1, after
+                while lo < hi:
+                    mid = (lo + hi) // 2
+                    if buf.count(self.needle, start, mid) < count:
+                        lo = mid + 1
+                    else:
+                        hi = mid
+                after = lo
         keep = buf[-max(n - 1, EXCERPT_CONTEXT):]
         cut = len(buf) - len(keep)
         self.tail, self.free = keep, max(0, after - cut)
