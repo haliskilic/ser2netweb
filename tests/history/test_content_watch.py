@@ -84,6 +84,27 @@ def warns(pattern: str, why: str | None) -> None:
         assert got and why in got, (pattern, got)
 
 
+class _NewOp:
+    name = "SOMETHING_NEW"
+
+
+def _unknown_op(sub) -> list:
+    """A parsed pattern with each \\x01 in it given back as an op the analysis doesn't
+    know (as a newer Python's parser may)."""
+    out = []
+    for op, av in sub:
+        name = contentrules._name(op)
+        if name == "LITERAL" and av == 1:
+            out.append((_NewOp(), ()))
+            continue
+        if name in ("MAX_REPEAT", "MIN_REPEAT"):
+            av = (av[0], av[1], _unknown_op(av[2]))
+        elif name == "SUBPATTERN":
+            av = (*av[:3], _unknown_op(av[3]))
+        out.append((op, av))
+    return out
+
+
 def test_regex_warnings():
     # sets: negated, ranges, characters past Latin-1 (any of them may overlap another)
     warns(r"[^ab]+[^ab]+x", SAME)
@@ -101,10 +122,21 @@ def test_regex_warnings():
     # alternatives in a repeat: an anchor before them is looked past
     warns(r"(?:\ba|^b)+x", None)
     warns(r"(?:\ba|^a)+x", "begin alike")
-    # (?!) never matches: on its own nothing to warn about; what the analysis doesn't
-    # know is taken as wide as it gets (so repeated around a repeat it warns)
+    # (?!) never matches: on its own nothing to warn about. How the parser gives it back
+    # depends on the Python version: an empty negative lookahead (zero width: nothing to
+    # warn about in a repeat either) or, in newer ones, a FAILURE node, which the analysis
+    # doesn't know and so takes as wide as it gets (in a repeat: a repeat inside)
+    real_parser, consts = contentrules._sre()
+    failure = contentrules._name(real_parser.parse("(?!)").data[0][0]) == "FAILURE"
     warns(r"x(?!)", None)
-    warns(r"(?:(?!)a)+b", "repeat inside")
+    warns(r"(?:(?!)a)+b", "repeat inside" if failure else None)
+    # ... and on every version: a node a newer parser may give back, unknown to the
+    # analysis, is taken as wide as it gets (here \x01 stands for it)
+    with mock.patch.object(contentrules, "_sre", lambda: (
+            SimpleNamespace(parse=lambda p: _unknown_op(real_parser.parse(p))), consts)):
+        warns("(?:\x01a)+b", "repeat inside")
+        warns("(?:\x01)+", "repeat inside")
+        warns("x\x01", None)
     # a pattern that doesn't compile: regex_problem's, not a warning
     warns("(", None)
     assert contentrules.regex_problem("(").startswith("not a valid regular expression")
