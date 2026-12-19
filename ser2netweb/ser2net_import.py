@@ -716,7 +716,7 @@ def _port_number(text: str) -> Optional[int]:
         return n if 1 <= n <= 65535 else None
     try:
         return socket.getservbyname(text)
-    except (OSError, UnicodeError):
+    except (OSError, ValueError):  # (UnicodeError: not ASCII; ValueError: a NUL in it)
         return None
 
 
