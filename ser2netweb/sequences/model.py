@@ -634,10 +634,10 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
                 texts = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
                 try:
                     lines = [t.encode(encoding) for t in texts]
-                except UnicodeEncodeError as e:
+                except UnicodeEncodeError as e:   # (e.object: the line, which e.start indexes)
                     raise SequenceError(f"{path}.text", _("{0} can't be sent in the encoding "
                                                           "{1}").format(
-                        repr(text[e.start:e.end]), encoding)) from None
+                        repr(e.object[e.start:e.end]), encoding)) from None
                 echo = seq.echo if step.echo is None else step.echo
                 out.append(Action(i, "send", text + (f" ⏎{_eol_name(eol)}" if eol else ""),
                                   step.note, lines=lines, texts=texts, eol=eol, echo=echo))

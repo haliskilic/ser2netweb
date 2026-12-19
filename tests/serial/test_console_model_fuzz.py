@@ -541,6 +541,11 @@ def test_resolve_and_compile():
         "index": 3, "type": "wait", "shown": r"wait /v=ç\.k.$/"}
     _refused(lambda v: model.compile_sequence(seq, v, "iso-8859-1"), {"h": "00", "t": "ş"},
              "steps[2].text", "'ş' can't be sent in the encoding iso-8859-1")
+    # ... the character named also when it is on a later line of the text
+    later = model.parse_sequence({"name": "l", "steps": [{"type": "send",
+                                                          "text": "abc\nxyş\r\nend"}]})
+    _refused(lambda v: model.compile_sequence(later, v, "iso-8859-1"), {}, "steps[0].text",
+             "'ş' can't be sent in the encoding iso-8859-1")
     assert model.substitute("{{a}} {a} }}", {"a": "x"}) == "{a} x }"
     assert model.substitute("{a}{b}", {"a": "."}, quote=lambda v: f"<{v}>",
                             missing=lambda n: n.upper()) == "<.><B>"
