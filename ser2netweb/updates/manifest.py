@@ -162,7 +162,8 @@ def parse(raw: bytes) -> Manifest:
         raise ManifestError(f"larger than {MANIFEST_MAX_BYTES} bytes")
     try:
         d = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as e:
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
+        # (RecursionError: JSON nested too deep for Python 3.10 - 3.13's decoder)
         raise ManifestError(f"not JSON ({e})") from None
     if not isinstance(d, dict):
         raise ManifestError("not a JSON object")
