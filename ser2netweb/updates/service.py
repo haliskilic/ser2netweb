@@ -98,7 +98,7 @@ import time
 from collections.abc import Iterable
 from typing import Any, Optional
 
-from .. import __version__, i18n
+from .. import __version__, asyncwait, i18n
 from .. import sdnotify as _sdnotify
 from . import REPO
 from . import check as _check
@@ -928,8 +928,8 @@ class UpdateChecker:
             self._wake = asyncio.Event()
         if self._nudge is None:
             self._nudge = asyncio.Event()
-        try:
-            await asyncio.wait_for(self._woken(), timeout=max(seconds, 0.0))
+        try:   # (stop() cancels it: never lost on Python 3.10 / 3.11 - asyncwait)
+            await asyncwait.wait_for(self._woken(), timeout=max(seconds, 0.0))
         except asyncio.TimeoutError:
             pass
         woke = self._wake.is_set()

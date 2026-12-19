@@ -70,6 +70,7 @@ import functools
 import time
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from .. import asyncwait
 from . import resetq
 from . import section as sect
 
@@ -429,8 +430,9 @@ class PowerOns:
                 if attempt is None and (mid in self._owners or record.get("state") == "review"):
                     # (its job sends it, or an admin reviews it: looked at again when woken)
                     wake = self._wake.setdefault(mid, asyncio.Event())
+                    # (wait_all() cancels the loop: asyncwait, never a lost cancellation)
                     with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(wake.wait(), RETRY_FIRST_S)
+                        await asyncwait.wait_for(wake.wait(), RETRY_FIRST_S)
                     wake.clear()
                     continue
                 attempt = attempt or _Attempt(ctx={"ip": "local"})
@@ -454,7 +456,7 @@ class PowerOns:
                                                     _next_try(time.time() + delay))
                     wake = self._wake.setdefault(mid, asyncio.Event())
                     with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(wake.wait(), delay)
+                        await asyncwait.wait_for(wake.wait(), delay)
                     wake.clear()
                     continue
                 last_ok = status

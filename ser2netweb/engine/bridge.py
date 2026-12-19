@@ -103,7 +103,7 @@ else:  # pragma: no cover - exercised only on Python 3.10
     from taskgroup import TaskGroup
     from exceptiongroup import BaseExceptionGroup
 
-from .. import i18n, storage
+from .. import asyncwait, i18n, storage
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from ..config import (
     MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip, connect_targets, failover_return, host_port,
@@ -1995,8 +1995,9 @@ class MappingRunner:
             try:
                 while True:  # until nobody has wanted the port for the linger time
                     await demand.idle.wait()
+                    # (stop() cancels it: asyncwait, never a lost cancellation)
                     with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(demand.wanted.wait(), timeout=linger)
+                        await asyncwait.wait_for(demand.wanted.wait(), timeout=linger)
                     # (a client taken just as the linger ran out wants the port, too)
                     if not demand.wanted.is_set():
                         break
