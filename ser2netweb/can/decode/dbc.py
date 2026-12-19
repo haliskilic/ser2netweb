@@ -356,14 +356,24 @@ def to_raw(sig: SignalDef, value: Any) -> int | float:
         raise EncodeError(f"signal {sig.name}: a number or a value name is needed, not {value!r}")
     s, o = sig.scale, sig.offset
     if sig.is_float:
-        return value if s == 1 and o == 0 else (value - o) / s
-    if s == 1 and o == 0:
-        return round(value)
-    if _is_integer(s) and _is_integer(o):
-        r = value - int(o)
-        q, rem = divmod(r, int(s))
-        return round(q if rem == 0 else r / int(s))
-    return round((value - o) / s)
+        raw = value if s == 1 and o == 0 else (value - o) / s
+        if sig.length == 32:
+            try:   # (a value past a 32-bit float's range can't be put in the frame)
+                struct.pack("<f", raw)
+            except OverflowError:
+                raise EncodeError(f"signal {sig.name}: {value!r} does not fit in a 32-bit "
+                                  "float") from None
+        return raw
+    try:
+        if s == 1 and o == 0:
+            return round(value)
+        if _is_integer(s) and _is_integer(o):
+            r = value - int(o)
+            q, rem = divmod(r, int(s))
+            return round(q if rem == 0 else r / int(s))
+        return round((value - o) / s)
+    except (OverflowError, ValueError):   # (infinite or NaN: no whole raw value)
+        raise EncodeError(f"signal {sig.name}: {value!r} gives no finite raw value") from None
 
 
 # --------------------------------------------------------------------------- decode

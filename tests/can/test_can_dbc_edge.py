@@ -647,6 +647,27 @@ def test_decode_encode_edges():
                "signal Speed: a number or a value name is needed, not ")
     raises(dbc.EncodeError, lambda: dbc.encode(None, "Engine", {}),
            "a message name or identifier needs the database")
+    # values whose raw value is no finite number (a scale of 0.1: 1e308 gives infinity),
+    # NaN and infinity: refused as values, also when out-of-range values are cut
+    speed = eng.signal("Speed")
+    assert speed.scale == 0.1 and not speed.is_float
+    for bad in (1e308, -1e308, float("inf"), float("-inf"), float("nan")):
+        raises(dbc.EncodeError, lambda v=bad: dbc.to_raw(speed, v),
+               f"signal Speed: {bad!r} gives no finite raw value")
+        values = {"Speed": bad, "Temp": 0, "Rpm": 0, "Gear": 0, "Mode": 0, "Flag": 0}
+        raises(dbc.EncodeError, lambda v=values: dbc.encode(db, "Engine", v, strict=False),
+               "gives no finite raw value")
+    big = dbc.SignalDef("Big", 0, 16, scale=1e-300)          # 1e10 / 1e-300: infinity
+    raises(dbc.EncodeError, lambda: dbc.to_raw(big, 1e10), "gives no finite raw value")
+    # a 32-bit float holds less than a Python float; infinity is a float's own value
+    f32 = dbc.SignalDef("F32", 0, 32, is_float=True)
+    raises(dbc.EncodeError, lambda: dbc.to_raw(f32, 1e308),
+           "signal F32: 1e+308 does not fit in a 32-bit float")
+    assert dbc.to_raw(f32, float("inf")) == float("inf") and dbc.to_raw(f32, 3.4e38) == 3.4e38
+    m32 = dbc.MessageDef(0x12, False, "F", 4, signals=[f32])
+    raises(dbc.EncodeError, lambda: dbc.encode(None, m32, {"F32": -1e39}), "32-bit float")
+    f64 = dbc.SignalDef("F64", 0, 64, is_float=True, scale=0.5)
+    assert dbc.to_raw(f64, 1e307) == 2e307, "a 64-bit float holds it"
     raises(dbc.EncodeError, lambda: dbc.encode(None, 0x100, {}), "needs the database")
     # a raw value outside the signal's bits: refused when strict, else cut to them
     m = dbc.MessageDef(0x10, False, "M", 2,
@@ -662,7 +683,8 @@ def test_decode_encode_edges():
     m3 = dbc.MessageDef(0x11, False, "P", 3, signals=[dbc.SignalDef("U", 8, 8)])
     assert dbc.encode(None, m3, {"U": 1}, padding=0x1AA) == bytes([0xAA, 1, 0xAA])
     print("decode / encode edges: unknown signals and hooks, NaN / infinity with value names, "
-          "values that are no number, no database, raw values out of range, padding  OK")
+          "values that are no number or give no finite raw value, a 32-bit float's range, no "
+          "database, raw values out of range, padding  OK")
 
 
 # ------------------------------------------------------------------ seeded fuzz
@@ -706,7 +728,8 @@ def _finite(v: object) -> bool:
 def test_fuzz_dbc():
     with open(TEST_DBC, encoding="utf-8") as f:
         bases = [f.read(), EDGE_DBC]
-    counts = {"parsed": 0, "refused": 0, "model refused": 0, "round trips": 0}
+    counts = {"parsed": 0, "refused": 0, "model refused": 0, "round trips": 0,
+              "refused encodes": 0}
     t0 = time.monotonic()
     for seed in range(500):
         rnd = random.Random(seed)
@@ -732,7 +755,12 @@ def test_fuzz_dbc():
                     dbc.decode_message(m, data)
                     dbc.decode_message(m, data[:rnd.randrange(m.length + 1)])
                     if not plain or not all(map(_finite, values.values())):
-                        continue                    # (see the report: to_raw and non-finite values)
+                        # (no finite raw value for some: refused as such, never another error)
+                        try:
+                            dbc.encode(db, m, values, strict=False)
+                        except dbc.EncodeError:
+                            counts["refused encodes"] += 1
+                        continue
                     again = dbc.decode_message(m, dbc.encode(db, m, values, strict=False), choices=False)
                     assert set(again) == set(values), (sorted(again), sorted(values))
                     for k, v in values.items():
