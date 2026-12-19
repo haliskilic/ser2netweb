@@ -646,6 +646,119 @@ def test_damaged_length_in_the_open_segment():
           "whole blocks after it kept at the next start  OK")
 
 
+def _forged(first_no: int, text: bytes = b"FORGED RECORD") -> bytes:
+    """A whole block (checksum right) of one FROM_DEVICE record, as a device or a network
+    client can send it through a line: stored as it came where the traffic around it does
+    not compress."""
+    raw = R.block_start(1_000_000_000)
+    R.put_record(raw, R.FROM_DEVICE, 0, 0, text)
+    return S.build_block(bytes(raw), 1_000_000_000, 1_000_000_000, 1, first_no, 1)
+
+
+def _crash_with(f: str, crashed: str, middle, after: int = 0) -> tuple[bytes, str]:
+    """A history whose second block holds random bytes, a forged block (middle(next_no):
+    its bytes) and random bytes, then `after` blocks of one record each; copied while it
+    is written (no footer: what a crash leaves). (the forged bytes, the copy's segment)"""
+    st = HistoryStore(f, KEY, limit=10**8)
+    st.from_device(b"before")
+    st.flush().result(10)
+    (_seq, path), = S.list_segments(f)
+    with open(path, "rb") as fh:
+        data = fh.read()
+    done, _end, _why = S.scan_blocks(data, 0, S.parse_header(data).length)
+    forged = middle(done[-1].first_no + done[-1].nrec)
+    st.from_device(os.urandom(8000) + forged + os.urandom(8000))
+    st.flush().result(10)
+    for i in range(after):
+        st.from_device(b"after %d" % i)
+        st.flush().result(10)
+    shutil.copytree(f, crashed)
+    assert st.close(30)
+    (_seq, path), = S.list_segments(crashed)
+    return forged, path
+
+
+def test_forged_block_in_a_torn_tail():
+    """A crash that cuts the block being written right after bytes that make a whole block
+    (sent by a device or a client): a torn tail, cut off - never a block of the line (its
+    record, its numbers), whatever numbers it has, also the very ones that go on from the
+    block it is in."""
+    d = tmpdir()
+    try:
+        for name, numbers in (("next", lambda nxt: nxt + 1), ("last", lambda nxt: S.NO_MAX - 1)):
+            f, crashed = os.path.join(d, name), os.path.join(d, name + "-crashed")
+            forged, path = _crash_with(f, crashed, lambda nxt: _forged(numbers(nxt)))
+            with open(path, "rb") as fh:
+                data = fh.read()
+            head = S.parse_header(data)
+            blocks, _end, _why = S.scan_blocks(data, 0, head.length)
+            last = blocks[-1]
+            at = data.find(forged, last.offset)
+            assert at > last.offset, "the forged bytes are stored as they came"
+            if name == "next":   # (its numbers go on from the block it is in)
+                assert S.check_block(forged, 0, 0)[0].first_no == last.first_no + last.nrec
+            cut = at + len(forged) + 100   # (a power cut as the block was written)
+            assert cut < last.offset + S.BLOCK_HEAD_LEN + last.comp_len
+            with open(path, "wb") as fh:
+                fh.write(data[:cut])
+            got, end, damaged, why = S.scan_resync(data[:cut], head.length)
+            assert got == blocks[:-1] and end == last.offset and damaged == [] and why == "", \
+                (name, got, end, damaged, why)
+            v = verify_path(crashed)
+            assert v["ok"] and v["problem"] == "", (name, v)
+            st = HistoryStore(crashed, KEY, limit=10**8)
+            st.from_device(b"after the restart")
+            assert st.close(30)
+            evs = all_events(crashed)
+            data_read = [bytes(e.payload) for e in evs if e.type == R.FROM_DEVICE]
+            assert not any(b"FORGED" in x for x in data_read), name
+            assert data_read == [b"before", b"after the restart"], (name, data_read)
+            gaps = [e.attrs.get("why") for e in evs if e.type == R.GAP]
+            assert gaps == ["torn-tail"], (name, gaps)
+            assert verify_path(crashed)["ok"], name
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a forged block in the bytes of a torn tail: cut off with the tail (its record never "
+          "the line's, its numbers never taken), whatever numbers it has  OK")
+
+
+def test_forged_block_after_damage():
+    """Damage in a block whose bytes hold a forged whole block: the blocks after it go on
+    from the first whole block whose record numbers go on from the ones before the damage -
+    a forged one with numbers no damaged bytes could hold is passed over (its record never
+    the line's, its numbers never the next ones: the store writes on after the restart)."""
+    d = tmpdir()
+    try:
+        f, crashed = os.path.join(d, "orig"), os.path.join(d, "crashed")
+        forged, path = _crash_with(f, crashed, lambda nxt: _forged(S.NO_MAX - 1), after=2)
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        head = S.parse_header(bytes(data))
+        blocks, _end, _why = S.scan_blocks(bytes(data), 0, head.length)
+        holder = next(b for b in blocks if b.offset < data.find(forged) < b.end)
+        data[holder.offset + S.BLOCK_HEAD_LEN + 10] ^= 0x40   # (in the random bytes before it)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        got, end, damaged, why = S.scan_resync(bytes(data), head.length)
+        assert got == [b for b in blocks if b is not holder] and end == len(data) and \
+            damaged == [(holder.offset, holder.end - holder.offset)] and why == "", \
+            (got, damaged, why)
+        st = HistoryStore(crashed, KEY, limit=10**8)
+        st.from_device(b"after the restart")
+        assert st.close(30)
+        evs = all_events(crashed)
+        data_read = [bytes(e.payload) for e in evs if e.type == R.FROM_DEVICE]
+        assert data_read == [b"before", b"after 0", b"after 1", b"after the restart"], data_read
+        # (an unclean stop skips NO_MARGIN numbers: no more)
+        assert max(e.no for e in evs) < 1000 + HistoryStore.NO_MARGIN, \
+            "a forged record number was taken"
+        assert [e.attrs.get("why") for e in evs if e.type == R.GAP] == ["damaged"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("damage in a block holding a forged block: the forged one passed over, the blocks "
+          "after the damage kept, the numbers go on as they were  OK")
+
+
 def main() -> None:
     started = time.monotonic()
     test_header_refusals()
@@ -657,6 +770,8 @@ def main() -> None:
     test_flips_in_a_closed_history()
     test_store_starts_on_damage()
     test_damaged_length_in_the_open_segment()
+    test_forged_block_in_a_torn_tail()
+    test_forged_block_after_damage()
     print(f"\nPASS: the traffic history's file format where it is damaged "
           f"({time.monotonic() - started:.1f} s)")
 
