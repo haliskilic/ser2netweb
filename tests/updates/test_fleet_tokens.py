@@ -32,6 +32,7 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
+from tests._fake_github import FakeGitHub
 
 from ser2netweb.config import AppConfig, ScopedToken
 from ser2netweb.web import auth, totp
@@ -153,7 +154,9 @@ def _api_routes(a):
 
 
 def test_scopes_reach_their_routes_only():
-    with App(config()) as a:
+    # (POST /api/v1/updates checks for updates: GitHub is the stand-in, never the real one)
+    with FakeGitHub() as gh, App(config()) as a:
+        a.state.updates.api = a.state.updates.site = gh.url
         routes = _api_routes(a)
         assert ("POST", "/api/v1/fleet/enroll") in routes and len(routes) > 60, routes
         for which in ("monitor", "update"):
@@ -167,6 +170,7 @@ def test_scopes_reach_their_routes_only():
                 else:
                     assert st == 403 and doc.get("error") == "forbidden" and "scope" in \
                         doc.get("detail", ""), (which, method, path, st, doc)
+        assert gh.api_requests(), "POST /api/v1/updates checked (with the stand-in)"
         # the CAN stream's WebSocket of a bus that exists: a scoped token is refused for
         # its scope (403), where an admin token gets past it (409: the bus is not running)
         stream = f"/api/v1/can/buses/{BUS}/stream"
