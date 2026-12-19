@@ -707,6 +707,21 @@ def test_decode_encode_edges():
     raises(dbc.EncodeError, lambda: dbc.encode(None, m32, {"F32": -1e39}), "32-bit float")
     f64 = dbc.SignalDef("F64", 0, 64, is_float=True, scale=0.5)
     assert dbc.to_raw(f64, 1e307) == 2e307, "a 64-bit float holds it"
+    # an integer from JSON past a float's range: no float holds it, no scale makes it one
+    huge = json.loads("1" + "0" * 400)
+    for sig, what in ((f32, "does not fit in a 32-bit float"),
+                      (dbc.SignalDef("F64", 0, 64, is_float=True),
+                       "does not fit in a 64-bit float"),
+                      (f64, "does not fit in a 64-bit float"),
+                      (speed, "gives no finite raw value")):
+        for v in (huge, -huge):
+            raises(dbc.EncodeError, lambda s=sig, v=v: dbc.to_raw(s, v),
+                   f"signal {sig.name}: {'-' if v < 0 else ''}1000", f"(401 digits) {what}")
+    # (with no scale it is a raw value: refused as one that does not fit, or cut to it)
+    mu = dbc.MessageDef(0x13, False, "U", 1, signals=[dbc.SignalDef("U", 0, 8)])
+    raises(dbc.EncodeError, lambda: dbc.encode(None, mu, {"U": huge}), "signal U: raw value 1000")
+    assert dbc.encode(None, mu, {"U": -huge}, strict=False) == b"\x00"
+    assert dbc.encode(None, mu, {"U": huge}, strict=False) == b"\xff"
     raises(dbc.EncodeError, lambda: dbc.encode(None, 0x100, {}), "needs the database")
     # a raw value outside the signal's bits: refused when strict, else cut to them
     m = dbc.MessageDef(0x10, False, "M", 2,
