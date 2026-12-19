@@ -140,6 +140,10 @@ def _signals(srv: Server) -> None:
     until(lambda: values(viewer, LAB)[("Fast", "Speed")]["value"] == 12.3, 10, "12.3 at lab")
     assert values(viewer, LAB)[("Fast", "Mode")]["text"] == "Sport"
     for bad, reason in (({"message": "Fast", "values": {"Speed": 99999}}, "bad-value"),
+                        # (a value whose raw value is no finite number, an integer past
+                        # a float's range: refused, not a 500)
+                        ({"message": "Fast", "values": {"Speed": 1e308}}, "bad-value"),
+                        ({"message": "Fast", "values": {"Speed": 10 ** 400}}, "bad-value"),
                         ({"message": "Nope"}, "unknown-message"),
                         ({"message": "Fast", "values": {"Nope": 1}}, "unknown-signal")):
         st, out = operator.post(f"/buses/{PEER}/signals/send", bad)
@@ -183,6 +187,11 @@ def _signals(srv: Server) -> None:
     st, out = operator.put(f"/buses/{PEER}/restbus/values", {"message": "Fast",
                                                              "signal": "Speed", "value": 1e9})
     assert st == 400 and out["reason"] == "bad-value", out
+    for huge in (10 ** 400, -(10 ** 400)):     # (an integer past a float's range: not a 500)
+        st, out = operator.put(f"/buses/{PEER}/restbus/values", {"message": "Fast",
+                                                                 "signal": "Speed",
+                                                                 "value": huge})
+        assert st == 400 and out["reason"] == "bad-value" and "(401 digits)" in out["detail"], out
     st, out = operator.post(f"/buses/{PEER}/restbus/send", {"message": "Event"})
     assert st == 200 and out["result"] == "queued", out
     until(lambda: ("Event", "Code") in values(viewer, LAB), 10, "the event message at lab")

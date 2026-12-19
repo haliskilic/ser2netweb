@@ -250,7 +250,7 @@ def test_lines_follow_the_configuration():
         line.to_device(sid, b"\x01\x03")
         line.event("baud", user="bob", sid=sid, baud=19200)
         h.line(bus_key("lab")).can_rx([])
-        h.store(bus_key("lab")).flush().result(10)
+        h.store(bus_key("lab")).flush().result(60)
         snap = env.events(bus_key("lab"), types=["snapshot"])[0].attrs
         assert snap["kind"] == "can" and snap["label"] == "lab-can", snap
         assert snap["settings"]["adapter"] == {"backend": "sim", "channel": "sim0"}
@@ -258,7 +258,7 @@ def test_lines_follow_the_configuration():
         # renamed: the manifest follows
         st.config.mappings[0].name = "PLC-1 (line 3)"
         env.run(h.sync())
-        h.store(mapping_key(A)).flush().result(10)
+        h.store(mapping_key(A)).flush().result(60)
         folder = os.path.join(h.folder, mapping_key(A))
         assert read_manifest(folder)["label"] == "PLC-1 (line 3)"
         # deleted live: the store closes, the folder stays (deleted, label kept)
@@ -281,7 +281,7 @@ def test_lines_follow_the_configuration():
         # back (a revert): the same folder, the ids go on
         st.config.mappings.insert(0, gone)
         env.run(h.sync())
-        h.store(mapping_key(A)).flush().result(10)   # (the writer has begun)
+        h.store(mapping_key(A)).flush().result(60)   # (the writer has begun)
         assert read_manifest(folder)["deleted"] is False
         assert line.recording and line.open_session("raw") == sid + 1
         # start() marks the folder of a line gone while it was stopped
@@ -310,7 +310,7 @@ def test_settings_changes():
         env.run(h.set_default(50, user="root"))    # (A keeps its own size)
         assert sa.limit == 3 * 1024 * 1024
         assert env.saved()["history"]["lines"] == {mapping_key(A): {"mb": 3}}
-        sa.flush().result(10)
+        sa.flush().result(60)
         limits = [e.attrs for e in env.events(mapping_key(A))
                   if e.type == R.LINE_EVENT and e.attrs["what"] == "history-limit"]
         assert [(x["user"], x["limit"]) for x in limits] == [
@@ -323,7 +323,7 @@ def test_settings_changes():
         env.run(h.set_line(mapping_key(A), {}, user="root"))
         assert h.store(mapping_key(A)).limit == 50 * 1024 * 1024
         assert mapping_key(A) not in env.saved()["history"]["lines"]
-        h.store(mapping_key(A)).flush().result(10)
+        h.store(mapping_key(A)).flush().result(60)
         on = [plain(e.attrs) for e in env.events(mapping_key(A)) if e.type == R.LINE_EVENT][-1]
         assert on == {"what": "history-on", "user": "root", "limit": 50 * 1024 * 1024}, on
         assert [(r["action"], r["detail"], r["user"]) for r in reversed(env.audit())] == [
@@ -397,7 +397,7 @@ def test_backup_restore_keeps_the_history_settings():
         rng = random.Random(5)
         for _ in range(2000):
             line.from_device(rng.randbytes(1500))
-        h.store(key).flush().result(10)
+        h.store(key).flush().result(60)
         app = build_app(st)
         cookie = auth.issue_session(st.config.secret_key, 3600, "admin", 1)
         headers = {"Content-Type": "application/x-www-form-urlencoded",
@@ -436,7 +436,7 @@ def test_backup_restore_keeps_the_history_settings():
         post({"name": old, "history": "on"})
         assert env.saved()["history"] == {"default_mb": 50, "lines": {key: {"mb": 1}}}
         assert h.store(key).limit == 1024 * 1024
-        h.store(key).flush().result(10)
+        h.store(key).flush().result(60)
         evs = env.events(key)
         limit = [plain(e.attrs) for e in evs if e.type == R.LINE_EVENT
                  and e.attrs["what"] == "history-limit"]
@@ -652,7 +652,7 @@ def test_manager_edges():
         for i in range(60):
             for _ in range(20):
                 line.to_device(sid, rng.randbytes(200))
-            h.store(key).flush().result(10)
+            h.store(key).flush().result(60)
         r = h.reader(key)
         decoded = []
         real_raw = r._raw

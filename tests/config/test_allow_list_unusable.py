@@ -53,7 +53,7 @@ def closed_at_once(port: int) -> bool:
             return s.recv(1) == b""
         except (socket.timeout, TimeoutError):
             return False
-        except ConnectionResetError:
+        except (ConnectionResetError, ConnectionAbortedError):  # (Windows: 10053 too)
             return True
 
 

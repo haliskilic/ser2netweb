@@ -158,9 +158,9 @@ def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float
     EncodeError outside the signal's minimum..maximum or raw range, else cut to the raw
     range."""
     if not isinstance(value, str) and (isinstance(value, bool) or not isinstance(
-            value, (int, float)) or not math.isfinite(value)):
+            value, (int, float)) or not _finite(value)):
         raise EncodeError(f"signal {sig.name}: a number or a value name is needed, not "
-                          f"{value!r}")
+                          f"{dbc.short_number(value)}")
     raw = dbc.to_raw(sig, value)
     if strict and not isinstance(value, str) and (
             (sig.minimum is not None and value < sig.minimum)
@@ -177,6 +177,15 @@ def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float
                                   f"{sig.length} bits")
             raw = clip_raw(sig, raw)
     return raw
+
+
+def _finite(v: int | float) -> bool:
+    """A finite number, as a float holds it (an integer from JSON past a float's range is
+    none: math.isfinite would raise OverflowError)."""
+    try:
+        return math.isfinite(v)
+    except OverflowError:
+        return False
 
 
 def json_number(v: int | float) -> int | float | None:

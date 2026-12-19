@@ -1206,9 +1206,9 @@ class HistoryStore:
             self._add(R.SESSION_OPEN, ts, sid, payload)
             self._sessions[sid] = {"ts": ts, **{k: v for k, v in attrs.items()
                                                 if k != "mono_ns"}}
-            if sid >= self._next_sid:  # (an id from a store before a restart)
-                with self._lock:
-                    self._next_sid = max(self._next_sid, sid + 1)
+            # (no _next_sid from it: open_session handed it out after _recover set where the
+            # ids go on - one above _next_sid is from before the ids went round to 1, and
+            # its successor would hand out SID_UNATTRIBUTED or an id given already)
         elif kind == _CLOSE:
             _k, ts, sid, attrs = item
             payload, attrs = self._json(attrs)
@@ -1537,7 +1537,12 @@ class HistoryStore:
             return
         self._offsets = (self._offsets + [(last[1], ref, wall - ref)])[-self.OFFSETS_MAX:]
         if not self._paused:
-            self._seal()  # (no block spans the step)
+            try:
+                self._seal()  # (no block spans the step)
+            except Exception as e:
+                # (paused now: the CLOCK record below is held as one said while paused,
+                # and written after the GAP - the step is never noticed again)
+                self._failed(e)
         # (the step happened between ref_from_ns and ref_ns; a control record's ts - mono_ns
         # is offset_before_ns or offset_after_ns: the side of the step it is on)
         self._control(R.CLOCK, {"step_ns": step, "wall_ns": wall, "ref_ns": ref,

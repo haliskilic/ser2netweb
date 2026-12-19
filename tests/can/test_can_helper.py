@@ -665,8 +665,9 @@ def settle(want):
 def test_malformed_requests():
     with Running() as r:
         # the descriptors before any connection: the helper closes its side of each one just
-        # after its reply, so a count taken between two exchanges can still hold the last
-        before = open_fds()
+        # after its reply, so a count taken between two exchanges can still hold the last;
+        # and the start's own may still be closing too: a steady number
+        before = steady_fds()
         replies = raw_exchange(r.path, b'not json\n[1, 2]\n{"op": 5}\n{"id": "a", "op": "x.y"}\n'
                                        b'{"id": 7, "op": "usb.export"}\n\xff\xfe\n'
                                        b'{"id": true, "op": "ping"}\n{"id": 9, "op": "ping"}\n',

@@ -7,7 +7,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ._dbcparse import MAX_MESSAGE_BYTES, MAX_SIGNAL_BITS, MAX_TEXT, MAX_WARNINGS, DbcSyntaxError, _merge, bit_range
+from ._dbcparse import (MAX_CYCLE_MS, MAX_MESSAGE_BYTES, MAX_SIGNAL_BITS, MAX_TEXT, MAX_WARNINGS,
+                        DbcSyntaxError, _merge, bit_range)
 
 # the largest length / position a file may name before parsing: room for the large PDUs
 # of Ethernet clusters an ARXML may describe besides its CAN ones (cantools' cost per
@@ -111,6 +112,9 @@ def parse(text: str, fmt: str, *, max_messages: int = 20000, max_signals: int = 
                 sig["multiplexer_ids"] = _merge([[int(i), int(i)] for i in s.multiplexer_ids])
             signals.append(sig)
         cycle = getattr(m, "cycle_time", None)
+        if isinstance(cycle, (int, float)) and cycle > MAX_CYCLE_MS:   # (the model would refuse it)
+            warn(f"message {m.name} has the cycle time {cycle} ms; left out")
+            cycle = None
         messages.append({
             "frame_id": int(m.frame_id) & 0x1FFFFFFF, "extended": bool(m.is_extended_frame),
             "name": str(m.name)[:256], "length": int(m.length),

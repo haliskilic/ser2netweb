@@ -6,11 +6,13 @@ odd servers.
     default ports; the path its routes are under;
   * call(): an answer that is no JSON (or no UTF-8) is None, a Date header that is no date
     is None, a connection closed without an answer is unreachable, an answer that stalls
-    after its headers ends by the call's deadline; only X-Ser2net-* headers of the caller
-    go out (printable ASCII, short), never one that stands for the authentication;
+    after its headers ends by the call's deadline (the connection kept open or closed with
+    the answer); only X-Ser2net-* headers of the caller go out (printable ASCII, short),
+    never one that stands for the authentication;
   * open_stream(): plain HTTP only with the tick, a download read as it comes, another
     answer read as JSON (or None), a redirect and a refused token, a connection closed
-    without an answer;
+    without an answer; an answer that closes the connection keeps the download's read
+    timeout, and wake() ends a read under way (POSIX);
   * the reasons a connection failed, in English; a deadline that passed before the
     connection was made ends its reads at once;
   * certificate() of an address where nothing listens; a node whose certificate is not
@@ -88,12 +90,17 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"{}")
             return None
-        if p == "/stall":                      # its headers, then nothing
+        if p in ("/stall", "/stall-close", "/dribble-close"):   # its headers, then nothing
             self.send_response(200)
             self.send_header("Content-Length", "100")
+            if p != "/stall":   # (an answer that closes the connection: http.client takes
+                self.send_header("Connection", "close")   # the socket from conn then)
             self.end_headers()
+            if p == "/dribble-close":
+                self.wfile.write(b"x")
             self.wfile.flush()
             srv.stop.wait(15)
+            self.close_connection = True
             return None
         if p == "/close":                      # closed without an answer
             self.close_connection = True
@@ -287,16 +294,17 @@ def test_call_answers():
         # closed without an answer
         e = raises("unreachable", fleetnet.call, s.url, "GET", "/close", plain_ok=True)
         assert "closed" in str(e).lower() or "without response" in str(e), str(e)
-        # an answer that stalls after its headers: past the deadline it is "no whole answer
-        # within" the deadline; the deadline's shutdown of the socket ends the read under way
-        # at once on POSIX, Windows lets that read run to its own timeout (CI: 5.0 s) - so
-        # there the bound is the read's timeout
-        t0 = time.monotonic()
-        e = raises("unreachable", fleetnet.call, s.url, "GET", "/stall", plain_ok=True,
-                   timeout=5, deadline=0.5)
-        took = time.monotonic() - t0
-        assert str(e) == "no whole answer within 0.5 s", str(e)
-        assert took < (5 + 3 if sys.platform == "win32" else 4), took
+        # an answer that stalls after its headers ends by the call's deadline, not by the
+        # read's own timeout (5 s): the connection kept open (Windows, before 3.7.2: the
+        # read already waiting ran to its timeout) or closed with the answer (before 3.7.2:
+        # the deadline had no socket to end, on every system)
+        for path in ("/stall", "/stall-close"):
+            t0 = time.monotonic()
+            e = raises("unreachable", fleetnet.call, s.url, "GET", path, plain_ok=True,
+                       timeout=5, deadline=0.5)
+            took = time.monotonic() - t0
+            assert str(e) == "no whole answer within 0.5 s", (path, str(e))
+            assert took < 3, (path, took)
         # a refused token
         e = raises("token-refused", fleetnet.call, s.url, "GET", "/refused", token="t",
                    plain_ok=True)
@@ -343,11 +351,55 @@ def test_open_stream():
                    plain_ok=True)
         assert e.status == 401
         raises("unreachable", fleetnet.open_stream, s.url, "/close", token="t", plain_ok=True)
+        # an answer that closes the connection (http.client takes the socket from conn):
+        # the download's own read timeout holds (not the connection's 5 s) ...
+        st = fleetnet.open_stream(s.url, "/dribble-close", token="t", plain_ok=True,
+                                  timeout=5, read_timeout=0.5)
+        try:
+            assert st.read(10) == b"x"
+            t0 = time.monotonic()
+            try:
+                got = st.read(10)
+            except OSError as e:
+                got = e
+            took = time.monotonic() - t0
+            assert isinstance(got, OSError) and str(got) == "timed out", got
+            assert took < 3, took
+        finally:
+            st.close()
+        # ... and wake() ends a read under way in another thread at once
+        if sys.platform == "win32":
+            print("SKIP: wake() of a read already waiting: Windows does not end it when its "
+                  "socket is shut down (a download's keep-alive frames bound it)")
+        else:
+            st = fleetnet.open_stream(s.url, "/dribble-close", token="t", plain_ok=True,
+                                      read_timeout=30)
+            out = {}
+
+            def reader():
+                try:
+                    out["got"] = st.read(10)
+                except OSError as e:
+                    out["got"] = e
+            try:
+                assert st.read(10) == b"x"
+                th = threading.Thread(target=reader, daemon=True)
+                th.start()
+                th.join(0.3)
+                assert th.is_alive(), f"the read did not wait: {out}"
+                t0 = time.monotonic()
+                st.wake()
+                th.join(10)
+                assert not th.is_alive() and time.monotonic() - t0 < 3, out
+                assert out["got"] == b"" or isinstance(out["got"], OSError), out
+            finally:
+                st.close()
     finally:
         s.close()
     print("open_stream(): plain HTTP only with the tick, a download read as it comes, "
           "another answer read as its JSON (or None), a redirect, a refused token, closed "
-          "without an answer  OK")
+          "without an answer; an answer that closes the connection: the download's read "
+          "timeout, wake() ends a read under way  OK")
 
 
 def test_certificate_unreachable():

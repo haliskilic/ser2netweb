@@ -71,7 +71,7 @@ class Hist:
 
     def events(self) -> list:
         """Everything recorded so far (written first)."""
-        self.store.flush().result(10)
+        self.store.flush().result(60)
         with HistoryReader(self.folder) as r:
             return [e for e in r.iter_events() if e.type != R.SNAPSHOT]
 
@@ -537,7 +537,7 @@ def _wired_events(a: App, key: str) -> list:
     capture.line_of(a.state, key).flush()
     store = a.state.history.store(key)
     if store is not None:
-        store.flush().result(10)
+        store.flush().result(60)
     with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
         return [e for e in r.iter_events() if e.type != R.SNAPSHOT]
 

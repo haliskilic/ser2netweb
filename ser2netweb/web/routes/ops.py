@@ -155,12 +155,19 @@ async def check_content_rules(m: MappingConfig,
     change would wait), at most contentworker.PROBE_S. One whose search of a test text takes
     many times the worker's limit (contentworker.REFUSE_S, twice) is refused with
     ConfigError (it would be switched off at once), as is one the test could not get to in
-    time; a rule already stored never holds up an edit. One near the limit or over it, and
+    time, or at all (its process could not be started); a rule already stored never holds
+    up an edit. One near the limit or over it, and
     the shapes that may take long, are warned about (MappingConfig.input_warnings). The
     patterns it tested (and passed). The form, a cluster peer's save, the REST API (POST,
     PUT, PATCH)."""
     rules = unprobed_rules(m, stored)
-    slow, untested = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
+    try:
+        slow, untested = await contentworker.PROBE.probe([r.pattern for _i, r in rules])
+    except contentworker.ProbeUnavailable:   # (not taken untested)
+        i, r = rules[0]
+        raise ConfigError(content_rule_text(i, r, _(
+            "its regular expression could not be tested: the process that tests regular "
+            "expressions could not be started; try again in a moment"))) from None
     for i, r in rules:
         if r.pattern in slow:
             raise ConfigError(content_rule_text(i, r, _(

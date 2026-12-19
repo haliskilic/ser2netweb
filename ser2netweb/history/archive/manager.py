@@ -98,7 +98,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-from ... import __version__, storage
+from ... import __version__, asyncwait, storage
 from ...config import CONSOLE_ENCODINGS, ConfigError, history_key_kind, node_label
 from .. import budget
 from .. import export as hx
@@ -1155,8 +1155,8 @@ class ArchiveManager(_Changes):
         due: dict[str, float] = {}
         first = True
         while True:
-            try:
-                await asyncio.wait_for(wake.wait(), CHECK_S)
+            try:   # (close() cancels it: never lost on Python 3.10 / 3.11 - asyncwait)
+                await asyncwait.wait_for(wake.wait(), CHECK_S)
             except asyncio.TimeoutError:
                 pass
             wake.clear()

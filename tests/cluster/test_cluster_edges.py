@@ -11,7 +11,7 @@ transports - nothing here binds a wildcard address or broadcasts.
     doesn't, a broken stream head or a peer that is down gives nothing;
   * download_peer: only signed, to a known peer; the status of an answer other than 200
     (also 204), the body passed on in chunks up to its limit - beyond it, an answer that
-    stops coming, or a peer that is down: OSError;
+    stops coming or is cut off before its Content-Length, or a peer that is down: OSError;
   * what a peer's answer teaches: a signing node that takes a request for a replayed one
     (asked once more, then given up), a manual peer that takes the raw key once but
     refuses it later as a signing node ("upgraded"), an auto-discovered older node that
@@ -341,6 +341,8 @@ def test_download_peer():
             return 204, {}, b""
         if m == "stall":
             return 200, {"Content-Length": str(len(data)), "X-Stall": "1"}, data[:1000]
+        if m == "cut":  # (then the connection closes: HTTP/1.0)
+            return 200, {"Content-Length": str(len(data))}, data[:1000]
         raise AssertionError(m)
 
     peer = Peer(answer)
@@ -378,6 +380,16 @@ def test_download_peer():
             assert str(e).startswith("the answer could not be read: "), e
         assert time.monotonic() - t0 < 10
         peer.release.set()
+        # the connection closed before the Content-Length announced: no 200 (it was one)
+        mode["now"] = "cut"
+        got.clear()
+        try:
+            status = await d.download_peer(t, "/f", got.append, 1 << 20)
+            raise AssertionError(f"an answer cut off after 1000 bytes passed as whole ({status})")
+        except OSError as e:
+            assert str(e) == (f"the answer was cut off after 1000 bytes, {len(data) - 1000} more "
+                              "announced"), e
+        assert sum(map(len, got)) == 1000
         try:
             await d.download_peer(t_down, "/f", got.append, 1 << 20)
             raise AssertionError("a peer that is down answered")
@@ -398,8 +410,8 @@ def test_download_peer():
     finally:
         peer.close()
     print("download_peer: chunks up to the limit, signed only; 404 / 204 statuses, nothing "
-          "passed on; stopped, too large, down: OSError; unknown, invalid or older peers: "
-          "nothing sent  OK")
+          "passed on; stopped, cut off, too large, down: OSError; unknown, invalid or older "
+          "peers: nothing sent  OK")
 
 
 # --------------------------------------------------------------------------------------

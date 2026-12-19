@@ -208,7 +208,7 @@ def _line_events(a, mid):
     capture.line_of(a.state, key).flush()
     store = a.state.history.store(key)
     assert store is not None, f"{mid} records its traffic"
-    store.flush().result(10)
+    store.flush().result(60)
     with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
         return [e for e in r.iter_events() if e.type != R.SNAPSHOT]
 

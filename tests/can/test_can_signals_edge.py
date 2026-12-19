@@ -135,6 +135,23 @@ def test_values_bits_and_multiplexers():
     assert sg.raw_value(nib, 20, strict=False) == 15 and sg.raw_value(nib, -1,
                                                                      strict=False) == 0
     assert sg.raw_value(plain.signal("Flt"), 1e30) == 1e30, "a float has no raw range"
+    # a value whose raw value is no finite number, one past a 32-bit float: refused (EncodeError,
+    # what the callers turn into a bad-value answer), also when out-of-range values are cut
+    tenth = dbc.SignalDef("Tenth", 0, 16, scale=0.1)
+    for strict in (True, False):
+        _err(lambda st=strict: sg.raw_value(tenth, 1e308, strict=st), dbc.EncodeError,
+             text="signal Tenth: 1e+308 gives no finite raw value")
+        _err(lambda st=strict: sg.raw_value(plain.signal("Flt"), 1e39, strict=st),
+             dbc.EncodeError, text="signal Flt: 1e+39 does not fit in a 32-bit float")
+        # an integer from JSON past a float's range (math.isfinite would raise): refused
+        huge = json.loads("1" + "0" * 400)
+        for sig in (plain.signal("Cnt"), tenth, plain.signal("Flt")):
+            for v in (huge, -huge):
+                _err(lambda s=sig, v=v, st=strict: sg.raw_value(s, v, strict=st),
+                     dbc.EncodeError, text=f"signal {sig.name}: a number or a value name is "
+                     f"needed, not {'-' if v < 0 else ''}1000000000")
+                assert "(401 digits)" in str(_err(lambda s=sig, v=v: sg.raw_value(s, v),
+                                                  dbc.EncodeError))
     # a frame too short for the multiplexer: the signals it switches are not there
     got = {s.name: v for s, _r, v in sg.unpack(muxed, bytes([9, 7, 0, 0]))}
     assert got == {"Low": 7}, got
@@ -334,6 +351,10 @@ def test_live_edges():
         # encoding: an unknown base, an FD message padded to an FD length
         _err(lambda: sig.raws(sig.message("Plain"), base="first"), sg.SignalsError,
              "bad-value", "base is start or last, not 'first'")
+        _err(lambda: sig.encode("Plain", {"Flt": -1e39}), sg.SignalsError, "bad-value",
+             "signal Flt: -1e+39 does not fit in a 32-bit float")
+        _err(lambda: sig.encode("Plain", {"Cnt": 10 ** 400}), sg.SignalsError, "bad-value",
+             "(401 digits)")
         req = sig.encode("FdMsg", {"Tail": 0xAB})
         assert req.length == 12 and req.data[9] == 0xAB and req.data[10:] == b"\0\0", req
         # the hub's "closed": no decoding session any more

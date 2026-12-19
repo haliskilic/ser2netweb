@@ -1137,6 +1137,9 @@ class KvaserLink:
                         hardware=info.describe(), detail=detail)
         frames: list[tuple[int, bytes]] = []
         handle = self.status_handle()
+        # (after it: a thread that can't open a handle of its own falls back to the write
+        # handle there, and this poll already reads through it)
+        detail["status_from"] = self.status_target
         if self.status_error:
             detail["status_handle_error"] = self.status_error
         status = self._ask("status", self.cl.read_status, handle)

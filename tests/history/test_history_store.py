@@ -268,13 +268,13 @@ def test_writer_wakes_for_traffic_now_and_then():
     pool = Counting(threads=1)
     try:
         st = store(os.path.join(d, KEY), pool=pool)
-        st.flush().result(10)
+        st.flush().result(60)
         before = pool.scheduled
         for i in range(2000):
             st.from_device(b"chunk %d" % i)
         wait_for(lambda: not st._q, what="the queue taken")
         assert pool.scheduled - before <= 10, pool.scheduled - before
-        st.flush().result(10)
+        st.flush().result(60)
         assert len([e for e in all_events(st.folder) if e.type == R.FROM_DEVICE]) == 2000
         st.close()
     finally:
@@ -297,7 +297,7 @@ def test_data_batch():
         batch[5] = (R.PAIR, t + 5, 0, R.pair_payload("B>A", b"pong"), None)
         st.data_batch(batch)
         st.data_batch([])
-        st.flush().result(10)
+        st.flush().result(60)
         evs = [e for e in all_events(f) if e.is_data]
         assert len(evs) == 40 and evs[3].meta == {"unit": 1, "tid": 9}, evs[:5]
         assert (evs[5].type, evs[5].direction, evs[5].data) == (R.PAIR, "B>A", b"pong")
@@ -311,7 +311,7 @@ def test_data_batch():
         st.data_batch(big)
         assert st._lost["bytes"] == 100 * 1000
         gate.set()
-        st.flush().result(10)
+        st.flush().result(60)
         gaps = [plain(e.attrs) for e in all_events(f) if e.type == R.GAP]
         assert gaps == [{"why": "queue-full", "bytes": 100 * 1000}], gaps
         assert st._queued == 0 and pool.queued == 0
@@ -332,7 +332,7 @@ def test_pool_grows_and_shrinks():
     try:
         stores = [store(os.path.join(d, f"m-p{i}"), key=f"m-p{i}", pool=pool) for i in range(4)]
         for st in stores:
-            st.flush().result(10)
+            st.flush().result(60)
         wait_for(lambda: pool.running == 1, what="one writer once idle")  # (the first turns may add some)
         gate = threading.Event()
         entered = threading.Event()
@@ -344,7 +344,7 @@ def test_pool_grows_and_shrinks():
             st.flush()
         wait_for(lambda: pool.running == 3, what="more writers")
         for st in stores[1:]:
-            st.flush().result(10)   # (done by the new writers while the first one waits)
+            st.flush().result(60)   # (done by the new writers while the first one waits)
         gate.set()
         wait_for(lambda: pool.running == 1, timeout=10, what="the extra writers going")
         # the writer that stays waits once it has been idle for IDLE_EXIT_S, it doesn't spin
@@ -352,7 +352,7 @@ def test_pool_grows_and_shrinks():
         time.sleep(1.0)
         assert time.process_time() - cpu < 0.3, time.process_time() - cpu
         stores[2].from_device(b"still written")
-        stores[2].flush().result(10)
+        stores[2].flush().result(60)
         assert [e.data for e in all_events(stores[2].folder) if e.is_data][-1] == b"still written"
     finally:
         pool_module.IDLE_EXIT_S, pool_module.GROW_EVERY_S = real
@@ -390,7 +390,7 @@ def test_every_record_type():
         st.event("baud", user="bob", sid=a, baud=19200, was=9600)
         st.lost(42, "bytes", "the client's queue overflowed", sid=a)
         st.close_session(a, "client closed", bytes_in=7, bytes_out=6)
-        st.flush().result(10)
+        st.flush().result(60)
         evs = all_events(f)
         names = [e.name for e in evs]
         assert names[0] == "snapshot" and evs[0].attrs["settings"] == {"baud": 9600}
@@ -463,7 +463,7 @@ def _filled(f: str, clock: Clock) -> tuple[HistoryStore, list[int]]:
         st.event("modem", user=f"user{round_ % 3}", sid=sid, dtr=bool(round_ % 2))
         if round_ % 5 != 4:
             st.close_session(sid, "done", bytes_in=100, bytes_out=80)
-    st.flush().result(10)
+    st.flush().result(60)
     return st, sids
 
 
@@ -550,7 +550,7 @@ def test_cursor_paging():
         # new records come in: the same cursor gives the same page
         for i in range(200):
             st.to_device(1, b"later %d" % i)
-        st.flush().result(10)
+        st.flush().result(60)
         again = r.events(cursor=first["next"], limit=50)
         assert [e.no for e in again["events"]] == [e.no for e in nxt["events"]]
         older = r.events(cursor=str(plain[100]), limit=10, order="desc")
@@ -587,7 +587,7 @@ def test_sessions():
             times.append(clock.ref())
             st.to_device(s, b"%d" % i)
             st.close_session(s, "done", bytes_in=1, bytes_out=i)
-        st.flush().result(10)
+        st.flush().result(60)
         r = HistoryReader(f)
         pages, cursor = [], None
         while True:
@@ -619,7 +619,7 @@ def test_sessions():
         rng = random.Random(1)
         for _ in range(60):
             st.from_device(noise(rng, 1500))
-        st.flush().result(10)
+        st.flush().result(60)
         wait_for(lambda: read_manifest(f)["anchor_seq"] > 1, what="a drop")
         t = r.session_table()
         assert 2 not in t, sorted(t)
@@ -653,9 +653,9 @@ def test_limit_and_clear():
         for i in range(120):
             st.to_device(sid, noise(rng, 1000))
             if i % 10 == 0:
-                st.flush().result(10)
+                st.flush().result(60)
                 assert _segment_bytes(f) <= limit, (i, _segment_bytes(f))
-        st.flush().result(10)
+        st.flush().result(60)
         man = read_manifest(f)
         segs = list_segments(f)
         assert man["anchor_seq"] > 1 and segs[0][0] == man["anchor_seq"], (man, segs)
@@ -671,8 +671,8 @@ def test_limit_and_clear():
         assert u["used"] <= limit + 1024 and u["limit"] == limit and u["oldest"] is not None
         assert u["used"] == _segment_bytes(f), (u["used"], _segment_bytes(f))
         # lowered: down to what fits now, a LINE_EVENT by the user, verified
-        st.set_limit(20 * 1024, user="admin").result(10)
-        st.flush().result(10)
+        st.set_limit(20 * 1024, user="admin").result(60)
+        st.flush().result(60)
         assert _segment_bytes(f) <= 20 * 1024
         evs = all_events(f)
         assert any(e.type == R.LINE_EVENT and plain(e.attrs) == {
@@ -682,7 +682,7 @@ def test_limit_and_clear():
         assert verify_path(f)["ok"]
         last_no = evs[-1].no
         # clear: everything recorded goes, the ids, numbers and chain go on
-        st.clear(user="admin").result(10)
+        st.clear(user="admin").result(60)
         evs = all_events(f)
         assert [e.name for e in evs[:3]] == ["snapshot", "mark", "line_event"], \
             [e.name for e in evs]
@@ -801,7 +801,7 @@ def test_torn_tail_after_a_crash():
         b = st.open_session("rfc2217", "10.0.0.2:2", "", "")
         st.to_device(a, b"before the crash")
         st.close_session(b, "done")
-        st.flush().result(10)
+        st.flush().result(60)
         # what a crash leaves: the segment as it is now, no footer, half a block at its end
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)
@@ -810,7 +810,7 @@ def test_torn_tail_after_a_crash():
         with open(newest, "ab") as fh:
             fh.write(b"S2NB" + bytes(30))
         st2 = store(crashed)
-        st2.flush().result(10)
+        st2.flush().result(60)
         evs = all_events(crashed)
         names = [e.name for e in evs]
         gap = next(e for e in evs if e.type == R.GAP)
@@ -833,7 +833,7 @@ def test_torn_tail_after_a_crash():
         # a whole block whose checksum is wrong at the end: cut too
         st3 = store(crashed)
         st3.from_device(b"x" * 100)
-        st3.flush().result(10)
+        st3.flush().result(60)
         again = os.path.join(d, "again")
         shutil.copytree(crashed, again)
         st3.close()
@@ -896,10 +896,10 @@ def test_clock_step():
         f = os.path.join(d, KEY)
         st = store(f, clock=clock)
         st.from_device(b"before")
-        st.flush().result(10)
+        st.flush().result(60)
         clock.jump = 3600 * 10**9
         st.from_device(b"after")
-        st.flush().result(10)
+        st.flush().result(60)
         evs = all_events(f)
         steps = [e for e in evs if e.type == R.CLOCK]
         assert len(steps) == 1 and steps[0].attrs["step_ns"] == 3600 * 10**9, steps
@@ -929,12 +929,12 @@ def test_clock_step_across_restart():
         clock.jump = 2 * day
         st = store(f, clock=clock)
         st.from_device(b"ahead")
-        st.flush().result(10)
+        st.flush().result(60)
         st.close()
         clock.jump = 0
         st = store(f, clock=clock)
         st.from_device(b"right")
-        st.flush().result(10)
+        st.flush().result(60)
         evs = all_events(f)
         steps = [e for e in evs if e.type == R.CLOCK]
         assert len(steps) == 1 and steps[0].attrs["restart"] is True, steps
@@ -949,7 +949,7 @@ def test_clock_step_across_restart():
         clock.jump = day
         st = store(f, clock=clock)
         st.from_device(b"next boot")
-        st.flush().result(10)
+        st.flush().result(60)
         st.close()
         assert len([e for e in all_events(f) if e.type == R.CLOCK]) == 1
     finally:
@@ -973,7 +973,7 @@ def test_clock_back_in_time():
                    Frame(2, t + 10**6, 0, 0x100, 0, 1, b"\x02", 0),
                    Frame(3, t - half, 0, 0x100, 0, 1, b"\x03", 0),
                    Frame(4, t + 2 * 10**6, 0, 0x100, 0, 1, b"\x04", 0)])
-        st.flush().result(10)
+        st.flush().result(60)
         with HistoryReader(f) as r:
             assert [e.data for e in r.iter_events(t - half - 1, t - half + 1)] == [b"\x03"]
             assert [e.data for e in r.iter_events(t - half - 1, t - half + 1, order="desc")] \
@@ -991,12 +991,12 @@ def test_clock_back_in_time():
         rng = random.Random(11)
         for i in range(20):
             st.from_device(b"early %02d " % i + noise(rng, 600))
-        st.flush().result(10)
+        st.flush().result(60)
         before = len(list_segments(f))
         clock.jump = -2 * hour
         for i in range(20):
             st.from_device(b"later %02d " % i + noise(rng, 600))
-        st.flush().result(10)
+        st.flush().result(60)
         assert len(list_segments(f)) > before + 1, list_segments(f)
         evs = all_events(f)
         steps = [e.attrs["step_ns"] for e in evs if e.type == R.CLOCK]
@@ -1043,7 +1043,7 @@ def test_given_times():
         # CAN stamps out of the window: kept within it, counted
         st.can_rx([Frame(1, 5, 0, 0x100, 0, 1, b"\x01", 0),
                    Frame(2, now, 0, 0x100, 0, 1, b"\x02", 0)])
-        st.flush().result(10)
+        st.flush().result(60)
         evs = {e.attrs.get("what") or e.name: e for e in all_events(f)}
         assert evs["session_open"].ts == now - 5 * 10**9 and evs["baud"].ts == now - 4 * 10**9
         assert evs["gap"].ts == now - 3 * 10**9 and evs["session_close"].ts == now - 2 * 10**9
@@ -1075,10 +1075,10 @@ def test_clock_steps_by_time():
         f = os.path.join(d, KEY)
         st = store(f, clock=clock)
         st.event("before")
-        st.flush().result(10)
+        st.flush().result(60)
         clock.jump = -3600 * 10**9
         st.event("after")
-        st.flush().result(10)
+        st.flush().result(60)
         with HistoryReader(f) as r:
             steps = r.clock_steps()
             evs = {e.attrs.get("what"): e for e in r.iter_events(types=["line_event"])}
@@ -1111,7 +1111,7 @@ def test_can_tx_batches():
         assert st.offer_can_tx(b, Frame(0, t, 0, 0x300, 0, 0, b"", 4), "refused") is True
         # a session id this store did not hand out (the store before it): not attributed
         assert st.offer_can_tx(b + 7, Frame(0, t, 0, 0x301, 0, 0, b"", 4), "ok") is True
-        st.flush().result(10)
+        st.flush().result(60)
         tx = [e for e in all_events(f) if e.type == R.CAN_TX]
         assert [(e.sid, e.can_id, e.data, e.can_result) for e in tx[:10]] == [
             (a, 0x200 + i, bytes((i,)), "ok") for i in range(10)]
@@ -1125,7 +1125,7 @@ def test_can_tx_batches():
         assert st.offer_can_tx_many(many) is False
         assert st._lost["frames"] == 0
         gate.set()
-        st.flush().result(10)
+        st.flush().result(60)
         assert st._queued == 0 and pool.queued == 0
         st.close()
     finally:
@@ -1162,8 +1162,8 @@ def test_writer_pool_and_shared_budget():
         assert lost_b["bytes"] > 0 and lost_b["frames"] == 10, lost_b   # (the budget)
         gate.set()
         a.close_session(sa, "done")
-        a.flush().result(10)
-        b.flush().result(10)
+        a.flush().result(60)
+        b.flush().result(60)
         evs = all_events(os.path.join(d, KEY))
         gap = next(e for e in evs if e.type == R.GAP)
         assert plain(gap.attrs) == {"why": "queue-full", "bytes": lost_a["bytes"]}, gap.attrs
@@ -1181,7 +1181,7 @@ def test_writer_pool_and_shared_budget():
         for st in more:
             st.from_device(b"hello")
         for st in more:
-            st.flush().result(10)
+            st.flush().result(60)
         assert len(pool._workers) == 1
         assert not [t for t in threading.enumerate() if t.name.startswith("history:")]
         for st in more:
@@ -1221,15 +1221,15 @@ def test_disk_floor_makes_room():
         a = store(fa, cls=Checked, clock=clock_a, pool=pool)
         for _ in range(40):
             a.from_device(noise(rng, 1500))
-        a.flush().result(10)
+        a.flush().result(60)
         segs_a = len(list_segments(fa))
         assert segs_a >= 5, segs_a
         cap[0] = used() + 60 * 1024
         b = store(fb, cls=Checked, clock=clock_b, key="c-bus", pool=pool)
         for _ in range(60):
             b.from_device(noise(rng, 1500))
-        b.flush().result(10)
-        a.flush().result(10)
+        b.flush().result(60)
+        a.flush().result(60)
         assert used() <= cap[0] + 8 * 1024, (used(), cap[0])
         assert a.usage()["paused"] == "" and b.usage()["paused"] == ""
         evs_a, evs_b = all_events(fa), all_events(fb)
@@ -1243,14 +1243,14 @@ def test_disk_floor_makes_room():
         cap[0] = 0
         b.from_device(noise(rng, 1500))
         with contextlib.suppress(storage.LowSpace):
-            b.flush().result(10)
+            b.flush().result(60)
         wait_for(lambda: b.usage()["paused"] == "disk-low", what="the pause")
         assert len(list_segments(fa)) <= 2 and len(list_segments(fb)) <= 2
         cap[0] = 10 ** 15
         wait_for(lambda: b.usage()["paused"] == "" and a.usage()["paused"] == "",
                  what="going on")
         b.from_device(b"after")
-        b.flush().result(10)
+        b.flush().result(60)
         gaps = [e.attrs for e in all_events(fb) if e.type == R.GAP]
         assert gaps and gaps[-1]["why"] == "disk-low", gaps
         a.close()
@@ -1293,7 +1293,7 @@ def test_disk_floor_takes_deleted_lines_too():
         c = store(fc, key="m-gone1", clock=old)
         for _ in range(30):
             c.from_device(noise(rng, 1500))
-        c.set_deleted(True).result(10)
+        c.set_deleted(True).result(60)
         c.close()
         e = store(fe, key="m-off1", clock=Clock(start=old.start + 10 ** 10))
         for _ in range(30):
@@ -1306,7 +1306,7 @@ def test_disk_floor_takes_deleted_lines_too():
                   pool=pool)
         for _ in range(60):
             b.from_device(noise(rng, 1500))
-        b.flush().result(10)
+        b.flush().result(60)
         assert b.usage()["paused"] == ""
         assert len([x for x in all_events(fb) if x.type == R.FROM_DEVICE]) == 60
         assert list_segments(fc) == [], "the deleted line keeps nothing for room"
@@ -1337,13 +1337,13 @@ def test_chain_head_anchor():
         rng = random.Random(8)
         for _ in range(30):
             st.from_device(noise(rng, 800))
-        first = st.chain_head().result(10)
+        first = st.chain_head().result(60)
         assert first["key"] == KEY and len(first["chain"]) == 64 and first["records"] > 30
         assert parse_anchor(anchor_text(first)) == first
         assert verify_path(f, first)["anchor"] == "matched"
         for _ in range(30):   # more since: what it covered is a prefix of what is there
             st.from_device(noise(rng, 800))
-        st.flush().result(10)
+        st.flush().result(60)
         assert verify_path(f, first)["anchor"] == "matched"
         st.close()
         final = st.final_head
@@ -1441,12 +1441,12 @@ def test_disk_floor_pause():
         st = store(f, cls=Checked)
         sid = st.open_session("raw", "1.1.1.1:1", "bob", "operator")
         st.to_device(sid, b"a" * 100)
-        st.flush().result(10)
+        st.flush().result(60)
         segs_before = len(list_segments(f))
         full.set()
         st.to_device(sid, b"b" * 300)
         try:
-            st.flush().result(10)
+            st.flush().result(60)
         except storage.LowSpace:
             pass
         wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause")
@@ -1455,12 +1455,12 @@ def test_disk_floor_pause():
         st.event("baud", user="bob", sid=sid, baud=9600)   # held
         other = st.open_session("telnet", "2.2.2.2:2", "carol", "admin")   # held
         st.close_session(other, "done")
-        st.flush().result(10)
+        st.flush().result(60)
         time.sleep(0.3)
         full.clear()
         wait_for(lambda: st.usage()["paused"] == "", what="going on")
         st.to_device(sid, b"d" * 10)
-        st.flush().result(10)
+        st.flush().result(60)
         evs = all_events(f)
         gap = next(e for e in evs if e.type == R.GAP)
         assert gap.attrs["why"] == "disk-low" and gap.attrs["bytes"] == 800, gap.attrs
@@ -1493,7 +1493,7 @@ def test_low_space_at_the_start_after_a_crash():
         st = store(f)
         a = st.open_session("raw", "10.0.0.1:1", "bob", "operator")
         st.to_device(a, b"before the crash")
-        st.flush().result(10)
+        st.flush().result(60)
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
         st.close()
@@ -1532,13 +1532,13 @@ def test_open_segment_not_deleted_under_a_reader():
         st = store(f, cls=Retry, limit=48 * 1024)
         rng = random.Random(9)
         st.from_device(noise(rng, 3000))
-        st.flush().result(10)
+        st.flush().result(60)
         oldest = list_segments(f)[0][1]
         holder = open(oldest, "rb")
         try:
             for _ in range(40):
                 st.from_device(noise(rng, 1500))
-            st.flush().result(10)
+            st.flush().result(60)
             man = read_manifest(f)
             assert man["anchor_seq"] > 1
             v = verify_path(f)

@@ -411,9 +411,12 @@ def test_unreadable_store_read_again():
                 await asyncio.sleep(0.2)
                 assert store.transient   # (still a folder)
                 os.rmdir(store.path)
-                with open(store.path, "w", encoding="utf-8") as fh:
+                # (whole at once, as the store writes it: a reread between the open and the
+                # write saw an empty file - no records - and ended there; Windows py3.10)
+                with open(store.path + ".new", "w", encoding="utf-8") as fh:
                     import json
                     json.dump({"m1": record("m1")}, fh)
+                os.replace(store.path + ".new", store.path)
                 await until(lambda: env.power._reread is None, what="the store's reread")
             assert not store.transient and store.unreadable == ""
             assert any("power-on.json could be read again" in line for line in env.logs)

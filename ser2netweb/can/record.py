@@ -315,11 +315,7 @@ class TraceFiles:
         if w is None:
             return
         try:
-            w.close()
-            if self._gzf is not None:
-                self._gzf.close()
-            if self._raw is not None:
-                self._raw.close()
+            _close_files(w, self._gzf, self._raw)
         finally:
             self._gzf = self._raw = None
             self._count_closed()
@@ -381,17 +377,31 @@ class TraceFiles:
 
     def _close_quietly(self) -> None:
         try:
-            self.close()
+            self.close()      # (it lets the file go also when it fails)
         except Exception:
-            self._writer = None
-            for f in (self._gzf, self._raw):
-                if f is not None:
-                    try:
-                        f.close()
-                    except Exception:
-                        pass
-            self._gzf = self._raw = None
-            self._count_closed()
+            pass
+
+
+def _close_files(w: Writer, gzf: Any, raw: Any) -> None:
+    """Closes a writer, then its gzip stream and file. When the writer's close fails (its
+    trailer, the last flush: an I/O error, a full disk), they are closed all the same, not
+    left open until the garbage collector gets to them, and its error is raised."""
+    try:
+        w.close()
+    except BaseException:
+        for f in (gzf, raw):
+            if f is not None:
+                try:
+                    f.close()
+                except Exception:
+                    pass
+        raise
+    try:
+        if gzf is not None:
+            gzf.close()
+    finally:
+        if raw is not None:
+            raw.close()
 
 
 # ---------------------------------------------------------------------------- what to take
@@ -833,11 +843,7 @@ def export_ring(hub: Any, out: Any, fmt: str, *, start_ns: int = 0, end_ns: int 
             writer.note(f"ser2netweb: {missing[0]} frame(s) left the ring before they were "
                         "exported")
     finally:
-        writer.close()
-        if gzf is not None:
-            gzf.close()
-        if raw is not None:
-            raw.close()
+        _close_files(writer, gzf, raw)
     result["missing"] = missing[0]
     return result
 
@@ -997,9 +1003,10 @@ class _Recording:
             self._write_failed(e, len(kept))
 
     def _lost(self, count: int, why: str) -> None:
-        self.lost += count
-        if self.paused:
+        if self.paused:   # (said in the file when it is written again, with the others)
+            self._paused_lost += count
             return
+        self.lost += count
         try:
             self.files.lost(count, why)
         except OSError as e:

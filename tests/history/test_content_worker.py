@@ -20,13 +20,15 @@ replaced, the server side talks to stand-in processes that answer at once):
     killed), progress before the end marker (kept), output that fails while read; the
     fields of an answer in the Result, a rule's slow searches across the requests of one
     batch (the rest not searched for it, counted);
-  * Prober: a worker that can't be started, or never gets ready, gives no verdict and
-    keeps nothing (also when that happens between its two rounds).
+  * Prober: a worker that can't be started, or never gets ready, refuses (also when that
+    happens between its two rounds) and keeps nothing; the edit is refused, its rule
+    named.
 
 Run: python3 tests/history/test_content_worker.py
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import io
 import json
@@ -631,21 +633,30 @@ def test_answer_fields_and_batches():
           "across a batch's requests, the rest not searched for it once out of them  OK")
 
 
+def _unavailable(p, patterns, **kw) -> None:
+    try:
+        p.slow(patterns, **kw)
+    except contentworker.ProbeUnavailable:
+        return
+    raise AssertionError("a verdict without a process")
+
+
 def test_prober_without_worker():
-    """No verdict when no process runs the test: the patterns pass the probe (the edit is
-    not held up), and nothing is kept for them."""
+    """No process runs the test: the probe refuses (ProbeUnavailable), the edit is refused
+    with a message that says so (the patterns are not taken untested), and nothing is kept
+    for them."""
     contentrules.PROBED.pop("NOPROC(\\d+)", None)
     p = contentworker.Prober()
     p.kill_s = 0.3
     with spawning(OSError(2, "no python here")):
         begun = time.monotonic()
-        assert p.slow(["NOPROC(\\d+)"]) == ({}, [])
+        _unavailable(p, ["NOPROC(\\d+)"])
         assert time.monotonic() - begun < 1
     with spawning(lambda: FakeProc(ready=False)):
-        assert p.slow(["NOPROC(\\d+)"], budget=0.3) == ({}, [])
+        _unavailable(p, ["NOPROC(\\d+)"], budget=0.3)
     assert "NOPROC(\\d+)" not in contentrules.PROBED
     # slow in the first round, and then the process ends and none can be started for the
-    # second (how slow): no verdict, nothing kept
+    # second (how slow): refused, nothing kept
     strike = contentworker.slow_reason(0.15)
 
     def once(req):
@@ -663,12 +674,32 @@ def test_prober_without_worker():
         return proc
 
     with spawning(then_ends, OSError(2, "gone")) as made:
-        assert p.slow(["NOPROC(\\d+)"]) == ({}, [])
+        _unavailable(p, ["NOPROC(\\d+)"])
     assert len(made[0].requests) == 1 and made[0].requests[0]["slow"] is True, made[0].requests
     assert made[0].requests[0]["w"] == contentworker.WARM_S, "the first request warms up"
     assert "NOPROC(\\d+)" not in contentrules.PROBED
-    print("Prober: a worker that can't be started or never gets ready gives no verdict "
-          "(nothing refused, nothing kept), also between its two rounds  OK")
+    # the edit (the form, the REST API, a cluster peer's save) is refused, its rule named
+    from ser2netweb.config import ConfigError, MappingConfig
+    from ser2netweb.web.routes import ops
+    m = MappingConfig.from_dict({
+        "name": "line", "serial": {"port": "/dev/s2n-noproc"},
+        # fixed port: never listened on (only the edit's check runs)
+        "network": {"bind_ip": "127.0.0.1", "port": 4802},
+        "options": {"content_rules": [{"match": "text", "pattern": "ok"},
+                                      {"name": "Boot", "match": "regex",
+                                       "pattern": "NOPROC(\\d+)"}]}})
+    with spawning(OSError(2, "no python here")):
+        try:
+            asyncio.run(ops.check_content_rules(m))
+            raise AssertionError("taken untested")
+        except ConfigError as e:
+            assert str(e) == ("Content rule 2 (Boot): its regular expression could not be "
+                              "tested: the process that tests regular expressions could not "
+                              "be started; try again in a moment."), str(e)
+    assert "NOPROC(\\d+)" not in contentrules.PROBED
+    print("Prober: a worker that can't be started or never gets ready refuses "
+          "(ProbeUnavailable; also between its two rounds), nothing kept; the edit is refused "
+          "with its rule named  OK")
 
 
 def main() -> None:

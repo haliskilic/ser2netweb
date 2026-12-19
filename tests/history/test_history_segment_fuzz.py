@@ -8,9 +8,9 @@ Checked, on bytes in memory and files in a temporary folder:
     with a stop: "cut off"), one that does not inflate or has the wrong number of records;
     resync() looks at RESYNC_TRIES places at most;
   * seeded fuzz of a segment's blocks (bit flips, cuts, bytes put in or taken out): the
-    scan never raises, hands out only whole blocks, every block before the damage and (but
-    for a length pointing past the end, see the report) every block after it, and a block
-    it hands out decodes to the records written into it;
+    scan never raises, hands out only whole blocks, every block before the damage and
+    every block after it (also after a length that points past the end), and a block it
+    hands out decodes to the records written into it;
   * records: a CAN batch record cut off or too long, a record running past its block,
     first_record() of both formats and of bytes that are none, payloads as memoryviews,
     varints of three bytes in format 1, an Event's repr and its JSON that is no object;
@@ -243,15 +243,13 @@ def test_block_fuzz():
             assert set(before) <= offsets, f"seed {seed}: a block before the damage lost"
             assert end <= len(data)
             if kind == 0:
-                # (a length that points past the end reads as a block cut off: the walk
-                # ends there; known, see the report)
+                # (also a length that now points past the end: whole blocks after it make it
+                # damage, not a block cut off)
                 o = blocks[k][0]
-                comp = struct.unpack_from("<I", data, o + 8)[0]
-                if not o + 8 <= at < o + 12 or o + S.BLOCK_HEAD_LEN + comp <= len(data):
-                    after = {o2 for o2, _b in blocks[k + 1:]}
-                    assert after <= offsets, f"seed {seed}: a block after the damage lost"
-                    assert o not in offsets
-                    assert damaged or k == len(blocks) - 1 or why, f"seed {seed}"
+                after = {o2 for o2, _b in blocks[k + 1:]}
+                assert after <= offsets, f"seed {seed}: a block after the damage lost"
+                assert o not in offsets
+                assert damaged or k == len(blocks) - 1 or why, f"seed {seed}"
         except AssertionError:
             print(f"seed {seed}: kind {kind}, block {k}, at {at}")
             raise
@@ -542,7 +540,7 @@ def test_store_starts_on_damage():
         sid = st.open_session("raw", "10.0.0.1:1", "ali", "operator")
         for i in range(60):
             st.from_device(b"line %03d " % i + rng.randbytes(30))
-        st.flush().result(10)
+        st.flush().result(60)
         crashed = os.path.join(d, "crashed")
         shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
         assert st.close(30)
@@ -598,6 +596,202 @@ def test_store_starts_on_damage():
           "on, sessions are closed unclean-stop, nothing read back was never written  OK")
 
 
+def test_damaged_length_in_the_open_segment():
+    """A block of the segment a crash left whose length field now points past the end of
+    the file, with whole blocks after it: damage, not a torn tail - verify says broken, and
+    the next start keeps every whole block after it (closing that segment as it is)."""
+    d = tmpdir()
+    try:
+        f = os.path.join(d, "orig")
+        st = Small(f, KEY, limit=10**8)
+        for i in range(20):
+            st.from_device(b"line %03d " % i + b"x" * 600)
+        st.flush().result(60)
+        crashed = os.path.join(d, "crashed")
+        shutil.copytree(f, crashed)   # (no footer: what a crash leaves)
+        assert st.close(30)
+        (seq, path), = S.list_segments(crashed)
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        found, _end, _why = S.scan_blocks(bytes(data), 0, S.parse_header(bytes(data)).length)
+        assert len(found) >= 6, found
+        bad = found[3]
+        lost = {payload for rtype, _ts, _sid, payload in S.block_records(bytes(data), bad.offset,
+                                                                         bad)
+                if rtype == R.FROM_DEVICE}
+        struct.pack_into("<I", data, bad.offset + 8, len(data))   # (comp_len: past the end)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        blocks, end, damaged, why = S.scan_resync(bytes(data), S.parse_header(bytes(data)).length)
+        assert [b.offset for b in blocks] == [b.offset for b in found if b is not bad], blocks
+        assert damaged == [(bad.offset, found[4].offset - bad.offset)] and end == len(data) \
+            and why == "", (damaged, end, why)
+        v = verify_path(crashed)
+        assert not v["ok"] and v["broken_at"] == seq and "wrong length" in v["problem"], v
+        logs: list = []
+        Small(crashed, KEY, limit=10**8, log=logs.append).close(30)
+        evs = all_events(crashed)
+        kept = [e.data for e in evs if e.type == R.FROM_DEVICE]
+        assert lost and len(kept) == 20 - len(lost) and not set(kept) & lost, \
+            (len(kept), len(lost))
+        assert kept[-1] == b"line 019 " + b"x" * 600, kept[-1][:10]
+        gap = [e.attrs for e in evs if e.type == R.GAP and e.attrs.get("why") == "damaged"]
+        assert gap and gap[0]["seq"] == seq and gap[0]["at"] == [bad.offset], gap
+        assert not any(e.type == R.GAP and e.attrs.get("why") == "torn-tail" for e in evs)
+        assert any("damaged place" in m for m in logs), logs
+        assert verify_path(crashed)["broken_at"] == seq   # (the damage stays for verify)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a damaged block length in the segment a crash left: damage (verify broken), the "
+          "whole blocks after it kept at the next start  OK")
+
+
+def _forged(first_no: int, text: bytes = b"FORGED RECORD") -> bytes:
+    """A whole block (checksum right) of one FROM_DEVICE record, as a device or a network
+    client can send it through a line: stored as it came where the traffic around it does
+    not compress."""
+    raw = R.block_start(1_000_000_000)
+    R.put_record(raw, R.FROM_DEVICE, 0, 0, text)
+    return S.build_block(bytes(raw), 1_000_000_000, 1_000_000_000, 1, first_no, 1)
+
+
+class _StoredZlib:
+    """zlib, with compress() keeping the bytes as they came (deflate's stored blocks, level
+    0): what zlib's level 1 does with bytes that don't compress, and zlib-ng's does not
+    (Python 3.15's Windows build: it codes them all the same, so no device's bytes stand
+    in a segment as they came there)."""
+
+    def __getattr__(self, name: str):
+        return getattr(zlib, name)
+
+    @staticmethod
+    def compress(data, level: int = -1) -> bytes:
+        return zlib.compress(data, 0)
+
+
+def _zlib_keeps_as_it_came() -> bool:
+    probe = _forged(1)
+    return probe in zlib.compress(os.urandom(8000) + probe + os.urandom(8000), 1)
+
+
+def _crash_with(f: str, crashed: str, middle, after: int = 0) -> tuple[bytes, str]:
+    """A history whose second block holds random bytes, a forged block (middle(next_no):
+    its bytes) and random bytes, then `after` blocks of one record each; copied while it
+    is written (no footer: what a crash leaves). (the forged bytes, the copy's segment)
+    With a zlib that codes bytes which don't compress (zlib-ng), its blocks are written
+    as zlib writes them (_StoredZlib)."""
+    keeps = _zlib_keeps_as_it_came()
+    if not keeps:
+        S.zlib = _StoredZlib()  # type: ignore[assignment]
+    try:
+        st = HistoryStore(f, KEY, limit=10**8)
+        # (no clock watch: a step of the machine's wall clock - a time sync - would end the
+        # block and write a CLOCK record in one of its own, and the blocks would not be the
+        # ones these tests make)
+        st._look_at_clock = lambda: None  # type: ignore[method-assign]
+        st.from_device(b"before")
+        st.flush().result(60)
+        (_seq, path), = S.list_segments(f)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        done, _end, _why = S.scan_blocks(data, 0, S.parse_header(data).length)
+        forged = middle(done[-1].first_no + done[-1].nrec)
+        st.from_device(os.urandom(8000) + forged + os.urandom(8000))
+        st.flush().result(60)
+        for i in range(after):
+            st.from_device(b"after %d" % i)
+            st.flush().result(60)
+        shutil.copytree(f, crashed)
+        assert st.close(30)
+    finally:
+        S.zlib = zlib
+    (_seq, path), = S.list_segments(crashed)
+    return forged, path
+
+
+def test_forged_block_in_a_torn_tail():
+    """A crash that cuts the block being written right after bytes that make a whole block
+    (sent by a device or a client): a torn tail, cut off - never a block of the line (its
+    record, its numbers), whatever numbers it has, also the very ones that go on from the
+    block it is in."""
+    d = tmpdir()
+    try:
+        for name, numbers in (("next", lambda nxt: nxt + 1), ("last", lambda nxt: S.NO_MAX - 1)):
+            f, crashed = os.path.join(d, name), os.path.join(d, name + "-crashed")
+            forged, path = _crash_with(f, crashed, lambda nxt: _forged(numbers(nxt)))
+            with open(path, "rb") as fh:
+                data = fh.read()
+            head = S.parse_header(data)
+            blocks, _end, _why = S.scan_blocks(data, 0, head.length)
+            last = blocks[-1]
+            at = data.find(forged, last.offset)
+            assert at > last.offset, ("the forged bytes are stored as they came, in the last "
+                                      "block", name, data.find(forged), len(data),
+                                      [(b.offset, b.end, b.first_no, b.nrec) for b in blocks])
+            if name == "next":   # (its numbers go on from the block it is in)
+                assert S.check_block(forged, 0, 0)[0].first_no == last.first_no + last.nrec
+            cut = at + len(forged) + 100   # (a power cut as the block was written)
+            assert cut < last.offset + S.BLOCK_HEAD_LEN + last.comp_len
+            with open(path, "wb") as fh:
+                fh.write(data[:cut])
+            got, end, damaged, why = S.scan_resync(data[:cut], head.length)
+            assert got == blocks[:-1] and end == last.offset and damaged == [] and why == "", \
+                (name, got, end, damaged, why)
+            v = verify_path(crashed)
+            assert v["ok"] and v["problem"] == "", (name, v)
+            st = HistoryStore(crashed, KEY, limit=10**8)
+            st.from_device(b"after the restart")
+            assert st.close(30)
+            evs = all_events(crashed)
+            data_read = [bytes(e.payload) for e in evs if e.type == R.FROM_DEVICE]
+            assert not any(b"FORGED" in x for x in data_read), name
+            assert data_read == [b"before", b"after the restart"], (name, data_read)
+            gaps = [e.attrs.get("why") for e in evs if e.type == R.GAP]
+            assert gaps == ["torn-tail"], (name, gaps)
+            assert verify_path(crashed)["ok"], name
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a forged block in the bytes of a torn tail: cut off with the tail (its record never "
+          "the line's, its numbers never taken), whatever numbers it has  OK")
+
+
+def test_forged_block_after_damage():
+    """Damage in a block whose bytes hold a forged whole block: the blocks after it go on
+    from the first whole block whose record numbers go on from the ones before the damage -
+    a forged one with numbers no damaged bytes could hold is passed over (its record never
+    the line's, its numbers never the next ones: the store writes on after the restart)."""
+    d = tmpdir()
+    try:
+        f, crashed = os.path.join(d, "orig"), os.path.join(d, "crashed")
+        forged, path = _crash_with(f, crashed, lambda nxt: _forged(S.NO_MAX - 1), after=2)
+        with open(path, "rb") as fh:
+            data = bytearray(fh.read())
+        head = S.parse_header(bytes(data))
+        blocks, _end, _why = S.scan_blocks(bytes(data), 0, head.length)
+        holder = next(b for b in blocks if b.offset < data.find(forged) < b.end)
+        data[holder.offset + S.BLOCK_HEAD_LEN + 10] ^= 0x40   # (in the random bytes before it)
+        with open(path, "wb") as fh:
+            fh.write(data)
+        got, end, damaged, why = S.scan_resync(bytes(data), head.length)
+        assert got == [b for b in blocks if b is not holder] and end == len(data) and \
+            damaged == [(holder.offset, holder.end - holder.offset)] and why == "", \
+            (got, damaged, why)
+        st = HistoryStore(crashed, KEY, limit=10**8)
+        st.from_device(b"after the restart")
+        assert st.close(30)
+        evs = all_events(crashed)
+        data_read = [bytes(e.payload) for e in evs if e.type == R.FROM_DEVICE]
+        assert data_read == [b"before", b"after 0", b"after 1", b"after the restart"], data_read
+        # (an unclean stop skips NO_MARGIN numbers: no more)
+        assert max(e.no for e in evs) < 1000 + HistoryStore.NO_MARGIN, \
+            "a forged record number was taken"
+        assert [e.attrs.get("why") for e in evs if e.type == R.GAP] == ["damaged"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("damage in a block holding a forged block: the forged one passed over, the blocks "
+          "after the damage kept, the numbers go on as they were  OK")
+
+
 def main() -> None:
     started = time.monotonic()
     test_header_refusals()
@@ -608,6 +802,9 @@ def main() -> None:
     test_manifest()
     test_flips_in_a_closed_history()
     test_store_starts_on_damage()
+    test_damaged_length_in_the_open_segment()
+    test_forged_block_in_a_torn_tail()
+    test_forged_block_after_damage()
     print(f"\nPASS: the traffic history's file format where it is damaged "
           f"({time.monotonic() - started:.1f} s)")
 

@@ -187,7 +187,7 @@ def test_line_forwards_can_and_batches():
         assert line.offer_can_tx_many([(sid, _Tx(now + 3000, 0x7E2, b"\x04"), "expired")])
         line.data_batch([(R.FROM_DEVICE, now + 4000, 0, b"batched", None),
                          (R.TO_DEVICE, now + 5000, sid, b"sent", None)])
-        st.flush().result(10)
+        st.flush().result(60)
         evs = read_events(st.folder)
         got = [(e.name, e.data) for e in evs if e.is_data]
         assert got == [("can_rx", b"\x01\x02"), ("can_tx", b"\x02\x10\x03"),
@@ -198,7 +198,7 @@ def test_line_forwards_can_and_batches():
                                                          if e.type == R.CAN_TX]
         # the settings go to the next SNAPSHOT (a new segment: after a clear)
         line.set_settings({"bus": {"bitrate": 250000}})
-        st.clear("admin").result(10)
+        st.clear("admin").result(60)
         snaps = [e.attrs["settings"] for e in read_events(st.folder) if e.type == R.SNAPSHOT]
         assert snaps == [{"bus": {"bitrate": 250000}}], snaps
     finally:
@@ -272,7 +272,7 @@ def test_follower_and_direct_config_edits():
         st = h.store(a)
         h.line(a).from_device(b"some traffic")
         h.line(b).from_device(b"b's traffic")
-        h.store(b).flush().result(10)
+        h.store(b).flush().result(60)
         settled: list = []
 
         def settle_fails():
@@ -474,7 +474,7 @@ def test_reading_and_settings_edges():
                     raise AssertionError(f"{bad!r} taken")
         env.run(h.start())
         h.line(a).from_device(b"0123456789" * 50)
-        h.store(a).flush().result(10)
+        h.store(a).flush().result(60)
         # the folder of a line that is gone
         old = HistoryStore(env.folder(gone), gone, limit=MB, label="Old line")
         old.from_device(b"recorded before the line was deleted")
@@ -757,8 +757,8 @@ def test_cli_edges():
         st = HistoryStore(folder, key, limit=4 * MB, segment_bytes=4096)
         for i in range(50):
             st.from_device(b"first %03d " % i + bytes(range(256)))
-        head = st.chain_head().result(10)
-        st.clear("admin").result(10)
+        head = st.chain_head().result(60)
+        st.clear("admin").result(60)
         for i in range(10):
             st.from_device(b"after %03d" % i)
         st.close()

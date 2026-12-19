@@ -10,6 +10,8 @@ Checked here (in-process, files in a temporary data directory):
   * who wrote the backups (authors.json): a file that holds no object, one that is a folder
     (each save and deleting every backup log a WARNING and go on), the last note taken out;
   * save(backup=False) over a config.json that is no JSON keeps it in backups/;
+  * a config.json that is no object ([], null, 0, false, a list of pairs) is refused by a
+    start and an account command, never read as an empty configuration and saved;
   * remove_when_free() tries a refused removal again for REPLACE_WAIT_S, then raises;
   * small readers: a big int for a float setting, values JSON can't write in messages, a
     fleet / archive address with a port that is none, proxies in other digits, a valid
@@ -363,6 +365,52 @@ def test_ports_next_to_odd_addresses():
     print("ports: pools vs UDP / connect-out, discovery port that is none, odd bind IPs  OK")
 
 
+def test_config_json_that_is_no_object():
+    """[], null, 0, false or a list of pairs is no configuration: the start stops with one
+    line, as a reload refuses it, and the file is never replaced by an empty one (it was
+    read as a configuration without accounts and saved over itself)."""
+    from ser2netweb import accounts, runtime
+    for text in ("[]", "null", "0", "false",
+                 '[["users", [{"username": "x", "role": "admin"}]]]'):
+        d = tempfile.mkdtemp(prefix="s2n_noobj_")
+        try:
+            path = os.path.join(d, "config.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            try:
+                ConfigStore(path).load()
+                raise AssertionError(f"{text!r} loaded as a configuration")
+            except ValueError as e:
+                assert str(e) == "not a JSON object", e
+            saved = {k: os.environ.get(k) for k in ("SER2NETWEB_BIND_IP", "SER2NETWEB_PORT")}
+            os.environ.update(SER2NETWEB_BIND_IP="127.0.0.1", SER2NETWEB_PORT="8080")
+            try:
+                runtime.prepare_config(path)
+                raise AssertionError(f"a start took {text!r}")
+            except SystemExit as e:
+                assert e.code == (f"ser2netweb: {path} is not a valid configuration (not a "
+                                  "JSON object) — fix it"), e.code
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            # an account command without a running instance refuses it as well
+            try:
+                accounts.apply_here({"action": "sign_out_all"}, path)
+                raise AssertionError(f"an account command rewrote {text!r}")
+            except accounts.AccountError as e:
+                assert str(e) == f"cannot read {path}: not a JSON object", e
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == text, "the file was replaced"
+            assert not os.path.exists(os.path.join(d, "backups")), "nothing was saved"
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+    print("config.json that is no object ([], null, 0, false, pairs): a start stops with one "
+          "line, an account command refuses it, the file stays as it is  OK")
+
+
 def main():
     test_changed_on_disk_edges()
     test_odd_entries_in_backups()
@@ -372,6 +420,7 @@ def main():
     test_small_readers()
     test_external_names_and_key_reuse()
     test_ports_next_to_odd_addresses()
+    test_config_json_that_is_no_object()
     print("\nPASS: config.json's store at its edges; small readers of config.py")
 
 

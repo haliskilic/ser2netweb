@@ -229,17 +229,77 @@ def scan_resync(buf: bytes, start: int) -> tuple[list[BlockRef], int, list[tuple
     damage: (the whole blocks, the offset after the last of them, the damaged places with
     whole blocks after them as (offset, bytes), why the walk ended before the end of buf:
     "" when it reached it or a block cut off there, else the damage after the last whole
-    block: a torn tail either way)."""
+    block: a torn tail either way). A block that reads as cut off (its length runs past
+    the end of buf) is damage only where its length field was damaged (after_cut). The
+    blocks after damage are only those whose record numbers go on from the blocks before
+    it (_goes_on): the traffic is stored as it came (zlib keeps bytes that don't compress),
+    so a block's bytes may be anything a device or a client sent - a block's too."""
     blocks, end, why = scan_blocks(buf, 0, start)
     damaged: list[tuple[int, int]] = []
-    while why:
-        ref = resync(buf, 0, end)
+    while end < len(buf):
+        ref = _after_damage(buf, blocks, end) if why else after_cut(buf, blocks, end)
         if ref is None:
             break
         damaged.append((end, ref.offset - end))
         more, end, why = scan_blocks(buf, 0, ref.offset)
         blocks += more
     return blocks, end, damaged, why
+
+
+CANDIDATES_MAX = 64   # whole blocks looked at after damage for one that goes on from it
+
+
+def _goes_on(blocks: list[BlockRef], ref: BlockRef, gap: int) -> bool:
+    """Do the record numbers of `ref`, the first whole block after `gap` damaged bytes, go
+    on from the last of `blocks` (none: nothing to go by) - by no more than those bytes can
+    hold (a block in each BLOCK_HEAD_LEN + 1 of them, RAW_MAX records in each)?"""
+    if not blocks:
+        return True
+    after = blocks[-1].first_no + blocks[-1].nrec
+    return after <= ref.first_no <= after + (gap // (BLOCK_HEAD_LEN + 1) + 1) * RAW_MAX
+
+
+def _after_damage(buf: bytes, blocks: list[BlockRef], end: int) -> Optional[BlockRef]:
+    """The first whole block after damage at file offset `end` (buf holds the file from
+    offset 0) whose record numbers go on from the blocks before it; None when there is
+    none."""
+    pos = end
+    for _try in range(CANDIDATES_MAX):
+        ref = resync(buf, 0, pos)
+        if ref is None:
+            return None
+        if _goes_on(blocks, ref, ref.offset - end):
+            return ref
+        pos = ref.offset
+    return None
+
+
+def after_cut(buf: bytes, blocks: list[BlockRef], end: int) -> Optional[BlockRef]:
+    """The block after the one at file offset `end` that reads as cut off (its length runs
+    past the end of buf; buf holds the file from offset 0) when what was damaged is that
+    block's length field: the first whole block whose record numbers go on from that
+    block's, with that block whole (its checksum right) when its length is taken as
+    running up to it. None: a torn tail (a block a crash cut off) - also when its bytes hold
+    a whole block of other numbers, or one it was not written with."""
+    if len(buf) - end < BLOCK_HEAD_LEN:
+        return None
+    magic, raw_len, _comp, min_ts, max_ts, mono, first_no, nrec = \
+        BLOCK_HEAD.unpack_from(buf, end)
+    if magic != BLOCK_MAGIC or (blocks and first_no != blocks[-1].first_no + blocks[-1].nrec):
+        return None
+    (crc,) = _CRC.unpack_from(buf, end + BLOCK_HEAD.size)
+    pos = end
+    for _try in range(CANDIDATES_MAX):
+        ref = resync(buf, 0, pos)
+        if ref is None:
+            return None
+        if ref.first_no == first_no + nrec:
+            head = BLOCK_HEAD.pack(magic, raw_len, ref.offset - end - BLOCK_HEAD_LEN, min_ts,
+                                   max_ts, mono, first_no, nrec)
+            if zlib.crc32(buf[end + BLOCK_HEAD_LEN:ref.offset], zlib.crc32(head)) == crc:
+                return ref
+        pos = ref.offset
+    return None
 
 
 def resync(buf: bytes, base: int, start: int) -> Optional[BlockRef]:

@@ -30,11 +30,12 @@ import gzip as gzip_module
 import os
 import threading
 import time
+import zlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Optional
 
 from ..i18n import ngettext
-from .formats import FormatError, FormatUnavailable, Reader, detect, open_reader
+from .formats import FORMATS, FormatError, FormatUnavailable, Reader, detect, open_reader
 from .frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT, Frame, TxRequest,
                     parse_id)
 from .jobs import HubPort, Job, JobError, refusal_error
@@ -48,6 +49,8 @@ ENDING = frozenset({"stopped", "listen-only", "tx-disabled", "not-allowed", "loc
 _SEND_FLAGS = F_FD | F_BRS | (0x0F << F_RAW_DLC_SHIFT)
 SPEED_MIN, SPEED_MAX = 0.01, 1000.0
 LOOPS_MAX = 1_000_000
+# what reading a damaged file raises (zlib.error: a .gz whose compressed data is broken)
+_UNREADABLE = (FormatError, OSError, EOFError, ValueError, zlib.error)
 
 
 @dataclass
@@ -111,6 +114,9 @@ class ReplaySpec:
                            "as fast as possible, or a fixed gap.")
         if self.end_s and self.end_s <= self.start_s:
             raise JobError("bad-request", "replay.end_s must be after start_s.")
+        if self.format and self.format not in FORMATS:
+            raise JobError("bad-request", f"replay.format must be one of {', '.join(FORMATS)} "
+                           "(or empty: told from the file).")
         self.filter()
         self.remap_ids()
 
@@ -151,7 +157,7 @@ def open_log(path: str, fmt: str = "") -> Reader:
         return open_reader(path, fmt or None)
     except FormatUnavailable as e:
         raise JobError("unavailable", str(e)) from None
-    except (FormatError, OSError, EOFError, gzip_module.BadGzipFile) as e:
+    except _UNREADABLE as e:
         raise JobError("bad-request", f"{os.path.basename(path)}: {e}") from None
 
 
@@ -221,6 +227,7 @@ class ReplayJob(Job):
         # progress
         self.total = 0                 # frames per loop (after the filters)
         self.duration_s = 0.0          # of one loop, at speed 1
+        self._partial = False          # stopped while it counted: total, duration unknown
         self.loop = 0
         self.submitted = 0
         self.sent = 0
@@ -262,7 +269,7 @@ class ReplayJob(Job):
         reader = open_log(self.path, self.spec.format)
         try:   # (a file that holds no frame at all is no CAN log: refused now)
             first = next(iter(reader), None)
-        except (FormatError, OSError, EOFError, ValueError, gzip_module.BadGzipFile) as e:
+        except _UNREADABLE as e:
             raise JobError("bad-request", f"{self.name}: {e}") from None
         finally:
             reader.close()
@@ -277,6 +284,7 @@ class ReplayJob(Job):
     def run(self) -> None:
         self._scan()
         if self.stopping():
+            self._publish()     # (the status says who stopped it)
             return
         if not self.total:
             raise JobError("bad-request", self.nothing_text())
@@ -429,6 +437,9 @@ class ReplayJob(Job):
         try:
             for rec in reader:
                 yield rec.frame, not bus or rec.bus == bus
+        except _UNREADABLE as e:
+            # (damaged after the start's check, a .gz cut short: the file's error, no crash)
+            raise JobError("bad-request", f"{self.name}: {e}") from None
         finally:
             reader.close()
 
@@ -480,6 +491,7 @@ class ReplayJob(Job):
             count += 1
             last = offset
             if not count % 4096 and self.stopping():
+                self._partial = True
                 break
         self.skipped = 0            # (counted again while it plays)
         self.total = count
@@ -628,9 +640,10 @@ class ReplayJob(Job):
         with self._cv:
             spec = self.spec
             out = {
-                "file": self.name, "frames": self.total,
-                "duration_s": round(self.total * spec.gap_ms / 1e3 if spec.gap_ms
-                                    else self.duration_s / spec.speed, 6),
+                "file": self.name, "frames": None if self._partial else self.total,
+                "duration_s": None if self._partial else round(
+                    self.total * spec.gap_ms / 1e3 if spec.gap_ms
+                    else self.duration_s / spec.speed, 6),
                 "loop": self.loop, "submitted": self.submitted, "sent": self.sent,
                 "expired": self.expired, "failed": self.failed, "refused": dict(self.refused),
                 "skipped": self.skipped, "late": self.late,

@@ -945,7 +945,7 @@ def test_takeover_and_open_lending():
             c.sendall(struct.pack(">HHI", 0x0111, 0x8005, 0))
             try:
                 assert c.recv(10) == b""
-            except ConnectionResetError:
+            except (ConnectionResetError, ConnectionAbortedError):  # (Windows: 10053 too)
                 pass
     print("a restarted ser2netweb takes over what the helper has lent (no hub); without "
           "require_lease an allowed address attaches by the device's bus id, another one "

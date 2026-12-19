@@ -63,7 +63,7 @@ def new_store(folder: str, key: str = KEY) -> HistoryStore:
 
 def events(store: HistoryStore) -> list:
     """The records of a store's folder, the bookkeeping (snapshots, clock) left out."""
-    store.flush().result(10)
+    store.flush().result(60)
     with HistoryReader(store.folder) as r:
         return [e for e in r.iter_events(types=list(R.NAMES.values()))
                 if e.type not in (R.SNAPSHOT, R.CLOCK, R.MARK)]

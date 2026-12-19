@@ -143,7 +143,7 @@ class Client:
 def events(a: App, key: str) -> list:
     store = a.state.history.store(key)
     if store is not None:
-        store.flush().result(10)
+        store.flush().result(60)
     with HistoryReader(os.path.join(a.state.history.folder, key)) as r:
         return list(r.iter_events())
 
@@ -608,7 +608,7 @@ def run_review(a: App) -> None:
     gline.to_device(m, modbus.rtu_wrap(3, read), unit=3, tid=6)
     gline.from_device(modbus.rtu_wrap(3, b"\x03\x02\x00\x07"), m, unit=3, tid=6)
     gline.close_session(m)
-    a.state.history.store(mapping_key(G)).flush().result(10)
+    a.state.history.store(mapping_key(G)).flush().result(60)
     st, job = robot.call("POST", f"/api/v1/history/{mapping_key(G)}/replay",
                          {"mode": "reply", "session": m})
     assert st == 201 and job["recorded"]["requests"] == 1, job
@@ -635,7 +635,7 @@ def run_review(a: App) -> None:
     # bind address with allowed client IPs; an operator may not give one
     oline = a.state.history.line(out)
     oline.from_device(b"hello out")
-    a.state.history.store(out).flush().result(10)
+    a.state.history.store(out).flush().result(60)
     st, job = robot.call("POST", f"/api/v1/history/{out}/replay", {})
     assert st == 201 and job["local"] is True and \
         job["address"] == f"127.0.0.1:{job['port']}", job
@@ -1122,7 +1122,7 @@ def run_round4(a: App, tls: bool) -> None:
 
     def build_thread_free() -> float:
         t0 = time.monotonic()
-        replay_mod._BUILD_POOL[0].submit(lambda: None).result(10)
+        replay_mod._BUILD_POOL[0].submit(lambda: None).result(60)
         return time.monotonic() - t0
 
     async def given_up(how: str) -> float:

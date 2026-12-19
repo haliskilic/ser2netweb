@@ -45,7 +45,7 @@ class Release:
 def _release(body: bytes) -> Release:
     try:
         d = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):   # (nested too deep: 3.10-3.13)
         raise FetchError("GitHub's answer is not JSON") from None
     if not isinstance(d, dict) or not isinstance(d.get("tag_name"), str):
         raise FetchError("GitHub's answer names no release")
@@ -120,7 +120,8 @@ def _statement(bundle: Any) -> Optional[dict]:
     try:
         payload = bundle["dsseEnvelope"]["payload"]
         statement = json.loads(base64.b64decode(payload, validate=True).decode("utf-8"))
-    except (KeyError, TypeError, ValueError, binascii.Error, UnicodeDecodeError):
+    except (KeyError, TypeError, ValueError, binascii.Error, UnicodeDecodeError,
+            RecursionError):   # (JSON nested too deep for Python 3.10 - 3.13's decoder)
         return None
     return statement if isinstance(statement, dict) else None
 
@@ -155,7 +156,7 @@ def attestation(sha256: str, tag: str, api: Optional[str] = None) -> Attestation
         return Attestation("unknown", str(e), e.retry_at)
     try:
         items = json.loads(got.body.decode("utf-8")).get("attestations")
-    except (UnicodeDecodeError, ValueError, AttributeError):
+    except (UnicodeDecodeError, ValueError, AttributeError, RecursionError):
         return Attestation("unknown", "the answer is not JSON")
     if not isinstance(items, list) or not items:
         return Attestation("missing")
