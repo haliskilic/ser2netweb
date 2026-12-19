@@ -283,6 +283,7 @@ class ReplayJob(Job):
     def run(self) -> None:
         self._scan()
         if self.stopping():
+            self._publish()     # (the status says who stopped it)
             return
         if not self.total:
             raise JobError("bad-request", self.nothing_text())
