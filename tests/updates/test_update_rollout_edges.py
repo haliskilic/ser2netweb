@@ -347,6 +347,12 @@ def test_stop_wakes_the_sleep():
                                   answers=[BUSY] * 5)])
     try:
         w.rollout.sleep = w.rollout._nap   # (real time: asked again in a minute)
+        # rollout.json written in a thread, as the real offload does: a stop's own save lets
+        # the loop go on before it wakes the sleep. (With the World's inline offload a stop
+        # in the very loop turn the rollout began its sleep found no one waiting yet on
+        # Python 3.10 / 3.11, whose wait_for() waits in a task of its own: the wake was lost
+        # and the sleep ran its minute.)
+        w.rollout.offload = asyncio.to_thread
         a = w["alpha"]
 
         async def go():
