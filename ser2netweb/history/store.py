@@ -1206,9 +1206,9 @@ class HistoryStore:
             self._add(R.SESSION_OPEN, ts, sid, payload)
             self._sessions[sid] = {"ts": ts, **{k: v for k, v in attrs.items()
                                                 if k != "mono_ns"}}
-            if sid >= self._next_sid:  # (an id from a store before a restart)
-                with self._lock:
-                    self._next_sid = max(self._next_sid, sid + 1)
+            # (no _next_sid from it: open_session handed it out after _recover set where the
+            # ids go on - one above _next_sid is from before the ids went round to 1, and
+            # its successor would hand out SID_UNATTRIBUTED or an id given already)
         elif kind == _CLOSE:
             _k, ts, sid, attrs = item
             payload, attrs = self._json(attrs)

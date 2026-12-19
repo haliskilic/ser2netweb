@@ -813,6 +813,62 @@ def test_begun_again_and_crafted_footer():
           "file; a footer with a damaged block index: its sessions closed unclean-stop  OK")
 
 
+def _ids_handed_out_up_to(f: str, next_sid: int) -> None:
+    """A closed history of `f` whose footer says the session ids go on at `next_sid`."""
+    st = mk(f)
+    st.from_device(b"x")
+    assert st.close(10)
+    _seq, path = list_segments(f)[-1]
+    data = read(path)
+    head = parse_header(data)
+    foot = read_footer(lambda o, n: data[o:o + n], len(data), head.length)
+    body = data[:foot.body_end]
+    digest = hashlib.sha256(body).digest()
+    with open(path, "wb") as fh:
+        fh.write(body + build_footer({**foot.meta, "next_sid": next_sid}, digest,
+                                     chain_next(head.prev_chain, digest)))
+
+
+def test_session_ids_go_round():
+    d = tmpdir()
+    try:
+        # the last id, written, then the next: 1 (never SID_UNATTRIBUTED, 0xFFFFFFFF)
+        f = os.path.join(d, "a")
+        _ids_handed_out_up_to(f, R.SID_LAST)
+        st = mk(f)
+        a = st.open_session("raw")
+        st.flush().result(10)
+        b = st.open_session("raw")
+        st.flush().result(10)
+        c = st.open_session("raw")
+        assert (a, b, c) == (R.SID_LAST, 1, 2), (hex(a), hex(b), hex(c))
+        for sid in (a, b, c):
+            st.close_session(sid, "client-closed")
+        assert st.close(10)
+        # ids from before the round written after it: none given twice
+        f = os.path.join(d, "b")
+        _ids_handed_out_up_to(f, R.SID_LAST - 1)
+        st = mk(f)
+        first = [st.open_session("raw") for _ in range(3)]
+        st.flush().result(10)
+        more = [st.open_session("raw") for _ in range(2)]
+        assert first + more == [R.SID_LAST - 1, R.SID_LAST, 1, 2, 3], [hex(x) for x in
+                                                                        first + more]
+        for sid in first + more:
+            st.close_session(sid, "client-closed")
+        assert st.close(10)
+        with HistoryReader(f) as r:
+            table = r.session_table()
+        assert set(table) == {R.SID_LAST - 1, R.SID_LAST, 1, 2, 3}, sorted(table)
+        assert all(not s["open"] and s["reason"] == "client-closed" for s in table.values()), \
+            table
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("session ids go round after the last one: 1, 2, ... - never the id of unattributed "
+          "parties, never one given already; each closes  OK")
+
+
 def test_files_below_the_anchor():
     class Retry(Small):
         RETRY_S = 0.05
@@ -1126,6 +1182,7 @@ def main() -> None:
     test_manifest_that_cannot_be_written()
     test_start_on_odd_files()
     test_begun_again_and_crafted_footer()
+    test_session_ids_go_round()
     test_files_below_the_anchor()
     test_limit_and_close_edges()
     test_dormant_folders()
