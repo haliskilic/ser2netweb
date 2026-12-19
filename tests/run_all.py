@@ -78,9 +78,15 @@ PORTABLE = [
     "bootenv/test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
+    "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
+    "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
+    "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
+    "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
+    "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
+    "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
     "mqtt/test_mqtt_pub.py",
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
@@ -256,11 +262,16 @@ PORTABLE = [
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
     "config/test_change_history_edges.py",  # ... the summaries' pass, refusals, odd versions
     "can/test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
+    "can/test_can_config_rules.py",  # CAN bus settings: record, signals, alerts and MQTT rules; warnings; lists
     "can/test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
+    "can/test_can_manager_errors.py",  # CAN manager when parts fail: hub, extras, services, lending, history, logs
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
+    "can/test_can_routes_edges.py",  # CAN REST/UI calls at their edges, in process: bodies, clashes, saves, send
     "can/test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
+    "can/test_can_stream_edges.py",  # CAN stream in process: bad messages, controls, rechecks, failing connection
     "can/test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
     "can/test_can_tools.py",       # CAN tools via REST and pages: diagnosis, health, bit timing, jobs
+    "can/test_can_tools_edges.py",  # CAN tools' calls at their edges: result CSV, bit timing, jobs, databases
     "can/test_can_signals_api.py",  # CAN databases, signals, rest-bus, alerts, MQTT secrets via REST
     "packaging/test_ci_gate.py",          # ci.yml: ci-ok needs every job; required names kept
     "packaging/test_harness.py",          # run_all itself: every test listed, timeouts kill what tests start
@@ -270,7 +281,12 @@ PORTABLE = [
     "packaging/test_pin_workflows.py",    # a pin bump fails one job; Dependabot branches get wheels
     "packaging/test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
+    "can/test_can_pythoncan_units.py",  # python-can backend's pure parts: bit timing, errors, CANlib frames (seeded)
+    "can/test_can_pythoncan_generic.py",  # python-can backend on scripted interfaces: open, rx/tx failures, flush, restart
+    "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
+    "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
     "can/test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
+    "can/test_can_helperclient_faults.py",  # the helper's client vs misbehaving helpers: refusal, long answer, reset
     "can/test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
     "can/test_can_formats_edge.py",  # CAN log files: every reader's edges, pcapng / BLF blocks, seeded fuzz
     "can/test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
@@ -280,15 +296,27 @@ PORTABLE = [
     "can/test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
     "can/test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "can/test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
+    "can/test_can_lend_edges.py",   # lending at its edges: pure checks, a listener that can't bind, a failing helper
+    "can/test_can_lend_routes.py",  # lending via REST and the bus page: bodies, 413, command host, giving back
     "can/test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
+    "can/test_can_services_socketcand.py",  # socketcand edges: input, syntax errors, BCM limits, ISO-TP, beacon
+    "can/test_can_services_slcan.py",       # SLCAN edges: seeded line round trips, acceptance filter, overrun
+    "can/test_can_services_cannelloni.py",  # cannelloni edges: seeded codec, UDP peers live, TCP handshake
+    "can/test_can_services_base.py",        # what the services share: client endings, bind retries; pcap drops
     "can/test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
+    "can/test_can_bittiming_fuzz.py",  # CAN bit timing on seeded random input: rows, register round trips, bounds
     "can/test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
+    "can/test_can_drivertest_params.py",  # CAN driver test tools: every parameter bound, frame files, compare()
+    "can/test_can_drivertest_scripted.py",  # CAN driver test tools against DUTs scripted frame by frame
+    "can/test_can_jobs.py",         # CAN jobs on a stand-in hub: parameters, inbox, life, settings lock, registry
     "can/test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
+    "can/test_can_diag_rules.py",   # CAN diagnosis rules that hold back, rarer evidence; health probes that fail
     "can/test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
     "can/test_can_signals_edge.py",  # CAN signals: store errors, J1939 index, E2E warnings, listeners, bounds
     "can/test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "can/test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
     "can/test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
+    "can/test_can_mqtt_edges.py",   # CAN on MQTT at its edges: stand-in publisher; Sparkplug DCMDs, primary host
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
     "can/test_can_record_edge.py",  # CAN recordings: trace files, specs, ring, captures, failures, the manager
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
