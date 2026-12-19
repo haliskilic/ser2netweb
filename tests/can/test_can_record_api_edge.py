@@ -422,6 +422,21 @@ def _calls(a: App) -> None:
     st, out, _h = op.post(f"/buses/{LAB}/replays?name=empty.log", raw=b"")
     assert st == 400 and out["detail"].startswith("the log file is the body"), out
     assert _uploads(a, LAB) == [], "an empty upload leaves nothing"
+    # a format no reader has, a .gz whose compressed data is broken, a CSV whose rows are
+    # cut short: 400 with the reason (not 500), the upload deleted
+    packed = gzip.compress(b"".join(b"(%d.000000) can0 123#00\n" % i for i in range(5000)))
+    broken = packed[:200] + bytes(x ^ 0xFF for x in packed[200:400]) + packed[400:]
+    for query, body, why in (
+            ("name=a.log&format=xyz", log, "replay.format must be one of candump, asc"),
+            ("name=b.log.gz", broken, "b.log.gz: Error -3 while decompressing data"),
+            ("name=c.csv", b"time,id,data\n1.5\n", "c.csv: no CAN frame in it (line 2: no "
+                                                     "id cell)")):
+        st, out, _h = op.post(f"/buses/{LAB}/replays?{query}", raw=body)
+        assert st == 400 and out["reason"] == "bad-request" and why in out["detail"], \
+            (query, st, out)
+        st, out, _h = ui_op.post(f"/buses/{LAB}/replays?{query}", raw=body)
+        assert st == 400 and why in out["detail"], (query, st, out)
+    assert _uploads(a, LAB) == [], "a refused upload leaves nothing"
     full = Space(full=True)
     with patched(storage, "check_space", full):
         st, out, _h = op.post(f"/buses/{LAB}/replays?name=a.log", raw=log)
@@ -457,9 +472,10 @@ def _calls(a: App) -> None:
         assert st == 500 and out["detail"].startswith("The file can’t be kept on the server"), out
     finally:
         os.remove(root)
-    print("uploads: empty 400, a full disk 409 (REST, UI), a client gone mid-upload, a "
-          "large one looked at for space as it grows then refused, a folder that can't be "
-          "made 500; none leaves a file behind  OK")
+    print("uploads: empty 400, an unknown format, broken gzip data and cut CSV rows 400, a "
+          "full disk 409 (REST, UI), a client gone mid-upload, a large one looked at for "
+          "space as it grows then refused, a folder that can't be made 500; none leaves a "
+          "file behind  OK")
 
     # ------------------------------------------------------------ history replays
     st, out, _h = op.post(f"/buses/{LAB}/replays/history", raw=b"[]",

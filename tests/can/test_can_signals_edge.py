@@ -135,6 +135,14 @@ def test_values_bits_and_multiplexers():
     assert sg.raw_value(nib, 20, strict=False) == 15 and sg.raw_value(nib, -1,
                                                                      strict=False) == 0
     assert sg.raw_value(plain.signal("Flt"), 1e30) == 1e30, "a float has no raw range"
+    # a value whose raw value is no finite number, one past a 32-bit float: refused (EncodeError,
+    # what the callers turn into a bad-value answer), also when out-of-range values are cut
+    tenth = dbc.SignalDef("Tenth", 0, 16, scale=0.1)
+    for strict in (True, False):
+        _err(lambda st=strict: sg.raw_value(tenth, 1e308, strict=st), dbc.EncodeError,
+             text="signal Tenth: 1e+308 gives no finite raw value")
+        _err(lambda st=strict: sg.raw_value(plain.signal("Flt"), 1e39, strict=st),
+             dbc.EncodeError, text="signal Flt: 1e+39 does not fit in a 32-bit float")
     # a frame too short for the multiplexer: the signals it switches are not there
     got = {s.name: v for s, _r, v in sg.unpack(muxed, bytes([9, 7, 0, 0]))}
     assert got == {"Low": 7}, got
@@ -334,6 +342,8 @@ def test_live_edges():
         # encoding: an unknown base, an FD message padded to an FD length
         _err(lambda: sig.raws(sig.message("Plain"), base="first"), sg.SignalsError,
              "bad-value", "base is start or last, not 'first'")
+        _err(lambda: sig.encode("Plain", {"Flt": -1e39}), sg.SignalsError, "bad-value",
+             "signal Flt: -1e+39 does not fit in a 32-bit float")
         req = sig.encode("FdMsg", {"Tail": 0xAB})
         assert req.length == 12 and req.data[9] == 0xAB and req.data[10:] == b"\0\0", req
         # the hub's "closed": no decoding session any more

@@ -336,8 +336,16 @@ def test_candump_and_csv_lines():
     assert [(f.ts, f.can_id, f.data) for _, f in got] == [
         (10_000, 0x123, b"\x01"), (2_500_000_000, 0x1FFFFFFF | CAN_EFF_FLAG, b"")], got
     assert reader.problems == ["line 3: identifier out of range: 0x800"], reader.problems
+    # rows that end before their time or id cell: skipped and counted, the next ones read
+    for text, why in ((b"time,id,data\n1.5,123,11\n1.5\n2.5,124,22\n", "line 3: no id cell"),
+                      (b"data,time,id\n11\n22,2.5,124\n", "line 2: no time cell"),
+                      (b"timestamp,arbitration_id,extended,remote,error,dlc,data\n1.5\n"
+                       b"2.5,0x124,0,0,0,1,Ig==\n", "line 2: no arbitration_id cell")):
+        got, reader = _read(text, "csv")
+        assert [f.can_id for _, f in got][-1] == 0x124 and reader.skipped == 1, (got, why)
+        assert reader.problems == [why], reader.problems
     print("candump: identifiers past 29 bits, FD without flags, FD error frames; CSV: 0x ids, "
-          "broken lines, lengths, python-can's float times  OK")
+          "broken lines, lengths, python-can's float times, rows cut short  OK")
 
 
 # ------------------------------------------------------------------ pcap / pcapng
@@ -356,11 +364,17 @@ def test_pcap_damage():
     good = _pkt(0x123, 1, data=b"\x11")
     pkts = [b"\x00\x00\x01\x23", _pkt(0x10, 0x88), _pkt(0x10, 9, pad=64), _pkt(0x10, 100, pad=64),
             _pkt(0x10, 0), good]
+    # an 11-bit identifier past 7FF (no extended flag): no frame any bus has, skipped
+    pkts += [_pkt(0x41A9, 1, data=b"\x01"), _pkt(0x800 | CAN_RTR_FLAG, 0),
+             _pkt(0x41A9 | CAN_EFF_FLAG, 1, data=b"\x02")]
     got, reader = _read(_pcap(pkts), "pcap")
-    assert [(f.ts, f.can_id) for _, f in got] == [(5 * 10**9, 0x10), (6 * 10**9, 0x123)], got
+    assert [(f.ts, f.can_id) for _, f in got] == [(5 * 10**9, 0x10), (6 * 10**9, 0x123),
+                                                  (9 * 10**9, 0x41A9 | CAN_EFF_FLAG)], got
     assert reader.problems == ["packet 1: a CAN packet of 4 bytes (at least 8)",
                                "packet 2: a CAN XL frame", "packet 3: payload length 9",
-                               "packet 4: payload length 100"], reader.problems
+                               "packet 4: payload length 100",
+                               "packet 7: identifier out of range: 41A9",
+                               "packet 8: identifier out of range: 800"], reader.problems
     # the end of the file: a cut record header, a record too long to be one, a cut record
     for tail, why in ((bytes(8), "packet 2: cut record header"),
                       (struct.pack("<IIII", 0, 0, (16 << 20) + 1, 0), "broken file"),
@@ -369,8 +383,8 @@ def test_pcap_damage():
         assert len(got) == 1 and reader.skipped == 1 and why in reader.problems[0], (why, reader.problems)
     _refused(b"", "pcapng", "empty file")
     _refused(b"ABCDEFGH", "pcapng", "neither a pcapng nor a pcap file")
-    print("pcap: short, CAN XL and impossible packets counted; cut and oversized records end "
-          "the file with what came before  OK")
+    print("pcap: short, CAN XL and impossible packets (11-bit ids past 7FF too) counted; cut "
+          "and oversized records end the file with what came before  OK")
 
 
 def _opt(code: int, value: bytes) -> bytes:
@@ -681,8 +695,6 @@ def _check_record(rec: F.Record, fmt: str) -> None:
         return
     if f.can_id & CAN_EFF_FLAG:
         assert f.can_id & ~(CAN_EFF_FLAG | CAN_RTR_FLAG) <= CAN_EFF_MASK, f
-    elif fmt in ("pcap", "pcapng"):          # (the 32-bit can_id as the capture has it)
-        assert 0 <= f.can_id <= 0xFFFFFFFF, f
     else:
         assert f.can_id & ~CAN_RTR_FLAG <= CAN_SFF_MASK, f
     if f.can_id & CAN_RTR_FLAG:
@@ -758,16 +770,6 @@ def _countable_lines(data: bytes, fmt: str) -> int | None:
     return None
 
 
-def _csv_cut_row(data: bytes) -> bool:
-    """A CSV row that ends before its time or id cell (not part of this fuzz)."""
-    header, rows = _csv_rows(data)
-    if header is None:
-        return False
-    need = [c for c in ("time", "id", "timestamp", "arbitration_id") if c in header]
-    most = max((header.index(c) for c in need), default=0)
-    return any(cells is not None and len(cells) <= most for cells in rows)
-
-
 def test_fuzz_broken_input():
     seed = FUZZ_SEED
     formats = list(TEXT_FORMATS) + ["pcapng", "pcap", "blf"]
@@ -786,8 +788,6 @@ def test_fuzz_broken_input():
             base, _ = _random_file(rng, fmt, 40)
         for case in range(150):
             data = _mutate(rng, base, fmt in TEXT_FORMATS)
-            if fmt == "csv" and _csv_cut_row(data):
-                continue
             t = time.monotonic()
             try:
                 try:

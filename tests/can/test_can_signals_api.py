@@ -140,6 +140,8 @@ def _signals(srv: Server) -> None:
     until(lambda: values(viewer, LAB)[("Fast", "Speed")]["value"] == 12.3, 10, "12.3 at lab")
     assert values(viewer, LAB)[("Fast", "Mode")]["text"] == "Sport"
     for bad, reason in (({"message": "Fast", "values": {"Speed": 99999}}, "bad-value"),
+                        # (a value whose raw value is no finite number: refused, not a 500)
+                        ({"message": "Fast", "values": {"Speed": 1e308}}, "bad-value"),
                         ({"message": "Nope"}, "unknown-message"),
                         ({"message": "Fast", "values": {"Nope": 1}}, "unknown-signal")):
         st, out = operator.post(f"/buses/{PEER}/signals/send", bad)

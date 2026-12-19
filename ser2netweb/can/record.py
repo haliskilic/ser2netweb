@@ -314,12 +314,26 @@ class TraceFiles:
         w, self._writer = self._writer, None
         if w is None:
             return
+        gzf, raw = self._gzf, self._raw
         try:
-            w.close()
-            if self._gzf is not None:
-                self._gzf.close()
-            if self._raw is not None:
-                self._raw.close()
+            try:
+                w.close()
+            except BaseException:
+                # (the trailer or the last flush failed: the file is let go all the same,
+                # not left open until the garbage collector gets to it)
+                for f in (gzf, raw):
+                    if f is not None:
+                        try:
+                            f.close()
+                        except Exception:
+                            pass
+                raise
+            try:
+                if gzf is not None:
+                    gzf.close()
+            finally:
+                if raw is not None:
+                    raw.close()
         finally:
             self._gzf = self._raw = None
             self._count_closed()
@@ -381,17 +395,9 @@ class TraceFiles:
 
     def _close_quietly(self) -> None:
         try:
-            self.close()
+            self.close()      # (it lets the file go also when it fails)
         except Exception:
-            self._writer = None
-            for f in (self._gzf, self._raw):
-                if f is not None:
-                    try:
-                        f.close()
-                    except Exception:
-                        pass
-            self._gzf = self._raw = None
-            self._count_closed()
+            pass
 
 
 # ---------------------------------------------------------------------------- what to take
@@ -997,9 +1003,10 @@ class _Recording:
             self._write_failed(e, len(kept))
 
     def _lost(self, count: int, why: str) -> None:
-        self.lost += count
-        if self.paused:
+        if self.paused:   # (said in the file when it is written again, with the others)
+            self._paused_lost += count
             return
+        self.lost += count
         try:
             self.files.lost(count, why)
         except OSError as e:
