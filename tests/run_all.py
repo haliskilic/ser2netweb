@@ -611,7 +611,7 @@ def main(argv) -> int:
         t0 = time.monotonic()
         # the ports _server.free_port() hands out, so that two files running at once never
         # get the same one
-        ports = tempfile.mkdtemp(prefix="s2n_ports_")
+        ports = tempfile.mkdtemp(prefix="s2n_run_all_ports_")
         os.environ["SER2NETWEB_TEST_PORTS"] = ports
         try:
             failed = run_many(rest, jobs, verbose, skipped) + run_many(alone, 1, verbose, skipped)
