@@ -60,9 +60,16 @@ PORTABLE = [
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
+    "serial/test_console_model_fuzz.py",  # ... the model under seeded fuzz: round trip, junk, every refusal
+    "serial/test_console_engine_edges.py",  # ... the step engine's bounds, link errors, last looks, stops
     "serial/test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
+    "serial/test_console_xmodem_frames.py",  # ... every frame under seeded fuzz; the failures
     "serial/test_console_regex.py",  # the console's regexes in a killable worker process, time limits
+    "serial/test_console_regex_worker.py",  # ... the worker's side in-process, start failures, workerproc
     "serial/test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
+    "serial/test_console_rest_edges.py",  # ... refusals, failed writes, uploads; console WebSocket input
+    "serial/test_console_jobs.py",   # ... jobs on runners: status, repeats, programs, transfers, bulks
+    "serial/test_console_port_store.py",  # ... a job's port, the writer hold, hooks, jobs on disk
     "bootenv/test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
     "bootenv/test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
     "bootenv/test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
@@ -211,6 +218,7 @@ PORTABLE = [
     "web/test_cookie_names.py",    # cookie names per port, path and scheme; 2.8 names moved
     "cluster/test_node_name.py",       # Settings -> Admin interface -> Name of this instance
     "serial/test_console_port_picker.py",  # the console picker tries the admin UI port it offers
+    "serial/test_console_picker_edges.py",  # ... wrong answers, ports, the reconfigure hint per install
     "web/test_save_start_result.py",  # a mapping save says when the mapping didn't start
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
@@ -330,6 +338,8 @@ PORTABLE = [
     "history/test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
     "history/test_history_archive_routes.py",  # ... unknown destinations, refused bodies, test limit, flash
     "history/test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
+    "history/test_content_worker.py",   # ... the regex process, both sides in-process, stand-in processes
+    "history/test_content_watch.py",    # ... matching and watcher edges: warnings, backlog, strikes
     "history/test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
     "history/test_history_nodes_edges.py",    # ... other nodes' answers that go wrong (stand-ins)
 ]
