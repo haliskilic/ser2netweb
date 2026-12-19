@@ -96,6 +96,9 @@ class Rig:
 
     def __exit__(self, *exc):
         self.run(self.state.sequences.stop_all())
+        # the mappings before their PTYs: one whose PTY went away would try its /dev/pts/N
+        # again, which the next PTY made on the machine gets (another test's, run_all -j)
+        self.run(self.state.supervisor.stop_all())
         for p in self.ptys.values():
             p.close(self.loop)
         self.run(asyncio.sleep(0.05))

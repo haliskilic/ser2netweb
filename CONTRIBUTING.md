@@ -29,6 +29,7 @@ python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 | Types | `pip install mypy types-pyserial -r requirements/optional.txt`, then `mypy` and `mypy --platform win32` (settings in `pyproject.toml`) |
 | Tests (any OS) | `python tests/run_all.py -v` |
 | + serial data path (Linux, needs `socat`) | `python tests/run_all.py --socat -v` |
+| Faster: several files at a time (CI uses 4) | `python tests/run_all.py -j 4` (`-j auto`: one per CPU) |
 | Coverage (CI fails below the floor in `ci.yml`, job `coverage`) | `pip install coverage && python tests/coverage_run.py && coverage report` |
 | Browser layout | `pip install playwright && python -m playwright install chromium`, then `SER2NETWEB_UI_TESTS=1 python tests/web/test_ui_layout.py` |
 | Offline wheels | `python tests/packaging/test_vendor_wheels.py`; against PyPI (network): `python tools/release/refresh_wheels.py --verify` |
@@ -324,8 +325,8 @@ python ser2netweb.py --no-bootstrap --data-dir /tmp/s2n-dev
 
 ### Kontroller
 Yukarıdaki tablodaki komutların hepsi taslak olmayan her pull request'te CI'da çalışır: `ruff check .`,
-`mypy` (ayrıca `--platform win32` ile), `python tests/run_all.py -v` (Linux'ta `socat` ile
-`--socat`), coverage, tarayıcı yerleşim testi, çevrimdışı wheel kontrolü, `pip-audit` ve
+`mypy` (ayrıca `--platform win32` ile), `python tests/run_all.py -j 4 -v` (Linux'ta `socat` ile
+`--socat`; `-j 4` aynı anda dört dosya çalıştırır, `-j auto` CPU başına bir), coverage, tarayıcı yerleşim testi, çevrimdışı wheel kontrolü, `pip-audit` ve
 workflow denetimi (`zizmor`). `tests/offline_first_start.sh python3`, `lib/`'i olmayan temiz
 bir checkout'ta çevrimdışı ilk açılışı dener (CI'da her test leg'inde, ayrıca Linux arm64,
 macOS ve QEMU altında armv7).

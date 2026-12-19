@@ -30,6 +30,35 @@ sys.path.insert(0, ROOT)
 
 
 _GIVEN: set = set()  # the ports free_port() handed out in this process
+# A claim in run_all's folder of ports (SER2NETWEB_TEST_PORTS) older than this belongs to
+# a test file that has ended: run_all stops every file after its time limit (TEST_TIMEOUT,
+# TIMEOUTS: 600 s at most).
+CLAIM_S = 660
+
+
+def _claimed(name: str) -> bool:
+    """Claim the port `name` for this test file among the files run_all -j runs at the
+    same time (the folder SER2NETWEB_TEST_PORTS they share; one file each, made with
+    O_EXCL): False when another file running now has it. Linux hands out the ports of
+    bind(("127.0.0.1", 0)) at random, so two files could be given the same free port and
+    both bind it later. Always True outside run_all -j."""
+    folder = os.environ.get("SER2NETWEB_TEST_PORTS")
+    if not folder:
+        return True
+    path = os.path.join(folder, name)
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except FileExistsError:
+        try:
+            if time.time() - os.path.getmtime(path) > CLAIM_S:
+                os.utime(path)
+                return True
+        except OSError:
+            pass
+        return False
+    except OSError:  # (the folder is gone: run_all has ended)
+        return True
 
 
 def free_port() -> int:
@@ -38,13 +67,14 @@ def free_port() -> int:
     TIME_WAIT, and then refuses the bind). Never one handed out before in this process: a
     port a test only writes into a config (a mapping whose device is missing never binds
     it) is still free for the OS, which may give it again, and two mappings of the test
-    then clash."""
+    then clash. Nor one that another test file run_all -j runs at the same time was given
+    (_claimed)."""
     for _ in range(100):
         s = socket.socket()
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
         s.close()
-        if port not in _GIVEN:
+        if port not in _GIVEN and _claimed(str(port)):
             break
     _GIVEN.add(port)
     return port
@@ -53,11 +83,15 @@ def free_port() -> int:
 def free_udp_port(host: str = "127.0.0.1") -> int:
     """A UDP port free on ``host`` right now ("" for every address, as the cluster's
     discovery listens). A port free_port() found free for TCP may still be in use for UDP
-    (by another program on Windows, where the server's SO_REUSEADDR then shares it)."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.bind((host, 0))
-    port = s.getsockname()[1]
-    s.close()
+    (by another program on Windows, where the server's SO_REUSEADDR then shares it). Not
+    one another test file run_all -j runs at the same time was given (_claimed)."""
+    for _ in range(100):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.bind((host, 0))
+        port = s.getsockname()[1]
+        s.close()
+        if _claimed(f"udp-{port}"):
+            break
     return port
 
 
@@ -170,16 +204,67 @@ class Server:
 
     def start(self, served: bool = True) -> "Server":
         """Start it and wait until the admin UI answers (its mappings have started then);
-        served=False: only until its port takes a connection."""
+        served=False: only until its port takes a connection (whoever has it).
+
+        A port free when free_port() gave it can be taken before the server binds it (by a
+        test file running next to this one under run_all -j, or another program): the
+        server then keeps trying, and what answers there is not this server. Seen that
+        way, it is started again on another free port (self.port, self.base change; only
+        with served=True, and while the port is the one it is given, SER2NETWEB_PORT)."""
         self.log_path = os.path.join(self.tmp, "server.log")
-        self._log = open(self.log_path, "wb")
-        self.proc = subprocess.Popen(
-            [sys.executable, self.script, "--no-bootstrap", "--data-dir", self.data],
-            cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=self._log,
-            stderr=subprocess.STDOUT)
-        if not (wait_served(self.port) if served else wait_port(self.port)):
-            raise AssertionError("server did not start:\n" + self.output()[-2000:])
+        for attempt in range(3):
+            self._log = open(self.log_path, "wb")
+            self.proc = subprocess.Popen(
+                [sys.executable, self.script, "--no-bootstrap", "--data-dir", self.data],
+                cwd=ROOT, env=self.env, stdin=subprocess.DEVNULL, stdout=self._log,
+                stderr=subprocess.STDOUT)
+            if not (wait_served(self.port) if served else wait_port(self.port)):
+                raise AssertionError("server did not start:\n" + self.output()[-2000:])
+            if (not served or self.env.get("SER2NETWEB_PORT") != str(self.port)
+                    or attempt == 2 or not self._port_taken()):
+                return self
+            print(f"(_server: port {self.port} was taken by another process: started again "
+                  "on another one)", flush=True)
+            self.stop()
+            self.port = free_port()
+            self.env["SER2NETWEB_PORT"] = str(self.port)
+            self.base = f"http://127.0.0.1:{self.port}"
         return self
+
+    def _port_taken(self, wait: float = 20) -> bool:
+        """The port answered: has another process got it? Yes once the server logs that its
+        admin UI can't listen; no once it listens there itself (psutil: the process, or a
+        child of it, as a venv's python.exe launcher on Windows starts) or after `wait`
+        seconds; without psutil, from the log alone."""
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
+        end = time.monotonic() + wait
+        while True:
+            if "admin UI: " in (out := self.output()) and "cannot listen on" in out:
+                return True
+            if psutil is None:
+                return False
+            if self.proc.poll() is not None:  # (it ended: the caller sees that)
+                return False
+            try:
+                proc = psutil.Process(self.proc.pid)
+                family = [proc, *proc.children(recursive=True)]
+            except psutil.Error:
+                family = []
+            for p in family:
+                # (psutil before 6.0, requirements/min.pins': connections())
+                listing = getattr(p, "net_connections", None) or p.connections
+                try:
+                    listening = [c for c in listing(kind="tcp") if c.status == psutil.CONN_LISTEN]
+                except psutil.Error:  # (a child of it that ended meanwhile: not an answer)
+                    continue
+                if any(c.laddr and c.laddr.port == self.port for c in listening):
+                    return False
+            if time.monotonic() > end:
+                return False
+            time.sleep(0.1)
 
     def output(self) -> str:
         self._log.flush()

@@ -277,12 +277,14 @@ def main():
         device.close()
         print("\nPASS: WebSocket console (auth + bidirectional)")
     finally:
-        socat.terminate()
+        # the server first: a mapping whose PTY went away would try its /dev/pts/N again,
+        # which the next PTY made on the machine gets (another test's, run_all -j)
         srv.terminate()
         try:
             srv.wait(timeout=5)
         except subprocess.TimeoutExpired:
             srv.kill()
+        socat.terminate()
         show_log_on_failure(tmp)
         shutil.rmtree(tmp, ignore_errors=True)
 

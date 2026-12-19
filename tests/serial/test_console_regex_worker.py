@@ -489,7 +489,12 @@ def test_popen_environment():
     assert norm(cwd) == norm(tempfile.gettempdir()), (cwd, tempfile.gettempdir())
     assert "SER2NETWEB_TEST_SECRET" not in names and "PATH" in names, names
     if sys.platform != "win32":
-        assert set(names) <= set(workerproc.KEEP), set(names) - set(workerproc.KEEP)
+        # (under tests/coverage_run.py its .pth line sets the coverage variables in the
+        # helper itself: they are not the server's)
+        cov = {"COVERAGE_PROCESS_START", "SER2NETWEB_COV_DATA"}
+        extra = set(names) - set(workerproc.KEEP) - (cov if "SER2NETWEB_COV_DATA" in os.environ
+                                                     else set())
+        assert not extra, extra
     assert proc.returncode == 0
     print("popen: the temp folder, a bare environment (the server's variables stay)  OK")
 

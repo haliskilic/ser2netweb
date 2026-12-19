@@ -588,7 +588,7 @@ def test_rcvbuf():
         kind = "an AF_UNIX socket (no AF_CAN here)"
     families = {socket.AF_UNIX, getattr(socket, "AF_CAN", 29)}
     with Running(rcvbuf_families=families, force_rcvbuf=plain_rcvbuf) as r, mine:
-        before = open_fds()
+        before = steady_fds()
         for size in (65536, 131072):
             got = r.client.raise_rcvbuf(mine, size)
             assert got == mine.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF), got
@@ -638,6 +638,19 @@ def raw_exchange(path, payload, fds=(), expect=1):
                 break
             buf += chunk
         return [json.loads(ln) for ln in buf.splitlines() if ln]
+
+
+def steady_fds(quiet: float = 0.3) -> int:
+    """The open descriptors once their number has not changed for `quiet` seconds (at most
+    5 s): an earlier test's helper threads may still be closing their side of a connection
+    (slowly on a busy machine), which a count to come back to must not hold."""
+    deadline = time.monotonic() + 5
+    count, since = open_fds(), time.monotonic()
+    while time.monotonic() - since < quiet and time.monotonic() < deadline:
+        time.sleep(0.02)
+        if (now := open_fds()) != count:
+            count, since = now, time.monotonic()
+    return count
 
 
 def settle(want):
