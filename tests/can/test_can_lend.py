@@ -201,12 +201,22 @@ def bus(bid: str = "lab", **lend) -> dict:
             "lend": {"enabled": True, "bind_ip": "127.0.0.1", **lend}}
 
 
+_PW_HASH: list[str] = []
+
+
+def pw_hash() -> str:
+    """The hash of PW, made once (each takes a while by design)."""
+    if not _PW_HASH:
+        _PW_HASH.append(auth.hash_password(PW))
+    return _PW_HASH[0]
+
+
 def app_config(*buses: dict) -> dict:
     tokens = [{"id": f"{i:016x}", "name": name, "sha256": auth.hash_token(tok), "role": role}
               for i, (name, tok, role) in enumerate((("ops", OP_TOKEN, "operator"),
                                                      ("ops2", OP2_TOKEN, "operator"),
                                                      ("view", VIEW_TOKEN, "viewer")))]
-    return {"users": [{"username": name, "password_hash": auth.hash_password(PW),
+    return {"users": [{"username": name, "password_hash": pw_hash(),
                        "role": role, "pwd_version": 1}
                       for name, role in (("admin", "admin"), ("op", "operator"),
                                          ("op2", "operator"))],

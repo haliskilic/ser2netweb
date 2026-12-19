@@ -13,7 +13,10 @@ the lease registry, over real TCP connections on 127.0.0.1:
     for the kernel (the registry reads it there);
   * a wrong version, an unknown request, a client the registry does not admit, a client
     that says nothing: the connection is closed without a reply; at most so many
-    handshakes at once.
+    handshakes at once;
+  * peer addresses as leases name them (IPv4-mapped IPv6 as IPv4, a scope dropped); a
+    fault of the registry logged and the connection closed unanswered; the accept loop
+    goes on after an aborted connection and ends on a stop.
 
 Run: python3 tests/test_can_usbip.py   (binds 127.0.0.1: use the netns runner)
 """
@@ -208,7 +211,54 @@ def test_server():
           "a cap on handshakes; the threads end  OK")
 
 
+def test_addresses_and_faults():
+    """Peer addresses as leases name them; a fault of the registry (not the client's) ends
+    the handshake with a log line and no answer; the accept loop goes on after a
+    connection that failed before it was accepted, and ends on a stop."""
+    assert usbip.client_ip("::ffff:192.0.2.7") == "192.0.2.7", "IPv4-mapped IPv6 as IPv4"
+    assert usbip.client_ip("fe80::1%eth0") == "fe80::1" and usbip.client_ip("::1") == "::1"
+    assert usbip.client_ip("not an address") == "not an address"
+
+    class Broken(FakeRegistry):
+        def devlist(self, ip):
+            raise KeyError("lease 7")
+
+    lines: list[str] = []
+    ours, theirs = socket.socketpair()
+    try:
+        theirs.sendall(struct.pack(">HHI", 0x0111, 0x8005, 0))
+        assert usbip.serve_connection(ours, ("::ffff:127.0.0.1", 3240), Broken(),
+                                      lines.append) == "failed"
+        theirs.settimeout(5)
+        assert theirs.recv(100) == b"", "closed without an answer"
+    finally:
+        theirs.close()
+    assert lines == ["the USB/IP handshake with 127.0.0.1 failed: KeyError: 'lease 7'"], lines
+    assert ours.fileno() == -1, "ser2netweb's copy of the connection is closed"
+
+    srv = usbip.UsbipServer("127.0.0.1", 0, FakeRegistry(), lines.append)
+    accepts = []
+
+    class Listener:
+        def accept(self):
+            accepts.append(1)
+            if len(accepts) == 1:
+                raise ConnectionAbortedError(103, "Software caused connection abort")
+            if len(accepts) == 2:
+                raise TimeoutError()
+            srv._stop.set()      # (stop() closes the socket under accept())
+            raise OSError(9, "Bad file descriptor")
+
+    srv._sock = Listener()
+    srv._accept()
+    assert len(accepts) == 3, accepts
+    print("addresses: IPv4-mapped, scoped, not an address; a registry's fault logged, the "
+          "connection closed unanswered; the accept loop past an aborted connection, ended "
+          "by a stop  OK")
+
+
 if __name__ == "__main__":
     test_bytes()
     test_server()
+    test_addresses_and_faults()
     print("\nPASS: USB/IP handshake")

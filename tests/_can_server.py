@@ -31,8 +31,13 @@ P_VIEW = "s2n_can-e2e-personal-view"    # account "view" (viewer), token role op
 P_GONE = "s2n_can-e2e-personal-gone"    # account "dora", deleted by the test
 
 
+_PW_HASH: list[str] = []
+
+
 def users() -> list[dict]:
-    return [{"username": u, "password_hash": hash_password(PW), "role": r, "pwd_version": 1}
+    if not _PW_HASH:   # (made once: a hash takes a while by design)
+        _PW_HASH.append(hash_password(PW))
+    return [{"username": u, "password_hash": _PW_HASH[0], "role": r, "pwd_version": 1}
             for u, r in (("admin", "admin"), ("op", "operator"), ("op2", "operator"),
                          ("view", "viewer"), ("dora", "operator"))]
 

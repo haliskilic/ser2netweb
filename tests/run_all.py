@@ -58,25 +58,36 @@ PORTABLE = [
     "ops/test_log_rotation.py",
     "ops/test_log_maintenance.py",
     "web/test_web_auth.py",
+    "web/test_web_helpers.py",        # web helpers with odd input: sessions, certificates, OIDC/LDAP, parsers
     "web/test_open_access.py",
     "web/test_form_validation.py",
     "web/test_form_uploads.py",    # form posts refuse file parts (400, not 500)
     "web/test_starlette_compat.py",  # body limits: Starlette's, or the stand-ins for one before 1.6
+    "web/test_body_limit_copy.py",   # ... the copy's rarer cases, each also against Starlette's own
     "packaging/test_dependency_internals.py",  # the undocumented parts of dependencies ser2netweb builds on
     "web/test_rest_api.py",
+    "web/test_rest_edges.py",         # REST mapping calls: non-object bodies, masked secrets, 413, failed saves
     "web/test_api_token_role.py",
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
+    "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace
     "web/test_rbac.py",
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
+    "serial/test_console_model_fuzz.py",  # ... the model under seeded fuzz: round trip, junk, every refusal
+    "serial/test_console_engine_edges.py",  # ... the step engine's bounds, link errors, last looks, stops
     "serial/test_console_xmodem.py",  # XMODEM / YMODEM sending against a receiver written in Python
+    "serial/test_console_xmodem_frames.py",  # ... every frame under seeded fuzz; the failures
     "serial/test_console_regex.py",  # the console's regexes in a killable worker process, time limits
+    "serial/test_console_regex_worker.py",  # ... the worker's side in-process, start failures, workerproc
     "serial/test_console_rest.py",   # console commands, jobs, bulk, transfers: REST and the panel
+    "serial/test_console_rest_edges.py",  # ... refusals, failed writes, uploads; console WebSocket input
+    "serial/test_console_jobs.py",   # ... jobs on runners: status, repeats, programs, transfers, bulks
+    "serial/test_console_port_store.py",  # ... a job's port, the writer hold, hooks, jobs on disk
     "bootenv/test_bootenv_unit.py",   # bootloader environment: parser, escaping, plan, profiles
     "bootenv/test_bootenv_sim.py",    # bootloader environment vs a U-Boot simulator; POSIX PTYs
     "bootenv/test_bootenv_sim2.py",   # ... the second and third reviews' groups (two files: time)
@@ -84,12 +95,25 @@ PORTABLE = [
     "bootenv/test_bootenv_resetq.py",  # ... webhook resets: one/two steps, the queue per PDU (#221)
     "bootenv/test_bootenv_resetq2.py",  # ... the re-review's cases (pinning, ownership, outlets)
     "bootenv/test_bootenv_rest.py",   # bootloader environment: REST, permissions, scope, pages
+    "bootenv/test_bootenv_routes.py",  # ... REST refusals, roles, power-on requests, silent jobs
+    "bootenv/test_bootenv_validation.py",  # ... every profile check named; seeded fuzz
+    "bootenv/test_bootenv_power.py",  # ... power-on records: retries, admins, stops (no server)
+    "bootenv/test_bootenv_stores.py",  # ... snapshots and power-on.json on disk, queue details
+    "bootenv/test_bootenv_console.py",  # ... the console driver on the simulator (no port)
+    "bootenv/test_bootenv_service.py",  # ... the service's bookkeeping; jobs' work on the simulator
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
+    "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
+    "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
+    "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
+    "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
+    "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
+    "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
     "mqtt/test_mqtt_pub.py",
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
+    "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
     "mqtt/test_mqtt_tls.py",       # MQTT TLS options; needs cryptography, broker parts paho
     "mqtt/test_mqtt_identity.py",  # MQTT topics, client IDs, Sparkplug nodes apart; Copy
@@ -105,6 +129,7 @@ PORTABLE = [
     "packaging/test_optional_packages.py",
     "cluster/test_cluster.py",
     "ops/test_netinfo.py",        # interface lists also where /proc/net is hidden (systemd unit)
+    "ops/test_net_helpers.py",    # keepalive / bind-IP / low-port / open-file helpers on every OS's path
     "ops/test_bind_hint.py",      # a refused low port says why (CAP_NET_BIND_SERVICE), UI + log
     "web/test_ui_markup.py",
     "web/test_ui_layout.py",      # browser layout check; skips without Playwright (CI 'ui' job runs it)
@@ -113,8 +138,11 @@ PORTABLE = [
     "web/test_live_table.py",     # polled tables: 204 / counters only / whole table, off the loop
     "web/test_confirmations.py",  # disruptive actions ask first (only those)
     "web/test_settings_prg.py",   # Settings forms: redirect after a change, a refused one refilled
+    "web/test_settings_backups_tls.py",  # Settings: admin TLS, imports, backups when they change nothing
+    "web/test_settings_refusals.py",     # Settings forms whose save fails, limits and races under the lock
     "web/test_tls_selfsigned.py",
     "packaging/test_standalone.py",     # binary part needs a build; CI 'standalone' workflow runs it
+    "packaging/test_standalone_unpacked.py",  # one-file build's unpacked dir: lock, refresh (no build)
     "packaging/test_vendor_wheels.py",
     "packaging/test_lib_refresh.py",    # ./lib follows the pins after an upgrade (real pip, vendor/wheels)
     "config/test_old_names.py",      # ser2net.py and the SER2NET_* variables of 2.9.x keep working
@@ -127,17 +155,20 @@ PORTABLE = [
     "serial/test_trace_files.py",
     "serial/test_trace_api.py",      # trace files in the REST API, timed captures
     "ops/test_cert_expiry.py",    # the cert_expiring notification
+    "ops/test_capture_certs_edges.py",  # capture end / notice record that can't be written, odd notice files
     "ops/test_clock_step.py",     # the clock-step watch
     "web/test_tls_upload.py",     # TLS files uploaded in the browser
     "web/test_session_timeout.py",
     "web/test_session_revocation.py",
     "web/test_account_recovery.py",
+    "web/test_account_commands.py",   # account commands in-process: hand-over files, refusals, --reload
     "web/test_totp.py",           # two-factor sign-in (TOTP) for local accounts
     "web/test_first_run_setup.py",
     "config/test_backups_import.py",
     "ops/test_audit_log.py",
     "web/test_sign_in_limits.py",  # request body limits, failed sign-in records, log caps
     "web/test_login_throttle.py",  # sign-in attempt limits (address, name), password work
+    "web/test_login_races.py",     # sign-in / sign-out / setup / two-factor races and failed saves
     "web/test_password_hashing.py",  # hash format and cost, older hashes, renewal at sign-in
     "ops/test_healthcheck.py",
     "config/test_upgrade_from_2_7.py",
@@ -150,6 +181,7 @@ PORTABLE = [
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
     "packaging/test_install_layout.py",   # default data folder per installation (source, binary, package, pip)
+    "packaging/test_layout_edges.py",     # licence folders, snap data dirs, RELOADING=1 without a clock reading
     "packaging/test_windows_channels.py",  # winget / Scoop / Chocolatey packages and their workflows
     "packaging/test_packages.py",         # .deb / .rpm: packaging/, the unit, the scripts (CI installs them)
     "packaging/test_package_repo.py",     # APT / DNF repositories on Pages: releases, files, docs, workflow
@@ -162,8 +194,13 @@ PORTABLE = [
     "packaging/test_aur_package.py",      # the AUR package ser2netweb-bin: generator, PKGBUILD, aur.yml
     "packaging/test_snap_package.py",     # the snap: snapcraft.yaml, its service and hook, snap.yml
     "ops/test_single_instance.py",
+    "ops/test_cli_main.py",           # the command line in-process: options, --licenses, --update failures, services
+    "ops/test_helper_service.py",     # the privileged helper's service: programs, socket, limits, CLI (Linux)
+    "ops/test_helper_usb_edges.py",   # the helper's USB/IP lending vs a stand-in kernel that resists (Linux)
     "ops/test_notifications.py",
+    "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
     "ops/test_syslog.py",
+    "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
     "ops/test_monitoring_templates.py",
     "serial/test_ports_usb_identity.py",
     "serial/test_port_watcher.py",
@@ -173,10 +210,15 @@ PORTABLE = [
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s
     "modbus/test_modbus_write.py",
+    "modbus/test_modbus_parse_fuzz.py",  # MQTT write payloads / JSON requests / register data: seeded fuzz
     "mqtt/test_sparkplug.py",
     "mqtt/test_sparkplug_node.py",
+    "mqtt/test_sparkplug_units.py",   # units without a device, offline twice, values held until DBIRTH
     "config/test_ser2net_import.py",
     "config/test_import_safety.py",
+    "config/test_ser2net_import_yaml.py",  # ser2net.yaml's YAML subset: round trips of random documents, errors
+    "config/test_ser2net_import_cases.py",  # classic ser2net import: rarer settings, seeded fuzz of damaged files
+    "config/test_importer_plans.py",       # import plans: CAN buses in files, classic merges, apply modes, preview
     "web/test_i18n.py",
     "config/test_mapping_ids.py",
     "serial/test_serial_url_ports.py",
@@ -191,6 +233,7 @@ PORTABLE = [
     "mqtt/test_serial_mqtt.py",         # MQTT line ends, <topic>/tx writes, the poll string
     "serial/test_packing.py",             # pack_gap_ms / pack_delimiter / pack_max_bytes (raw TCP, UDP)
     "serial/test_writer_clients.py",      # writer_client_ips: one writer, read-only listeners
+    "serial/test_bridge_paths.py",        # the bridge's rare paths: traces, slow/failing clients, holds, MQTT tx, UDP
     "serial/test_open_on_connect.py",     # the serial port only while a client is connected
     "serial/test_connect_failover.py",    # connect-out: remote_targets, failover_return_s
     "serial/test_port_pools.py",          # port pools (rotators): config, engine, REST, Settings
@@ -198,19 +241,24 @@ PORTABLE = [
     "serial/test_rfc2217_settings.py",
     "serial/test_serial_fd_ceiling.py",  # POSIX PTYs (os.openpty); skips on Windows
     "serial/test_serial_compat.py",      # PTY parts POSIX only; the transport parts run on Windows too
+    "serial/test_serial_transport_unit.py",  # built-in transport copy, PosixSerial on PTYs, WindowsSerial stand-ins
     "serial/test_blocked_output.py",   # a device that takes no data stalls nothing (POSIX PTYs)
     "ops/test_fd_limits.py",
     "serial/test_tls_admission.py",
     "web/test_admin_limits.py",
+    "web/test_httpguard_unit.py",     # admin UI sockets, TLS context, 100-continue, drains, shutdown (in-process)
     "ops/test_event_loop.py",       # real-server part (600 idle sockets, proactor): Windows CI
     "cluster/test_cluster_peer_calls.py",
+    "cluster/test_cluster_edges.py",  # cluster edges: streams, downloads, raw-key lessons, bounds, discovery start
     "cluster/test_cluster_settings.py",
     "packaging/test_changelog.py",
     "ops/test_shutdown.py",         # SIGTERM-during-start part: POSIX
+    "ops/test_runtime_edges.py",    # start/stop edges: env port, cut-off stop, service main, ready hooks
     "serial/test_listener_retry.py",
     "web/test_admin_ui_first.py",
     "serial/test_connect_out_link.py",
     "serial/test_serial_diagnostics.py",  # PTY parts POSIX / Linux only; the rest runs on Windows too
+    "serial/test_portdiag_unit.py",       # port diagnostics: holders, UUCP locks, unknown users, unreadable sources
     "serial/test_serial_retries.py",      # PTY parts POSIX only; the rest runs on Windows too
     "serial/test_ipv6.py",                # IPv6 parts skip where the machine has no IPv6 loopback
     "serial/test_tls_mapping.py",         # a mapping's TLS files; needs cryptography (SKIP without)
@@ -225,10 +273,13 @@ PORTABLE = [
     "web/test_cookie_names.py",    # cookie names per port, path and scheme; 2.8 names moved
     "cluster/test_node_name.py",       # Settings -> Admin interface -> Name of this instance
     "serial/test_console_port_picker.py",  # the console picker tries the admin UI port it offers
+    "serial/test_console_picker_edges.py",  # ... wrong answers, ports, the reconfigure hint per install
+    "ops/test_console_answers.py",         # ... asks again after a wrong selection, IP or port
     "web/test_save_start_result.py",  # a mapping save says when the mapping didn't start
     "ops/test_activity_log.py",    # SER2NETWEB_LOG_STDOUT, admin_ui.request_log
     "web/test_login_notice.py",    # Settings -> Web UI access -> Sign-in notice
     "config/test_backup_erasure.py",  # deleting backups, a deleted account out of every backup
+    "config/test_config_store_edges.py",  # config.json store: odd backups/authors.json, unreadable files
     "packaging/test_privacy_doc.py",     # docs/PRIVACY.md's numbers and settings match the code
     "packaging/test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
     "web/test_licenses_page.py",   # footer: licence + source link (SER2NETWEB_SOURCE_URL); /licenses
@@ -236,36 +287,49 @@ PORTABLE = [
     "ops/test_clock_ages.py",     # ages and client order by the monotonic clock (no wall clock)
     "ops/test_time_stamps.py",    # log/audit times with their UTC offset; old lines still read
     "ops/test_clock_check.py",    # a clock that reads earlier than it can: start-up log, Settings
+    "ops/test_clock_fallbacks.py",   # odd backup names, no CLOCK_BOOTTIME, no boot id
     "web/test_text_fold.py",      # Turkish / Unicode search and sort (app.js part with node)
     "ops/test_explain.py",        # OS / network errors explained in the page's language
     "config/test_config_types.py",
+    "config/test_config_rules.py",    # validate / validate_input rules and messages; seeded fuzz of the readers
     "config/test_ignored_settings.py",
     "config/test_allow_list_unusable.py",
     "config/test_downgrade.py",
     "serial/test_supervisor_turns.py",
+    "serial/test_engine_edges.py",    # supervisor retries, serial link, port list/watcher, pool, hold, RFC 2217, TLS
     "config/test_config_edits.py",
     "serial/test_start_idempotent.py",
     "web/test_mapping_form_roundtrip.py",  # every setting survives an unchanged form save
     "cluster/test_mixed_version_edit.py",   # fleet-view edits with 2.7.1 / 2.8.0 / 2.8.1 nodes
     "config/test_edit_conflicts.py",
     "ops/test_storage.py",         # disk space and retention (no real disk filled)
+    "ops/test_disk_space_lock.py",  # disk-space floors and the data-dir lock at their edges
     "ops/test_retention.py",       # all.log / audit.log / backups / mapping logs by age
     "ops/test_metrics.py",         # /metrics: HELP/TYPE, states, 401 for scrapers, quiet scrapes
     "ops/test_console_log.py",     # the console copy of the log is written off the event loop
+    "ops/test_library_logs.py",    # library records cut / limited; console records that can't be written
     "ops/test_error_logs.py",      # library warnings, 500s, reset at the banner, all.log rotation blocked
     "ops/test_liveness.py",        # event loop watchdog, hang.log, sd_notify, readiness hooks
+    "ops/test_ops_edges.py",       # watchdog off / bad value / held-up beat, healthcheck answer, q= not a number
     "ops/test_health_events.py",   # no-data alarm, offline cluster nodes, start-up summary
     "web/test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "config/test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
+    "config/test_state_reload_edges.py",  # AppState housekeeping and reloads where something fails (in-process)
     "config/test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
+    "config/test_change_history_edges.py",  # ... the summaries' pass, refusals, odd versions
     "can/test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
+    "can/test_can_config_rules.py",  # CAN bus settings: record, signals, alerts and MQTT rules; warnings; lists
     "can/test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
+    "can/test_can_manager_errors.py",  # CAN manager when parts fail: hub, extras, services, lending, history, logs
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
+    "can/test_can_routes_edges.py",  # CAN REST/UI calls at their edges, in process: bodies, clashes, saves, send
     "can/test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
+    "can/test_can_stream_edges.py",  # CAN stream in process: bad messages, controls, rechecks, failing connection
     "can/test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
     "can/test_can_tools.py",       # CAN tools via REST and pages: diagnosis, health, bit timing, jobs
+    "can/test_can_tools_edges.py",  # CAN tools' calls at their edges: result CSV, bit timing, jobs, databases
     "can/test_can_signals_api.py",  # CAN databases, signals, rest-bus, alerts, MQTT secrets via REST
     "packaging/test_ci_gate.py",          # ci.yml: ci-ok needs every job; required names kept
     "packaging/test_harness.py",          # run_all itself: every test listed, timeouts kill what tests start
@@ -275,65 +339,118 @@ PORTABLE = [
     "packaging/test_pin_workflows.py",    # a pin bump fails one job; Dependabot branches get wheels
     "packaging/test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
+    "can/test_can_pythoncan_units.py",  # python-can backend's pure parts: bit timing, errors, CANlib frames (seeded)
+    "can/test_can_pythoncan_generic.py",  # python-can backend on scripted interfaces: open, rx/tx failures, flush, restart
+    "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
+    "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
     "can/test_can_helper.py",       # the privileged helper (CAN links) and its client (Linux)
+    "can/test_can_helperclient_faults.py",  # the helper's client vs misbehaving helpers: refusal, long answer, reset
     "can/test_can_formats.py",      # CAN log files: candump, ASC, CSV, TRC, pcapng/pcap, BLF; python-can parts
+    "can/test_can_formats_edge.py",  # CAN log files: every reader's edges, pcapng / BLF blocks, seeded fuzz
     "can/test_can_decode.py",       # ISO-TP, UDS, J1939, CANopen decoders
     "can/test_can_dbc.py",          # CAN databases: parser process, limits, decode/encode vs cantools
+    "can/test_can_dbc_edge.py",     # CAN databases: parser process protocol, DBC / KCD edges, seeded fuzz
+    "can/test_can_decode_edge.py",  # ISO-TP, UDS, J1939, CANopen: edges, seeded round trips and fuzz
     "can/test_can_helper_usb.py",   # the helper's USB/IP ops on a stand-in sysfs and kernel (Linux)
     "can/test_can_usbip.py",        # the USB/IP handshake: the bytes, a registry stand-in, sockets
     "can/test_can_lend.py",         # lending a bus's adapter: leases, the hub, REST, usbip client
+    "can/test_can_lend_edges.py",   # lending at its edges: pure checks, a listener that can't bind, a failing helper
+    "can/test_can_lend_routes.py",  # lending via REST and the bus page: bodies, 413, command host, giving back
     "can/test_can_services.py",     # CAN network services: socketcand, SLCAN, cannelloni, pcap (sockets)
+    "can/test_can_services_socketcand.py",  # socketcand edges: input, syntax errors, BCM limits, ISO-TP, beacon
+    "can/test_can_services_slcan.py",       # SLCAN edges: seeded line round trips, acceptance filter, overrun
+    "can/test_can_services_cannelloni.py",  # cannelloni edges: seeded codec, UDP peers live, TCP handshake
+    "can/test_can_services_base.py",        # what the services share: client endings, bind retries; pcap drops
     "can/test_can_bittiming.py",    # CAN bit-timing calculator (Linux's, vendor registers), bit-rate scan
+    "can/test_can_bittiming_fuzz.py",  # CAN bit timing on seeded random input: rows, register round trips, bounds
     "can/test_can_drivertest.py",   # CAN driver test tools against scripted DUTs with planted faults
+    "can/test_can_drivertest_params.py",  # CAN driver test tools: every parameter bound, frame files, compare()
+    "can/test_can_drivertest_scripted.py",  # CAN driver test tools against DUTs scripted frame by frame
+    "can/test_can_jobs.py",         # CAN jobs on a stand-in hub: parameters, inbox, life, settings lock, registry
     "can/test_can_diag.py",         # CAN diagnosis rules (plain data and the sim) and the health report
+    "can/test_can_diag_rules.py",   # CAN diagnosis rules that hold back, rarer evidence; health probes that fail
     "can/test_can_signals.py",      # CAN signals: databases per bus, live decoding, encode/send, E2E
+    "can/test_can_signals_edge.py",  # CAN signals: store errors, J1939 index, E2E warnings, listeners, bounds
     "can/test_can_restbus.py",      # CAN rest-bus simulation: cycle times, values, policy, one job
     "can/test_can_alerts.py",       # CAN alerts: rules, hysteresis, rate limits, notifications
     "can/test_can_mqtt.py",         # CAN on MQTT / Sparkplug B; broker parts need paho
+    "can/test_can_mqtt_edges.py",   # CAN on MQTT at its edges: stand-in publisher; Sparkplug DCMDs, primary host
     "can/test_can_record.py",       # CAN recordings: ring export, captures/triggers, rotation, retention, loss
+    "can/test_can_record_edge.py",  # CAN recordings: trace files, specs, ring, captures, failures, the manager
     "can/test_can_replay.py",       # CAN log replay: timing, speed, loops, step, pause, filters, policy
+    "can/test_can_replay_edge.py",  # CAN log replay: settings, unreadable files, no ack, the bus gone, uploads
     "can/test_can_timeline.py",     # serial + CAN timeline: merge, taps, cross triggers, export
+    "can/test_can_timeline_edge.py",  # serial + CAN timeline: refusals, bus restarts, states, loss, export
     "can/test_can_record_api.py",   # CAN recordings via REST and pages: ring, captures, files, replay, timelines
+    "can/test_can_record_api_edge.py",  # CAN recordings via REST and the UI (in process): refusals, busy, disk, uploads
     "updates/test_update_config.py",    # updates in config.json: defaults, notes, validation, source lines
     "updates/test_update_manifest.py",  # update-manifest.json: versions, build / verify (release.yml), reading it
+    "updates/test_update_manifest_fuzz.py",  # ... refusals, main(), seeded fuzzing of manifest / SHA256SUMS / versions
     "updates/test_update_check.py",     # the update check against a GitHub stand-in, folders, URLs; the checker
+    "updates/test_update_net.py",       # update requests vs misbehaving servers; GitHub's answers; the mirror
     "updates/test_update_ui.py",        # updates in the REST API, Settings, the dashboard, the cluster
     "updates/test_update_cli.py",       # --check-update, --make-update-mirror (a GitHub stand-in)
     "updates/test_update_files.py",     # the files an update's processes hand to each other; --apply-update
     "updates/test_update_stage.py",     # staging a release: download, verify, staged.json; the update lock
+    "updates/test_update_edges.py",     # staging / check / policy / guards edges; refusal texts; Settings forms
     "updates/test_update_install.py",   # installing one: the flow, the check of itself, REST, pages, --update
+    "updates/test_update_pip.py",       # a pip environment: what it is, how pip starts, the kept copy's refusals
+    "updates/test_update_faults.py",    # the checker when something fails: loop, state file, installers, races, restarts
     "updates/test_update_relay.py",     # the cluster relay: a node serves a release it verified to its peers
+    "updates/test_update_relay_edges.py",  # ... a damaged or changed folder, disk space, peers' lookup and download
     "updates/test_update_windows.py",   # a Windows service / exe installs an update; the built-exe parts: CI
+    "updates/test_update_windows_edges.py",  # ... its edges: msvcrt lock, --version, --apply-update faults, hand-overs
     "updates/test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
+    "updates/test_update_linux_edges.py",  # ... its edges: trust, sources, lock, faults, finishing, signals
     "updates/test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
     "updates/test_update_auto.py",      # the mode auto: the window, approvals, a rollout's request, REST
+    "updates/test_update_auto_edges.py",  # ... at the install, rings with a failing cluster, approvals, peers' requests
     "updates/test_update_follow.py",    # an update another process handed over is followed at once
     "updates/test_update_rollout.py",   # a fleet rollout: the canary, batches, stop, failure, resume
+    "updates/test_update_rollout_edges.py",  # ... twice, cluster off, busy / failed own install, stop, rollout.json
     "cluster/test_cluster_rollout_routes.py",  # the rollout's peer, browser and REST routes
     "updates/test_update_rings.py",     # update rings: the main ring waits for the early ring's nodes
     "updates/test_fleet_tokens.py",     # tokens with scopes (several on one), edits, the enrolment
     "updates/test_fleet.py",            # the Fleet updates page: remote nodes, TLS pins, actions, scan
+    "updates/test_fleet_actions.py",    # ... its logic vs stand-in nodes: looks, actions, add, enrolment, scan
+    "updates/test_fleetnet.py",         # ... its requests: odd answers, deadlines, streams, the scan's probe
+    "updates/test_fleet_routes.py",     # ... its routes and REST API: refusals, statuses, roles, enrolment limits
     "history/test_history_store.py",    # traffic history engine: records, segments, chain, limit, crash
+    "history/test_history_store_edges.py",   # ... write failures, odd files, the pool's make_room, stop
+    "history/test_history_segment_fuzz.py",  # ... seeded damage of segments: detected, skipped, never a crash
     "history/test_history_manager.py",  # traffic history per line: lifecycle, settings, the engine
+    "history/test_history_manager_edges.py",  # ... the manager, the CPU budget and the CLI at their edges
     "history/test_history_robust.py",   # traffic history: damage, crashes, untrusted input, sessions
     "can/test_can_history.py",      # CAN traffic history: sessions, frames, gaps, events, replay (vcan part)
+    "can/test_can_history_feed_edge.py",  # CAN history feed: ring fills, gaps, refusals, late sessions, grace
+    "can/test_can_history_replay_edge.py",  # CAN history replay: times, stops, refusals, loop cache, preview
     "can/test_can_history_api.py",  # CAN traffic history through the server: events by user, replay REST
     "can/test_can_history_load.py",  # CAN load with the history on vcan0: none missing, latency, disk
     "history/test_history_capture.py",  # what serial/network lines record: sessions, data, events
+    "history/test_history_capture_edges.py",  # ... capture points and Modbus decoding at their edges
     "history/test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
     "history/test_history_events.py",   # line events with the acting user, the lines' wiring
     "history/test_history_replay.py",   # a line's history replayed as a virtual device (#205)
+    "history/test_history_replay_edges.py",   # ... a replay's refusals, ports, timing, stops
     "history/test_history_modbus_decode.py",  # traffic history: Modbus RTU / TCP decoded, pairs
     "history/test_history_export.py",   # traffic history downloads: golden files, pcapng, raw, CLI
+    "history/test_history_reader_edges.py",   # ... reader and downloads: damage, paging, empty ranges
     "history/test_history_web.py",      # traffic history: REST, History tab, roles, scope, settings
+    "history/test_history_web_edges.py",      # ... query values, busy, a client gone, a live line, replay form
     "history/test_history_download_abort.py",  # a download that fails on the way breaks off (ASGI)
     "history/test_history_bounds.py",   # traffic history: what bounds reads and downloads (#211 review)
     "history/test_history_budget.py",   # traffic history: one CPU budget for its heavy work (#226)
     "history/test_history_archive.py",  # traffic history archive: template, crypto, SigV4, watermarks
+    "history/test_history_archive_edges.py",  # ... archive runs, crypto and templates at their edges
     "history/test_history_archive_protocols.py",  # archive over SFTP, FTPS, WebDAV, S3, SMB (mocked)
+    "history/test_history_archive_protocols_edges.py",  # ... each kind's failures, quirky servers (SMB mocked)
     "history/test_history_archive_web.py",  # archive destinations: admins only, secrets, forms, REST
+    "history/test_history_archive_routes.py",  # ... unknown destinations, refused bodies, test limit, flash
     "history/test_content_alerts.py",   # content rules: matching, limits, notifications, REST, form
+    "history/test_content_worker.py",   # ... the regex process, both sides in-process, stand-in processes
+    "history/test_content_watch.py",    # ... matching and watcher edges: warnings, backlog, strikes
     "history/test_history_nodes.py",    # traffic history of the cluster and fleet nodes, overview, search
+    "history/test_history_nodes_edges.py",    # ... other nodes' answers that go wrong (stand-ins)
 ]
 
 # Data-path tests that need socat-backed PTYs (Linux). Best-effort: skipped if the

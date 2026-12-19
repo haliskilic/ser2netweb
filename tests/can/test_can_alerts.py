@@ -6,7 +6,10 @@ Checked, with a stand-in hub and clock (exact times):
     N periods (measured, or configured: also one that never came), the error frame rate
     with hysteresis;
   * signal rules judged on every decoded frame: above with hysteresis (a one-frame spike
-    counts), outside a range, equal, a change (held at least a second), delay_s;
+    counts), outside a range, equal, a change (held at least a second), delay_s; below
+    with hysteresis and inside a range (their texts); a signal the message lacks and an
+    identifier with no period known are never judged; a notification channel or a step
+    that fails is logged and the engine goes on;
   * rate limits: a rule reports at most once per repeat_s, a flap in between is summed up
     in the next report (and a cleared alert is never left unreported), at most
     max_per_minute reports per bus (the rest wait);
@@ -361,6 +364,107 @@ def test_notification_path():
           "titled, in Settings), logged in the bus's log  OK")
 
 
+def test_more_rules_and_failures():
+    rules = [{"id": "speedlow0001", "kind": "signal", "message": "Fast", "signal": "Speed",
+              "op": "below", "value": 20, "hysteresis": 2, "repeat_s": 0},
+             {"id": "tempband0001", "kind": "signal", "message": "Medium", "signal": "Temp",
+              "op": "inside", "low": 0, "high": 10, "repeat_s": 0},
+             {"id": "ghostsig0001", "kind": "signal", "message": "Fast", "signal": "Ghost",
+              "op": "above", "value": 1, "repeat_s": 0},
+             {"id": "unmeasured01", "kind": "id_missing", "can_id": "321", "periods": 3,
+              "repeat_s": 0}]
+    hub, clock, eng, sent = _engine(rules, max_per_minute=600)
+    sig = sg.BusSignals(hub)
+    sig.attach_models([("bus.dbc", load_db())])
+    assert sig.wait_loaded(10)
+    sig.add_listener(eng._on_updates)
+
+    def fired():
+        return [(e[0], e[1].rsplit(":", 1)[1]) for e in sent]
+
+    fast = {"Counter": 0, "Speed": 50, "Mode": 1, "Crc": 0}
+    medium = {"Temp": 20, "Level": 50, "Seq": 0, "Sum": 0}
+    _feed(sig, "Fast", fast)
+    _feed(sig, "Medium", medium)
+    _feed(sig, "Slow", {"Flag": 1, "Value": 0})     # (no rule watches Slow)
+    _run(eng, clock, 0.5)
+    assert fired() == [], fired()
+    # below, with hysteresis: 21 keeps it raised (20 + 2), 23 clears it
+    _feed(sig, "Fast", dict(fast, Speed=15))
+    _run(eng, clock, 0.5)
+    assert fired()[-1] == (EVENT_RAISED, "speedlow0001")
+    assert sent[-1][3] == "Fast.Speed below 20: Fast.Speed = 15 km/h", sent[-1]
+    _feed(sig, "Fast", dict(fast, Speed=21))
+    _run(eng, clock, 0.5)
+    assert fired()[-1] == (EVENT_RAISED, "speedlow0001")
+    _feed(sig, "Fast", dict(fast, Speed=23))
+    _run(eng, clock, 0.5)
+    assert fired()[-1] == (EVENT_CLEARED, "speedlow0001")
+    # inside a range
+    _feed(sig, "Medium", dict(medium, Temp=5))
+    _run(eng, clock, 0.5)
+    assert fired()[-1] == (EVENT_RAISED, "tempband0001")
+    assert sent[-1][3] == "Medium.Temp inside 0..10: Medium.Temp = 5 degC", sent[-1]
+    _feed(sig, "Medium", dict(medium, Temp=30))
+    _run(eng, clock, 0.5)
+    assert fired()[-1] == (EVENT_CLEARED, "tempband0001")
+    # a signal the message does not have, an identifier with no period known: never judged
+    snap = {r["id"]: r for r in eng.snapshot()["rules"]}
+    assert not snap["ghostsig0001"]["active"] and not snap["unmeasured01"]["active"]
+    assert "ghostsig0001" not in {k for _e, k in fired()}
+    _run(eng, clock, 10)
+    assert "unmeasured01" not in {k for _e, k in fired()}
+    sig.stop()
+    # no signal rule at all: decoded frames are not even looked at
+    hub2, _clock2, eng2, sent2 = _engine([{"id": "busoff000001", "kind": "bus_off"}])
+    eng2._on_updates([object()])
+    assert sent2 == [] and not eng2._by_message
+    # a notification channel that fails, and a step that fails: logged, the engine goes on
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    hub.log.addHandler(handler)
+    try:
+        def broken_emit(*_a):
+            raise RuntimeError("the webhook queue is gone")
+
+        eng.emit = broken_emit
+        _feed(sig, "Fast", dict(fast, Speed=1))
+        hub.set_link("error-active")
+        eng.deliver(eng.step())
+        assert any("could not be handed to the notifications" in r.getMessage()
+                   for r in records), [r.getMessage() for r in records]
+        steps = []
+        real_step = eng.step
+
+        def flaky():
+            steps.append(1)
+            if len(steps) == 1:
+                raise ValueError("a bug in a rule")
+            return real_step()
+
+        eng.step = flaky
+
+        async def run():
+            task = asyncio.get_running_loop().create_task(eng.run(interval=0.01))
+            deadline = time.monotonic() + 5
+            while len(steps) < 3 and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+        asyncio.run(run())
+        assert len(steps) >= 3, "steps after the failing one"
+        assert any("judging the alerts failed" in r.getMessage() for r in records)
+    finally:
+        hub.log.removeHandler(handler)
+    print("more rules: below and inside (hysteresis, texts), a signal the message lacks and "
+          "an identifier with no period never judged; a failing notification and a failing "
+          "step are logged  OK")
+
+
 def test_on_the_simulated_bus():
     name = "alert-busoff"
     SimNode(name, "peer", RATE * 2)                      # another bit rate: every frame destroyed
@@ -397,6 +501,7 @@ def main():
     test_rate_limits()
     test_settings()
     test_notification_path()
+    test_more_rules_and_failures()
     test_on_the_simulated_bus()
     print("\nPASS: CAN alerts")
 
