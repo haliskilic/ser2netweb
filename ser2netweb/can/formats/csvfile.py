@@ -117,6 +117,9 @@ class CsvReader(Reader):
             except (ValueError, OverflowError, binascii.Error) as e:
                 self._skip(f"line {n}", str(e) or "unreadable frame")
                 continue
+            except KeyError as e:   # (a row that ends before its time or id cell)
+                self._skip(f"line {n}", f"no {e.args[0]} cell")
+                continue
             yield Record(frame, bus)
 
     def _own(self, row: dict[str, str]) -> tuple[Frame, str]:

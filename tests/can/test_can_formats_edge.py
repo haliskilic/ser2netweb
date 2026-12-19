@@ -336,8 +336,16 @@ def test_candump_and_csv_lines():
     assert [(f.ts, f.can_id, f.data) for _, f in got] == [
         (10_000, 0x123, b"\x01"), (2_500_000_000, 0x1FFFFFFF | CAN_EFF_FLAG, b"")], got
     assert reader.problems == ["line 3: identifier out of range: 0x800"], reader.problems
+    # rows that end before their time or id cell: skipped and counted, the next ones read
+    for text, why in ((b"time,id,data\n1.5,123,11\n1.5\n2.5,124,22\n", "line 3: no id cell"),
+                      (b"data,time,id\n11\n22,2.5,124\n", "line 2: no time cell"),
+                      (b"timestamp,arbitration_id,extended,remote,error,dlc,data\n1.5\n"
+                       b"2.5,0x124,0,0,0,1,Ig==\n", "line 2: no arbitration_id cell")):
+        got, reader = _read(text, "csv")
+        assert [f.can_id for _, f in got][-1] == 0x124 and reader.skipped == 1, (got, why)
+        assert reader.problems == [why], reader.problems
     print("candump: identifiers past 29 bits, FD without flags, FD error frames; CSV: 0x ids, "
-          "broken lines, lengths, python-can's float times  OK")
+          "broken lines, lengths, python-can's float times, rows cut short  OK")
 
 
 # ------------------------------------------------------------------ pcap / pcapng
@@ -758,16 +766,6 @@ def _countable_lines(data: bytes, fmt: str) -> int | None:
     return None
 
 
-def _csv_cut_row(data: bytes) -> bool:
-    """A CSV row that ends before its time or id cell (not part of this fuzz)."""
-    header, rows = _csv_rows(data)
-    if header is None:
-        return False
-    need = [c for c in ("time", "id", "timestamp", "arbitration_id") if c in header]
-    most = max((header.index(c) for c in need), default=0)
-    return any(cells is not None and len(cells) <= most for cells in rows)
-
-
 def test_fuzz_broken_input():
     seed = FUZZ_SEED
     formats = list(TEXT_FORMATS) + ["pcapng", "pcap", "blf"]
@@ -786,8 +784,6 @@ def test_fuzz_broken_input():
             base, _ = _random_file(rng, fmt, 40)
         for case in range(150):
             data = _mutate(rng, base, fmt in TEXT_FORMATS)
-            if fmt == "csv" and _csv_cut_row(data):
-                continue
             t = time.monotonic()
             try:
                 try:
