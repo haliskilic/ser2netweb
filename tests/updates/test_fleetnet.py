@@ -261,7 +261,9 @@ def test_deadline_before_connection():
         a.close()
         b.close()
         end.cancel()
-    assert end.left() < 0
+    # (fired, so it has passed: on Windows before Python 3.13 a timer may fire up to a
+    # tick of the coarse monotonic clock early)
+    assert end.left() < 2 * time.get_clock_info("monotonic").resolution, end.left()
     print("a deadline that passed before the connection was made ends its reads at once  OK")
 
 

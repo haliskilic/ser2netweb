@@ -515,7 +515,9 @@ def test_log_trim_edges():
         size = os.path.getsize(path)
         # a size cut that lands right after a line feed keeps from there
         cut_bytes = int(len("".join(lines[-3:]).encode()) / state_mod.LOG_TRIM_TO) + 1
-        assert state_mod._trim_log_file(path, 0, cut_bytes) is True
+        # (a cutoff before every line, as the product never passes 0: Windows'
+        # localtime() refuses the times before 1970 the trim derives from it)
+        assert state_mod._trim_log_file(path, time.time() - 400 * 86400, cut_bytes) is True
         with open(path, encoding="utf-8") as fh:
             kept = fh.read()
         assert kept and kept.endswith(lines[-1]) and os.path.getsize(path) < size, kept
