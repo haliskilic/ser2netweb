@@ -1,0 +1,340 @@
+"""Replay of CAN log files (ser2netweb/can/replay.py): the edges, on the simulated bus.
+
+Checked: the refusals of a replay's settings (remap, max_age_ms, loops, direction, asap with
+a gap, the window) with their messages, and the settings as JSON read back the same; a log
+file that can't be read is refused as bad-request with its name (a .gz that holds no CAN
+log, a .gz that isn't gzip, a .gz cut short before its first frame, a missing file, a
+file with no frame and the reason why); frames nobody acknowledges expire (max_age_ms) or
+are flushed by an operator (counted as failed), none counted as sent; the bus stopping
+while a replay waits for a step ends it ("closed"), also when it stops while the last
+frame is due (that frame is never handed over); a replay stopped while it counts its
+frames ends cancelled without sending any; an upload's file and folder go when it ends.
+
+Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_replay_edge.py
+"""
+from __future__ import annotations
+
+import gzip
+import logging
+import os
+import shutil
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+
+from ser2netweb.can.config import CanBusConfig
+from ser2netweb.can.formats import open_writer
+from ser2netweb.can.frame import CAN_ERR_FLAG, Frame
+from ser2netweb.can.hub import CanHub
+from ser2netweb.can.jobs import HubPort, JobError, JobRegistry
+from ser2netweb.can.replay import LOOPS_MAX, ReplayJob, ReplaySpec, open_log
+from ser2netweb.can.sim import SimBus, SimNode
+
+RATE = 125000
+LOG = logging.getLogger("test_can_replay_edge")
+T0 = 1_700_000_000_000_000_000
+MS = 1_000_000
+
+
+def _wait(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.01)
+    return True
+
+
+def _refused(fn, code="bad-request", text=""):
+    try:
+        fn()
+    except JobError as e:
+        assert e.code == code, (e.code, e.detail)
+        assert text in e.detail, (text, e.detail)
+        return e.detail
+    raise AssertionError(f"no JobError {code} {text!r}")
+
+
+class Env:
+    def __init__(self, name, peer=True):
+        self.name = name
+        SimBus.discard(name)
+        self.dir = tempfile.mkdtemp(prefix="s2n_can_replay_edge_")
+        cfg = CanBusConfig.from_dict({"name": name, "adapter": {"backend": "sim",
+                                                                "channel": name},
+                                      "bus": {"bitrate": RATE, "listen_only": False},
+                                      "tx": {"enabled": True}})
+        self.hub = CanHub(cfg, log=LOG)
+        self.hub.start()
+        assert _wait(lambda: self.hub.state == "running", 5)
+        self.peer = SimNode(name, "peer", RATE) if peer else None
+        self.reg = JobRegistry(per_bus=8)
+
+    def log(self, frames, name="in.log"):
+        path = os.path.join(self.dir, name)
+        w = open_writer("candump", path)
+        w.write(frames, "can0")
+        w.close()
+        return path
+
+    def replay(self, path, spec=None, cls=ReplayJob, **kw):
+        return self.reg.add(cls(self.hub, spec or {}, user="op", role="operator", path=path,
+                                log=LOG, **kw))
+
+    def got(self):
+        if self.peer is None:
+            return []
+        return [r for r in self.peer.frames() if not r.can_id & CAN_ERR_FLAG]
+
+    def close(self):
+        self.reg.cancel_bus(self.hub.bus.id)
+        for j in self.reg.jobs():
+            j.wait(3)
+        if self.peer is not None:
+            self.peer.close()
+        self.hub.stop()
+        SimBus.discard(self.name)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+def _frames(n, gap_ms=0, base_id=0x100):
+    return [Frame(i + 1, T0 + i * gap_ms * MS, 0, base_id + (i & 0xFF), 0, 1, bytes([i & 0xFF]),
+                  0) for i in range(n)]
+
+
+# ------------------------------------------------------------------------ settings
+def test_spec_refusals_and_json():
+    for bad, text in (
+            ({"remap": ["123", "456"]}, "replay.remap must map identifiers to identifiers"),
+            ({"remap": {"123": 0x456}}, "replay.remap must map identifiers to identifiers"),
+            ({"remap": {"123": "zz"}}, "replay.remap:"),
+            ({"max_age_ms": True}, "replay.max_age_ms must be 0 to 600000"),
+            ({"max_age_ms": -1}, "replay.max_age_ms must be 0 to 600000"),
+            ({"max_age_ms": 600_001}, "replay.max_age_ms must be 0 to 600000"),
+            ({"max_age_ms": 1.5}, "replay.max_age_ms must be 0 to 600000"),
+            ({"loops": LOOPS_MAX + 1}, "replay.loops must be 0 (endless)"),
+            ({"loops": True}, "replay.loops must be 0 (endless)"),
+            ({"speed": 0}, "replay.speed must be between"),
+            ({"direction": "both"}, "replay.direction must be all, rx or tx"),
+            ({"asap": True, "gap_ms": 5}, "replay.asap and replay.gap_ms don't go together"),
+            ({"start_s": 2, "end_s": 2}, "replay.end_s must be after start_s"),
+            ({"ids": "xyz"}, ""),
+            ({"turbo": True}, "replay: unknown key(s) turbo"),
+            ("fast", "replay must be an object")):
+        _refused(lambda bad=bad: ReplaySpec.from_dict(bad), text=text)
+    for good in (0, 600_000):
+        assert ReplaySpec.from_dict({"max_age_ms": good}).max_age_ms == good
+    assert ReplaySpec.from_dict({"max_age_ms": None}).max_age_ms == 0
+    spec = ReplaySpec.from_dict({"speed": 2.5, "loops": 0, "start_s": 1, "end_s": 3,
+                                 "ids": "100-1FF", "exclude": True, "remap": {"123": "18DAF110x"},
+                                 "bus": "can1", "direction": "tx", "gap_ms": 4,
+                                 "loop_gap_ms": 9, "step": True, "late_ms": 1, "format": "asc",
+                                 "max_age_ms": 250})
+    d = spec.to_dict()
+    assert set(d) == set(ReplaySpec.KEYS) and d["remap"] == {"123": "18DAF110x"}
+    d["remap"]["999"] = "1"
+    assert spec.remap == {"123": "18DAF110x"}, "to_dict gives a copy of the remap"
+    assert ReplaySpec.from_dict(spec.to_dict()) == spec
+    assert spec.remap_ids() == {0x123: 0x18DAF110 | 0x80000000}
+    print("settings: remap, max_age_ms, loops, speed, direction, asap+gap, window, unknown "
+          "keys refused with their messages; to_dict reads back the same  OK")
+
+
+# ------------------------------------------------------------------------ files
+def test_unreadable_files():
+    d = tempfile.mkdtemp(prefix="s2n_can_replay_files_")
+    try:
+        # a .gz that holds no CAN log: refused, the file closed (it can be removed)
+        p = os.path.join(d, "garbage.gz")
+        with open(p, "wb") as f:
+            f.write(gzip.compress(b"\x00\x01 no log here " * 50))
+        _refused(lambda: open_log(p), text="garbage.gz: not a CAN log file this server can read")
+        os.remove(p)
+        # a .gz that is no gzip at all
+        p = os.path.join(d, "plain.log.gz")
+        with open(p, "wb") as f:
+            f.write(b"(1.000000) can0 123#00\n")
+        _refused(lambda: open_log(p), text="plain.log.gz: Not a gzipped file")
+        # a missing file
+        _refused(lambda: open_log(os.path.join(d, "gone.log")), text="gone.log:")
+        # a .gz whose first frame comes after the place it was cut: the format is told from
+        # the head, the first frame is not there (refused when the replay checks its source)
+        body = b"# a comment line of a candump log\n" * 4000 + b"(1.000000) can0 123#00\n"
+        raw = gzip.compress(body)
+        p = os.path.join(d, "cut.log.gz")
+        with open(p, "wb") as f:
+            f.write(raw[:len(raw) // 2])
+        reader = open_log(p)
+        reader.close()
+        hub = Env("rp-edge-files", peer=False)
+        try:
+            job = ReplayJob(hub.hub, {}, user="op", role="operator", path=p, log=LOG)
+            _refused(job.check_source, text="cut.log.gz: Compressed file ended")
+            # the whole of it: fine
+            with open(p, "wb") as f:
+                f.write(raw)
+            job = ReplayJob(hub.hub, {}, user="op", role="operator", path=p, log=LOG)
+            job.check_source()
+            assert job.source_checked
+            # a log with no frame: refused with the first problem the reader had
+            p2 = os.path.join(d, "empty.log")
+            with open(p2, "w") as f:
+                f.write("(1.000000) can0 XYZ#zz\n")
+            job = ReplayJob(hub.hub, {}, user="op", role="operator", path=p2, log=LOG)
+            detail = _refused(job.check_source, text="empty.log: no CAN frame in it (")
+            assert detail.endswith(").")
+            job = ReplayJob(hub.hub, {}, user="op", role="operator", path="", log=LOG)
+            _refused(job.check_source, code="not-found", text="No such file")
+        finally:
+            hub.close()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("files: a .gz with no log, not gzip, cut before its first frame, a missing file, "
+          "a file with no frame: refused with the file's name and the reason  OK")
+
+
+# ------------------------------------------------------------------------ the bus
+def test_unacknowledged_frames_expire_or_are_flushed():
+    env = Env("rp-edge-noack", peer=False)     # nobody acknowledges: nothing is ever sent
+    try:
+        path = env.log(_frames(6))
+        job = env.replay(path, {"max_age_ms": 50})
+        assert job.wait(15) and job.state == "done", job.status()
+        r = job.status()["result"]
+        assert r["submitted"] == 6 and r["sent"] == 0 and r["expired"] >= 1, r
+        assert r["failed"] == 0 and r["refused"] == {}, r
+        # an operator flushes the transmit queue: the replay's frames count as failed
+        other = HubPort(env.hub, user="op2", role="operator", kind="api")
+        try:
+            path = env.log(_frames(4, base_id=0x200), "b.log")
+            job = env.replay(path, {})
+            assert _wait(lambda: job.status()["result"]["submitted"] == 4, 5), job.status()
+            out = env.hub.flush(other.session)
+            assert out["ok"] and out["flushed"] >= 1, out
+            assert job.wait(10) and job.state == "done", job.status()
+            r = job.status()["result"]
+            assert r["sent"] == 0 and r["failed"] >= 1 and r["expired"] == 0, r
+            assert job.history_result()["failed"] == r["failed"]
+        finally:
+            other.close()
+    finally:
+        env.close()
+    print("no acknowledgement: frames expire after max_age_ms, or an operator's flush "
+          "drops them (failed); none counted as sent  OK")
+
+
+def test_bus_stops_while_waiting_for_a_step():
+    env = Env("rp-edge-stop")
+    try:
+        path = env.log(_frames(3, gap_ms=10))
+        job = env.replay(path, {"step": True})
+        assert _wait(lambda: job.status()["result"]["frames"] == 3), job.status()
+        assert job.step(1) == 1
+        assert _wait(lambda: len(env.got()) == 1, 5)
+        env.hub.stop()
+        assert job.wait(10) and job.state == "error", job.status()
+        assert job.error["code"] == "closed" and job.error["detail"] == "The CAN bus stopped."
+        assert job.status()["result"]["submitted"] == 1
+    finally:
+        env.close()
+    print("the bus stops while a replay waits for a step: it ends (closed)  OK")
+
+
+class StopsDuringTheLastWait(ReplayJob):
+    """The bus goes away (the hub's "closed", after an error frame on the port) while
+    the replay sleeps the last moments before its last frame is due."""
+    slept = 0
+
+    def _sleep(self, seconds):
+        if not self.slept:
+            port = self._tx
+            port.frames([Frame(1, time.time_ns(), 0, CAN_ERR_FLAG | 0x40, 0, 8, bytes(8), 0)])
+            port.event("closed", {"reason": "stopped"})
+        self.slept += 1
+        time.sleep(seconds)
+
+
+def test_bus_stops_before_the_last_frame():
+    env = Env("rp-edge-last")
+    try:
+        for attempt in range(3):     # (a loaded machine may overrun the wait it sleeps in)
+            path = env.log(_frames(2, gap_ms=300), f"two{attempt}.log")
+            job = env.replay(path, cls=StopsDuringTheLastWait)
+            assert job.wait(10), job.status()
+            if job.slept:
+                break
+        assert job.slept, "the replay never slept before its last frame"
+        assert job.state == "error" and job.error["code"] == "closed", job.status()
+        r = job.status()["result"]
+        assert r["submitted"] == 1 and r["sent"] <= 1, r
+        assert r["refused"] == {} and r["failed"] == 0, r
+    finally:
+        env.close()
+    print("the bus stops while the last frame is due: never handed over, it ends (closed); "
+          "frames on the replay's own port are not counted  OK")
+
+
+class StopsWhileCounting(ReplayJob):
+    """A source of 10000 frames; the replay is stopped while it counts them (the first
+    pass, before any is sent)."""
+    yielded = 0
+
+    def _records(self):
+        for i in range(10_000):
+            self.yielded += 1
+            if i == 5000 and not self.total:
+                self.stop("op")
+            yield Frame(i + 1, T0 + i * MS, 0, 0x300, 0, 1, b"\x00", 0), True
+
+
+def test_stopped_while_counting():
+    env = Env("rp-edge-scan")
+    try:
+        path = env.log(_frames(1))            # (the source check reads the file)
+        job = env.replay(path, cls=StopsWhileCounting)
+        assert job.wait(10) and job.state == "cancelled", job.status()
+        assert job.yielded < 10_000, "the count stopped early"
+        r = job.status()["result"]
+        assert r["submitted"] == 0 and r["sent"] == 0, r
+        assert job.history_result()["stopped_by"] == "op"
+        assert env.got() == []
+    finally:
+        env.close()
+    print("stopped while it counts the frames: cancelled, none sent  OK")
+
+
+def test_upload_discarded_when_done():
+    env = Env("rp-edge-upload")
+    try:
+        folder = os.path.join(env.dir, "upload-1")
+        os.mkdir(folder)
+        path = os.path.join(folder, "up.log")
+        w = open_writer("candump", path)
+        w.write(_frames(2), "can0")
+        w.close()
+        job = env.replay(path, {"asap": True}, name="mine.log", discard=True)
+        assert job.wait(10) and job.state == "done", job.status()
+        assert job.status()["result"]["file"] == "mine.log"
+        assert job.history_details()["file"] == "mine.log"
+        assert _wait(lambda: not os.path.exists(folder), 3), os.listdir(env.dir)
+        assert [f.can_id for f in env.got()] == [0x100, 0x101]
+    finally:
+        env.close()
+    print("an upload: replayed under its own name, its file and folder go when it ends  OK")
+
+
+def main():
+    test_spec_refusals_and_json()
+    test_unreadable_files()
+    test_unacknowledged_frames_expire_or_are_flushed()
+    test_bus_stops_while_waiting_for_a_step()
+    test_bus_stops_before_the_last_frame()
+    test_stopped_while_counting()
+    test_upload_discarded_when_done()
+    print("\nPASS: CAN replay edges")
+
+
+if __name__ == "__main__":
+    main()
