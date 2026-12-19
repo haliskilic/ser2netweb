@@ -19,8 +19,8 @@ from __future__ import annotations
 import struct
 from typing import Iterable, Iterator
 
-from ..frame import (CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX,
-                     FD_LENGTHS, Frame, raw_dlc)
+from ..frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_BRS,
+                     F_ESI, F_FD, F_TX, FD_LENGTHS, Frame, raw_dlc)
 from ._base import Encoder, FormatError, Reader, Record, Source, make_frame
 
 LINKTYPE_CAN_SOCKETCAN = 227
@@ -146,6 +146,8 @@ def frame_of_packet(data: bytes, seq: int, ts: int, tx: bool) -> Frame:
     if can_id & CAN_ERR_FLAG:
         can_id = CAN_ERR_FLAG | (can_id & CAN_EFF_MASK)
         fd = False
+    elif not can_id & CAN_EFF_FLAG and can_id & CAN_EFF_MASK > CAN_SFF_MASK:
+        raise ValueError(f"identifier out of range: {can_id & CAN_EFF_MASK:X}")
     return make_frame(seq, ts, can_id, fd=fd, brs=fd and bool(fdflags & CANFD_BRS),
                       esi=fd and bool(fdflags & CANFD_ESI), tx=tx, data=payload, length=length,
                       dlc=len8 if not fd else 0)

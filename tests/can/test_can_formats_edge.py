@@ -364,11 +364,17 @@ def test_pcap_damage():
     good = _pkt(0x123, 1, data=b"\x11")
     pkts = [b"\x00\x00\x01\x23", _pkt(0x10, 0x88), _pkt(0x10, 9, pad=64), _pkt(0x10, 100, pad=64),
             _pkt(0x10, 0), good]
+    # an 11-bit identifier past 7FF (no extended flag): no frame any bus has, skipped
+    pkts += [_pkt(0x41A9, 1, data=b"\x01"), _pkt(0x800 | CAN_RTR_FLAG, 0),
+             _pkt(0x41A9 | CAN_EFF_FLAG, 1, data=b"\x02")]
     got, reader = _read(_pcap(pkts), "pcap")
-    assert [(f.ts, f.can_id) for _, f in got] == [(5 * 10**9, 0x10), (6 * 10**9, 0x123)], got
+    assert [(f.ts, f.can_id) for _, f in got] == [(5 * 10**9, 0x10), (6 * 10**9, 0x123),
+                                                  (9 * 10**9, 0x41A9 | CAN_EFF_FLAG)], got
     assert reader.problems == ["packet 1: a CAN packet of 4 bytes (at least 8)",
                                "packet 2: a CAN XL frame", "packet 3: payload length 9",
-                               "packet 4: payload length 100"], reader.problems
+                               "packet 4: payload length 100",
+                               "packet 7: identifier out of range: 41A9",
+                               "packet 8: identifier out of range: 800"], reader.problems
     # the end of the file: a cut record header, a record too long to be one, a cut record
     for tail, why in ((bytes(8), "packet 2: cut record header"),
                       (struct.pack("<IIII", 0, 0, (16 << 20) + 1, 0), "broken file"),
@@ -377,8 +383,8 @@ def test_pcap_damage():
         assert len(got) == 1 and reader.skipped == 1 and why in reader.problems[0], (why, reader.problems)
     _refused(b"", "pcapng", "empty file")
     _refused(b"ABCDEFGH", "pcapng", "neither a pcapng nor a pcap file")
-    print("pcap: short, CAN XL and impossible packets counted; cut and oversized records end "
-          "the file with what came before  OK")
+    print("pcap: short, CAN XL and impossible packets (11-bit ids past 7FF too) counted; cut "
+          "and oversized records end the file with what came before  OK")
 
 
 def _opt(code: int, value: bytes) -> bytes:
@@ -689,8 +695,6 @@ def _check_record(rec: F.Record, fmt: str) -> None:
         return
     if f.can_id & CAN_EFF_FLAG:
         assert f.can_id & ~(CAN_EFF_FLAG | CAN_RTR_FLAG) <= CAN_EFF_MASK, f
-    elif fmt in ("pcap", "pcapng"):          # (the 32-bit can_id as the capture has it)
-        assert 0 <= f.can_id <= 0xFFFFFFFF, f
     else:
         assert f.can_id & ~CAN_RTR_FLAG <= CAN_SFF_MASK, f
     if f.can_id & CAN_RTR_FLAG:
