@@ -16,7 +16,8 @@ asked, nothing is written outside a temporary folder.
     answer that is not JSON, empty, bundles that can't be read (not base64, not JSON, no
     object), statements about something else (another predicate, another file, no
     workflow), another workflow's -> ok / other / listed / missing / unknown (with when to
-    ask again); is_release: a draft;
+    ask again); answers nested too deep (not JSON, unknown, none read); is_release: a
+    draft;
   * --make-update-mirror: a version that isn't one, a pre-release or draft, a 304 for the
     latest release, no such release, GitHub down, a manifest of another release, a
     SHA256SUMS that disagrees, one without the manifest's line, a file that can't be read
@@ -373,6 +374,33 @@ def test_attestations():
           "unreachable -> unknown (when to ask again)  OK")
 
 
+def test_github_deep_nesting():
+    """GitHub's answers with JSON nested too deep (Python 3.10 - 3.13's decoder: RecursionError;
+    the decoder that recurses stands for it on any Python): a release is "not JSON", an
+    attestation unknown or none read - never the error itself (before 3.7.2 the update
+    check failed there)."""
+    import base64
+
+    from tests.updates.test_update_manifest_fuzz import recursing_json
+
+    deep = b"[" * 5000 + b"]" * 5000
+    sha, tag = "ab" * 32, "v3.4.0"
+    with Stand() as s, recursing_json():
+        s.routes[f"/repos/{REPO}/releases/latest"] = answer(200, deep)
+        e = fetch_error(lambda: github.latest_release(api=s.url))
+        assert "not JSON" in str(e), e
+        path = f"/repos/{REPO}/attestations/sha256:{sha}"
+        s.routes[path] = answer(200, b'{"attestations": ' + deep + b"}")
+        a = github.attestation(sha, tag, api=s.url)
+        assert (a.state, a.detail) == ("unknown", "the answer is not JSON"), a
+        payload = base64.b64encode(deep).decode()
+        s.routes[path] = answer(200, json.dumps({"attestations": [
+            {"bundle": {"dsseEnvelope": {"payload": payload}}}]}).encode())
+        assert github.attestation(sha, tag, api=s.url).state == "listed", "none read"
+    print("github: answers nested too deep - a release that is not JSON, an attestation "
+          "unknown or none read, never the error itself  OK")
+
+
 def _dead_port() -> int:
     from tests._server import free_port
     return free_port()
@@ -479,6 +507,7 @@ def main():
     test_download()
     test_github_answers()
     test_attestations()
+    test_github_deep_nesting()
     test_mirror_refusals()
     test_mirror_files()
     print("\nPASS: update requests, GitHub's answers, the update mirror")

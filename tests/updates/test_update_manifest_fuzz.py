@@ -6,7 +6,8 @@ manifest.py, version.py).
     min_from that isn't a version, a missing file are refused; changelog_date() reads a
     dated section, refuses a missing one;
   * parse(): a min_from that isn't a version, an asset key that can't be one, an asset that
-    is no object; parse_sums(): too large, not UTF-8;
+    is no object, JSON nested too deep (the update check then goes on with its next
+    source); parse_sums(): too large, not UTF-8;
   * verify_folder(): no manifest, a SHA256SUMS without the manifest's line;
   * main() in this process (what release.yml runs): build with --date, --changelog or
     neither (today, UTC), verify (right, wrong), an error -> 1 with its text; the module as
@@ -79,6 +80,20 @@ def _refused(fn, words: str) -> ManifestError:
     raise AssertionError(f"not refused (wanted: {words})")
 
 
+@contextlib.contextmanager
+def recursing_json():
+    """json.loads() with the pure-Python scanner, which gives up on JSON nested deeper than
+    the recursion limit with RecursionError - as the C scanner of Python 3.10 - 3.13 does
+    (3.14's goes deeper than any answer of these sizes)."""
+    import json.scanner
+    kept = json._default_decoder.scan_once
+    json._default_decoder.scan_once = json.scanner.py_make_scanner(json._default_decoder)
+    try:
+        yield
+    finally:
+        json._default_decoder.scan_once = kept
+
+
 # ---------------------------------------------------------------------------- build, read
 def test_build_refusals():
     with tempfile.TemporaryDirectory() as tmp:
@@ -142,6 +157,39 @@ def test_parse_more():
     assert parse_sums(sums_raw.replace(b"\n", b"\r\n")) == parse_sums(sums_raw), "CRLF"
     print("parse(): a min_from, an asset key or an asset that can't be one refused; no link, no "
           "min_from read as none; parse_sums(): too large, not text, empty refused  OK")
+
+
+def test_deep_nesting():
+    """JSON nested too deep (Python 3.10 - 3.13: RecursionError) is a manifest that can't be
+    read, and the update check goes on with its next source (before 3.7.2 the whole check
+    failed there)."""
+    from ser2netweb import __version__
+    from ser2netweb.config import UpdateSettings, UpdateSource
+    from ser2netweb.updates.check import Cache, run_check
+    from tests._fake_github import FakeGitHub, newer_than
+
+    deeps = [b"[" * 5000 + b"]" * 5000, b'{"a": ' * 3000 + b"1" + b"}" * 3000]
+    assert all(len(d) < M.MANIFEST_MAX_BYTES for d in deeps)
+    for deep in deeps:
+        _refused(lambda deep=deep: parse(deep), "")   # (this Python's own decoder)
+        with recursing_json():
+            _refused(lambda deep=deep: parse(deep), "not JSON")
+    found = newer_than(__version__)
+    with tempfile.TemporaryDirectory() as tmp, FakeGitHub() as gh, recursing_json():
+        gh.publish(found)
+        with open(os.path.join(tmp, MANIFEST), "wb") as fh:
+            fh.write(deeps[0])
+        with open(os.path.join(tmp, SUMS), "w", encoding="utf-8") as fh:
+            fh.write(f"{hashlib.sha256(deeps[0]).hexdigest()}  {MANIFEST}\n")
+        r = run_check(UpdateSettings(sources=[UpdateSource("folder", path=tmp),
+                                              UpdateSource("github")]),
+                      __version__, "wheel", Cache(), api=gh.url, site=gh.url)
+    assert r["state"] == "available" and r["latest"]["version"] == found, r
+    assert r["source"]["kind"] == "github", r["source"]
+    assert r["sources"][0]["state"] == "failed" and "not JSON" in r["sources"][0]["error"], \
+        r["sources"]
+    print("JSON nested too deep: a manifest that can't be read (this Python's decoder and "
+          "one that recurses); the update check goes on with its next source  OK")
 
 
 def test_verify_folder_more():
@@ -506,6 +554,7 @@ def test_fuzz_versions():
 def main():
     test_build_refusals()
     test_parse_more()
+    test_deep_nesting()
     test_verify_folder_more()
     test_main()
     test_fuzz_manifest()

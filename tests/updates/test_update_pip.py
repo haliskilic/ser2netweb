@@ -11,9 +11,10 @@ leaves them, in a temporary folder.
     its own (Windows, the service has none) - with a stand-in for subprocess;
   * the copy of the version that runs (wheel_of_installed): refused without pip's RECORD,
     with a WHEEL that names no tag, a .dist-info folder that gives no wheel's name, a
-    RECORD entry without a SHA-256, a folder or a FIFO in a file's place, a full disk (no
-    temporary file left), a folder that is not there; a good one has every file but
-    pip's own notes, the compiled ones and what lies outside the site folder;
+    RECORD entry without a SHA-256, a folder or a FIFO in a file's place, a file that is
+    gone since pip installed it (not left out of the copy), a full disk (no temporary file
+    left), a folder that is not there; a good one has every file but pip's own notes, the
+    compiled ones and what lies outside the site folder;
   * previous/ as Windows reaches it (by its path, no folder descriptors) as well as by its
     descriptor: kept and installed again; a link or a file in its place, a kept wheel that
     is a folder, a previous.json that is no JSON, no UTF-8, too large, or a folder (the copy
@@ -249,6 +250,13 @@ def test_copy_refused():
             refused(lambda: pipmod.wheel_of_installed(site, "9.9.8", out),
                     "ser2netweb/data.bin can't be read (not a regular file)")
             assert os.listdir(out) == []
+        # a file pip installed that is gone since: refused, not left out of the copy (from
+        # Python 3.12 on, importlib.metadata's list of the files skips those that are gone)
+        site = laid_out(os.path.join(tmp, "gone"))
+        os.remove(os.path.join(site, "ser2netweb", "web", "static", "app.js"))
+        refused(lambda: pipmod.wheel_of_installed(site, "9.9.8", out),
+                "ser2netweb/web/static/app.js can't be read")
+        assert os.listdir(out) == []
         # a full disk while it is written: refused, no temporary file left
         real = os.fsync
 
@@ -266,8 +274,8 @@ def test_copy_refused():
                 "the wheel could not be written")
         assert not os.path.exists(os.path.join(tmp, "no"))
     print("the copy of the version that runs: refused without RECORD, with no wheel tag, no "
-          "wheel's name, an entry without SHA-256, a file that is no regular file, a full "
-          "disk or no folder (nothing left behind); a good one leaves pip's notes, compiled "
+          "wheel's name, an entry without SHA-256, a file that is no regular file or gone, "
+          "a full disk or no folder (nothing left behind); a good one leaves pip's notes, compiled "
           "files and the console script out  OK")
 
 
