@@ -644,6 +644,12 @@ def test_watcher_survives():
             while len(calls) < 2 and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
                 arch.wake()
+            # (the last wake taken and the watcher waiting again before the close: a close
+            # just after a wake never ends on Python < 3.12 - a product bug, reported with
+            # its own repro, not this test's subject)
+            while arch._wake.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)
 
         a.loop.run_until_complete(wait())
         assert len(calls) >= 2 and calls[0] is True, calls

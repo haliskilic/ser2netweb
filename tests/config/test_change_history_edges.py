@@ -39,6 +39,7 @@ import sys
 import tempfile
 import time
 import types
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies, header
@@ -225,9 +226,23 @@ def test_pass() -> None:
         got: list[dict] = []
         changes._pass(folder, jobs, got.append, stopped=lambda: True)
         assert got == [], "a pass told to stop worked"
-        t0 = time.monotonic()
-        changes._pass(folder, jobs, got.append, delay=0.01)
-        assert time.monotonic() - t0 >= 0.02
+        # (the pause after each pair: the calls of time.sleep, not a measured time - a
+        # monotonic clock that ticks every 15.6 ms (Windows) may show less)
+        slept: list[float] = []
+
+        class Clock:
+            def __getattr__(self, name):
+                return getattr(time, name)
+
+            def sleep(self, seconds):
+                slept.append(seconds)
+
+        changes.time = Clock()
+        try:
+            changes._pass(folder, jobs, got.append, delay=0.01)
+        finally:
+            changes.time = time
+        assert slept == [0.01, 0.01], slept
         assert [(m["older"], m["newer"]) for m in got] == jobs, got
         assert all(m["summary"]["settings"] == ["general"] for m in got), got
         got.clear()
@@ -585,9 +600,9 @@ def test_restore_can_bus_and_secrets() -> None:
         bus.bus.bitrate = 250000
         st, h, _t = form(a, admin, {"version": first, "kind": "can_bus", "id": BUS})
         assert st == 303, st
-        st, text = page(a, admin, header(h, "location").split("://", 1)[-1].partition("/")[2]
-                        and "/" + header(h, "location").split("://", 1)[-1].partition("/")[2]
-                        or "/changes")
+        target = urllib.parse.urlsplit(header(h, "location"))
+        assert target.path == "/changes", header(h, "location")
+        st, text = page(a, admin, target.path + (f"?{target.query}" if target.query else ""))
         assert "CAN bus “lab” is back as it was in the version of" in text, text[:2000]
         assert "attach them again: engine.dbc." in text, "the databases left are told"
     print("a secret's change shown only as set; a CAN bus whose database file is gone "
