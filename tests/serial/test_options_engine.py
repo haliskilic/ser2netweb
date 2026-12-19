@@ -108,17 +108,28 @@ async def test_trace():
 
 
 async def test_reconnect():
-    p, a, b = await socat()
+    import shutil
+    import tempfile
+    # the PTYs under names of their own (socat's links): once socat stops they are gone for
+    # good, while a /dev/pts/N number is given at once to the next PTY made on the machine
+    # (another test's, run_all -j), which the mapping's retries would then open
+    folder = tempfile.mkdtemp(prefix="s2n_reconnect_")
+    p, a, b = await socat(links=(os.path.join(folder, "port"), os.path.join(folder, "device")))
     sup, m = await start(a, port := free_port())
-    assert (sup.status(m.id) or {})["state"] == "running"
-    # device disappears -> serial read hits EOF -> supervised reconnect kicks in
-    p.terminate(); await p.wait()
-    await asyncio.sleep(2.0)
-    st = sup.status(m.id)
-    assert st["state"] in ("reconnecting", "device-missing"), st
-    assert st["reconnects"] >= 1, st
-    print(f"reconnect: device loss -> state={st['state']} reconnects={st['reconnects']}  OK")
-    await sup.stop_all()
+    try:
+        assert (sup.status(m.id) or {})["state"] == "running"
+        # device disappears -> serial read hits EOF -> supervised reconnect kicks in
+        p.terminate(); await p.wait()
+        await asyncio.sleep(2.0)
+        st = sup.status(m.id)
+        assert st["state"] in ("reconnecting", "device-missing"), st
+        assert st["reconnects"] >= 1, st
+        print(f"reconnect: device loss -> state={st['state']} reconnects={st['reconnects']}  OK")
+    finally:
+        await sup.stop_all()
+        if p.returncode is None:
+            p.terminate(); await p.wait()
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 async def main():

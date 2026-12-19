@@ -475,8 +475,10 @@ SOCAT = [
 
 
 # With -j N these run alone, one by one, after the others: they use something the whole
-# machine shares (vcan0 / vcan1: frames another test puts there arrive too), or what they
-# assert is a time or a rate that other tests busy on the same CPUs would change.
+# machine shares (vcan0 / vcan1: frames another test puts there arrive too; /dev/pts numbers,
+# given again at once), or what they assert is a time or a rate that other tests busy on the
+# same CPUs would change. (A test whose device goes away while a mapping still tries it names
+# its PTYs itself: tests/_socat.py links=, a symlink it removes with the PTY.)
 SERIAL = [
     "can/test_can_socketcan.py",       # vcan0 / vcan1: the frames on them, exactly
     "can/test_can_history.py",         # vcan0: what another program sends, recorded and replayed
@@ -486,6 +488,10 @@ SERIAL = [
     "history/test_content_alerts.py",  # regex searches timed by CPU; the worker's no-answer limit
     "history/test_content_alerts_e2e.py",  # ... the same on a running mapping; event loop lag
     "web/test_ui_layout.py",           # (with Playwright) a CAN burst's frames in the page in time
+    # a PTY unplugged while its port is tried again (fast) by its raw /dev/pts/N path: Linux
+    # gives that number to the next PTY made, which would be another file's
+    "serial/test_serial_diagnostics.py",  # hang-up vs unplug, by the device's number
+    "serial/test_serial_fd_ceiling.py",   # a mapping's port at fd >= 1024 unplugged
 ]
 
 # Seconds a file took in CI (Linux, the coverage job, one file at a time): with -j N the
