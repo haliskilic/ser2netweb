@@ -105,8 +105,9 @@ class Writer:
 
 # --------------------------------------------------------------------------- functions
 def test_describe_disconnect():
-    assert bridge.describe_disconnect(ConnectionResetError(104, "reset")) == \
-        "connection reset by peer"
+    with mock.patch.object(bridge, "sys", SimpleNamespace(platform="linux")):
+        assert bridge.describe_disconnect(ConnectionResetError(104, "reset")) == \
+            "connection reset by peer"
     with mock.patch.object(bridge, "sys", SimpleNamespace(platform="win32")):
         assert bridge.describe_disconnect(ConnectionResetError(10054, "reset")) == \
             "connection reset (by the peer, or TCP keepalive found it unreachable)"

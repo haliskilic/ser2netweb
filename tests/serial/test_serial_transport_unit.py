@@ -421,10 +421,10 @@ def test_tiocexcl_refused():
 
 
 def test_custom_rate_helpers():
-    assert serial_compat._needs_placeholder(SimpleNamespace(), "fast") is False
-    if os.name != "posix":
-        print("SKIP (part): termios rates are POSIX's")
+    if os.name != "posix" or sys.platform == "win32":
+        print("SKIP: custom (termios) rates are POSIX's; the helpers exist only there")
         return
+    assert serial_compat._needs_placeholder(SimpleNamespace(), "fast") is False
     posix = serial_compat.serialposix
     if hasattr(posix, "BOTHER"):
         assert serial_compat._needs_placeholder(SimpleNamespace(), 250000) is True
