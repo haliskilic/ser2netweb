@@ -602,7 +602,7 @@ def test_isotp_flow_control_cases():
         await armed(iso)
         task = iso._task
         iso.stop()
-        await asyncio.sleep(0)
+        await _until(task.done)   # (Python before 3.12: wait_for takes a few steps to end)
         assert task.cancelled() or task.done()
         assert iso._task is None and not iso.queue and iso._room.is_set()
         await asyncio.wait_for(iso.room(), 1)
