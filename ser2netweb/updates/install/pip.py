@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import csv
 import dataclasses
 import hashlib
 import importlib.metadata
@@ -385,6 +386,24 @@ def _wheel_of(site_dir: str, version: str) -> tuple[Any, str, str]:
     return dist, info, name
 
 
+def _listed(dist: Any) -> list[Any]:
+    """Every file pip's RECORD of `dist` lists, read as importlib.metadata reads it - also
+    those that are gone: since Python 3.12 dist.files leaves them out, and a file removed
+    after pip installed it must refuse the copy (it is not the version that runs), not be
+    left out of it. Raises InstallError."""
+    text = dist.read_text("RECORD")
+    if text is None:
+        raise InstallError("pip's RECORD of ser2netweb can't be read")
+    out = []
+    for row in csv.reader(text.splitlines()):
+        if not row:
+            continue
+        f = importlib.metadata.PackagePath(row[0])
+        f.hash = importlib.metadata.FileHash(row[1]) if len(row) > 1 and row[1] else None
+        out.append(f)
+    return out
+
+
 def _zip_into(fh: Any, site_dir: str, dist: Any, info: str) -> None:
     """Write the wheel of `dist` into the file `fh`, from its files as pip's RECORD lists
     them (each one checked against the SHA-256 there; compiled files, what lies outside
@@ -392,7 +411,7 @@ def _zip_into(fh: Any, site_dir: str, dist: Any, info: str) -> None:
     again). Raises InstallError, OSError."""
     record: list[str] = []
     with zipfile.ZipFile(fh, "w", zipfile.ZIP_DEFLATED) as zf:
-        for f in dist.files:
+        for f in _listed(dist):
             rel = str(f).replace("\\", "/")
             parts = rel.split("/")
             if _outside(rel) or "__pycache__" in parts or rel.endswith(".pyc") \
