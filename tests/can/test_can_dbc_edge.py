@@ -364,6 +364,45 @@ def test_dbc_reader_refuses():
           "limits; 200 warnings at most  OK")
 
 
+def test_values_the_model_would_refuse():
+    """What the parser reads that the model check refuses (a scale or offset that is NaN or
+    infinite, a cycle time past 2**31 ms) is left out with a warning naming the line, as
+    other values it can't use: the file loads (here and through the parser process)."""
+    text = ('VERSION ""\n\nBU_: ECU\n\n'
+            'BO_ 100 M: 8 ECU\n'
+            ' SG_ S : 0|8@1+ (nan,inf) [0|0] "" ECU\n'
+            ' SG_ T : 8|8@1+ (1e999,-nan) [0|0] "" ECU\n'
+            ' SG_ U : 16|8@1+ (-inf,2) [0|0] "" ECU\n'
+            'BO_ 101 N: 8 ECU\n SG_ V : 0|8@1+ (0.5,1) [0|0] "" ECU\n'
+            'BA_DEF_ BO_ "GenMsgCycleTime" INT 0 65535;\n'
+            'BA_ "GenMsgCycleTime" BO_ 100 4294967295;\n'
+            'BA_ "GenMsgCycleTime" BO_ 101 2147483648;\n')
+    model = parse(text)
+    assert model["warnings"] == [
+        "line 6: signal S has the scale nan; 1 is used",
+        "line 6: signal S has the offset inf; 0 is used",
+        "line 7: signal T has the scale 1e999; 1 is used",
+        "line 7: signal T has the offset -nan; 0 is used",
+        "line 8: signal U has the scale -inf; 1 is used",
+        "line 5: message M has the cycle time 4294967295 ms; left out"], model["warnings"]
+    db = dbc.Database.from_dict(model)
+    m, n = db.messages
+    assert [(x.name, x.scale, x.offset) for x in m.signals] == [("S", 1, 0), ("T", 1, 0),
+                                                                 ("U", 1, 2)]
+    assert m.cycle_time is None and n.cycle_time == 1 << 31, "2**31 ms is the most kept"
+    assert dbc.decode_message(m, bytes([7, 8, 9, 0, 0, 0, 0, 0])) == {"S": 7, "T": 8, "U": 11}
+    assert dbc.load(text.encode(), "dbc").to_dict() == db.to_dict(), "the process agrees"
+    if not need("cantools", what="a KCD cycle time past 2**31 ms through cantools"):
+        return
+    kcd = EDGE_KCD.replace('interval="20"', 'interval="4294967295"')
+    model = parse(kcd, "kcd")
+    assert "message Mux has the cycle time 4294967295 ms; left out" in model["warnings"], \
+        model["warnings"]
+    assert dbc.Database.from_dict(model).message("Mux").cycle_time is None
+    print("values the model would refuse: NaN / infinite scales and offsets, cycle times past "
+          "2**31 ms left out with their lines (DBC; KCD through cantools); the file loads  OK")
+
+
 def test_dbc_text_encodings():
     cp = HEADER.encode() + (b'BO_ 100 M: 8 ECU\n SG_ T : 0|8@1+ (1,0) [0|0] "\xb0C" ECU\n'
                             b'CM_ BO_ 100 "M\xfcller";\n')
@@ -821,6 +860,7 @@ def test_fuzz_kcd_through_serve():
 def main():
     test_dbc_reader_skips_warns_and_keeps()
     test_dbc_reader_refuses()
+    test_values_the_model_would_refuse()
     test_dbc_text_encodings()
     test_process_and_here_agree()
     test_serve_protocol()

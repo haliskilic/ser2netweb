@@ -19,6 +19,7 @@ MAX_SIGNAL_BITS = 64
 MAX_START_BIT = 8 * MAX_MESSAGE_BYTES - 1
 MAX_TEXT = 4096                  # characters of a comment / choice / unit kept
 MAX_WARNINGS = 200
+MAX_CYCLE_MS = 1 << 31           # a cycle time the model takes (dbc._model), at most
 INDEPENDENT_SIGNALS = 0xC0000000  # Vector's pseudo message VECTOR__INDEPENDENT_SIG_MSG
 
 
@@ -217,6 +218,13 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             if sig["scale"] == 0:
                 warn(f"{where}: signal {name} has the scale 0; 1 is used")
                 sig["scale"] = 1
+            # (NaN or infinity makes no value; the model refuses NaN, without the line)
+            elif not math.isfinite(sig["scale"]):
+                warn(f"{where}: signal {name} has the scale {m[7]}; 1 is used")
+                sig["scale"] = 1
+            if not math.isfinite(sig["offset"]):
+                warn(f"{where}: signal {name} has the offset {m[8]}; 0 is used")
+                sig["offset"] = 0
             if not (lo == hi == "0") and lo and hi:
                 sig["minimum"] = _finite(_num(lo, "minimum", where))
                 sig["maximum"] = _finite(_num(hi, "maximum", where))
@@ -337,6 +345,10 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
         mkey = ("message", dbc_id)
         msg["comment"] = comments.get(mkey, "")
         cycle = attr(mkey, "GenMsgCycleTime")
+        if isinstance(cycle, int) and cycle > MAX_CYCLE_MS:   # (the model would refuse the file)
+            warn(f"line {msg['_line']}: message {msg['name']} has the cycle time {cycle} ms; "
+                 "left out")
+            cycle = None
         msg["cycle_time"] = cycle if isinstance(cycle, int) and cycle > 0 else None
         long_name = attrs.get(mkey, {}).get("SystemMessageLongSymbol")
         if isinstance(long_name, str) and long_name:
