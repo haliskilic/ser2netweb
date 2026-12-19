@@ -215,8 +215,11 @@ def test_limit_and_progress():
             begun = time.monotonic()
             try:
                 with contentworker._limit(True, 0.02):
-                    while time.monotonic() - begun < 10:
-                        pass
+                    # (a catastrophic search, as the worker's are stopped: the re module
+                    # checks for signals while it searches. Not a busy Python loop: there
+                    # Python 3.13 and 3.14 can let an exception a signal handler raises
+                    # pass by the try around it.)
+                    re.match(r"(a+)+$", "a" * 40 + "b")
                 raise AssertionError("the CPU timer did not stop it")
             except contentworker._Slow as e:
                 assert e.took >= 0.02 and time.monotonic() - begun < 5, e.took

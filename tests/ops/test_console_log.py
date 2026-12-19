@@ -144,7 +144,10 @@ def test_app_state_logger():
         for i in range(300):
             lg.info(f"msg {i}")
         took = time.monotonic() - t0
-        assert took < 1.0, f"300 lines with the console blocked took {took:.2f} s"
+        # (waiting for the blocked console on every line would take 300 x CONSOLE_WAIT_S;
+        # the file log's own writes take their time on a slow disk, as on CI's Windows)
+        limit = 300 * logsetup.CONSOLE_WAIT_S / 2
+        assert took < limit, f"300 lines with the console blocked took {took:.2f} s"
         with open(os.path.join(d, "all.log"), encoding="utf-8") as fh:
             logged = fh.read().splitlines()
         assert len(logged) == 301 and logged[-1].endswith(" msg 299"), logged[-2:]

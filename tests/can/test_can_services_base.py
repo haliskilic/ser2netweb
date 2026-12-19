@@ -136,9 +136,10 @@ def _probe_sessions(bench):
     return [x for x in bench.hub.snapshot()["sessions"] if x["kind"] == "probe"]
 
 
-def _gone(bench, svc, log, reason):
-    """The client went with `reason` (in the log), its session closed."""
-    assert _wait(lambda: log.count(f"disconnected: {reason}") == 1), (reason, log.lines)
+def _gone(bench, svc, log, reason, times=1):
+    """The client went with `reason` (in the log: the `times`-th client that went so), its
+    session closed."""
+    assert _wait(lambda: log.count(f"disconnected: {reason}") == times), (reason, log.lines)
     assert _wait(lambda: not svc.clients and not _probe_sessions(bench))
 
 
@@ -211,7 +212,7 @@ def test_client_endings():
             svc.fail_stop = True
             s = _greeted(svc)
             s.close()
-            _gone(bench, svc, log, "closed by the client")
+            _gone(bench, svc, log, "closed by the client", times=2)   # (the second so)
             assert log.count("cleaning up failed") == 1
             svc.fail_stop = False
             # reading held: the client goes
