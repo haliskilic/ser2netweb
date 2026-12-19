@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.7.1**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.7.2**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -380,6 +380,20 @@
   `{% if hv.lines %}` in `settings.html` so **Settings → Traffic history** renders cleanly
   when all mappings and CAN buses are deleted while deleted lines still hold history on disk,
   with regression and template macro-scope checks.
+
+### v3.7.2 — fixes from the test coverage work (issue [#246](https://github.com/haliskilic/ser2netweb/issues/246))
+- **Tests:** about 860 new tests (117 files) cover 98.8% of the lines; `run_all.py -j N`
+  runs test files side by side (CI four at a time); CI coverage floor 95% of the lines
+  (#247, #248).
+- **Fixes for what the new tests found, each with a regression test:** stops that could hang
+  on Python 3.10/3.11, a config.json that isn't a JSON object refused at start, ser2net
+  import (NUL in a port, YAML quotes and escapes), traffic history (damaged block length
+  after a crash, clock step after a failed write, session id wrap, TLS replay), console
+  sequences and content alerts (lookahead across reads, encoding error, overlapping hex
+  rules, untestable rules refused), bootloader environment (`?wait=` refused, missing
+  profile), CAN data (unreadable uploads, CSV/pcap rows, signal values, DBC values, files
+  left open, paused recording, stopped replay totals, Kvaser status source), updates (Fleet
+  deadline, pip way back, deep JSON, relay cut downloads and file handles).
 
 ---
 

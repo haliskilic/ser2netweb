@@ -6,6 +6,94 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.7.2] — 2026-12-19
+### Changed
+- **Tests: about 860 new tests in 117 files; the suite covers 98.8% of the lines** (#246,
+  #247, #248). `tests/run_all.py -j N` runs test files side by side (CI four at a time);
+  the CI coverage floor is now 95% of the lines (was 87%). The bugs below were found by
+  this work; each has a regression test.
+
+### Fixed
+- **Python 3.10/3.11: a stop could hang** when a background loop (the history archive, the
+  update check or rollout, power-on retries, the reset queue, port-on-demand) was woken
+  just before it was cancelled (`asyncio.wait_for` lost the cancellation; the new
+  `ser2netweb/asyncwait.py` keeps it).
+- **A config.json that is not a JSON object stops the start.** A file holding `[]`,
+  `null`, `0`, `false` or a list of pairs was loaded at start-up as an empty configuration
+  (no accounts, no mappings) and could be saved over the original; start-up and the account
+  commands now refuse it with one line, as a reload does, and leave the file as it is.
+- **ser2net import: a NUL character in a listen port no longer fails the import.** The REST
+  API and Settings import answered HTTP 500; the connection is now skipped with the usual
+  "is not a port number" warning.
+- **ser2net.yaml import reads quotes and escapes correctly.** `''` inside a single-quoted
+  value in a `{…}` or `[…]` collection (e.g. `options: {banner: 'Port''s #1'}`) was
+  refused, and a quoted list item holding `\"` followed by `": "` was misread as a key. An
+  escape of no character (`\U` past 10FFFF, `\u` of half a UTF-16 pair) answered HTTP 500;
+  it is kept as written, as other unknown escapes are.
+- **Traffic history: a damaged block length** in a segment left open by a crash no longer
+  cuts off every whole block after it at the next start; verify reports the damage.
+- **Traffic history: a wall-clock step** is recorded even when the disk write before it
+  fails.
+- **Traffic history: session ids** that go round after the last one start again at 1,
+  never reaching the id reserved for unattributed traffic or repeating one.
+- **Replay of a TLS mapping whose certificate or key can't be read** is refused with the
+  file's problem instead of answering HTTP 500.
+- **Console sequences: an error pattern with a lookahead** (such as `panic(?=:)`) now fails
+  the run when the text the lookahead needs arrives in a later read from the device; it
+  was missed before.
+- **Console sequences: the "can't be sent in the encoding" error** now names the right
+  character when it is on the second or a later line of a send step.
+- **Content alerts: a hex rule whose bytes can overlap themselves** (such as `00 00`) no
+  longer loses a match that is split across two reads when one read holds more matches
+  than are sampled.
+- **Content alerts: new regular-expression rules that can't be tested are refused.** When
+  the process that tests them could not be started, saving the mapping saved the rules
+  untested; it now answers with a clear message.
+- **Bootloader environment: a pull whose `?wait=` is refused (400) no longer starts the
+  job anyway** (REST `POST …/bootenv/pull`, `GET …/bootenv` and the Bootloader page).
+- **Bootloader environment: applying a profile that doesn't exist names that profile**
+  instead of answering "this mapping has no default environment" when its name contains
+  "default".
+- **CAN replay uploads that can't be read answered 500.** An unknown format, a .gz with
+  broken compressed data or a CSV with rows cut short now get 400 with the reason, and the
+  upload is deleted. A .gz cut short after the start check ends the replay as bad-request
+  with the reason.
+- **A CSV CAN log row cut before its time or id cell stopped the reading.** It is skipped
+  and counted like other broken rows.
+- **pcap / pcapng files gave frames with impossible 11-bit identifiers (past 7FF).** Such
+  packets are skipped and counted.
+- **Sending a CAN signal value with no finite raw value failed with an internal error**
+  (for example 1e308 on a scaled signal, a value past a 32-bit float, or a huge integer
+  from JSON); it is now a bad-value answer.
+- **A DBC file with a NaN/infinite scale or offset, or a cycle time past 2³¹ ms, was
+  refused as a whole.** Those values are left out with a warning naming the line.
+- **A CAN trace file, BLF file or flight-recorder export whose final write failed was left
+  open** (on Windows it could not be deleted or pruned). It is closed all the same.
+- **Frames a paused CAN recording missed were counted but not noted in its file.** The note
+  written when it resumes now includes them.
+- **A CAN replay stopped while it counted its frames showed the part counted as the whole
+  file**, and nobody as the one who stopped it. The frame count and duration are now
+  unknown and who stopped it is shown.
+- **Kvaser status source on the first fallback poll.** A Kvaser adapter used through
+  python-can whose status thread can't open a CANlib handle of its own now reports
+  "write-handle" as its status source from that first poll on.
+- **A Fleet updates request ends by its deadline on every system.** A node that stopped
+  answering mid-answer held the request until its read timed out: on Windows, and
+  everywhere when the node closes the connection with its answer (HTTP/1.0,
+  `Connection: close`, some reverse proxies). The same answers also lost the
+  traffic-history download's longer read timeout and its stop.
+- **A pip update no longer keeps an incomplete way back.** On Python 3.12 and later, a file
+  of the running version that had been deleted since pip installed it was silently left
+  out of the copy kept for going back; the update is now refused, as on older Pythons.
+- **An update source whose JSON is nested too deeply no longer stops the update check**
+  (Python 3.10–3.13): its manifest or GitHub answer is reported as unreadable and the next
+  source is asked.
+- **Cluster update relay: a download a peer cut off before its announced length is
+  reported as failed** instead of as complete (the size and SHA-256 checks already kept
+  such a file from being installed).
+- **The cluster relay no longer leaks file handles** when a folder stands in place of a
+  relayed file or its manifest; a peer asking for such a file gets 404 instead of an error.
+
 ## [3.7.1] — 2026-12-16
 ### Fixed
 - **Settings page HTTP 500 after deleting all mappings** (#241). Moved the `since` and
@@ -2390,7 +2478,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.7.1...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.7.2...HEAD
+[3.7.2]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.2
 [3.7.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.1
 [3.7.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.0
 [3.6.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.6.1
