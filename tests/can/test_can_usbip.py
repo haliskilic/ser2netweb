@@ -119,13 +119,14 @@ class FakeRegistry:
 
 
 def recv_all(sock: socket.socket) -> bytes:
-    """Everything until the server closes (a close with our request unread is a reset)."""
+    """Everything until the server closes (a close with our request unread is a reset; on
+    Windows also an abort, WinError 10053)."""
     sock.settimeout(10)
     out = b""
     while True:
         try:
             chunk = sock.recv(65536)
-        except ConnectionResetError:
+        except (ConnectionResetError, ConnectionAbortedError):
             return out
         if not chunk:
             return out
