@@ -686,7 +686,9 @@ class BootenvCalls:
         except SequenceError as e:
             return _invalid(e)
         except LookupError as e:
-            if "default" in str(e):
+            # (the mapping has no default environment any more; anything else that is
+            # missing — a profile, also one whose name has "default" in it — says so)
+            if src.kind == "default" and self.state.bootenv.default_of(m.id) is None:
                 return self._no(who, "default")
             return _error(404, "not_found", str(e))
         except JobRefused as e:
