@@ -1123,11 +1123,14 @@ def test_capture_low_space():
         assert r["lost"] == 4 and r["write_error"] == "" and len(r["files"]) == 1, r
         notes = [ln for ln in _lines(path) if ln.startswith("#")]
         assert notes and "(the disk was almost full meanwhile)" in notes[0], notes
+        # every frame missing is said in the file: the gap while paused too
+        said = sum(int(ln.split()[2]) for ln in notes)
+        assert said == r["lost"] == 4, (said, notes)
         assert _datas(path) == [b"\x04"]
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("captures: below the free-space floor nothing is opened, frames and gaps are "
-          "counted while it retries, then a new file with a note  OK")
+          "counted while it retries, then a new file with a note saying all of them  OK")
 
 
 # ---------------------------------------------------------------------------- the trace

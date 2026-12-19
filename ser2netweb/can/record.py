@@ -1003,9 +1003,10 @@ class _Recording:
             self._write_failed(e, len(kept))
 
     def _lost(self, count: int, why: str) -> None:
-        self.lost += count
-        if self.paused:
+        if self.paused:   # (said in the file when it is written again, with the others)
+            self._paused_lost += count
             return
+        self.lost += count
         try:
             self.files.lost(count, why)
         except OSError as e:
