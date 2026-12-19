@@ -475,6 +475,11 @@ class BootenvCalls:
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
+        # (?wait= checked before the job starts, as every other job's call does: a request
+        # refused for it starts nothing)
+        wait = _wait_s(request)
+        if isinstance(wait, Response):
+            return wait
         q = request.query_params
         try:
             reset = bool_field(q.get("reset"))
@@ -681,7 +686,9 @@ class BootenvCalls:
         except SequenceError as e:
             return _invalid(e)
         except LookupError as e:
-            if "default" in str(e):
+            # (the mapping has no default environment any more; anything else that is
+            # missing — a profile, also one whose name has "default" in it — says so)
+            if src.kind == "default" and self.state.bootenv.default_of(m.id) is None:
                 return self._no(who, "default")
             return _error(404, "not_found", str(e))
         except JobRefused as e:

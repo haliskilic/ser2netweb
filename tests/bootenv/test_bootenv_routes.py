@@ -543,6 +543,15 @@ def _apply_refusals(a, c):
     # (no body: the default environment, which C has none of)
     st, out = post(admin, raw=b"  ", path=f"/mappings/{C}/bootenv/apply")
     check(st, out, 404, "not_found", "this mapping has no default environment")
+    # a missing profile is named as such, also when "default" is in its name (3.7.2: it
+    # was taken for the mapping's missing default environment) — and when it is the
+    # profile of a default environment that is there
+    a.state.config.bootenv["mappings"][C] = {"profile": "default-gone"}
+    try:
+        st, out = post(admin, raw=b"", path=f"/mappings/{C}/bootenv/apply")
+        check(st, out, 404, "not_found", "no profile is named 'default-gone'")
+    finally:
+        a.state.config.bootenv["mappings"].pop(C)
     for body, why, path in (
             ({"profile": "base", "force": "maybe"}, "force, save, reset", None),
             ({"profile": "base", "mode": "wild"}, "mode: one of merge", "mode"),
@@ -561,7 +570,10 @@ def _apply_refusals(a, c):
              "save_as_profile"),
             ({"vars": {"a": "1"}, "save_as_profile": "base"}, "There is a profile named",
              None),
-            ({"vars": {"a": "1"}, "profile": "nope"}, "no profile is named 'nope'", None)):
+            ({"vars": {"a": "1"}, "profile": "nope"}, "no profile is named 'nope'", None),
+            ({"profile": "default-lab"}, "no profile is named 'default-lab'", None),
+            ({"vars": {"a": "1"}, "profile": "my-default"}, "no profile is named 'my-default'",
+             None)):
         st, out = post(admin, body)
         code = 409 if "There is a profile" in why else 404 if "no profile" in why else 400
         check(st, out, code, None, why, path=path)
@@ -1025,6 +1037,14 @@ def test_jobs_on_a_silent_device():
             # (the pages' session first: a job runs while the event loop does)
             st, out = ui_op.call("GET", "/bootenv/jobs")
             assert st == 200 and out == {"jobs": []}, out
+            # a pull whose ?wait= is refused starts no job (3.7.2: it started one, then
+            # answered 400), in each of its forms
+            for c, method, path in ((op, "POST", f"/mappings/{R}/bootenv/pull?wait=999"),
+                                    (op, "GET", f"/mappings/{R}/bootenv?wait=abc"),
+                                    (ui_op, "POST", f"/mappings/{R}/bootenv/pull?wait=-1")):
+                st, out = c.call(method, path)
+                check(st, out, 400, "validation", "wait must be 0 to")
+                assert a.state.bootenv.listing(R) == [], (path, a.state.bootenv.listing(R))
             # factory with nothing on top: the job's title says so; a second job is
             # refused while it holds the port (409 busy, naming it)
             st, out = admin.call("POST", f"/mappings/{R}/bootenv/factory")
