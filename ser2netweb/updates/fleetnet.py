@@ -169,24 +169,38 @@ def _connect(w: Where, pin: str, timeout: float) -> tuple[http.client.HTTPConnec
 class _Deadline:
     """Ends a request that is not done by its deadline: its connection's socket is shut
     down for reading (from a timer thread: sockopts.end_reads), which makes the read under
-    way end at once."""
+    way end at once on POSIX; and each wait for the node is no longer than the time left
+    (until()), which ends it on Windows too, where a read already waiting does not end
+    when its socket is shut down."""
 
     def __init__(self, seconds: float) -> None:
         self.end = time.monotonic() + seconds
         self.fired = False
-        self._conn: Optional[http.client.HTTPConnection] = None
+        self._sock: Any = None
         self._timer = threading.Timer(max(0.0, seconds), self._fire)
         self._timer.daemon = True
         self._timer.start()
 
     def watch(self, conn: http.client.HTTPConnection) -> None:
-        self._conn = conn
+        # (its socket itself, kept: http.client hands it to an answer that closes the
+        # connection - HTTP/1.0, "Connection: close" - and sets conn.sock to None then)
+        self._sock = getattr(conn, "sock", None) or self._sock
         if self.fired:
             self._fire()
 
+    def until(self, timeout: float) -> None:
+        """The next wait for the node: at most `timeout`, and not (much) past the deadline -
+        a little after it, so that a wait it ends finds it passed (call(): "no whole
+        answer within ...")."""
+        if self._sock is not None:
+            try:
+                self._sock.settimeout(max(0.01, min(timeout, self.left() + 0.1)))
+            except OSError:   # (closed: the answer was read to its end)
+                pass
+
     def _fire(self) -> None:
         self.fired = True
-        end_reads(getattr(self._conn, "sock", None))
+        end_reads(self._sock)
 
     def left(self) -> float:
         return self.end - time.monotonic()
@@ -236,7 +250,7 @@ def call(url: str, method: str, path: str, *, token: str = "", pin: str = "",
     try:
         return _call(w, method, path, token, pin, body, timeout, limit, end, headers)
     except NodeError:
-        if end.fired:
+        if end.fired or end.left() <= 0:   # (or a wait that ended by it: until())
             raise NodeError("unreachable", f"no whole answer within {deadline:g} s") from None
         raise
     finally:
@@ -262,6 +276,7 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
     try:
         conn.request(method, w.base + path, body=raw, headers=headers)
         end.watch(conn)   # (a plain connection has its socket now)
+        end.until(timeout)
         resp = conn.getresponse()
         status = resp.status
         if 300 <= status < 400:
@@ -274,7 +289,11 @@ def _call(w: Where, method: str, path: str, token: str, pin: str, body: Optional
                             status=status, fingerprint=seen)
         parts: list[bytes] = []
         got = 0
-        while chunk := resp.read1(min(_CHUNK, limit + 1 - got)):   # (what came, at once)
+        while True:
+            end.until(timeout)
+            chunk = resp.read1(min(_CHUNK, limit + 1 - got))   # (what came, at once)
+            if not chunk:
+                break
             parts.append(chunk)
             got += len(chunk)
             if got > limit:
@@ -322,8 +341,10 @@ class Stream:
     (blocking; b"" at its end; OSError when it breaks), close()."""
 
     def __init__(self, conn: http.client.HTTPConnection, resp: http.client.HTTPResponse,
-                 data: Any = None) -> None:
+                 data: Any = None, sock: Any = None) -> None:
         self._conn, self._resp = conn, resp
+        # (the socket itself: an answer that closes the connection has taken it from conn)
+        self._sock = sock if sock is not None else conn.sock
         self.status = resp.status
         self.headers = {k.lower(): v for k, v in resp.getheaders()}
         self.data = data
@@ -337,7 +358,7 @@ class Stream:
     def wake(self) -> None:
         """Ends a read under way in another thread at once (the connection shut down for
         reading: sockopts.end_reads); close() it after, best on the thread that read."""
-        end_reads(getattr(self._conn, "sock", None))
+        end_reads(self._sock)
 
     def close(self) -> None:
         """Ends it: woken first (wake), so a read under way in another thread returns at
@@ -369,6 +390,7 @@ def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: boo
                "Authorization": f"Bearer {token}"}
     try:
         conn.request("GET", w.base + path, headers=headers)
+        sock = conn.sock   # (getresponse() takes it from conn for an answer that closes it)
         resp = conn.getresponse()
         if 300 <= resp.status < 400:
             raise NodeError("redirect", f"the node answered with a redirect ({resp.status})",
@@ -376,16 +398,16 @@ def open_stream(url: str, path: str, *, token: str, pin: str = "", plain_ok: boo
         if resp.status == 401:
             raise NodeError("token-refused", "the node refused the token", status=401,
                             fingerprint=seen)
-        if conn.sock is not None:   # (the download: longer gaps than a REST answer's)
-            conn.sock.settimeout(read_timeout)
+        if sock is not None:   # (the download: longer gaps than a REST answer's)
+            sock.settimeout(read_timeout)
         if resp.status == 200:
-            return Stream(conn, resp)
+            return Stream(conn, resp, sock=sock)
         raw = resp.read(REPLY_MAX + 1)
         try:
             data = json.loads(raw.decode("utf-8")) if raw and len(raw) <= REPLY_MAX else None
         except (ValueError, UnicodeDecodeError, RecursionError):
             data = None
-        stream = Stream(conn, resp, data)
+        stream = Stream(conn, resp, data, sock=sock)
         stream.close()
         return stream
     except NodeError:
