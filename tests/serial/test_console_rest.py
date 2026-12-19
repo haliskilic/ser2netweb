@@ -205,31 +205,55 @@ def until(a: App, check, timeout=15.0):
         settle(a, 0.05)
 
 
+def _bind_failed(a: App, mid: str) -> bool:
+    r = a.state.supervisor.get_runner(mid)
+    return r is not None and r.status.state == "error" and "bind" in (r.status.last_error or "")
+
+
+def started(a: App, devices, timeout=15.0) -> bool:
+    """Every device opened: True. False when a mapping could not listen on its port:
+    another program took it between free_ports() and the bind (the caller starts again on
+    other ports)."""
+    end = time.monotonic() + timeout
+    while not all(d.is_open for d in devices.values()):
+        if any(_bind_failed(a, mid) for mid in (A, B, RO, X)):
+            return False
+        assert time.monotonic() < end, "timed out"
+        settle(a, 0.05)
+    return True
+
+
 def test_console_rest():
-    devices = {f"/dev/{A}": PromptDevice(), f"/dev/{B}": PromptDevice(),
-               f"/dev/{RO}": PromptDevice(), f"/dev/{X}": ReceiverDevice()}
-    ports = free_ports(5)
+    for attempt in range(3):
+        devices = {f"/dev/{A}": PromptDevice(), f"/dev/{B}": PromptDevice(),
+                   f"/dev/{RO}": PromptDevice(), f"/dev/{X}": ReceiverDevice()}
+        ports = free_ports(5)
 
-    async def open_any(settings):
-        dev = devices.get(settings.port)
-        if dev is None:
-            raise OSError(2, f"could not open port {settings.port}")
-        return await dev.open(settings)
+        async def open_any(settings, devices=devices):
+            dev = devices.get(settings.port)
+            if dev is None:
+                raise OSError(2, f"could not open port {settings.port}")
+            return await dev.open(settings)
 
-    with App(config(ports)) as a, \
-            mock.patch.object(serial_io, "open_serial", open_any), \
-            mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
-        for d in devices.values():
-            a.loop.run_until_complete(d.start())
-        a.loop.run_until_complete(a.state.write_config())
-        a.loop.run_until_complete(a.state.supervisor.start_all(a.state.config))
-        until(a, lambda: all(d.is_open for d in devices.values()))
-        try:
-            _checks(a, devices, ports)
-        finally:
-            a.loop.run_until_complete(a.state.sequences.stop_all())
+        with App(config(ports)) as a, \
+                mock.patch.object(serial_io, "open_serial", open_any), \
+                mock.patch.object(serial_link.Backoff, "pause", _fast_pause):
             for d in devices.values():
-                a.loop.run_until_complete(d.close())
+                a.loop.run_until_complete(d.start())
+            a.loop.run_until_complete(a.state.write_config())
+            a.loop.run_until_complete(a.state.supervisor.start_all(a.state.config))
+            try:
+                if not started(a, devices):
+                    assert attempt < 2, "a mapping's port was taken by another program, 3 times"
+                    print("a mapping's port was taken by another program meanwhile: "
+                          "started again on other ports")
+                    continue
+                _checks(a, devices, ports)
+                return
+            finally:
+                a.loop.run_until_complete(a.state.sequences.stop_all())
+                for d in devices.values():
+                    a.loop.run_until_complete(d.close())
 
 
 def _checks(a, devices, ports):
