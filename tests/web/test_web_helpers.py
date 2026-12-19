@@ -368,7 +368,10 @@ def test_route_helpers() -> None:
     try:
         forms._parse_modbus_points(deep, strict=True)
     except ValueError as e:
-        assert "must be a valid JSON array of objects" in str(e)
+        # a parser that gives up on the depth: the JSON is refused as a whole; one that
+        # reads it (newer Pythons' go as deep as the stack): its first point is no object
+        assert ("must be a valid JSON array of objects" in str(e)
+                or "point #1 is not an object" in str(e)), e
     else:
         raise AssertionError("JSON nested too deeply was taken")
     print("route helpers: durations of what is no number, IPv4-mapped addresses, a token "

@@ -18,12 +18,14 @@ Checked here (in-process, files in a temporary data directory):
 
 Run: python3 tests/config/test_config_store_edges.py
 """
+import errno
 import json
 import os
 import shutil
 import sys
 import tempfile
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -266,9 +268,16 @@ def test_small_readers():
     said = []
     assert C.ArchiveSettings.from_dict({"backup_secret": secret}, said).backup_secret == secret
     assert said == [], said
-    # an archive folder whose path can't be resolved: refused, not an exception
-    why = C.archive_folder_refused("/srv/arch\x00ive", ["/srv"], "test")
+    # an archive folder whose path can't be resolved (a loop of symbolic links; on POSIX a
+    # NUL in it, which Windows' realpath leaves as it is): refused, not an exception
+    loop = OSError(getattr(errno, "ELOOP", 40), "Too many levels of symbolic links")
+    with mock.patch.object(C, "archive_folder_key", side_effect=loop):
+        why = C.archive_folder_refused(os.path.join(os.sep, "srv", "loop"),
+                                       [os.path.join(os.sep, "srv")], "test")
     assert why and "is not in the folders archive destinations may use" in why, why
+    if os.name == "posix":
+        why = C.archive_folder_refused("/srv/arch\x00ive", ["/srv"], "test")
+        assert why and "is not in the folders archive destinations may use" in why, why
     # a content rule switched on by a model built in code with text
     rule = C.ContentRule(name="r", pattern="x")
     rule.enabled = "yes"

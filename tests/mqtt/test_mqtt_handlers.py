@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import socket
 import sys
 import types
 
@@ -200,8 +201,18 @@ def test_poll_select_timeout():
         raise AssertionError("a negative timeout was taken")
     except ValueError as e:
         assert str(e) == "timeout must be non-negative" or sys.platform == "win32", e
-    assert PollSelect.select([], [], [], 0) == ([], [], [])
-    print("PollSelect: a negative timeout refused as select() does  OK")
+    # a socket pair (empty lists are refused by Windows' select): writable at once,
+    # readable once the other end sent something
+    a, b = socket.socketpair()
+    try:
+        assert PollSelect.select([a], [a], [], 0) == ([], [a], [])
+        b.sendall(b"x")
+        r, w, x = PollSelect.select([a], [], [], 5)
+        assert (r, w, x) == ([a], [], []), (r, w, x)
+    finally:
+        a.close()
+        b.close()
+    print("PollSelect: a negative timeout refused as select() does; readable / writable  OK")
 
 
 def main():

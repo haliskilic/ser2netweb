@@ -457,7 +457,8 @@ def test_log_file_edges():
     try:
         # no backups kept: Python's own rollover (nothing is moved, the file is reopened)
         base = os.path.join(d, "plain.log")
-        h = state_mod.RetainingFileHandler(base, maxBytes=10, backupCount=0)
+        h = state_mod.RetainingFileHandler(base, maxBytes=10, backupCount=0,
+                                             encoding="utf-8")
         h.emit(logging.LogRecord("t", logging.INFO, "", 0, "x" * 20, None, None))
         h.doRollover()
         assert h.stream is not None and not os.path.exists(base + ".1")
@@ -466,7 +467,8 @@ def test_log_file_edges():
             assert fh.read() == "x" * 20 + "\n"
         # rotating a file that is not there (never written): nothing to move aside
         base = os.path.join(d, "never.log")
-        h = state_mod.RetainingFileHandler(base, maxBytes=10, backupCount=2, delay=True)
+        h = state_mod.RetainingFileHandler(base, maxBytes=10, backupCount=2, delay=True,
+                                           encoding="utf-8")
         h.doRollover()
         assert not os.path.exists(base + ".1") and not os.path.exists(base)
         assert h.first is None and h._failing is False
@@ -478,7 +480,8 @@ def test_log_file_edges():
         with open(base + ".1", "w", encoding="utf-8") as fh:
             fh.write("older\n")
         os.makedirs(os.path.join(base + ".2", "in-the-way"))
-        h = state_mod.RetainingFileHandler(base, maxBytes=10, backupCount=2, delay=True)
+        h = state_mod.RetainingFileHandler(base, maxBytes=10, backupCount=2, delay=True,
+                                           encoding="utf-8")
         h.doRollover()
         h.doRollover()   # (failing again: no second note)
         h.close()
@@ -507,7 +510,7 @@ def test_log_trim_edges():
         old = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 40 * 86400))
         new = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
         lines = [f"{old} old {i}\n" for i in range(40)] + [f"{new} new {i}\n" for i in range(3)]
-        with open(path, "w", encoding="utf-8") as fh:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:  # (LF: byte offsets)
             fh.writelines(lines)
         size = os.path.getsize(path)
         # a size cut that lands right after a line feed keeps from there
@@ -518,7 +521,7 @@ def test_log_trim_edges():
         assert kept and kept.endswith(lines[-1]) and os.path.getsize(path) < size, kept
         assert kept.splitlines()[0].split(" ", 2)[2].startswith(("old", "new")), kept
         # every line too old, none of the last kept: the file is emptied of them
-        with open(path, "w", encoding="utf-8") as fh:
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
             fh.writelines(lines[:40])
         assert state_mod._trim_log_file(path, time.time() - 86400, 10 ** 9) is True
         assert os.path.getsize(path) == 0
