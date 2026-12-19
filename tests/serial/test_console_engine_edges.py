@@ -251,6 +251,32 @@ def test_error_patterns():
         assert s.failure.reason == "error_pattern" and "“ERR2”" in s.failure.detail, s.failure
         await s.close()
 
+        # an error regex with a lookahead whose text comes in the next read: reported as
+        # when it comes in one read
+        for reads in ([b"kernel panic: oops\n"], [b"kernel panic", b": oops\n"],
+                      [b"kernel pan", b"ic", b": oops\n"]):
+            inbox, pool = Inbox(), LocalPool()
+            s = Session(Link(), inbox, errors=[("", r"panic(?=:)")], regex_pool=pool)
+            s.start()
+            for data in reads:         # (each read looked at before the next comes)
+                looked = len(pool.calls)
+                inbox.feed(data)
+                await until(lambda: len(pool.calls) > looked or s.failure is not None)
+            await until(lambda: s.failure is not None)
+            assert s.failure.reason == "error_pattern" and "“panic”" in s.failure.detail, \
+                (reads, s.failure)
+            await s.close()
+        # ... but not one in what came before the session, even with its lookahead after
+        inbox, pool = Inbox(), LocalPool()
+        inbox.feed(b"old panic")
+        s = Session(Link(), inbox, errors=[("", r"panic(?=:)")], regex_pool=pool)
+        s.start()
+        inbox.feed(b": from before\n")
+        await until(lambda: len(pool.calls) >= 2)   # (found, passed over, looked on)
+        await asyncio.sleep(0.02)
+        assert s.failure is None and pool.calls[1][2] == 9, (s.failure, pool.calls)
+        await s.close()
+
         inbox = Inbox()
         inbox.feed(b"Unknown command from before\n")
         s = Session(Link(), inbox, errors=[("Unknown command", "")], regex_pool=LocalPool())
@@ -264,7 +290,8 @@ def test_error_patterns():
         await s.close()
     asyncio.run(main())
     print("error patterns: a slow error regex ends the session (regex); what came before "
-          "the session is not reported, a match after it (also across two reads) is  OK")
+          "the session is not reported, a match after it (also across two reads, also a "
+          "lookahead that needed the next read) is  OK")
 
 
 def test_wait_edges():

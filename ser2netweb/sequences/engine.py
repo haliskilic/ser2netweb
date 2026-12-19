@@ -335,6 +335,7 @@ class Session:
         self.send_mark = inbox.end   # where a verify looks from (the last send)
         self.wait_mark = inbox.end   # where a wait looks from (the last send or match)
         self._err_mark = inbox.end
+        self._err_from = inbox.end   # (what came before the session is not its error)
         self._changed = inbox.subscribe()
         self._watcher: Optional[asyncio.Future] = None
 
@@ -441,9 +442,14 @@ class Session:
                     return literal
             else:
                 found = await self._search(regex, max(base, mark - ERROR_OVERLAP), text, base)
-                while found is not None and found.end <= mark and found.end > found.start:
+                # (a match in what came before the session is passed over; one that ends
+                # before the mark is new all the same: an earlier look would have ended the
+                # session with it, so it needed what came since, a lookahead such as
+                # "panic(?=:)" over "panic" and then ": ...")
+                while found is not None and found.end <= self._err_from \
+                        and found.end > found.start:
                     found = await self._search(regex, found.end, text, base)
-                if found is not None and found.end > mark:
+                if found is not None and (found.end > mark or found.end > found.start):
                     self._err_mark = end
                     return found.text
         self._err_mark = end
