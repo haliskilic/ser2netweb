@@ -52,7 +52,7 @@ from . import records as R
 from .budget import tick
 from .records import Event, FormatError, decode_block
 from .segment import (BLOCK_HEAD_LEN, MANIFEST, SEGMENT_FILE_MAX, ZERO_CHAIN, BlockRef, Footer,
-                      SegHeader, SessionIndex, chain_next, check_block, footer_blocks,
+                      SegHeader, SessionIndex, after_cut, chain_next, check_block, footer_blocks,
                       footer_sessions, inflate, parse_header, parse_manifest, read_footer,
                       read_manifest, resync, scan_blocks, segment_seq, session_index)
 
@@ -1153,9 +1153,11 @@ def _check_segment(data: bytes, prev: bytes, key: str, seq: int, last: bool, fir
     if end != len(data):
         if not last:
             return prev, why or "it has no footer and ends in the middle of a block", False, None
-        if resync(data, 0, end) is not None:   # (whole blocks after it: damage, no tail)
-            return prev, why or f"the block at offset {end} has a wrong length (whole " \
-                "blocks follow it)", False, None
+        if why and resync(data, 0, end) is not None:
+            return prev, why, False, None   # (whole blocks after the damage: no tail)
+        if not why and after_cut(data, blocks, end) is not None:   # (no tail either)
+            return prev, f"the block at offset {end} has a wrong length (whole blocks " \
+                "follow it)", False, None
         tail = (len(data) - end, why or "a block cut off")
     return chain_next(prev, hashlib.sha256(view[:end]).digest()), "", last, tail
 
