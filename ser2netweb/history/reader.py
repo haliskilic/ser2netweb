@@ -1153,8 +1153,9 @@ def _check_segment(data: bytes, prev: bytes, key: str, seq: int, last: bool, fir
     if end != len(data):
         if not last:
             return prev, why or "it has no footer and ends in the middle of a block", False, None
-        if why and resync(data, 0, end) is not None:
-            return prev, why, False, None   # (whole blocks after the damage: no tail)
+        if resync(data, 0, end) is not None:   # (whole blocks after it: damage, no tail)
+            return prev, why or f"the block at offset {end} has a wrong length (whole " \
+                "blocks follow it)", False, None
         tail = (len(data) - end, why or "a block cut off")
     return chain_next(prev, hashlib.sha256(view[:end]).digest()), "", last, tail
 
