@@ -191,6 +191,22 @@ def closed_soon(sock, timeout=TIMEOUT) -> bool:
     return False
 
 
+def quiet_read(sock, quiet=0.5, timeout=TIMEOUT):
+    """What comes until nothing more has for `quiet` seconds (at most `timeout`)."""
+    buf = b""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        sock.settimeout(quiet)
+        try:
+            chunk = sock.recv(65536)
+        except socket.timeout:
+            break
+        if not chunk:
+            break
+        buf += chunk
+    return buf
+
+
 def peer_frames(bench, n, timeout=TIMEOUT):
     assert _wait(lambda: len(bench.peer.frames()) >= n, timeout), bench.peer.frames()
     return bench.peer.frames()
@@ -261,10 +277,27 @@ def test_socketcand_savvycan_quirks():
         s.sendall(b"< open svc-scd-raw >")
         assert s.recv(256) == b"< ok >", "the open ok alone in its read"
         s.sendall(b"< rawmode >")
-        bench.peer.send(0x100, b"\x01")     # a frame right away: it must wait for the ok
-        assert s.recv(256) == b"< ok >", "the rawmode ok alone in its read"
-        buf = read_until(s, lambda b: b.count(b">") >= 1)
-        assert buf.startswith(b"< frame 100 ") and buf.endswith(b" 01 >"), buf
+        # frames right away (they must wait for the ok), and on until one comes: one that
+        # passes the hub before the switch to raw mode is not sent (a single one could be
+        # lost that way on a busy machine)
+        stop = threading.Event()
+
+        def keep_sending() -> None:
+            while not stop.is_set():
+                bench.peer.send(0x100, b"\x01")
+                stop.wait(0.02)
+        sender = threading.Thread(target=keep_sending, daemon=True)
+        sender.start()
+        try:
+            assert s.recv(256) == b"< ok >", "the rawmode ok alone in its read"
+            buf = read_until(s, lambda b: b.count(b">") >= 1)
+        finally:
+            stop.set()
+            sender.join(5)
+        buf += quiet_read(s)   # (the rest of them, still under way)
+        frames = [x + b">" for x in buf.split(b">") if x]
+        assert frames and all(f.startswith(b"< frame 100 ") and f.endswith(b" 01 >")
+                              for f in frames), buf
         # SavvyCAN: a 29-bit id with bit 31 set, an 11-bit id not padded, bytes unpadded
         s.sendall(b"< send 98daf110 3 1 2 ff >< send 7 1 a >< send 7df 0 >")
         frames = peer_frames(bench, 3)
