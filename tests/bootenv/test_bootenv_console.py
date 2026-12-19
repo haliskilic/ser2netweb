@@ -130,6 +130,9 @@ async def failed(aw, reason, contains=""):
     raise AssertionError(f"did not fail ({reason}: {contains})")
 
 
+TICK = time.get_clock_info("monotonic").resolution
+
+
 def notes(con):
     return [e["text"] for e in con.s.transcript.tail(500) if e["kind"] == "note"]
 
@@ -157,7 +160,8 @@ def test_commands():
             sim.start_printing()
             t0 = time.monotonic()
             got = await con.quiet(0.3, 0.5)   # (never quiet: cut at the limit)
-            assert "Writing block" in got and 0.4 <= time.monotonic() - t0 < 2.0, got
+            took = time.monotonic() - t0
+            assert "Writing block" in got and 0.4 - 2 * TICK <= took < 2.0, (took, got)
             sim.printing = False
             assert await con.save_entered() is False   # (no saveenv was sent)
     run(main())
@@ -241,7 +245,11 @@ def test_resets():
         async with console(sim, dtr) as con:
             t0 = time.monotonic()
             await con.reset_board()
-            assert time.monotonic() - t0 >= 0.3 and sim.boots == 1
+            took = time.monotonic() - t0
+            # (asyncio runs a timer up to one clock tick early, and before Python 3.13
+            # Windows' monotonic clock ticks every 15.6 ms: allowed for, twice)
+            assert took >= 0.3 - 2 * TICK, (took, TICK)
+            assert sim.boots == 1, sim.boots
             await con.stop_autoboot()
             await asyncio.sleep(0)
         sim = Board(bootdelay=1)
