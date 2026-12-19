@@ -643,19 +643,124 @@ def test_watcher_survives():
             deadline = time.monotonic() + 20
             while len(calls) < 2 and time.monotonic() < deadline:
                 await asyncio.sleep(0.01)
-                arch.wake()
-            # (the last wake taken and the watcher waiting again before the close: a close
-            # just after a wake never ends on Python < 3.12 - a product bug, reported with
-            # its own repro, not this test's subject)
-            while arch._wake.is_set() and time.monotonic() < deadline:
-                await asyncio.sleep(0.01)
-            await asyncio.sleep(0.05)
+                arch.wake()   # (also right before the close below: it ends all the same)
 
         a.loop.run_until_complete(wait())
         assert len(calls) >= 2 and calls[0] is True, calls
         assert any("the check failed: RuntimeError('boom in the check')" in x for x in a.lines)
         a.loop.run_until_complete(arch.close())
     print("watcher: a check that raises is logged, the next one runs  OK")
+
+
+def test_close_right_after_a_wake():
+    """close() ends when the watcher was woken a moment before (a segment closed, Upload
+    now): on Python 3.10 / 3.11 asyncio.wait_for lost the cancellation then (gh-86296) and
+    close() waited for the watcher for good."""
+    for turns in (0, 1, 2, 3):   # (loop turns between the wake and the close)
+        with App(config()) as a:
+            arch = a.state.archive
+            a.loop.run_until_complete(arch.start())
+
+            async def woken_then_closed():
+                await asyncio.sleep(0.05)   # (the watcher waits for its wake event)
+                arch.wake()
+                for _ in range(turns):
+                    await asyncio.sleep(0)
+                closing = asyncio.ensure_future(arch.close())
+                done, _ = await asyncio.wait({closing}, timeout=10)
+                if not done:   # (so the test ends: cancelled once more, it does)
+                    for t in asyncio.all_tasks():
+                        if t.get_name() == "history-archive":
+                            t.cancel()
+                    await asyncio.wait({closing}, timeout=10)
+                return bool(done)
+
+            assert a.loop.run_until_complete(woken_then_closed()), \
+                f"close() {turns} loop turn(s) after a wake did not end"
+            assert arch._task is None and not arch.started
+    print("close() right after a wake of the watcher ends (no cancellation lost)  OK")
+
+
+def _asyncwait_cases() -> None:
+    from ser2netweb import asyncwait
+
+    async def cases():
+        assert await asyncwait.wait_for(asyncio.sleep(0, "done"), 1) == "done"
+        try:
+            await asyncwait.wait_for(_raise_it(KeyError("k")), 1)
+        except KeyError as e:
+            assert e.args == ("k",)
+        else:
+            raise AssertionError("its exception is raised")
+        started = asyncio.Event()
+        ended = []
+
+        async def slow():
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                ended.append(1)
+
+        t0 = time.monotonic()
+        try:
+            await asyncwait.wait_for(slow(), 0.05)
+        except asyncio.TimeoutError:
+            pass
+        else:
+            raise AssertionError("no timeout")
+        assert ended == [1] and time.monotonic() - t0 < 5, ended   # (cancelled, its end awaited)
+        assert await asyncwait.wait_for(asyncio.sleep(0.01, "late"), None) == "late"
+        # a cancellation of the caller cancels what it waits for, and is raised
+        ended.clear()
+        caller = asyncio.ensure_future(asyncwait.wait_for(slow(), 30))
+        await asyncio.sleep(0.02)
+        caller.cancel()
+        await asyncio.wait({caller}, timeout=5)
+        assert caller.cancelled() and ended == [1], (caller, ended)
+        # the loop of a watcher woken just before it is cancelled: it ends, whatever the
+        # loop turns between the two
+        for turns in range(4):
+            wake = asyncio.Event()
+            rounds = []
+
+            async def watcher():
+                while True:
+                    try:
+                        await asyncwait.wait_for(wake.wait(), 30)
+                    except asyncio.TimeoutError:
+                        pass
+                    wake.clear()
+                    rounds.append(1)
+
+            task = asyncio.ensure_future(watcher())
+            await asyncio.sleep(0.02)
+            wake.set()
+            for _ in range(turns):
+                await asyncio.sleep(0)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=5)
+            assert done and task.cancelled(), f"{turns} turn(s): the watcher went on"
+
+    asyncio.run(cases())
+
+
+async def _raise_it(e: BaseException):
+    raise e
+
+
+def test_asyncwait():
+    from ser2netweb import asyncwait
+
+    _asyncwait_cases()   # (this Python's: asyncio.wait_for itself on 3.12+)
+    fixed = asyncwait._FIXED
+    asyncwait._FIXED = False   # (the one of Python 3.10 / 3.11, here too)
+    try:
+        _asyncwait_cases()
+    finally:
+        asyncwait._FIXED = fixed
+    print("asyncwait.wait_for: result, exception, timeout (cancelled, its end awaited), no "
+          "timeout, a cancellation passed on - never lost after a wake (both ways)  OK")
 
 
 def test_round_failures():
@@ -1076,6 +1181,8 @@ def main():
     test_state_files_damaged()
     test_watcher_decisions()
     test_watcher_survives()
+    test_close_right_after_a_wake()
+    test_asyncwait()
     test_round_failures()
     test_backup_fails_with_lines()
     test_names_and_sidecars()
