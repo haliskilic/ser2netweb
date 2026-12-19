@@ -495,6 +495,12 @@ def _pattern_lines(pattern: str) -> list[str]:
     return out
 
 
+class ProbeUnavailable(Exception):
+    """The edit's test could not run: no process for it could be started, or it never said it
+    was ready. The edit is refused (ops.check_content_rules): its new patterns are not taken
+    untested."""
+
+
 class Prober:
     """An edit's test of its new regular expressions (ops.check_content_rules), in a worker
     process of its own (started for the test and ended after it; it first works WARM_S, so a
@@ -508,7 +514,8 @@ class Prober:
     longest search of each is kept (contentrules.PROBED) for the edit's warning
     (config.content_rule_warnings), only for a pattern tested to the end and not refused: a
     slow verdict is measured anew each time. On one thread of its own (never the event
-    loop's default executor). A worker that can't be started refuses and keeps nothing."""
+    loop's default executor). A worker that can't be started refuses (ProbeUnavailable) and
+    keeps nothing."""
 
     def __init__(self, target: str = _WORKER) -> None:
         self.target = target
@@ -535,7 +542,8 @@ class Prober:
     def slow(self, patterns: list[str],
              budget: Optional[float] = None) -> tuple[dict[str, str], list[str]]:
         """The patterns of `patterns` that are too slow (with the reason), and those it could
-        not test within `budget` (PROBE_S; blocking: probe() runs it off the event loop)."""
+        not test within `budget` (PROBE_S; blocking: probe() runs it off the event loop).
+        Raises ProbeUnavailable when its process could not be started."""
         known = contentrules.PROBED
         budget = PROBE_S if budget is None else budget
         end = time.monotonic() + budget
@@ -566,7 +574,7 @@ class Prober:
                         verdict = self._one(worker, pattern, texts[pattern][i], LIMIT_S, warm)
                         warm = 0.0
                         if verdict is None:
-                            return {}, []
+                            raise ProbeUnavailable(NOT_READY)
                         took, why, stalled = verdict
                         slowest[pattern] = max(slowest[pattern], took)
                         if stalled:
@@ -583,7 +591,7 @@ class Prober:
                             break
                         verdict = self._one(worker, pattern, text, REFUSE_S, 0.0)
                         if verdict is None:
-                            return {}, []
+                            raise ProbeUnavailable(NOT_READY)
                         took, why, _stalled = verdict
                         slowest[pattern] = max(slowest[pattern], took)
                         if not why:

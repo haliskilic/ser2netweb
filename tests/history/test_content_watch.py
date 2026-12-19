@@ -28,6 +28,7 @@ import asyncio
 import contextlib
 import copy
 import importlib.util
+import random
 import sys
 import threading
 import time
@@ -74,6 +75,31 @@ def test_hex_patterns_and_decoder():
     print("hex patterns: leading separators skipped, none at all refused; HexMatcher with no "
           "bytes, with more matches than samples (each once across reads); an unknown "
           "encoding decodes as UTF-8  OK")
+
+
+def test_hex_split_counts():
+    """A hex pattern's count does not depend on where the reads split: also for one that
+    overlaps itself (00 00, AB AB) and with more matches in a read than samples (seeded:
+    random data, splits and sample counts; as data.count() counts the whole at once)."""
+    seed = int(os.environ.get("SER2NETWEB_FUZZ_SEED", "20261219"))
+    r = random.Random(seed)
+    m = HexMatcher(b"\x00\x00")
+    assert sum(m.feed([(data, i)], SAMPLES).total
+               for i, data in enumerate((b"\x00" * 23, b"\x00"))) == 12, "23 + 1 zero bytes"
+    for needle in (b"\x00\x00", b"ABAB", b"AAA", b"ABA", b"\xaa\xbb", b"AB\x00AB"):
+        alphabet = sorted(set(needle)) + [0x7E]
+        for i in range(150):
+            data = bytes(r.choice(alphabet[:-1] if r.random() < 0.8 else alphabet)
+                         for _ in range(r.randint(0, 120)))
+            cuts = sorted(r.sample(range(1, len(data)), min(len(data) - 1, r.randint(0, 6)))) \
+                if len(data) > 1 else []
+            reads = [data[a:b] for a, b in zip([0, *cuts], [*cuts, len(data)])]
+            samples = r.choice([0, 1, 2, SAMPLES])
+            m = HexMatcher(needle)
+            got = sum(m.feed([(chunk, t)], samples).total for t, chunk in enumerate(reads))
+            assert got == data.count(needle), (seed, needle, i, reads, samples, got)
+    print(f"hex counts: the same however the reads split (self-overlapping patterns, more "
+          f"matches than samples), seed {seed}  OK")
 
 
 def warns(pattern: str, why: str | None) -> None:
@@ -629,6 +655,7 @@ def test_write_off():
 def main() -> None:
     t0 = time.monotonic()
     test_hex_patterns_and_decoder()
+    test_hex_split_counts()
     test_regex_warnings()
     test_texts_tap_node_and_calls()
     test_watch_start_and_rules()
