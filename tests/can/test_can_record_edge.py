@@ -468,8 +468,10 @@ def test_trace_files_space_and_failures():
                     pass
                 faults.flush = None
                 assert tf.path == "" and len(tf.files) == 2
-                # a write and a close that both fail: still nothing open afterwards
+                # a write and a close that both fail: still nothing open afterwards (the
+                # file itself closed, not left to the garbage collector)
                 tf.write(frames[3:4])
+                raw = tf._raw
                 faults.write = OSError(errno.EIO, "I/O error")
                 faults.close = OSError(errno.EIO, "I/O error")
                 try:
@@ -478,7 +480,28 @@ def test_trace_files_space_and_failures():
                 except OSError:
                     pass
                 faults.write = faults.close = None
-                assert tf.path == "" and tf._writer is None
+                assert tf.path == "" and tf._writer is None and tf._raw is None
+                assert raw.closed, "the trace file is closed after a failed close"
+                # a close that fails (the trailer, the last flush): the file and its gzip
+                # stream closed all the same, the error raised, its size counted
+                for gz in (False, True):
+                    tf = TraceFiles(d, "bus2", f"close-{gz}", "candump", gz=gz)
+                    tf.write(frames[:2])
+                    raw, gzf, path = tf._raw, tf._gzf, tf.path
+                    faults.close = OSError(errno.EIO, "I/O error")
+                    try:
+                        tf.close()
+                        raise AssertionError("a failed close passed")
+                    except OSError as e:
+                        assert e.errno == errno.EIO
+                    faults.close = None
+                    assert raw.closed and (gzf is None or gzf.closed), gz
+                    assert tf.path == "" and tf._raw is None and tf._gzf is None
+                    assert tf.closed_bytes == os.path.getsize(path) > 0
+                    if not gz:
+                        got = [r.frame.seq for r in read_frames(path)]
+                        assert got == [1, 2], got
+                    tf.close()                    # (nothing open: nothing to do)
                 # a file that can't be opened leaves no empty file behind
                 before = set(os.listdir(d))
                 faults.open = ValueError("no writer for it")
@@ -503,8 +526,8 @@ def test_trace_files_space_and_failures():
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("TraceFiles: the free space every SPACE_CHECK_BYTES (full: closed, readable, a new "
-          "file next), a failed note / flush / write+close closes the file, a failed open "
-          "leaves no file, a deleted file is not counted  OK")
+          "file next), a failed note / flush / write+close / close closes the file (and its "
+          "gzip stream), a failed open leaves no file, a deleted file is not counted  OK")
 
 
 # ---------------------------------------------------------------------------- the specs
