@@ -442,9 +442,16 @@ def test_job_ends_and_forgets():
             job.forget("history cleared")
             assert job.index is None and mgr.memory == 0
             assert await asyncio.wait_for(r.read(), 10) == b""
+            # (end() says "ended" at once, then closes the port and records the end: wait
+            # for that record - how long the port takes to close depends on the Python)
             deadline = time.monotonic() + 10
-            while job.state != "ended":
-                assert time.monotonic() < deadline, job.state
+
+            def ends():
+                return [e for e in state.history.lines[f"m-{A}"].events
+                        if e[0] == "replay-end"]
+
+            while job.state != "ended" or not ends():
+                assert time.monotonic() < deadline, (job.state, ends())
                 await asyncio.sleep(0.01)
             assert job.why == "history cleared"
             job.forget("again")            # (ended: nothing)
@@ -454,8 +461,7 @@ def test_job_ends_and_forgets():
             assert await job._answer(client, None) is None
             assert await job._answer_modbus(client, None) is None
             assert await job._play(client, None) is None   # (a reply job: no source)
-            ends = [e for e in state.history.lines[f"m-{A}"].events if e[0] == "replay-end"]
-            assert len(ends) == 1 and ends[0][2]["why"] == "history cleared", ends
+            assert len(ends()) == 1 and ends()[0][2]["why"] == "history cleared", ends()
             assert ("replay_end", f"alpha (m-{A}): {job.address}, history cleared", "") in \
                 state.audits, state.audits
         run(go())
