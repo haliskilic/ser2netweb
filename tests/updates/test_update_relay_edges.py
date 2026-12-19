@@ -4,12 +4,12 @@ the node and takes a file from it (relay.Peers, against a stand-in cluster on an
 of its own; the two-node tests are in test_update_relay.py).
 
   * relay_dir() takes a release X.Y.Z only; drop() of anything else changes nothing;
-  * kept() leaves out a version whose manifest is a folder or larger than the limit, can't
-    be read, is another version's, or disagrees with SHA256SUMS - and then serves the
-    older version that is right;
+  * kept() leaves out a version whose manifest is a folder (no file descriptor left open
+    by it) or larger than the limit, can't be read, is another version's, or disagrees with
+    SHA256SUMS - and then serves the older version that is right;
   * open_file(): a file that can't be opened, or that changed after it was checked (another
-    size, gone), is not served; chunks() stops at the file's end and
-    closes it;
+    size, gone, a folder in its place: nothing left open), is not served; chunks() stops at
+    the file's end and closes it;
   * keep(): a link in place of the version's folder is replaced by a folder (its target
     untouched); a file that does not fit on the disk (its margin) is said and left out,
     one whose free space can't be read is kept;
@@ -102,6 +102,14 @@ def test_names():
     print("relay_dir: a release X.Y.Z only; drop() of anything else changes nothing  OK")
 
 
+def open_fds():
+    """How many file descriptors this process has open (None where that can't be told)."""
+    for d in ("/proc/self/fd", "/dev/fd"):
+        if os.path.isdir(d):
+            return len(os.listdir(d))
+    return None
+
+
 def test_kept_skips_damage():
     with tempfile.TemporaryDirectory() as tmp:
         data, files, manifest, sums = relayed(tmp)
@@ -130,6 +138,12 @@ def test_kept_skips_damage():
             os.remove(os.path.join(newer, MANIFEST))
             os.makedirs(os.path.join(newer, MANIFEST))
         newest_is(directory)
+        # ... asked again and again (each signed peer's GET /api/cluster/update): no file
+        # descriptor left open by it (before 3.7.2 one per call)
+        before = open_fds()
+        for _ in range(10):
+            assert relay.kept(data).version == MINOR
+        assert before is None or open_fds() == before, (before, open_fds())
 
         def too_large():
             """a manifest larger than the limit"""
@@ -184,6 +198,13 @@ def test_open_file_changed():
             assert relay.open_file(data, MINOR, name) is None, "another size"
             os.remove(path)
             assert relay.open_file(data, MINOR, name) is None, "gone"
+            # a folder in its place: not served, nothing left open (before 3.7.2: an error,
+            # a 500 for the peer, and a file descriptor left open)
+            os.makedirs(path)
+            before = open_fds()
+            assert relay.open_file(data, MINOR, name) is None, "a folder"
+            assert before is None or open_fds() == before, (before, open_fds())
+            os.rmdir(path)
         with open(path, "wb") as fh:
             fh.write(files[name])
         if os.name == "posix" and os.geteuid() != 0:

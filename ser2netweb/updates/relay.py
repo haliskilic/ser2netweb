@@ -158,9 +158,14 @@ def valid_relay(data: Optional[dict[str, Any]], version: str) -> Optional[dict[s
 def _read(path: str, max_bytes: int) -> bytes:
     """A small file whole, not through a link. Raises OSError."""
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
-    with os.fdopen(fd, "rb") as fh:
-        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+    try:   # (checked before fdopen, which refuses a folder: the descriptor is closed then)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(f"{os.path.basename(path)} is not a regular file")
+        fh = os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+    with fh:
         data = fh.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise OSError(f"{os.path.basename(path)} is larger than {max_bytes} bytes")
@@ -250,12 +255,14 @@ def open_file(data_dir: str, version: str, name: str) -> Optional[tuple[BinaryIO
         fd = os.open(os.path.join(relay_dir(data_dir, version), name), flags)
     except OSError:
         return None
-    fh = os.fdopen(fd, "rb")
-    st = os.fstat(fh.fileno())
-    if not stat.S_ISREG(st.st_mode) or st.st_size != size:
-        fh.close()
-        return None
-    return fh, size
+    try:   # (checked before fdopen, which refuses a folder: the descriptor is closed then)
+        st = os.fstat(fd)
+        if stat.S_ISREG(st.st_mode) and st.st_size == size:
+            return os.fdopen(fd, "rb"), size
+    except OSError:
+        pass
+    os.close(fd)
+    return None
 
 
 def chunks(fh: BinaryIO, size: int) -> Iterable[bytes]:
