@@ -1537,7 +1537,12 @@ class HistoryStore:
             return
         self._offsets = (self._offsets + [(last[1], ref, wall - ref)])[-self.OFFSETS_MAX:]
         if not self._paused:
-            self._seal()  # (no block spans the step)
+            try:
+                self._seal()  # (no block spans the step)
+            except Exception as e:
+                # (paused now: the CLOCK record below is held as one said while paused,
+                # and written after the GAP - the step is never noticed again)
+                self._failed(e)
         # (the step happened between ref_from_ns and ref_ns; a control record's ts - mono_ns
         # is offset_before_ns or offset_after_ns: the side of the step it is on)
         self._control(R.CLOCK, {"step_ns": step, "wall_ns": wall, "ref_ns": ref,

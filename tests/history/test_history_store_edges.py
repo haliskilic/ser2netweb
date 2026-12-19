@@ -515,6 +515,46 @@ def test_writes_that_fail():
           "segment, verified  OK")
 
 
+def test_clock_step_while_a_write_fails():
+    """The writer notices a step of the wall clock in the turn whose block can't be written:
+    the store pauses, and the CLOCK record is written once it goes on (after the GAP)."""
+    d = tmpdir()
+    f = os.path.join(d, KEY)
+    with Disk() as disk:
+        clock = Clock()
+        st = mk(f, clock=clock)
+        try:
+            st.from_device(b"before")
+            st.flush().result(10)
+            st.from_device(b"in the block")
+            wait_for(lambda: st._blk_n, what="the record in the block")
+            disk.fail = errno.EIO
+            clock.jump += 5 * 10**9           # (the wall clock steps 5 s)
+            st.event("after the step")
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on")
+        finally:
+            assert st.close(10)
+    try:
+        evs = events(f)
+        kinds = [e.type for e in evs]
+        clocks = [e for e in evs if e.type == R.CLOCK]
+        assert len(clocks) == 1 and abs(clocks[0].attrs["step_ns"] - 5 * 10**9) < 10**8, \
+            [e.attrs for e in clocks]
+        assert kinds.index(R.GAP) < kinds.index(R.CLOCK), kinds
+        assert gaps(f)[-1] == {"why": "write-error", "bytes": len(b"in the block")}, gaps(f)
+        assert [e.attrs["what"] for e in evs if e.type == R.LINE_EVENT] == ["after the step"]
+        with HistoryReader(f) as r:
+            steps = r.clock_steps()
+        assert len(steps) == 1, steps
+        assert verify_path(f)["ok"]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("a step of the wall clock noticed as the block's write fails: its CLOCK record "
+          "written after the GAP once the store goes on  OK")
+
+
 def test_close_and_restart_after_failures():
     d = tmpdir()
     f = os.path.join(d, KEY)
@@ -1178,6 +1218,7 @@ def main() -> None:
     test_a_megabyte_wakes_the_writer()
     test_folder_that_cannot_be_made()
     test_writes_that_fail()
+    test_clock_step_while_a_write_fails()
     test_close_and_restart_after_failures()
     test_manifest_that_cannot_be_written()
     test_start_on_odd_files()
