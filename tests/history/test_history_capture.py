@@ -393,11 +393,19 @@ async def t_port_events() -> None:
         errors = line_events(evs, "port-error")
         shown = [(e.no, e.attrs.get("what"), e.attrs.get("error"), e.attrs.get("lost"))
                  for e in evs if e.type == R.LINE_EVENT]
-        first = [e for e in errors if not e.attrs["lost"]]
-        texts = [e.attrs["error"] for e in first]
         # (not again while the same: a failed open is recorded when its text differs from
-        # the last one recorded; on Windows a missing device's error may alternate, A B A)
-        assert texts and all(a != b for a, b in zip(texts, texts[1:])), shown
+        # the last one recorded since the port was last open; on Windows a missing
+        # device's error may alternate, A B A, and after an open the same one comes again)
+        said, fails = None, 0
+        for e in evs:
+            if e.type != R.LINE_EVENT:
+                continue
+            if e.attrs.get("what") == "port-open":
+                said = None
+            elif e.attrs.get("what") == "port-error" and not e.attrs.get("lost"):
+                assert e.attrs["error"] != said, shown
+                said, fails = e.attrs["error"], fails + 1
+        assert fails, shown
         lost = [e for e in errors if e.attrs["lost"]]
         assert len(lost) == 1, shown
         assert line_events(evs, "port-open") and line_events(evs, "port-close"), evs
