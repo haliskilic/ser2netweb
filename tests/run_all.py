@@ -366,6 +366,7 @@ SERIAL = [
     "can/test_can_history_load.py",    # vcan0 at a high rate: none missing, latency
     "can/test_can_client_package.py",  # the client's vcan bridge tests: frames on vcan0 both ways
     "history/test_history_perf.py",    # 24 bridges' throughput, history off vs on
+    "web/test_ui_layout.py",           # (with Playwright) a CAN burst's frames in the page in time
 ]
 
 # Seconds a file took in CI (Linux, the coverage job, one file at a time): with -j N the
@@ -373,12 +374,11 @@ SERIAL = [
 # listed counts as short (they keep the lists' order). Rough values are enough; correct
 # one that changed much.
 DURATIONS = {
-    "web/test_ui_layout.py": 260,   # (with Playwright, locally; CI's test jobs skip it)
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
-    "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
-    "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
-    "history/test_history_replay.py": 67, "web/test_admin_limits.py": 66,
-    "history/test_content_alerts.py": 57, "history/test_history_nodes.py": 46,
+    "bootenv/test_bootenv_sim2.py": 133, "history/test_content_alerts.py": 88,
+    "bootenv/test_bootenv_resetq2.py": 79, "bootenv/test_bootenv_sim3.py": 73,
+    "history/test_history_bounds.py": 69, "history/test_history_replay.py": 67,
+    "web/test_admin_limits.py": 66, "history/test_history_nodes.py": 46,
     "modbus/test_modbus_pulse_safe.py": 44, "history/test_history_archive.py": 43,
     "can/test_can_record.py": 42, "config/test_backups_import.py": 42,
     "updates/test_update_install.py": 39, "bootenv/test_bootenv_rest.py": 38,
