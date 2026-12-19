@@ -227,6 +227,7 @@ class ReplayJob(Job):
         # progress
         self.total = 0                 # frames per loop (after the filters)
         self.duration_s = 0.0          # of one loop, at speed 1
+        self._partial = False          # stopped while it counted: total, duration unknown
         self.loop = 0
         self.submitted = 0
         self.sent = 0
@@ -490,6 +491,7 @@ class ReplayJob(Job):
             count += 1
             last = offset
             if not count % 4096 and self.stopping():
+                self._partial = True
                 break
         self.skipped = 0            # (counted again while it plays)
         self.total = count
@@ -638,9 +640,10 @@ class ReplayJob(Job):
         with self._cv:
             spec = self.spec
             out = {
-                "file": self.name, "frames": self.total,
-                "duration_s": round(self.total * spec.gap_ms / 1e3 if spec.gap_ms
-                                    else self.duration_s / spec.speed, 6),
+                "file": self.name, "frames": None if self._partial else self.total,
+                "duration_s": None if self._partial else round(
+                    self.total * spec.gap_ms / 1e3 if spec.gap_ms
+                    else self.duration_s / spec.speed, 6),
                 "loop": self.loop, "submitted": self.submitted, "sent": self.sent,
                 "expired": self.expired, "failed": self.failed, "refused": dict(self.refused),
                 "skipped": self.skipped, "late": self.late,

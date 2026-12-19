@@ -24,11 +24,13 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import errno
 import gzip
 import io
 import logging
 import os
 import random
+import shutil
 import struct
 import sys
 import tempfile
@@ -562,8 +564,32 @@ def test_blf_writer():
         log.level = level
     got, reader = _read(out.getvalue(), "blf")
     assert [f.can_id for _, f in got] == [f.can_id for f in frames] and reader.skipped == 0
+    # its last container or header can't be written (a full disk): the error is raised and
+    # the file python-can opened is closed all the same; a file object stays the caller's
+    tmp = tempfile.mkdtemp(prefix="can-formats-edge-")
+    try:
+        def full(*_a, **_kw):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        for target in (os.path.join(tmp, "full.blf"), io.BytesIO()):
+            w = F.open_writer("blf", target)
+            w.write(frames, "can0")
+            w._blf._flush = full
+            try:
+                w.close()
+                raise AssertionError("a failed close passed")
+            except OSError as e:
+                assert e.errno == errno.ENOSPC
+            assert w.closed
+            if isinstance(target, str):
+                assert w._blf.file.closed, "the BLF file is closed after a failed close"
+                os.remove(target)                 # (Windows: only a closed file goes)
+            else:
+                assert not target.closed, "the caller's file stays open"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     print("BLF writer: no header before the first frame, no comments, counts, size, closed "
-          "twice, write after close; a target without a size still gets the frames  OK")
+          "twice, write after close; a target without a size still gets the frames; a "
+          "failed close closes its file  OK")
 
 
 # ------------------------------------------------------------------ fuzz: round trips

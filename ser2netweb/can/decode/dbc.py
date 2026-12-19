@@ -356,13 +356,14 @@ def to_raw(sig: SignalDef, value: Any) -> int | float:
         raise EncodeError(f"signal {sig.name}: a number or a value name is needed, not {value!r}")
     s, o = sig.scale, sig.offset
     if sig.is_float:
-        raw = value if s == 1 and o == 0 else (value - o) / s
-        if sig.length == 32:
-            try:   # (a value past a 32-bit float's range can't be put in the frame)
-                struct.pack("<f", raw)
-            except OverflowError:
-                raise EncodeError(f"signal {sig.name}: {value!r} does not fit in a 32-bit "
-                                  "float") from None
+        # (a value past the float's range, or an integer past any float's, can't be put in
+        # the frame)
+        try:
+            raw = value if s == 1 and o == 0 else (value - o) / s
+            struct.pack("<f" if sig.length == 32 else "<d", float(raw))
+        except OverflowError:
+            raise EncodeError(f"signal {sig.name}: {short_number(value)} does not fit in a "
+                              f"{sig.length}-bit float") from None
         return raw
     try:
         if s == 1 and o == 0:
@@ -373,7 +374,16 @@ def to_raw(sig: SignalDef, value: Any) -> int | float:
             return round(q if rem == 0 else r / int(s))
         return round((value - o) / s)
     except (OverflowError, ValueError):   # (infinite or NaN: no whole raw value)
-        raise EncodeError(f"signal {sig.name}: {value!r} gives no finite raw value") from None
+        raise EncodeError(f"signal {sig.name}: {short_number(value)} gives no finite raw "
+                          "value") from None
+
+
+def short_number(value: Any) -> str:
+    """A value for a message (its repr; a huge integer from JSON cut short)."""
+    text = repr(value)
+    if isinstance(value, int) and len(text) > 32:
+        return f"{text[:24]}... ({len(text.lstrip('-'))} digits)"
+    return text
 
 
 # --------------------------------------------------------------------------- decode
