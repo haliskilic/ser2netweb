@@ -128,7 +128,18 @@ class BlfWriter(Writer):
             self.size = int(self._blf.file_size())
         except (OSError, ValueError):
             pass
-        self._blf.stop()
+        try:
+            self._blf.stop()
+        except BaseException:
+            # (its last container or the header could not be written: the file is let go
+            # all the same, not left open until the garbage collector gets to it)
+            f = getattr(self._blf, "file", None)
+            if f is not None:
+                try:
+                    f.close()
+                except Exception:
+                    pass
+            raise
 
 
 class _Stop(Exception):

@@ -35,6 +35,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import gzip
+import io
 import itertools
 import logging
 import os
@@ -47,6 +49,8 @@ import types
 from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+from tests._optional import need
 
 from ser2netweb import storage
 from ser2netweb.can import record as rec
@@ -513,6 +517,24 @@ def test_trace_files_space_and_failures():
                     pass
                 faults.open = None
                 assert set(os.listdir(d)) == before and tf.files == [], os.listdir(d)
+        # BLF (python-can writes the file): its last container or header can't be written,
+        # the file is closed all the same
+        if need("can", what="a BLF trace file whose close fails (python-can)"):
+            tf = TraceFiles(d, "bus5", "blf", "blf")
+            tf.write(frames[:3])
+            blf, path = tf._writer._blf, tf.path
+
+            def full(*_a, **_kw):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            blf._flush = full
+            try:
+                tf.close()
+                raise AssertionError("a failed close passed")
+            except OSError as e:
+                assert e.errno == errno.ENOSPC
+            assert blf.file.closed, "the BLF file is closed after a failed close"
+            assert tf.path == "" and tf.closed_bytes > 0
+            os.remove(path)                       # (Windows: only a closed file goes)
         # a file deleted while it is written (POSIX: Windows keeps an open file): its size
         # is not counted, nothing fails
         if os.name != "nt":
@@ -761,11 +783,42 @@ def test_ring_search_and_export():
         r = export_ring(RingStub(_ring(3, start=5)), path, "candump", after_seq=1,
                         python_can=True)
         assert r["missing"] == 3 and not [ln for ln in _lines(path) if ln.startswith("#")]
+        # the writer's close fails (its trailer, a full disk): the error is raised, the file
+        # it opened and the gzip stream are closed all the same
+        opened = []
+
+        def tracking_open(*a, **kw):
+            f = open(*a, **kw)
+            opened.append(f)
+            return f
+        faults = Faults()
+        faults.close = OSError(errno.ENOSPC, "No space left on device")
+        rec.open = tracking_open
+        try:
+            with faulty_writers(faults):
+                for gz in (False, True):
+                    try:
+                        export_ring(RingStub(ring), os.path.join(d, f"full{gz}.log"),
+                                    "candump", gz=gz)
+                        raise AssertionError("a failed close passed")
+                    except OSError as e:
+                        assert e.errno == errno.ENOSPC
+                    assert opened and opened[-1].closed, f"gzip={gz}: the file is left open"
+                # a file of the caller's: left open, the gzip stream in it finished
+                out = io.BytesIO()
+                try:
+                    export_ring(RingStub(ring), out, "candump", gz=True)
+                    raise AssertionError("a failed close passed")
+                except OSError:
+                    pass
+                assert not out.closed and gzip.decompress(out.getvalue()).count(b"\n") == 6
+        finally:
+            del rec.open
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("ring: seq_at_time on an empty and a moving ring, ring_frames a second past "
           "end_ns; export_ring: python-can's dialects, cancel, nothing kept, the notes of "
-          "frames that left the ring  OK")
+          "frames that left the ring, a failed close closes its file and gzip stream  OK")
 
 
 def test_blf_without_python_can():

@@ -314,26 +314,8 @@ class TraceFiles:
         w, self._writer = self._writer, None
         if w is None:
             return
-        gzf, raw = self._gzf, self._raw
         try:
-            try:
-                w.close()
-            except BaseException:
-                # (the trailer or the last flush failed: the file is let go all the same,
-                # not left open until the garbage collector gets to it)
-                for f in (gzf, raw):
-                    if f is not None:
-                        try:
-                            f.close()
-                        except Exception:
-                            pass
-                raise
-            try:
-                if gzf is not None:
-                    gzf.close()
-            finally:
-                if raw is not None:
-                    raw.close()
+            _close_files(w, self._gzf, self._raw)
         finally:
             self._gzf = self._raw = None
             self._count_closed()
@@ -398,6 +380,28 @@ class TraceFiles:
             self.close()      # (it lets the file go also when it fails)
         except Exception:
             pass
+
+
+def _close_files(w: Writer, gzf: Any, raw: Any) -> None:
+    """Closes a writer, then its gzip stream and file. When the writer's close fails (its
+    trailer, the last flush: an I/O error, a full disk), they are closed all the same, not
+    left open until the garbage collector gets to them, and its error is raised."""
+    try:
+        w.close()
+    except BaseException:
+        for f in (gzf, raw):
+            if f is not None:
+                try:
+                    f.close()
+                except Exception:
+                    pass
+        raise
+    try:
+        if gzf is not None:
+            gzf.close()
+    finally:
+        if raw is not None:
+            raw.close()
 
 
 # ---------------------------------------------------------------------------- what to take
@@ -839,11 +843,7 @@ def export_ring(hub: Any, out: Any, fmt: str, *, start_ns: int = 0, end_ns: int 
             writer.note(f"ser2netweb: {missing[0]} frame(s) left the ring before they were "
                         "exported")
     finally:
-        writer.close()
-        if gzf is not None:
-            gzf.close()
-        if raw is not None:
-            raw.close()
+        _close_files(writer, gzf, raw)
     result["missing"] = missing[0]
     return result
 
