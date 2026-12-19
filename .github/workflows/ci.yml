@@ -407,11 +407,11 @@ jobs:
       # Last, so the report above is uploaded also when it fails. The line coverage
       # (statements run of all statements, from coverage json; the branches don't count
       # here). Measured on Linux only (the Windows-only modules count as missed); set with
-      # headroom below the 91.0% a full run measured. Raise it by hand after pull requests
+      # headroom below the 98.8% a full run measured. Raise it by hand after pull requests
       # that add tests. Not in pyproject.toml, so a local run without socat or the
       # blackhole tests doesn't fail.
       - name: Coverage floor
-        run: python tests/coverage_run.py --totals --fail-under 87
+        run: python tests/coverage_run.py --totals --fail-under 95
 
   # The systemd unit as it ships, on a real systemd (the runner's PID 1): a fresh
   # /opt/ser2netweb from git archive, the sandbox seen from inside, data through a mapping,
