@@ -2,8 +2,9 @@
 and the warning that says so, and seeded random damage to real files.
 
 Checks (ser2netweb/ser2net_import.py):
-  * accepters: a service name as the port (as getservbyname reads it), a family without
-    a port, extra listen addresses, ssl over UDP (held disabled);
+  * accepters: a service name as the port (as getservbyname reads it), a NUL in it (no
+    service name: skipped, not a crash), a family without a port, extra listen addresses,
+    ssl over UDP (held disabled);
   * connectors: no device, a layer that is not imported, a true/false option with
     another value, rdonly; gensio strings split at the commas outside quotes, (...) and
     escapes;
@@ -92,6 +93,19 @@ def test_accepters():
     for port in ("nosuch-service-xyz", "ü", "0", "65536"):
         maps, warns, _p = parse(conn(f"tcp,{port}"))
         assert not maps and has(warns, "c: skipped: listen port", f"'{port}'"), (port, warns)
+    # a NUL in the port (a YAML escape, or the byte itself in ser2net.conf): no service
+    # name, skipped with the reason (getservbyname raised ValueError: the import answered
+    # 500 instead of saying why)
+    maps, warns, _p = parse(conn('"tcp,a\\0b"'))
+    assert not maps and has(warns, "c: skipped: listen port"), warns
+    maps, warns = parse_ser2net_config("2000\x00:raw:0:/dev/ttyS0:\n", "ser2net.conf")
+    assert not maps and any("is not a port number" in w for w in warns), warns
+    for text, name in ((conn('"tcp,a\\0b"'), "ser2net.yaml"),
+                       ("2000\x00:raw:0:/dev/ttyS0:\n", "ser2net.conf")):
+        try:
+            parse_mappings_file(text.encode("utf-8"), name)
+        except ConfigError as e:  # (nothing to import: said so)
+            assert str(e), name
     maps, warns, _p = parse(conn("tcp,ipv4"))
     assert not maps and has(warns, "c: skipped: the accepter has no port")
     maps, warns, _p = parse(conn("tcp,127.0.0.1,4001,::1,4002"))
@@ -384,12 +398,11 @@ rotators:
                    "127.0.0.1,2001:telnet:0:usb:115200 EVEN RTSCTS remctl max-connections=2 \\",
                    "    tb=t1 hexdump", "udp,2002:raw:30:/dev/ttyS2:remaddr=10.0.0.1,7000",
                    "ROTATOR:3000:2000 127.0.0.1,2001", ""])]
-# (no NUL characters among them)
 TOKENS = ["\n", ":", ",", "&", "*", "'", '"', "[", "]", "{", "}", "#", "-", "|", ">", "\\",
           "(", ")", "=", ";", "!", "%", "\t", " ", "  ", "65536", "0", "-1", "ipv6", "ssl,",
           "udp,", "telnet(rfc2217),", "remaddr=", "*(one)", "=(two)", "\\d", "\\p", "\\o",
           "\\Y", "\\x80", "é", "\ufeff", "\r", "---\n", "connection: &z\n", "DEFAULT:",
-          "options:\n  ", "x" * 300]
+          "options:\n  ", "x" * 300, "\x00"]
 
 
 SEEDS = 500

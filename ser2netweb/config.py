@@ -6538,6 +6538,11 @@ class ConfigStore:
         else:
             text, seen = self.read_current()
             doc = json.loads(text)
+            if not isinstance(doc, dict):
+                # ([], null, 0, false, a list of pairs: from_dict would take them for an
+                # empty configuration, and a start would save that over the file; a reload
+                # refuses them alike)
+                raise ValueError("not a JSON object")
             filled = fill_missing_ids(doc)
             config = AppConfig.from_dict(doc)
             config.ids_created = config.ids_created or filled

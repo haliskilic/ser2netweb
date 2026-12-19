@@ -1351,6 +1351,11 @@ class ClusterDiscovery:
                 except Exception as e:  # cut off, timed out
                     raise OSError(f"the answer could not be read: {e}") from None
                 if not chunk:
+                    # (a connection closed before the Content-Length announced: http.client
+                    # ends the body there without an error)
+                    if resp.length:
+                        raise OSError(f"the answer was cut off after {got} bytes, "
+                                      f"{resp.length} more announced")
                     return 200
                 got += len(chunk)
                 if got > limit:

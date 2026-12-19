@@ -7,6 +7,8 @@ Checks:
     several documents) written as YAML here and read back give what was written;
   * quoted keys, "- key: value" and "- - a" items, a list at its key's indentation, a
     value on the line below its key, an empty value, anchors and tags before a value;
+  * '' inside a single-quoted string in a flow collection, a quoted string with an escaped
+    quote before ': ' (a string, no key), quoted keys with escapes;
   * double-quoted escapes YAML does not have are kept for ser2net (\\p, \\d), and an escaped
     line break joins the lines directly;
   * broken YAML is refused with the line and what is wrong: indentation, text after a
@@ -156,8 +158,8 @@ def scalar(r, s, indent, flow=False):
     if flow:
         if plain_ok(s, True) and r.random() < 0.5:
             return s
-        if "'" not in s and not any(c in s for c in CONTROL) and r.random() < 0.5:
-            return "'" + s + "'"   # (not generated: '' inside a flow collection)
+        if not any(c in s for c in CONTROL) and r.random() < 0.5:
+            return "'" + s.replace("'", "''") + "'"
         return '"' + "".join(DQ_OUT.get(c, c) for c in s) + '"'
     choices = ["dq", "sq", "block"] + (["plain", "plain"] if plain_ok(s) else [])
     style = r.choice(choices)
@@ -348,6 +350,28 @@ def test_quoted_scalars():
           "escaped line break, '' in single quotes  OK")
 
 
+def test_quotes_in_flows_and_keys():
+    """'' in a single-quoted string inside a flow collection is a quote, not the string's
+    end (a ] or a ' #' after it ended the flow early: refused); a quoted string with an
+    escaped quote and ': ' in it is a string, not a key; a quoted key reads as a quoted
+    value does."""
+    assert read("x: ['it''s ]']\n") == [[("x", ["it's ]"])]]
+    assert read("x: {banner: 'Port''s #1'}\ny: 1\n") == \
+        [[("x", [("banner", "Port's #1")]), ("y", "1")]]
+    assert read("x: ['a''', '''b', '']\n") == [[("x", ["a'", "'b", ""])]]
+    assert read("x: [\n  'one''s',\n  'two'\n]\n") == [[("x", ["one's", "two"])]]
+    assert read('x:\n- "say \\": hi"\n') == [[("x", ['say ": hi'])]]
+    assert read("- 'it''s: here'\n") == [["it's: here"]]
+    assert read('"a\\"b": 1\n\'it\'\'s\': 2\n"t\\tab": 3\n') == \
+        [[('a"b', "1"), ("it's", "2"), ("t\tab", "3")]]
+    maps, _w = parse_ser2net_config(
+        "connection: &c\n  accepter: tcp,2000\n  connector: serialdev,/dev/ttyS0\n"
+        "  options: {banner: 'Port''s #1'}\n", "ser2net.yaml")
+    assert maps[0]["options"]["banner"] == "Port's #1", maps
+    print("quotes: '' inside a flow, an escaped quote before ': ' in a string, quoted keys "
+          "read as quoted values  OK")
+
+
 def test_broken():
     assert "line 2" in refused("  a: 1\nb: 2\n", "unexpected indentation")
     assert "line 3" in refused("- a: 1\n  b: 2\n  - c\n", "unexpected indentation")
@@ -360,7 +384,7 @@ def test_broken():
     refused("a: [*nope]\n", "unknown alias *nope")
     refused("a: [[x] y]\n", "expected ',' or ']'")
     refused("a: {b: [x] c}\n", "expected ',' or '}'")
-    refused("a: [ x, 'y''z ]\n", "unterminated quoted string")  # genuinely unterminated
+    refused("a: [ x, 'y''z ]\n", "line 2", "unterminated")  # ('' is a quote: never closed)
     refused('a: "never closed\n  b: c\n', "unterminated quoted string")
     refused("a: [x,\n  y\n", "unterminated [...] or {...}")
     print("broken YAML: indentation, text after a quoted string or a bracket, block "
@@ -393,6 +417,7 @@ def test_through_parse_ser2net():
 def main():
     test_structures()
     test_quoted_scalars()
+    test_quotes_in_flows_and_keys()
     test_broken()
     test_through_parse_ser2net()
     test_round_trips()
