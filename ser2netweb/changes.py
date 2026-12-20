@@ -53,6 +53,14 @@ secret_field) is never shown: REDACTED when it is set, "" when not. Who sees wha
 settings are what a viewer token's GET of them answers, secrets masked); the other
 settings sections - accounts, tokens, sign-in, the cluster, notifications, updates - only
 for admins, as only they see and change them (the others get their number, ``hidden``).
+A mapping's bootloader (its board and default environment: bootenv/versions.py, 3.9.0)
+is part of the mapping ("bootloader.type", "bootloader.options.prompt",
+"bootloader.credentials" as one masked value, "bootloader.default.profile", ...; one added
+or removed: what differs from none); the settings section "bootenv" keeps the profiles
+and the reset queue. Operators and admins see it (as its settings); a viewer nothing of it:
+not its fields, and not a mapping as changed when only its bootloader changed
+(Summary.bootloader_only). A version written before 3.8.0 is read with the boards its
+upgrade made (read_config: config.migrate_boards), so they are no difference.
 
 **Restore.** ``await restore(state, version, kind, item_id, ip=, user=, api=)`` puts one
 mapping or CAN bus back as a backup has it. It is an edit like any other: live (the next
@@ -66,7 +74,9 @@ way: accounts, tokens and secrets - an item keeps the current item's secrets (li
 the default's) where the version uses the same endpoint (secret_plan; else they stay empty,
 and Restored.secrets_missing names them and why); whether it runs and a timed capture's
 end stay as they are live. A CAN bus's database files no longer stored are left out (Restored.databases_left).
-Who may: operators a mapping, admins a CAN bus (as their edits).
+Who may: operators a mapping, admins a CAN bus (as their edits). An admin's restore of a
+mapping puts its bootloader back too (bootversions.plan: written to config.json at once in
+the same edit, never its secrets; Restored.bootloader); an operator's leaves it, and says so.
 """
 from __future__ import annotations
 
@@ -91,9 +101,11 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Optional
 
 from . import clock, live, workerproc
+from .bootenv import board as boardmod
+from .bootenv import versions as bootversions
 from .config import (
     REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, fill_missing_ids,
-    valid_mapping_id,
+    migrate_boards, valid_mapping_id,
 )
 from .i18n import _
 
@@ -107,6 +119,9 @@ MAPPING, CAN_BUS = live.MAPPING, live.CAN_BUS
 ADDED, REMOVED, CHANGED = live.ADDED, live.REMOVED, live.CHANGED
 # the top-level plain values of config.json, as one settings section
 GENERAL = "general"
+# the bootloader's section: its profiles and reset queue (the mappings' boards and default
+# environments are the mappings': bootenv/versions.py)
+BOOTENV = "bootenv"
 # the settings sections every role sees (the rest: admins only)
 OPEN_SECTIONS = frozenset({"pools"})
 # an audit record belongs to a backup saved this long after it, or before it (the record of
@@ -244,15 +259,57 @@ def secret_field(name: str) -> bool:
             or any(w in _SECRET_WORDS for w in n.split("_")))
 
 
+def by_name(path: str, name: str) -> bool:
+    """Whether the setting at `path` holds a secret, as its name says (secret_field)."""
+    return secret_field(name)
+
+
+# the autoboot stop key of a board ("space", "enter", ...) and of a profile: no secret
+_STOP_KEY = ".options.autoboot.key"
+
+
+def bootloader_secret(path: str, name: str) -> bool:
+    """Whether a setting of a bootloader (a mapping's board and default environment, the
+    profiles) holds a secret: secret_field's, but the autoboot stop key
+    ("bootloader.options.autoboot.key", a profile's "bootenv.profiles.<name>.options.
+    autoboot.key") is none; any other setting named "key" (a variable, a value) is one."""
+    if name == "key" and path.endswith(_STOP_KEY) and \
+            path.startswith((bootversions.PATH + ".", BOOTENV + ".profiles.")):
+        return False
+    return secret_field(name)
+
+
 def section_visible(section: str, role: str) -> bool:
     """Whether `role` sees the differences of a settings section (see the module doc)."""
     return section in OPEN_SECTIONS or ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"]
 
 
+def bootloader_visible(role: str) -> bool:
+    """Whether `role` sees a mapping's bootloader in the differences (operators and
+    admins, as its settings: viewers see nothing of it)."""
+    return ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]
+
+
+def _is_set(value: Any) -> bool:
+    """A secret's value is set: text, or an object (credentials) with any of its own."""
+    if isinstance(value, dict):
+        return any(_is_set(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_is_set(v) for v in value)
+    return bool(value)
+
+
+def _hidden(value: Any) -> Any:
+    """A secret's value as a difference shows it: REDACTED when set, "" when not."""
+    if value is MISSING:
+        return value
+    return REDACTED if _is_set(value) else ""
+
+
 def _masked(name: str, value: Any) -> Any:
     if value is MISSING or not secret_field(name):
         return value
-    return REDACTED if value else ""
+    return _hidden(value)
 
 
 # ------------------------------------------------------------------ what a version holds
@@ -279,16 +336,105 @@ def full(cfg: AppConfig) -> dict[str, Any]:
     return d
 
 
-def normalized(doc: Any, text: Optional[str] = None) -> dict[str, Any]:
+# the mappings whose bootloader was used before a time, by (data folder, time): worked out
+# once each (used_before), so a version reads the same however often it is read
+_USED: OrderedDict[tuple[str, Optional[float]], frozenset[str]] = OrderedDict()
+_USED_LOCK = threading.Lock()
+USED_KEPT = 4
+
+
+def used_before(data_dir: str, cutoff: Optional[float]) -> frozenset[str]:
+    """The mappings whose bootloader was used before `cutoff` (upgrade_cutoff; None:
+    whenever), by what it left in `data_dir` (bootenv/board.used_before), worked out once
+    per data folder and time in this process: a snapshot or job made later changes nothing
+    of it. Blocking."""
+    key = (os.path.abspath(data_dir), cutoff)
+    with _USED_LOCK:
+        if key in _USED:
+            _USED.move_to_end(key)
+            return _USED[key]
+    found = frozenset(boardmod.used_before(data_dir, cutoff))
+    with _USED_LOCK:
+        _USED[key] = found
+        while len(_USED) > USED_KEPT:
+            _USED.popitem(last=False)
+    return found
+
+
+# per backups folder: (the backups' names, upgrade_cutoff of them)
+_CUTOFFS: dict[str, tuple[tuple[str, ...], Optional[float]]] = {}
+_WRITTEN_BY_HEAD = 4096
+
+
+def _written_by(path: str) -> Optional[str]:
+    """The release that wrote a backup, from its first bytes (None: it says none)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(_WRITTEN_BY_HEAD)
+    except OSError:
+        return None
+    m = _WRITTEN_BY.search(head)
+    return m.group(1).decode("utf-8", "replace") if m else None
+
+
+def upgrade_cutoff(store: Any, infos: Optional[list[dict[str, Any]]] = None
+                   ) -> Optional[float]:
+    """When ser2netweb 3.8.0 or later first wrote this configuration: the time the oldest
+    backup it wrote is named for; None when none did (then "now": every trace counts). A
+    version written before 3.8.0 gets its boards as its upgrade gave them: by the use of
+    the bootloader from before then only (read_config), not by snapshots and jobs made, or
+    an admin's use, after it. From the backups' first bytes, oldest first (`infos`:
+    version_infos's, read already), kept while the backups are the same. Blocking."""
+    folder = store.backup_dir
+    if infos is not None:
+        names = tuple(i["name"] for i in infos)
+        written: Optional[dict[str, Any]] = {i["name"]: i.get("written_by") for i in infos}
+    else:
+        names = tuple(store.backup_names())
+        known = _CUTOFFS.get(folder)
+        if known is not None and known[0] == names:
+            return known[1]
+        written = None
+    out = None
+    for name in reversed(names):   # (newest first: the oldest first)
+        writer = written.get(name) if written is not None \
+            else _written_by(os.path.join(folder, name))
+        if isinstance(writer, str) and not boardmod.due(writer):
+            out = backup_epoch(name)
+            break
+    _CUTOFFS[folder] = (names, out)
+    return out
+
+
+def read_config(doc: dict[str, Any], data_dir: str = "",
+                cutoff: Optional[float] = None) -> AppConfig:
+    """A version's configuration as this release reads it (AppConfig.from_dict), its
+    mappings' boards too: one written before 3.8.0 gets those config.migrate_boards gives
+    it, as its upgrade did (from the profiles' legacy settings; U-Boot where the mapping's
+    bootloader was used before `cutoff`, the upgrade: used_before, by what it left in
+    `data_dir`), so they are no difference. Reads only: no audit, nothing written. Raises
+    what from_dict raises."""
+    cfg = AppConfig.from_dict(doc)
+    writer = doc.get("written_by")
+    if boardmod.due(writer):
+        used = set(used_before(data_dir, cutoff)) if data_dir else set()
+        migrate_boards(cfg, writer, data_dir, used=used)
+    return cfg
+
+
+def normalized(doc: Any, text: Optional[str] = None, data_dir: str = "",
+               cutoff: Optional[float] = None) -> dict[str, Any]:
     """A backup's JSON (`doc`, read from `text`) as this version reads it
-    (full(AppConfig.from_dict(doc))). A mapping or CAN bus without an id gets the one every
+    (full(read_config(doc))). A mapping or CAN bus without an id gets the one every
     reading of it gives it (config.fill_missing_ids: derived from itself, as the start and a
-    reload do). Raises UnreadableVersion for anything else than a configuration."""
+    reload do); the boards of one written before 3.8.0 are what its upgrade made (data_dir:
+    the data folder, cutoff: the upgrade's time, read_config). Raises UnreadableVersion for
+    anything else than a configuration."""
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
     fill_missing_ids(doc)
     try:
-        cfg = AppConfig.from_dict(doc)
+        cfg = read_config(doc, data_dir, cutoff)
         return full(cfg)
     except (ConfigError, ValueError, TypeError, AttributeError, RecursionError) as e:
         raise UnreadableVersion(str(e) or type(e).__name__) from None
@@ -319,13 +465,14 @@ def _load(state: AppState, name: str) -> dict[str, Any]:
     """A backup, normalized (the last PARSED_KEPT are kept, by file: a backup is written
     once). Blocking."""
     path = os.path.join(state.store.backup_dir, name)
-    key = (path, _stamp(path))
+    cutoff = upgrade_cutoff(state.store)
+    key = (path, _stamp(path), cutoff)
     with _PARSED_LOCK:
         if key in _PARSED:
             _PARSED.move_to_end(key)
             return _PARSED[key]
     text, doc = _read_backup(state, name)
-    out = normalized(doc, text)
+    out = normalized(doc, text, state.data_dir, cutoff)
     with _PARSED_LOCK:
         _PARSED[key] = out
         while len(_PARSED) > PARSED_KEPT:
@@ -447,23 +594,25 @@ def _objects(value: Any) -> Optional[list[dict]]:
     return None
 
 
-def _walk(old: Any, new: Any, path: str, name: str, out: list[Field]) -> None:
+def _walk(old: Any, new: Any, path: str, name: str, out: list[Field],
+          secret: Callable[[str, str], bool] = by_name) -> None:
     """Append to `out` every setting in which `new` differs from `old` (either can be
     MISSING), in the order of the settings. An object is compared key by key (a USB
     identity, "match", as one value, as the forms show it); a list of objects item by
-    item, matched by _list_key; anything else as one value. A secret, whatever its value is
-    (an object of credentials too), as one masked value."""
+    item, matched by _list_key; anything else as one value. A secret (`secret` says by
+    its path and name), whatever its value is (an object of credentials too: set when any
+    of its own is), as one masked value."""
     if old == new:
         return
-    if name and secret_field(name):
-        out.append(Field(path, _masked(name, old), _masked(name, new), True))
+    if name and secret(path, name):
+        out.append(Field(path, _hidden(old), _hidden(new), True))
         return
     if (isinstance(old, dict) or old is MISSING) and (isinstance(new, dict) or new is MISSING) \
             and name != "match":
         a = old if isinstance(old, dict) else {}
         b = new if isinstance(new, dict) else {}
         for key in [*a, *(k for k in b if k not in a)]:
-            _walk(a.get(key, MISSING), b.get(key, MISSING), _join(path, key), key, out)
+            _walk(a.get(key, MISSING), b.get(key, MISSING), _join(path, key), key, out, secret)
         return
     a_list, b_list = _objects(old), _objects(new)
     if a_list is not None and b_list is not None and (a_list or b_list):
@@ -471,21 +620,61 @@ def _walk(old: Any, new: Any, path: str, name: str, out: list[Field]) -> None:
         if key is None:
             for i in range(max(len(a_list), len(b_list))):
                 _walk(a_list[i] if i < len(a_list) else MISSING,
-                      b_list[i] if i < len(b_list) else MISSING, f"{path}[{i}]", name, out)
+                      b_list[i] if i < len(b_list) else MISSING, f"{path}[{i}]", name, out,
+                      secret)
             return
         a_by = {x[key]: x for x in a_list}
         b_by = {x[key]: x for x in b_list}
         for k in [*b_by, *(k for k in a_by if k not in b_by)]:
-            _walk(a_by.get(k, MISSING), b_by.get(k, MISSING), f"{path}[{k}]", name, out)
+            _walk(a_by.get(k, MISSING), b_by.get(k, MISSING), f"{path}[{k}]", name, out, secret)
         return
     out.append(Field(path, old, new))
 
 
-def fields(old: Any, new: Any, path: str = "") -> list[Field]:
-    """The settings in which `new` differs from `old` (_walk)."""
+def fields(old: Any, new: Any, path: str = "",
+           secret: Callable[[str, str], bool] = by_name) -> list[Field]:
+    """The settings in which `new` differs from `old` (_walk; `secret`: which settings, by
+    path and name, hold a secret)."""
     out: list[Field] = []
-    _walk(old, new, path, path.rpartition(".")[2], out)
+    _walk(old, new, path, path.rpartition(".")[2], out, secret)
     return out
+
+
+def is_bootloader(path: str) -> bool:
+    """Whether a mapping's setting in a difference is its bootloader's
+    (bootenv/versions.py)."""
+    return path == bootversions.PATH or path.startswith(bootversions.PATH + ".")
+
+
+_NONE_BOOT: list[dict[str, Any]] = []
+
+
+def _no_bootloader() -> dict[str, Any]:
+    """bootversions.none(), made once (only read)."""
+    if not _NONE_BOOT:
+        _NONE_BOOT.append(bootversions.none())
+    return _NONE_BOOT[0]
+
+
+def _bootloader_fields(change: str, old: Optional[dict[str, Any]],
+                       new: Optional[dict[str, Any]]) -> list[Field]:
+    """A mapping's bootloader settings that differ (`old` / `new`: its bootloader in each
+    version, None: none); of one added or removed, those in which it differs from none
+    (shown on its side)."""
+    if change == ADDED:
+        old = None
+    elif change == REMOVED:
+        new = None
+    if old is None and new is None:
+        return []
+    none = _no_bootloader()
+    found = fields(old if old is not None else none, new if new is not None else none,
+                   bootversions.PATH, bootloader_secret)
+    if change == ADDED:
+        return [Field(f.path, MISSING, f.new, f.secret) for f in found]
+    if change == REMOVED:
+        return [Field(f.path, f.old, MISSING, f.secret) for f in found]
+    return found
 
 
 _BLANK: dict[str, dict[str, Any]] = {}
@@ -525,21 +714,33 @@ def _item_fields(kind: str, old: Optional[dict], new: Optional[dict]) -> list[Fi
     return out
 
 
-def _items(kind: str, old: list, new: list, only: Optional[str]) -> list[ItemDiff]:
+def _items(kind: str, old: list, new: list, only: Optional[str],
+           boot: Optional[tuple[dict[str, dict], dict[str, dict]]] = None) -> list[ItemDiff]:
     """The items of one kind that differ, in the newer version's order, then those only
-    the older one has (in its order). `only`: that id alone."""
+    the older one has (in its order). `only`: that id alone. `boot`: the mappings'
+    bootloaders in each version (bootversions.of_version), their settings with the
+    mapping's; a mapping neither version has whose bootloader differs (one that was only
+    live then: its board is in config.json) comes last, changed, its id as its name."""
     a = {d.get("id"): d for d in old if isinstance(d, dict)}
     b = {d.get("id"): d for d in new if isinstance(d, dict)}
+    ids = [*b, *(i for i in a if i not in b)]
+    if boot is not None:
+        ids += [i for i in dict.fromkeys([*boot[1], *boot[0]]) if i not in a and i not in b]
     out = []
-    for item_id in [*b, *(i for i in a if i not in b)]:
+    for item_id in ids:
         if only is not None and item_id != only:
             continue
         x, y = a.get(item_id), b.get(item_id)
-        change = ADDED if x is None else REMOVED if y is None else CHANGED
-        diffs = _item_fields(kind, x, y)
+        change = ADDED if x is None and y is not None else REMOVED if y is None and \
+            x is not None else CHANGED
+        diffs = _item_fields(kind, x, y) if x is not None or y is not None else []
+        if boot is not None:
+            key = str(item_id)
+            diffs += _bootloader_fields(change, boot[0].get(key), boot[1].get(key))
         if change == CHANGED and not diffs:
             continue
-        out.append(ItemDiff(kind, str(item_id), _item_name(kind, y or x or {}), change, diffs))
+        out.append(ItemDiff(kind, str(item_id), _item_name(kind, y or x or {}) or str(item_id),
+                            change, diffs))
     return out
 
 
@@ -551,6 +752,8 @@ def _sections(d: dict[str, Any]) -> dict[str, Any]:
     for key, value in d.items():
         if key in ("mappings", "can_buses") or key in _NOT_SETTINGS:
             continue
+        if key == BOOTENV:   # (the mappings' boards and defaults are theirs: _items)
+            value = bootversions.rest(value)
         if isinstance(value, (dict, list)):
             out[key] = value
         else:
@@ -561,12 +764,19 @@ def _sections(d: dict[str, Any]) -> dict[str, Any]:
 def diff(old: dict[str, Any], new: dict[str, Any], role: str = "admin", *,
          mapping: Optional[str] = None, can_bus: Optional[str] = None) -> Diff:
     """What differs from version `old` to `new` (dicts as full() / normalized() give
-    them), as `role` may see it. `mapping` / `can_bus`: that item alone (no settings)."""
+    them), as `role` may see it. `mapping` / `can_bus`: that item alone (no settings). A
+    mapping's bootloader is part of it ("bootloader.*": bootenv/versions.py); a viewer sees
+    nothing of it, not even a mapping changed when only its bootloader did."""
     one = mapping is not None or can_bus is not None
     out = Diff()
     if not one or mapping is not None:
+        boot = (bootversions.of_version(old), bootversions.of_version(new))
         out.mappings = _items(MAPPING, old.get("mappings") or [], new.get("mappings") or [],
-                              mapping)
+                              mapping, boot)
+        if not bootloader_visible(role):
+            for m in out.mappings:
+                m.fields = [f for f in m.fields if not is_bootloader(f.path)]
+            out.mappings = [m for m in out.mappings if m.fields or m.change != CHANGED]
     if not one or can_bus is not None:
         out.can_buses = _items(CAN_BUS, old.get("can_buses") or [],
                                new.get("can_buses") or [], can_bus)
@@ -577,13 +787,15 @@ def diff(old: dict[str, Any], new: dict[str, Any], role: str = "admin", *,
         x, y = a.get(section, MISSING), b.get(section, MISSING)
         if x == y:
             continue
+        found = fields(x, y, "" if section == GENERAL else section,
+                       bootloader_secret if section == BOOTENV else by_name)
+        if not found:   # (only a part that is empty on one side and missing on the other)
+            continue
         if not section_visible(section, role):
             out.hidden += 1
             continue
         change = ADDED if x is MISSING else REMOVED if y is MISSING else CHANGED
-        found = fields(x, y, "" if section == GENERAL else section)
-        if found:
-            out.settings.append(SectionDiff(section, change, found))
+        out.settings.append(SectionDiff(section, change, found))
     return out
 
 
@@ -591,36 +803,61 @@ def diff(old: dict[str, Any], new: dict[str, Any], role: str = "admin", *,
 @dataclasses.dataclass
 class Summary:
     """What changed from one version to the next: (id, name, change) of the mappings and
-    the CAN buses, the settings sections."""
+    the CAN buses, the settings sections. `bootloader_only`: the ids of the mappings in
+    `mappings` whose only change is their bootloader (last there; viewers don't see them:
+    mappings_for)."""
     mappings: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)
     can_buses: list[tuple[str, str, str]] = dataclasses.field(default_factory=list)
     settings: list[str] = dataclasses.field(default_factory=list)
+    bootloader_only: list[str] = dataclasses.field(default_factory=list)
 
     @classmethod
     def of(cls, d: Diff) -> Summary:
-        return cls([(m.id, m.name, m.change) for m in d.mappings],
+        ids = {m.id for m in d.mappings if m.change == CHANGED and m.fields
+               and all(is_bootloader(f.path) for f in m.fields)}
+        ordered = [m for m in d.mappings if m.id not in ids] + \
+            [m for m in d.mappings if m.id in ids]
+        return cls([(m.id, m.name, m.change) for m in ordered],
                    [(b.id, b.name, b.change) for b in d.can_buses],
-                   [s.section for s in d.settings])
+                   [s.section for s in d.settings],
+                   [m.id for m in d.mappings if m.id in ids])
 
     def raw(self) -> dict[str, Any]:
-        """As JSON, to come back from the pass's process (from_raw)."""
-        return {"mappings": [list(x) for x in self.mappings],
-                "can_buses": [list(x) for x in self.can_buses], "settings": list(self.settings)}
+        """As JSON, to come back from the pass's process (from_raw). The mappings whose
+        only change is their bootloader under a key of their own ("bootloader"): a server
+        of 3.8.0 or older that reads it (its pass started from files updated meanwhile)
+        leaves them out rather than show them to everyone."""
+        only = set(self.bootloader_only)
+        return {"mappings": [list(x) for x in self.mappings if x[0] not in only],
+                "can_buses": [list(x) for x in self.can_buses], "settings": list(self.settings),
+                "bootloader": [list(x) for x in self.mappings if x[0] in only]}
 
     @classmethod
     def from_raw(cls, d: dict[str, Any]) -> Summary:
-        return cls([(str(i), str(n), str(c)) for i, n, c in d.get("mappings") or []],
+        only = [(str(i), str(n), str(c)) for i, n, c in d.get("bootloader") or []]
+        return cls([*((str(i), str(n), str(c)) for i, n, c in d.get("mappings") or []), *only],
                    [(str(i), str(n), str(c)) for i, n, c in d.get("can_buses") or []],
-                   [str(x) for x in d.get("settings") or []])
+                   [str(x) for x in d.get("settings") or []], [i for i, _n, _c in only])
 
-    def names(self, kind: str, item_id: str) -> bool:
-        """Whether it names that mapping (CAN bus)."""
+    def mappings_for(self, role: str) -> list[tuple[str, str, str]]:
+        """The mappings `role` sees changed (a viewer: not those whose only change is their
+        bootloader)."""
+        if bootloader_visible(role) or not self.bootloader_only:
+            return self.mappings
+        only = set(self.bootloader_only)
+        return [x for x in self.mappings if x[0] not in only]
+
+    def names(self, kind: str, item_id: str, role: str = "admin") -> bool:
+        """Whether it names that mapping (CAN bus), as `role` sees it."""
         return any(i == item_id for i, _n, _c in
-                   (self.mappings if kind == MAPPING else self.can_buses))
+                   (self.mappings_for(role) if kind == MAPPING else self.can_buses))
 
     def to_json(self, role: str) -> dict[str, Any]:
         shown = [s for s in self.settings if section_visible(s, role)]
-        return {"mappings": [{"id": i, "name": n, "change": c} for i, n, c in self.mappings],
+        only = set(self.bootloader_only)
+        return {"mappings": [{"id": i, "name": n, "change": c,
+                              **({"only_bootloader": True} if i in only else {})}
+                             for i, n, c in self.mappings_for(role)],
                 "can_buses": [{"id": i, "name": n, "change": c}
                               for i, n, c in self.can_buses],
                 "settings": shown, "settings_hidden": len(self.settings) - len(shown)}
@@ -696,6 +933,9 @@ _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
 _FILLERS: dict[str, asyncio.Future] = {}
 # per backups folder: the backups found unreadable ((name, size and mtime)): shown so
 _UNREADABLE: dict[str, set[tuple]] = {}
+# per backups folder: the upgrade_cutoff its summaries were worked out with (another one:
+# they are worked out again)
+_SUMMARY_CUTOFFS: dict[str, Optional[float]] = {}
 # the states shutting down: their summaries' pass stops at the next version
 _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 
@@ -704,11 +944,12 @@ _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 _PROCS: dict[str, subprocess.Popen] = {}
 
 
-def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
+def _read_file(path: str, cutoff: Optional[float] = None
+               ) -> tuple[Optional[dict[str, Any]], str]:
     """A backup file read as a configuration for the pass: (its normalized settings, _OK);
     (None, _BAD) when its content is none (the same next time: kept so); (None, _AGAIN)
     when reading it failed for now - in use, a permission, memory: tried again at the next
-    pass."""
+    pass. `cutoff`: upgrade_cutoff's (a version written before 3.8.0)."""
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
@@ -716,8 +957,10 @@ def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
         return None, _BAD
     except Exception:   # (OSError, MemoryError ...)
         return None, _AGAIN
-    try:
-        return normalized(json.loads(text), text), _OK
+    try:   # (the backups' folder is in the data folder: ConfigStore.backup_dir)
+        return normalized(json.loads(text), text,
+                          os.path.dirname(os.path.dirname(os.path.abspath(path))),
+                          cutoff), _OK
     except (ValueError, RecursionError):   # (UnreadableVersion is a ValueError)
         return None, _BAD
     except Exception:
@@ -725,19 +968,22 @@ def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
 
 
 def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, Any]], None],
-          stopped: Callable[[], bool] = lambda: False, delay: float = 0.0) -> None:
+          stopped: Callable[[], bool] = lambda: False, delay: float = 0.0,
+          cutoff: Optional[float] = None) -> None:
     """Work out what changed in each (older, newer) pair of backup files in `folder`, as
     compare() tells it (both read as configurations), handing each result to `emit`:
     {"older", "newer", "summary": Summary.raw() or None, "files": {name: _OK | _BAD |
-    _AGAIN}}. Each file is read once for its two pairs (at most two are alive). In the
-    pass's own process (worker_main), or in a worker thread when that can't be started."""
+    _AGAIN}}. Each file is read once for its two pairs (at most two are alive), one
+    written before 3.8.0 with the boards its upgrade gave it (`cutoff`: upgrade_cutoff's;
+    the use of its bootloader worked out once for the pass: used_before). In the pass's own
+    process (worker_main), or in a worker thread when that can't be started."""
     read: dict[str, tuple[Optional[dict[str, Any]], str]] = {}
     for older, newer in jobs:
         if stopped():
             return
         for name in (older, newer):
             if name not in read:
-                read[name] = _read_file(os.path.join(folder, name))
+                read[name] = _read_file(os.path.join(folder, name), cutoff)
         (a, sa), (b, sb) = read[older], read[newer]
         summary = None
         if a is not None and b is not None:
@@ -755,14 +1001,19 @@ def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, An
 
 def worker_main() -> int:
     """The summaries' pass's own process: the request from stdin ({"folder", "jobs":
-    [[older, newer], ...], "delay"}), one JSON line per pair to stdout (_pass). Its cyclic
-    GC and its GIL are its own: the server's event loop doesn't wait for them."""
+    [[older, newer], ...], "delay", "cutoff": upgrade_cutoff's or null}), one JSON line
+    per pair to stdout (_pass). Its cyclic GC and its GIL are its own: the server's event
+    loop doesn't wait for them."""
     workerproc.ignore_stop_signals()   # (the server stops it: workerproc.py)
     try:
         req = json.loads(sys.stdin.buffer.read())
         folder = str(req["folder"])
         jobs = [(str(a), str(b)) for a, b in req["jobs"]]
         delay = float(req.get("delay") or 0)
+        cutoff = req.get("cutoff")
+        if cutoff is not None and (isinstance(cutoff, bool)
+                                   or not isinstance(cutoff, (int, float))):
+            return 2
     except (ValueError, KeyError, TypeError):
         return 2
     if not all(backup_epoch(n) is not None and os.path.basename(n) == n
@@ -773,7 +1024,8 @@ def worker_main() -> int:
     def emit(msg: dict[str, Any]) -> None:
         out.write(json.dumps(msg) + "\n")
         out.flush()
-    _pass(folder, jobs, emit, delay=delay)
+    _pass(folder, jobs, emit, delay=delay,
+          cutoff=float(cutoff) if cutoff is not None else None)
     return 0
 
 
@@ -803,7 +1055,9 @@ def _run_pass_process(state: AppState, folder: str, jobs: list[tuple[str, str]],
             return False
         try:
             proc.stdin.write(json.dumps({"folder": folder, "jobs": jobs,
-                                         "delay": PASS_DELAY_S}).encode())
+                                         "delay": PASS_DELAY_S,
+                                         # (_summaries': upgrade_cutoff's)
+                                         "cutoff": _SUMMARY_CUTOFFS.get(folder)}).encode())
             proc.stdin.close()
         except OSError:
             pass   # (it is gone already: told below)
@@ -873,8 +1127,11 @@ def _summaries(state: AppState, names: list[str]) -> None:
             raw = msg.get("summary")
             known[(keys[msg["newer"]], keys[msg["older"]])] = (
                 Summary.from_raw(raw) if isinstance(raw, dict) else None)
+    cutoff = upgrade_cutoff(store)
+    _SUMMARY_CUTOFFS[folder] = cutoff
     if jobs and state not in _STOPPED and not _run_pass_process(state, folder, jobs, emit):
-        _pass(folder, jobs, emit, stopped=lambda: state in _STOPPED, delay=PASS_DELAY_S)
+        _pass(folder, jobs, emit, stopped=lambda: state in _STOPPED, delay=PASS_DELAY_S,
+              cutoff=cutoff)
     wanted = set(pairs)
     _SUMMARIES[folder] = {k: v for k, v in known.items() if k in wanted}
     there = set(names)
@@ -1064,6 +1321,12 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
     infos = await asyncio.to_thread(version_infos, state.store)
     authors = await asyncio.to_thread(state.store.authors)
     names = [b["name"] for b in infos]
+    # (the upgrade's time, which a version written before 3.8.0 is read by: another one
+    # now - its oldest backup pruned - and the summaries are worked out again)
+    cutoff = upgrade_cutoff(state.store, infos)
+    folder = state.store.backup_dir
+    if folder in _SUMMARY_CUTOFFS and _SUMMARY_CUTOFFS[folder] != cutoff:
+        _SUMMARIES.pop(folder, None)
     summaries = await _summaries_now(state, names)
     unreadable = _UNREADABLE.get(state.store.backup_dir, set())   # (found by the summaries)
     current = bool(infos) and bool(infos[0].get("current"))
@@ -1081,8 +1344,8 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
         out[1].changes = Summary() if disk is None else None
         if disk is not None:
             try:
-                out[1].changes = await asyncio.to_thread(
-                    lambda: Summary.of(diff(_load(state, names[0]), disk)))
+                out[1].changes = _named(state, await asyncio.to_thread(
+                    lambda: Summary.of(diff(_load(state, names[0]), disk))))
             except (UnknownVersion, UnreadableVersion):
                 pass
         out[1].current = current
@@ -1093,6 +1356,7 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
             when = float(calendar.timegm(time.strptime(info["file_time"],
                                                        "%Y-%m-%d %H:%M:%S")))
         summary, pending = summaries[i] if i < len(summaries) else (None, False)
+        summary = _named(state, summary)
         path = os.path.join(state.store.backup_dir, info["name"])
         v = Version(info["name"], BACKUP, when, info.get("written_by"),
                     bool(info.get("current")), bool(info.get("readable")) and (
@@ -1117,13 +1381,35 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
     return out
 
 
-def touches(v: Version, kind: str, item_id: str) -> bool:
+def _mapping_name(state: AppState, item_id: str) -> str:
+    """A mapping's name as it is live, else as the default has it (the id when neither
+    has it)."""
+    m = state.config.get_mapping(item_id) or live.saved_mapping(state, item_id)
+    return (m.name or m.id) if m is not None else item_id
+
+
+def _named(state: AppState, summary: Optional[Summary]) -> Optional[Summary]:
+    """`summary` with the names of the mappings neither of its versions has (their
+    bootloader changed: the id is their name there) as they are now; the cached one is
+    never changed."""
+    if summary is None or not summary.bootloader_only:
+        return summary
+    only = set(summary.bootloader_only)
+    if not any(i == n and i in only for i, n, _c in summary.mappings):
+        return summary
+    return dataclasses.replace(summary, mappings=[
+        (i, _mapping_name(state, i) if i == n and i in only else n, c)
+        for i, n, c in summary.mappings])
+
+
+def touches(v: Version, kind: str, item_id: str, role: str = "admin") -> bool:
     """Whether version `v` changed that mapping (CAN bus), as the list filtered for one
-    shows it: live and default always, a backup whose change names it, and the oldest
-    one (nothing before it to tell)."""
+    shows it to `role`: live and default always, a backup whose change names it (a
+    mapping's bootloader too, for operators and admins), and the oldest one (nothing
+    before it to tell)."""
     if v.kind != BACKUP or v.previous is None:
         return True
-    return v.changes is None or v.changes.names(kind, item_id)
+    return v.changes is None or v.changes.names(kind, item_id, role)
 
 
 async def load(state: AppState, version: str) -> dict[str, Any]:
@@ -1143,7 +1429,11 @@ async def compare(state: AppState, old: str, new: str, role: str = "admin", *,
     `role` sees it. UnknownVersion, UnreadableVersion."""
     a = await load(state, old)
     b = await load(state, new)
-    return await asyncio.to_thread(diff, a, b, role, mapping=mapping, can_bus=can_bus)
+    out = await asyncio.to_thread(diff, a, b, role, mapping=mapping, can_bus=can_bus)
+    for m in out.mappings:   # (one neither version has: its bootloader alone, _items)
+        if m.name == m.id:
+            m.name = _mapping_name(state, m.id)
+    return out
 
 
 def label(version: str) -> str:
@@ -1168,12 +1458,16 @@ class Restored:
     # a CAN bus's sending that comes back off until someone starts it (transmit_plan)
     transmit_off: list[str] = dataclasses.field(default_factory=list)
     failed: list[str] = dataclasses.field(default_factory=list)   # "name: why not running"
+    # a mapping's: what happened to its bootloader (bootenv/versions.py; `changed` is the
+    # mapping's settings alone)
+    bootloader: Optional[bootversions.Plan] = None
 
     def to_json(self) -> dict[str, Any]:
         return {"kind": self.kind, "id": self.id, "name": self.name,
                 "version": self.version, "as_new": self.as_new, "changed": self.changed,
                 "secrets_missing": self.secrets_missing, "databases_left": self.databases_left,
-                "transmit_off": self.transmit_off}
+                "transmit_off": self.transmit_off,
+                **(self.bootloader.to_json() if self.bootloader is not None else {})}
 
 
 def _secrets(kind: str) -> tuple[tuple[str, str], ...]:
@@ -1333,10 +1627,20 @@ def _current(state: AppState, kind: str, item_id: str) -> tuple[Any, Any]:
     return state.config.get_can_bus(item_id), live.saved_can_bus(state, item_id)
 
 
-def preview(state: AppState, kind: str, version_item: dict[str, Any]) -> dict[str, Any]:
+def may_restore_bootloader(role: str) -> bool:
+    """Whether a restore by `role` puts a mapping's bootloader back too: an admin's (as
+    only admins change it: web/routes/bootenv.py)."""
+    return role == "admin"
+
+
+def preview(state: AppState, kind: str, version_item: dict[str, Any],
+            bootenv: Any = None, role: str = "operator") -> dict[str, Any]:
     """What a restore of `version_item` (an item of a version's normalized JSON) would do
     now, for the page before it is asked: {"as_new": neither live nor the default has it,
-    "secrets_missing": secret_plan's, "transmit_off": a CAN bus's transmit_plan}."""
+    "secrets_missing": secret_plan's, "transmit_off": a CAN bus's transmit_plan,
+    "bootloader": a mapping's bootloader, by `role`, from `bootenv` (the version's
+    section): bootversions.plan (its regular expressions not tried yet), None for a CAN
+    bus}."""
     item_id = str(version_item.get("id") or "")
     now, default = _current(state, kind, item_id)
     holder = now if now is not None else default
@@ -1345,7 +1649,10 @@ def preview(state: AppState, kind: str, version_item: dict[str, Any]) -> dict[st
     return {"as_new": now is None and default is None, "secrets_missing": missing,
             "transmit_off": transmit_plan(
                 version_item, now.to_dict() if now is not None else None,
-                sending_now(state, item_id)) if kind == CAN_BUS else []}
+                sending_now(state, item_id)) if kind == CAN_BUS else [],
+            "bootloader": bootversions.plan(bootenv, state.config.bootenv, item_id,
+                                            may_restore_bootloader(role))
+            if kind == MAPPING else None}
 
 
 def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
@@ -1360,15 +1667,19 @@ def _stored_databases(state: AppState, bus: CanBusConfig) -> list[str]:
 
 async def restore(state: AppState, version: str, kind: str, item_id: str, *,
                   ip: str = "local", user: str = "", api: bool = False,
-                  actor: Any = None) -> Restored:
+                  actor: Any = None, role: str = "operator") -> Restored:
     """Put mapping (kind MAPPING) or CAN bus (CAN_BUS) `item_id` back as backup `version`
     has it, live (see the module doc). Its secrets: secret_plan's. Whether it runs stays as
     it is live (as a capture's end: a start or a stop is live too); one that is not live
     runs as the version has it. A CAN bus never starts sending by itself: transmit_plan.
     The line's traffic history gets a live-change event (via "change-history", the
     version) by `actor` (history.capture.Actor; default `user`), as every other live
-    change. Raises UnknownVersion, UnreadableVersion, NotInVersion, ConfigError (refused
-    as an edit would be; nothing changed)."""
+    change. A mapping's bootloader (its board and default environment) comes back too
+    when `role` is an admin's (may_restore_bootloader): written to config.json at once in
+    the same edit, as every bootloader change, its secrets the current ones
+    (bootenv/versions.py: Restored.bootloader says what it did, and an operator's that it
+    was left). Raises UnknownVersion, UnreadableVersion, NotInVersion, ConfigError
+    (refused as an edit would be; nothing changed)."""
     from . import reload  # (it imports what imports this module)
     if kind not in (MAPPING, CAN_BUS):
         raise ValueError(kind)
@@ -1380,8 +1691,9 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
     fill_missing_ids(doc)   # (the ids the versions list and a reload gave it)
-    try:
-        cfg = AppConfig.from_dict(doc)
+    try:   # (one written before 3.8.0: the boards its upgrade made)
+        cfg = await asyncio.to_thread(
+            lambda: read_config(doc, state.data_dir, upgrade_cutoff(state.store)))
     except (ConfigError, ValueError, TypeError, AttributeError) as e:
         raise UnreadableVersion(str(e)) from None
     source: list = cfg.mappings if kind == MAPPING else cfg.can_buses
@@ -1416,6 +1728,20 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
         out.as_new = now is None and default is None
         return now
 
+    admin = may_restore_bootloader(role)
+    # a mapping's bootloader: the board's regular expressions tried first, as a PUT of it
+    # does (what is wrong leaves it as it is: bootversions.plan)
+    probe = ""
+    if kind == MAPPING:
+        out.bootloader = bootversions.plan(cfg.bootenv, state.config.bootenv, item_id, admin)
+        board = out.bootloader.board
+        if out.bootloader.status == bootversions.RESTORED and board is not None:
+            from .bootenv.service import probe_board
+            from .sequences.model import SequenceError
+            try:
+                await probe_board(board, bootversions.PATH)
+            except SequenceError as e:
+                probe = str(e)
     # checked as an edit's settings are, before the configuration is (its TLS files with
     # the passwords it gets)
     settle()
@@ -1454,22 +1780,36 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
                 live_list.insert(live._position(source, live_list, item_id), item)
             if kind == MAPPING and (problem := live._edit_problem(state.config, item)):
                 raise ConfigError(problem)
-    if before is None:
+        if kind == MAPPING:   # (its bootloader as it is now: written with this edit)
+            out.bootloader = bootversions.plan(cfg.bootenv, state.config.bootenv, item_id,
+                                               admin, probe)
+            bootversions.apply(state.config.bootenv, item_id, out.bootloader)
+    boot = out.bootloader is not None and out.bootloader.status == bootversions.RESTORED
+    if before is None and not boot:
         return out
-    await _record_restore(state, kind, item_id, "added" if existing is None else "changed",
-                          actor if actor is not None else user, version)
-    # what runs follows, as a revert's (only this one changed: the others stay as they are)
-    applied = await reload.apply_changes(state, before)
-    mine = f"{name}: " if kind == MAPPING else f"CAN bus {name}: "
-    out.failed = [f for f in applied.failed if f.startswith(mine)]
+    if before is not None:
+        await _record_restore(state, kind, item_id,
+                              "added" if existing is None else "changed",
+                              actor if actor is not None else user, version)
+        # what runs follows, as a revert's (only this one changed: the others stay as
+        # they are)
+        applied = await reload.apply_changes(state, before)
+        mine = f"{name}: " if kind == MAPPING else f"CAN bus {name}: "
+        out.failed = [f for f in applied.failed if f.startswith(mine)]
     what = "mapping" if kind == MAPPING else "CAN bus"
     when = backup_time(version)
+    parts = [(" as a new one" if out.as_new else "") + " (live)"] if before is not None else []
+    detail = [(" as new" if out.as_new else "") + " (live)"] if before is not None else []
+    if boot and out.bootloader is not None:   # (written to config.json at once)
+        text = bootversions.audit_text(out.bootloader)
+        parts.append(f" and its bootloader ({text}, saved)" if parts
+                     else f": its bootloader ({text}, saved)")
+        detail.append(f", its bootloader too ({text}; saved)" if detail
+                      else f": its bootloader ({text}; saved)")
     state.log(f"change history: {what} '{name}' restored from the version of {when} UTC"
-              + (" as a new one" if out.as_new else "") + " (live)"
-              + (f" (by {user})" if user else ""))
+              + "".join(parts) + (f" (by {user})" if user else ""))
     state.audit(ip, f"{'api_' if api else ''}{kind}_restore",
-                f"{name} from {when} UTC" + (" as new" if out.as_new else "") + " (live)",
-                user=user)
+                f"{name} from {when} UTC" + "".join(detail), user=user)
     return out
 
 

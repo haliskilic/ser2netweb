@@ -1794,6 +1794,25 @@ restart runs):
   their id, user name or name (`users[alice].role`, `pools[lab].port`), else by position. A
   password, secret, key, token, hash or webhook URL is never shown, only `********` when it
   is set. A timed capture's end is no setting.
+- **A mapping's bootloader** (since 3.9.0): its board settings and its default environment
+  ([Bootloader environment](#bootloader-environment)) are part of the mapping here, as on
+  its form — saved at once, as every change of them, so each change is a version of its
+  own. Its fields are listed under the mapping as `bootloader.type`,
+  `bootloader.options.<option>` (`bootloader.options.prompt`,
+  `bootloader.options.reset.method`, `bootloader.options.autoboot.key`, …),
+  `bootloader.custom.<template>`, `bootloader.credentials` (all its secrets — the stop
+  string, the Linux password, the webhooks' URLs and header — as one value, `********` when
+  any is set) and `bootloader.default.profile`, `.mode`, `.ram_addr`, `.values.<name>`,
+  `.expect.<name>`; a mapping added or deleted lists where its bootloader differs from none.
+  A version that changed only a mapping's bootloader shows *Mapping “…”: its bootloader
+  changed* and is in that mapping's own history (its form's *Change history*). A board set
+  for a mapping that was only live then (added and not saved as default yet) shows under
+  that mapping, by its name now. The settings section **Bootloader profiles** (`bootenv`)
+  keeps the profiles and the reset queue (admins). A version written before 3.8.0 is read
+  with the board settings the 3.8.0 upgrade made of it (from its profiles' settings, and
+  U-Boot where the mapping's bootloader had been used before the upgrade — the time of the
+  oldest version written by 3.8.0 or later; a snapshot pulled or a job run after it does
+  not count), so the upgrade shows no board as added and a restore from it brings those.
 - **Restore one mapping or CAN bus:** *Restore as it was* puts it back as the version on the
   left has it. It is an edit like any other: **live** (*Save as default* keeps it after a
   restart), checked as an edit is (ser2netweb's own ports, a serial port another enabled
@@ -1831,10 +1850,29 @@ restart runs):
   mappings; admins see the other settings sections too (accounts, tokens, sign-in, the
   cluster, notifications, updates: their differences, secrets masked; the others get their
   number), the request and address of each author (and the audit records' detail), and
-  restore CAN buses, as their edits need an admin.
+  restore CAN buses, as their edits need an admin. A mapping's bootloader is shown to
+  operators and admins (secrets masked); viewers see nothing of it — not its fields, and not
+  a mapping as changed (nor a version in its history) when only its bootloader changed.
+- **Restore and the bootloader** (since 3.9.0): an **admin's** *Restore as it was* of a
+  mapping also puts its board settings and default environment back as the version has
+  them (type *none* and no default environment too, when the version had none). That part
+  is saved to `config.json` at once, in the same change as the mapping (a failed save
+  changes nothing), and audited with it (`mapping_restore`: "…, its bootloader too (…;
+  saved)"). Its **secrets are never taken from the version**: the current ones stay, and
+  those the version had set that are empty now are named (fill them in at mapping →
+  **Edit** → **Bootloader**); a webhook reset whose URLs are not set now comes back as
+  *none*. The board settings and the default environment come back **each on its own**:
+  board settings this release can't use (a newer release's) stay as they are; the
+  default environment is checked as saving it on the form is — its values against its
+  profile now, its profile's type against the board the mapping has after the restore —
+  and stays as it is when that fails, the notice saying why. A default environment
+  naming a profile that no longer exists comes back as it is (a job that uses it says so),
+  and the notice names it. An **operator's** restore leaves the bootloader as it is, as
+  only admins change it (when an admin's would change nothing, the page says so instead);
+  the page says what happens to it before the restore, and what happened after it.
 - **REST API** (`change-history` in `features`): `GET /api/v1/config/versions`,
   `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
-  ([REST API](#rest-api)).
+  ([REST API](#rest-api)); the bootloader's part: `change-history-bootloader`.
 
 ## Content alerts
 
@@ -2085,8 +2123,10 @@ For U-Boot and other it shows:
 it, **Remove the stored value** clears it. These settings are **saved at once** when the
 mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
 are **no part of the mapping's live and default settings** ([Live and default
-settings](#live-and-default-settings)): *Back to default* and a restart keep them. When
-only the Bootloader part changed, only it is saved: the mapping itself is not applied
+settings](#live-and-default-settings)): *Back to default* and a restart keep them. Each
+change of them is a version of the [change history](#change-history), shown under the
+mapping (since 3.9.0), and an admin's *Restore as it was* of the mapping brings them back
+too. When only the Bootloader part changed, only it is saved: the mapping itself is not applied
 again, so its clients and a job on the board go on; a refusal is shown at its field, the
 form stays open. A mapping's **Copy** gets them (secrets included; they stay on the server)
 — not the reset webhook's URLs and header line: a copy's webhook reset is *none* until an
@@ -3053,6 +3093,24 @@ version has set that are empty now and must be filled in (a `PATCH`): `{"field",
 back off (`bus.listen_only`, `bus.loopback`, `tx.periodic[<id>] (0x<identifier>)`,
 `signals.autostart`, `tx.enabled`). In `GET /config/versions`, `"pending": true` marks a
 version whose `changes` are not worked out yet (a later call has them).
+A mapping's bootloader (API 1.12.0, feature `change-history-bootloader`): for operator and
+admin tokens a mapping's board settings and default environment are its fields in
+`/config/diff` (paths `bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,
+`bootloader.credentials`, `bootloader.default.…`), and a mapping whose only change is its
+bootloader is in `/config/versions` with `"only_bootloader": true` (also for `?mapping=`); a
+viewer token gets nothing of it. The settings section `bootenv` holds the profiles and the
+reset queue. `POST /config/restore` of a mapping adds `"bootloader"`: `restored` (an admin
+token: its board settings and default environment are back as the version has them,
+written to `config.json` at once; `changed` stays the mapping's own settings), `same`,
+`left` (with `"bootloader_left_reason"`: `admin_only` — an operator token's restore leaves
+it when an admin's would change it —, or `invalid`: what the version has can't be used now)
+or `none` (no bootloader in the version nor now); and when they apply `"bootloader_problem"`
+(the version's board settings were left: why), `"bootloader_default_problem"` (its default
+environment was left: why — the board settings and the default environment come back each
+on its own), `"bootloader_secrets_missing"` (`["credentials.webhook_url", …]`: set in the
+version, empty now; never taken from it), `"bootloader_reset_none": true` (its webhook reset
+came back as none: no URLs now) and `"bootloader_profile_missing"` (the restored default
+environment's profile, gone: kept as it is).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
