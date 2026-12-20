@@ -3268,21 +3268,33 @@ variable,
 `POST /mappings/<id>/bootenv/apply` a profile (`{"profile", "values", "mode": merge | exact |
 factory, "method": auto | A | B | C, "verify": "reboot", "save": false, "reset": true |
 false, "reset_first": true, "ack_unsaved": true, "new_board": true (admins), "force": true,
-"ram_addr", "expect": {"serial#": ...}}`; a reset needs one set in the profile, and none
-is made after an unknown `saveenv` without `ack_unsaved`), a
+"ram_addr", "expect": {"serial#": ...}}`; a reset needs one set in the mapping's board
+settings, and none is made after an unknown `saveenv` without `ack_unsaved`), a
 text — a multipart form with
 `file` and the same fields, a `text/plain` body with them in the query, or `"text"` in
-JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose connection settings are used,
+JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose profile-only options — method, protected variables, … — are used,
 `"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, `dirty` and
-`power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`);
+`power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`; the
+board stays); `GET/PUT /mappings/<id>/bootenv/board` (3.8.0, feature `bootloader-board`)
+the mapping's board — its bootloader's `type` (`none`, `uboot` or `custom`) and the
+connection settings every job on it uses: `options` (prompt, pacing, `autoboot`, `reset`,
+`linux`, …), the `custom` templates and the `credentials` (REDACTED; sending REDACTED keeps
+one, `""` clears it); `PUT` an admin's, a key left out takes its default. Every job on a
+mapping of type `none` answers 409 `no_bootloader`; a profile of the other type than the
+board, 400 (path `profile`); a variable named `board` is read at `.../bootenv/vars/board`.
+`GET /bootenv/rows` gives every mapping's `{"type", "status", "dirty"}` at once (`status`:
+`same` or `differs` — its newest snapshot against its default environment —, `unread`,
+`no_default`, `problem`, `""` for type `none`); `GET /bootenv/mappings` and
+`/bootenv/defaults` have `"bootloader": {"type", "status"}` per mapping, and a profile's
+`legacy_board` says it still carries 3.7's board settings (kept, not used);
 `GET/PUT /bootenv/settings` the reset queue per PDU (`{"reset_queue": {"in_flight",
 "gap_s", "wait_max_s"}}`; `PUT` an admin's; `GET` also lists the kept power-on requests —
 the PDU's address for admins only —, `power_store_unreadable` and, for admins, the requests
 under way per target); `POST` / `DELETE /mappings/<id>/bootenv/power-on` (an admin; a
 deleted mapping's id too) sends a kept power-on request again now (the pinned request;
-`{"use_current": true}`: the profile's current one instead) or cancels it after checking
+`{"use_current": true}`: the board settings' current one instead) or cancels it after checking
 the board's power (`?token=` as shown) — 409 while the reset's own job still sends it;
 `DELETE /bootenv/power-on/unreadable` (an admin) acknowledges a power-on store that could
 not be parsed;
