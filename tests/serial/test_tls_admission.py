@@ -58,6 +58,7 @@ def make_cert(d: str):
 
 def client_ctx() -> ssl.SSLContext:
     ctx = ssl.create_default_context()
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2   # (no older TLS: none is tested here)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
     return ctx
