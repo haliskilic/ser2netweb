@@ -15,7 +15,12 @@ PYTHONPATH or COVERAGE_*), so for the run a .pth file in this Python's site-pack
 only in a process with the run's temp folder (TMPDIR / TEMP / TMP, which the helpers
 keep), so that other programs of this Python running at the same time stay unmeasured;
 it is removed at the end (Ctrl+C too). Where site-packages can't be written, the run goes
-on without it (a note says so; the helpers' modules then show less). Linux: also runs
+on without it (a note says so; the helpers' modules then show less). The CAN database
+parser lowers its file size limit to 0 (RLIMIT_FSIZE: it writes no file), so coverage
+could not save that process's data at its end: in the helpers of the run (python -I) a
+file size limit below FSIZE_FLOOR is set to that floor instead (HELPER_LIMITS), so the
+parser process is measured too; its limits' own tests (tests/can/test_can_dbc_edge.py)
+record the calls in their own process and see the 0. Linux: also runs
 the socat data-path tests when socat is installed. The arguments go on to
 tests/run_all.py (-j N: N test files at a time; every process writes a data file of its
 own, [tool.coverage.run] parallel, which the combine at the end merges; the empty ones of
@@ -80,16 +85,49 @@ def report_totals(argv) -> int:
 _TEMP_VARS = ("TMPDIR", "TEMP", "TMP")
 
 
+# the lowest file size limit a helper process of the run gets (module docstring): room for
+# coverage's data file
+FSIZE_FLOOR = 256 << 20
+HELPER_LIMITS = "s2n_helper_limits.py"
+# (HELPER_LIMITS, in the hook folder: run by the .pth line in an isolated process)
+_LIMITS_CODE = f"""\
+# tests/coverage_run.py: a file size limit lowered in this helper process (python -I) of a
+# coverage run is never set below {FSIZE_FLOOR} bytes, so coverage can save its data at the end
+try:
+    import resource
+except ImportError:   # (Windows: no limits to lower)
+    resource = None
+if resource is not None:
+    def _floor(limits):
+        return tuple(v if v == resource.RLIM_INFINITY or v >= {FSIZE_FLOOR} else {FSIZE_FLOOR}
+                     for v in limits)
+
+    def _wrap(real, at):
+        def call(*args):
+            if len(args) > at + 1 and args[at] == resource.RLIMIT_FSIZE:
+                args = (*args[:at + 1], _floor(args[at + 1]), *args[at + 2:])
+            return real(*args)
+        return call
+
+    resource.setrlimit = _wrap(resource.setrlimit, 0)
+    if hasattr(resource, "prlimit"):
+        resource.prlimit = _wrap(resource.prlimit, 1)
+"""
+
+
 def helper_hook(hook: str, env: dict) -> str:
     """The .pth line that starts coverage in the helpers (module docstring): while the
-    folder `hook` exists, in a process whose TMPDIR / TEMP / TMP are `env`'s."""
+    folder `hook` exists, in a process whose TMPDIR / TEMP / TMP are `env`'s; in an
+    isolated one (a helper) it also runs `hook`/HELPER_LIMITS."""
     temp = tuple(env.get(k) for k in _TEMP_VARS)
-    return ("import os; _s2n = " + repr((hook, temp, env["COVERAGE_PROCESS_START"],
-                                          env["SER2NETWEB_COV_DATA"]))
+    return ("import os, sys; _s2n = " + repr((hook, temp, env["COVERAGE_PROCESS_START"],
+                                               env["SER2NETWEB_COV_DATA"]))
             + "; os.path.isdir(_s2n[0]) and tuple(os.environ.get(k) for k in "
             + repr(_TEMP_VARS) + ") == _s2n[1] and (os.environ.setdefault("
             "'COVERAGE_PROCESS_START', _s2n[2]), os.environ.setdefault('SER2NETWEB_COV_DATA', "
-            "_s2n[3]), __import__('coverage').process_startup())\n")
+            "_s2n[3]), __import__('coverage').process_startup(), sys.flags.isolated and "
+            "exec(compile(open(os.path.join(_s2n[0], " + repr(HELPER_LIMITS) + "), "
+            "encoding='utf-8').read(), " + repr(HELPER_LIMITS) + ", 'exec'), {}))\n")
 
 
 def main(argv) -> int:
@@ -102,6 +140,8 @@ def main(argv) -> int:
     with tempfile.TemporaryDirectory() as hook:
         with open(os.path.join(hook, "sitecustomize.py"), "w", encoding="utf-8") as fh:
             fh.write("import coverage\ncoverage.process_startup()\n")
+        with open(os.path.join(hook, HELPER_LIMITS), "w", encoding="utf-8") as fh:
+            fh.write(_LIMITS_CODE)
         env["PYTHONPATH"] = os.pathsep.join(p for p in (hook, env.get("PYTHONPATH")) if p)
         try:
             try:
@@ -127,9 +167,10 @@ def main(argv) -> int:
 
 
 def drop_empty_data(data_file: str) -> int:
-    """Remove the empty data files of processes that could not write theirs (the CAN
-    database parser runs with RLIMIT_FSIZE 0): they hold nothing, and `coverage combine`
-    fails on them. How many there were (a note says so)."""
+    """Remove the empty data files of processes that could not write theirs (a helper
+    that lowers its file size limit to 0, where HELPER_LIMITS does not reach it: without
+    the .pth hook): they hold nothing, and `coverage combine` fails on them. How many
+    there were (a note says so)."""
     folder, prefix = os.path.split(data_file)
     empty = [name for name in os.listdir(folder) if name.startswith(prefix + ".")
              and os.path.getsize(os.path.join(folder, name)) == 0]
@@ -137,7 +178,7 @@ def drop_empty_data(data_file: str) -> int:
         os.remove(os.path.join(folder, name))
     if empty:
         print(f"note: {len(empty)} process(es) could not write their coverage data (a file "
-              "size limit: the CAN database parser): left out")
+              "size limit: the CAN database parser without the .pth hook): left out")
     return len(empty)
 
 

@@ -21,17 +21,22 @@ Checked:
   * tests/flake_hunt.py (the weekly flake hunt): every round runs whatever the ones before
     did, the failing rounds' logs are kept (the passing ones removed), the summary (stdout
     and $GITHUB_STEP_SUMMARY) names the files that failed in each round and a round that
-    ended without its summary, and the exit code says whether any round failed.
+    ended without its summary, and the exit code says whether any round failed;
+  * tests/coverage_run.py: in a helper process of a coverage run (python -I) the CAN
+    database parser's file size limit of 0 becomes FSIZE_FLOOR, so coverage can save that
+    process's data; its .pth line does that in isolated processes only (POSIX).
 
 Run: python3 tests/packaging/test_harness.py
 """
 import ast
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -578,6 +583,39 @@ def test_flake_hunt():
           "the files that failed in each round (and a round without its summary)  OK")
 
 
+def test_coverage_helper_limits():
+    from tests import coverage_run
+    line = coverage_run.helper_hook("/hook", {"TMPDIR": "/t", "COVERAGE_PROCESS_START": "/p",
+                                              "SER2NETWEB_COV_DATA": "/d"})
+    assert line.startswith("import os, sys; ") and line.endswith("\n"), line
+    assert f"sys.flags.isolated and exec(compile(open(os.path.join(_s2n[0], " \
+        f"{coverage_run.HELPER_LIMITS!r})" in line, line
+    if os.name != "posix":
+        print("SKIP coverage_run's file size floor: no resource limits here")
+        return
+    import resource
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    floor = coverage_run.FSIZE_FLOOR
+    if hard != resource.RLIM_INFINITY and hard < floor:
+        print(f"SKIP coverage_run's file size floor: this process may write {hard} bytes")
+        return
+    probe = coverage_run._LIMITS_CODE + (
+        "import json, resource, sys\n"
+        f"sys.path.insert(0, {os.path.dirname(HERE)!r})\n"
+        "from ser2netweb.can.decode import dbc\n"
+        "print(json.dumps([dbc._limit('RLIMIT_FSIZE', 0), "
+        "resource.getrlimit(resource.RLIMIT_FSIZE), dbc._limit('RLIMIT_CPU', 50, 1), "
+        "resource.getrlimit(resource.RLIMIT_CPU)]))\n")
+    res = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True,
+                         timeout=60, check=False)
+    assert res.returncode == 0, res.stderr[-2000:]
+    fsize_ok, fsize, cpu_ok, cpu = json.loads(res.stdout)
+    assert fsize_ok and fsize == [floor, floor], fsize
+    assert cpu_ok and cpu[0] <= 50, "the other limits as the parser asks"
+    print(f"coverage_run: a helper's file size limit of 0 becomes {floor >> 20} MB (room for "
+          "coverage's data), in isolated processes only  OK")
+
+
 if __name__ == "__main__":
     test_every_test_is_registered()
     test_timeout_kills_what_the_test_started()
@@ -589,4 +627,5 @@ if __name__ == "__main__":
     test_no_unread_server_pipes()
     test_no_fixed_listening_ports()
     test_flake_hunt()
+    test_coverage_helper_limits()
     print("\nPASS: the test harness (run_all, shared helpers)")
