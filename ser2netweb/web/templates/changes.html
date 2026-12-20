@@ -3,13 +3,28 @@
     versions (live, default, the backups newest first) with when, who and what changed;
     the differences between two (`diff`); Restore of one mapping (operators) or CAN bus
     (admins) from the version on the left. `item`: the list and the differences of one
-    mapping or CAN bus. #}
+    mapping or CAN bus. A kept version (routes/kept.py) shows its mark and note; admins keep
+    and stop keeping a backup on its row. #}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Change history") }} — ser2netweb{% endblock %}
 {% block main %}
 {%- set item_q = ('&mapping=' ~ (item.id|urlencode) if item.kind == 'mapping' else '&can_bus=' ~ (item.id|urlencode)) if item else '' -%}
 {% macro back_fields() -%}
 <input type="hidden" name="a" value="{{ params.a }}"><input type="hidden" name="b" value="{{ params.b }}">
 {%- if item %}<input type="hidden" name="{{ 'mapping' if item.kind == 'mapping' else 'can_bus' }}" value="{{ item.id }}">{% endif %}
+{%- endmacro %}
+{#- Keep… on a backup's row (admins), or a kept one's Edit note… (the note filled in) #}
+{% macro keep_form(v, opener, action) -%}
+<details class="version-keep">
+  <summary class="btn sm">{{ opener }}</summary>
+  <form method="post" action="{{ base }}/changes/keep" class="inline">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="version" value="{{ v.id }}">
+    {%- if v.kept %}<input type="hidden" name="edit" value="1">{% endif %}
+    {{ back_fields() }}
+    <label class="inline-label">{{ _("Note") }} <input type="text" name="note" maxlength="{{ note_max }}" value="{{ v.kept.note if v.kept else '' }}" placeholder="{{ _('why it is kept (optional)') }}"></label>
+    <button class="btn sm primary" type="submit">{{ action }}</button>
+  </form>
+</details>
 {%- endmacro %}
 {% macro rows_table(rows) -%}
 <div class="table-scroll">
@@ -91,6 +106,9 @@
   {% endif %}
 
   <h3 class="mt-sm">{{ _("Versions") }}</h3>
+  {% if kept_problem %}<div class="banner warn">{{ kept_problem }}</div>{% endif %}
+  {% if kept_count %}<p class="muted mb-sm">{{ ngettext("%(num)s version is kept: it is never deleted by the limit of 50 or by Retention until it is no longer kept.", "%(num)s versions are kept: they are never deleted by the limit of 50 or by Retention until they are no longer kept.", kept_count) }}{% if may_keep and kept_count >= kept_max %} {{ _("That is the most there can be (%(max)s): stop keeping one to keep another.", max=kept_max) }}{% endif %}</p>
+  {% elif may_keep %}<p class="muted mb-sm">{{ _("Keep… on a version’s row keeps it for good, with a note: neither the limit of 50 nor Retention deletes it until it is no longer kept (at most %(max)s).", max=kept_max) }}</p>{% endif %}
   <div class="table-scroll">
   <table class="grid th-wrap stackable" id="changes-versions">
     <thead><tr><th>{{ _("Version") }}</th>{% if sees_who %}<th>{{ _("Who") }}</th>{% endif %}<th>{{ _("What changed") }}</th><th class="col-actions"></th></tr></thead>
@@ -100,7 +118,8 @@
         <td class="col-name"><span class="{{ 'mono' if v.kind == 'backup' else '' }}">{{ v.label }}</span>
           {% if v.kind == 'live' %}<br><span class="muted">{{ _("what runs now") }}</span>
           {% elif v.kind == 'default' %}<br><span class="muted">{{ _("config.json: what a restart runs") }}</span>
-          {% else %}{% if v.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=v.written_by) if v.written_by else _("written by 2.8.1 or older") }}</span>{% endif %}</td>
+          {% else %}{% if v.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}{% if v.kept %} <span class="tag tag-ok">{{ _("kept") }}</span>{% endif %}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=v.written_by) if v.written_by else _("written by 2.8.1 or older") }}</span>
+          {% if v.kept %}<div class="version-kept">{% if v.kept.note %}<span>{{ v.kept.note }}</span>{% endif %}{% if v.kept.by or v.kept.time_text %}<span class="muted">{{ _("kept by %(user)s, %(time)s UTC", user=v.kept.by or '—', time=v.kept.time_text or '—') }}</span>{% endif %}</div>{% endif %}{% endif %}</td>
         {% if sees_who %}<td data-label="{{ _('Who') }}">
           {% if v.author %}<div class="change-author"><span>{{ v.author.user or '—' }}</span> · <span>{{ v.author.via_label }}</span>{% if v.author.time_text and v.kind == 'backup' and v.author.time_text != v.time %} <span class="muted mono">{{ v.author.time_text }} UTC</span>{% endif %}</div>
           {% if sees_detail and (v.author.what or v.author.ip) %}<div class="muted mono">{{ v.author.what|softbreak }}{% if v.author.ip %} · {{ v.author.ip }}{% endif %}</div>{% endif %}
@@ -116,13 +135,25 @@
           {% elif v.kind == 'live' %}<span class="muted">{{ _("No live changes: what runs is the default.") }}</span>
           {% elif v.kind == 'default' and v.previous %}<span class="muted">{% if v.summary is not none %}{{ _("The same as the newest version.") }}{% else %}—{% endif %}</span>
           {% elif v.kind == 'default' %}<span class="muted">{{ _("No version kept yet: the first one is made at the next change.") }}</span>
-          {% elif not v.previous %}<span class="muted">{{ _("The oldest version kept.") }}</span>
+          {% elif not v.previous %}<span class="muted">{{ _("The oldest version still stored.") }}</span>
           {% elif v.summary is none %}<span class="muted">{{ _("Not compared: the version before it can’t be read.") }}</span>
           {% else %}<span class="muted">{{ _("No setting changed.") }}</span>{% endif %}</td>
         <td class="col-actions">
           <div class="row-actions">
             {% if v.previous and v.readable %}<a class="btn sm" href="{{ base }}/changes?a={{ v.previous|urlencode }}&amp;b={{ v.id|urlencode }}{{ item_q }}#changes-diff">{{ _("What changed") }}</a>{% endif %}
             {% if v.kind != 'live' and v.readable %}<a class="btn sm" href="{{ base }}/changes?a={{ v.id|urlencode }}&amp;b=live{{ item_q }}#changes-diff">{{ _("Compare with live") }}</a>{% endif %}
+            {% if may_keep and v.kind == 'backup' and v.kept %}
+            <form method="post" action="{{ base }}/changes/release" class="inline"
+                  data-confirm="{{ _('Stop keeping the version of %(time)s? It then goes as any other version does: by the limit of 50, by Retention.', time=v.label) }}">
+              <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+              <input type="hidden" name="version" value="{{ v.id }}">
+              {{ back_fields() }}
+              <button class="btn sm" type="submit">{{ _("Stop keeping") }}</button>
+            </form>
+            {{ keep_form(v, _("Edit note…"), _("Save the note")) }}
+            {% elif may_keep and v.kind == 'backup' and kept_count < kept_max %}
+            {{ keep_form(v, _("Keep…"), _("Keep this version")) }}
+            {% endif %}
           </div>
         </td>
       </tr>

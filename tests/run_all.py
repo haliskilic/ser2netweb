@@ -324,6 +324,7 @@ PORTABLE = [
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
     "config/test_change_history_edges.py",  # ... the summaries' pass, refusals, odd versions
     "config/test_change_history_bootloader.py",  # ... a mapping's bootloader: its fields, roles, restore
+    "config/test_change_history_keep.py",  # ... a version kept: never pruned, at most 10
     "can/test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "can/test_can_config_rules.py",  # CAN bus settings: record, signals, alerts and MQTT rules; warnings; lists
     "can/test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files
@@ -523,7 +524,8 @@ DURATIONS = {
     "web/test_ui_feedback.py": 23, "modbus/test_modbus_gateway.py": 23,
     "modbus/test_modbus_unit_health.py": 22, "updates/test_update_linux.py": 21,
     "web/test_login_throttle.py": 21, "cluster/test_cluster.py": 21,
-    "can/test_can_drivertest.py": 20, "web/test_directory_login.py": 19,
+    "can/test_can_drivertest.py": 20, "config/test_change_history_keep.py": 20,
+    "web/test_directory_login.py": 19,
     "can/test_can_lend.py": 19, "can/test_can_scheduler.py": 18,
     "modbus/test_modbus_point_reads.py": 18, "web/test_first_run_setup.py": 17,
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,

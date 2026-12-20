@@ -1757,8 +1757,8 @@ documents the step engine, the jobs and the writer hold as a reusable API.
 ## Change history
 
 Every change saved to `config.json` keeps the file as a configuration backup (the newest 50;
-with *Retention* older ones go, never the newest 5): each one is a **version** of the
-defaults. **Change history** (Settings → *Change history*, a mapping's form, a CAN bus's page)
+with *Retention* older ones go, never the newest 5; besides them the versions an admin
+keeps): each one is a **version** of the defaults. **Change history** (Settings → *Change history*, a mapping's form, a CAN bus's page)
 lists them newest first, next to **Live** (what runs now, with the
 [live changes](#live-and-default-settings)) and **Default** (what `config.json` holds, what a
 restart runs):
@@ -1843,6 +1843,30 @@ restart runs):
   longer stored are left out
   (the notice names them). To bring back a whole configuration with its accounts, use
   Settings → *Configuration backups* (admins).
+- **Keep a version:** an admin keeps a version for good with **Keep…** on its row, with a
+  note of up to 200 characters on one line (optional), and *Keep this version*. A kept
+  version is never deleted by the limit of 50 versions or by *Retention*, and counts toward
+  neither (so up to 50 others stay besides it, and with *Retention* the newest 5 others);
+  Settings → *Configuration backups* doesn't delete it (*Delete all backups* leaves it)
+  until it is released with **Stop keeping**; **Edit note…** changes its note. At most 10
+  versions are kept: one more is refused until another is released. A note is plain text:
+  no line breaks, control or format characters (such as a bidi override or a zero-width
+  space). The list marks it *kept* with its note — for every role, viewers too — and
+  operators and admins also see who kept it and when. Taking a deleted account out of the
+  backups (*Remove it from the backups*, which also offers a name only a kept version's
+  *who* still holds) leaves the version kept and takes that account's name out of who kept
+  it (the note stays as written); a start or stop right after the newest version was kept
+  writes a version of its own instead of updating the kept one. The marks are stored in
+  `backups/kept.json` (`{"<backup>": {"note", "by", "time"}}`, next to `authors.json`);
+  keeping and releasing are audited (`config_version_keep`, `config_version_release`; the
+  REST API's with `api_` in front). A `kept.json` that can't be read (edited by hand and
+  broken, its permissions) is never taken for "nothing kept": until it is fixed or removed,
+  no backup is pruned or deleted, keeping, releasing and *Remove it from the backups* are
+  refused, `all.log` has a WARNING and the Change history page and Settings → *Configuration
+  backups* tell admins.
+  A release before 3.9.0 ignores the marks: it prunes and deletes a kept version as any
+  other (*Going back to an older version* in [Configuration & state
+  files](#configuration--state-files)).
 - **Who sees what:** every role opens the page. Viewers see the versions and which
   settings of the mappings, CAN buses and port pools differ — on the web page without the
   values, as only operators open a mapping's form; a viewer REST token gets the values with
@@ -1872,7 +1896,8 @@ restart runs):
   only admins change it (when an admin's would change nothing, the page says so instead);
   the page says what happens to it before the restore, and what happened after it.
 - **REST API** (`change-history` in `features`): `GET /api/v1/config/versions`,
-  `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
+  `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`;
+  keeping a version (`config-keep`): `PUT` / `DELETE /api/v1/config/versions/<backup>/keep`
   ([REST API](#rest-api)); the bootloader's part: `change-history-bootloader`.
 
 ## Content alerts
@@ -3096,7 +3121,15 @@ version has set that are empty now and must be filled in (a `PATCH`): `{"field",
 "none" | "endpoint", "differs": [...]}`; `transmit_off` what of a CAN bus's sending comes
 back off (`bus.listen_only`, `bus.loopback`, `tx.periodic[<id>] (0x<identifier>)`,
 `signals.autostart`, `tx.enabled`). In `GET /config/versions`, `"pending": true` marks a
-version whose `changes` are not worked out yet (a later call has them).
+version whose `changes` are not worked out yet (a later call has them), and `kept` a version
+an admin keeps (`config-keep` in `features`): `null`, or `{"note"}` with `by` and `time` for
+operator and admin tokens. `PUT /config/versions/<backup>/keep` with `{"note": "..."}` (the
+body is optional; an admin token, `403` for the others) keeps one, a kept one gets the new
+note; `DELETE` the same stops keeping it. Both answer `{"version", "kept", "changed",
+"kept_count", "kept_max"}` (`changed`: `false` when it was kept with that note already, or
+was not kept); `400` for a note that is not one line of text of at most 200 characters,
+`404` for an id that is no backup (`live`, `default` included), `409` `kept_limit` when 10
+are kept already, `409` `kept_unreadable` while `backups/kept.json` can't be read.
 A mapping's bootloader (API 1.12.0, feature `change-history-bootloader`): for operator and
 admin tokens a mapping's board settings and default environment are its fields in
 `/config/diff` (paths `bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,
@@ -3122,6 +3155,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"version": "config-20261212T101500Z.json", "mapping": "<id>"}' \
   http://HOST:8080/api/v1/config/restore
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"note": "before the firmware update"}' \
+  http://HOST:8080/api/v1/config/versions/config-20261212T101500Z.json/keep
 ```
 **CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
 changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
@@ -5019,7 +5055,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `config.json` — admin IP, password hashes, all mappings (atomic write), and the secrets
   ser2netweb has to use itself, in plain text (see *Secrets* below).
 - `backups/` — the `config.json` every change writes, and the one it replaces when that
-  isn't kept yet (newest 50): the newest backup is always the current `config.json`.
+  isn't kept yet (newest 50, and besides them up to 10 an admin keeps under [Change
+  history](#change-history)): the newest backup is always the current `config.json`.
   Starting or stopping a mapping adds no backup but updates the newest one, so it doesn't
   push out the backups of real changes. A new backup's name sorts first also after the
   clock went back (it takes the newest backup's time with the next number; the list then
@@ -5035,8 +5072,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address
   at the next start. A restore can be undone too; a downloaded backup leaves out the
-  session key. The list names each backup's accounts; an admin can delete
-  one backup or all of them there. Deleting a user leaves the account (with its password
+  session key. The list names each backup's accounts and marks the kept ones; an admin can
+  delete one backup or all of them there (not a kept one: *Stop keeping* it in the change
+  history first; *Delete all backups* leaves the kept ones). Deleting a user leaves the account (with its password
   hash) in the backups made before — a restore with accounts would bring it back — so
   *Remove it from the backups* takes an account that no longer exists out of every backup
   that has it (the rest of each backup stays as it was). All of it is audited. The
@@ -5046,7 +5084,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   wrote each backup (the account, how, from where, when), for the change history; an entry
   goes with its backup (deleted, or pruned by *Retention*), *Remove it from the backups*
   takes an account's entries out too, and a release before 3.6.0 leaves the file as it is
-  ([personal data](PRIVACY.md)).
+  ([personal data](PRIVACY.md)). `backups/kept.json` names the versions kept for good (the
+  note, who kept them, when); a release before 3.9.0 leaves it as it is.
 - `all.log` — global activity (size-rotated): also every REST API request but the
   successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json`, with the
   token's name, and the warnings and errors of the web server and other libraries (an
@@ -5075,7 +5114,7 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   record is older — nothing older is kept, and at least four fifths of the period stay as
   far as the sizes allow (audit.log then keeps up to 6 files) — the mapping logs keep at
   most that many of their 15 days, and configuration backups named for an older time go,
-  never the newest 5. Checked at once when the period is saved (the mapping logs at the next
+  never the newest 5 nor the versions kept under [Change history](#change-history). Checked at once when the period is saved (the mapping logs at the next
   hourly check) and then every hour; a clock set ahead while ser2netweb
   runs deletes nothing early (ages count from the clock at start-up plus the time it has
   run). Restoring a backup from before 2.9 resets the period to 0 (off). The copy of every
@@ -5274,7 +5313,11 @@ sequences (`console_library`) are reported as unknown and left out at the first 
 backup keeps them). From 3.8 to 3.7: the mappings' bootloader settings (`bootenv.boards`)
 are left out at the first save, and 3.7 runs from the profiles' own as before — what was
 changed in 3.8 is not there (*Upgrading to 3.8.0* in [Bootloader
-environment](#bootloader-environment)). With this release's systemd units, a release before 2.9.0 ends on
+environment](#bootloader-environment)). From 3.9 to 3.8 or older: the marks of the versions
+kept under Change history (`backups/kept.json`) are ignored, so the older release prunes a
+kept version like any other (beyond the newest 50, by *Retention*) and *Delete all backups*
+deletes it; copy the ones you need out of `backups/` first. The file stays as it is: back
+on 3.9 the marks of the versions still there apply again. With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.

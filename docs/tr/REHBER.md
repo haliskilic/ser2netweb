@@ -1814,8 +1814,9 @@ kilidini yeniden kullanılabilir bir API olarak belgeler.
 ## Değişiklik geçmişi
 
 `config.json`'a kaydedilen her değişiklik dosyayı bir yapılandırma yedeği olarak saklar (en
-yeni 50 tanesi; *Saklama süresi* ayarlıysa daha eskileri silinir, en yeni 5'i hiçbir zaman):
-her biri varsayılanların bir **sürümüdür**. **Değişiklik geçmişi** (Ayarlar → *Değişiklik
+yeni 50 tanesi; *Saklama süresi* ayarlıysa daha eskileri silinir, en yeni 5'i hiçbir zaman;
+bunların yanında bir adminin koruduğu sürümler de kalır): her biri varsayılanların bir
+**sürümüdür**. **Değişiklik geçmişi** (Ayarlar → *Değişiklik
 geçmişi*, bir eşlemenin formu, bir CAN hattının sayfası) onları en yeniden eskiye listeler;
 yanlarında **Canlı** (şu an çalışan, [canlı değişikliklerle](#canlı-ve-varsayılan-ayarlar)
 birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalıştıracağı) bulunur:
@@ -1905,6 +1906,32 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   farklı ayarlarla `endpoint`) doldurulması gereken alanları söyler. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
   (bildirim onları sayar). Bütün bir yapılandırmayı hesaplarıyla geri getirmek için Ayarlar
   → *Yapılandırma yedekleri*'ni kullan (adminler).
+- **Bir sürümü korumak:** bir admin, satırındaki **Koru…** ile bir sürümü kalıcı olarak
+  korur: tek satırlık, en fazla 200 karakterlik bir not (isteğe bağlı) ve *Bu sürümü koru*.
+  Korunan bir sürüm ne 50 sürüm sınırıyla ne de *Saklama süresi* ile silinir ve ikisine de
+  sayılmaz (yanında 50 başka sürüm, *Saklama süresi* ayarlıysa en yeni 5 başka sürüm de
+  kalır); **Korumayı kaldır** ile koruması kaldırılana kadar Ayarlar → *Yapılandırma
+  yedekleri* onu silmez (*Tüm yedekleri sil* onu bırakır); **Notu düzenle…** notunu
+  değiştirir. En fazla 10 sürüm korunur: biri daha, başka birinin koruması kaldırılana kadar
+  reddedilir. Not düz metindir: satır sonu, kontrol ya da biçim karakteri (bir bidi
+  yön değiştirici ya da sıfır genişlikli boşluk gibi) içeremez. Liste onu notuyla birlikte
+  *korunuyor* olarak işaretler — her rol için, izleyiciler de görür —; operatörler ve
+  adminler onu kimin ne zaman koruduğunu da görür. Silinmiş bir hesabı yedeklerden çıkarmak
+  (*Yedeklerden çıkar*; yalnızca korunan bir sürümün *koruyan* bilgisinde kalmış bir adı da
+  sunar) sürümü korunur hâlde bırakır ve o hesabın adını koruyan bilgisinden çıkarır (not
+  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir başlatma ya da durdurma,
+  korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
+  saklanır (`{"<yedek>": {"note", "by", "time"}}`, `authors.json`'un yanında); korumak ve
+  korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
+  `config_version_release`; REST API'ninkiler başında `api_` ile). Okunamayan bir
+  `kept.json` (elle düzenlenip bozulmuş, izinleri yüzünden) asla "hiçbiri korunmuyor"
+  sayılmaz: düzeltilene ya da kaldırılana kadar hiçbir yedek budanmaz ya da silinmez;
+  korumak, korumayı kaldırmak ve *Yedeklerden çıkar* reddedilir, `all.log`'a bir WARNING
+  yazılır, Değişiklik geçmişi sayfası ve Ayarlar → *Yapılandırma yedekleri* adminlere
+  bildirir. 3.9.0'dan önceki bir
+  sürüm işaretleri yok sayar: korunan bir sürümü de diğerleri gibi budar ve siler
+  ([Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
+  dönmek*).
 - **Kim neyi görür:** her rol sayfayı açar. İzleyiciler sürümleri ve eşlemelerin, CAN
   hatlarının ve port havuzlarının hangi ayarlarının farklı olduğunu görür — web sayfasında
   değerler olmadan, çünkü bir eşlemenin formunu yalnızca operatörler açar; bir izleyici REST
@@ -1937,7 +1964,8 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   hiçbir şeyi değiştirmeyecekse sayfa bunu söyler); sayfa geri yüklemeden önce
   önyükleyiciye ne olacağını, sonra da ne olduğunu söyler.
 - **REST API** (`features` içinde `change-history`): `GET /api/v1/config/versions`,
-  `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`
+  `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`; bir
+  sürümü korumak (`config-keep`): `PUT` / `DELETE /api/v1/config/versions/<yedek>/keep`
   ([REST API](#rest-api)); önyükleyici kısmı: `change-history-bootloader`.
 
 ## Trafik içeriği uyarıları
@@ -3197,7 +3225,15 @@ olup şu an boş olan ve doldurulması gereken alanları sayar (bir `PATCH` ile)
 gönderiminden neyin kapalı geldiğini (`bus.listen_only`, `bus.loopback`,
 `tx.periodic[<id>] (0x<tanımlayıcı>)`, `signals.autostart`, `tx.enabled`). `GET /config/versions`'ta
 `"pending": true`, `changes`'i henüz hesaplanmamış bir sürümü işaretler (sonraki bir çağrı
-onu getirir).
+onu getirir); `kept` ise bir adminin koruduğu sürümü (`features` içinde `config-keep`):
+`null` ya da `{"note"}`, operatör ve admin token'larına `by` ve `time` ile.
+`PUT /config/versions/<yedek>/keep`, `{"note": "..."}` ile (gövde isteğe bağlı; admin
+token'ı, diğerlerine `403`) bir sürümü korur, korunan birinin notunu değiştirir; aynı yola
+`DELETE` korumayı kaldırır. İkisi de `{"version", "kept", "changed", "kept_count",
+"kept_max"}` döner (`changed`: o notla zaten korunuyorsa ya da korunmuyorsa `false`); tek
+satırlık, en fazla 200 karakterlik bir metin olmayan not için `400`, yedek olmayan bir
+kimlik için (`live` ve `default` da) `404`, zaten 10 sürüm korunuyorsa `409` `kept_limit`,
+`backups/kept.json` okunamadığı sürece `409` `kept_unreadable`.
 Bir eşlemenin önyükleyicisi (API 1.12.0, `change-history-bootloader` özelliği): operatör ve
 admin token'ları için bir eşlemenin kart ayarları ve varsayılan ortamı `/config/diff`'te onun
 alanlarıdır (`bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,
@@ -3223,6 +3259,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"version": "config-20261212T101500Z.json", "mapping": "<id>"}' \
   http://HOST:8080/api/v1/config/restore
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"note": "firmware güncellemesinden önce"}' \
+  http://HOST:8080/api/v1/config/versions/config-20261212T101500Z.json/keep
 ```
 **CAN hatları** (`features` içinde `can`): `GET /can/adapters`, `GET/POST /can/buses` (bir
 hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
@@ -5181,7 +5220,8 @@ klasörünü verin:
 - `config.json` — admin IP, parola hash'leri, tüm eşlemeler (atomik yazım) ve ser2netweb'in
   kendisinin kullanması gereken gizli değerler, açık metin olarak (aşağıda *Gizli değerler*).
 - `backups/` — her değişikliğin yazdığı `config.json` ve henüz saklanmamışsa yerini aldığı
-  hâli (son 50): en yeni yedek her zaman güncel `config.json`'dur. Bir eşlemeyi başlatmak ya
+  hâli (son 50 ve bunların yanında bir adminin [Değişiklik geçmişi](#değişiklik-geçmişi)'nde
+  koruduğu en fazla 10 sürüm): en yeni yedek her zaman güncel `config.json`'dur. Bir eşlemeyi başlatmak ya
   da durdurmak yeni bir yedek eklemez, en yeni yedeği günceller; böylece gerçek
   değişikliklerin yedekleri listeden itilmez. Saat geri alınsa da yeni yedeğin adı en üstte
   sıralanır (en yeni yedeğin zamanını ve bir sonraki numarayı alır; listede gerçek kayıt
@@ -5197,7 +5237,9 @@ klasörünü verin:
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
   açılışta geçerli olur. Geri yükleme de geri alınabilir; indirilen yedekte oturum anahtarı
   yer almaz. Liste her yedeğin
-  hesaplarını gösterir; admin orada tek bir yedeği ya da hepsini silebilir. Bir kullanıcıyı
+  hesaplarını gösterir ve korunanları işaretler; admin orada tek bir yedeği ya da hepsini
+  silebilir (korunan birini değil: önce değişiklik geçmişinde *Korumayı kaldır*; *Tüm
+  yedekleri sil* korunanları bırakır). Bir kullanıcıyı
   silmek, hesabı (parola hash'iyle) daha önce alınmış yedeklerde bırakır — hesaplarıyla
   birlikte geri yükleme onu geri getirir —, bu yüzden *Yedeklerden çıkar* artık olmayan bir
   hesabı onu içeren her yedekten çıkarır (yedeklerin geri kalanı olduğu gibi kalır). Hepsi
@@ -5208,6 +5250,8 @@ klasörünü verin:
   değişiklik geçmişi için not eder; bir kayıt yedeğiyle birlikte gider (silinince ya da
   *Saklama süresi* ile budanınca), *Yedeklerden çıkar* bir hesabın kayıtlarını da çıkarır,
   3.6.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır ([kişisel veriler](../PRIVACY.md)).
+  `backups/kept.json` kalıcı olarak korunan sürümleri (not, onları kimin ne zaman koruduğu)
+  sayar; 3.9.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır.
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
   `/openapi.json`'ın başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
   web sunucusunun ve diğer kütüphanelerin uyarı ve hataları da (yönetim arayüzünün
@@ -5238,7 +5282,8 @@ klasörünü verin:
   dosyaya geçer ve ilk kaydı daha eski olan dosyayı siler — bundan eski hiçbir kayıt
   kalmaz, boyutlar izin verdikçe sürenin en az beşte dördü kalır (audit.log o zaman en fazla
   6 dosya tutar) — eşleme log'ları 15 günlerinin en fazla bu kadarını tutar ve daha eski bir
-  zamanla adlandırılmış yapılandırma yedekleri silinir, en yeni 5 yedek hiçbir zaman.
+  zamanla adlandırılmış yapılandırma yedekleri silinir, en yeni 5 yedek ve [Değişiklik
+  geçmişi](#değişiklik-geçmişi)'nde korunan sürümler hiçbir zaman.
   Süre kaydedilince hemen (eşleme log'ları bir sonraki saatlik kontrolde), sonra her saat
   kontrol edilir; ser2netweb çalışırken ileri alınan bir saat hiçbir şeyi
   erken sildirmez (yaşlar açılıştaki saatle çalışılan süreden hesaplanır). 2.9 öncesinden
@@ -5449,7 +5494,11 @@ dizileri (`console_library`) bilinmeyen olarak bildirilir ve ilk kayıtta dışa
 (yedek onları tutar). 3.8'den 3.7'ye: eşlemelerin önyükleyici ayarları (`bootenv.boards`) ilk
 kayıtta dışarıda bırakılır ve 3.7 eskisi gibi profillerin kendi ayarlarıyla çalışır — 3.8'de
 değiştirilenler orada yoktur ([Önyükleyici ortamı](#önyükleyici-ortamı) içinde *3.8.0'a
-yükseltmek*). Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+yükseltmek*). 3.9'dan 3.8'e ya da daha eskiye: Değişiklik geçmişi'nde korunan sürümlerin
+işaretleri (`backups/kept.json`) yok sayılır; eski sürüm korunan bir sürümü de diğerleri gibi
+budar (en yeni 50'nin ötesinde, *Saklama süresi* ile) ve *Tüm yedekleri sil* onu siler:
+gerekenleri önce `backups/` dışına kopyalayın. Dosya olduğu gibi kalır: 3.9'a dönünce hâlâ
+orada olan sürümlerin işaretleri yeniden geçerli olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 
