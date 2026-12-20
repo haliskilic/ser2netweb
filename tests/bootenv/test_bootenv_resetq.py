@@ -560,7 +560,7 @@ def assign(r, mid, profile, n=None):
     """The mapping's default environment: `profile` with the value n (the reset's
     outlet); its board resets as add() said."""
     r.board(mid, **r.resets[profile])
-    r.state.config.bootenv["mappings"][mid].update(profile=profile, values={"n": n or mid})
+    r.state.config.bootenv["mappings"][mid] = {"profile": profile, "values": {"n": n or mid}}
 
 
 def test_with_boards():

@@ -38,6 +38,7 @@ from . import (
 )
 from .config import (NODE_NAME_ENV, ConfigError, ConfigStore, data_path, host_port, node_name,
                      node_name_problem)
+from .bootenv import board as bootenv_board
 from .engine import bindhint, netguard
 from .engine.serial_link import Backoff
 from .state import AppState, write_audit_record
@@ -247,17 +248,15 @@ def prepare_config(config_path: str, reconfigure: bool = False):
                          f"({_os_error(e, data_dir)}) — ser2netweb runs with these settings, "
                          "but can't keep any change until config.json can be written (keep "
                          "the data directory writable, and don't mount config.json on its "
-                         "own)" + ("; the mappings' bootloader settings are moved again at "
-                                   "the next start" if migrated else ""))
-            migrated = {}
+                         "own)" + ("; the mappings' bootloader settings moved from the "
+                                   "profiles are saved with the next change (or moved again "
+                                   "at the next start)" if migrated else ""))
+            migrated = {}   # (kept in config: the first save that persists it audits it)
     if migrated:
         write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",
-                           "bootenv_board_migrated",
-                           f"bootloader settings moved from the profiles to the mappings: "
-                           f"{migrated['from_profile']} from their default environment's "
-                           f"profile, {migrated['used']} used before (U-Boot, built-in "
-                           f"settings), {migrated['none']} without a bootloader",
+                           "bootenv_board_migrated", bootenv_board.audit_text(migrated),
                            max_age_s=config.log_max_age_days * 86400)
+        config.bootenv_migrated = {}
     if admin:
         write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",
                            "first_run_setup",

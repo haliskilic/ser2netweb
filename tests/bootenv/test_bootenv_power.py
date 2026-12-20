@@ -78,16 +78,16 @@ class Mapping:
         self.id, self.name = mid, mid.upper()
 
 
-class Entries(dict):
-    """The mappings' entries: a mapping not set here has the board of the profile "two"
-    (as a migration from 3.7 gave it); {"profile": ""}: no bootloader."""
+class Boards(dict):
+    """The mappings' boards: a mapping not set here has the board of the profile "two"
+    (as a migration from 3.7 gave it); {"type": "none"}: no bootloader."""
 
     def __bool__(self):
         return True
 
     def get(self, mid, default=None):
         if mid not in self and mid.startswith("m"):
-            return {"profile": "two", "board": board_of(two_step("/on"))}
+            return board_of(two_step("/on"))
         return super().get(mid, default)
 
 
@@ -97,8 +97,8 @@ class Env:
     board_or_why = BootEnv.board_or_why
 
     def __init__(self, folder, pdu, notifier=True):
-        self.section = {"profiles": {"two": two_step("/on")}, "mappings": Entries(),
-                        "reset_queue": {"in_flight": 4, "gap_s": 0}}
+        self.section = {"profiles": {"two": two_step("/on")}, "mappings": {},
+                        "boards": Boards(), "reset_queue": {"in_flight": 4, "gap_s": 0}}
         self.logs: list[str] = []
         config = type("Config", (), {"secret_key": "k" * 32,
                                      "get_mapping": staticmethod(
@@ -116,8 +116,7 @@ class Env:
 
     def set_board(self, mid, raw):
         """The mapping's board: of a 3.7-style profile `raw`; None: no bootloader."""
-        self.section["mappings"][mid] = {"profile": ""} if raw is None else {
-            "profile": "", "board": board_of(raw)}
+        self.section["boards"][mid] = {"type": "none"} if raw is None else board_of(raw)
 
 
 def two_step(on_path, values_in_url=False):

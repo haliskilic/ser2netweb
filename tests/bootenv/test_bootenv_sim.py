@@ -46,7 +46,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
-from tests._bootenv_boards import entries, set_board
+from tests._bootenv_boards import boards, set_board
 from tests._uboot_sim import PtySim, UBootSim
 
 from ser2netweb.bootenv import profile as prof
@@ -82,7 +82,7 @@ class Rig:
             sim.state = "prompt"
         cfg = {"mappings": [mapping(mid, p.path) for mid, p in self.ptys.items()],
                "bootenv": {"profiles": profiles or {},
-                           "mappings": entries(self.ptys, options=FAST)}}
+                           "boards": boards(self.ptys, options=FAST)}}
         self.app = App(cfg)
         self.app.loop.close()
         self.app.loop = self.loop
@@ -317,7 +317,7 @@ def test_reset_keyed_reboot():
                                             "webhook_body": '{"o": "{outlet}"}'}},
                     credentials={"stop_string": "sTop", "webhook_url": url,
                                  "webhook_header": "X-Key: k1"})
-            r.state.config.bootenv["mappings"]["a"].update(
+            r.state.config.bootenv["mappings"]["a"] = dict(
                 profile="keyed", values={"outlet": "3"}, mode="merge")
             # (no answer: never reset on a guess ...)
             res = r.failed(r.apply("a", "keyed", values={"outlet": "3"}), "no_answer")

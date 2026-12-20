@@ -346,6 +346,13 @@ async def _reload(state, author: dict[str, Any], user: str = "") -> tuple[bool, 
         # the defaults it set are a version of the configuration: kept in backups/ as a
         # save keeps what it writes, so the change history (changes.py) has it, at this time
         await asyncio.to_thread(state.store.backup_current, author, text)
+        if cur.bootenv_migrated:   # (a file of a release before 3.8.0: saved at once, as
+            try:                   # the start does; the save audits it — or the next one)
+                await state.write_config(validate=False)
+            except OSError as e:
+                state.log(f"WARNING: the mappings' bootloader settings moved from the "
+                          f"profiles could not be saved ({e}): they are saved with the next "
+                          "change")
     events.emit()
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)

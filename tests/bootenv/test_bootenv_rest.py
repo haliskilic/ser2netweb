@@ -41,7 +41,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
-from tests._bootenv_boards import entries
+from tests._bootenv_boards import boards
 from tests._device import _fast_pause
 from tests._uboot_sim import UBootSim, device_sim
 
@@ -86,7 +86,7 @@ def config(ports):
             for mid, port in zip((A, B, C), ports, strict=True)]
     # (3.8.0: each mapping a U-Boot board with short timeouts — its own settings)
     return {"users": users, "mappings": maps,
-            "bootenv": {"mappings": entries((A, B, C), options=QUICK)},
+            "bootenv": {"boards": boards((A, B, C), options=QUICK)},
             "api_tokens": [token("00000000000000b1", "monitor", VIEW_T, "viewer"),
                            token("00000000000000b2", "robot", OP_T, "operator")],
             "personal_tokens": [{"id": "00000000000000b3", "name": "root",
@@ -437,7 +437,7 @@ def _checks(a, sims):
         st, out = c.call("GET", f"/mappings/{B}/bootloader")
         assert st == 200 and out["may_edit"] is False and "sekret" not in json.dumps(out), out
     st, out = admin.call("PUT", f"/mappings/{B}/bootloader", out["board"])
-    assert st == 200 and a.state.config.bootenv["mappings"][B]["board"]["credentials"][
+    assert st == 200 and a.state.config.bootenv["boards"][B]["credentials"][
         "webhook_on_url"].endswith("sekret"), out
     st, out = admin.call("POST", "/bootenv/profiles", {
         "name": "pdu2", "vars": {"x": "1"},

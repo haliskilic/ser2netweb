@@ -29,7 +29,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
-from tests._bootenv_boards import board, entries
+from tests._bootenv_boards import board, boards
 from tests._server import free_port
 from tests.bootenv.test_bootenv_console import Board, SimLink
 
@@ -75,7 +75,7 @@ async def araises(aw, exc, contains=""):
 
 def test_bookkeeping():
     bootenv = {"profiles": {"broken": {"vars": {"a b": "1"}}, "ok": {"vars": {"x": "1"}}},
-               "mappings": entries([A, B])}
+               "boards": boards([A, B])}
     with App(config(bootenv)) as a:
         env = a.state.bootenv
         loop = a.loop

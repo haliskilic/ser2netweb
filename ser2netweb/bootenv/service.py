@@ -323,13 +323,13 @@ class BootEnv:
     # ---------------- the mapping's board (board.py)
     def board_kind(self, mid: str) -> str:
         """none, uboot or custom."""
-        return boardmod.kind_of((self.section.get("mappings") or {}).get(mid))
+        return boardmod.kind_of(boardmod.of(self.section, mid))
 
     def board_or_why(self, mid: str) -> tuple[Optional[dict[str, Any]], str]:
         """The mapping's board with every setting filled in, or None and why no job can
         use it (type none; settings this version can't read)."""
-        raw = boardmod.of_entry((self.section.get("mappings") or {}).get(mid))
-        if boardmod.kind_of({"board": raw}) == "none":
+        raw = boardmod.of(self.section, mid)
+        if boardmod.kind_of(raw) == "none":
             return None, NO_BOOTLOADER
         why = boardmod.problem(raw)
         if why:

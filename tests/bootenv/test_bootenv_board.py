@@ -115,12 +115,21 @@ def test_model():
     cleared = boardmod.parse_board({**shown, "credentials": {"stop_string": ""}}, full)
     assert cleared["credentials"]["stop_string"] == "" and \
         cleared["credentials"]["webhook_header"] == "X-Key: k3y"
-    # the entry's board; a type this version doesn't know is none
-    assert boardmod.of_entry(None) == plain and boardmod.kind_of(None) == "none"
-    assert boardmod.kind_of({"profile": "x"}) == "none"
-    assert boardmod.kind_of({"board": {"type": "uboot"}}) == "uboot"
-    assert boardmod.kind_of({"board": {"type": "barebox"}}) == "none"
-    assert boardmod.kind_of({"board": "x"}) == "none"
+    # the stored board (section "boards"); a type this version doesn't know is none
+    assert boardmod.of({}, "m1") == plain and boardmod.kind_of(None) == "none"
+    assert boardmod.of({"boards": {"m1": "x"}}, "m1") == plain
+    assert boardmod.kind_of({}) == "none" and boardmod.kind_of({"type": "uboot"}) == "uboot"
+    assert boardmod.kind_of({"type": "barebox"}) == "none" and boardmod.kind_of("x") == "none"
+    # parts that are no objects (a hand edit): left out at load, said; views never fail
+    notes: list[str] = []
+    assert boardmod.sanitized("x", "m1", notes) is None and "not an object" in notes[-1]
+    fixed = boardmod.sanitized({"type": "uboot", "credentials": "x", "options": [1],
+                                "custom": {"save": "s"}}, "m1", notes)
+    assert fixed == {"type": "uboot", "custom": {"save": "s"}} and len(notes) == 3, notes
+    assert "options is not an object" in notes[1] and "credentials is not" in notes[2]
+    assert boardmod.view({"type": "uboot", "credentials": "x"})["credentials"] == {}
+    assert boardmod.parse_board({"type": "uboot"}, {"credentials": "x"})["credentials"][
+        "stop_string"] == ""
     # what a job runs with: the profile's variables and profile-only options, the board's
     # settings, secrets and type; templates only for type custom
     prof = parse_profile(LEGACY)[0]
@@ -160,48 +169,50 @@ def test_model():
 
 def test_section():
     notes: list[str] = []
-    raw = {"mappings": {
-        "m1": {"profile": "", "board": {"type": "uboot", "options": {"prompt": "# "}}},
-        "m2": {"profile": "", "board": {"type": "barebox"}},
-        "m3": {"profile": "p", "values": {}, "mode": "merge"}}}
+    raw = {"mappings": {"m3": {"profile": "p", "values": {}, "mode": "merge"}},
+           "boards": {"m1": {"type": "uboot", "options": {"prompt": "# "}},
+                      "m2": {"type": "barebox"}, "m7": {"type": "uboot", "credentials": "x"},
+                      "m8": "x", "bad id": {"type": "uboot"}}}
     s = sect.normalize(raw, notes)
-    assert s["mappings"]["m1"]["board"] == board(options={"prompt": "# "}), s
-    assert s["mappings"]["m2"]["board"] == {"type": "barebox"}, s   # (kept as it was)
-    assert len(notes) == 1 and "m2" in notes[0] and "no job runs on it" in notes[0], notes
-    # an entry with nothing in it is not written; an admin's type none is, compactly
-    # (the defaults filled in again at load); a default or a board's settings are
-    s["mappings"]["m4"] = {"profile": ""}
-    s["mappings"]["m5"] = {"profile": "", "board": boardmod.default_board()}
-    s["mappings"]["m6"] = {"profile": "", "board": board("none", options={"prompt": "x"})}
-    out = sect.to_raw(s)["mappings"]
-    assert set(out) == {"m1", "m2", "m3", "m5", "m6"}, out
-    assert out["m5"] == {"profile": "", "board": {"type": "none"}}, out
-    assert out["m6"]["board"]["options"]["prompt"] == "x"
-    assert s["mappings"]["m5"]["board"] == boardmod.default_board()   # (in memory: whole)
-    assert sect.normalize({"mappings": out}, [])["mappings"]["m5"]["board"] == \
-        boardmod.default_board()
-    assert sect.empty_entry({"profile": ""}) and not sect.empty_entry({"profile": "p"})
-    assert not sect.empty_entry({"profile": "", "values": {}})
-    assert not sect.empty_entry({"profile": "", "board": boardmod.default_board()})
+    assert s["boards"]["m1"] == board(options={"prompt": "# "}), s
+    assert s["boards"]["m2"] == {"type": "barebox"}, s   # (kept as it was)
+    assert s["boards"]["m7"] == board(), s                # (its credentials left out)
+    assert "m8" not in s["boards"] and "bad id" not in s["boards"]
+    assert s["mappings"] == raw["mappings"]   # (3.7's shape, as it was)
+    assert len(notes) == 4 and any("m2" in n and "no job runs on it" in n for n in notes), notes
+    assert sect.normalize({"boards": []}, notes)["boards"] == {} and "boards is not" in notes[-1]
+    # written: an admin's type none compactly (the defaults filled in again at load)
+    s["boards"]["m5"] = boardmod.default_board()
+    s["boards"]["m6"] = board("none", options={"prompt": "x"})
+    out = sect.to_raw(s)
+    assert set(out["boards"]) == {"m1", "m2", "m5", "m6", "m7"}, out
+    assert out["boards"]["m5"] == {"type": "none"} and out["mappings"] == raw["mappings"]
+    assert out["boards"]["m6"]["options"]["prompt"] == "x"
+    assert s["boards"]["m5"] == boardmod.default_board()   # (in memory: whole)
+    assert sect.normalize(out, [])["boards"]["m5"] == boardmod.default_board()
+    assert "boards" not in sect.to_raw({"profiles": {}, "mappings": {}, "boards": {}})
     assert sect.default_of(s, "m1") is None and sect.default_of(s, "zz") is None
     assert sect.default_of(s, "m3") == {"profile": "p", "values": {}, "mode": "merge"}
-    s["mappings"]["m3"]["board"] = board()
-    assert "board" not in sect.default_of(s, "m3")
+    assert sect.default_of({"mappings": {"m9": {"profile": ""}}}, "m9") is None
     # a mapping's copy: its board and its default's profile, mode and RAM address
     s["mappings"]["src"] = {"profile": "p", "values": {"ip": "1.2.3.4"}, "mode": "exact",
-                            "ram_addr": "0x41000000", "expect": {"serial#": "X1"},
-                            "board": board(credentials={"stop_string": "s3"})}
+                            "ram_addr": "0x41000000", "expect": {"serial#": "X1"}}
+    s["boards"]["src"] = board(credentials={"stop_string": "s3"})
     assert sect.copy_entry(s, "src", "dst")
     assert s["mappings"]["dst"] == {"profile": "p", "values": {}, "mode": "exact",
-                                    "ram_addr": "0x41000000",
-                                    "board": s["mappings"]["src"]["board"]}, s["mappings"]["dst"]
-    assert s["mappings"]["dst"]["board"] is not s["mappings"]["src"]["board"]
-    assert sect.copy_entry(s, "m1", "dst2") and s["mappings"]["dst2"] == {
-        "profile": "", "board": s["mappings"]["m1"]["board"]}
+                                    "ram_addr": "0x41000000"}, s["mappings"]["dst"]
+    assert s["boards"]["dst"] == s["boards"]["src"] and \
+        s["boards"]["dst"] is not s["boards"]["src"]
+    assert sect.copy_entry(s, "m1", "dst2") and "dst2" not in s["mappings"] and \
+        s["boards"]["dst2"] == s["boards"]["m1"]
+    assert sect.copy_entry(s, "m3", "dst4") and "dst4" not in s["boards"]
     assert not sect.copy_entry(s, "zz", "dst3") and not sect.copy_entry(s, "m5", "dst3")
-    assert "dst3" not in s["mappings"]
-    print("section: a board normalized (one that can't be read kept, said), entries with "
-          "nothing in them not written, default_of, a mapping's copy  OK")
+    assert "dst3" not in s["mappings"] and "dst3" not in s["boards"]
+    # the defaults and boards of mappings that are gone
+    sect.prune(s, {"m1", "m3"})
+    assert set(s["boards"]) == {"m1"} and set(s["mappings"]) == {"m3"}
+    print("section: boards normalized (one that can't be read kept, said; parts that are "
+          "no objects left out), type none written compactly, default_of, a copy, prune  OK")
 
 
 # ------------------------------------------------------------------ the migration
@@ -212,21 +223,19 @@ def test_migration():
                                                  "custom": {"read": "show"}})[0]},
                "mappings": {"m1": {"profile": "lab", "values": {"outlet": "2"}},
                             "m2": {"profile": "gone"}, "m3": {"profile": "broken"},
-                            "m4": {"profile": "cu"},
-                            "m6": {"profile": ""},
-                            "m9": {"profile": "lab", "board": board("none")}}}
+                            "m4": {"profile": "cu"}, "m9": {"profile": "lab"}},
+               "boards": {"m9": board("none")}}
     maps = [(f"m{i}", f"M{i}") for i in range(1, 10)]
     notes: list[str] = []
+    before = copy.deepcopy(section["mappings"])
     counts = boardmod.migrate(section, maps, {"m5", "m6", "m9"}, notes)
-    m = section["mappings"]
+    b = section["boards"]
     assert counts == {"from_profile": 4, "used": 2, "none": 2}, counts
-    assert m["m1"]["board"] == boardmod.from_profile(prof) and m["m1"]["values"] == {
-        "outlet": "2"}
-    assert m["m2"]["board"] == m["m3"]["board"] == boardmod.default_board("uboot")
-    assert m["m4"]["board"]["type"] == "custom" and m["m4"]["board"]["custom"]["read"] == "show"
-    assert m["m5"] == {"profile": "", "board": boardmod.default_board("uboot")}
-    assert m["m6"]["board"] == boardmod.default_board("uboot")
-    assert "m7" not in m and "m8" not in m and m["m9"]["board"]["type"] == "none"
+    assert section["mappings"] == before   # (the defaults as they were: 3.7's shape)
+    assert b["m1"] == boardmod.from_profile(prof)
+    assert b["m2"] == b["m3"] == b["m5"] == b["m6"] == boardmod.default_board("uboot")
+    assert b["m4"]["type"] == "custom" and b["m4"]["custom"]["read"] == "show"
+    assert "m7" not in b and "m8" not in b and b["m9"]["type"] == "none"
     assert notes[0] == "bootloader: mapping 'M1': board settings taken from profile 'lab'"
     assert "profile 'gone' can't be read (profile: it is gone)" in notes[1], notes
     assert "profile 'broken' can't be read" in notes[2] and "U-Boot with the built-in" \
@@ -234,19 +243,24 @@ def test_migration():
     assert notes[4] == ("bootloader: mapping 'M5': its bootloader was used before: U-Boot "
                         "with the built-in settings"), notes
     assert len(notes) == 6, notes
+    assert boardmod.audit_text(counts) == (
+        "bootloader settings moved from the profiles to the mappings: 4 from their default "
+        "environment's profile, 2 used before (U-Boot, built-in settings), 2 without a "
+        "bootloader")
     # idempotent: a mapping with a board is left alone
     again = copy.deepcopy(section)
     notes2: list[str] = []
     assert boardmod.migrate(again, maps, {"m7"}, notes2) == {"from_profile": 0, "used": 1,
                                                              "none": 1}
-    assert {k: v for k, v in again["mappings"].items() if k != "m7"} == section["mappings"]
+    assert {k: v for k, v in again["boards"].items() if k != "m7"} == section["boards"]
     # which config.json is due: before 3.8.0, or not saying
     for writer, due in ((None, True), ("", True), (7, True), ("dev", True), ("3.7.2", True),
                         ("2.9.0rc1", True), ("3.8.0", False), ("3.8.0rc1", False),
                         ("3.10.1", False), ("4.0", False)):
         assert boardmod.due(writer) is due, writer
     print("migration: a default's profile (U-Boot, custom; gone or unreadable: built-in), "
-          "used before: U-Boot, the others none; notes; idempotent; which writer  OK")
+          "used before: U-Boot, the others none; the defaults untouched; notes; idempotent; "
+          "which writer  OK")
 
 
 def test_used_on_disk():
@@ -299,24 +313,23 @@ def test_config_migration():
             fh.write("{}")
         cfg = ConfigStore(path).load()
         assert cfg.bootenv_migrated == {"from_profile": 1, "used": 1, "none": 1}
-        assert boardmod.kind_of(cfg.bootenv["mappings"]["m1"]) == "uboot"
-        assert cfg.bootenv["mappings"]["m2"] == {"profile": "",
-                                                 "board": boardmod.default_board("uboot")}
-        assert "m3" not in cfg.bootenv["mappings"]
+        assert boardmod.kind_of(cfg.bootenv["boards"]["m1"]) == "uboot"
+        assert cfg.bootenv["boards"]["m2"] == boardmod.default_board("uboot")
+        assert "m3" not in cfg.bootenv["boards"] and set(cfg.bootenv["mappings"]) == {"m1"}
         assert [n for n in cfg.load_notes if n.startswith("bootloader:")] == [
             "bootloader: mapping 'M1': board settings taken from profile 'lab'",
             "bootloader: mapping 'M2': its bootloader was used before: U-Boot with the "
             "built-in settings"], cfg.load_notes
         # (written: every secret where an admin's save keeps it; the profile's too)
         out = cfg.to_dict()["bootenv"]
-        assert out["mappings"]["m1"]["board"]["credentials"]["stop_string"] == "st0p"
+        assert out["boards"]["m1"]["credentials"]["stop_string"] == "st0p"
         assert out["profiles"]["lab"]["credentials"]["stop_string"] == "st0p"
         # a config.json of 3.8.0: no migration (a mapping without a board stays none)
         doc2 = {**doc, "written_by": "3.8.0"}
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(doc2, fh)
         cfg = ConfigStore(path).load()
-        assert cfg.bootenv_migrated == {} and "board" not in cfg.bootenv["mappings"]["m1"]
+        assert cfg.bootenv_migrated == {} and cfg.bootenv["boards"] == {}
         # nothing to move (every mapping has a board, or none was used): {}
         cfg = AppConfig.from_dict(doc)
         assert migrate_boards(cfg, None, d) == {"from_profile": 1, "used": 1, "none": 1}
@@ -368,10 +381,9 @@ def test_service():
                             "cu": {"type": "custom", "vars": {"x": "1"}},
                             "plain": {"vars": {"x": "1"}}},
                "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.5"},
-                                "mode": "merge", "board": board()},
-                            B: {"profile": "", "board": board("custom")},
-                            C: {"profile": "", "board": {"type": "uboot",
-                                                         "options": {"timeout_s": 0}}}}}
+                                "mode": "merge"}},
+               "boards": {A: board(), B: board("custom"),
+                          C: {"type": "uboot", "options": {"timeout_s": 0}}}}
     with App(config(bootenv=bootenv)) as a:
         env = a.state.bootenv
         loop = a.loop
@@ -417,12 +429,12 @@ def test_service():
         assert name == "base" and item["options"]["method"] == "B"
         item, name = env.profile_part(B)
         assert name == "" and item["type"] == "custom" and item["options"]["method"] == "auto"
-        a.state.config.bootenv["mappings"][B].update(profile="base", values={"ip": "1.1.1.1"})
+        a.state.config.bootenv["mappings"][B] = {"profile": "base", "values": {"ip": "1.1.1.1"}}
         assert env.profile_part(B)[1] == "" and "of its type" in env.default_problem(B)
         assert env.default_diff(B, {})[0] is None
         item = env.connection_profile(A, "plain")
         assert item["options"]["method"] == "auto" and item["options"]["timeout_s"] == 10
-        a.state.config.bootenv["mappings"][B].update(profile="")
+        del a.state.config.bootenv["mappings"][B]
         # a bulk: a member without a bootloader, or of the other type, is a row
         rows = loop.run_until_complete(_araises(env.start_bulk(
             WHO, Source("profile", "plain"), [Target(A), Target(B), Target(C)]),
@@ -497,8 +509,8 @@ def test_rest():
     bootenv = {"profiles": {"base": {"vars": {"bootdelay": "3"}},
                             "cu": {"type": "custom", "vars": {"x": "1"}},
                             "legacy": parse_profile(LEGACY)[0]},
-               "mappings": {A: {"profile": "base", "values": {}, "mode": "merge",
-                                "board": board()}}}
+               "mappings": {A: {"profile": "base", "values": {}, "mode": "merge"}},
+               "boards": {A: board()}}
     with App(config(bootenv=bootenv)) as a:
         view, op, admin, scoped, ui_op, ui_admin = clients(a)
         board_a = f"/mappings/{A}/bootloader"
@@ -546,13 +558,13 @@ def test_rest():
         with failing_write(a):
             st, out = admin.call("PUT", board_a, body)
             check(st, out, 500, "save_failed")
-        assert a.state.config.bootenv["mappings"][A]["board"] == board()
+        assert a.state.config.bootenv["boards"][A] == board()
         st, out = admin.call("PUT", board_a, body)
         assert st == 200 and out["board"]["credentials"]["stop_string"] == REDACTED, out
         assert "sekret" not in json.dumps(out) and out["may_edit"] is True, out
-        disk = saved(a)["bootenv"]["mappings"][A]
-        assert disk["board"]["credentials"]["stop_string"] == "st0p" and \
-            disk["profile"] == "base", disk   # (the default environment stays)
+        disk = saved(a)["bootenv"]
+        assert disk["boards"][A]["credentials"]["stop_string"] == "st0p", disk
+        assert disk["mappings"][A] == {"profile": "base", "values": {}, "mode": "merge"}, disk
         rec = audit(a, "api_bootenv_board_set")
         assert rec[-1]["detail"] == ("a: uboot, reset webhook (two_step), autoboot stop space, "
                                      "secrets set: stop_string, webhook_off_url, "
@@ -561,7 +573,7 @@ def test_rest():
         # REDACTED (a view sent back) keeps the secrets; "" clears one
         st, shown = op.call("GET", board_a)
         st, out = ui_admin.call("PUT", board_a, shown["board"])
-        assert st == 200 and a.state.config.bootenv["mappings"][A]["board"]["credentials"][
+        assert st == 200 and a.state.config.bootenv["boards"][A]["credentials"][
             "webhook_on_url"].endswith("sekret"), out
         st, out = admin.call("PUT", board_a, {**shown["board"], "credentials": {
             "stop_string": ""}})
@@ -575,33 +587,33 @@ def test_rest():
         check(st, out, 409, "no_bootloader", NO_BOOTLOADER)
         st, out = admin.call("PUT", board_a, {**shown["board"], "type": "uboot"})
         assert st == 200 and out["board"]["credentials"]["webhook_off_url"] == REDACTED
-        # a plain board of type none on a mapping without a default: kept, compactly (an
-        # admin's choice: a migration run again leaves it alone)
+        # a plain board of type none: kept, compactly (an admin's choice: a migration run
+        # again leaves it alone)
         st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {"type": "uboot"})
-        assert st == 200 and B in a.state.config.bootenv["mappings"]
+        assert st == 200 and B in a.state.config.bootenv["boards"]
         st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {})
         assert st == 200 and out["board"] == boardmod.default_board(), out
-        assert saved(a)["bootenv"]["mappings"][B] == {"profile": "",
-                                                      "board": {"type": "none"}}
+        assert saved(a)["bootenv"]["boards"][B] == {"type": "none"}
+        assert B not in a.state.config.bootenv["mappings"]
         # ---- the default environment's PUT / DELETE keep the board
         st, out = admin.call("PUT", f"/mappings/{A}/bootenv/default", {"profile": "cu"})
         check(st, out, 400, "validation", "use a profile of its type", path="profile")
         st, out = admin.call("PUT", f"/mappings/{A}/bootenv/default",
                              {"profile": "base", "mode": "exact"})
         assert st == 200 and "board" not in out["default"], out
-        entry = a.state.config.bootenv["mappings"][A]
-        assert entry["mode"] == "exact" and entry["board"]["options"]["prompt"] == "=> "
+        assert a.state.config.bootenv["mappings"][A] == out["default"]
+        assert a.state.config.bootenv["boards"][A]["options"]["prompt"] == "=> "
         st, out = op.call("GET", f"/mappings/{A}/bootenv/default")
         assert st == 200 and "board" not in out["default"] and "sekret" not in json.dumps(out)
         st, out = admin.call("DELETE", f"/mappings/{A}/bootenv/default")
         assert st == 200 and out == {"mapping": A, "default": None}, out
-        entry = a.state.config.bootenv["mappings"][A]
-        assert entry["profile"] == "" and set(entry) == {"profile", "board"}, entry
+        assert A not in a.state.config.bootenv["mappings"]   # (popped, as in 3.7)
+        assert a.state.config.bootenv["boards"][A]["options"]["prompt"] == "=> "
         st, out = op.call("GET", f"/mappings/{A}/bootenv/default")
         assert st == 200 and out["default"] is None and out["problem"] == "", out
         st, out = admin.call("DELETE", f"/mappings/{A}/bootenv/default")
         check(st, out, 404, "not_found", "this mapping has no default environment")
-        # (a mapping without a board: its entry goes with its default)
+        # (a mapping without a board: a default all the same, unused while it has none)
         st, out = admin.call("PUT", f"/mappings/{C}/bootenv/default", {"profile": "base"})
         assert st == 200 and a.state.config.bootenv["mappings"][C] == out["default"], out
         st, out = admin.call("DELETE", f"/mappings/{C}/bootenv/default")
@@ -646,14 +658,35 @@ def test_rest():
             {"type": "none", "status": ""}], out
         st, out = op.call("GET", "/bootenv/defaults")
         assert out["mappings"][0]["bootloader"] == {"type": "uboot", "status": "same"}, out
-        # ---- a board that can't be read: shown with its problem, no job
-        a.state.config.bootenv["mappings"][B] = {"profile": "", "board": {
-            "type": "uboot", "options": {"line_max": 1}}}
+        # ---- a text saved as a profile: of the board's type (a custom board: custom); on
+        # top of a profile that can't be read or is of the other type: 400, nothing saved
+        st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {"type": "custom"})
+        assert st == 200, out
+        st, out = admin.call("POST", f"/mappings/{B}/bootenv/apply",
+                             {"vars": {"a": "1"}, "save_as_profile": "from-b"})
+        check(st, out, 409, "unsupported")   # (kept first; the mapping does not run here)
+        assert a.state.config.bootenv["profiles"]["from-b"]["type"] == "custom"
+        st, out = op.call("GET", "/bootenv/profiles/from-b")
+        assert st == 200 and "problem" not in out, out
+        a.state.config.bootenv["profiles"]["broken"] = {"vars": {"a b": "1"}}
+        for base in ("broken", "base"):
+            st, out = admin.call("POST", f"/mappings/{B}/bootenv/apply",
+                                 {"vars": {"a": "1"}, "profile": base, "save_as_profile": "y"})
+            check(st, out, 400, "validation", path="profile")
+        assert "y" not in a.state.config.bootenv["profiles"]
+        # ---- a board that can't be read: shown with its problem, no job; a PUT repairs it
+        a.state.config.bootenv["boards"][B] = {"type": "uboot", "options": {"line_max": 1}}
         st, out = op.call("GET", f"/mappings/{B}/bootloader")
         assert st == 200 and out["problem"].startswith("board.options.line_max"), out
         assert out["board"]["options"] == {"line_max": 1}, out
         st, out = op.call("POST", f"/mappings/{B}/bootenv/pull")
         check(st, out, 400, "invalid", "can't be used")
+        a.state.config.bootenv["boards"][B] = {"type": "uboot", "credentials": "x"}
+        st, out = op.call("GET", f"/mappings/{B}/bootloader")
+        assert st == 200 and out["problem"].startswith("board.credentials"), out
+        assert out["board"]["credentials"] == {}, out
+        st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {"type": "uboot"})
+        assert st == 200 and out["problem"] == "" and out["board"] == board(), out
         # ---- a profile's PUT keeps its 3.7 board settings; legacy_board
         st, out = op.call("GET", "/bootenv/profiles/legacy")
         assert st == 200 and out["legacy_board"] is True and \
@@ -724,9 +757,9 @@ def test_duplicate():
     bootenv = {"profiles": {"base": {"vars": {"ip": "{ip}"}, "params": [{"name": "ip"}]}},
                "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.9"},
                                 "mode": "exact", "ram_addr": "0x41000000",
-                                "expect": {"serial#": "S-A"},
-                                "board": board(credentials={"stop_string": "st0p"},
-                                               options={"autoboot": {"key": "text"}})}}}
+                                "expect": {"serial#": "S-A"}}},
+               "boards": {A: board(credentials={"stop_string": "st0p"},
+                                   options={"autoboot": {"key": "text"}})}}
     with App(config(bootenv=bootenv)) as a:
         _view, _op, _admin, _scoped, ui_op, _ui_admin = clients(a)
         before = {m.id for m in a.state.config.mappings}
@@ -735,15 +768,60 @@ def test_duplicate():
         new = ({m.id for m in a.state.config.mappings} - before).pop()
         entry = a.state.config.bootenv["mappings"][new]
         assert entry == {"profile": "base", "values": {}, "mode": "exact",
-                         "ram_addr": "0x41000000",
-                         "board": a.state.config.bootenv["mappings"][A]["board"]}, entry
-        assert entry["board"]["credentials"]["stop_string"] == "st0p"
-        assert saved(a)["bootenv"]["mappings"][new]["board"]["type"] == "uboot"
+                         "ram_addr": "0x41000000"}, entry
+        copied = a.state.config.bootenv["boards"][new]
+        assert copied == a.state.config.bootenv["boards"][A]
+        assert copied["credentials"]["stop_string"] == "st0p"
+        assert saved(a)["bootenv"]["boards"][new]["type"] == "uboot"
         # (one without bootloader settings: nothing)
         st, out = ui_op.call("POST", f"/mappings/{B}/duplicate")
         assert st == 200 and len(a.state.config.bootenv["mappings"]) == 2
+        assert len(a.state.config.bootenv["boards"]) == 2
     print("duplicate: the board (secrets on the server) and the default's profile, mode and "
           "RAM address, not its values and identity  OK")
+
+
+def test_persisting_paths():
+    """A migration is saved, and audited, by whoever saves it: a reload of a file of a
+    release before 3.8.0 saves it at once; a migration no save persisted yet (a start-up
+    whose save failed) is audited by the next save, once."""
+    from ser2netweb import reload
+    doc = config(bootenv={"profiles": {"lab": parse_profile(LEGACY)[0]},
+                          "mappings": {A: {"profile": "lab", "values": {}, "mode": "merge"}}})
+    with App(doc) as a:
+        assert a.state.config.bootenv["boards"] == {}   # (from_dict moves nothing)
+        a.loop.run_until_complete(a.state.write_config())
+        raw = saved(a)
+        raw["written_by"] = "3.7.2"
+        with open(a.state.store.path, "w", encoding="utf-8") as fh:
+            json.dump(raw, fh)
+        ok, why = a.loop.run_until_complete(reload.reload_config(a.state, "command line"))
+        assert ok, why
+        assert a.state.config.bootenv["boards"][A]["options"]["prompt"] == "=> "
+        assert saved(a)["bootenv"]["boards"][A]["credentials"]["stop_string"] == "st0p"
+        assert a.state.config.bootenv_migrated == {}
+        recs = audit(a, "bootenv_board_migrated")
+        assert [r["detail"] for r in recs] == [boardmod.audit_text(
+            {"from_profile": 1, "used": 0, "none": 2})], recs
+        # a migration not saved yet: the next save audits it, once
+        a.state.config.bootenv_migrated = {"from_profile": 0, "used": 1, "none": 2}
+        a.loop.run_until_complete(a.state.write_config())
+        a.loop.run_until_complete(a.state.write_config())
+        assert len(audit(a, "bootenv_board_migrated")) == 2
+        assert a.state.config.bootenv_migrated == {}
+        # (a reload's save that fails: said, kept for the next save)
+        raw["bootenv"]["mappings"][B] = {"profile": "lab", "values": {}, "mode": "merge"}
+        with open(a.state.store.path, "w", encoding="utf-8") as fh:
+            json.dump(raw, fh)
+        with mock.patch.object(a.state.store, "save", side_effect=OSError(28, "full")):
+            ok, why = a.loop.run_until_complete(reload.reload_config(a.state, "command line"))
+        assert ok, why
+        assert any("could not be saved" in line for line in a.lines), a.lines[-5:]
+        assert a.state.config.bootenv_migrated["from_profile"] == 2   # (A and B again)
+        a.loop.run_until_complete(a.state.write_config())
+        assert len(audit(a, "bootenv_board_migrated")) == 3
+    print("persisting a migration: a reload saves and audits it at once (a failed save: "
+          "said, the next save audits it); a pending one audited by the next save, once  OK")
 
 
 def main():
@@ -756,6 +834,7 @@ def main():
     test_service()
     test_rest()
     test_duplicate()
+    test_persisting_paths()
 
 
 if __name__ == "__main__":

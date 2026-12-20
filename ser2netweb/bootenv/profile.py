@@ -34,8 +34,8 @@ that sends REDACTED (or leaves one out) keeps the stored value, "" clears it. Wh
 board receives is recorded in the job's transcript as it was sent (not masked).
 
 Since 3.8.0 (#251) a board's connection settings — the options in BOARD_OPTIONS, the
-custom templates and the credentials — are the mapping's (board.py: the mapping's
-"board"), not the profile's: a profile is what an apply writes (its variables,
+custom templates and the credentials — are the mapping's (board.py: bootenv.boards),
+not the profile's: a profile is what an apply writes (its variables,
 parameters and the options in PROFILE_ONLY). A profile keeps the board fields it has in
 config.json (an earlier release reads them after a downgrade) and may still be given
 them, but nothing uses them any more ("legacy": board.legacy_board).

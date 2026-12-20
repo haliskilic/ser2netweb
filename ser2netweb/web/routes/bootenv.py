@@ -469,11 +469,9 @@ class BootenvCalls:
             out["problem"] = why
         return JSONResponse(out)
 
-    def _entry(self, mid: str) -> Optional[dict[str, Any]]:
-        return (self._section().get("mappings") or {}).get(mid)
-
     async def default_put(self, request: Request, who: Who) -> Response:
-        """An admin assigns the mapping's default environment (its board stays)."""
+        """An admin assigns the mapping's default environment (its board stays: section
+        "boards")."""
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
@@ -490,9 +488,7 @@ class BootenvCalls:
             return _invalid(e)
         try:
             async with self.state.edit_config():
-                maps = self._section().setdefault("mappings", {})
-                old = maps.get(m.id) or {}
-                maps[m.id] = {**d, **({"board": old["board"]} if "board" in old else {})}
+                self._section().setdefault("mappings", {})[m.id] = d
         except ConfigError as e:
             return _not_saved(e)
         self._audit(who, "bootenv_default_set", f"{m.name}: “{d['profile']}” ({d['mode']})")
@@ -508,8 +504,7 @@ class BootenvCalls:
         return JSONResponse({"mapping": m.id, "dirty": None, "cleared": done})
 
     async def default_delete(self, request: Request, who: Who) -> Response:
-        """The mapping's default environment goes (the profile "", its values, mode, RAM
-        address and identity with it); its board stays."""
+        """The mapping's default environment goes (its board stays: section "boards")."""
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
@@ -517,13 +512,7 @@ class BootenvCalls:
             return self._no(who, "default")
         try:
             async with self.state.edit_config():
-                maps = self._section().get("mappings") or {}
-                old = maps.get(m.id) or {}
-                new = {"profile": "", **({"board": old["board"]} if "board" in old else {})}
-                if sect.empty_entry(new):
-                    maps.pop(m.id, None)
-                else:
-                    maps[m.id] = new
+                (self._section().get("mappings") or {}).pop(m.id, None)
         except ConfigError as e:
             return _not_saved(e)
         self._audit(who, "bootenv_default_clear", m.name)
@@ -531,7 +520,7 @@ class BootenvCalls:
 
     # ---------------- the mapping's board (bootenv/board.py)
     def _board_view(self, who: Who, m: Any) -> dict[str, Any]:
-        raw = boardmod.of_entry(self._entry(m.id))
+        raw = boardmod.of(self._section(), m.id)
         problem = boardmod.problem(raw)
         board = raw if problem else boardmod.parse_board(raw, raw)
         return {"mapping": m.id, "name": m.name, "board": boardmod.view(board),
@@ -555,7 +544,7 @@ class BootenvCalls:
         body, bad = await _json(request)
         if bad is not None:
             return bad
-        old = (self._entry(m.id) or {}).get("board")
+        old = (self._section().get("boards") or {}).get(m.id)
         try:
             board = boardmod.parse_board(body, old if isinstance(old, dict) else None)
             await probe_board(board)
@@ -563,8 +552,7 @@ class BootenvCalls:
             return _invalid(e)
         try:
             async with self.state.edit_config():
-                maps = self._section().setdefault("mappings", {})
-                maps[m.id] = {**(maps.get(m.id) or {"profile": ""}), "board": board}
+                self._section().setdefault("boards", {})[m.id] = board
         except ConfigError as e:
             return _not_saved(e)
         o = board["options"]
@@ -790,7 +778,7 @@ class BootenvCalls:
         if save_as:
             if not _real_admin(who):
                 return self._forbidden(who, "config")
-            bad2 = await self._save_as(who, str(save_as), src)
+            bad2 = await self._save_as(who, str(save_as), src, m.id)
             if bad2 is not None:
                 return bad2
         return await self._run_apply(request, who, m, src, fields, opts)
@@ -812,14 +800,20 @@ class BootenvCalls:
             return self._refused(who, e)
         return await self._job_answer(request, who, job)
 
-    async def _save_as(self, who: Who, name: str, src: Source) -> Optional[Response]:
+    async def _save_as(self, who: Who, name: str, src: Source, mid: str
+                       ) -> Optional[Response]:
+        """A text kept as a profile (an admin's save_as_profile): of the mapping's board's
+        type, the profile-only options of the profile named (or the default
+        environment's, or the built-in ones: BootEnv.profile_part)."""
         if not NAME.fullmatch(name):
             return _error(400, "validation", "save_as_profile: 1-64 letters, digits, '.', "
                           "'_' or '-'", path="save_as_profile")
         try:
-            base, _n = self.state.bootenv.profile_part("", src.base)
+            base, _n = self.state.bootenv.profile_part(mid, src.base)
         except LookupError as e:
             return _error(404, "not_found", str(e))
+        except SequenceError as e:   # (one that can't be read, or of the other type)
+            return _invalid(e)
         try:
             # (the text's values exactly: a brace is no parameter in it)
             item, _w = parse_profile({**view(base, name), "params": [],

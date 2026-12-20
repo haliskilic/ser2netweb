@@ -6,26 +6,26 @@
           "profile": "uboot-base", "values": {"ipaddr": "192.168.1.53"},
           "mode": "merge",                              # or exact: how it returns to it
           "ram_addr": "",                               # "" = the profile's
-          "expect": {"serial#": "A1234"},               # the board's identity, if given
-          "board": {...}}},                             # its board (board.py, 3.8.0)
+          "expect": {"serial#": "A1234"}},              # the board's identity, if given
+      "boards": {"<mapping id>": {...}},                # its board (board.py, 3.8.0)
       "reset_queue": {"in_flight": 1, "gap_s": 1,       # the webhook resets' queue per
                       "wait_max_s": 300}}               # PDU (resetq.py; when not default)
 
-A mapping's entry holds its default environment and (3.8.0) its board: the profile ""
-means no default environment (values, mode, ram_addr and expect are left out then), an
-entry without "board" a board of type none. An entry with neither is not kept; a board
-of type none with every built-in setting is written as {"type": "none"} (to_raw) — an
-admin's choice, which a migration run again (board.migrate: a downgrade and an upgrade,
-or a build that still says 3.7) leaves alone.
+"mappings" has 3.7's shape (a default environment only: an entry always names a
+profile), so a release before 3.8.0 reads and edits it as before. A mapping's board is in
+"boards" (board.py: why there), no entry meaning type none; a board of type none with
+every built-in setting is written as {"type": "none"} (to_raw) — an admin's choice, which
+a migration run again (board.migrate: after a downgrade, or by a build that still says
+3.7) leaves alone.
 
 Admins edit it (Settings-like: it is not part of the live / default layer of mappings,
 ser2netweb/live.py): every change goes through AppState.edit_config and is written at
 once. Loading only fixes the shape (normalize, with a load note each): a profile this
 version can't read (a newer one's, a hand edit) is kept as it is, listed with `problem`
-and never run; so is a board (the mapping's jobs are refused with why); a mapping's
-default naming a profile that is gone stays and is reported when it is used. The
-entries of mappings that are gone from the live and the saved configuration go in the
-same save (prune).
+and never run; so is a board (the mapping's jobs are refused with why; its parts that are
+no objects get the built-in ones: board.sanitized); a mapping's default naming a profile
+that is gone stays and is reported when it is used. The defaults and boards of mappings
+that are gone from the live and the saved configuration go in the same save (prune).
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ _MAPPING_ID = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 
 def empty() -> dict[str, Any]:
-    return {"profiles": {}, "mappings": {}}
+    return {"profiles": {}, "mappings": {}, "boards": {}}
 
 
 def normalize(raw: Any, notes: list[str]) -> dict[str, Any]:
@@ -76,18 +76,31 @@ def normalize(raw: Any, notes: list[str]) -> dict[str, Any]:
                 notes.append(f"bootloader environment: the default environment of mapping "
                              f"{str(mid)[:40]!r} is not usable, so it was left out")
                 continue
-            entry = out["mappings"][mid] = copy.deepcopy(item)
-            if "board" in entry:
-                why = boardmod.problem(entry["board"])
-                if why:
-                    notes.append(f"bootloader environment: the board settings of mapping "
-                                 f"{mid!r} can't be used here ({why}): they are kept as they "
-                                 "are, and no job runs on it")
-                else:   # (the defaults filled in, as an admin's change stores them)
-                    entry["board"] = boardmod.parse_board(entry["board"], entry["board"])
+            out["mappings"][mid] = copy.deepcopy(item)
     else:
         notes.append("bootloader environment: bootenv.mappings is not an object, so it "
                      "was left out")
+    boards = raw.get("boards", {})
+    if isinstance(boards, dict):
+        for mid, item in boards.items():
+            if not (isinstance(mid, str) and _MAPPING_ID.fullmatch(mid)):
+                notes.append(f"bootloader environment: board settings for {str(mid)[:40]!r} "
+                             "(no mapping id) were left out")
+                continue
+            board = boardmod.sanitized(copy.deepcopy(item), mid, notes)
+            if board is None:
+                continue
+            why = boardmod.problem(board)
+            if why:
+                notes.append(f"bootloader environment: the board settings of mapping "
+                             f"{mid!r} can't be used here ({why}): they are kept as they "
+                             "are, and no job runs on it")
+                out["boards"][mid] = board
+            else:   # (the defaults filled in, as an admin's change stores them)
+                out["boards"][mid] = boardmod.parse_board(board, board)
+    else:
+        notes.append("bootloader environment: bootenv.boards is not an object, so it was "
+                     "left out")
     queue = raw.get("reset_queue")
     if queue is not None:
         try:
@@ -129,49 +142,42 @@ def to_raw(section: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if section.get("profiles"):
         out["profiles"] = copy.deepcopy(section["profiles"])
-    maps = {mid: copy.deepcopy(d) for mid, d in (section.get("mappings") or {}).items()
-            if not empty_entry(d)}
-    for entry in maps.values():
-        if "board" in entry and boardmod.is_plain(entry["board"]):
-            entry["board"] = {"type": "none"}   # (the defaults are filled in at load)
-    if maps:
-        out["mappings"] = maps
+    if section.get("mappings"):
+        out["mappings"] = copy.deepcopy(section["mappings"])
+    if section.get("boards"):   # (type none, all built in: so; the defaults filled at load)
+        out["boards"] = {mid: ({"type": "none"} if boardmod.is_plain(b) else copy.deepcopy(b))
+                         for mid, b in section["boards"].items()}
     if section.get("reset_queue") and reset_queue(section) != settings_of(None):
         out["reset_queue"] = dict(reset_queue(section))
     return out
-
-
-def empty_entry(entry: dict[str, Any]) -> bool:
-    """A mapping's entry with neither a default environment nor a board: the same as
-    none."""
-    return not entry.get("profile") and set(entry) <= {"profile"}
 
 
 def copy_entry(section: dict[str, Any], source: str, target: str) -> bool:
     """A copy of a mapping (its duplicate) gets its board (secrets included: they never
     leave the server) and its default environment's profile, mode and RAM address — not
     its values and identity, which are the other board's. Whether there was any."""
+    copied = False
     entry = (section.get("mappings") or {}).get(source)
-    if not entry:
-        return False
-    new: dict[str, Any] = {"profile": entry.get("profile") or ""}
-    if new["profile"]:
-        new.update({"values": {}, "mode": entry.get("mode") or "merge"})
+    if entry and entry.get("profile"):
+        new: dict[str, Any] = {"profile": entry["profile"], "values": {},
+                               "mode": entry.get("mode") or "merge"}
         if entry.get("ram_addr"):
             new["ram_addr"] = entry["ram_addr"]
-    if "board" in entry and not boardmod.is_plain(entry["board"]):
-        new["board"] = copy.deepcopy(entry["board"])
-    if empty_entry(new):
-        return False
-    section.setdefault("mappings", {})[target] = new
-    return True
+        section.setdefault("mappings", {})[target] = new
+        copied = True
+    board = (section.get("boards") or {}).get(source)
+    if isinstance(board, dict) and not boardmod.is_plain(board):
+        section.setdefault("boards", {})[target] = copy.deepcopy(board)
+        copied = True
+    return copied
 
 
 def prune(section: dict[str, Any], mapping_ids: set[str]) -> None:
-    """The entries of mappings that are gone."""
-    maps = section.get("mappings") or {}
-    for mid in [m for m in maps if m not in mapping_ids]:
-        del maps[mid]
+    """The defaults and boards of mappings that are gone."""
+    for key in ("mappings", "boards"):
+        part = section.get(key) or {}
+        for mid in [m for m in part if m not in mapping_ids]:
+            del part[mid]
 
 
 def problem(item: dict[str, Any]) -> str:
@@ -197,12 +203,11 @@ def normalized(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def default_of(section: dict[str, Any], mid: str) -> Optional[dict[str, Any]]:
-    """A mapping's default environment (its entry without the board), None when it has
-    none (no entry, or the profile "")."""
+    """A mapping's default environment, None when it has none."""
     entry = (section.get("mappings") or {}).get(mid)
     if not entry or not entry.get("profile"):
         return None
-    return {k: v for k, v in entry.items() if k != "board"}
+    return entry
 
 
 def users_of(section: dict[str, Any], name: str) -> list[str]:

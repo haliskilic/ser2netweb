@@ -4,7 +4,7 @@ Since 3.8.0 a mapping without them has no bootloader (every job on it is refused
 the connection settings — prompt, reset, autoboot stop, pacing, Linux login, the custom
 templates and the secrets — are the mapping's board's, not the applied profile's:
 
-    cfg["bootenv"] = {"profiles": {...}, "mappings": entries(["m1", "m2"], options=FAST)}
+    cfg["bootenv"] = {"profiles": {...}, "boards": boards(["m1", "m2"], options=FAST)}
     set_board(state, "m1", options={"reset": {"method": "dtr"}})   # a running state
 
 `split` turns a profile written as 3.7 had it (board settings inside) into the profile
@@ -27,18 +27,16 @@ def board(kind: str = "uboot", options: Optional[dict] = None,
                                  "custom": copy.deepcopy(custom or {})})
 
 
-def entries(mids, kind: str = "uboot", **kw: Any) -> dict:
-    """config.json's bootenv.mappings: each mapping a board of `kind`, no default."""
-    return {mid: {"profile": "", "board": board(kind, **kw)} for mid in mids}
+def boards(mids, kind: str = "uboot", **kw: Any) -> dict:
+    """config.json's bootenv.boards: each mapping a board of `kind`."""
+    return {mid: board(kind, **kw) for mid in mids}
 
 
 def set_board(state: Any, mid: str, kind: str = "uboot", **kw: Any) -> dict:
     """Give the mapping `mid` of a running state its board (in memory, as an admin's PUT
     leaves it); its default environment stays."""
-    maps = state.config.bootenv.setdefault("mappings", {})
-    entry = maps.setdefault(mid, {"profile": ""})
-    entry["board"] = board(kind, **kw)
-    return entry["board"]
+    out = state.config.bootenv.setdefault("boards", {})[mid] = board(kind, **kw)
+    return out
 
 
 def split(raw: dict) -> tuple[dict, dict]:

@@ -223,7 +223,7 @@ def test_second_review():
                                             "webhook_body": '{"outlet": "{outlet}"}'},
                                   "autoboot": {"timeout_s": 10}},
                     credentials={"webhook_url": url})
-            r.state.config.bootenv["mappings"]["w"].update(
+            r.state.config.bootenv["mappings"]["w"] = dict(
                 profile="hook", values={"outlet": "3"}, mode="merge")
             sims["w"].state = "kernel"
             r.ok(r.start(bootenv.start_apply, "w", op, Source("profile", "hook"),

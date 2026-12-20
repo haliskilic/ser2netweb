@@ -548,13 +548,12 @@ def _apply_refusals(a, c):
     # a missing profile is named as such, also when "default" is in its name (3.7.2: it
     # was taken for the mapping's missing default environment) — and when it is the
     # profile of a default environment that is there
-    entry_c = a.state.config.bootenv["mappings"][C]
-    entry_c["profile"] = "default-gone"
+    a.state.config.bootenv["mappings"][C] = {"profile": "default-gone"}
     try:
         st, out = post(admin, raw=b"", path=f"/mappings/{C}/bootenv/apply")
         check(st, out, 404, "not_found", "no profile is named 'default-gone'")
     finally:
-        entry_c["profile"] = ""
+        a.state.config.bootenv["mappings"].pop(C)
     for body, why, path in (
             ({"profile": "base", "force": "maybe"}, "force, save, reset", None),
             ({"profile": "base", "mode": "wild"}, "mode: one of merge", "mode"),
@@ -825,11 +824,10 @@ APPLYING = {"profiles": {"base": {"vars": {"bootdelay": "3", "ipaddr": "{ip}"},
                                   "params": [{"name": "ip", "kind": "ipv4"}]},
                          "other": {"vars": {"bootdelay": "1"}},
                          "x": {"vars": {}}},
+            "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.1"}},
+                         B: {"profile": "other"}},
             # (3.8.0: U-Boot boards — a mapping without a board has no bootloader)
-            "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.1"},
-                             "board": board()},
-                         B: {"profile": "other", "board": board()},
-                         C: {"profile": "", "board": board()}}}
+            "boards": {A: board(), B: board(), C: board()}}
 
 
 def test_editing():
@@ -915,8 +913,8 @@ def wait_for(a, cond, timeout=10.0, what="the condition"):
 def test_power_on_requests():
     pdu = FakePDU()
     try:
-        with App(config(bootenv={"profiles": {"two": {"vars": {}}}, "mappings": {
-                A: {"profile": "", "board": board_of(two_step(pdu, "/on2"))}}})) as a:
+        with App(config(bootenv={"profiles": {"two": {"vars": {}}}, "boards": {
+                A: board_of(two_step(pdu, "/on2"))}})) as a:
             view, op, admin, scoped, ui_op, ui_admin = clients(a)
             power = a.state.bootenv.power
             path = f"/mappings/{A}/bootenv/power-on"
@@ -1030,7 +1028,7 @@ def test_power_on_requests():
 def test_jobs_on_a_silent_device():
     dev = FakeDevice()
     bootenv = {"profiles": {"base": {"vars": {"bootdelay": "3"}}},
-               "mappings": {R: {"profile": "base", "board": board()}}}
+               "mappings": {R: {"profile": "base"}}, "boards": {R: board()}}
 
     async def open_any(settings):
         if settings.port != f"/dev/{R}":

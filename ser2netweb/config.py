@@ -5405,8 +5405,9 @@ class AppConfig:
     unknown_keys: list[str] = field(default_factory=list, repr=False, compare=False)
     newer_writer: str = field(default="", repr=False, compare=False)
     # What loading config.json moved into the mappings' bootloader settings (a file
-    # written before 3.8.0: migrate_boards), its counts; {} when nothing. Start-up saves
-    # it once and audits it (runtime.prepare_config). Never persisted.
+    # written before 3.8.0: migrate_boards), its counts, until a save persisted it; {}
+    # when nothing. The save that persists it audits it (runtime.prepare_config,
+    # AppState.write_config, accounts.apply_here) and empties it. Never persisted.
     bootenv_migrated: dict[str, int] = field(default_factory=dict, repr=False,
                                              compare=False)
 
@@ -6338,16 +6339,21 @@ def migrate_boards(config: AppConfig, writer: Any, data_dir: str) -> dict[str, i
     "written_by"; also none): each mapping without board settings gets them — its
     default environment's profile's, or U-Boot's built-in ones when its bootloader was
     used (what it left in `data_dir`), else none (bootenv/board.py: migrate) —, with a
-    load note each. The counts when any mapping got some, else {} (nothing to save)."""
+    load note each. The counts when any mapping got some, else {} (nothing to save); kept
+    in config.bootenv_migrated for whoever saves it, who audits it (bootenv_board_migrated:
+    the start, AppState.write_config, an account change from the command line)."""
     if not _bootenv_board.due(writer):
         return {}
-    entries = config.bootenv.get("mappings") or {}
-    todo = [(m.id, m.name) for m in config.mappings if "board" not in (entries.get(m.id) or {})]
+    boards = config.bootenv.get("boards") or {}
+    todo = [(m.id, m.name) for m in config.mappings if m.id not in boards]
     if not todo:
         return {}
     used = _bootenv_board.used_on_disk(data_dir, {mid for mid, _n in todo}) if data_dir else set()
     counts = _bootenv_board.migrate(config.bootenv, todo, used, config.load_notes)
-    return counts if counts["from_profile"] or counts["used"] else {}
+    if not (counts["from_profile"] or counts["used"]):
+        return {}
+    config.bootenv_migrated = counts
+    return counts
 
 
 def _newer_version(text: str, than: str) -> bool:
@@ -6570,8 +6576,7 @@ class ConfigStore:
             config = AppConfig.from_dict(doc)
             config.ids_created = config.ids_created or filled
             # (3.8.0: the board settings move from the profiles to the mappings)
-            config.bootenv_migrated = migrate_boards(config, doc.get("written_by"),
-                                                     os.path.dirname(self.path))
+            migrate_boards(config, doc.get("written_by"), os.path.dirname(self.path))
             self.note_read(seen)
         config.load_notes.extend(self.notes)
         return config

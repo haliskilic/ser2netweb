@@ -2279,8 +2279,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # only for what it changes or adds (AppConfig.validate_for_save), and what start-up
         # found in config.json (Settings says so); and unless asked, the accounts and
         # credentials
+        # (bootenv_migrated comes with the backup: the restore's save audits it)
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
-                "unknown_keys", "newer_writer", "bootenv_migrated"}
+                "unknown_keys", "newer_writer"}
         if not with_accounts:
             # (and whether the accounts' tokens are on: a backup's must not switch them on)
             keep |= {"users", "api_token_hash", "api_token_role", "api_tokens",

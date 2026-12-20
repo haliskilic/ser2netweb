@@ -148,8 +148,8 @@ def config(pty: str) -> dict:
             "mappings": [{"id": "qemu", "name": "qemu", "serial": {"port": pty,
                                                                    "baudrate": 115200},
                           "network": {"bind_ip": "127.0.0.1", "port": port}}],
-            "bootenv": {"profiles": profiles, "mappings": {
-                "qemu": {"profile": "", "board": {"type": "uboot", "options": BOARD}}}}}
+            "bootenv": {"profiles": profiles,
+                        "boards": {"qemu": {"type": "uboot", "options": BOARD}}}}
 
 
 IDENTITY = {"ethaddr": "52:54:00:12:34:56", "serial#": "SN-0001"}
