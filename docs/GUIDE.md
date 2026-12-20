@@ -1810,8 +1810,9 @@ restart runs):
   that mapping, by its name now. The settings section **Bootloader profiles** (`bootenv`)
   keeps the profiles and the reset queue (admins). A version written before 3.8.0 is read
   with the board settings the 3.8.0 upgrade made of it (from its profiles' settings, and
-  U-Boot where the mapping's bootloader had been used), so the upgrade shows no board as
-  added and a restore from it brings those.
+  U-Boot where the mapping's bootloader had been used before the upgrade — the time of the
+  oldest version written by 3.8.0 or later; a snapshot pulled or a job run after it does
+  not count), so the upgrade shows no board as added and a restore from it brings those.
 - **Restore one mapping or CAN bus:** *Restore as it was* puts it back as the version on the
   left has it. It is an edit like any other: **live** (*Save as default* keeps it after a
   restart), checked as an edit is (ser2netweb's own ports, a serial port another enabled
@@ -1860,11 +1861,15 @@ restart runs):
   saved)"). Its **secrets are never taken from the version**: the current ones stay, and
   those the version had set that are empty now are named (fill them in at mapping →
   **Edit** → **Bootloader**); a webhook reset whose URLs are not set now comes back as
-  *none*. A default environment naming a profile that no longer exists comes back as it is
-  (a job that uses it says so), and the notice names it. A board this release can't use (a
-  newer release's) is left as it is. An **operator's** restore leaves the bootloader as it
-  is, as only admins change it; the page says what happens to it before the restore, and
-  what happened after it.
+  *none*. The board settings and the default environment come back **each on its own**:
+  board settings this release can't use (a newer release's) stay as they are; the
+  default environment is checked as saving it on the form is — its values against its
+  profile now, its profile's type against the board the mapping has after the restore —
+  and stays as it is when that fails, the notice saying why. A default environment
+  naming a profile that no longer exists comes back as it is (a job that uses it says so),
+  and the notice names it. An **operator's** restore leaves the bootloader as it is, as
+  only admins change it (when an admin's would change nothing, the page says so instead);
+  the page says what happens to it before the restore, and what happened after it.
 - **REST API** (`change-history` in `features`): `GET /api/v1/config/versions`,
   `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
   ([REST API](#rest-api)); the bootloader's part: `change-history-bootloader`.
@@ -3098,11 +3103,14 @@ reset queue. `POST /config/restore` of a mapping adds `"bootloader"`: `restored`
 token: its board settings and default environment are back as the version has them,
 written to `config.json` at once; `changed` stays the mapping's own settings), `same`,
 `left` (with `"bootloader_left_reason"`: `admin_only` — an operator token's restore leaves
-it —, or `invalid` with `"bootloader_problem"`) or `none` (no bootloader in the version nor
-now); and when they apply `"bootloader_secrets_missing"` (`["credentials.webhook_url", …]`:
-set in the version, empty now; never taken from it), `"bootloader_reset_none": true` (its
-webhook reset came back as none: no URLs now) and `"bootloader_profile_missing"` (the
-default environment's profile, gone: kept as it is).
+it when an admin's would change it —, or `invalid`: what the version has can't be used now)
+or `none` (no bootloader in the version nor now); and when they apply `"bootloader_problem"`
+(the version's board settings were left: why), `"bootloader_default_problem"` (its default
+environment was left: why — the board settings and the default environment come back each
+on its own), `"bootloader_secrets_missing"` (`["credentials.webhook_url", …]`: set in the
+version, empty now; never taken from it), `"bootloader_reset_none": true` (its webhook reset
+came back as none: no URLs now) and `"bootloader_profile_missing"` (the restored default
+environment's profile, gone: kept as it is).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \

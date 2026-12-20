@@ -1869,8 +1869,10 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   kart, o eşlemenin altında, şimdiki adıyla gösterilir. **Önyükleyici profilleri** ayar
   bölümü (`bootenv`) profilleri ve sıfırlama kuyruğunu tutar (adminler). 3.8.0'dan önce
   yazılmış bir sürüm, 3.8.0 yükseltmesinin ondan yaptığı kart ayarlarıyla okunur
-  (profillerinin ayarlarından; eşlemenin önyükleyicisi kullanılmışsa U-Boot), böylece
-  yükseltme hiçbir kartı eklenmiş göstermez ve ondan geri yükleme bunları getirir.
+  (profillerinin ayarlarından; eşlemenin önyükleyicisi yükseltmeden önce kullanılmışsa
+  U-Boot — yükseltmenin zamanı, 3.8.0 ya da sonrasının yazdığı en eski sürümünkidir; ondan
+  sonra çekilen bir anlık görüntü ya da çalışan bir iş sayılmaz), böylece yükseltme hiçbir
+  kartı eklenmiş göstermez ve ondan geri yükleme bunları getirir.
 - **Bir eşlemeyi ya da CAN hattını geri yüklemek:** *O hâline geri yükle* onu soldaki
   sürümdeki hâline döndürür. Bu her düzenleme gibi bir düzenlemedir: **canlıdır**
   (*Varsayılan olarak kaydet* yeniden başlatmadan sonra da korur), bir düzenleme gibi
@@ -1923,12 +1925,16 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   bootloader too (…; saved)"). **Gizli bilgileri asla sürümden alınmaz:** mevcut olanlar
   kalır; sürümde ayarlı olup şu an boş olanlar sayılır (eşleme → **Düzenle** →
   **Önyükleyici**'de doldurulur); URL'leri şu an ayarlı olmayan bir webhook sıfırlaması
-  *yok* olarak gelir. Artık var olmayan bir profili gösteren varsayılan ortam olduğu gibi
-  geri gelir (onu kullanan bir iş bunu bildirir) ve bildirim onu adıyla söyler. Bu sürümün
-  kullanamadığı bir kart (daha yeni bir sürümünki) olduğu gibi bırakılır. Bir
-  **operatörün** geri yüklemesi önyükleyiciyi olduğu gibi bırakır, çünkü onu yalnızca
-  adminler değiştirir; sayfa geri yüklemeden önce önyükleyiciye ne olacağını, sonra da ne
-  olduğunu söyler.
+  *yok* olarak gelir. Kart ayarları ve varsayılan ortam **her biri kendi başına** geri
+  gelir: bu sürümün kullanamadığı kart ayarları (daha yeni bir sürümünkiler) olduğu gibi
+  kalır; varsayılan ortam formda kaydedilirken olduğu gibi denetlenir — değerleri profilinin
+  şimdiki hâline, profilinin türü eşlemenin geri yüklemeden sonraki kartına göre — ve bu
+  başarısız olursa olduğu gibi kalır, bildirim nedenini söyler. Artık var olmayan bir
+  profili gösteren varsayılan ortam olduğu gibi geri gelir (onu kullanan bir iş bunu
+  bildirir) ve bildirim onu adıyla söyler. Bir **operatörün** geri yüklemesi önyükleyiciyi
+  olduğu gibi bırakır, çünkü onu yalnızca adminler değiştirir (bir adminin geri yüklemesi
+  hiçbir şeyi değiştirmeyecekse sayfa bunu söyler); sayfa geri yüklemeden önce
+  önyükleyiciye ne olacağını, sonra da ne olduğunu söyler.
 - **REST API** (`features` içinde `change-history`): `GET /api/v1/config/versions`,
   `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`
   ([REST API](#rest-api)); önyükleyici kısmı: `change-history-bootloader`.
@@ -3196,12 +3202,15 @@ izleyici token'ı ondan hiçbir şey almaz. `bootenv` ayar bölümü profilleri 
 kuyruğunu tutar. Bir eşlemenin `POST /config/restore`'u `"bootloader"` ekler: `restored`
 (admin token'ı: kart ayarları ve varsayılan ortamı sürümdeki hâline döndü, hemen
 `config.json`'a yazıldı; `changed` yalnızca eşlemenin kendi ayarlarını anlatır), `same`,
-`left` (`"bootloader_left_reason"` ile: `admin_only` — operatör token'ının geri yüklemesi onu
-bırakır — ya da `"bootloader_problem"` ile `invalid`) veya `none` (ne sürümde ne de şu an
-önyükleyici var); geçerli olduklarında da `"bootloader_secrets_missing"`
-(`["credentials.webhook_url", …]`: sürümde ayarlı, şu an boş; asla ondan alınmaz),
-`"bootloader_reset_none": true` (webhook sıfırlaması *yok* olarak geldi: şu an URL'i yok) ve
-`"bootloader_profile_missing"` (varsayılan ortamın artık olmayan profili: olduğu gibi tutulur).
+`left` (`"bootloader_left_reason"` ile: `admin_only` — bir adminin geri yüklemesi onu
+değiştirecekken operatör token'ınınki onu bırakır — ya da `invalid`: sürümdeki şu an
+kullanılamıyor) veya `none` (ne sürümde ne de şu an önyükleyici var); geçerli olduklarında da
+`"bootloader_problem"` (sürümdeki kart ayarları bırakıldı: neden), `"bootloader_default_problem"`
+(varsayılan ortamı bırakıldı: neden — kart ayarları ve varsayılan ortam her biri kendi başına
+geri gelir), `"bootloader_secrets_missing"` (`["credentials.webhook_url", …]`: sürümde ayarlı,
+şu an boş; asla ondan alınmaz), `"bootloader_reset_none": true` (webhook sıfırlaması *yok*
+olarak geldi: şu an URL'i yok) ve `"bootloader_profile_missing"` (geri gelen varsayılan
+ortamın artık olmayan profili: olduğu gibi tutulur).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
