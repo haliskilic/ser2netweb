@@ -992,7 +992,12 @@ def _form_error(render: Callable[..., Response], request: Request, state: AppSta
     mapping = mapping_for_rerender(form, stored, ports)
     rev = mapping_revision(state.config.secret_key, stored) if stored is not None else ""
     from .ops import mapping_live_box   # (ops imports this module)
-    return render(request, "_mapping_form.html", status_code=400,
+    from .bootenv import form_view
+    from .common import current_user, has_role
+    # (the Bootloader part, an admin's: static/bootenv.js shows what was typed in it again)
+    bootloader = (form_view(state, stored.id if stored is not None else "")
+                  if has_role(current_user(request), "admin") else None)
+    return render(request, "_mapping_form.html", status_code=400, bootloader=bootloader,
                   **form_context(mapping, ports, netinfo.list_ip_candidates(),
                                  is_new=stored is None, error=message, rev=rev,
                                  links=portlist.links(portlist.visible(ports),

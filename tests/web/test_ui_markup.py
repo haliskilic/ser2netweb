@@ -186,9 +186,31 @@ def test_mappings_table():
         warn = [n for n in cell.walk() if "err-small" in n.classes()]
         assert len(warn) == 1 and "not written to the serial device" in warn[0].attrs["title"], warn
         assert out.count("7 bytes dropped") == 1, "only the mapping that dropped data is flagged"
+    # (3.8.0) a mapping with a bootloader (api_status gives `boot` to operators and admins
+    # only: the rows of GET /api/bootenv/rows that aren't type none): its type, its status,
+    # an unsaved-changes mark, a Bootloader button after History
+    boot = {"m1": {"type": "uboot", "status": "differs", "dirty": True},
+            "m2": {"type": "custom", "status": "no_default", "dirty": False},
+            "m3": {"type": "uboot", "status": "", "dirty": False}}
+    out = tpl.render(mappings=mappings(), statuses=statuses, can_edit=True, boot=boot)
+    root = check_table_contract(out, "mappings table with bootloaders")
+    for mid, run in (("m1", ["run", "restart"]), ("m2", ["run"]), ("m3", ["run", "restart"])):
+        ids = [n.attrs["id"][len(f"m-{mid}-"):] for n in root.walk()
+               if n.tag == "button" and n.attrs.get("id", "").startswith(f"m-{mid}-")]
+        assert ids == [*run, "edit", "console", "history", "bootloader", "copy", "delete"], ids
+    line = {n.attrs["id"]: n for n in root.walk() if "be-row" in n.classes()}
+    assert sorted(line) == ["m-m1-boot", "m-m2-boot", "m-m3-boot"], sorted(line)
+    tags = {k: [t.attrs.get("class") for t in v.walk() if t.tag == "span"]
+            for k, v in line.items()}
+    assert tags == {"m-m1-boot": ["tag", "tag tag-warn", "tag tag-warn"],
+                    "m-m2-boot": ["tag", "tag"], "m-m3-boot": ["tag"]}, tags
+    assert ">U-Boot</span>" in out and ">other</span>" in out and ">differs from default<" in out
+    assert "bootloader=1" in out and out.count('data-be-status="') == 2, out.count("data-be-status")
+    assert all(n.attrs.get("title") for v in line.values() for n in v.walk() if n.tag == "span")
     empty = tpl.render(mappings=[], statuses={}, can_edit=True)
     check_table_contract(empty, "empty mappings table")
-    print("mappings table: wrapper, card labels, buttons in their cell, escaping  OK")
+    print("mappings table: wrapper, card labels, buttons in their cell, escaping; a mapping's "
+          "bootloader (type, status, Bootloader button)  OK")
 
 
 def test_durations_translated():
@@ -1710,8 +1732,11 @@ def test_console_commands_panel():
 def test_bootenv_pane():
     """The bootloader environment (issue #201): static/bootenv.js loads on the dashboard and
     (3.8.0) on Settings for operators and admins, puts server texts in as text (no HTML
-    sinks); the console's button and pane come with the commands panel only; Settings →
-    Bootloader profiles has what the script fills, and every text the script names."""
+    sinks); the console's button and pane come with a bootloader only (3.8.0: not type
+    none; routes/mappings.py says so for operators and admins), naming the mapping, on a
+    console that can't type for its stored data only, opened at once from the row;
+    Settings → Bootloader profiles has what the script fills, and every text the script
+    names; the mapping form's Bootloader part (an admin's) has its data and texts."""
     src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
                encoding="utf-8").read()
     writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
@@ -1725,12 +1750,40 @@ def test_bootenv_pane():
     assert "/static/bootenv.js?v=" in head
     console = env.get_template("_console.html")
     out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
-                         cmd_admin=True, cmd_account=True)
+                         cmd_admin=True, cmd_account=True, bootloader=True)
     assert "data-bootenv-open" in out and 'id="bootenv-pane"' in out and "<b>x</b>" not in out
+    assert 'data-mapping="a"' in out and 'data-mapping-name="&lt;b&gt;x&lt;/b&gt;"' in out
+    assert 'data-admin="1"' in out and "data-stored-only" not in out
+    assert "data-bootenv-autoopen" not in out
     texts = re.search(r'data-bootenv-i18n="([^"]*)"', out)
     assert texts and json.loads(html.unescape(texts.group(1)))["pull"] == "Read from the board"
-    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
-        assert "bootenv-pane" not in console.render(mid="a", mapping_name="a", **flags)
+    # (3.8.0) no bootloader (type none, a viewer): none of it, the commands panel stays
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True},
+                  {"interactive": True, "commands": True}):
+        out2 = console.render(mid="a", mapping_name="a", **flags)
+        assert "bootenv-pane" not in out2 and "data-bootenv" not in out2, flags
+    # a console that can't type: its stored data (no commands panel); the row's button
+    out2 = console.render(mid="a", mapping_name="a", interactive=False, commands=False,
+                          bootloader=True, bootloader_open=True)
+    assert 'data-stored-only="1"' in out2 and 'id="bootenv-pane"' in out2, out2
+    assert "data-bootenv-autoopen" in out2 and "console-cmds" not in out2
+    # the mapping form's Bootloader part: an admin's (routes/mappings.py), this node's form
+    form = env.get_template("_mapping_form.html")
+    from ser2netweb.config import MappingConfig
+    from ser2netweb.web.routes.forms import form_context
+    req = types.SimpleNamespace(state=types.SimpleNamespace(csrf_token="t", lang="en", user=None))
+    data = {"mapping": "m1", "board": {"type": "custom", "options": {}, "custom": {},
+                                       "credentials": {"webhook_url": "********"}},
+            "problem": "", "default": None, "profiles": [], "choices": {}}
+    base = form_context(MappingConfig(name="m"), [], [], is_new=False)
+    page = form.render(request=req, **base, bootloader=data)
+    part = re.search(r'data-bootloader="([^"]*)"', page)
+    assert part and json.loads(html.unescape(part.group(1))) == data
+    assert '<option value="custom" selected>' in page and "data-bootenv-i18n" in page
+    assert "data-be-form-body" in page and "data-be-type" in page and "data-be-form-msg" in page
+    for ctx in ({"bootloader": None}, {"bootloader": data, "remote": {
+            "host": "h", "port": 1, "id": "m1", "addr": "h:1"}}):
+        assert "data-bootloader" not in form.render(request=req, **{**base, **ctx}), ctx
     # (3.8.0) the Bootloader page is gone: Settings loads the script for operators and
     # admins only, and its section has the parts the script fills
     assert "bootenv.html" not in env.list_templates()
@@ -1795,7 +1848,8 @@ def test_bootenv_pane():
         assert got[3] == "https://node.example/docs/GUIDE.md", got[3]
     print("bootloader environment: its script on the dashboard and on Settings (operators, "
           "admins), what its section there needs, every text it names, no HTML sinks, "
-          "the console's button and pane with the commands panel only, the guide link a web "
+          "the console's button and pane with a bootloader only (its stored data where the "
+          "console can't type), the form's part, the guide link a web "
           f"page only{'' if node else ' (node not here: its cases not run)'}  OK")
 
 
@@ -1876,10 +1930,15 @@ var document = {
   querySelector: function (s) { return this.body.querySelector(s); },
   getElementById: function (id) { return this.body.querySelector("#" + id); },
   addEventListener: function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); },
-  settle: function () { (this._ls["htmx:afterSettle"] || []).forEach(function (f) { f(); }); }
+  settle: function () { (this._ls["htmx:afterSettle"] || []).forEach(function (f) { f(); }); },
+  fire: function (t, detail) { (this._ls[t] || []).forEach(function (f) { f({detail: detail}); }); }
 };
+var AJAX = [], TRIG = [], NOTES = [];   // htmx.ajax / htmx.trigger / the feedback area
 var window = {location: {href: "https://node.example/s2n/"}, confirm: function () { return true; },
-              prompt: function () { return "from-snap"; }};
+              prompt: function () { return "from-snap"; },
+              htmx: {ajax: function (m, url, o) { AJAX.push([m, url, o.target]); },
+                     trigger: function (el, ev) { TRIG.push(ev); }},
+              feedback: {show: function (key, kind, text) { NOTES.push([kind, text]); }}};
 var setTimeout = function () { return 0; }, clearTimeout = function () {};
 var ROUTES = {}, CALLS = [], HELD = null;   // HELD: an array, the answers wait there
 function fetch(url, opts) {
@@ -2129,6 +2188,218 @@ function row(tr) {   // a table row: its buttons
     await settle();
     out.all = !!last("GET", "/api/bootenv/jobs") && pane.textContent.indexOf("Old board") >= 0;
   }
+  // ---- (3.8.0) a console that can't type: what is stored; opened at once from the row
+  ROUTES["GET /api/mappings/m1/bootenv/default"] = {mapping: "m1", default: null, latest: null,
+    diff: null, problem: "", dirty: null, power_on_pending: {state: "pending", mapping_name: "Board-1",
+    error: "HTTP 500", tries: 2, token: "tk"}};
+  for (var admin of [false, true]) {
+    var body = make("body");
+    make("div", {"data-bootenv-i18n": TEXTS}, body);
+    make("button", {"data-bootenv-open": "", "data-mapping": "m1", "data-mapping-name": "Board-1",
+                    "data-admin": admin ? "1" : "0", "data-stored-only": "1",
+                    "data-bootenv-autoopen": ""}, body);
+    var pane = make("section", {id: "bootenv-pane", hidden: true}, body);
+    document.body = body;
+    document.settle();
+    await settle();
+    R["stored_" + (admin ? "admin" : "op")] = {hidden: pane.hidden,
+      buttons: texts(pane.querySelectorAll("button")), text: pane.textContent};
+  }
+
+  // ---- (3.8.0) the mapping form's Bootloader part
+  var OPTIONS = {prompt: "=> ", char_delay_ms: 0, line_delay_ms: 0, echo: true, line_max: 256,
+    max_args: 16, timeout_s: 10, autoboot: {regex: "stop autoboot", key: "space", timeout_s: 30},
+    reset: {method: "webhook", command: "reset", active: true, pulse_ms: 200, webhook_mode: "single",
+            webhook_method: "POST", webhook_body: "", off_method: "POST", off_body: "",
+            on_method: "POST", on_body: "", off_s: 5, settle_s: 0},
+    linux: {user: "root", shell_prompt: "", sudo: false, fw_printenv: "fw_printenv",
+            fw_setenv: "fw_setenv", tmp_dir: "/tmp"}};
+  var DATA = {mapping: "m9", problem: "",
+    board: {type: "uboot", options: OPTIONS, custom: {set: "setenv {name} {value}", delete: "setenv {name}",
+            save: "saveenv", read: "printenv", read_regex: "^(?P<name>[^=]+)=(?P<value>.*)$",
+            factory: "", quote: "single", errors: []},
+            credentials: {stop_string: "", login_password: "", webhook_url: "********",
+                          webhook_off_url: "", webhook_on_url: "", webhook_header: "********"}},
+    "default": {profile: "lab", values: {ip: "10.0.0.5"}, mode: "merge",
+                expect: {"serial#": "S1", board: "som"}},
+    profiles: [{name: "lab", type: "uboot", params: [{name: "ip", kind: "ipv4"}], ram_addr: "${loadaddr}", problem: ""},
+               {name: "cli", type: "custom", params: [], ram_addr: "", problem: ""},
+               {name: "lab2", type: "uboot", params: [{name: "ip"}, {name: "pick", kind: "choice",
+                choices: ["a", "b"], "default": "a"}], ram_addr: "0x82000000", problem: ""},
+               {name: "broken", type: "uboot", params: [], ram_addr: "", problem: "bad"}],
+    choices: {reset: ["none", "command", "dtr", "rts", "webhook"], key: ["space", "enter", "ctrl-c", "text"],
+              webhook_mode: ["single", "two_step"], webhook_method: ["POST", "GET", "PUT"],
+              quote: ["none", "single", "double", "backslash"], mode: ["merge", "exact"]}};
+  function mform(data) {   // the form as _mapping_form.html renders it, shown (htmx settles it)
+    var body = make("body");
+    var panel = make("div", {id: "form-panel"}, body);
+    var form = make("form", {"class": "mform"}, panel);
+    make("input", {name: "name"}, form).value = "Board-9";
+    var box = make("fieldset", {"data-bootloader-form": "", "data-bootloader": JSON.stringify(data)}, form);
+    var sel = new El("select");
+    sel.setAttribute("data-be-type", "");
+    ["none", "uboot", "custom"].forEach(function (v) {
+      var o = new El("option"); o.value = v; o.selected = v === data.board.type; sel.appendChild(o);
+    });
+    box.appendChild(sel);
+    make("p", {"data-be-form-msg": "", hidden: true}, box);
+    make("div", {"data-be-form-body": ""}, box);
+    make("div", {"data-bootenv-i18n": TEXTS}, box);
+    document.body = body;
+    document.settle();
+    return {form: form, box: box, panel: panel};
+  }
+  function at(f, path) {
+    var x = f.box.querySelector('[data-be-path="' + path + '"]');
+    if (!x) throw new Error("no field " + path);
+    return x;
+  }
+  function put(f, path, value) {   // typed or picked
+    var x = at(f, path);
+    if (x.type === "checkbox") { x.checked = value; x.fire("change"); }
+    else { x.value = value; x.fire(x.tagName === "SELECT" ? "change" : "input"); }
+  }
+  function submit(f, status, id) {   // the mapping's save: its answer, then the swap
+    var detail = {elt: f.form};
+    document.fire("htmx:beforeRequest", detail);
+    detail.xhr = {status: status, getResponseHeader: function (h) { return h === "X-Mapping-Id" ? id : null; }};
+    document.fire("htmx:beforeSwap", detail);
+    if (status < 300) f.panel.removeChild(f.form);
+  }
+  function ours() {   // the board and default calls of this run
+    return CALLS.filter(function (c) { return /bootloader|bootenv\/default/.test(c[1]); });
+  }
+  function shownIn(f) {   // the fields shown (not hidden themselves or by a parent in the part)
+    return f.box.querySelectorAll("[data-be-path]").filter(function (x) {
+      for (var n = x; n && n !== f.box; n = n.parentNode) if (n.hidden) return false;
+      return true;
+    }).map(function (x) { return x.getAttribute("data-be-path"); });
+  }
+  var BOARD_OK = function (b) { return [200, {board: b}]; }, DEF_OK = function (b) { return [200, {default: b}]; };
+  ROUTES = {"PUT /api/mappings/m9/bootloader": BOARD_OK, "PUT /api/mappings/m9/bootenv/default": DEF_OK,
+            "DELETE /api/mappings/m9/bootenv/default": [200, {default: null}],
+            "PUT /api/mappings/new1/bootloader": BOARD_OK};
+  var Fm = R.form = {};
+  CALLS.length = 0;
+  var f = mform(DATA);
+  Fm.secrets = f.box.querySelectorAll("[data-be-secret]").map(function (l) { return [l.getAttribute("data-be-secret"), l.textContent]; });
+  Fm.secret_values = f.box.querySelectorAll("input").filter(function (i) { return /credentials/.test(i.getAttribute("data-be-path") || ""); })
+    .map(function (i) { return [i.value, i.attrs.placeholder || ""]; });
+  Fm.clear_boxes = f.box.querySelectorAll("[data-be-clear]").map(function (x) { return x.getAttribute("data-be-clear"); });
+  Fm.profiles = at(f, "default.profile").children.map(function (o) { return o.value; });
+  Fm.ram = at(f, "default.ram_addr").attrs.placeholder;
+  Fm.shown = shownIn(f);
+  Fm.body_hidden = f.box.querySelector("[data-be-form-body]").hidden;
+  Fm.clean = f.form.getAttribute("data-dirty");
+  submit(f, 200, "m9");   // nothing changed: nothing more is sent
+  await settle();
+  Fm.unchanged = ours();
+  // the board: a prompt, the autoboot stopped by a text (its secret typed), the header removed
+  f = mform(DATA);
+  put(f, "board.options.prompt", "U-Boot> ");
+  put(f, "board.options.autoboot.key", "text");
+  Fm.shown_stop = shownIn(f).indexOf("board.credentials.stop_string") >= 0;
+  put(f, "board.credentials.stop_string", "st0p");
+  var clr = f.box.querySelector('[data-be-clear="webhook_header"]'); clr.checked = true; clr.fire("change");
+  put(f, "board.options.char_delay_ms", "5");
+  submit(f, 200, "m9");
+  await settle();
+  Fm.board_only = ours();
+  Fm.notes_ok = NOTES.slice(); Fm.trig = TRIG.slice();
+  // the default environment only: a value, ethaddr; another profile and its values
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "default.values.ip", "10.0.0.7");
+  put(f, "default.expect.ethaddr", "02:00:00:00:00:09");
+  submit(f, 200, "m9");
+  await settle();
+  Fm.default_only = ours();
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "default.profile", "lab2");
+  Fm.ram2 = at(f, "default.ram_addr").attrs.placeholder;
+  Fm.params2 = f.box.querySelectorAll("[data-be-path]").map(function (x) { return x.getAttribute("data-be-path"); })
+    .filter(function (p) { return p.indexOf("default.values.") === 0; });
+  put(f, "default.values.pick", "b");
+  put(f, "default.mode", "exact");
+  submit(f, 200, "m9");
+  await settle();
+  Fm.default_other = ours();
+  // the board refused (its path: a field), then the default: the form again, the reason there
+  CALLS.length = 0; NOTES.length = 0; AJAX.length = 0;
+  ROUTES["PUT /api/mappings/m9/bootloader"] = [400, {error: "validation", path: "board.credentials.webhook_off_url",
+    message: "is needed for this webhook reset", detail: "board.credentials.webhook_off_url: is needed for this webhook reset"}];
+  f = mform(DATA);
+  put(f, "board.options.reset.webhook_mode", "two_step");
+  Fm.shown_two = shownIn(f).filter(function (p) { return /reset|credentials\.webhook/.test(p); });
+  put(f, "default.values.ip", "10.0.0.8");
+  submit(f, 200, "m9");
+  await settle();
+  Fm.refused = {calls: ours(), notes: NOTES.slice(), ajax: AJAX.slice()};
+  f = mform(DATA);   // (the form again: the board as stored)
+  var bad = at(f, "board.credentials.webhook_off_url");
+  Fm.again = {mode: at(f, "board.options.reset.webhook_mode").value, ip: at(f, "default.values.ip").value,
+              invalid: bad.attrs["aria-invalid"], at: bad.parentNode.querySelectorAll("span")
+                .filter(function (x) { return x.getAttribute("data-be-err") !== null; }).map(function (x) { return x.textContent; }),
+              msg: [f.box.querySelector("[data-be-form-msg]").hidden, f.box.querySelector("[data-be-form-msg]").textContent],
+              dirty: f.form.getAttribute("data-dirty")};
+  ROUTES["PUT /api/mappings/m9/bootloader"] = BOARD_OK;
+  ROUTES["PUT /api/mappings/m9/bootenv/default"] = [400, {error: "validation", path: "values.ip",
+    message: "must be an IPv4 address", detail: "values.ip: must be an IPv4 address"}];
+  CALLS.length = 0; AJAX.length = 0;
+  submit(f, 200, "m9");
+  await settle();
+  Fm.default_refused = {calls: ours().map(function (c) { return c[0] + " " + c[1]; }), ajax: AJAX.length};
+  f = mform(DATA);
+  Fm.default_again = {at: at(f, "default.values.ip").parentNode.querySelectorAll("span")
+    .filter(function (x) { return x.getAttribute("data-be-err") !== null; }).map(function (x) { return x.textContent; }),
+    ip: at(f, "default.values.ip").value};
+  ROUTES["PUT /api/mappings/m9/bootenv/default"] = DEF_OK;
+  // no default environment any more: DELETE; type none: the board only (its settings kept)
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "default.profile", "");
+  Fm.shown_nodefault = shownIn(f).filter(function (p) { return p.indexOf("default.") === 0; });
+  submit(f, 200, "m9");
+  await settle();
+  Fm.deleted = ours();
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.type", "none");
+  Fm.none_hidden = f.box.querySelector("[data-be-form-body]").hidden;
+  put(f, "default.values.ip", "10.0.0.9");   // (hidden: kept as stored)
+  submit(f, 200, "m9");
+  await settle();
+  Fm.none = ours();
+  // another type: its profiles, the commands of the other bootloader
+  f = mform(DATA);
+  put(f, "board.type", "custom");
+  Fm.custom = {profiles: at(f, "default.profile").children.map(function (o) { return o.value; }),
+               shown: shownIn(f).filter(function (p) { return p.indexOf("board.custom.") === 0; }).length};
+  // refused as a whole (400: the mapping was not saved): what was typed is shown again
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.options.prompt", "=>> ");
+  submit(f, 400, null);
+  f = mform(DATA);
+  Fm.reshown = {prompt: at(f, "board.options.prompt").value, msg: f.box.querySelector("[data-be-form-msg]").hidden,
+                calls: ours().length, dirty: f.form.getAttribute("data-dirty")};
+  // a new mapping: saved under the id its save names
+  CALLS.length = 0;
+  var fresh = JSON.parse(JSON.stringify(DATA));
+  fresh.mapping = ""; fresh["default"] = null; fresh.board.type = "none";
+  fresh.board.credentials = {stop_string: "", login_password: "", webhook_url: "", webhook_off_url: "",
+                             webhook_on_url: "", webhook_header: ""};
+  fresh.board.options.reset.method = "none";
+  f = mform(fresh);
+  Fm.fresh_hidden = f.box.querySelector("[data-be-form-body]").hidden;
+  put(f, "board.type", "uboot");
+  put(f, "board.options.reset.method", "dtr");
+  Fm.shown_dtr = shownIn(f).filter(function (p) { return /reset/.test(p); });
+  submit(f, 200, "new1");
+  await settle();
+  Fm.fresh = ours();
+
   console.log(JSON.stringify(R));
 })().catch(function (e) { console.error(e && e.stack || e); process.exit(1); });
 """
@@ -2136,7 +2407,13 @@ function row(tr) {   // a table row: its buttons
 
 def test_bootenv_dom():
     """(3.8.0) static/bootenv.js on a stand-in for the browser's DOM, run with node where it
-    is: Settings → Bootloader profiles for an operator (read only: view, apply to several
+    is: the mapping form's Bootloader part (no secret's value in it, whether one is set and
+    a way to remove it; the fields of the type, profile, autoboot stop and reset chosen;
+    after the mapping's save, only what changed — the board with PUT .../bootloader first,
+    then the default environment with PUT or DELETE —, under a new mapping's id; a refusal
+    said, the form again with what was typed and the reason at its field; a form the
+    server showed again keeps what was typed); a console that can't type (opened at once,
+    its stored data only); Settings → Bootloader profiles for an operator (read only: view, apply to several
     boards; the reset queue disabled) and an admin (edit, delete, save; the queue's save and
     the power alarm's acknowledgement); the profile editor shows no board settings (prompt,
     pacing, autoboot, reset, Linux login, a custom dialect, secrets), only a 3.7 profile's
@@ -2153,7 +2430,8 @@ def test_bootenv_dom():
         return
     env = make_templates().env
     out = env.get_template("_console.html").render(mid="a", mapping_name="a", interactive=True,
-                                                   commands=True, cmd_admin=True, cmd_account=True)
+                                                   commands=True, cmd_admin=True, cmd_account=True,
+                                                   bootloader=True)
     texts = html.unescape(re.search(r'data-bootenv-i18n="([^"]*)"', out).group(1))
     src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
                encoding="utf-8").read()
@@ -2228,9 +2506,93 @@ def test_bootenv_dom():
         assert r["transcript"][1:] == ["/api/bootenv/jobs/j1/transcript",
                                        "/api/bootenv/jobs/j0/transcript"], r["transcript"]
         assert r["stopped"] and r["details"] and r["all"], r
+    # (3.8.0) a console that can't type: opened at once (the row's button), what is stored
+    # only — no job, not even an admin's power-on request sent again from here
+    for who in ("op", "admin"):
+        r = got["stored_" + who]
+        assert not r["hidden"], r
+        assert r["buttons"] == ["Close", "Compare with the default", "Snapshots", "Jobs"], r
+        assert "can’t type to the device" in r["text"] and "power-on request" in r["text"], r
+    # (3.8.0) the mapping form's Bootloader part
+    f = got["form"]
+    # secrets: never a value in the page, whether one is set, a way to remove a set one
+    assert f["secret_values"] == [["", ""], ["", "•••••• (unchanged)"], ["", ""], ["", ""],
+                                  ["", "•••••• (unchanged)"], ["", ""]], f["secret_values"]
+    assert dict(f["secrets"])["webhook_url"] == "Reset webhook URL set", f["secrets"]
+    assert dict(f["secrets"])["stop_string"].endswith(" not set"), f["secrets"]
+    assert f["clear_boxes"] == ["webhook_url", "webhook_header"], f["clear_boxes"]
+    # the profiles of the board's type that can be used (and the one assigned); the fields
+    # shown for a single webhook reset, the stop string only for a stop by text
+    assert f["profiles"] == ["", "lab", "lab2"] and not f["body_hidden"], f
+    assert (f["ram"], f["ram2"]) == ("${loadaddr}", "0x82000000"), (f["ram"], f["ram2"])
+    assert f["clean"] is None, "a form nobody touched is no unsaved one"
+    shown = f["shown"]
+    for path in ("board.type", "default.profile", "default.values.ip", "default.expect.serial#",
+                 "board.options.prompt", "board.options.autoboot.key",
+                 "board.credentials.webhook_url", "board.credentials.webhook_header",
+                 "board.options.linux.user", "board.options.max_args"):
+        assert path in shown, path
+    for path in ("board.credentials.stop_string", "board.options.reset.command",
+                 "board.options.reset.pulse_ms", "board.credentials.webhook_off_url",
+                 "board.custom.set"):
+        assert path not in shown, path
+    assert f["shown_stop"] and f["shown_dtr"] == [
+        "board.options.reset.method", "board.options.reset.pulse_ms",
+        "board.options.reset.active", "board.options.reset.settle_s"], f["shown_dtr"]
+    assert "board.credentials.webhook_off_url" in f["shown_two"] \
+        and "board.credentials.webhook_url" not in f["shown_two"], f["shown_two"]
+    assert f["shown_nodefault"] == ["default.profile"], f["shown_nodefault"]
+    assert f["custom"] == {"profiles": ["", "lab", "cli"], "shown": 8}, f["custom"]
+    # saved after the mapping: only what changed; the board first, then the default
+    assert f["unchanged"] == [], f["unchanged"]
+    (method, url, body), = f["board_only"]
+    assert (method, url) == ("PUT", "/api/mappings/m9/bootloader"), f["board_only"]
+    assert body["options"]["prompt"] == "U-Boot> " and body["options"]["char_delay_ms"] == 5
+    assert body["options"]["autoboot"]["key"] == "text" and body["type"] == "uboot"
+    assert body["credentials"] == {"stop_string": "st0p", "login_password": "********",
+                                   "webhook_url": "********", "webhook_off_url": "********",
+                                   "webhook_on_url": "********", "webhook_header": ""}, body
+    assert f["notes_ok"] == [["ok", "Bootloader settings of “Board-9” saved."]]
+    assert f["trig"] == ["refreshMappings"], f["trig"]
+    assert f["default_only"] == [["PUT", "/api/mappings/m9/bootenv/default", {
+        "profile": "lab", "mode": "merge", "values": {"ip": "10.0.0.7"},
+        "expect": {"board": "som", "ethaddr": "02:00:00:00:00:09", "serial#": "S1"}}]]
+    assert f["params2"] == ["default.values.ip", "default.values.pick"], f["params2"]
+    assert f["default_other"] == [["PUT", "/api/mappings/m9/bootenv/default", {
+        "profile": "lab2", "mode": "exact", "values": {"ip": "10.0.0.5", "pick": "b"},
+        "expect": {"board": "som", "serial#": "S1"}}]], f["default_other"]
+    assert f["deleted"] == [["DELETE", "/api/mappings/m9/bootenv/default", None]], f["deleted"]
+    # type none: the board's settings kept with it, the default environment left alone
+    assert f["none_hidden"] and [c[:2] for c in f["none"]] == [
+        ["PUT", "/api/mappings/m9/bootloader"]] and f["none"][0][2]["type"] == "none", f["none"]
+    assert f["none"][0][2]["options"]["reset"]["method"] == "webhook"
+    # a new mapping: under the id its save named
+    assert f["fresh_hidden"] and [c[:2] for c in f["fresh"]] == [
+        ["PUT", "/api/mappings/new1/bootloader"]], f["fresh"]
+    assert f["fresh"][0][2]["options"]["reset"]["method"] == "dtr"
+    # refused: said, the form again (the board refused: no default sent), the reason at its
+    # field, what was typed kept; then the default refused after the board was saved
+    ref = f["refused"]
+    assert [c[:2] for c in ref["calls"]] == [["PUT", "/api/mappings/m9/bootloader"]], ref["calls"]
+    assert ref["notes"] == [["warn", "“Board-9” was applied, but its bootloader settings were not "
+                             "saved: board.credentials.webhook_off_url: is needed for this "
+                             "webhook reset"]], ref["notes"]
+    assert ref["ajax"] == [["GET", "/api/mappings/m9/form", "#form-panel"]], ref["ajax"]
+    assert f["again"] == {"mode": "two_step", "ip": "10.0.0.8", "invalid": "true",
+                          "at": ["is needed for this webhook reset"],
+                          "msg": [False, "Not saved: credentials.webhook_off_url: is needed for "
+                                         "this webhook reset"], "dirty": "1"}, f["again"]
+    assert f["default_refused"] == {"calls": ["PUT /api/mappings/m9/bootloader",
+                                              "PUT /api/mappings/m9/bootenv/default"],
+                                    "ajax": 1}, f["default_refused"]
+    assert f["default_again"] == {"at": ["must be an IPv4 address"], "ip": "10.0.0.8"}
+    # the mapping refused (400, the form shown again): nothing sent, what was typed kept
+    assert f["reshown"] == {"prompt": "=>> ", "msg": True, "calls": 0, "dirty": "1"}, f["reshown"]
     print("bootloader pages on a DOM stand-in: Settings → Bootloader profiles by role, the "
           "editor without the board's settings, a 3.7 profile kept, the pane's snapshots, "
-          "comparisons and jobs  OK")
+          "comparisons and jobs; a console's stored data only; the mapping form's Bootloader "
+          "part (secrets never shown, what changed saved after the mapping, board first, "
+          "refusals at their field, what was typed kept)  OK")
 
 
 def main():

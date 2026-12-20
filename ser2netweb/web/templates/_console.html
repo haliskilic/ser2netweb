@@ -6,9 +6,16 @@
     {#- a serial BREAK on the device's port (audited): the answer says it in the feedback
         area, as a refusal (read-only, port not open) does #}
     <button type="button" class="btn sm" id="console-break" hx-post="{{ base }}/api/mappings/{{ mid }}/break" hx-swap="none" hx-disabled-elt="this">{{ _("Send BREAK") }}</button>
-    {#- the board's bootloader environment (static/bootenv.js: #bootenv-pane below) #}
-    {% if commands %}<button type="button" class="btn sm" id="console-bootenv" data-bootenv-open title="{{ _('Read, compare and write the board’s bootloader environment (U-Boot)') }}">{{ _("Bootloader…") }}</button>{% endif %}
     {% else %}<span class="muted">{{ _("read-only") }}</span>{% endif %}
+    {#- the board's bootloader environment (static/bootenv.js: #bootenv-pane below): 3.8.0,
+        a mapping with a bootloader (not type none), operators and admins; on a console
+        that can't type (read-only, a Modbus gateway, a serial↔serial bridge) only what is
+        stored (snapshots, comparisons, jobs: data-stored-only). The row's Bootloader
+        button opens it at once (data-bootenv-autoopen). #}
+    {% if bootloader %}<button type="button" class="btn sm" id="console-bootenv" data-bootenv-open
+      data-mapping="{{ mid }}" data-mapping-name="{{ mapping_name }}" data-admin="{{ '1' if cmd_admin else '0' }}"
+      {%- if not interactive %} data-stored-only="1"{% endif %}{% if bootloader_open %} data-bootenv-autoopen{% endif %}
+      title="{{ _('Read, compare and write the board’s bootloader environment') if interactive else _('The board’s stored bootloader snapshots and jobs') }}">{{ _("Bootloader…") }}</button>{% endif %}
     <button type="button" class="btn sm" data-term-mode>{{ _("Hex view") }}</button>
     <button type="button" class="btn sm" id="console-close" data-cancel>{{ _("Close") }}</button>
   </div>
@@ -27,6 +34,6 @@
      data-charset="{{ charset or '' }}"></div>
 {% if commands %}{% include "_console_commands.html" %}{% endif %}
 </div>
-{% if commands %}<section id="cmds-pane" class="cmds-pane" hidden aria-live="polite"></section>
-<section id="bootenv-pane" class="cmds-pane bootenv-pane" hidden aria-live="polite"></section>
+{% if commands %}<section id="cmds-pane" class="cmds-pane" hidden aria-live="polite"></section>{% endif %}
+{% if bootloader %}<section id="bootenv-pane" class="cmds-pane bootenv-pane" hidden aria-live="polite"></section>
 {% include "_bootenv_texts.html" %}{% endif %}

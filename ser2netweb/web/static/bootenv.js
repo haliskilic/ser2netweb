@@ -1,23 +1,27 @@
 // ser2netweb: a board's bootloader environment (issue #201) in the pages.
 //
-// Two places use it: the console's bootloader pane (_console.html: read the board, compare
+// Three places use it: the console's bootloader pane (_console.html: read the board, compare
 // with its default environment, return to it, apply a profile, one variable, several
 // boards, the board's snapshots — compared with each other or with another board's — and
-// its jobs) and Settings → Bootloader profiles (settings.html, operators and admins: the
-// profiles, applying one to several boards, the reset queue). Everything goes through
-// /api/bootenv and /api/mappings/{mid}/bootenv (routes/bootenv.py); the jobs run on the
-// server. Server texts go into the page as text only (textContent).
+// its jobs; on a console that can't type, only what is stored), Settings → Bootloader
+// profiles (settings.html, operators and admins: the profiles, applying one to several
+// boards, the reset queue) and (3.8.0) the mapping form's Bootloader part (admins: the
+// board's type, connection settings and default environment). Everything goes through
+// /api/bootenv, /api/mappings/{mid}/bootenv and /api/mappings/{mid}/bootloader
+// (routes/bootenv.py); the jobs run on the server. Server texts go into the page as text
+// only (textContent).
 (function () {
   "use strict";
 
+  // (the page's texts: the first holder there is — the console's, Settings', the mapping
+  // form's: the same texts — read once one is there)
   var texts = null;
   function t(key, fallback) {
     if (!texts) {
-      texts = {};
       var holder = document.querySelector("[data-bootenv-i18n]");
-      if (holder) { try { texts = JSON.parse(holder.getAttribute("data-bootenv-i18n") || "{}") || {}; } catch (e) {} }
+      if (holder) { try { texts = JSON.parse(holder.getAttribute("data-bootenv-i18n") || "{}") || {}; } catch (e) { texts = {}; } }
     }
-    var s = texts[key];
+    var s = texts ? texts[key] : undefined;
     if (s === undefined || s === null) s = fallback === undefined ? key : fallback;
     s = String(s);
     for (var i = 2; i < arguments.length; i++) s = s.split("{" + (i - 2) + "}").join(arguments[i]);
@@ -249,12 +253,18 @@
   }
 
   // ------------------------------------------------------------ the console's pane
+  // (the opener names the mapping; data-stored-only: a console that can't type — read-only,
+  // a Modbus gateway, a serial↔serial bridge — where no job runs: its snapshots, comparisons
+  // and jobs only)
   var P = null;
-  function openPane(root) {
+  function openPane(opener) {
     var pane = document.getElementById("bootenv-pane");
     if (!pane) return;
+    var root = opener.getAttribute("data-mapping") !== null ? opener
+             : (document.getElementById("console-cmds") || opener);
     P = {root: root, pane: pane, mid: root.getAttribute("data-mapping"),
-         name: root.getAttribute("data-mapping-name"), admin: root.getAttribute("data-admin") === "1"};
+         name: root.getAttribute("data-mapping-name"), admin: root.getAttribute("data-admin") === "1",
+         stored: opener.getAttribute("data-stored-only") === "1"};
     pane.hidden = false;
     pane.innerHTML = "";
     var head = el("div", "cmds-head");
@@ -274,7 +284,12 @@
     link.rel = "noopener";
     note.appendChild(link);
     pane.appendChild(note);
-    pane.appendChild(row(btn(t("pull"), "primary", pull), btn(t("compare_default"), "", compareDefault),
+    if (P.stored) {   // (no job runs here: what is stored)
+      pane.appendChild(el("p", "muted", t("stored_only")));
+      pane.appendChild(row(btn(t("compare_default"), "", compareDefault),
+                           named(btn(t("snapshots"), "", snapshotsView), "snapshots"),
+                           named(btn(t("jobs"), "", jobsView), "jobs")));
+    } else pane.appendChild(row(btn(t("pull"), "primary", pull), btn(t("compare_default"), "", compareDefault),
                          btn(t("to_default"), "", toDefault), btn(t("apply"), "", applyForm),
                          btn(t("one_var"), "", varForm),
                          btn(t("bulk"), "", function () {
@@ -297,8 +312,9 @@
       // (3.8.0: an entry with the profile "" keeps only the board's settings: no default)
       if (d.default && !d.default.profile) d.default = null;
       P.def = d.default;
-      if (d.power_on_pending) {   // (a two-step reset's power-on request not answered)
-        P.info.appendChild(powerLine(d.power_on_pending, P.mid, P.admin, function () { showDefault(withDiff); }));
+      if (d.power_on_pending) {   // (a two-step reset's power-on request not answered; sent
+        // again or cancelled from a pane where jobs run, or Settings → Bootloader profiles)
+        P.info.appendChild(powerLine(d.power_on_pending, P.mid, P.admin && !P.stored, function () { showDefault(withDiff); }));
       }
       if (d.dirty) {
         var warn = el("p", "warn", t("dirty", "", d.dirty.detail || ""));
@@ -942,19 +958,446 @@
     box.scrollIntoView({block: "nearest"});
   }
 
+  // ------------------------------------------------------------ the mapping form's Bootloader part
+  // (3.8.0, #251; admins, _mapping_form.html) The board's type, its connection settings and
+  // its default environment, built from the fieldset's data-bootloader (routes/bootenv.py
+  // form_view: a secret only as "set") into F.state, which each field keeps up to date.
+  // The fields have no name: the mapping's own save never posts them. When the mapping is
+  // saved (its form's answer: htmx:beforeSwap, X-Mapping-Id names a new one), what changed
+  // is saved: PUT /mappings/{id}/bootloader first, then PUT or DELETE .../bootenv/default.
+  // A refusal is said in the feedback area, and the form opens again on the mapping (saved
+  // by then) with what was typed and the reason at its field (`kept`); a form the server
+  // shows again (400: the mapping was not saved) keeps what was typed here too.
+  var REDACTED = "********";
+  var SECRETS = ["stop_string", "login_password", "webhook_url", "webhook_off_url",
+                 "webhook_on_url", "webhook_header"];
+  var kept = null;   // {key: the mapping's id ("" new), state, error: {path, text} | null}
+
+  function clone(x) { return x === undefined ? undefined : JSON.parse(JSON.stringify(x)); }
+  // JSON with sorted keys, without what is undefined (did a part change?)
+  function stable(x) {
+    if (Array.isArray(x)) return "[" + x.map(stable).join(",") + "]";
+    if (x && typeof x === "object") {
+      return "{" + Object.keys(x).sort().filter(function (k) { return x[k] !== undefined; })
+        .map(function (k) { return JSON.stringify(k) + ":" + stable(x[k]); }).join(",") + "}";
+    }
+    return JSON.stringify(x === undefined ? null : x);
+  }
+  function given(o) {   // what is filled in, by name
+    var out = {};
+    Object.keys(o || {}).sort().forEach(function (k) {
+      if (o[k] !== undefined && o[k] !== null && String(o[k]).trim() !== "") out[k] = String(o[k]).trim();
+    });
+    return out;
+  }
+  function formState(data) {
+    var b = data.board || {}, d = data["default"], creds = {};
+    SECRETS.forEach(function (k) { creds[k] = {set: !!(b.credentials || {})[k], value: "", clear: false}; });
+    var o = clone(b.options || {});
+    ["autoboot", "reset", "linux"].forEach(function (k) { if (!o[k] || typeof o[k] !== "object") o[k] = {}; });
+    return {type: b.type === "uboot" || b.type === "custom" ? b.type : "none", options: o,
+            custom: clone(b.custom && typeof b.custom === "object" ? b.custom : {}), creds: creds,
+            def: {profile: (d && d.profile) || "", mode: (d && d.mode) || "merge",
+                  values: clone((d && d.values) || {}), ram_addr: (d && d.ram_addr) || "",
+                  expect: clone((d && d.expect) || {})}};
+  }
+  // what was typed (`keep`, a form shown again) on what is stored now (`now`): a secret
+  // stays "set" as it is stored now
+  function keptOn(keep, now) {
+    var s = clone(keep);
+    SECRETS.forEach(function (k) {
+      var c = s.creds[k] || {value: "", clear: false};
+      s.creds[k] = {set: now.creds[k].set, value: c.value || "", clear: !!c.clear && now.creds[k].set};
+    });
+    return s;
+  }
+  function boardBody(s) {
+    var creds = {};
+    SECRETS.forEach(function (k) {
+      var c = s.creds[k];
+      creds[k] = c.value !== "" ? c.value : (c.clear && c.set ? "" : REDACTED);
+    });
+    return {type: s.type, options: s.options, custom: s.custom, credentials: creds};
+  }
+  function defaultBody(s) {
+    var d = s.def;
+    if (!d.profile) return null;
+    var out = {profile: d.profile, mode: d.mode || "merge", values: given(d.values)};
+    if (String(d.ram_addr || "").trim()) out.ram_addr = String(d.ram_addr).trim();
+    var expect = given(d.expect);
+    if (Object.keys(expect).length) out.expect = expect;
+    return out;
+  }
+
+  // the fields: each keeps obj[key] up to date and is known by its path (a refusal's;
+  // data-be-path: a script finds it in any language)
+  function known(F, path, control) {
+    F.paths[path] = control;
+    control.setAttribute("data-be-path", path);
+    return control;
+  }
+  function labelled(text, control) {
+    var l = el("label", "", text);
+    l.appendChild(control);
+    return l;
+  }
+  function grid(cols) {
+    var g = el("div", "grid" + cols);
+    for (var i = 1; i < arguments.length; i++) if (arguments[i]) g.appendChild(arguments[i]);
+    return g;
+  }
+  function shown(v) { return v === undefined || v === null ? "" : String(v); }
+  function textField(F, path, obj, key, attrs) {
+    var i = input("text", shown(obj[key]), Object.assign({autocomplete: "off", autocapitalize: "none",
+                                                          spellcheck: "false"}, attrs || {}));
+    i.addEventListener("input", function () { obj[key] = i.value; });
+    return known(F, path, i);
+  }
+  function numberField(F, path, obj, key) {
+    var i = input("number", shown(obj[key]), {step: "any"});
+    i.addEventListener("input", function () {
+      var v = i.value.trim();
+      if (v === "") delete obj[key];   // (the built-in one)
+      else obj[key] = isFinite(Number(v)) ? Number(v) : v;
+    });
+    return known(F, path, i);
+  }
+  function selectField(F, path, obj, key, options, then) {
+    var s = select(options, shown(obj[key]));
+    s.addEventListener("change", function () { obj[key] = s.value; if (then) then(); });
+    return known(F, path, s);
+  }
+  function checkField(F, path, obj, key, text) {
+    var c = input("checkbox");
+    c.checked = !!obj[key];
+    c.addEventListener("change", function () { obj[key] = c.checked; });
+    var l = el("label", "chk chk-pad");
+    l.appendChild(known(F, path, c));
+    l.appendChild(document.createTextNode(" " + text));
+    return l;
+  }
+  // a secret: never shown; whether one is stored, a new one typed, or the stored one removed
+  function secretField(F, key, type) {
+    var c = F.state.creds[key];
+    var i = input(type || "text", c.value, {autocomplete: type === "password" ? "new-password" : "off",
+                                            autocapitalize: "none", spellcheck: "false",
+                                            placeholder: c.set ? t("bf_unchanged") : ""});
+    if (type === "password") { i.setAttribute("data-1p-ignore", ""); i.setAttribute("data-lpignore", "true"); }
+    i.addEventListener("input", function () { c.value = i.value; });
+    known(F, "board.credentials." + key, i);
+    var l = el("label", "", t("cred_" + key) + " ");
+    l.appendChild(el("span", c.set ? "tag tag-ok" : "tag", c.set ? t("bf_set") : t("bf_not_set")));
+    l.setAttribute("data-be-secret", key);
+    l.appendChild(i);   // (a stored one: its placeholder says a blank field keeps it)
+    var wrap = el("div", "be-secret");
+    wrap.appendChild(l);
+    if (c.set) {
+      var x = input("checkbox");
+      x.checked = c.clear;
+      x.addEventListener("change", function () { c.clear = x.checked; });
+      x.setAttribute("data-be-clear", key);
+      var xl = el("label", "chk");
+      xl.appendChild(x);
+      xl.appendChild(document.createTextNode(" " + t("bf_remove")));
+      wrap.appendChild(xl);
+    }
+    return wrap;
+  }
+  function group(title, hint) {
+    var g = el("div", "be-group");
+    var h = el("p", "be-group-title", title);
+    if (hint) { h.appendChild(document.createTextNode(" ")); h.appendChild(el("span", "muted", "(" + hint + ")")); }
+    g.appendChild(h);
+    return g;
+  }
+  function folded(title, open) {
+    var d = el("details", "be-group");
+    if (open) d.open = true;
+    d.appendChild(el("summary", "", title));
+    return d;
+  }
+  function profileNamed(F, name) {
+    return F.profiles.filter(function (p) { return p.name === name; })[0] || null;
+  }
+
+  function initForm(box) {
+    var data;
+    try { data = JSON.parse(box.getAttribute("data-bootloader") || "{}") || {}; } catch (e) { data = {}; }
+    var F = {box: box, data: data, key: data.mapping || "", profiles: data.profiles || [],
+             choices: data.choices || {}, initial: formState(data), paths: {}, error: null};
+    F.state = formState(data);
+    if (kept && kept.key === F.key) {   // (what was typed is not saved: the form's guard asks)
+      F.state = keptOn(kept.state, F.initial);
+      F.error = kept.error;
+      for (var n = box.parentNode; n; n = n.parentNode) {
+        if (n.tagName === "FORM") { n.setAttribute("data-dirty", "1"); break; }
+      }
+    }
+    kept = null;
+    box._beForm = F;
+    F.msg = box.querySelector("[data-be-form-msg]");
+    F.body = box.querySelector("[data-be-form-body]");
+    var type = known(F, "board.type", box.querySelector("[data-be-type]"));
+    type.value = F.state.type;
+    type.addEventListener("change", function () { F.state.type = type.value; showFields(F); });
+    buildForm(F);
+    showFields(F);
+    if (F.error) formError(F, F.error);
+  }
+  function buildForm(F) {
+    var s = F.state, o = s.options, d = s.def, body = F.body, ch = F.choices;
+    body.innerHTML = "";
+    if (F.data.problem) body.appendChild(el("p", "warn-text mb-sm", t("bf_problem", "", F.data.problem)));
+    body.appendChild(el("p", "muted mb-sm", t("bf_jobs_note")));
+
+    // the default environment: a profile (of the board's type), its values, the identity
+    var dg = group(t("bf_default"), t("bf_default_hint"));
+    var prof = known(F, "default.profile", el("select"));
+    F.fillProfiles = function () {
+      prof.innerHTML = "";
+      var opts = [["", t("bf_profile_none")]];
+      F.profiles.forEach(function (p) {
+        if (p.name === d.profile || (!p.problem && p.type === s.type)) opts.push([p.name, p.name]);
+      });
+      if (d.profile && !profileNamed(F, d.profile)) opts.push([d.profile, d.profile]);   // (gone)
+      opts.forEach(function (o2) {
+        var op = el("option", "", o2[1]);
+        op.value = o2[0];
+        if (o2[0] === d.profile) op.selected = true;
+        prof.appendChild(op);
+      });
+      prof.value = d.profile;
+    };
+    var params = known(F, "default.values", el("div", "be-params"));
+    function fillParams() {
+      params.innerHTML = "";
+      var p = profileNamed(F, d.profile), names = {};
+      // (an empty RAM address: the profile's)
+      if (F.paths["default.ram_addr"]) F.paths["default.ram_addr"].setAttribute("placeholder", (p && p.ram_addr) || "${loadaddr}");
+      if (!p) return;
+      (p.params || []).forEach(function (x) {
+        names[x.name] = true;
+        var hint = x["default"] ? t("bf_param_default", "", x["default"]) : "";
+        var path = "default.values." + x.name, ctl;
+        if (x.kind === "choice") {
+          ctl = selectField(F, path, d.values, x.name, [["", hint || "—"]].concat(
+            (x.choices || []).map(function (c) { return [c, c]; })));
+        } else ctl = textField(F, path, d.values, x.name, {placeholder: hint});
+        params.appendChild(labelled((x.label || x.name) + " ({" + x.name + "})", ctl));
+      });
+      Object.keys(d.values).forEach(function (k) { if (!names[k]) delete d.values[k]; });
+    }
+    prof.addEventListener("change", function () { d.profile = prof.value; fillParams(); showFields(F); });
+    var modes = (ch.mode || ["merge", "exact"]).map(function (m) { return [m, t("mode_" + m, m)]; });
+    F.defDetail = el("div");
+    F.defDetail.appendChild(params);
+    F.defDetail.appendChild(grid(3,
+      labelled(t("ram_addr"), textField(F, "default.ram_addr", d, "ram_addr", {"class": "mono", placeholder: "${loadaddr}"})),
+      labelled(t("expect_serial"), textField(F, "default.expect.serial#", d.expect, "serial#", {"class": "mono"})),
+      labelled(t("bf_expect_ethaddr"), textField(F, "default.expect.ethaddr", d.expect, "ethaddr", {"class": "mono"}))));
+    F.paths["default.expect"] = F.paths["default.expect.serial#"];
+    var mode = labelled(t("mode"), selectField(F, "default.mode", d, "mode", modes));
+    F.defFields = [mode];
+    dg.appendChild(grid(2, labelled(t("profile"), prof), mode));   // (the modes' long texts)
+    dg.appendChild(F.defDetail);
+    body.appendChild(dg);
+    F.fillProfiles();
+    fillParams();
+
+    // how the board is reached: its prompt, the autoboot stop
+    var a = o.autoboot;
+    var cg = group(t("bf_connection"));
+    cg.appendChild(grid(3,
+      labelled(t("bf_prompt"), textField(F, "board.options.prompt", o, "prompt", {"class": "mono"})),
+      labelled(t("bf_timeout"), numberField(F, "board.options.timeout_s", o, "timeout_s"))));
+    var keys = [["space", t("key_space")], ["enter", t("key_enter")], ["ctrl-c", t("key_ctrlc")],
+                ["text", t("key_text")]].filter(function (k) { return !ch.key || ch.key.indexOf(k[0]) >= 0; });
+    F.stop = secretField(F, "stop_string", "password");
+    cg.appendChild(grid(3,
+      labelled(t("bf_autoboot_regex"), textField(F, "board.options.autoboot.regex", a, "regex", {"class": "mono"})),
+      labelled(t("bf_autoboot_key"), selectField(F, "board.options.autoboot.key", a, "key", keys,
+                                                 function () { showFields(F); })),
+      labelled(t("bf_autoboot_timeout"), numberField(F, "board.options.autoboot.timeout_s", a, "timeout_s"))));
+    cg.appendChild(grid(3, F.stop));
+    body.appendChild(cg);
+
+    // the reset: none, its command, a DTR / RTS pulse, a webhook in one or two steps
+    var r = o.reset, rg = group(t("bf_reset"));
+    var methods = (ch.reset || ["none", "command", "dtr", "rts", "webhook"]).map(function (m) { return [m, t("rs_" + m, m)]; });
+    var hookMethods = (ch.webhook_method || ["POST", "GET", "PUT"]).map(function (m) { return [m, m]; });
+    F.cmdF = labelled(t("bf_reset_command"), textField(F, "board.options.reset.command", r, "command", {"class": "mono"}));
+    F.pulseF = labelled(t("bf_pulse_ms"), numberField(F, "board.options.reset.pulse_ms", r, "pulse_ms"));
+    F.activeF = checkField(F, "board.options.reset.active", r, "active", t("bf_active"));
+    F.modeF = labelled(t("bf_webhook_mode"), selectField(F, "board.options.reset.webhook_mode", r, "webhook_mode",
+      [["single", t("wh_single")], ["two_step", t("wh_two_step")]], function () { showFields(F); }));
+    F.settleF = labelled(t("bf_settle"), numberField(F, "board.options.reset.settle_s", r, "settle_s"));
+    rg.appendChild(grid(3, labelled(t("bf_reset_method"), selectField(F, "board.options.reset.method", r, "method", methods,
+                                                                     function () { showFields(F); })),
+                        F.cmdF, F.pulseF, F.activeF, F.modeF, F.settleF));
+    F.hook = el("div");
+    F.single = grid(3, secretField(F, "webhook_url"),
+                    labelled(t("method"), selectField(F, "board.options.reset.webhook_method", r, "webhook_method", hookMethods)),
+                    labelled(t("bf_body"), textField(F, "board.options.reset.webhook_body", r, "webhook_body", {"class": "mono"})));
+    F.two = el("div");
+    F.two.appendChild(grid(3, secretField(F, "webhook_off_url"),
+                           labelled(t("bf_off_method"), selectField(F, "board.options.reset.off_method", r, "off_method", hookMethods)),
+                           labelled(t("bf_off_body"), textField(F, "board.options.reset.off_body", r, "off_body", {"class": "mono"}))));
+    F.two.appendChild(grid(3, secretField(F, "webhook_on_url"),
+                           labelled(t("bf_on_method"), selectField(F, "board.options.reset.on_method", r, "on_method", hookMethods)),
+                           labelled(t("bf_on_body"), textField(F, "board.options.reset.on_body", r, "on_body", {"class": "mono"}))));
+    F.two.appendChild(grid(3, labelled(t("bf_off_s"), numberField(F, "board.options.reset.off_s", r, "off_s"))));
+    var header = secretField(F, "webhook_header");
+    header.querySelector("label").appendChild(el("span", "sub", t("bf_header_hint")));
+    F.hook.appendChild(F.single);
+    F.hook.appendChild(F.two);
+    F.hook.appendChild(grid(3, header));
+    rg.appendChild(F.hook);
+    body.appendChild(rg);
+
+    // the console's pace and limits; a board that runs Linux; another bootloader's commands
+    var pg = folded(t("bf_pacing"));
+    pg.appendChild(grid(3,
+      labelled(t("bf_char_delay"), numberField(F, "board.options.char_delay_ms", o, "char_delay_ms")),
+      labelled(t("bf_line_delay"), numberField(F, "board.options.line_delay_ms", o, "line_delay_ms")),
+      checkField(F, "board.options.echo", o, "echo", t("bf_echo"))));
+    pg.appendChild(grid(3,
+      labelled(t("bf_line_max"), numberField(F, "board.options.line_max", o, "line_max")),
+      labelled(t("bf_max_args"), numberField(F, "board.options.max_args", o, "max_args"))));
+    body.appendChild(pg);
+    var lx = o.linux, lg = folded(t("bf_linux"));
+    lg.appendChild(grid(3,
+      labelled(t("bf_user"), textField(F, "board.options.linux.user", lx, "user")),
+      secretField(F, "login_password", "password"),
+      labelled(t("bf_shell_prompt"), textField(F, "board.options.linux.shell_prompt", lx, "shell_prompt", {"class": "mono"}))));
+    lg.appendChild(grid(3,
+      labelled(t("bf_fw_printenv"), textField(F, "board.options.linux.fw_printenv", lx, "fw_printenv", {"class": "mono"})),
+      labelled(t("bf_fw_setenv"), textField(F, "board.options.linux.fw_setenv", lx, "fw_setenv", {"class": "mono"})),
+      labelled(t("bf_tmp_dir"), textField(F, "board.options.linux.tmp_dir", lx, "tmp_dir", {"class": "mono"}))));
+    lg.appendChild(checkField(F, "board.options.linux.sudo", lx, "sudo", t("bf_sudo")));
+    body.appendChild(lg);
+    var c = s.custom;
+    F.custom = folded(t("bf_custom"), true);
+    F.custom.appendChild(grid(3,
+      labelled(t("bf_c_set"), textField(F, "board.custom.set", c, "set", {"class": "mono"})),
+      labelled(t("bf_c_delete"), textField(F, "board.custom.delete", c, "delete", {"class": "mono"})),
+      labelled(t("bf_c_save"), textField(F, "board.custom.save", c, "save", {"class": "mono"}))));
+    F.custom.appendChild(grid(3,
+      labelled(t("bf_c_read"), textField(F, "board.custom.read", c, "read", {"class": "mono"})),
+      labelled(t("bf_c_read_regex"), textField(F, "board.custom.read_regex", c, "read_regex", {"class": "mono"})),
+      labelled(t("bf_c_factory"), textField(F, "board.custom.factory", c, "factory", {"class": "mono"}))));
+    var quotes = (ch.quote || ["none", "single", "double", "backslash"]).map(function (q) { return [q, t("q_" + q, q)]; });
+    var errors = input("textarea", (c.errors || []).join("\n"), {rows: "3", spellcheck: "false", "class": "mono"});
+    errors.addEventListener("input", function () {
+      c.errors = errors.value.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+    });
+    known(F, "board.custom.errors", errors);
+    F.custom.appendChild(grid(3, labelled(t("bf_c_quote"), selectField(F, "board.custom.quote", c, "quote", quotes)),
+                              labelled(t("bf_c_errors"), errors)));
+    body.appendChild(F.custom);
+  }
+  // what is shown for the type, the profile, the stop and the reset chosen
+  function showFields(F) {
+    var s = F.state, r = s.options.reset, hook = r.method === "webhook";
+    F.body.hidden = s.type === "none";
+    F.custom.hidden = s.type !== "custom";
+    F.fillProfiles();
+    F.defDetail.hidden = !s.def.profile;
+    F.defFields.forEach(function (f) { f.hidden = !s.def.profile; });
+    F.stop.hidden = s.options.autoboot.key !== "text";
+    F.cmdF.hidden = r.method !== "command";
+    F.pulseF.hidden = F.activeF.hidden = !(r.method === "dtr" || r.method === "rts");
+    F.modeF.hidden = F.hook.hidden = !hook;
+    F.settleF.hidden = !r.method || r.method === "none";
+    F.single.hidden = r.webhook_mode === "two_step";
+    F.two.hidden = r.webhook_mode !== "two_step";
+  }
+  // a refusal: the reason at its field (the nearest one its path names), and above
+  function formError(F, e) {
+    var path = e.path || "", target = null;
+    for (var p = path; p; p = p.indexOf(".") > 0 ? p.slice(0, p.lastIndexOf(".")) : "") {
+      if (F.paths[p]) { target = F.paths[p]; break; }
+    }
+    F.msg.hidden = false;
+    F.msg.textContent = t("bf_fix", "", (path ? path.replace(/^(board|default)\./, "") + ": " : "") + e.text);
+    if (!target) return;
+    var note = el("span", "err-text be-err", e.text);
+    note.setAttribute("data-be-err", path);
+    target.setAttribute("aria-invalid", "true");
+    if (target.parentNode) target.parentNode.appendChild(note);
+    for (var n = target.parentNode; n && n !== F.box; n = n.parentNode) {
+      if (n.tagName === "DETAILS") n.open = true;
+    }
+    if (target.focus) target.focus();
+  }
+  function notify(kind, text) {
+    if (window.feedback && window.feedback.show) window.feedback.show(null, kind, text);
+  }
+  // the mapping was saved (`mid`): its board, then its default environment, each if it
+  // changed; refused: the form again, with what was typed and why
+  function saveAfter(p, mid) {
+    if (!mid || (!p.board && !p.def)) return;
+    function failed(part, r) {
+      var d = r.data || {}, path = d.path ? (part === "default" ? "default." : "") + d.path : "";
+      notify("warn", t("bf_not_saved", "", p.name, why(r)));
+      kept = {key: mid, state: p.state, error: {path: path, text: path && d.message ? d.message : why(r)}};
+      var panel = document.getElementById("form-panel");
+      if (panel && !panel.firstChild && window.htmx) {   // (unless something else was opened)
+        window.htmx.ajax("GET", meta("ser2net-base") + "/api/mappings/" + enc(mid) + "/form",
+                         {target: "#form-panel", swap: "innerHTML show:top"});
+      }
+    }
+    function done() {
+      notify("ok", t("bf_saved", "", p.name));
+      if (window.htmx) window.htmx.trigger(document.body, "refreshMappings");
+    }
+    var board = p.board ? api("PUT", "/mappings/" + enc(mid) + "/bootloader", p.board)
+                        : Promise.resolve({ok: true});
+    board.then(function (r) {
+      if (!r.ok) { failed("board", r); return; }
+      if (!p.def) { done(); return; }
+      var path = "/mappings/" + enc(mid) + "/bootenv/default";
+      var req = p.def.body ? api("PUT", path, p.def.body)
+              : (p.def.had ? api("DELETE", path) : Promise.resolve({ok: true}));
+      req.then(function (r2) {
+        if (!r2.ok && r2.status !== 404) { failed("default", r2); return; }   // (404: gone already)
+        done();
+      });
+    });
+  }
+  // the mapping form is sent: what its Bootloader part holds, and what of it changed
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var f = e.detail && e.detail.elt;
+    if (!f || f.tagName !== "FORM" || !f.querySelector) return;
+    var box = f.querySelector("[data-bootloader-form]"), F = box && box._beForm;
+    if (!F) return;
+    var name = f.querySelector('input[name="name"]'), s = clone(F.state);
+    e.detail.beForm = {key: F.key, state: s, name: name ? name.value : "",
+      board: stable(boardBody(s)) !== stable(boardBody(F.initial)) ? boardBody(s) : null,
+      def: s.type !== "none" && stable(defaultBody(s)) !== stable(defaultBody(F.initial))
+        ? {body: defaultBody(s), had: !!F.initial.def.profile} : null};
+  });
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var p = e.detail && e.detail.beForm, xhr = e.detail && e.detail.xhr;
+    if (!p || !xhr) return;
+    e.detail.beForm = null;
+    if (xhr.status >= 200 && xhr.status < 300) saveAfter(p, xhr.getResponseHeader("X-Mapping-Id") || p.key);
+    else if (xhr.status === 400 || xhr.status === 422) kept = {key: p.key, state: p.state, error: null};
+  });
+
   // ------------------------------------------------------------ start
   function scan() {
     var opener = document.querySelector("[data-bootenv-open]");
     if (opener && !opener._be) {
       opener._be = true;
-      opener.addEventListener("click", function () {
-        var root = document.getElementById("console-cmds") || opener;
-        openPane(root);
-      });
+      opener.addEventListener("click", function () { openPane(opener); });
+      // (the row's Bootloader button: the console opens with its pane)
+      if (opener.getAttribute("data-bootenv-autoopen") !== null) openPane(opener);
     }
     if (P && !document.body.contains(P.pane)) P = null;
     var settings = document.querySelector("[data-bootenv-settings]");
     if (settings && !settings._be) { settings._be = true; initSettings(settings); }
+    var form = document.querySelector("[data-bootloader-form]");
+    if (form && !form._beForm) initForm(form);
   }
   document.addEventListener("htmx:afterSettle", scan);
   if (document.readyState !== "loading") scan();

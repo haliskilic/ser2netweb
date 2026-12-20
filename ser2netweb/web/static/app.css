@@ -294,6 +294,8 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 /* the bootloader environment (static/bootenv.js): the console's pane, Settings → Bootloader
    profiles */
 .bootenv-pane .cmds-head { margin-bottom: 8px; }
+/* (its title names the mapping: a long name without spaces wraps on a phone) */
+.bootenv-pane .cmds-head h4 { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .be-info p, .be-result p { margin: 4px 0; overflow-wrap: anywhere; }
 .be-diff td { overflow-wrap: anywhere; max-width: 28rem; }
 .be-diff .be-added td:first-child { color: var(--ok); }
@@ -318,6 +320,19 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .be-warn { margin: 4px 0; padding-left: 1.4em; }
 .bootenv-pane .warn, [data-bootenv-settings] .warn { color: var(--warn); }
 .bootenv-pane .err, [data-bootenv-settings] .err { color: var(--err); }
+/* (3.8.0) the mapping form's Bootloader part: its groups, a refusal at its field; a row's
+   bootloader line (its type, its status against the default environment) */
+.be-form .be-group { margin: 2px 0 8px; min-width: 0; }
+.be-form .be-group-title { margin: 6px 0 8px; font-weight: 600; font-size: 12.5px; color: var(--text);
+                           overflow-wrap: anywhere; }
+.be-form .be-group-title .muted { font-weight: 400; }
+.be-form details.be-group > summary { margin-bottom: 8px; font-size: 12.5px; color: var(--text); }
+.be-form label .tag { margin-left: 2px; }
+.be-form .be-secret > label:first-child { margin-bottom: 6px; }   /* (its remove box below) */
+.be-form label .sub { display: block; }
+.be-form .be-err { display: block; margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.be-form [aria-invalid="true"] { border-color: var(--err); }
+.be-row { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
 @media (max-width: 1100px) {
   .console-wrap.with-cmds { grid-template-columns: minmax(0, 1fr); }
   .console-cmds { max-height: none; }
