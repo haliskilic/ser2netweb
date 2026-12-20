@@ -21,6 +21,7 @@ Run: python3 tests/bootenv/test_bootenv_power.py
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import os
 import shutil
@@ -123,13 +124,20 @@ async def until(cond, timeout=10.0, what="the condition"):
 
 @contextlib.contextmanager
 def env_in_tmp(notifier=True):
+    """An Env on a folder of its own (in a coroutine). The store writes in threads
+    (asyncio.to_thread): a try cut off at a stop's limit can leave such a write running,
+    which would make the folder again after it was removed. So the env's threads are a pool
+    of its own, waited for before the folder goes."""
     folder = tempfile.mkdtemp(prefix="s2n-power-")
+    threads = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="s2n-power")
+    asyncio.get_running_loop().set_default_executor(threads)
     pdu = Pdu()
     env = Env(folder, pdu, notifier)
     try:
         yield env, pdu
     finally:
         pdu.gate.set()
+        threads.shutdown(wait=True)
         shutil.rmtree(folder, ignore_errors=True)
 
 
