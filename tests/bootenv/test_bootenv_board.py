@@ -16,12 +16,13 @@ the connection settings that were a profile's up to 3.7, in-process (no port run
     profile of the other type refused (path profile), the profile-only options of a
     pull, each mapping's status against its default environment — a snapshot read again
     only when something changed;
-  * REST and the pages' calls: GET / PUT .../bootenv/board (who may, checks, secrets,
+  * REST and the pages' calls: GET / PUT /mappings/{id}/bootloader (who may, checks,
+    secrets,
     the audit without them, type none keeping the settings), the default environment's
     PUT / DELETE keeping the board, /bootenv/rows, `bootloader` in /bootenv/mappings and
     /bootenv/defaults, 409 no_bootloader before any job (REST and the page's language), a
     bulk's row, a profile's PUT keeping its 3.7 board settings, `legacy_board`, the token
-    scope (GET board and rows, not PUT), a variable named board read at .../vars/board;
+    scope (GET board and rows, not PUT), .../bootenv/board still the variable named board;
   * a mapping's duplicate: its board (secrets included, on the server) and its default
     environment's profile, mode and RAM address — not its values and identity.
 
@@ -500,7 +501,7 @@ def test_rest():
                                 "board": board()}}}
     with App(config(bootenv=bootenv)) as a:
         view, op, admin, scoped, ui_op, ui_admin = clients(a)
-        board_a = f"/mappings/{A}/bootenv/board"
+        board_a = f"/mappings/{A}/bootloader"
         # ---- GET: operators and the scope (no secrets); not viewers
         st, out = view.call("GET", board_a)
         check(st, out, 403, "forbidden")
@@ -509,12 +510,12 @@ def test_rest():
         st, out = op.call("GET", board_a)
         assert st == 200 and out == {"mapping": A, "name": "a", "board": board(),
                                      "problem": "", "may_edit": False}, out
-        st, out = scoped.call("GET", f"/mappings/{B}/bootenv/board")
+        st, out = scoped.call("GET", f"/mappings/{B}/bootloader")
         assert st == 200 and out["board"] == boardmod.default_board() \
             and out["may_edit"] is False, out
         st, out = ui_admin.call("GET", board_a)
         assert st == 200 and out["may_edit"] is True, out
-        st, out = op.call("GET", "/mappings/nope/bootenv/board")
+        st, out = op.call("GET", "/mappings/nope/bootloader")
         check(st, out, 404, "not_found")
         # ---- PUT: an admin's; the checks; written at once, audited without secrets
         body = {"type": "uboot", "options": {"prompt": "=> ", "reset": {
@@ -522,9 +523,10 @@ def test_rest():
             "credentials": {"webhook_off_url": "https://pdu.lan/off?key=sekret",
                             "webhook_on_url": "https://pdu.lan/on?key=sekret",
                             "stop_string": "st0p"}}
-        for c in (op, scoped):
-            st, out = c.call("PUT", board_a, body)
-            check(st, out, 403, "forbidden", "board settings are edited with an admin's token")
+        st, out = op.call("PUT", board_a, body)
+        check(st, out, 403, "forbidden", "board settings are edited with an admin's token")
+        st, out = scoped.call("PUT", board_a, body)   # (outside its scope: the guard's)
+        assert st == 403 and "Bootloader: apply" in json.dumps(out, ensure_ascii=False), out
         st, out = ui_op.call("PUT", board_a, body)
         assert st == 403, (st, out)
         for bad, path in (({**body, "type": "barebox"}, "board.type"),
@@ -539,7 +541,7 @@ def test_rest():
         st, out = admin.call("PUT", board_a, raw=b"{", headers={"Content-Type":
                                                                 "application/json"})
         check(st, out, 400, "invalid_json")
-        st, out = admin.call("PUT", "/mappings/nope/bootenv/board", body)
+        st, out = admin.call("PUT", "/mappings/nope/bootloader", body)
         check(st, out, 404, "not_found")
         with failing_write(a):
             st, out = admin.call("PUT", board_a, body)
@@ -575,9 +577,9 @@ def test_rest():
         assert st == 200 and out["board"]["credentials"]["webhook_off_url"] == REDACTED
         # a plain board of type none on a mapping without a default: kept, compactly (an
         # admin's choice: a migration run again leaves it alone)
-        st, out = admin.call("PUT", f"/mappings/{B}/bootenv/board", {"type": "uboot"})
+        st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {"type": "uboot"})
         assert st == 200 and B in a.state.config.bootenv["mappings"]
-        st, out = admin.call("PUT", f"/mappings/{B}/bootenv/board", {})
+        st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {})
         assert st == 200 and out["board"] == boardmod.default_board(), out
         assert saved(a)["bootenv"]["mappings"][B] == {"profile": "",
                                                       "board": {"type": "none"}}
@@ -647,7 +649,7 @@ def test_rest():
         # ---- a board that can't be read: shown with its problem, no job
         a.state.config.bootenv["mappings"][B] = {"profile": "", "board": {
             "type": "uboot", "options": {"line_max": 1}}}
-        st, out = op.call("GET", f"/mappings/{B}/bootenv/board")
+        st, out = op.call("GET", f"/mappings/{B}/bootloader")
         assert st == 200 and out["problem"].startswith("board.options.line_max"), out
         assert out["board"]["options"] == {"line_max": 1}, out
         st, out = op.call("POST", f"/mappings/{B}/bootenv/pull")
@@ -692,18 +694,23 @@ def test_rest():
         # ---- the scope reaches GET board and rows, never PUT board
         from ser2netweb.web.routes import bootenv as routes
         reach = routes.scope_routes()
-        assert ("GET", "/api/v1/mappings/{mid}/bootenv/board") in reach
+        assert ("GET", "/api/v1/mappings/{mid}/bootloader") in reach
         assert ("GET", "/api/v1/bootenv/rows") in reach
-        assert ("PUT", "/api/v1/mappings/{mid}/bootenv/board") not in reach
-        # ---- a variable named board: at .../vars/board (.../bootenv/board is the board)
-        assert "board" in routes.RESERVED
+        assert ("PUT", "/api/v1/mappings/{mid}/bootloader") not in reach
+        # ---- .../bootenv/board is the variable named board, as in 3.7.2 (a job: refused
+        # here only because the mapping does not run; test_bootenv_rest reads and writes it)
+        assert "board" not in routes.RESERVED
+        for method, body_ in (("GET", None), ("PUT", {"value": "x"}), ("DELETE", None)):
+            st, out = op.call(method, f"/mappings/{A}/bootenv/board", body_)
+            check(st, out, 409, "unsupported")
         st, out = op.call("GET", f"/mappings/{A}/bootenv/vars/board")
-        check(st, out, 409, "unsupported")   # (a job: the mapping does not run here)
+        check(st, out, 409, "unsupported")
         # ---- OpenAPI
         st, _h, text = a.call("GET", "/api/v1/openapi.json",
                               headers={"Authorization": f"Bearer {ADMIN_T}"})
         spec = json.loads(text)
-        assert {"get", "put"} <= set(spec["paths"]["/mappings/{mid}/bootenv/board"])
+        assert {"get", "put"} <= set(spec["paths"]["/mappings/{mid}/bootloader"])
+        assert "/mappings/{mid}/bootenv/board" not in spec["paths"]
         assert "get" in spec["paths"]["/bootenv/rows"]
         for name in ("BootenvBoard", "BootenvBoardView", "BootenvRows"):
             assert name in spec["components"]["schemas"], name

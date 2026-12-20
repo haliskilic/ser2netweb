@@ -1554,7 +1554,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "bootenv-apply, "
                                             "`bootloader-board` (3.8.0): each mapping's "
                                             "board settings, GET / PUT /mappings/{id}/"
-                                            "bootenv/board, GET /bootenv/rows, `bootloader` "
+                                            "bootloader, GET /bootenv/rows, `bootloader` "
                                             "in /bootenv/mappings and /bootenv/defaults, "
                                             "`legacy_board` in a profile).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},

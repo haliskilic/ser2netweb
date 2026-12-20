@@ -229,7 +229,7 @@ def test_server(orig: dict) -> None:
                 "default environment's profile, 1 used before (U-Boot, built-in settings), "
                 "4 without a bootloader"), lines
             # no secret in a view: the boards and the profiles REDACTED (an operator's token)
-            st, doc = call(srv.base, "GET", f"/api/v1/mappings/{PLC}/bootenv/board", TOKEN)
+            st, doc = call(srv.base, "GET", f"/api/v1/mappings/{PLC}/bootloader", TOKEN)
             assert st == 200 and doc["board"]["credentials"]["stop_string"] == REDACTED, doc
             st, profiles = call(srv.base, "GET", "/api/v1/bootenv/profiles", TOKEN)
             st2, rows = call(srv.base, "GET", "/api/v1/bootenv/rows", TOKEN)
@@ -245,7 +245,7 @@ def test_server(orig: dict) -> None:
             admin = Browser(srv.base)
             admin.login("admin", "old-admin-pass-1")
             req = urllib.request.Request(
-                srv.base + f"/api/mappings/{TELNET}/bootenv/board", method="PUT",
+                srv.base + f"/api/mappings/{TELNET}/bootloader", method="PUT",
                 data=json.dumps({"type": "none"}).encode(),
                 headers={"X-CSRF-Token": admin.csrf(), "Content-Type": "application/json"})
             st, _h, body = admin._open(req)

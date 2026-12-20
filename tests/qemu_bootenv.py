@@ -221,7 +221,7 @@ class Run:
 
     async def board(self, **options) -> None:
         """The mapping's board settings: BOARD with `options` on top (an admin's PUT)."""
-        st, out = await self.call("PUT", "/mappings/qemu/bootenv/board",
+        st, out = await self.call("PUT", "/mappings/qemu/bootloader",
                                   {"type": "uboot", "options": {**BOARD, **options}},
                                   token=ADMIN)
         assert st == 200, (st, out)

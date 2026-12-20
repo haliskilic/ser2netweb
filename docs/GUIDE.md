@@ -3277,13 +3277,13 @@ JSON — written exactly as it is, without parameters (`"profile"` then names th
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, `dirty` and
 `power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`; the
-board stays); `GET/PUT /mappings/<id>/bootenv/board` (3.8.0, feature `bootloader-board`)
+board stays); `GET/PUT /mappings/<id>/bootloader` (3.8.0, feature `bootloader-board`)
 the mapping's board — its bootloader's `type` (`none`, `uboot` or `custom`) and the
 connection settings every job on it uses: `options` (prompt, pacing, `autoboot`, `reset`,
 `linux`, …), the `custom` templates and the `credentials` (REDACTED; sending REDACTED keeps
 one, `""` clears it); `PUT` an admin's, a key left out takes its default. Every job on a
 mapping of type `none` answers 409 `no_bootloader`; a profile of the other type than the
-board, 400 (path `profile`); a variable named `board` is read at `.../bootenv/vars/board`.
+board, 400 (path `profile`).
 `GET /bootenv/rows` gives every mapping's `{"type", "status", "dirty"}` at once (`status`:
 `same` or `differs` — its newest snapshot against its default environment —, `unread`,
 `no_default`, `problem`, `""` for type `none`); `GET /bootenv/mappings` and

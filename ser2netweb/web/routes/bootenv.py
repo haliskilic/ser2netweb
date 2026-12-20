@@ -23,7 +23,8 @@ Who may do what (BOOTENV_SPEC, decision 7a):
                              a profile.
 
 A mapping's board (3.8.0, bootenv/board.py: its bootloader's type and connection
-settings) is GET / PUT /mappings/{mid}/bootenv/board; every job on a mapping whose board
+settings) is GET / PUT /mappings/{mid}/bootloader (outside .../bootenv/: there a name is a
+variable's, the REST API's .../bootenv/board too); every job on a mapping whose board
 is of type none is refused (409 no_bootloader). GET /bootenv/rows gives every mapping's
 type, status against its default environment and unsaved-changes mark at once (the
 dashboard: BootEnv.rows keeps the statuses, a snapshot is read again only when a newer
@@ -68,7 +69,7 @@ UI = "/api"
 JSON_MAX = 2 * 1024 * 1024
 TEXT_MAX = envtext.TEXT_MAX_BYTES + 64 * 1024
 TRANSCRIPT_TAIL = 200
-RESERVED = ("apply", "factory", "pull", "default", "vars", "board")
+RESERVED = ("apply", "factory", "pull", "default", "vars")
 
 Handler = Callable[["Request", Who], Awaitable[Response]]
 
@@ -1223,10 +1224,8 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("GET", "/mappings/{mid}/bootenv/default", "operator", "default_get", 0),
     ("PUT", "/mappings/{mid}/bootenv/default", "config", "default_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/default", "config", "default_delete", 0),
-    # (before the REST API's GET / PUT .../bootenv/{name}: a variable named board is read
-    # at .../bootenv/vars/board)
-    ("GET", "/mappings/{mid}/bootenv/board", "operator", "board_get", 0),
-    ("PUT", "/mappings/{mid}/bootenv/board", "config", "board_put", JSON_MAX),
+    ("GET", "/mappings/{mid}/bootloader", "operator", "board_get", 0),
+    ("PUT", "/mappings/{mid}/bootloader", "config", "board_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/dirty", "config", "dirty_clear", 0),
     ("POST", "/mappings/{mid}/bootenv/power-on", "config", "power_on_retry", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/power-on", "config", "power_on_cancel", 0),
@@ -1330,7 +1329,7 @@ def openapi_schemas() -> dict[str, Any]:
             "\"\" deletes; {param} filled in, ${var} is U-Boot's), `params` (as a console "
             "sequence's), `options`: method auto|A|B|C, ram_addr, protected, volatile, save, "
             "reboot_verify. Since 3.8.0 the connection settings are each mapping's "
-            "(BootenvBoard: GET / PUT /mappings/{mid}/bootenv/board): a profile may still "
+            "(BootenvBoard: GET / PUT /mappings/{mid}/bootloader): a profile may still "
             "be given and keeps the options prompt, char_delay_ms, line_delay_ms, echo, "
             "line_max, max_args, timeout_s, autoboot, reset and linux, `custom` and "
             "`credentials` (REDACTED when set; sending REDACTED keeps one, \"\" clears "
@@ -1634,14 +1633,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                                       "{mapping, default}"),
                          "NotFound", write=True, parameters=[p("mid")],
                          description="The board stays." + cfg)},
-        "/mappings/{mid}/bootenv/board": {
+        "/mappings/{mid}/bootloader": {
             "get": op("The mapping's board: its bootloader's type and connection settings",
                       ("200", "BootenvBoardView", "{mapping, name, board, problem, "
                                                   "may_edit}"),
                       "NotFound", operator=True, parameters=[p("mid")],
                       description="Secrets REDACTED. A mapping without board settings is "
-                                  "of type none. (A variable named board: GET .../bootenv/"
-                                  "vars/board.)" + who),
+                                  "of type none." + who),
             "put": op("Set the mapping's board", ("200", "BootenvBoardView",
                                                   "{mapping, name, board, problem, "
                                                   "may_edit}"),
@@ -1710,8 +1708,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                       "Conflict", operator=True,
                       parameters=[p("mid"), p("name"), wait_q, profile_q],
                       description="result.bootenv.value (null: not set). A variable named "
-                                  "apply, factory, pull, default, vars or board (3.8.0): "
-                                  ".../bootenv/vars/{name}. Names are 1-128 letters, digits or _ . : / + @ % "
+                                  "apply, factory, pull, default or vars: .../bootenv/vars/"
+                                  "{name}. Names are 1-128 letters, digits or _ . : / + @ % "
                                   ", # - not starting with - or # (else 400, no job)." + who),
             "put": op("Set one variable (a job: setenv, read back, saveenv)", started,
                       "BadRequest", "NotFound", "Conflict", write=True,

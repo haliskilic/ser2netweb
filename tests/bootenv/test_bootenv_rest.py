@@ -16,7 +16,8 @@ simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS
     ?wait= over 60 refused, save_as_profile;
   * the default environment: assigned, its difference with the board, POST .../apply with
     no profile applies it (an operator, in exact mode as chosen), 404 without one;
-  * single variables (GET / PUT / DELETE, also serial# and .../vars/{name});
+  * single variables (GET / PUT / DELETE, also serial#, board — still the variable, the
+    board's settings are .../bootloader — and .../vars/{name});
   * a reset by DTR pulse on a board that booted past its bootloader (the mapping's board
     settings, set by an admin: 3.8.0);
   * bulk with targets; jobs, transcript, stop; the audit records;
@@ -272,7 +273,7 @@ def _checks(a, sims):
     assert "preview" in json.loads(text)["components"]["schemas"]["Info"]["properties"]
     paths = json.loads(text)["paths"]
     for p in ("/bootenv/profiles", "/bootenv/settings", "/mappings/{mid}/bootenv",
-              "/mappings/{mid}/bootenv/apply", "/mappings/{mid}/bootenv/board",
+              "/mappings/{mid}/bootenv/apply", "/mappings/{mid}/bootloader",
               "/bootenv/rows",
               "/mappings/{mid}/bootenv/{name}", "/bootenv/apply-bulk", "/bootenv/jobs/{jid}"):
         assert p in paths, p
@@ -428,14 +429,14 @@ def _checks(a, sims):
            "credentials": {"webhook_off_url": "http://pdu.lan/off?key=sekret",
                            "webhook_on_url": "http://pdu.lan/on?key=sekret"}}
     for c in (op, scoped):
-        st, out = c.call("PUT", f"/mappings/{B}/bootenv/board", two)
+        st, out = c.call("PUT", f"/mappings/{B}/bootloader", two)
         assert st == 403, (st, out)
-    st, out = admin.call("PUT", f"/mappings/{B}/bootenv/board", two)
+    st, out = admin.call("PUT", f"/mappings/{B}/bootloader", two)
     assert st == 200 and out["board"]["credentials"]["webhook_off_url"] == REDACTED, out
     for c in (op, scoped):
-        st, out = c.call("GET", f"/mappings/{B}/bootenv/board")
+        st, out = c.call("GET", f"/mappings/{B}/bootloader")
         assert st == 200 and out["may_edit"] is False and "sekret" not in json.dumps(out), out
-    st, out = admin.call("PUT", f"/mappings/{B}/bootenv/board", out["board"])
+    st, out = admin.call("PUT", f"/mappings/{B}/bootloader", out["board"])
     assert st == 200 and a.state.config.bootenv["mappings"][B]["board"]["credentials"][
         "webhook_on_url"].endswith("sekret"), out
     st, out = admin.call("POST", "/bootenv/profiles", {
@@ -531,7 +532,7 @@ def _checks(a, sims):
     st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={seen['token']}")
     assert st == 200 and out["cancelled"], out
     admin.call("DELETE", "/bootenv/profiles/pdu2")
-    st, out = admin.call("PUT", f"/mappings/{B}/bootenv/board", {"type": "uboot",
+    st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {"type": "uboot",
                                                                  "options": QUICK})
     assert st == 200 and out["board"]["options"]["reset"]["method"] == "none", out
     # an unreadable power-on store: an alarm an admin acknowledges (audited)
@@ -585,6 +586,17 @@ def _checks(a, sims):
     assert done(st, out)["value"] == "run a; bootm ${loadaddr}"
     st, out = op.call("GET", f"/mappings/{A}/bootenv/serial#?wait=60")
     assert done(st, out)["value"] == "SA"
+    # (3.8.0 regression: .../bootenv/board is the variable named board, as in 3.7.2 — the
+    # mapping's bootloader settings are /mappings/{id}/bootloader)
+    st, out = op.call("PUT", f"/mappings/{A}/bootenv/board?wait=60", {"value": "lab-7"})
+    assert done(st, out)["persistent"] and sims[A].stored["board"] == "lab-7", sims[A].stored
+    st, out = op.call("GET", f"/mappings/{A}/bootenv/board?wait=60")
+    assert done(st, out)["value"] == "lab-7", out
+    st, out = op.call("DELETE", f"/mappings/{A}/bootenv/board?wait=60")
+    done(st, out)
+    assert "board" not in sims[A].stored and "board" not in sims[A].env, sims[A].stored
+    st, out = op.call("GET", f"/mappings/{A}/bootenv/board?wait=60")
+    assert done(st, out)["value"] is None, out
     st, out = op.call("PUT", f"/mappings/{A}/bootenv/vars/default?wait=60", {"value": "1"})
     done(st, out)
     assert sims[A].stored["default"] == "1"
@@ -627,7 +639,7 @@ def _checks(a, sims):
                       {"profile": "dtr", "reset": True})
     assert out["status"]["result"]["reason"] == "no_answer", out
     assert "have no reset" in out["status"]["result"]["detail"], out
-    st, out = admin.call("PUT", f"/mappings/{C}/bootenv/board", {"type": "uboot",
+    st, out = admin.call("PUT", f"/mappings/{C}/bootloader", {"type": "uboot",
                                                                  "options": dtr})
     assert st == 200, out
     boots = sims[C].boots

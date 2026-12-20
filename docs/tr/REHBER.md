@@ -3391,14 +3391,13 @@ seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adl
 eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
-yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootenv/board`
+yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootloader`
 (3.8.0, özellik `bootloader-board`) eşlemenin kartı — önyükleyicisinin türü (`type`: `none`,
 `uboot` ya da `custom`) ve üzerindeki her işin kullandığı bağlantı ayarları: `options`
 (komut istemi, duraklamalar, `autoboot`, `reset`, `linux`, …), `custom` şablonları ve
 `credentials` (REDACTED; REDACTED göndermek korur, `""` siler); `PUT` bir yöneticinin, verilmeyen
 bir anahtar varsayılanını alır. Türü `none` olan bir eşlemedeki her iş 409 `no_bootloader`
-alır; kartın türünden başka türde bir profil 400 (yol `profile`); `board` adlı bir değişken
-`.../bootenv/vars/board` ile okunur. `GET /bootenv/rows` her eşlemenin `{"type", "status",
+alır; kartın türünden başka türde bir profil 400 (yol `profile`). `GET /bootenv/rows` her eşlemenin `{"type", "status",
 "dirty"}` bilgisini bir kerede verir (`status`: `same` ya da `differs` — en yeni anlık
 görüntünün varsayılan ortamla karşılaştırması —, `unread`, `no_default`, `problem`, türü
 `none` olana `""`); `GET /bootenv/mappings` ve `/bootenv/defaults` eşleme başına
