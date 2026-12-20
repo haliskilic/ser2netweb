@@ -286,7 +286,19 @@ def test_statistics_and_ids():
     # 15.6 ms steps, too coarse to sleep to the next 20 ms beat by)
     t0 = time.perf_counter()
     n = 0
-    while time.perf_counter() - t0 < 1.6:
+
+    def steady_s() -> float:   # (0x010's steady run so far, as the hub counts it)
+        row = hub.ids(only=(0x10,))
+        return row[0]["steady_s"] if row else 0.0
+
+    def steady_enough() -> bool:   # (every frame sent taken first: the last may start anew)
+        return steady_s() >= 1.2 and _wait(
+            lambda: hub.snapshot()["totals"]["rx"] == n + n // 5, 5) and steady_s() >= 1.2
+    # 20 ms apart for 1.6 s, and on until 0x010 has come steadily for 1.2 s (15 s at
+    # most): a loaded runner that holds this thread for over 3 periods starts the steady
+    # run again (Windows CI), and only a run of STEADY_MIN_NS can time out
+    while time.perf_counter() - t0 < 1.6 or (not steady_enough()
+                                             and time.perf_counter() - t0 < 15):
         peer.send(0x10, bytes([n & 0xFF]) * 8)
         n += 1
         if n % 5 == 0:
@@ -300,7 +312,8 @@ def test_statistics_and_ids():
     assert row["count"] == n and row["data"] == bytes([(n - 1) & 0xFF]).hex() * 8, row
     assert 15 <= row["period_avg_ms"] <= 40, row   # (20 ms; Windows' timers are coarse)
     assert row["period_min_ms"] <= row["period_avg_ms"] <= row["period_max_ms"]
-    assert row["timeout"], "nothing for > 3x the period, after 1.6 s of steady frames"
+    assert row["timeout"], ("nothing for > 3x the period, after a steady run of "
+                            f"{row['steady_s']:.2f} s", row)
     assert row["steady_s"] >= 1.0, row
     assert ids["18FF0000x"]["count"] == n // 5
     assert snap["totals"]["rx"] == n + n // 5 and snap["totals"]["tx"] == 0

@@ -77,12 +77,27 @@ KEY = "shared-key-for-the-tests"
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 
 
+class _HeldServer(http.server.ThreadingHTTPServer):
+    """A FakePeer's server made with listen=False: bound without SO_REUSEADDR (on Windows
+    exclusively), so no other socket can bind its port while it does not listen yet."""
+    allow_reuse_address = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class FakePeer:
     """An HTTP server on 127.0.0.1 that records requests and answers with
     respond(request) -> (status, headers, body) - by default reply(path); stands in
-    for a peer, a proxy or a host nothing should reach."""
+    for a peer, a proxy or a host nothing should reach.
 
-    def __init__(self, reply=None, port=0):
+    listen=False: its port is held (bound) but nothing listens there until listen(), so a
+    connect to it is refused as to a port nobody holds; a test file run_all -j runs at
+    the same time can't take the port meanwhile, as it could a port only looked up."""
+
+    def __init__(self, reply=None, port=0, listen=True):
         self.requests = []
         self.reply = reply or (lambda path: (200, {}, b'{"id": "p1", "mappings": []}'))
         outer = self
@@ -106,15 +121,35 @@ class FakePeer:
             def log_message(self, *args):
                 pass
 
-        self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        self._serving = False
+        if listen:
+            self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+        else:
+            self.srv = _HeldServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+            try:
+                self.srv.server_bind()
+            except BaseException:
+                self.srv.server_close()
+                raise
         self.port = self.srv.server_address[1]
+        if listen:
+            self.listen()
+
+    def listen(self):
+        """Start answering on its port (made with listen=False: start listening first)."""
+        if self._serving:
+            return
+        if isinstance(self.srv, _HeldServer):
+            self.srv.server_activate()
+        self._serving = True
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
 
     def respond(self, req):
         return self.reply(req["path"])
 
     def close(self):
-        self.srv.shutdown()
+        if self._serving:   # (shutdown() waits for serve_forever, which never ran otherwise)
+            self.srv.shutdown()
         self.srv.server_close()
 
 
@@ -156,12 +191,6 @@ class LegacyPeer(FakePeer):
         if key_header_matches(self.key, req["headers"].get(KEY_HEADER)):
             return self.reply(req["path"])
         return 403, {}, b'{"error": "forbidden"}'
-
-
-def free_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def node(peers=(), key=KEY, log=None, instance_id="self0000", **cluster):
@@ -867,18 +896,20 @@ def test_direct_no_redirect():
 
 def test_failures_logged_once():
     logs = []
-    port = free_port()   # nothing listens here yet
+    # its port held from the start, nothing listens there yet
+    peer = FakePeer(lambda path: (403, {}, b'{"error": "forbidden"}'), listen=False)
+    port = peer.port
     d = node(peers=[f"127.0.0.1:{port}"], log=logs.append)
     t = d.all_targets()[0]
 
     async def calls(n):
         # (a long timeout: on Windows a refused connection to loopback takes ~2 s)
         return [await d.get_peer(t, "/api/cluster/local", timeout=8) for _ in range(n)]
-    assert asyncio.run(calls(3)) == [None] * 3
-    failed = [m for m in logs if "failed" in m]
-    assert len(failed) == 1 and f"127.0.0.1:{port}" in failed[0], logs
-    peer = FakePeer(lambda path: (403, {}, b'{"error": "forbidden"}'), port=port)
     try:
+        assert asyncio.run(calls(3)) == [None] * 3
+        failed = [m for m in logs if "failed" in m]
+        assert len(failed) == 1 and f"127.0.0.1:{port}" in failed[0], logs
+        peer.listen()
         assert asyncio.run(calls(2)) == [None] * 2
         assert len(logs) == 2 and "refused this node's cluster key" in logs[1], logs
         peer.reply = lambda path: (200, {}, b'{"id": "p1"}')

@@ -265,6 +265,9 @@ def test_encode_value_errors():
     expect_value_error(modbus.encode_value, 10 ** 400, "float32", match="out of range")
     expect_value_error(modbus.encode_value, 6553.6, "uint16", 0.1, match="out of range")  # raw 65536
     expect_value_error(modbus.encode_value, 1e300, "float32", 1e-300, match="out of range")
+    # an integer too large to become a float, scaled: refused, not an OverflowError
+    expect_value_error(modbus.encode_value, 10 ** 400, "uint16", 0.5,
+                       match="out of range for uint16")
     for bad in (float("nan"), float("inf"), float("-inf")):
         expect_value_error(modbus.encode_value, bad, "float32", match="finite")
         expect_value_error(modbus.encode_value, bad, "int16", match="finite")

@@ -17,25 +17,37 @@ Checked:
     show_log_on_failure prints the server's log only while a test fails;
   * no test starts the server with its output on a pipe it never reads;
   * no test listens on a fixed port in 1024-65535 (free_port() / free_udp_port() / port 0
-    instead), unless a "# fixed port: <why>" comment says why (fixed_ports below).
+    instead), unless a "# fixed port: <why>" comment says why (fixed_ports below);
+  * tests/flake_hunt.py (the weekly flake hunt): every round runs whatever the ones before
+    did, the failing rounds' logs are kept (the passing ones removed), the summary (stdout
+    and $GITHUB_STEP_SUMMARY) names the files that failed in each round and a round that
+    ended without its summary, and the exit code says whether any round failed;
+  * tests/coverage_run.py: in a helper process of a coverage run (python -I) the CAN
+    database parser's file size limit of 0 becomes FSIZE_FLOOR, so coverage can save that
+    process's data; its .pth line does that in isolated processes only (POSIX).
 
 Run: python3 tests/packaging/test_harness.py
 """
 import ast
 import contextlib
 import io
+import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import tempfile
 import threading
 import time
 import urllib.request
+from unittest import mock
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import run_all
 from tests import _server
+from tests import flake_hunt
 from tests._server import Server, show_log_on_failure
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -483,6 +495,127 @@ def test_no_fixed_listening_ports():
     print("no test listens on a fixed port without saying why (free_port / port 0)  OK")
 
 
+# a stand-in for run_all.py: round 1 passes, rounds 2 and 3 fail (serial/x.py in both), round
+# 4 dies without its summary (the round's number counted in a file next to it)
+_ROUNDS = """
+import os, sys
+count = os.path.join(os.path.dirname(os.path.abspath(__file__)), "count")
+n = int(open(count).read()) + 1 if os.path.exists(count) else 1
+open(count, "w").write(str(n))
+print("args", sys.argv[1:])
+if n == 1 or "--pass" in sys.argv:
+    print("PASS  serial/x.py  (1.0s)\\n" + "-" * 40 + "\\n2 passed, 0 failed")
+elif n in (2, 3):
+    failed = ["serial/x.py", "web/y.py"] if n == 2 else ["serial/x.py"]
+    print("FAIL  serial/x.py  (1.0s)\\n" + "-" * 40 + f"\\n{2 - len(failed)} passed, "
+          f"{len(failed)} failed\\nFAILED: " + ", ".join(failed))
+    sys.exit(1)
+else:
+    print("Traceback (most recent call last): the runner itself broke")
+    sys.exit(3)
+"""
+
+
+def test_flake_hunt():
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    try:
+        fake = os.path.join(d, "fake_run_all.py")
+        with open(fake, "w", encoding="utf-8") as fh:
+            fh.write(_ROUNDS)
+        logs, summary = os.path.join(d, "logs"), os.path.join(d, "summary.md")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": summary}), \
+                contextlib.redirect_stdout(out):
+            code = flake_hunt.hunt(4, ["-j", "4"], logs, cmd=[sys.executable, fake])
+        text = out.getvalue()
+        assert code == 1, text
+        for n in (1, 2, 3, 4):   # every round ran, its output shown as it came
+            assert f"===== flake hunt: round {n} of 4 =====" in text, text
+        assert sorted(os.listdir(logs)) == ["round-2.log", "round-3.log", "round-4.log"], \
+            "the failing rounds' logs only"
+        with open(os.path.join(logs, "round-2.log"), encoding="utf-8") as fh:
+            log = fh.read()
+        assert "args ['-j', '4']" in log and "FAILED: serial/x.py, web/y.py" in log, log
+        with open(summary, encoding="utf-8") as fh:
+            md = fh.read()
+        assert md in text, "the same summary on stdout and in the job summary"
+        assert md.startswith("### Flake hunt: 4 rounds of `tests/run_all.py -j 4`\n"), md
+        assert re.search(r"(?m)^\| 1 \| passed \(2 files, \d+ s\) \|  \|$", md), md
+        assert re.search(r"(?m)^\| 2 \| 2 of 2 files failed \(\d+ s\) \| `serial/x\.py`, "
+                         r"`web/y\.py` \|$", md), md
+        assert re.search(r"(?m)^\| 3 \| 1 of 2 files failed \(\d+ s\) \| `serial/x\.py` \|$", md)
+        assert re.search(r"(?m)^\| 4 \| ended without its summary \(exit 3, \d+ s\): see its "
+                         r"log \|  \|$", md), md
+        assert "| `serial/x.py` | 2, 3 |\n| `web/y.py` | 2 |\n" in md, md
+        assert md.endswith("\n3 of 4 rounds failed\n"), md
+        # all rounds pass: exit 0, no log left, no summary file without GITHUB_STEP_SUMMARY
+        shutil.rmtree(logs)
+        os.remove(summary)
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), \
+                contextlib.redirect_stdout(io.StringIO()) as quiet:
+            code = flake_hunt.hunt(2, ["--pass"], logs, cmd=[sys.executable, fake])
+        assert code == 0 and os.listdir(logs) == [] and not os.path.exists(summary), \
+            quiet.getvalue()
+        assert quiet.getvalue().rstrip().endswith("all 2 rounds passed"), quiet.getvalue()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    assert flake_hunt.options(["--socat", "-j", "4", "-v"]) == \
+        (3, "flake-logs", ["--socat", "-j", "4", "-v"])
+    assert flake_hunt.options(["--rounds", "2", "-j", "4", "--logs=out", "-v"]) == \
+        (2, "out", ["-j", "4", "-v"])
+    assert flake_hunt.options(["--rounds=5", "--logs", "x"]) == (5, "x", [])
+    for bad in (["--rounds", "0"], ["--rounds", "x"], ["--rounds"], ["--logs"]):
+        try:
+            flake_hunt.options(bad)
+        except SystemExit as e:
+            assert str(e).startswith("flake_hunt.py: "), e
+        else:
+            raise AssertionError(f"{bad} accepted")
+    with contextlib.redirect_stdout(io.StringIO()) as shown:
+        try:
+            flake_hunt.options(["-j", "4", "--help"])
+        except SystemExit as e:
+            assert e.code == 0, e
+        else:
+            raise AssertionError("--help went on to run_all")
+    assert "tests/flake_hunt.py [--rounds N]" in shown.getvalue()
+    print("flake_hunt: every round runs, the failing rounds' logs are kept, the summary names "
+          "the files that failed in each round (and a round without its summary)  OK")
+
+
+def test_coverage_helper_limits():
+    from tests import coverage_run
+    line = coverage_run.helper_hook("/hook", {"TMPDIR": "/t", "COVERAGE_PROCESS_START": "/p",
+                                              "SER2NETWEB_COV_DATA": "/d"})
+    assert line.startswith("import os, sys; ") and line.endswith("\n"), line
+    assert f"sys.flags.isolated and exec(compile(open(os.path.join(_s2n[0], " \
+        f"{coverage_run.HELPER_LIMITS!r})" in line, line
+    if os.name != "posix":
+        print("SKIP coverage_run's file size floor: no resource limits here")
+        return
+    import resource
+    hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+    floor = coverage_run.FSIZE_FLOOR
+    if hard != resource.RLIM_INFINITY and hard < floor:
+        print(f"SKIP coverage_run's file size floor: this process may write {hard} bytes")
+        return
+    probe = coverage_run._LIMITS_CODE + (
+        "import json, resource, sys\n"
+        f"sys.path.insert(0, {os.path.dirname(HERE)!r})\n"
+        "from ser2netweb.can.decode import dbc\n"
+        "print(json.dumps([dbc._limit('RLIMIT_FSIZE', 0), "
+        "resource.getrlimit(resource.RLIMIT_FSIZE), dbc._limit('RLIMIT_CPU', 50, 1), "
+        "resource.getrlimit(resource.RLIMIT_CPU)]))\n")
+    res = subprocess.run([sys.executable, "-I", "-c", probe], capture_output=True, text=True,
+                         timeout=60, check=False)
+    assert res.returncode == 0, res.stderr[-2000:]
+    fsize_ok, fsize, cpu_ok, cpu = json.loads(res.stdout)
+    assert fsize_ok and fsize == [floor, floor], fsize
+    assert cpu_ok and cpu[0] <= 50, "the other limits as the parser asks"
+    print(f"coverage_run: a helper's file size limit of 0 becomes {floor >> 20} MB (room for "
+          "coverage's data), in isolated processes only  OK")
+
+
 if __name__ == "__main__":
     test_every_test_is_registered()
     test_timeout_kills_what_the_test_started()
@@ -493,4 +626,6 @@ if __name__ == "__main__":
     test_server_cleans_up_a_failed_start()
     test_no_unread_server_pipes()
     test_no_fixed_listening_ports()
+    test_flake_hunt()
+    test_coverage_helper_limits()
     print("\nPASS: the test harness (run_all, shared helpers)")

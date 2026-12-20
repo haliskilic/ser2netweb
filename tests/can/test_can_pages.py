@@ -32,7 +32,9 @@ bus, "quiet" listens on it, "off" is switched off).
   * the lending calls of the bus page: GET for every role (with the server's time and why
     it can't be lent), take and give back for operators, a refusal with its reason (in
     Turkish for a Turkish page);
-  * polls are not written to the request log; a viewer's page is not offered changes.
+  * polls are not written to the request log; a viewer's page is not offered changes;
+  * the address the "connect from your PC" lines name: a service's own bind address, or
+    for one on every interface the host the page came to (an IPv6 one in brackets).
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
@@ -465,7 +467,25 @@ def test_trace_candump_js() -> None:
           "(a remote request's raw DLC too; node)  OK")
 
 
+def test_service_host() -> None:
+    import types
+
+    from ser2netweb.web.routes.can_pages import service_host
+
+    def page(host):
+        return types.SimpleNamespace(url=types.SimpleNamespace(hostname=host))
+    for host, bind_ip, shown in (("ser2net.lan", "10.0.0.5", "10.0.0.5"),
+                                 ("ser2net.lan", "fd00::5", "[fd00::5]"),
+                                 ("ser2net.lan", "0.0.0.0", "ser2net.lan"),
+                                 ("fd00::1", "0.0.0.0", "[fd00::1]"),
+                                 ("10.0.0.9", "::", "10.0.0.9"),
+                                 (None, "::", "localhost")):
+        assert service_host(page(host), bind_ip) == shown, (host, bind_ip, shown)
+    print("connect lines: a service's own address, else the page's host (IPv6 in brackets)  OK")
+
+
 def main() -> None:
+    test_service_host()
     test_offer_modes_js()
     test_trace_candump_js()
     test_pages()

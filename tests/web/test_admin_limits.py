@@ -28,6 +28,7 @@ Run: python3 tests/test_admin_limits.py
 """
 import contextlib
 import os
+import shutil
 import socket
 import ssl
 import sys
@@ -452,48 +453,52 @@ def test_https():
     from ser2netweb.web.selfsigned import CertError, generate
 
     d = tempfile.mkdtemp(prefix="s2n_admtls_")
-    cert, key = os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
     try:
-        generate(cert, key)
-    except CertError as e:
-        print(f"SKIP HTTPS checks: no certificate ({e})")
-        return
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
-    with Server(config(tls_cert=cert, tls_key=key)) as srv:
-        with ctx.wrap_socket(connect(srv.port)) as s:
-            assert get(s) == b"ok"
-            assert s.version() is not None
-        # real clients at once, each sending its ClientHello right after connect
-        barrier = threading.Barrier(12)
-        answers: list = []
+        cert, key = os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
+        try:
+            generate(cert, key)
+        except CertError as e:
+            print(f"SKIP HTTPS checks: no certificate ({e})")
+            return
+        ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2   # (no older TLS: none is tested here)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        with Server(config(tls_cert=cert, tls_key=key)) as srv:
+            with ctx.wrap_socket(connect(srv.port)) as s:
+                assert get(s) == b"ok"
+                assert s.version() is not None
+            # real clients at once, each sending its ClientHello right after connect
+            barrier = threading.Barrier(12)
+            answers: list = []
 
-        def client() -> None:
-            try:
-                barrier.wait(5)
-                with ctx.wrap_socket(connect(srv.port, timeout=5)) as s:
-                    answers.append(get(s))
-            except (OSError, AssertionError, threading.BrokenBarrierError) as e:
-                answers.append(f"{type(e).__name__}: {e}")
+            def client() -> None:
+                try:
+                    barrier.wait(5)
+                    with ctx.wrap_socket(connect(srv.port, timeout=5)) as s:
+                        answers.append(get(s))
+                except (OSError, AssertionError, threading.BrokenBarrierError) as e:
+                    answers.append(f"{type(e).__name__}: {e}")
 
-        threads = [threading.Thread(target=client) for _ in range(12)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        assert answers == [b"ok"] * 12, f"HTTPS clients at once: {answers}"
-        with ctx.wrap_socket(connect(srv.port)) as s:  # handshake done, then nothing
-            assert closed_within(s, 6) < 4, "an idle TLS connection must be closed in time"
-        # ... and its socket really goes, also when the client never answers the close
-        with silent_tls_client(srv.port, ctx) as raw:
-            took = closed_by_server(raw, 6)
-            assert took < 4, f"a silent TLS client's socket stayed open {took:.1f} s"
-        with connect(srv.port) as plain:  # plain HTTP on the TLS port gets no answer
-            plain.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
-            plain.settimeout(5)
-            with contextlib.suppress(OSError):
-                assert not plain.recv(100).startswith(b"HTTP/1.1 200")
+            threads = [threading.Thread(target=client) for _ in range(12)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            assert answers == [b"ok"] * 12, f"HTTPS clients at once: {answers}"
+            with ctx.wrap_socket(connect(srv.port)) as s:  # handshake done, then nothing
+                assert closed_within(s, 6) < 4, "an idle TLS connection must be closed in time"
+            # ... and its socket really goes, also when the client never answers the close
+            with silent_tls_client(srv.port, ctx) as raw:
+                took = closed_by_server(raw, 6)
+                assert took < 4, f"a silent TLS client's socket stayed open {took:.1f} s"
+            with connect(srv.port) as plain:  # plain HTTP on the TLS port gets no answer
+                plain.sendall(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+                plain.settimeout(5)
+                with contextlib.suppress(OSError):
+                    assert not plain.recv(100).startswith(b"HTTP/1.1 200")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("admin UI over HTTPS: TLS after admission, 12 clients at once served; an idle TLS "
           "connection is closed in time  OK")
 

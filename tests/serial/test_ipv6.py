@@ -12,6 +12,7 @@ import builtins
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import sys
 import tempfile
@@ -134,36 +135,39 @@ class _Psutil:
 
 def test_pickers():
     d = tempfile.mkdtemp(prefix="s2n_v6_")
-    flags = os.path.join(d, "if_inet6")
-    with open(flags, "w") as fh:  # 2001:db8::abcd:1234 is a temporary (privacy) address
-        for ip, flag in (("2001:db8::5", "80"), ("2001:db8::abcd:1234", "01")):
-            fh.write(f"{int(ipaddress.IPv6Address(ip)):032x} 02 40 00 {flag}     eth0\n")
-    with mock.patch.object(netinfo, "psutil", _Psutil), \
-            mock.patch.object(netinfo, "_IF_INET6", flags), \
-            mock.patch.object(netinfo, "primary_lan_ip",
-                              lambda family=socket.AF_INET: {socket.AF_INET: "10.0.0.5"}.get(family)):
-        with mock.patch.object(netinfo, "ipv6_available", lambda: True):
-            items = netinfo.list_ip_candidates()
-        with mock.patch.object(netinfo, "ipv6_available", lambda: False):
-            v4only = [i["value"] for i in netinfo.list_ip_candidates()]
-        assert v4only == ["0.0.0.0", "127.0.0.1", "10.0.0.5"], v4only
-        values = [i["value"] for i in items]
-        assert values == ["0.0.0.0", "*", "::", "127.0.0.1", "::1", "10.0.0.5", "2001:db8::5",
-                          "fd00::5"], values
-        labels = {i["value"]: i["label"] for i in items}
-        assert labels["*"] == "All interfaces (IPv4 + IPv6)" and "(primary)" in labels["10.0.0.5"]
-        assert labels["0.0.0.0"] == "All IPv4 interfaces (0.0.0.0)"
-        assert labels["2001:db8::5"] == "eth0 — 2001:db8::5"
+    try:
+        flags = os.path.join(d, "if_inet6")
+        with open(flags, "w") as fh:  # 2001:db8::abcd:1234 is a temporary (privacy) address
+            for ip, flag in (("2001:db8::5", "80"), ("2001:db8::abcd:1234", "01")):
+                fh.write(f"{int(ipaddress.IPv6Address(ip)):032x} 02 40 00 {flag}     eth0\n")
+        with mock.patch.object(netinfo, "psutil", _Psutil), \
+                mock.patch.object(netinfo, "_IF_INET6", flags), \
+                mock.patch.object(netinfo, "primary_lan_ip",
+                                  lambda family=socket.AF_INET: {socket.AF_INET: "10.0.0.5"}.get(family)):
+            with mock.patch.object(netinfo, "ipv6_available", lambda: True):
+                items = netinfo.list_ip_candidates()
+            with mock.patch.object(netinfo, "ipv6_available", lambda: False):
+                v4only = [i["value"] for i in netinfo.list_ip_candidates()]
+            assert v4only == ["0.0.0.0", "127.0.0.1", "10.0.0.5"], v4only
+            values = [i["value"] for i in items]
+            assert values == ["0.0.0.0", "*", "::", "127.0.0.1", "::1", "10.0.0.5", "2001:db8::5",
+                              "fd00::5"], values
+            labels = {i["value"]: i["label"] for i in items}
+            assert labels["*"] == "All interfaces (IPv4 + IPv6)" and "(primary)" in labels["10.0.0.5"]
+            assert labels["0.0.0.0"] == "All IPv4 interfaces (0.0.0.0)"
+            assert labels["2001:db8::5"] == "eth0 — 2001:db8::5"
 
-        # the console: the "*" entry is the admin UI's "" (every interface, both families)
-        with mock.patch.object(netinfo, "ipv6_available", lambda: True):
-            (ip, port), _said = _console(str(values.index("*") + 1), "8091")
-        assert (ip, port) == ("", 8091)
-    # without a terminal a configured "" is kept, as any other address
-    (ip, _port), said = _console(current=AdminUI(bind_ip=""), tty=False)
-    assert ip == "" and "*:8080 (as configured)" in said[0], (ip, said)
-    (ip, _port), said = _console(current=AdminUI(), tty=False)
-    assert ip == "127.0.0.1" and "127.0.0.1:8080 (loopback)" in said[0], (ip, said)
+            # the console: the "*" entry is the admin UI's "" (every interface, both families)
+            with mock.patch.object(netinfo, "ipv6_available", lambda: True):
+                (ip, port), _said = _console(str(values.index("*") + 1), "8091")
+            assert (ip, port) == ("", 8091)
+        # without a terminal a configured "" is kept, as any other address
+        (ip, _port), said = _console(current=AdminUI(bind_ip=""), tty=False)
+        assert ip == "" and "*:8080 (as configured)" in said[0], (ip, said)
+        (ip, _port), said = _console(current=AdminUI(), tty=False)
+        assert ip == "127.0.0.1" and "127.0.0.1:8080 (loopback)" in said[0], (ip, said)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("pickers: every interface for IPv4, IPv6 or both, both loopbacks, LAN IPv6 addresses "
           "(not link-local or temporary); IPv4 only without IPv6  OK")
 
@@ -220,11 +224,11 @@ def test_mapping_form():
 def test_env_and_healthcheck():
     keep = {k: os.environ.pop(k, None) for k in ("SER2NETWEB_BIND_IP", "SER2NETWEB_PORT",
                                                  "SER2NET_BIND_IP", "SER2NET_PORT")}
+    d = tempfile.mkdtemp(prefix="s2n_v6hc_")
     try:
         os.environ["SER2NETWEB_BIND_IP"] = "*"
         admin = AdminUI()
         assert runtime._env_bind_override(admin) is True and admin.bind_ip == ""
-        d = tempfile.mkdtemp(prefix="s2n_v6hc_")
         cfg = os.path.join(d, "config.json")
         with open(cfg, "w") as fh:
             json.dump({"admin_ui": {"bind_ip": "", "port": 8124}}, fh)
@@ -239,6 +243,7 @@ def test_env_and_healthcheck():
         else:
             raise AssertionError("** accepted")
     finally:
+        shutil.rmtree(d, ignore_errors=True)
         for k, v in keep.items():
             os.environ.pop(k, None)
             if v is not None:

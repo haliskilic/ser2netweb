@@ -21,6 +21,7 @@ Run: python3 tests/bootenv/test_bootenv_power.py
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import os
 import shutil
@@ -123,13 +124,20 @@ async def until(cond, timeout=10.0, what="the condition"):
 
 @contextlib.contextmanager
 def env_in_tmp(notifier=True):
+    """An Env on a folder of its own (in a coroutine). The store writes in threads
+    (asyncio.to_thread): a try cut off at a stop's limit can leave such a write running,
+    which would make the folder again after it was removed. So the env's threads are a pool
+    of its own, waited for before the folder goes."""
     folder = tempfile.mkdtemp(prefix="s2n-power-")
+    threads = concurrent.futures.ThreadPoolExecutor(thread_name_prefix="s2n-power")
+    asyncio.get_running_loop().set_default_executor(threads)
     pdu = Pdu()
     env = Env(folder, pdu, notifier)
     try:
         yield env, pdu
     finally:
         pdu.gate.set()
+        threads.shutdown(wait=True)
         shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -410,13 +418,17 @@ def test_unreadable_store_read_again():
                 assert env.power._reread is not None
                 await asyncio.sleep(0.2)
                 assert store.transient   # (still a folder)
-                os.rmdir(store.path)
-                # (whole at once, as the store writes it: a reread between the open and the
-                # write saw an empty file - no records - and ended there; Windows py3.10)
-                with open(store.path + ".new", "w", encoding="utf-8") as fh:
-                    import json
-                    json.dump({"m1": record("m1")}, fh)
-                os.replace(store.path + ".new", store.path)
+                # The folder becomes the file under the store's lock, which a read holds
+                # from its open to its end: a reread (in a thread, beside this) reads the
+                # folder before or the whole file after, never the moment between, when
+                # there is no file - a store with no records, read fine, and the reread
+                # ends there (Windows py3.10: the file's records were then never read).
+                import json
+                with store._write_lock:
+                    os.rmdir(store.path)
+                    with open(store.path + ".new", "w", encoding="utf-8") as fh:
+                        json.dump({"m1": record("m1")}, fh)
+                    os.replace(store.path + ".new", store.path)
                 await until(lambda: env.power._reread is None, what="the store's reread")
             assert not store.transient and store.unreadable == ""
             assert any("power-on.json could be read again" in line for line in env.logs)

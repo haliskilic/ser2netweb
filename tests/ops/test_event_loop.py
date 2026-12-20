@@ -21,6 +21,7 @@ import contextlib
 import errno
 import os
 import selectors
+import shutil
 import socket
 import subprocess
 import sys
@@ -199,21 +200,24 @@ def test_budget_on_a_select_loop():
 
 def test_fatal_error_reaches_the_log():
     data = tempfile.mkdtemp(prefix="s2n_fatal_")
-    code = (
-        "import logging, sys\n"
-        f"sys.path.insert(0, {ROOT!r})\n"
-        "from ser2netweb import runtime\n"
-        "logging.getLogger('ser2net').addHandler(logging.StreamHandler(sys.stdout))\n"
-        "async def broken(*a, **k):\n"
-        "    raise RuntimeError('selector exploded')\n"
-        "runtime._serve = broken\n"
-        f"runtime.main({os.path.join(data, 'config.json')!r})\n")
-    env = dict(os.environ, SER2NETWEB_BIND_IP="127.0.0.1", SER2NETWEB_PORT="1")
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                          env=env, timeout=60)
-    assert proc.returncode != 0, "a fatal error must still end the process"
-    assert "fatal error, ser2netweb stops" in proc.stdout and "selector exploded" in proc.stdout, \
-        (proc.stdout, proc.stderr)
+    try:
+        code = (
+            "import logging, sys\n"
+            f"sys.path.insert(0, {ROOT!r})\n"
+            "from ser2netweb import runtime\n"
+            "logging.getLogger('ser2net').addHandler(logging.StreamHandler(sys.stdout))\n"
+            "async def broken(*a, **k):\n"
+            "    raise RuntimeError('selector exploded')\n"
+            "runtime._serve = broken\n"
+            f"runtime.main({os.path.join(data, 'config.json')!r})\n")
+        env = dict(os.environ, SER2NETWEB_BIND_IP="127.0.0.1", SER2NETWEB_PORT="1")
+        proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                              env=env, timeout=60)
+        assert proc.returncode != 0, "a fatal error must still end the process"
+        assert "fatal error, ser2netweb stops" in proc.stdout and "selector exploded" in proc.stdout, \
+            (proc.stdout, proc.stderr)
+    finally:
+        shutil.rmtree(data, ignore_errors=True)
     print("a fatal error is written to ser2netweb's log (all.log) before the process ends  OK")
 
 

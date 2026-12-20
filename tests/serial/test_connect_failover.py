@@ -1,6 +1,7 @@
 """Connect-out failover (network.remote_targets, failover_return_s).
 
-Targets are TCP servers on 127.0.0.1 (OS-assigned ports); the serial device is a stand-in.
+Targets are TCP servers on 127.0.0.1 (OS-assigned ports, each held from the start); the
+serial device is a stand-in.
   - the first target does not answer: the link goes to the next one in the list (the
     status names the target, the log says which one did not answer);
   - the link sticks to the target that works: after its connection closes it is tried
@@ -38,24 +39,29 @@ from ser2netweb.engine import bridge
 from ser2netweb.web.routes.forms import _build_mapping_dict, _preserve_unmanaged_fields
 
 
-def free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 class Target:
-    """A connect-out target: counts the connections it got, keeps what it was sent."""
+    """A connect-out target: counts the connections it got, keeps what it was sent.
 
-    def __init__(self, port: int) -> None:
-        self.port = port
+    Its port is held from the start: the socket is bound when the target is made, and
+    start() listens on that same socket, never released in between. Until then a connect
+    to it is refused as to a port nobody holds: there is no listener (Windows reports
+    that only after its SYN retries, as before). A port only looked up and bound later
+    could be taken in between by a test file run_all -j runs at the same time, whose
+    server would then answer for this target."""
+
+    def __init__(self) -> None:
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):  # Windows: no SO_REUSEADDR bind over it
+            self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        self._sock.bind(("127.0.0.1", 0))   # (no SO_REUSEADDR: Linux lets no one share it)
+        self.port = self._sock.getsockname()[1]
         self.connections = 0
         self.heard = bytearray()
         self.server = None
         self._writers = []
 
     async def start(self):
-        self.server = await asyncio.start_server(self._serve, "127.0.0.1", self.port)
+        self.server = await asyncio.start_server(self._serve, sock=self._sock)
         return self
 
     async def _serve(self, reader, writer):
@@ -81,6 +87,7 @@ class Target:
         if self.server is not None:
             self.server.close()
             self.server = None
+        self._sock.close()   # (a target never started; after a start, closed already)
         for w in list(self._writers):
             w.transport.abort()
 
@@ -96,7 +103,7 @@ def mapping(first: int, *others: int, back=0, **network):
 
 async def _failover():
     device, logs = await FakeDevice().start(), []
-    a, b = Target(free_port()), await Target(free_port()).start()
+    a, b = Target(), await Target().start()
     try:
         async with running(mapping(a.port, b.port), device, logs) as runner:
             st = runner.status
@@ -129,7 +136,7 @@ async def _failover():
 
 async def _return_to_first():
     device, logs = await FakeDevice().start(), []
-    a, b = Target(free_port()), await Target(free_port()).start()
+    a, b = Target(), await Target().start()
     try:
         with mock.patch.object(bridge, "failover_return", lambda net: 0.3):
             async with running(mapping(a.port, b.port, back=60), device, logs) as runner:
@@ -156,14 +163,15 @@ async def _return_to_first():
 
 async def _none_answers():
     device, logs = await FakeDevice().start(), []
-    a, b = Target(free_port()), Target(free_port())
+    a, b = Target(), Target()
     try:
         async with running(mapping(a.port, b.port), device, logs) as runner:
             st = runner.status
-            await until(lambda: st.link == "down")
+            # (each refused connect takes a while on Windows: several of them, generously)
+            await until(lambda: st.link == "down", timeout=30)
             assert f"127.0.0.1:{a.port}: " in st.link_error and \
                 f"127.0.0.1:{b.port}: " in st.link_error, st.link_error
-            await until(lambda: st.connect_failures >= 4)  # (the rounds go on)
+            await until(lambda: st.connect_failures >= 4, timeout=30)  # (the rounds go on)
             assert any("connect-out failed" in ln for ln in logs), logs
             await b.start()
             await until(lambda: b.linked and st.link == "up")
@@ -176,7 +184,7 @@ async def _none_answers():
 
 async def _one_target():
     device, logs = await FakeDevice().start(), []
-    a = await Target(free_port()).start()
+    a = await Target().start()
     try:
         async with running(mapping(a.port), device, logs) as runner:
             await until(lambda: a.linked and runner.status.link == "up")
@@ -246,7 +254,7 @@ def test_settings():
 
 async def _bad_entry_logged():
     device, logs = await FakeDevice().start(), []
-    a = await Target(free_port()).start()
+    a = await Target().start()
     m = mapping(a.port)
     m.network.remote_targets = ["nonsense"]
     try:

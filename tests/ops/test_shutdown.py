@@ -24,6 +24,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -178,26 +179,29 @@ CHILD = textwrap.dedent("""
 
 def _run_child(mode):
     work = tempfile.mkdtemp(prefix="s2n_shutdown_")
-    data = os.path.join(work, "data")
-    os.makedirs(data)
-    cfg = {"admin_ui": {"bind_ip": "127.0.0.1", "port": free_port()},
-           "users": [{"username": "admin", "password_hash": hash_password("pw-123456"),
-                      "role": "admin", "pwd_version": 1}],
-           "mappings": [{"name": "early", "serial": {"port": "/dev/ttyNOPE0"},
-                         "network": {"mode": "server", "protocol": "raw",
-                                     "bind_ip": "127.0.0.1", "port": free_port()}}]}
-    with open(os.path.join(data, "config.json"), "w", encoding="utf-8") as fh:
-        json.dump(cfg, fh)
-    script = os.path.join(work, "child.py")
-    with open(script, "w", encoding="utf-8") as fh:
-        fh.write(CHILD.format(root=ROOT))
-    t0 = time.monotonic()
-    out = subprocess.run([sys.executable, script, os.path.join(data, "config.json"), mode],
-                         capture_output=True, text=True, timeout=60)
-    took = time.monotonic() - t0
-    with open(os.path.join(data, "all.log"), encoding="utf-8") as fh:
-        log = fh.read()
-    return out, took, log
+    try:
+        data = os.path.join(work, "data")
+        os.makedirs(data)
+        cfg = {"admin_ui": {"bind_ip": "127.0.0.1", "port": free_port()},
+               "users": [{"username": "admin", "password_hash": hash_password("pw-123456"),
+                          "role": "admin", "pwd_version": 1}],
+               "mappings": [{"name": "early", "serial": {"port": "/dev/ttyNOPE0"},
+                             "network": {"mode": "server", "protocol": "raw",
+                                         "bind_ip": "127.0.0.1", "port": free_port()}}]}
+        with open(os.path.join(data, "config.json"), "w", encoding="utf-8") as fh:
+            json.dump(cfg, fh)
+        script = os.path.join(work, "child.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(CHILD.format(root=ROOT))
+        t0 = time.monotonic()
+        out = subprocess.run([sys.executable, script, os.path.join(data, "config.json"), mode],
+                             capture_output=True, text=True, timeout=60)
+        took = time.monotonic() - t0
+        with open(os.path.join(data, "all.log"), encoding="utf-8") as fh:
+            log = fh.read()
+        return out, took, log
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def test_service_managers_wait_long_enough():

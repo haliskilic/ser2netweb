@@ -998,17 +998,18 @@ def test_cli_leaves_the_choice_to_install():
 def test_not_windows():
     if WINDOWS:
         return
-    d = tempfile.mkdtemp(prefix="s2n_svc_")
-    for flag in ("--install-service", "--uninstall-service"):
-        p = subprocess.run([sys.executable, "ser2netweb.py", "--no-bootstrap", "--data-dir",
-                            os.path.join(d, "data"), flag], cwd=ROOT, capture_output=True,
-                           text=True, timeout=60, stdin=subprocess.DEVNULL)
-        assert p.returncode == 1 and "only on Windows" in p.stderr, (flag, p.stdout, p.stderr)
-        # the systemd units: the source checkout's and the binary's
-        assert "packaging/systemd/ser2netweb.service" in p.stderr, p.stderr
-        assert "ser2netweb-standalone.service" in p.stderr, p.stderr
-        assert "ser2netweb-install.sh installs" in p.stderr, p.stderr
-    assert not os.path.exists(os.path.join(d, "data")), "nothing may be created on Linux"
+    with tempfile.TemporaryDirectory(prefix="s2n_svc_") as d:
+        for flag in ("--install-service", "--uninstall-service"):
+            p = subprocess.run([sys.executable, "ser2netweb.py", "--no-bootstrap", "--data-dir",
+                                os.path.join(d, "data"), flag], cwd=ROOT, capture_output=True,
+                               text=True, timeout=60, stdin=subprocess.DEVNULL)
+            assert p.returncode == 1 and "only on Windows" in p.stderr, (flag, p.stdout,
+                                                                         p.stderr)
+            # the systemd units: the source checkout's and the binary's
+            assert "packaging/systemd/ser2netweb.service" in p.stderr, p.stderr
+            assert "ser2netweb-standalone.service" in p.stderr, p.stderr
+            assert "ser2netweb-install.sh installs" in p.stderr, p.stderr
+        assert not os.path.exists(os.path.join(d, "data")), "nothing may be created on Linux"
     print("Linux: --install-service / --uninstall-service refuse with a systemd hint  OK")
 
 

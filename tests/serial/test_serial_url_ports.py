@@ -82,11 +82,11 @@ def test_load_keeps_but_notes():
     cfg.validate()  # loads + validates (so a boot re-save does not crash-loop)
     notes = [n for n in cfg.load_notes if "is a URL" in n]
     assert len(notes) == 1 and "does not start" in notes[0], cfg.load_notes
-    d = tempfile.mkdtemp(prefix="s2n_url_")
     from ser2netweb.config import ConfigStore
-    store = ConfigStore(os.path.join(d, "config.json"))
-    store.save(cfg)  # must not raise
-    assert store.load().mappings[0].serial.port == "socket://10.0.0.1:502"
+    with tempfile.TemporaryDirectory(prefix="s2n_url_", ignore_cleanup_errors=True) as d:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        store.save(cfg)  # must not raise
+        assert store.load().mappings[0].serial.port == "socket://10.0.0.1:502"
     print("load: a stored URL port is kept and saved, with a load note (it just won't open)  OK")
 
 
