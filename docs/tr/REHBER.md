@@ -3316,8 +3316,9 @@ de öyle (3.9.0, özellik `import-bootloader`: bir dışa aktarmanın ya da `con
 dosyaları](#yapılandırma--durum-dosyaları) içinde *Önyükleyiciler eşlemeleriyle birlikte
 taşınır*): başka bir token'ın içe aktarması onları bırakır (bir uyarı;
 `bootloaders_left_out`) ve her eşlemenin satırında içe aktarmadan sonraki `bootloader`'ı
-(`type`, `profile`, `from`: `file`, `kept`, `left` ya da `none`, `secrets_missing`:
-doldurulacak gizli alanlar) ve `notes` bulunur. `?dry_run=true` hiçbir
+(`type`, `profile`, `from`: `file`, `kept`, `left` ya da `none`, `left_out`: gövdenin
+kullanılamayan parçaları, `changed`, `secrets_missing`: doldurulacak gizli alanlar) ve `notes`
+bulunur. `?dry_run=true` hiçbir
 şeyi değiştirmeden ne olacağını döndürür: her eşleme eklenecek mi, güncellenecek mi, aynı mı
 kalacak, kaldırılacak mı; sonuç reddedilecekse de nedeni:
 ```bash
@@ -5427,23 +5428,33 @@ webhook'larının URL'leri ve başlık satırı — asla içermez: bir kartın `
 belirlenmiş olanlar için `********` der, fazlasını değil. Hiç önyükleyicisi olmayan bir düğüm
 3.8'in verdiğini verir. Bir yöneticinin içe aktarması — böyle bir dışa aktarmanın, bir
 `config.json`'un ya da bir yedeğin *Yalnızca eşlemeleri*'nin — onları içe aktarmanın her
-eşlemeye verdiği id ile getirir (ada göre birleştirme mevcut id'yi korur): dosyanın bir kart
-ya da varsayılan ortam içerdiği eşleme ikisini de dosyadaki gibi alır (kart yoksa: *yok*;
-varsayılan ortam yoksa: yok), dosyanın hiçbir şey içermediği eşleme kendisininkini korur.
-**Gizli alanlar asla dosyadan gelmez:** yerinde güncellenen bir eşleme kendi gizli alanlarını
-korur, yeni bir eşlemede hiç yoktur — önizleme doldurulacakların adını verir ve URL'leri
-olmayan bir webhook sıfırlaması, bir Kopya'nınki gibi *yok* olur. Dosyanın getirdiği bir
-profil, o adda bir profil yoksa eklenir; o adda bir profil, içeriği farklı olsa da olduğu gibi
-kalır (önizleme bunu söyler) ve varsayılan ortamlar onu kullanır; o zaman adını verdiği
-profile uymayan bir varsayılan ortam (onun parametresi olmayan bir değer, öteki önyükleyici
-türü) nedeniyle birlikte dışarıda bırakılır. 3.8.0'dan önce yazılmış bir `config.json`,
-3.8.0'a yükseltmenin ondan yapacağı kartları getirir. Bu ayarlar hemen, içe aktarmanın kendi
-kaydında kaydedilir (canlı ayar değildirler); bir operatörün içe aktarması onları olduğu gibi
-bırakır ve önizlemesi bunu söyler. Önizleme her eşlemenin içe aktarmadan sonraki önyükleyicisini
-(türünü ve varsayılan ortamının profilini) ve güncellediği bir eşlemede neyin değiştiğini
-gösterir — yalnızca önyükleyicisi farklı olan bir eşleme güncellenmiş sayılır. 3.9.0'dan önceki
-sürümler de böyle bir dosyayı içe aktarır: `bootenv` anahtarını yok sayar, eşlemelerini ve CAN
-hatlarını eskisi gibi alır.
+eşlemeye verdiği id ile getirir (ada göre birleştirme mevcut id'yi korur). **Önyükleyicilerden
+söz eden** bir dosya — `bootenv` bölümü olan bir dışa aktarma, 3.8.0 ya da sonrasının yazdığı
+bir `config.json` ya da yedek — olduğu gibi alınır: eşlemelerinin her biri dosyanın onun için
+içerdiği kartı ve varsayılan ortamı alır, içermediği yerde *yok* olur; [değişiklik
+geçmişindeki](#değişiklik-geçmişi) *O hâline geri yükle* de böyle yapar. Önyükleyicilerden
+**hiç söz etmeyen** bir dosya — eski bir sürümün ya da önyükleyicisi olmayan eşlemelerin dışa
+aktarması — her eşlemenin kendisininkini bırakır; 3.8.0'dan önce yazılmış bir `config.json`,
+3.8.0'a yükseltmenin ondan yapacağı kartları getirir (yükseltmenin kart yapmadığı bir
+eşlemede eşlemenin kendisininki kalır). Önizlemenin satırları hangisinin geçerli olduğunu
+söyler. **Gizli alanlar asla dosyadan gelmez:** yerinde güncellenen bir eşleme kendi gizli
+alanlarını korur, yeni bir eşlemede hiç yoktur — önizleme doldurulacakların adını verir ve
+URL'leri olmayan bir webhook sıfırlaması, bir Kopya'nınki gibi *yok* olur. Dosyanın burada
+kullanılamayan bir parçası (başka bir sürümün alanını taşıyan bir kart, o zaman adını verdiği
+profile uymayan — onun parametresi olmayan bir değer, eşlemenin sonunda sahip olacağı kartın
+öteki önyükleyici türü — ya da profili ikisinde de olmayan bir varsayılan ortam) nedeniyle
+birlikte dışarıda bırakılır ve eşlemenin o parçası olduğu gibi kalır; gerisi gelir. Dosyanın
+getirdiği bir profil, o adda bir profil yoksa ve içe aktarılan bir varsayılan ortam onun adını
+veriyorsa eklenir (tutulabilecek 200 profile kadar); o adda bir profil, içeriği farklı olsa da
+olduğu gibi kalır (satır bunu söyler) ve varsayılan ortamlar onu kullanır. Bu ayarlar hemen,
+içe aktarmanın kendi kaydında kaydedilir (canlı ayar değildirler); bir operatörün içe
+aktarması onları olduğu gibi bırakır ve önizlemesi bunu söyler. Önizleme her eşlemenin içe
+aktarmadan sonraki önyükleyicisini (türünü ve varsayılan ortamının profilini) ve güncellediği
+bir eşlemede neyin değiştiğini gösterir — yalnızca önyükleyicisi farklı olan bir eşleme
+güncellenmiş sayılır; bu sürümün kabul etmediği bir kart düzenli ifadesi önizlemeye (ve bir
+REST deneme çalıştırmasına) içe aktarmanın uygulanamayacağını söyletir. 3.9.0'dan önceki
+sürümler de böyle bir dosyayı içe aktarır: `bootenv` anahtarını yok sayar, eşlemelerini ve
+CAN hatlarını eskisi gibi alır.
 
 ---
 

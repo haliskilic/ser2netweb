@@ -3205,7 +3205,8 @@ bootloaders of the body (3.9.0, feature `import-bootloader`: the `bootenv` of an
 mappings* in [Configuration & state files](#configuration--state-files)): another token's
 import leaves them (a warning; `bootloaders_left_out`), and each mapping's row has its
 `bootloader` after the import (`type`, `profile`, `from`: `file`, `kept`, `left` or `none`,
-`secrets_missing`: the secret fields to fill in) and `notes`. `?dry_run=true`
+`left_out`: the parts of the body that can't be used, `changed`, `secrets_missing`: the
+secret fields to fill in) and `notes`. `?dry_run=true`
 answers what it would do (each mapping added, updated, unchanged or removed, and why it
 would be refused) without changing anything:
 ```bash
@@ -5254,21 +5255,30 @@ Linux login password, the reset webhooks' URLs and header line: a board's `crede
 `********` for one that was set, nothing more. A node without any bootloader exports what
 3.8 did. An admin's import — of such an export, of a `config.json`, or a backup's *Only its
 mappings* — brings them by the id the import gives each mapping (a merge by name keeps the
-existing id): a mapping the file has a board or a default environment for gets both as the
-file has them (no board: *none*; no default environment: none), one the file has none for
-keeps its own. **Secret fields never come from a file:** a mapping updated in place keeps
-its own, a new one has none — the preview names those to fill in, and a webhook reset
-without its URLs becomes *none*, as a Copy's does. A profile the file brings is added when
-no profile has its name; one of that name stays as it is, also when its content differs
-(the preview says so), and the default environments name it; a default environment that
-doesn't fit the profile it then names (a value that is no parameter of it, the other
-bootloader type) is left out, with why. A `config.json` written before 3.8.0 brings the
-boards the upgrade to 3.8.0 makes of it. They are saved at once, in the import's own save
-(they are no live settings); an operator's import leaves them as they are, and its preview
-says so. The preview shows each mapping's bootloader after the import (its type and default
-environment's profile) and, for one it updates, what changes — a mapping that is the same
-but for its bootloader counts as updated. Releases before 3.9.0 import such a file as
-well: they ignore its `bootenv` key and take its mappings and CAN buses as before.
+existing id). A file that **speaks about bootloaders** — an export with a `bootenv` part, a
+`config.json` or backup written by 3.8.0 or later — is taken as it is: each of its mappings
+gets the board and default environment the file has for it, and *none* where it has none,
+as *Restore as it was* in the [change history](#change-history) does. A file that **says
+nothing about them** — an export of an older release, or of mappings without a bootloader
+— leaves each mapping's own; a `config.json` written before 3.8.0 brings the boards the
+upgrade to 3.8.0 makes of it (for a mapping it makes none for, the mapping's own stays). The
+preview's rows say which applies. **Secret fields never come from a file:** a mapping
+updated in place keeps its own, a new one has none — the preview names those to fill in,
+and a webhook reset without its URLs becomes *none*, as a Copy's does. A part of the file
+that can't be used here (a board with a field of another version, a default environment
+that doesn't fit the profile it then names — a value that is no parameter of it, the other
+bootloader type of the board the mapping ends up with — or whose profile is in neither) is
+left out with why, and that part of the mapping stays as it is; the rest comes. A profile
+the file brings is added when no profile has its name and an imported default environment
+names it (up to the 200 profiles that can be kept); one of that name stays as it is, also
+when its content differs (the row says so), and the default environments name it. They
+are saved at once, in the import's own save (they are no live settings); an operator's
+import leaves them as they are, and its preview says so. The preview shows each mapping's
+bootloader after the import (its type and default environment's profile) and, for one it
+updates, what changes — a mapping that is the same but for its bootloader counts as
+updated; a board regular expression this version refuses makes the preview (and a REST dry
+run) say the import can't be applied. Releases before 3.9.0 import such a file as well:
+they ignore its `bootenv` key and take its mappings and CAN buses as before.
 
 ---
 
