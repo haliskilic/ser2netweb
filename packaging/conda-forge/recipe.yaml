@@ -5,7 +5,7 @@
 schema_version: 1
 
 context:
-  version: "3.7.2"
+  version: "3.8.0"
 
 package:
   name: ser2netweb
@@ -13,7 +13,7 @@ package:
 
 source:
   url: https://files.pythonhosted.org/packages/source/s/ser2netweb/ser2netweb-${{ version }}.tar.gz
-  sha256: 3a15f843f99c444a0f6aa618e5690eef9682cf3e962c89f307cddf684d673adf
+  sha256: 24c31c027c68eb7083bb47cc203b701642b77e2e142e36742a153504eb3e0502
   patches:
     # pyserial-asyncio-fast isn't on conda-forge: ser2netweb runs on its built-in copy of
     # that library's serial transport (ser2netweb/engine/serial_transport.py)

@@ -8,14 +8,14 @@
 
 python3Packages.buildPythonApplication (finalAttrs: {
   pname = "ser2netweb";
-  version = "3.7.2";
+  version = "3.8.0";
   pyproject = true;
 
   src = fetchFromGitHub {
     owner = "haliskilic";
     repo = "ser2netweb";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-6KiE1tB9zIYT6C7wOvVlX8LKuP27FoiaggzsfX4x82c=";
+    hash = "sha256-c1CGRHnIr8HP/SA8OmK9a/WbS0y6zJF7npLmR9mefzE=";
   };
 
   # ser2netweb/distro.json (pyproject.toml takes it into the wheel): the distribution
