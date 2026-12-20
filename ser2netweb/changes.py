@@ -3,8 +3,9 @@ and one mapping or CAN bus restored from a version (issue #192).
 
 **Versions.** Every write of config.json keeps the file it writes in backups/
 (ConfigStore: the newest BACKUPS_KEPT, pruned by age with log_max_age_days, never the
-newest BACKUPS_MIN_KEPT), so each backup is a version of the defaults, named for the UTC
-time it was saved. Two more stand next to them:
+newest BACKUPS_MIN_KEPT; besides them those an admin keeps: kept.py, Version.kept), so each
+backup is a version of the defaults, named for the UTC time it was saved. Two more stand
+next to them:
 
     "live"     what runs now (state.config): the defaults plus the live changes of the
                mappings and CAN buses (ser2netweb/live.py), which write no file
@@ -90,7 +91,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Optional
 
-from . import clock, live, workerproc
+from . import clock, kept, live, workerproc
 from .config import (
     REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, fill_missing_ids,
     valid_mapping_id,
@@ -148,7 +149,7 @@ PASS_DELAY_S = 0.0
 # leaves them out): sign-ins, reads, downloads, exports, refusals
 _NOT_CHANGES = re.compile(r"^(login|logout|oidc_login|audit_|view|console)|_failed$|"
                           r"_refused$|_download$|_export$|_view$|^update_check$|^can_pcap$|"
-                          r"^fleet_scan$")
+                          r"^fleet_scan$|^(api_)?config_version_(keep|release)$")
 # a secret of a mapping or a CAN bus belongs to its endpoint: kept by restore() only when
 # the version's endpoint is the current item's (section, fields)
 SECRET_ENDPOINTS = {
@@ -647,6 +648,8 @@ class Version:
     # who wrote it, noted then (ConfigStore.authors); None: a backup from before 3.6.0 (its
     # `who` are the audit records near its time)
     author: Optional[dict[str, Any]] = None
+    # a backup an admin keeps ({"note", "by", "time"}: ConfigStore.kept, kept.py); None: not
+    kept: Optional[dict[str, Any]] = None
 
     def time_text(self) -> str:
         return clock.utc_text(self.time) if self.time is not None else ""
@@ -659,7 +662,7 @@ class Version:
             "written_by": self.written_by, "current": self.current,
             "readable": self.readable, "previous": self.previous,
             "changes": self.changes.to_json(role) if self.changes is not None else None,
-            "pending": self.pending}
+            "pending": self.pending, "kept": kept.view(self.kept, role)}
         if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]:
             out["author"] = author_view(self.author, role) if self.author else None
             out["who"] = [who_view(r, role) for r in self.who]
@@ -1063,6 +1066,7 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
     yet comes later (Version.pending)."""
     infos = await asyncio.to_thread(version_infos, state.store)
     authors = await asyncio.to_thread(state.store.authors)
+    marks = await asyncio.to_thread(state.store.kept)
     names = [b["name"] for b in infos]
     summaries = await _summaries_now(state, names)
     unreadable = _UNREADABLE.get(state.store.backup_dir, set())   # (found by the summaries)
@@ -1098,7 +1102,8 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
                     bool(info.get("current")), bool(info.get("readable")) and (
                         info["name"], _stamp(path)) not in unreadable, summary,
                     previous=names[i + 1] if i + 1 < len(names) else None,
-                    pending=pending, author=authors.get(info["name"]))
+                    pending=pending, author=authors.get(info["name"]),
+                    kept=marks.get(info["name"]))
         out.append(v)
         times.append(when if when is not None else 0.0)
     unauthored = [i for i, v in enumerate(out[2:]) if v.author is None]

@@ -2426,11 +2426,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             except OSError as e:
                 return await _failed(request, "backups", _("Could not delete: {0}").format(e))
         if _checkbox(form, "all"):
-            state.log(f"all configuration backups deleted ({gone})")
-            ctx.audit(request, "config_backups_delete_all", f"{gone} backups")
-            return _done(request, "backups", ok=ngettext(
-                "{0} configuration backup deleted.", "{0} configuration backups deleted.",
-                gone).format(gone))
+            left = len(await asyncio.to_thread(state.store.kept))   # (they stay)
+            state.log(f"all configuration backups deleted ({gone})"
+                      + (f" but the {left} kept" if left else ""))
+            ctx.audit(request, "config_backups_delete_all",
+                      f"{gone} backups" + (f" ({left} kept stay)" if left else ""))
+            ok = ngettext("{0} configuration backup deleted.",
+                          "{0} configuration backups deleted.", gone).format(gone)
+            if left:
+                ok += " " + ngettext(
+                    "{0} kept version stays: stop keeping it under Change history to delete it.",
+                    "{0} kept versions stay: stop keeping them under Change history to delete "
+                    "them.", left).format(left)
+            return _done(request, "backups", ok=ok)
         state.log(f"configuration backup {name} deleted")
         ctx.audit(request, "config_backup_delete", name)
         return _done(request, "backups", ok=_("Backup of {0} UTC deleted.").format(backup_time(name)))

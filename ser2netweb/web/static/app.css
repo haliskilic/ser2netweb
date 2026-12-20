@@ -674,3 +674,18 @@ table.history-lines form.inline input.narrow { width: 6.5rem; }
 .change-result, .change-item { min-width: 0; }
 .change-item table.grid td { padding: 4px 8px; font-size: 12px; }
 .change-item > form.inline { display: block; margin-top: 4px; }
+/* a kept version's note and who kept it; Keep… opens its note's form under the row's
+   buttons, as wide as their cell (also while closed: a browser may lay it out then too) */
+.version-kept { margin-top: 4px; overflow-wrap: anywhere; }
+.version-kept > span { display: block; }
+.version-keep { flex: 1 1 100%; min-width: 0; text-align: right; }
+.version-keep > summary { display: inline-block; list-style: none; }
+.version-keep > summary::-webkit-details-marker { display: none; }
+.version-keep > form.inline { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px;
+  align-items: center; margin-top: 6px; }
+.version-keep label.inline-label { flex: 1 1 10rem; min-width: 0; }
+.version-keep input[name="note"] { width: 100%; min-width: 0; }
+@media (max-width: 940px) {
+  table.stackable .version-keep { text-align: left; }
+  table.stackable .version-keep > form.inline { justify-content: flex-start; }
+}

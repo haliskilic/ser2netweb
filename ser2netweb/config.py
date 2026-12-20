@@ -6464,6 +6464,39 @@ _BACKUP_NAME = re.compile(r"^config-\d{8}T\d{6}Z(-\d+)?\.json$")
 # noted when it is written (ConfigStore.authors; the change history, changes.py). A release
 # before 3.6.0 leaves it as it is (it lists only the names above).
 AUTHORS_FILE = "authors.json"
+# in backups/: the versions an admin keeps, by name ({"note", "by", "time"}; ConfigStore.keep,
+# ser2netweb/kept.py). A kept backup is never pruned, by count or by age, and does not count
+# toward BACKUPS_KEPT or BACKUPS_MIN_KEPT; it can't be deleted until it is released. At most
+# KEPT_MAX. A release before 3.9.0 leaves the file as it is and prunes as before (it may
+# delete a kept backup: its entry is then dropped)
+KEPT_FILE = "kept.json"
+KEPT_MAX = 10
+KEEP_NOTE_MAX = 200
+
+
+class NoSuchBackup(ConfigError):
+    """A backup name that is not one of the backups there are."""
+
+
+class KeptLimit(ConfigError):
+    """KEPT_MAX backups are kept already."""
+
+
+class KeptBackup(ConfigError):
+    """A kept backup can't be deleted until it is released."""
+
+
+def keep_note_problem(note: Any) -> Optional[str]:
+    """What is wrong with a kept version's note (plain text on one line, at most
+    KEEP_NOTE_MAX characters), None when nothing is."""
+    if not isinstance(note, str):
+        return _("The note must be text.")
+    if len(note) > KEEP_NOTE_MAX:
+        return _("A note has at most {0} characters.").format(KEEP_NOTE_MAX)
+    if unstorable_text(note) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp")
+                                    for c in note):
+        return _("A note is plain text on one line: no line breaks or control characters.")
+    return None
 
 
 def now() -> float:
@@ -6493,10 +6526,12 @@ class ConfigStore:
     not the newest backup already (an older release wrote it, or it was edited by hand).
     So backups/ always holds the current config.json too: going back to a release that
     keeps no backups (2.7) and drops what it doesn't know at its first save loses nothing.
-    Identical content is not copied twice; the newest BACKUPS_KEPT are kept. Starting and
-    stopping mappings takes no backup of its own (save(backup=False)), so it doesn't push
-    the backups of real changes out, and the newest keeps the time of the change that made
-    it. Who wrote each backup (the account, how: the web UI, the REST API, a cluster node,
+    Identical content is not copied twice; the newest BACKUPS_KEPT are kept, and besides
+    them the ones an admin keeps (KEPT_FILE, keep(): never pruned, at most KEPT_MAX).
+    Starting and stopping mappings takes no backup of its own (save(backup=False)), so it
+    doesn't push the backups of real changes out, and the newest keeps the time of the
+    change that made it (unless it is kept: then the change is a backup of its own). Who
+    wrote each backup (the account, how: the web UI, the REST API, a cluster node,
     the command line, ser2netweb itself) is noted next to it as it is written
     (AUTHORS_FILE, authors(): the change history, changes.py). A new name always sorts
     first, also when the clock
@@ -6547,6 +6582,9 @@ class ConfigStore:
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._authors_lock = threading.Lock()   # (saves run in worker threads)
+        # KEPT_FILE's changes, and what pruning or deleting backups reads of it (the hourly
+        # retention runs outside the config lock)
+        self._kept_lock = threading.RLock()
         # where a backup that fails, or a clock behind the backups, is reported (AppState
         # sets its log; a save itself never fails because of a backup)
         self.log: Any = lambda _msg: None
@@ -6647,7 +6685,8 @@ class ConfigStore:
         after tolerate_problems(), runtime.prepare_config).
         backup=False: a change only of which mappings run (start / stop), or of a timed
         capture's end. It takes no backup of its own: when the newest backup is the file it
-        replaces and the new file differs from it only there (_only_run_state), the new
+        replaces, is not kept (keep()) and the new file differs from it only there
+        (_only_run_state), the new
         file takes its place (as the newest backup, under that one's time with the next
         number, and its author); otherwise it is kept as usual (with `author`: something
         else that was kept in memory only goes in too, under its own version).
@@ -6674,7 +6713,7 @@ class ConfigStore:
         kept, replaces, kept_as = True, None, ""
         if current is not None:
             if not backup and (newest := self._newest()) is not None and newest[1] == current \
-                    and _only_run_state(current, data):
+                    and _only_run_state(current, data) and not self._is_kept(newest[0]):
                 replaces = newest[0]  # the newest backup is the file replaced: it goes
             else:
                 edited = None
@@ -6775,10 +6814,12 @@ class ConfigStore:
                 fh.flush()
                 os.fsync(fh.fileno())
             replace_when_free(tmp, os.path.join(self.backup_dir, name))
-            for old in self.backup_names()[BACKUPS_KEPT:] if prune else ():
-                if old != name:  # (it sorts first; never the one just written)
-                    with contextlib.suppress(OSError):
-                        os.remove(os.path.join(self.backup_dir, old))
+            if prune:   # (the kept ones neither go nor count)
+                with self._kept_lock:
+                    for old in self._unkept_names()[BACKUPS_KEPT:]:
+                        if old != name:  # (it sorts first; never the one just written)
+                            with contextlib.suppress(OSError):
+                                os.remove(os.path.join(self.backup_dir, old))
             if takes_place_of is not None:   # (the same change: its author stays)
                 author = self.authors().get(takes_place_of)
             if author is not None:
@@ -6862,10 +6903,7 @@ class ConfigStore:
         name = username.casefold()
 
         def mine(author: dict[str, Any]) -> bool:
-            user = str(author.get("user") or "").casefold()
-            return (user == name or user.startswith(f"{name} (")
-                    # (NODE has no "/": the user after the first one, which may have more)
-                    or (user.startswith("cluster-peer:") and user.partition("/")[2] == name))
+            return _names_account(author.get("user"), name)
 
         def redacted(author: dict[str, Any]) -> dict[str, Any]:
             what = str(author.get("what") or "")
@@ -6884,20 +6922,113 @@ class ConfigStore:
         """Delete the backups named for a time more than max_age_s before `now` (UTC, as
         their names say: a backup taken while the clock was behind is named later, so it
         stays longer), except the newest BACKUPS_MIN_KEPT; the newest one is what
-        config.json holds. Returns the names deleted. Blocking."""
+        config.json holds. A kept backup (keep()) never goes, and doesn't count among those
+        newest. Returns the names deleted. Blocking."""
         gone = []
-        for name in self.backup_names()[BACKUPS_MIN_KEPT:]:
-            try:
-                named = calendar.timegm(time.strptime(_backup_order(name)[0], "%Y%m%dT%H%M%S"))
-            except ValueError:
-                continue
-            if named < now - max_age_s:
-                with contextlib.suppress(OSError):
-                    os.remove(os.path.join(self.backup_dir, name))
-                    gone.append(name)
+        with self._kept_lock:
+            for name in self._unkept_names()[BACKUPS_MIN_KEPT:]:
+                try:
+                    named = calendar.timegm(time.strptime(_backup_order(name)[0],
+                                                          "%Y%m%dT%H%M%S"))
+                except ValueError:
+                    continue
+                if named < now - max_age_s:
+                    with contextlib.suppress(OSError):
+                        os.remove(os.path.join(self.backup_dir, name))
+                        gone.append(name)
         if gone:   # (who wrote them goes with them)
             self._rewrite_authors(lambda kept: kept, "pruned backups")
         return gone
+
+    # ----- kept backups ("Keep this version": ser2netweb/kept.py) -----
+    def _kept_path(self) -> str:
+        return os.path.join(self.backup_dir, KEPT_FILE)
+
+    def _read_kept(self) -> Optional[dict[str, dict[str, Any]]]:
+        """KEPT_FILE's entries ({} when there is none, or it holds no object); None when it is
+        there but can't be read now (pruning then waits: a kept backup must not go)."""
+        try:
+            with open(self._kept_path(), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except FileNotFoundError:
+            return {}
+        except ValueError:
+            return {}   # (not written by ser2netweb: it writes the file whole)
+        except OSError:
+            return None
+        if not isinstance(doc, dict):
+            return {}
+        return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, dict)}
+
+    def _unkept_names(self) -> list[str]:
+        """The backups that are not kept, newest first: those pruning may take ([] while
+        KEPT_FILE can't be read: logged)."""
+        kept = self._read_kept()
+        if kept is None:
+            self.log(f"WARNING: {self._kept_path()} can't be read: no configuration backup is "
+                     "pruned until it can (it names the backups kept for good)")
+            return []
+        return [n for n in self.backup_names() if n not in kept]
+
+    def _is_kept(self, name: str) -> bool:
+        """Whether backup `name` is kept (also when KEPT_FILE can't be read now)."""
+        kept = self._read_kept()
+        return kept is None or name in kept
+
+    def kept(self) -> dict[str, dict[str, Any]]:
+        """The kept backups there are, by name: {"note", "by" (who kept it: an account, a
+        REST API token's audit name), "time" (when, UTC epoch)}. Blocking."""
+        names = set(self.backup_names())
+        return {k: v for k, v in (self._read_kept() or {}).items() if k in names}
+
+    def _write_kept(self, change: Any) -> dict[str, dict[str, Any]]:
+        """KEPT_FILE with `change` applied ({name: entry} -> {name: entry}), keeping only the
+        backups there are; written (atomically) only when it differs, removed when it is
+        empty. OSError when it can't be read or written. Returns what it holds now."""
+        with self._kept_lock:
+            before = self._read_kept()
+            if before is None:
+                raise OSError(f"{self._kept_path()} can't be read")
+            names = set(self.backup_names())
+            after = {k: v for k, v in change(dict(before)).items() if k in names}
+            if after != before:
+                if after:
+                    os.makedirs(self.backup_dir, exist_ok=True)
+                    _replace_file(self.backup_dir, self._kept_path(),
+                                  json.dumps(after, indent=1, ensure_ascii=False))
+                else:
+                    remove_when_free(self._kept_path())
+            return after
+
+    def keep(self, name: str, note: str = "", by: str = "") -> tuple[dict[str, Any], bool]:
+        """Keep backup `name` for good, with `note` (keep_note_problem), noted as kept by
+        `by` now; a kept one gets the new note (and who and when). Returns (its entry,
+        whether anything changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept), ConfigError
+        for the note; OSError when KEPT_FILE can't be written. Blocking."""
+        if problem := keep_note_problem(note):
+            raise ConfigError(problem)
+        note = note.strip()
+        with self._kept_lock:
+            self._known_backup(name)
+            kept = self.kept()
+            if name in kept and kept[name].get("note", "") == note:
+                return kept[name], False
+            if name not in kept and len(kept) >= KEPT_MAX:
+                raise KeptLimit(_("{0} versions are kept already, the most there can be: stop "
+                                  "keeping one first.").format(KEPT_MAX))
+            entry = {"note": note, "by": by, "time": now()}
+            self._write_kept(lambda k: {**k, name: entry})
+            return entry, True
+
+    def release(self, name: str) -> bool:
+        """Stop keeping backup `name`: pruned again as any other (by count, by age). Returns
+        whether it was kept. NoSuchBackup; OSError when KEPT_FILE can't be written.
+        Blocking."""
+        with self._kept_lock:
+            self._known_backup(name)
+            was = name in self.kept()
+            self._write_kept(lambda k: {n: e for n, e in k.items() if n != name})
+            return was
 
     def backup_names(self) -> list[str]:
         """Backup file names, newest first."""
@@ -6912,8 +7043,8 @@ class ConfigStore:
         [{username, role, source}], written_by (the release that wrote it; None: 2.8.1 or
         older), current (it is what config.json holds now), file_time (when the file was
         written, UTC, if that is more than a minute before the time in its name: the clock
-        was behind the newest backup then, so it is named after that one; else "")}],
-        newest first.
+        was behind the newest backup then, so it is named after that one; else ""), kept
+        (keep(): {"note", "by", "time"}, else None)}], newest first.
 
         The Settings page lists them at every visit: a file's contents are read once and
         kept by its name, size and modification time (a backup is written once; one that
@@ -6925,11 +7056,13 @@ class ConfigStore:
         except OSError:
             current = None
         known, kept, out = self._backup_summaries, {}, []
+        marks = self.kept()
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
             info: dict[str, Any] = {"name": name, "size": 0, "mappings": None, "users": None,
                                     "accounts": [], "time": backup_time(name),
-                                    "written_by": None, "current": False, "file_time": ""}
+                                    "written_by": None, "current": False, "file_time": "",
+                                    "kept": marks.get(name)}
             try:
                 st = os.stat(path)
             except OSError:
@@ -6954,23 +7087,42 @@ class ConfigStore:
         return out
 
     def _known_backup(self, name: str) -> str:
-        """The path of the backup `name`; ConfigError for an unknown / invalid name."""
-        if not _BACKUP_NAME.match(name or "") or name not in self.backup_names():
-            raise ConfigError(_("No such backup."))
+        """The path of the backup `name`; NoSuchBackup (a ConfigError) for an unknown /
+        invalid name."""
+        if not isinstance(name, str) or not _BACKUP_NAME.match(name) \
+                or name not in self.backup_names():
+            raise NoSuchBackup(_("No such backup."))
         return os.path.join(self.backup_dir, name)
 
     def delete_backup(self, name: str) -> None:
-        """Delete one backup, and who wrote it (ConfigError for an unknown name)."""
-        os.remove(self._known_backup(name))
+        """Delete one backup, and who wrote it (NoSuchBackup for an unknown name; KeptBackup
+        for a kept one: released first; OSError when KEPT_FILE can't be read)."""
+        with self._kept_lock:
+            path = self._known_backup(name)
+            kept = self._read_kept()
+            if kept is None:
+                raise OSError(f"{self._kept_path()} can't be read")
+            if name in kept:
+                raise KeptBackup(_("The backup of {0} UTC is kept: stop keeping it under Change "
+                                   "history first, then delete it.").format(backup_time(name)))
+            os.remove(path)
         self._rewrite_authors(lambda kept: kept, f"backup {name}")
 
     def delete_backups(self) -> int:
-        """Delete every backup, and who wrote them (AUTHORS_FILE); how many were deleted."""
+        """Delete every backup but the kept ones (keep()), and who wrote them (AUTHORS_FILE);
+        how many were deleted (OSError, nothing deleted, when KEPT_FILE can't be read)."""
         gone = 0
-        for name in self.backup_names():
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(os.path.join(self.backup_dir, name))
-                gone += 1
+        with self._kept_lock:
+            if self._read_kept() is None:
+                raise OSError(f"{self._kept_path()} can't be read")
+            for name in self._unkept_names():
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(self.backup_dir, name))
+                    gone += 1
+            left = bool(self.backup_names())
+        if left:   # (the kept ones and who wrote them stay)
+            self._rewrite_authors(lambda kept: kept, "deleted backups")
+            return gone
         with self._authors_lock:
             try:
                 remove_when_free(self._authors_path())
@@ -6978,15 +7130,18 @@ class ConfigStore:
                 pass
             except OSError as e:   # (Windows: another handle has it open; the backups are gone)
                 self.log(f"WARNING: could not delete {self._authors_path()}: {e}")
+        with contextlib.suppress(OSError):   # (entries of backups an older release pruned)
+            self._write_kept(lambda k: k)
         return gone
 
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
         account), rewriting each one atomically under its name with everything else as
-        it was: restoring those backups can't bring the account back; and the notes of what
-        it wrote out of AUTHORS_FILE (remove_author). Returns how many backups were
-        changed."""
+        it was: restoring those backups can't bring the account back (a kept one stays kept);
+        the notes of what it wrote out of AUTHORS_FILE (remove_author); and its name out of
+        KEPT_FILE (who kept a version: the mark and its note stay). Returns how many backups
+        were changed."""
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
@@ -6999,6 +7154,12 @@ class ConfigStore:
                 _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
                 changed += 1
         self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
+        folded = username.casefold()
+        try:   # (who kept a version: KEPT_FILE)
+            self._write_kept(lambda k: {n: ({**e, "by": ""} if _names_account(e.get("by"), folded)
+                                            else e) for n, e in k.items()})
+        except OSError as e:
+            self.log(f"WARNING: could not take {username} out of {self._kept_path()}: {e}")
         return changed
 
     def read_backup(self, name: str) -> str:
@@ -7154,6 +7315,16 @@ def _replace_file(directory: str, path: str, text: str) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _names_account(user: Any, name: str) -> bool:
+    """Whether `user`, as AUTHORS_FILE or KEPT_FILE notes who acted, is the account `name`
+    (casefolded): as itself, with one of its access tokens ("NAME (token:…)") or through
+    another cluster node ("cluster-peer:NODE/NAME"), in any letter case."""
+    text = str(user or "").casefold()
+    return (text == name or text.startswith(f"{name} (")
+            # (NODE has no "/": the user after the first one, which may have more)
+            or (text.startswith("cluster-peer:") and text.partition("/")[2] == name))
 
 
 def backup_time(name: str) -> str:

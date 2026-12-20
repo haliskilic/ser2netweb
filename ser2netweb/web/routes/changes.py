@@ -9,6 +9,8 @@
                                    the port pools (changes.section_visible)
   POST /changes/restore            one mapping (operators) or CAN bus (admins) back as a
                                    version has it: a live change (changes.restore)
+  POST /changes/keep, /release     keep a version with a note, or stop keeping it (admins:
+                                   routes/kept.py)
 
   GET  /api/v1/config/versions     the versions as JSON (?mapping= / ?can_bus=: those that
                                    changed it)
@@ -16,6 +18,7 @@
                                    ?mapping= / ?can_bus=
   POST /api/v1/config/restore      {"version", "mapping" | "can_bus"}: an operator token a
                                    mapping, an admin token a CAN bus
+  PUT / DELETE /api/v1/config/versions/{version}/keep   keep a version (routes/kept.py)
 
 The REST API's feature `change-history`. Linked from Settings, the mapping form and a CAN
 bus's page.
@@ -31,10 +34,14 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ... import changes, clock, live
-from ...config import REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, valid_mapping_id
+from ...config import (
+    KEEP_NOTE_MAX, KEPT_MAX, REDACTED, ROLE_RANK, ConfigError, ConfigWriteError,
+    valid_mapping_id,
+)
 from ...i18n import _
 from .. import auth, proxy
 from ..starlette_compat import Route
+from . import kept as kept_routes
 from .common import Ctx, acting_user, client_ip, csrf_failed, read_form
 from .settings import _Flash
 
@@ -202,6 +209,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         role = _role(me)
         kind, item_id = _item_param(params)
         listed = await changes.versions(state, role)
+        kept_count = sum(1 for v in listed if v.kept)
         if kind is not None and item_id:
             listed = [v for v in listed if changes.touches(v, kind, item_id)]
         a, b = params.get("a") or "", params.get("b") or changes.LIVE
@@ -250,7 +258,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                  "who": [changes.who_view(r, role) for r in v.who],
                  "author": _author_row(v.author, role),
                  "more": v.more, "lines": _summary_lines(v.changes, role),
-                 "summary": v.changes, "pending": v.pending} for v in listed]
+                 "summary": v.changes, "pending": v.pending,
+                 "kept": kept_routes.row(v.kept, role)} for v in listed]
         # (rendered in a worker thread: a difference of hundreds of items is a big page)
         return await ctx.arender(
             request, "changes.html", status_code=status_code, ok=ok, error=error,
@@ -262,6 +271,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             sees_detail=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
             may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
             may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
+            may_keep=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"], kept_count=kept_count,
+            kept_max=KEPT_MAX, note_max=KEEP_NOTE_MAX,
             choices=[(v.id, _version_label(v.id)) for v in listed
                      if v.kind != changes.BACKUP or v.readable],
             page_url=None if request.method == "GET" else _query(params),
@@ -308,9 +319,32 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return proxy.redirect(request, _query(params))
         return await _page(request, params, error=error, status_code=400)
 
+    async def kept_post(request: Request, release: bool) -> Response:
+        """Keep a version, or stop keeping it (routes/kept.py)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        params = _params(form)
+        ok, error = await kept_routes.form_post(state, form, release, ip=client_ip(request),
+                                                user=ctx.actor(request))
+        if error is None:
+            flash.put(_browser(request), _who(request), ok=ok)
+            return proxy.redirect(request, _query(params))
+        return await _page(request, params, error=error, status_code=400)
+
+    async def keep_post(request: Request) -> Response:
+        return await kept_post(request, release=False)
+
+    async def release_post(request: Request) -> Response:
+        return await kept_post(request, release=True)
+
     return [
         Route(PAGE, page, methods=["GET"]),
         Route(PAGE + "/restore", restore_post, methods=["POST"]),
+        Route(PAGE + "/keep", keep_post, methods=["POST"]),
+        Route(PAGE + "/release", release_post, methods=["POST"]),
     ]
 
 
@@ -446,6 +480,7 @@ def api_routes(state: AppState) -> list[Route]:
         Route(API_PREFIX + DIFF_PATH, get_diff, methods=["GET"]),
         Route(API_PREFIX + RESTORE_PATH, post_restore, methods=["POST"],
               max_body_size=RESTORE_BODY_MAX),
+        *kept_routes.api_routes(state),   # (PUT / DELETE .../versions/{version}/keep)
     ]
 
 
@@ -539,7 +574,8 @@ def openapi_schemas() -> dict[str, Any]:
                         "time": {"type": "string"}, "user": {"type": "string"},
                         "action": {"type": "string"}, "detail": {"type": "string"},
                         "ip": {"type": "string"}}}},
-            "who_more": {"type": "integer"}}},
+            "who_more": {"type": "integer"},
+            "kept": kept_routes.mark_schema()}},
         "ConfigVersions": {"type": "object", "properties": {
             "versions": {"type": "array", "items": {"$ref": "#/components/schemas/"
                                                             "ConfigVersion"}}}},
@@ -595,6 +631,7 @@ def openapi_schemas() -> dict[str, Any]:
             "live_change": {"type": "string", "nullable": True},
             "warnings": {"type": "array", "items": {"type": "string"},
                          "description": "why it does not run"}}},
+        **kept_routes.openapi_schemas(),
     }
 
 
@@ -655,4 +692,5 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "in (all of the version's for one restored as new). A "
                         "mapping takes an operator token, a CAN bus an admin token (403). "
                         "404 for an unknown version or an id the version doesn't have.")},
+        **kept_routes.openapi_paths(op),
     }
