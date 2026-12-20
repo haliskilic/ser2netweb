@@ -1828,15 +1828,22 @@ restart runs):
   version is never deleted by the limit of 50 versions or by *Retention*, and counts toward
   neither (so up to 50 others stay besides it, and with *Retention* the newest 5 others);
   Settings → *Configuration backups* doesn't delete it (*Delete all backups* leaves it)
-  until it is released with **Stop keeping**. At most 10 versions are kept: one more is
-  refused until another is released. The list marks it *kept* with its note — for every
-  role, viewers too — and operators and admins also see who kept it and when. Taking a
-  deleted account out of the backups (*Remove it from the backups*) leaves the version kept
-  and takes that account's name out of who kept it (the note stays as written); a start or
-  stop right after the newest version was kept writes a version of its own instead of
-  updating the kept one. The marks are stored in `backups/kept.json` (`{"<backup>": {"note",
-  "by", "time"}}`, next to `authors.json`); keeping and releasing are audited
-  (`config_version_keep`, `config_version_release`; the REST API's with `api_` in front).
+  until it is released with **Stop keeping**; **Edit note…** changes its note. At most 10
+  versions are kept: one more is refused until another is released. A note is plain text:
+  no line breaks, control or format characters (such as a bidi override or a zero-width
+  space). The list marks it *kept* with its note — for every role, viewers too — and
+  operators and admins also see who kept it and when. Taking a deleted account out of the
+  backups (*Remove it from the backups*, which also offers a name only a kept version's
+  *who* still holds) leaves the version kept and takes that account's name out of who kept
+  it (the note stays as written); a start or stop right after the newest version was kept
+  writes a version of its own instead of updating the kept one. The marks are stored in
+  `backups/kept.json` (`{"<backup>": {"note", "by", "time"}}`, next to `authors.json`);
+  keeping and releasing are audited (`config_version_keep`, `config_version_release`; the
+  REST API's with `api_` in front). A `kept.json` that can't be read (edited by hand and
+  broken, its permissions) is never taken for "nothing kept": until it is fixed or removed,
+  no backup is pruned or deleted, keeping, releasing and *Remove it from the backups* are
+  refused, `all.log` has a WARNING and the Change history page and Settings → *Configuration
+  backups* tell admins.
   A release before 3.9.0 ignores the marks: it prunes and deletes a kept version as any
   other (*Going back to an older version* in [Configuration & state
   files](#configuration--state-files)).
@@ -3078,7 +3085,7 @@ note; `DELETE` the same stops keeping it. Both answer `{"version", "kept", "chan
 "kept_count", "kept_max"}` (`changed`: `false` when it was kept with that note already, or
 was not kept); `400` for a note that is not one line of text of at most 200 characters,
 `404` for an id that is no backup (`live`, `default` included), `409` `kept_limit` when 10
-are kept already.
+are kept already, `409` `kept_unreadable` while `backups/kept.json` can't be read.
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \

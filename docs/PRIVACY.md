@@ -241,7 +241,8 @@ or `docker logs`.
    in any letter case; and its name out of the requests the other entries keep. Those
    versions then show the audit records near their time instead (step 3). It also takes
    the name out of `backups/kept.json` where the account kept a version (the version stays
-   kept; a note is kept as written: release the version to remove it). A name that was
+   kept; a note is kept as written: edit it, or release the version, to remove it); a name
+   that only `kept.json` still holds is offered there too. A name that was
    never an account in a backup (such as a user on another cluster node) is not offered
    there: *Delete all backups* removes authors.json with them (but for the versions kept
    under *Change history*: release them first).
@@ -522,7 +523,8 @@ dosyalarında adı ve adresi, journal'da (`journalctl -u ser2netweb | grep …`)
    da diğer kayıtların tuttuğu isteklerden çıkarır. O sürümler bundan sonra zamanlarına yakın
    denetim kayıtlarını gösterir (3. adım). Hesabın bir sürümü koruduğu yerde adını
    `backups/kept.json`'dan da çıkarır (sürüm korunmaya devam eder; not yazıldığı gibi kalır:
-   onu kaldırmak için sürümün korumasını kaldırın). Hiçbir yedekte hesap olmamış bir ad (başka
+   onu kaldırmak için notu düzenleyin ya da sürümün korumasını kaldırın); yalnızca
+   `kept.json`'da kalmış bir ad da orada sunulur. Hiçbir yedekte hesap olmamış bir ad (başka
    bir küme düğümündeki bir kullanıcı gibi) orada sunulmaz: *Tüm yedekleri sil* authors.json'u
    da onlarla birlikte siler (*Değişiklik geçmişi*'nde korunan sürümler hariç: önce
    korumalarını kaldırın).

@@ -1889,16 +1889,24 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   Korunan bir sürüm ne 50 sürüm sınırıyla ne de *Saklama süresi* ile silinir ve ikisine de
   sayılmaz (yanında 50 başka sürüm, *Saklama süresi* ayarlıysa en yeni 5 başka sürüm de
   kalır); **Korumayı kaldır** ile koruması kaldırılana kadar Ayarlar → *Yapılandırma
-  yedekleri* onu silmez (*Tüm yedekleri sil* onu bırakır). En fazla 10 sürüm korunur: biri
-  daha, başka birinin koruması kaldırılana kadar reddedilir. Liste onu notuyla birlikte
+  yedekleri* onu silmez (*Tüm yedekleri sil* onu bırakır); **Notu düzenle…** notunu
+  değiştirir. En fazla 10 sürüm korunur: biri daha, başka birinin koruması kaldırılana kadar
+  reddedilir. Not düz metindir: satır sonu, kontrol ya da biçim karakteri (bir bidi
+  yön değiştirici ya da sıfır genişlikli boşluk gibi) içeremez. Liste onu notuyla birlikte
   *korunuyor* olarak işaretler — her rol için, izleyiciler de görür —; operatörler ve
   adminler onu kimin ne zaman koruduğunu da görür. Silinmiş bir hesabı yedeklerden çıkarmak
-  (*Yedeklerden çıkar*) sürümü korunur hâlde bırakır ve o hesabın adını koruyan bilgisinden
-  çıkarır (not yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir başlatma ya
-  da durdurma, korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler
-  `backups/kept.json`'da saklanır (`{"<yedek>": {"note", "by", "time"}}`, `authors.json`'un
-  yanında); korumak ve korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
-  `config_version_release`; REST API'ninkiler başında `api_` ile). 3.9.0'dan önceki bir
+  (*Yedeklerden çıkar*; yalnızca korunan bir sürümün *koruyan* bilgisinde kalmış bir adı da
+  sunar) sürümü korunur hâlde bırakır ve o hesabın adını koruyan bilgisinden çıkarır (not
+  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir başlatma ya da durdurma,
+  korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
+  saklanır (`{"<yedek>": {"note", "by", "time"}}`, `authors.json`'un yanında); korumak ve
+  korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
+  `config_version_release`; REST API'ninkiler başında `api_` ile). Okunamayan bir
+  `kept.json` (elle düzenlenip bozulmuş, izinleri yüzünden) asla "hiçbiri korunmuyor"
+  sayılmaz: düzeltilene ya da kaldırılana kadar hiçbir yedek budanmaz ya da silinmez;
+  korumak, korumayı kaldırmak ve *Yedeklerden çıkar* reddedilir, `all.log`'a bir WARNING
+  yazılır, Değişiklik geçmişi sayfası ve Ayarlar → *Yapılandırma yedekleri* adminlere
+  bildirir. 3.9.0'dan önceki bir
   sürüm işaretleri yok sayar: korunan bir sürümü de diğerleri gibi budar ve siler
   ([Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
   dönmek*).
@@ -3175,7 +3183,8 @@ token'ı, diğerlerine `403`) bir sürümü korur, korunan birinin notunu deği�
 `DELETE` korumayı kaldırır. İkisi de `{"version", "kept", "changed", "kept_count",
 "kept_max"}` döner (`changed`: o notla zaten korunuyorsa ya da korunmuyorsa `false`); tek
 satırlık, en fazla 200 karakterlik bir metin olmayan not için `400`, yedek olmayan bir
-kimlik için (`live` ve `default` da) `404`, zaten 10 sürüm korunuyorsa `409` `kept_limit`.
+kimlik için (`live` ve `default` da) `404`, zaten 10 sürüm korunuyorsa `409` `kept_limit`,
+`backups/kept.json` okunamadığı sürece `409` `kept_unreadable`.
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
