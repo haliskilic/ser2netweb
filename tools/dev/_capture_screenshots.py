@@ -17,8 +17,9 @@ history: a Modbus gateway's History tab (its events, decoded) from a history wri
 before the node starts (made-up traffic of a made-up master), Settings → Traffic history,
 its archive destinations (a folder under /var/tmp and an SFTP server that is never
 contacted) and the History overview of both nodes. --pages bootenv: a console's
-bootloader pane with the board's snapshots compared, and Settings → Bootloader profiles,
-after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
+bootloader pane with the board's snapshots compared (opened with the row's Bootloader
+button), the Bootloader part of the board's mapping form, and Settings → Bootloader
+profiles, after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
 profile; --pages console: that board's console with its Commands panel and a sequence
 run; --pages changes: the change history after two accounts saved a change each. The
 default is every page. --as-version shows that version in
@@ -294,7 +295,8 @@ BOARD_ENV = {"bootdelay": "2", "baudrate": "115200", "board": "demo-som",
 
 
 def demo_bootenv() -> dict:
-    """Two profiles and Board-07's default environment."""
+    """Two profiles, Board-07's default environment and (3.8.0) its bootloader settings: a
+    two-step webhook reset of a made-up PDU (its URLs are secrets: never shown)."""
     return {"profiles": {
         "lab-net": {"type": "uboot", "description": "Bench network: a static address, the "
                                                     "kernel over TFTP",
@@ -307,7 +309,14 @@ def demo_bootenv() -> dict:
                          "vars": {"bootdelay": "3", "bootcmd": "run distro_bootcmd",
                                   "netboot": "", "bootfile": ""}}},
         "mappings": {BOARD: {"profile": "lab-net", "values": {"ip": "10.99.0.57"},
-                             "mode": "merge", "expect": {"serial#": "DEMO-0057"}}}}
+                             "mode": "merge", "expect": {"serial#": "DEMO-0057"}}},
+        "boards": {BOARD: {"type": "uboot", "options": {
+            "prompt": "=> ", "reset": {"method": "webhook", "webhook_mode": "two_step",
+                                       "off_body": '{"state": "off"}', "on_body": '{"state": "on"}',
+                                       "off_s": 5, "settle_s": 1}},
+            "credentials": {"webhook_off_url": "https://pdu-bench.example.net/outlet/7/off",
+                            "webhook_on_url": "https://pdu-bench.example.net/outlet/7/on",
+                            "webhook_header": "Authorization: Bearer demo-token"}}}}
 
 
 def _item(n: int, kind: str, name: str, **rest) -> dict:
@@ -604,16 +613,17 @@ def setup_bootenv(page) -> None:
 
 
 def capture_bootenv(page, base: str, shot) -> None:
-    """The bootloader environment (Preview): Board-07's console with its bootloader pane,
-    the board's snapshots with the environment after the apply compared with the first
-    read; Settings → Bootloader profiles (the profiles and the reset queue)."""
+    """The bootloader environment (Preview): Board-07's console with its bootloader pane
+    (the row's Bootloader button), the board's snapshots with the environment after the
+    apply compared with the first read; the Bootloader part of Board-07's form; Settings →
+    Bootloader profiles (the profiles and the reset queue)."""
     page.goto(f"{base}/")
     page.wait_for_selector("table.grid")
     page.add_style_tag(content=".term { height: 200px !important; }")
-    page.locator("tr", has_text="Board-07").locator("button[hx-get$='/console-view']").click()
+    page.click(f"#m-{BOARD}-bootloader")
     page.wait_for_selector("#term .xterm")
-    page.click("[data-bootenv-open]")
     pane = page.locator("#bootenv-pane")
+    pane.locator("[data-be-act=snapshots]").wait_for()
     pane.locator("[data-be-act=snapshots]").click()
     form = pane.locator(".be-compare")
     form.wait_for()
@@ -626,6 +636,14 @@ def capture_bootenv(page, base: str, shot) -> None:
     page.wait_for_timeout(500)
     shot("12-bootloader.png", "#bootenv-pane")
     page.click("#console-close")
+    page.wait_for_timeout(300)
+    # the board's form: its Bootloader part (the default environment, the connection, the
+    # two-step webhook reset; the folded groups stay folded)
+    page.click(f"#m-{BOARD}-edit")
+    page.wait_for_selector("#bootloader-form [data-be-path='board.credentials.webhook_on_url']")
+    page.wait_for_timeout(300)
+    shot("12-bootloader-form.png", "#bootloader-form")
+    page.click("#form-cancel")
     page.wait_for_timeout(300)
     page.goto(f"{base}/settings#bootloader-profiles")
     page.wait_for_selector("[data-be=profiles] table")
@@ -814,8 +832,9 @@ PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settin
          "can": "the CAN pages",
          "history": "a History tab, Settings → Traffic history, its archive destinations and "
                     "the History overview",
-         "bootenv": "a console's bootloader pane and Settings → Bootloader profiles (a "
-                    "simulated U-Boot board read and written first)",
+         "bootenv": "a console's bootloader pane, a mapping form's Bootloader part and "
+                    "Settings → Bootloader profiles (a simulated U-Boot board read and "
+                    "written first)",
          "console": "a console's Commands panel (the simulated board)",
          "changes": "the change history (versions written by two accounts first)"}
 
