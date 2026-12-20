@@ -411,13 +411,14 @@ async def delete_mapping(state: AppState, mid: str,
     return removed
 
 
-def import_preview(state: AppState, plan: importer.ImportPlan,
-                   mode: str) -> tuple[list[dict], str | None]:
+async def import_preview(state: AppState, plan: importer.ImportPlan,
+                         mode: str) -> tuple[list[dict], str | None]:
     """What importing `plan` (importer.ImportPlan) in `mode` would do, without changing
     anything: the preview rows (importer.plan_rows, with each mapping's own warnings) and
-    why the result could not be saved (None when it could). Shared by the import form's
-    preview and the REST API's dry run. A classic ser2net file updates a mapping through
-    importer._overlay (plan.classic), as the import itself does."""
+    why the result could not be saved (None when it could; the bootloaders' regular
+    expressions are tried as the import tries them: probe_bootloaders). Shared by the
+    import form's preview and the REST API's dry run. A classic ser2net file updates a
+    mapping through importer._overlay (plan.classic), as the import itself does."""
     current = state.config.mappings
     _general, notes = plan.split_warnings()
     rows = importer.plan_rows(current, plan.mappings, mode, classic=plan.classic, notes=notes,
@@ -430,6 +431,10 @@ def import_preview(state: AppState, plan: importer.ImportPlan,
     importer.bootloader_rows(rows, importer.bootloader_plan(state.config.bootenv, plan,
                                                             resolved, current))
     rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
+    try:
+        await probe_bootloaders(plan)
+    except ConfigError as e:
+        return rows, str(e)
     buses, touched_buses = importer.apply_can_import(state.config.can_buses, plan.can_buses,
                                                      mode)
     result = dataclasses.replace(state.config, mappings=candidate, can_buses=buses)

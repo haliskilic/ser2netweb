@@ -709,7 +709,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         if plan.pools:  # a classic ser2net file's rotators (added unless the name exists)
             answer["pools"] = [dataclasses.asdict(p) for p in plan.pools]
         if _BOOLEANS[dry]:
-            rows, problem = ops.import_preview(state, plan, mode)
+            rows, problem = await ops.import_preview(state, plan, mode)
             return JSONResponse({**answer, "rows": rows, "summary": ops.import_counts(rows),
                                  "valid": problem is None, "problem": problem, "applied": False})
         try:
@@ -725,7 +725,8 @@ def build_api_routes(state: AppState) -> list[Route]:
                   f"removed, {len(warnings)} warnings")
         for w in warnings:
             state.log(f"api: import warning: {w}")
-        state.audit(_client_ip(request), f"api_config_import_{mode}", importer.audit_detail(plan),
+        state.audit(_client_ip(request), f"api_config_import_{mode}",
+                    importer.audit_detail(plan, bootloaders=importer.bootloaders_changed(rows)),
                     user=_caller(request))
         return JSONResponse({**answer, "rows": rows, "summary": count, "valid": True,
                              "problem": None, "applied": True})
@@ -1360,7 +1361,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                           "when it has can_buses; an admin token's import only)"},
             "bootloaders": {"type": "integer", "description": "(1.12.0) mappings of the body "
                             "with a bootloader — a board or a default environment in its "
-                            "`bootenv` (only when it has any)"},
+                            "`bootenv` (only when the body speaks about bootloaders)"},
             "bootloaders_left_out": {"type": "boolean", "description": "(1.12.0) the body's "
                                      "bootloaders are left out: only an admin token imports "
                                      "them (then a warning says so)"},
@@ -1382,11 +1383,21 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                 "description": "its default environment's profile, \"\" "
                                                "for none"},
                     "from": {"type": "string", "enum": ["file", "kept", "left", "none"],
-                             "description": "file: the body's (board and default "
-                                            "environment); kept: the one stored for the "
-                                            "mapping stays (the body has none for it); "
-                                            "left: the body's is left out (not an admin "
-                                            "token); none: a new mapping, without one"},
+                             "description": "file: the body's, as it has it (no board "
+                                            "there: none; no default environment there: "
+                                            "none); kept: the body says nothing about "
+                                            "bootloaders, the mapping's own stays; left: "
+                                            "the body's is left out (not an admin token); "
+                                            "none: a new mapping the body says nothing "
+                                            "about"},
+                    "left_out": {"type": "array", "items": {"type": "string",
+                                                            "enum": ["board", "default"]},
+                                 "description": "the body's parts for this mapping that "
+                                                "can't be used here (a note says why): "
+                                                "that part stays as it is stored"},
+                    "changed": {"type": "boolean",
+                                "description": "the import changes the stored board or "
+                                               "default environment"},
                     "secrets_missing": {"type": "array", "items": {"type": "string"},
                                         "description": "the board's secret fields "
                                                        "(credentials) the body's had set "
@@ -1627,13 +1638,15 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                             "or a config.json that has CAN buses) are imported with an admin "
                             "token only, else left out with a warning; a body without them "
                             "leaves the CAN buses as they are. (1.12.0) So are the mappings' "
-                            "bootloaders of the body (its `bootenv`: an export's or a "
-                            "config.json's): a mapping it has a board or a default "
-                            "environment for gets them, by the id the import gives it, with "
-                            "the secret fields stored for that id (never the body's); the "
-                            "profiles those name are added unless one of that name is there "
-                            "(it is kept); each row's `bootloader` and `notes` say what "
-                            "happens.",
+                            "bootloaders of a body that speaks about them (an export with a "
+                            "`bootenv` part, a config.json): each of its mappings gets its "
+                            "board and default environment as the body has them (none where "
+                            "it has none), by the id the import gives it, with the secret "
+                            "fields stored for that id (never the body's); the profiles "
+                            "those name are added unless one of that name is there (it is "
+                            "kept); a part that can't be used leaves that part as it is. A "
+                            "body without such a part leaves the bootloaders as they are. "
+                            "Each row's `bootloader` and `notes` say what happens.",
                 body={"required": True, "content": {
                     "application/json": {"schema": {"type": "object"}},
                     "text/plain": {"schema": {"type": "string"}}}},

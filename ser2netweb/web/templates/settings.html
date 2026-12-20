@@ -1156,7 +1156,7 @@
             {%- if a.clients is not none %} <span class="tag{% if a.open %} tag-warn{% endif %}">{% if a.clients %}{{ ngettext("%(num)s allowed address", "%(num)s allowed addresses", a.clients) }}{% else %}{{ _("any client") }}{% endif %}</span>{% endif %}
             {#- its bootloader after the import (3.9.0; none: nothing shown, as in the mappings table) #}
             {%- set b = r.bootloader %}
-            {%- if b and (b.type != 'none' or b.profile) %} <span class="tag" title="{{ _('Bootloader') }}{% if b.from == 'file' %} — {{ _('from the file') }}{% elif b.from == 'left' %} — {{ _('the file’s is left out') }}{% endif %}">{% if b.type == 'uboot' %}U-Boot{% elif b.type == 'custom' %}{{ _("other") }}{% else %}{{ _("Bootloader") }}: {{ _("none") }}{% endif %}{% if b.profile %} · {{ b.profile }}{% endif %}</span>{% endif %}
+            {%- if b and (b.type != 'none' or b.profile) %} <span class="tag" title="{{ _('Bootloader') }}{% if b.from == 'file' %} — {{ _('from the file') }}{% elif b.from == 'left' %} — {{ _('the file’s is left out') }}{% elif b.from == 'kept' %} — {{ _('the file says nothing about it') }}{% endif %}">{% if b.type == 'uboot' %}U-Boot{% elif b.type == 'custom' %}{{ _("other") }}{% else %}{{ _("Bootloader") }}: {{ _("none") }}{% endif %}{% if b.profile %} · {{ b.profile }}{% endif %}</span>{% endif %}
           {%- endif %}
         </td>
         <td data-label="{{ _('Change') }}">

@@ -328,7 +328,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if item is None:
                 return await settings_get(request, section="import", error=_(
                     "This import preview has expired. Upload the file again."))
-            return await settings_get(request, import_preview=_preview_of(pending, item))
+            return await settings_get(request, import_preview=await _preview_of(pending, item))
         if (version := request.query_params.get("install")) is not None \
                 and not require_role(request, "admin") and state.config.updates.active:
             # the step before an update is installed: what it interrupts, the approval
@@ -1772,11 +1772,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token = _pending_put(_who(request), plan, mode)
         return proxy.redirect(request, f"/settings?import={token}#import")
 
-    def _preview_of(token: str, item: dict) -> dict:
+    async def _preview_of(token: str, item: dict) -> dict:
         """What importing a pending plan would change, against the mappings as they are now
         (ops.import_preview, shared with the REST API's dry run)."""
         plan, mode = item["plan"], item["mode"]
-        rows, problem = ops.import_preview(state, plan, mode)
+        rows, problem = await ops.import_preview(state, plan, mode)
         general, _notes = plan.split_warnings()   # a mapping's own warnings are in its row
         return {"token": token, "mode": mode, "rows": rows, "source": plan.source,
                 "warnings": general, "problem": problem, "count": len(plan.mappings)}
@@ -1796,7 +1796,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if mode not in importer.MODES:
             return await _failed(request, "import", _("Unknown import mode."))
         state.pending_imports.pop(token, None)
-        return await _apply_import(request, item["plan"], mode)
+        plan = item["plan"]
+        if not has_role(current_user(request), "admin"):  # (no admin any more since the
+            importer.without_can_buses(plan)              # preview: as then)
+            importer.without_bootloader(plan)
+        return await _apply_import(request, plan, mode)
 
     async def _apply_import(request: Request, plan: importer.ImportPlan, mode: str,
                             legacy: bool = False) -> Response:
@@ -1817,7 +1821,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   f"{count['remove']} removed, {len(warnings)} warnings")
         for w in warnings:
             state.log(f"import warning: {w}")
-        ctx.audit(request, f"config_import_{mode}", importer.audit_detail(plan))
+        boot = importer.bootloaders_changed(rows)
+        ctx.audit(request, f"config_import_{mode}", importer.audit_detail(plan, bootloaders=boot))
         if mode == "replace":
             ok = ngettext("Imported {0} mapping (replaced the existing ones).",
                           "Imported {0} mappings (replaced the existing ones).",
@@ -1827,7 +1832,6 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 count["add"], count["update"], count["same"])
         if edit.live:  # (its mappings and CAN buses: live.py)
             ok += " " + _("The import is live: save it as default to keep it after a restart.")
-        boot = sum(1 for r in rows if (r.get("bootloader") or {}).get("from") == "file")
         if boot:  # (no live setting: written at once)
             ok += " " + ngettext("The bootloader settings of {0} mapping were saved at once.",
                                  "The bootloader settings of {0} mappings were saved at once.",

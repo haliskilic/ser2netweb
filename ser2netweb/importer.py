@@ -17,8 +17,9 @@ can_buses leaves the CAN buses as they are in either mode.
 A mapping's bootloader (3.9.0: its board and default environment, bootenv/transfer.py)
 comes with it from an export, a config.json or a configuration backup, by the id the import
 gives the mapping, applied by an admin only (an operator's import leaves it as it is, and
-the preview says so); its secrets never come from a file. A mapping the file has no
-bootloader for keeps its own.
+the preview says so); its secrets never come from a file. A file that speaks about
+bootloaders (an export with a "bootenv" part, a config.json) is taken as it is — a mapping
+it has none for gets none —; one that says nothing about them leaves each mapping's own.
 
 A mapping from a ser2netweb export or config.json replaces the one it updates. One from a
 classic ser2net file says only part of what a mapping has here, so a merge takes only
@@ -216,10 +217,15 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "") -> I
 def _bootloader(doc: dict, mappings: list[MappingConfig], whole_config: bool, data_dir: str,
                 warnings: list[str]) -> Optional[transfer.FilePart]:
     """The bootloaders of a file's mappings (bootenv/transfer.py: read), from its
-    "bootenv" (an export's or a config.json's). A config.json written before 3.8.0 (its
-    boards still in its profiles) is read as such a start reads it: config.migrate_boards,
-    with this node's data folder for the mappings whose bootloader was used."""
+    "bootenv", when the file speaks about them: a config.json written by 3.8.0 or later
+    (its section says how each mapping is: none when it has nothing for one), an export
+    with a "bootenv" part about its mappings (3.9.0). A config.json written before 3.8.0
+    (its boards still in its profiles) is read as such a start reads it
+    (config.migrate_boards, with this node's data folder for the mappings whose bootloader
+    was used): it speaks about the mappings that got a board or have a default environment.
+    None: the file says nothing about bootloaders."""
     raw = doc.get("bootenv")
+    ids, names = [m.id for m in mappings], [m.name for m in mappings]
     if whole_config and boardmod.due(doc.get("written_by")):
         notes: list[str] = []
         old = AppConfig(mappings=mappings, bootenv=bootsect.normalize(raw, notes))
@@ -227,8 +233,15 @@ def _bootloader(doc: dict, mappings: list[MappingConfig], whole_config: bool, da
             warnings.append(_("The file was written before 3.8.0: its mappings’ bootloader "
                               "settings are taken from their default environments’ profiles, "
                               "as the upgrade to 3.8.0 does."))
-        raw = old.bootenv
-    return transfer.read(raw, [m.id for m in mappings], [m.name for m in mappings], warnings)
+        says = {mid for mid in ids if mid in (old.bootenv.get("boards") or {})
+                or mid in (old.bootenv.get("mappings") or {})}
+        return transfer.read(old.bootenv, ids, names, warnings, says) if says else None
+    if whole_config:
+        return transfer.read({} if raw is None else raw, ids, names, warnings)
+    if raw is None or (isinstance(raw, dict) and "boards" not in raw
+                       and "mappings" not in raw):
+        return None   # (an export of an older release, or of mappings without one)
+    return transfer.read(raw, ids, names, warnings)
 
 
 def without_bootloader(plan: ImportPlan) -> None:
@@ -237,6 +250,8 @@ def without_bootloader(plan: ImportPlan) -> None:
     if plan.bootloader is None or plan.bootloader_left_out:
         return
     plan.bootloader_left_out = True
+    if not plan.bootloader.count():
+        return   # (none of its mappings has one: nothing to say)
     plan.warnings.append(_("The file’s bootloader settings are left out: only an admin can "
                            "import them. Its mappings keep their own."))
     if plan.log_source:
@@ -643,6 +658,11 @@ def bootloader_plan(section: dict, plan: ImportPlan, resolved: list[str],
                          left_out=plan.bootloader_left_out)
 
 
+def bootloaders_changed(rows: list[dict]) -> int:
+    """How many of an applied import's mappings got another bootloader (bootloader_rows)."""
+    return sum(1 for r in rows if (r.get("bootloader") or {}).get("changed"))
+
+
 def bootloader_rows(rows: list[dict], planned: transfer.Plan) -> None:
     """Preview rows (plan_rows: the file's mappings first, in its order) with each
     mapping's bootloader after the import (`bootloader`: type, profile, from, the secrets
@@ -726,16 +746,17 @@ def log_lines(plan: ImportPlan) -> list[str]:
             for w in warnings]
 
 
-def audit_detail(plan: ImportPlan, most: int = 500) -> str:
-    """The audit record of an import: how many mappings from what, and its warnings (in
-    English), cut to `most` characters."""
+def audit_detail(plan: ImportPlan, most: int = 500, bootloaders: int = 0) -> str:
+    """The audit record of an import: how many mappings from what (`bootloaders`: how many
+    of them got another bootloader, bootloaders_changed), and its warnings (in English),
+    cut to `most` characters."""
     source, warnings = ((plan.log_source, plan.log_warnings) if plan.log_source else
                         (plan.source, plan.warnings))
     counts = [f"{len(plan.mappings)} mappings"]
     if plan.can_buses:
         counts.append(f"{len(plan.can_buses)} CAN buses")
-    if plan.bootloader is not None and not plan.bootloader_left_out:
-        counts.append(f"{plan.bootloader.count()} bootloaders")
+    if bootloaders:
+        counts.append(f"{bootloaders} bootloaders")
     text = f"{', '.join(counts)} ({source})"
     if warnings:
         text += f"; {len(warnings)} warnings: " + "; ".join(warnings)
