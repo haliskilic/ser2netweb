@@ -76,6 +76,15 @@ def test_word_orders():
     assert modbus.decode_value(regs_bytes(modbus.encode_value(1.5, "float64", order="DCBA")),
                                "float64", order="DCBA") == 1.5
     assert modbus.decode_value(regs_bytes([1, 2, 3, 4]), "int64", 0.5) == 0x0001000200030004 * 0.5
+    for bad in ("abcd", "BACD", ""):   # (the config refuses them first: never guessed)
+        for call in (lambda: modbus.decode_value(regs_bytes([1, 2]), "uint32", order=bad),
+                     lambda: modbus.encode_value(1, "uint32", order=bad)):
+            try:
+                call()
+            except ValueError as e:
+                assert str(e) == f"unknown word order {bad!r}", e
+            else:
+                raise AssertionError(f"word order {bad!r} taken")
     # 16-bit values: CDAB changes nothing, BADC / DCBA swap the bytes
     assert modbus.decode_value(regs_bytes([0x1234]), "uint16", order="CDAB") == 0x1234
     assert modbus.decode_value(regs_bytes([0x1234]), "uint16", order="BADC") == 0x3412

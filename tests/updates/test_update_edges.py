@@ -137,6 +137,14 @@ def test_staged_files():
                 wheel(PATCH))
         assert stage.read_staged(data_dir) is None, "a folder in its place is no staged file"
         shutil.rmtree(path)
+        # a device is no file to hash: refused at once, not read (/dev/zero never ends)
+        if os.name == "posix":
+            try:
+                stage._sha256_of("/dev/zero")
+            except OSError as e:
+                assert str(e) == "zero is not a regular file", e
+            else:
+                raise AssertionError("/dev/zero was hashed")
         # a file of the staged folder can't be written: nothing is kept, no temporary file
         folder = install.staged_dir(data_dir, PATCH)
         blocker = os.path.join(folder, MANIFEST)
@@ -167,9 +175,9 @@ def test_staged_files():
         stage.verify_staged(data_dir, staged)
         assert sum(p.endswith(f"/{wheel(PATCH)}") for _m, p, _h in gh.requests
                    if p.startswith("/files/")) == 3, "fetched each time it was not there"
-    print("staging: a staged file that became a folder is not the one verified; a file that "
-          "can't be written ends it (no temporary file, no staged.json); free space that "
-          "can't be read stops nothing  OK")
+    print("staging: a staged file that became a folder is not the one verified, a device is "
+          "not read; a file that can't be written ends it (no temporary file, no "
+          "staged.json); free space that can't be read stops nothing  OK")
 
 
 def test_folder_file_short():

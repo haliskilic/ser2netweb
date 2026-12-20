@@ -18,7 +18,10 @@ run, "off" is switched off):
   * signals and the rest-bus simulation of a bus that does not run (empty answers, 409
     for what needs it running) and of one that runs: a history time that is no number,
     nodes that are no list, values that are no list or miss a part, a send without its
-    message (400 each).
+    message (400 each);
+  * a tool form's field type from a job parameter's type hint (can_toolspec.py): an
+    optional one (X | None) is an X field; a union of types, a dict or a list of other
+    items is a JSON field.
 
 Calls the web app in this process (no socket). Run: python3 tests/can/test_can_tools_edges.py
 """
@@ -81,6 +84,20 @@ def test_result_csv():
     assert can_tools._refusal_text("tx-failed", "boom") == "Refused: boom"
     print("a job's result as CSV: fields, params, result, error and the kind's tables; "
           "value names; refusal texts  OK")
+
+
+def test_tool_field_kinds():
+    from typing import Optional, Union
+
+    from ser2netweb.web.routes.can_toolspec import _kind_of
+    for hint, kind in ((int, "int"), (Optional[float], "float"), (int | None, "int"),
+                       (bool | None, "bool"), (str | None, "text"),
+                       (Optional[list[int]], "ints"), (list[float] | None, "floats"),
+                       (Union[int, str], "json"), (int | str | None, "json"), (dict, "json"),
+                       (list[bytes], "json"), (list, "json")):
+        assert _kind_of(hint) == kind, (hint, _kind_of(hint), kind)
+    print("tool forms: an optional parameter is a field of its type; a union, a dict or a "
+          "list of other items is JSON  OK")
 
 
 def test_bittiming_with_the_adapter():
@@ -239,6 +256,7 @@ def test_signals_and_restbus(lab: Lab):
 def main():
     t0 = time.monotonic()
     test_result_csv()
+    test_tool_field_kinds()
     test_bittiming_with_the_adapter()
     with Lab() as lab:
         test_jobs_and_logs(lab)
