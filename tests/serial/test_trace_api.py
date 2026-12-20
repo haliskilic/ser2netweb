@@ -304,26 +304,39 @@ def test_capture_live():
               "viewers 403; audited  OK")
 
 
+# seconds the stored captures of test_capture_survives_restart have left when the server
+# starts: more than a start takes on a busy runner (a capture whose time passed before the
+# mappings start is never traced again: then there would be nothing to check)
+CAPTURE_LEFT_S = 10
+
+
 def test_capture_survives_restart():
     now = time.time()
+    left = CAPTURE_LEFT_S
     srv = Server({"users": USERS, "api_tokens": TOKENS, "mappings": [
-        mapping(A, "permanent", trace_both="a.log", trace_until=now + 4),
-        mapping(B, "running", trace_until=now + 4),
+        mapping(A, "permanent", trace_both="a.log", trace_until=now + left),
+        mapping(B, "running", trace_until=now + left),
         mapping(C, "overdue", trace_until=now - 60)]})
     traces = os.path.join(srv.data, "traces")
     a_file, b_file, c_file = (os.path.join(traces, f"{m}-{n}") for m, n in (
         (A, "a.log"), (B, "capture.log"), (C, "capture.log")))
     with srv:
+        started = time.time() - now
         assert stored(srv, C)["trace_until"] == 0, "ended before the mappings started"
         assert not os.path.exists(c_file), "an overdue capture is never traced again"
         assert "timed capture ended: its time passed while ser2netweb was not running" in \
             srv.output()
-        if time.time() < now + 3:  # (a slow start: the capture may have ended already)
+        assert srv.output().count("its time passed while ser2netweb was not running") == 1, (
+            f"the server took {started:.1f} s to start, the captures had {left} s: they "
+            "ended before it started (CAPTURE_LEFT_S)", srv.output()[-2000:])
+        if time.time() < now + left - 1:  # (a slow start: the capture may have ended already)
             assert os.path.isfile(b_file), "a stored capture goes on after a restart"
             view = json.loads(api(srv, "GET", f"/mappings/{B}/traces")[2])
-            assert view["tracing"] is True and now + 3 < view["capture_until"] < now + 5, view
-        wait(lambda: stored(srv, B)["trace_until"] == 0, "the capture ends by itself")
-        assert time.time() >= now + 3.5, "not before its time"
+            assert view["tracing"] is True and \
+                now + left - 1 < view["capture_until"] < now + left + 1, view
+        wait(lambda: stored(srv, B)["trace_until"] == 0, "the capture ends by itself",
+             timeout=left + 15)
+        assert time.time() >= now + left - 0.5, "not before its time"
         wait(lambda: stored(srv, A)["trace_until"] == 0, "the other one too")
         # (an end is audited once its trace is closed, after config.json keeps it)
         wait(lambda: len(audit(srv, "trace_capture_end")) == 3, "each end audited")
