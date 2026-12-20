@@ -50,8 +50,8 @@ in Turkish, whose texts are longer:
     than the browser's (a reverse proxy's X-Forwarded-Host), the redirect URI for the
     browser's address is shown too, and not otherwise;
   * (3.8.0) the mapping form's Bootloader part (bootloader_checks): a change in it counts
-    as unsaved, it is saved after the mapping, a refusal is said and the form opens again
-    with what was typed and the reason at its field; the row then shows the board's type
+    as unsaved; when only it changed, only it is saved (the mapping is not sent), and a
+    refusal is said with the reason at its field, the form open; the row then shows the board's type
     and a Bootloader button that opens the console with its pane (the layout at every
     width: the rows' bootloader line and button, the form's every group, a read-only
     mapping's pane with its stored data);
@@ -579,16 +579,17 @@ def history_tab_checks(page, bad, active, row_button, press):
 
 def bootloader_checks(page, bad, row_button, press, until):
     """(3.8.0) The mapping form's Bootloader part in a browser: a change in it counts as
-    unsaved; when only it changed, only it is saved (the mapping is not applied again: its
-    clients stay, as they did through the unchanged save before); a refusal is said, with
-    the reason at its field, the form open; once saved, the row shows the type and a
-    Bootloader button that opens the console with its pane (jobs there: "short" types)."""
+    unsaved; when only it changed, only it is saved (the mapping is not sent, so it is not
+    applied again); a refusal is said, with the reason at its field, the form open; once
+    saved, the row shows the type and a Bootloader button that opens the console with its
+    pane (jobs there: "short" types)."""
     part = "#form-panel #bootloader-form"
-    clients = f"() => document.querySelector('#mappings tr[data-mid=\"{SHORT_ID}\"]')" \
-              ".getAttribute('data-clients')"
-    before = page.evaluate(clients)
-    if before in (None, "0"):
-        bad(f"bootloader: an unchanged save of “short” dropped its clients ({before})")
+    sent = []
+
+    def on_request(r):
+        if r.method == "POST" and r.url.endswith("/api/mappings/save"):
+            sent.append(r.url)
+    page.on("request", on_request)
 
     def field(path):
         return f'{part} [data-be-path="{path}"]'
@@ -619,9 +620,9 @@ def bootloader_checks(page, bad, row_button, press, until):
     if not until("() => { const r = document.getElementById('m-uilayoutshrt-boot');"
                  " return r && r.textContent.includes('U-Boot'); }"):
         bad("bootloader: the row does not show the board's new type")
-    if page.evaluate(clients) != before:
-        bad(f"bootloader: saving the Bootloader part dropped the clients ({before} → "
-            f"{page.evaluate(clients)})")
+    if sent:
+        bad(f"bootloader: saving only the Bootloader part sent the mapping too: {sent}")
+    page.remove_listener("request", on_request)
     press(row_button("short", "bootloader"))
     if not until("() => { const p = document.getElementById('bootenv-pane');"
                  " return p && !p.hidden && p.textContent.includes('Read from the board'); }"):

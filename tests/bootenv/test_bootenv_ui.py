@@ -18,8 +18,6 @@ tests/web/test_ui_layout.py in a browser):
     pane shows the stored data only; the row's button opens it at once;
   * a mapping's copy shows its board in the row and in its form, without the original's
     reset webhook (its outlet: the copy's reset is none);
-  * a save of a mapping's same settings leaves it running as it is (clients, a bootloader
-    job), a change applies it again;
   * a profile that can't be read never breaks the form (listed with its problem); a
     stored board this version can't use opens with what it can read, and a save as the
     form sends it repairs it; a default environment of the other type or whose profile is
@@ -287,37 +285,6 @@ def test_copy():
           "reset webhook  OK")
 
 
-def test_unchanged_save_keeps_running():
-    """A save of the same settings (the form's Apply, nothing changed: the script sends
-    the mapping only when its fields changed, but an older page or a peer may) leaves the
-    running mapping as it is: its clients and a bootloader job on it stay. A changed one is
-    applied again."""
-    with App(config()) as a:
-        admin = Page(a, user="admin")
-        sup = a.state.supervisor
-        stops = []
-        real_stop = sup._stop_runner
-
-        async def counted(r):
-            stops.append(r)
-            return await real_stop(r)
-        sup._stop_runner = counted   # type: ignore[method-assign]
-
-        def save(**changes):
-            st, _h, page = admin.get(f"/api/mappings/{A}/form")
-            st, h, _b = admin.post("/api/mappings/save", {**dict(browser_post(page)), **changes})
-            assert st == 200 and h.get("x-mapping-id") == A, (st, h)
-            return sup.get_runner(A)
-        first = save()
-        assert first is not None and first.status.state != "stopped", first.status.state
-        assert save() is first and stops == [], (stops, first.status.state)
-        changed = save(serial_baudrate="57600")
-        assert changed is not first and stops == [first], stops
-        assert a.state.config.get_mapping(A).serial.baudrate == 57600
-    print("mapping save: the same settings leave the running mapping as it is, a change "
-          "applies it again  OK")
-
-
 def test_profiles_that_cant_be_read():
     """One profile that can't be read (options or params of the wrong kind, no object at
     all) never breaks the admin's form: it is listed with its problem, not offered; its
@@ -446,7 +413,6 @@ def main():
     test_rows()
     test_console()
     test_copy()
-    test_unchanged_save_keeps_running()
     test_profiles_that_cant_be_read()
     test_status_says_problem()
     test_problem_board_repaired()

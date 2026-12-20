@@ -61,8 +61,7 @@ class Saved(NamedTuple):
 
 async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
                                  ) -> tuple[bool, str, Saved | None]:
-    """Parse a mapping form, validate, persist and (re)apply (supervisor.ensure_running:
-    not when the mapping runs these settings already). Returns (True, name,
+    """Parse a mapping form, validate, persist and (re)apply. Returns (True, name,
     Saved) on success or (False, error, None). Shared by the local UI save and the
     cluster remote-edit save (which runs the same form on the target node). A saved
     mapping that doesn't start (its port taken by another program, ...) is still saved:
@@ -120,9 +119,7 @@ async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
         return False, str(e), None
     if existing is None or existing.to_dict() != mapping.to_dict():  # (not a save of the same)
         await record_change(state, mapping.id, "changed" if posted_id else "added", user)
-    # (a save of the same settings leaves a runner that runs them as it is: its clients,
-    # its port and a bootloader job on it stay; a stopped or failed one starts again)
-    started, why, _applied = await state.supervisor.ensure_running(mapping)
+    started, why = await state.supervisor.apply_mapping(mapping)
     retrying = not started and bool((state.supervisor.status(mapping.id) or {}).get("retrying"))
     return True, mapping.name, Saved(mapping.id, "" if started else why, retrying)
 

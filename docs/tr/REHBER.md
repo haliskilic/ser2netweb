@@ -1307,9 +1307,7 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   silinmiş bir form yeni bir eşleme olarak geri gelir. **Uygula** eşlemeyi canlı değiştirir;
   **Uygula ve varsayılan olarak kaydet** onu bir sonraki başlatmanın çalıştıracağı varsayılan
   da yapar; eşlemenin canlı değişikliği varsa form varsayılandan farklarını ve
-  **Varsayılana dön**'ü gösterir. Ayarları değişmeden uygulanan (3.8.0) çalışan bir eşleme
-  olduğu gibi çalışmayı sürdürür: istemcileri bağlı kalır (durmuş ya da hata vermiş biri
-  yeniden başlatılır).
+  **Varsayılana dön**'ü gösterir.
 - **Satırın düğmeleri** (3.8.0): her rol için **Konsol** ve **Geçmiş**; operator ve
   admin'ler için **Başlat** / **Durdur** / **Yeniden başlat**, **Düzenle**, **Kopyala** ve
   **Sil**. Eşlemenin günlüğü ve trace dosyaları **Geçmiş**'in sekmeleridir (3.8.0 öncesinde

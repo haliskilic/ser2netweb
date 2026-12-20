@@ -1268,9 +1268,7 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   it again replaces the changes. A form whose mapping was deleted meanwhile comes back as a
   new mapping. **Apply** changes the mapping live; **Apply and save as default** also makes
   it the default the next start runs; when the mapping has a live change, the form shows
-  its differences from the default and **Back to default**. Applied with its settings
-  unchanged (3.8.0), a running mapping keeps running as it is: its clients stay connected
-  (a stopped or failed one is started again).
+  its differences from the default and **Back to default**.
 - **The row's buttons** (3.8.0): **Console** and **History** for every role; **Start** /
   **Stop** / **Restart**, **Edit**, **Copy** and **Delete** for operators and admins. The
   mapping's log and its trace files are tabs of **History** (they were the row's **Log** and
