@@ -45,9 +45,9 @@ def free_port() -> int:
     return port
 
 
-def make_cert():
+def make_cert(d: str):
+    """A self-signed certificate and its key in the folder ``d``: (cert, key), or (None, why)."""
     from ser2netweb.web.selfsigned import CertError, generate
-    d = tempfile.mkdtemp(prefix="s2n_tlsadm_")
     cert, key = os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")
     try:
         generate(cert, key)
@@ -489,16 +489,17 @@ async def main():
     test_pool()
     await test_start_tls_hand_over()
     await test_budget_refuses_near_the_fd_limit()
-    cert, key = make_cert()
-    if cert is None:
-        print(f"SKIP TLS listener checks: no certificate ({key})")
-        return
-    await test_concurrent_handshakes(cert, key)
-    await test_refused_before_the_handshake(cert, key)
-    await test_allowed_handshake_and_capacity(cert, key)
-    await test_close_does_not_wait_for_a_silent_client(cert, key)
-    await test_handshake_timeout_and_caps(cert, key)
-    await test_waiting_for_a_handshake_slot(cert, key)
+    with tempfile.TemporaryDirectory(prefix="s2n_tlsadm_", ignore_cleanup_errors=True) as d:
+        cert, key = make_cert(d)
+        if cert is None:
+            print(f"SKIP TLS listener checks: no certificate ({key})")
+            return
+        await test_concurrent_handshakes(cert, key)
+        await test_refused_before_the_handshake(cert, key)
+        await test_allowed_handshake_and_capacity(cert, key)
+        await test_close_does_not_wait_for_a_silent_client(cert, key)
+        await test_handshake_timeout_and_caps(cert, key)
+        await test_waiting_for_a_handshake_slot(cert, key)
 
 
 if __name__ == "__main__":

@@ -52,20 +52,24 @@ def records(page: str) -> int:
 
 def test_records_and_injection():
     d = tempfile.mkdtemp(prefix="s2n_audit_")
-    st = AppState(ConfigStore(os.path.join(d, "config.json")), AppConfig())
-    with open(st.audit_path, "w", encoding="utf-8") as fh:  # a line as 2.7 wrote it
-        fh.write("2026-11-01 10:00:00\t10.0.0.1\tmapping_save\tPLC-1\n")
-    st.audit("10.0.0.2", "mapping_save", "evil\n2026-11-04 00:00:00\t6.6.6.6\tuser_delete\tadmin",
-             user="op1")
-    st.audit("10.0.0.3", "login", "admin, local", user="admin")
-    with open(st.audit_path, encoding="utf-8") as fh:
-        lines = fh.read().splitlines()
-    assert len(lines) == 3, lines
-    recs = st.read_audit()
-    assert [r["action"] for r in recs] == ["login", "mapping_save", "mapping_save"]
-    assert recs[0]["user"] == "admin" and recs[2]["user"] == "", recs
-    assert "6.6.6.6" in recs[1]["detail"] and recs[1]["user"] == "op1", recs[1]
-    assert not any(r["ip"] == "6.6.6.6" for r in recs), "a forged record got in"
+    try:
+        st = AppState(ConfigStore(os.path.join(d, "config.json")), AppConfig())
+        with open(st.audit_path, "w", encoding="utf-8") as fh:  # a line as 2.7 wrote it
+            fh.write("2026-11-01 10:00:00\t10.0.0.1\tmapping_save\tPLC-1\n")
+        st.audit("10.0.0.2", "mapping_save", "evil\n2026-11-04 00:00:00\t6.6.6.6\tuser_delete\tadmin",
+                 user="op1")
+        st.audit("10.0.0.3", "login", "admin, local", user="admin")
+        with open(st.audit_path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        assert len(lines) == 3, lines
+        recs = st.read_audit()
+        assert [r["action"] for r in recs] == ["login", "mapping_save", "mapping_save"]
+        assert recs[0]["user"] == "admin" and recs[2]["user"] == "", recs
+        assert "6.6.6.6" in recs[1]["detail"] and recs[1]["user"] == "op1", recs[1]
+        assert not any(r["ip"] == "6.6.6.6" for r in recs), "a forged record got in"
+    finally:
+        _close_loggers()
+        shutil.rmtree(d, ignore_errors=True)
     print("records: user column appended (2.7 lines still parse), newline can't forge a record  OK")
 
 

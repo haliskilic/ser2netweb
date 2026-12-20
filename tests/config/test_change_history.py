@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -320,35 +321,38 @@ def test_diff() -> None:
 
 def test_match_audit() -> None:
     d = tempfile.mkdtemp(prefix="s2n-hist-")
-    path = os.path.join(d, "audit.log")
-    t0 = 1_800_000_000.0
+    try:
+        path = os.path.join(d, "audit.log")
+        t0 = 1_800_000_000.0
 
-    def line(t: float, action: str, detail: str = "", user: str = "u") -> str:
-        return "\t".join([clock.stamp(t), "10.0.0.1", action, detail, user])
+        def line(t: float, action: str, detail: str = "", user: str = "u") -> str:
+            return "\t".join([clock.stamp(t), "10.0.0.1", action, detail, user])
 
-    with open(path + ".1", "w", encoding="utf-8") as fh:   # an older file
-        fh.write(line(t0 - 1, "early") + "\n")
-    with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join([
-            line(t0 + 1, "first_save"),
-            line(t0 + 100, "kept_and_saved"),          # two backups in that second
-            line(t0 + 200, "mapping_save", "alpha (live)", "alice"),
-            line(t0 + 300, "far_from_any"),
-            line(t0 + 405, "late_record"),             # five seconds after one: still its
-            # no change of the configuration: never a version's (L2)
-            line(t0 + 401, "login"), line(t0 + 401, "backup_download"),
-            line(t0 + 401, "audit_export"), line(t0 + 401, "login_failed"),
-            line(t0 + 402, "mapping_save", "beta (live)", "carol"),
-            line(t0 + 500, "can_bus_update", "lab (live)", "bob"),
-            "garbage without tabs", ""]))
-    # newest first, as versions() hands them: two in the second t0 + 100
-    times = [t0 + 400, t0 + 100, t0 + 100, t0]
-    found, lives = changes.match_audit(path, times, live_since=t0 + 150)
-    acts = [[r["action"] for r in f] for f in found]
-    assert acts == [["late_record"], ["kept_and_saved"], [], ["first_save", "early"]], acts
-    assert [(r["action"], r["user"]) for r in lives] == [
-        ("can_bus_update", "bob"), ("mapping_save", "carol"), ("mapping_save", "alice")], lives
-    assert changes.match_audit(path, [], live_since=None) == ([], [])
+        with open(path + ".1", "w", encoding="utf-8") as fh:   # an older file
+            fh.write(line(t0 - 1, "early") + "\n")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join([
+                line(t0 + 1, "first_save"),
+                line(t0 + 100, "kept_and_saved"),          # two backups in that second
+                line(t0 + 200, "mapping_save", "alpha (live)", "alice"),
+                line(t0 + 300, "far_from_any"),
+                line(t0 + 405, "late_record"),             # five seconds after one: still its
+                # no change of the configuration: never a version's (L2)
+                line(t0 + 401, "login"), line(t0 + 401, "backup_download"),
+                line(t0 + 401, "audit_export"), line(t0 + 401, "login_failed"),
+                line(t0 + 402, "mapping_save", "beta (live)", "carol"),
+                line(t0 + 500, "can_bus_update", "lab (live)", "bob"),
+                "garbage without tabs", ""]))
+        # newest first, as versions() hands them: two in the second t0 + 100
+        times = [t0 + 400, t0 + 100, t0 + 100, t0]
+        found, lives = changes.match_audit(path, times, live_since=t0 + 150)
+        acts = [[r["action"] for r in f] for f in found]
+        assert acts == [["late_record"], ["kept_and_saved"], [], ["first_save", "early"]], acts
+        assert [(r["action"], r["user"]) for r in lives] == [
+            ("can_bus_update", "bob"), ("mapping_save", "carol"), ("mapping_save", "alice")], lives
+        assert changes.match_audit(path, [], live_since=None) == ([], [])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("audit records: each to the nearest backup within its seconds (the newer of two "
           "as near), older files read as far as needed; the live changes' records  OK")
 
@@ -869,7 +873,6 @@ def test_store_authors() -> None:
               "account, pruning and deleting take the authors' notes too  OK")
     finally:
         at(None)
-        import shutil
         shutil.rmtree(d, ignore_errors=True)
 
 
@@ -1352,94 +1355,97 @@ def test_failed_reads_are_tried_again() -> None:
     pass, and is readable again once it reads; one whose content is no configuration stays
     unreadable (R6)."""
     folder = tempfile.mkdtemp(prefix="s2n-hist-read-")
-    good = os.path.join(folder, "config-20261201T000000Z.json")
-    with open(good, "w", encoding="utf-8") as fh:
-        json.dump({"version": 1}, fh)
-    bad = os.path.join(folder, "config-20261201T000100Z.json")
-    with open(bad, "w", encoding="utf-8") as fh:
-        fh.write("{not json")
-    binary = os.path.join(folder, "config-20261201T000200Z.json")
-    with open(binary, "wb") as fh:
-        fh.write(b"\xff\xfe\x00")
-    os.mkdir(os.path.join(folder, "config-20261201T000300Z.json"))   # (no file: an OSError)
-    assert changes._read_file(good)[1] == changes._OK
-    assert changes._read_file(bad) == (None, changes._BAD)
-    assert changes._read_file(binary) == (None, changes._BAD)
-    assert changes._read_file(os.path.join(folder, "config-20261201T000300Z.json")) == (
-        None, changes._AGAIN)
-
-    # the pass says a file failed for now: unreadable meanwhile, its pairs not kept; read
-    # at the next pass: readable, its pairs worked out
-    real_proc = changes._run_pass_process
-    failing = {"on": True}
-
-    def flaky(state, folder, jobs, emit):
-        def emit_flaky(msg):
-            if failing["on"] and names[1] in msg["files"]:
-                msg = {**msg, "summary": None, "files": {
-                    k: (changes._AGAIN if k == names[1] else v) for k, v in msg["files"].items()}}
-            emit(msg)
-        return real_proc(state, folder, jobs, emit_flaky)
     try:
-        with App(config()) as a:
-            _versions(a, 3)
-            names = a.state.store.backup_names()
-            changes._run_pass_process = flaky
-            admin = Client(a, ADMIN_T)
-            st, out, _h = admin.call("GET", "/api/v1/config/versions")
-            rows = {v["id"]: v for v in out["versions"]}
-            assert rows[names[1]]["readable"] is False and rows[names[0]]["pending"] is True, \
-                [(v["id"], v["readable"], v.get("pending")) for v in out["versions"]]
-            failing["on"] = False
-            st, out, _h = admin.call("GET", "/api/v1/config/versions")
-            rows = {v["id"]: v for v in out["versions"]}
-            assert all(rows[n]["readable"] for n in names) and all(
-                rows[n]["changes"] is not None and not rows[n].get("pending")
-                for n in names[:2]), \
-                [(v["id"], v["readable"], v.get("pending"), v["changes"])
-                 for v in out["versions"]]
-        if os.name == "posix" and os.geteuid() != 0:   # (a real failing read: permissions)
-            changes._run_pass_process = real_proc
+        good = os.path.join(folder, "config-20261201T000000Z.json")
+        with open(good, "w", encoding="utf-8") as fh:
+            json.dump({"version": 1}, fh)
+        bad = os.path.join(folder, "config-20261201T000100Z.json")
+        with open(bad, "w", encoding="utf-8") as fh:
+            fh.write("{not json")
+        binary = os.path.join(folder, "config-20261201T000200Z.json")
+        with open(binary, "wb") as fh:
+            fh.write(b"\xff\xfe\x00")
+        os.mkdir(os.path.join(folder, "config-20261201T000300Z.json"))   # (no file: an OSError)
+        assert changes._read_file(good)[1] == changes._OK
+        assert changes._read_file(bad) == (None, changes._BAD)
+        assert changes._read_file(binary) == (None, changes._BAD)
+        assert changes._read_file(os.path.join(folder, "config-20261201T000300Z.json")) == (
+            None, changes._AGAIN)
+
+        # the pass says a file failed for now: unreadable meanwhile, its pairs not kept; read
+        # at the next pass: readable, its pairs worked out
+        real_proc = changes._run_pass_process
+        failing = {"on": True}
+
+        def flaky(state, folder, jobs, emit):
+            def emit_flaky(msg):
+                if failing["on"] and names[1] in msg["files"]:
+                    msg = {**msg, "summary": None, "files": {
+                        k: (changes._AGAIN if k == names[1] else v) for k, v in msg["files"].items()}}
+                emit(msg)
+            return real_proc(state, folder, jobs, emit_flaky)
+        try:
             with App(config()) as a:
                 _versions(a, 3)
                 names = a.state.store.backup_names()
-                path = os.path.join(a.state.store.backup_dir, names[1])
-                os.chmod(path, 0)
+                changes._run_pass_process = flaky
                 admin = Client(a, ADMIN_T)
                 st, out, _h = admin.call("GET", "/api/v1/config/versions")
                 rows = {v["id"]: v for v in out["versions"]}
-                assert rows[names[1]]["readable"] is False, rows[names[1]]
-                os.chmod(path, 0o600)
+                assert rows[names[1]]["readable"] is False and rows[names[0]]["pending"] is True, \
+                    [(v["id"], v["readable"], v.get("pending")) for v in out["versions"]]
+                failing["on"] = False
                 st, out, _h = admin.call("GET", "/api/v1/config/versions")
                 rows = {v["id"]: v for v in out["versions"]}
-                assert rows[names[1]]["readable"] is True and \
-                    rows[names[1]]["changes"] is not None, rows[names[1]]
-        print("summaries: a read that failed for now is tried again, readable once it "
-              "reads; content that is no configuration stays unreadable  OK")
-    finally:
-        changes._run_pass_process = real_proc
+                assert all(rows[n]["readable"] for n in names) and all(
+                    rows[n]["changes"] is not None and not rows[n].get("pending")
+                    for n in names[:2]), \
+                    [(v["id"], v["readable"], v.get("pending"), v["changes"])
+                     for v in out["versions"]]
+            if os.name == "posix" and os.geteuid() != 0:   # (a real failing read: permissions)
+                changes._run_pass_process = real_proc
+                with App(config()) as a:
+                    _versions(a, 3)
+                    names = a.state.store.backup_names()
+                    path = os.path.join(a.state.store.backup_dir, names[1])
+                    os.chmod(path, 0)
+                    admin = Client(a, ADMIN_T)
+                    st, out, _h = admin.call("GET", "/api/v1/config/versions")
+                    rows = {v["id"]: v for v in out["versions"]}
+                    assert rows[names[1]]["readable"] is False, rows[names[1]]
+                    os.chmod(path, 0o600)
+                    st, out, _h = admin.call("GET", "/api/v1/config/versions")
+                    rows = {v["id"]: v for v in out["versions"]}
+                    assert rows[names[1]]["readable"] is True and \
+                        rows[names[1]]["changes"] is not None, rows[names[1]]
+            print("summaries: a read that failed for now is tried again, readable once it "
+                  "reads; content that is no configuration stays unreadable  OK")
+        finally:
+            changes._run_pass_process = real_proc
 
-    # the pass's process as a frozen build starts it: the command line's first argument
-    import subprocess
-    sys.frozen = True   # type: ignore[attr-defined]
-    try:
-        assert changes.worker_command() == [sys.executable, changes.WORKER_ARG]
+        # the pass's process as a frozen build starts it: the command line's first argument
+        import subprocess
+        sys.frozen = True   # type: ignore[attr-defined]
+        try:
+            assert changes.worker_command() == [sys.executable, changes.WORKER_ARG]
+        finally:
+            del sys.frozen   # type: ignore[attr-defined]
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
+                 f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
+        names = [os.path.basename(good), os.path.basename(bad)]
+        done = subprocess.run(entry, input=json.dumps({"folder": folder, "jobs": [names]}),
+                              capture_output=True, text=True, cwd=here, timeout=60)
+        assert done.returncode == 0, done.stderr[-2000:]
+        assert [json.loads(line) for line in done.stdout.splitlines()] == [
+            {"older": names[0], "newer": names[1], "summary": None,
+             "files": {names[0]: changes._OK, names[1]: changes._BAD}}], done.stdout
+        done = subprocess.run(entry, input=json.dumps({"folder": folder,
+                                                       "jobs": [["../x.json", names[1]]]}),
+                              capture_output=True, text=True, cwd=here, timeout=60)
+        assert done.returncode == 2 and not done.stdout, (done.returncode, done.stdout)
     finally:
-        del sys.frozen   # type: ignore[attr-defined]
-    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
-             f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
-    names = [os.path.basename(good), os.path.basename(bad)]
-    done = subprocess.run(entry, input=json.dumps({"folder": folder, "jobs": [names]}),
-                          capture_output=True, text=True, cwd=here, timeout=60)
-    assert done.returncode == 0, done.stderr[-2000:]
-    assert [json.loads(line) for line in done.stdout.splitlines()] == [
-        {"older": names[0], "newer": names[1], "summary": None,
-         "files": {names[0]: changes._OK, names[1]: changes._BAD}}], done.stdout
-    done = subprocess.run(entry, input=json.dumps({"folder": folder,
-                                                   "jobs": [["../x.json", names[1]]]}),
-                          capture_output=True, text=True, cwd=here, timeout=60)
-    assert done.returncode == 2 and not done.stdout, (done.returncode, done.stdout)
+        shutil.rmtree(folder, ignore_errors=True)
     print("summaries: the pass's process answers through the command line's entry, only "
           "for backup names  OK")
 

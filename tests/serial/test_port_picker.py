@@ -27,6 +27,7 @@ Run: python3 tests/test_port_picker.py
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import urllib.error
@@ -200,26 +201,29 @@ def test_links_to_listed_ports():
         print("links: Windows, skipped")
         return
     d = tempfile.mkdtemp(prefix="s2n_alias_")
-    dev = os.path.join(d, "ttyS0")
-    open(dev, "w").close()
-    alias = os.path.join(d, "serial0")
-    os.symlink(dev, alias)
-    ports = [{"device": dev, "vid": "0403", "pid": "6001", "serial_number": "A1",
-              "description": "UART"}]
-    links = portlist.links(ports, (alias, dev, "", "COM3", os.path.join(d, "nope")))
-    assert links == {alias: dev}, links
-    out = _field(alias, ports, links=links)
-    options = _select(out, "serial_port")
-    assert _selected(options) == [alias] and f"{alias} → {dev}</option>" in options, options
-    assert "(not connected)" not in out
-    assert "(not connected)" in _field(alias, ports), "without links (an older peer): as before"
-    assert portlist.used(ports, {alias}) == {dev}, "In use: the alias's device"
-    m = MappingConfig.from_dict({"name": "m", "serial": {"port": alias}})
-    apply_usb_match(m, {"serial_usb_match_shown": "1", "serial_usb_match": "on"}, ports)
-    assert m.serial.match == {"vid": "0403", "pid": "6001", "serial_number": "A1"} \
-        and m.serial.port == alias
-    assert _peer_links({"links": {alias: dev, 1: "x", "y": None}}) == {alias: dev}
-    assert _peer_links({}) == {} and _peer_links({"links": ["x"]}) == {}
+    try:
+        dev = os.path.join(d, "ttyS0")
+        open(dev, "w").close()
+        alias = os.path.join(d, "serial0")
+        os.symlink(dev, alias)
+        ports = [{"device": dev, "vid": "0403", "pid": "6001", "serial_number": "A1",
+                  "description": "UART"}]
+        links = portlist.links(ports, (alias, dev, "", "COM3", os.path.join(d, "nope")))
+        assert links == {alias: dev}, links
+        out = _field(alias, ports, links=links)
+        options = _select(out, "serial_port")
+        assert _selected(options) == [alias] and f"{alias} → {dev}</option>" in options, options
+        assert "(not connected)" not in out
+        assert "(not connected)" in _field(alias, ports), "without links (an older peer): as before"
+        assert portlist.used(ports, {alias}) == {dev}, "In use: the alias's device"
+        m = MappingConfig.from_dict({"name": "m", "serial": {"port": alias}})
+        apply_usb_match(m, {"serial_usb_match_shown": "1", "serial_usb_match": "on"}, ports)
+        assert m.serial.match == {"vid": "0403", "pid": "6001", "serial_number": "A1"} \
+            and m.serial.port == alias
+        assert _peer_links({"links": {alias: dev, 1: "x", "y": None}}) == {alias: dev}
+        assert _peer_links({}) == {} and _peer_links({"links": ["x"]}) == {}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("links: a configured link to a listed port is shown as 'link → device', is in "
           "use and binds by USB identity; a peer's links are taken as given  OK")
 

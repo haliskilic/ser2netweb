@@ -62,52 +62,55 @@ def mapping(mid, name, port, **net):
 
 def test_store_backups():
     d = tempfile.mkdtemp(prefix="s2n_bk_")
-    store = ConfigStore(os.path.join(d, "config.json"))
-    cfg = AppConfig()
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        cfg = AppConfig()
 
-    def newest_is_current():
-        with open(store.path, encoding="utf-8") as fh:
-            return store.read_backup(store.backup_names()[0]) == fh.read()
+        def newest_is_current():
+            with open(store.path, encoding="utf-8") as fh:
+                return store.read_backup(store.backup_names()[0]) == fh.read()
 
-    store.save(cfg)
-    assert len(store.backup_names()) == 1 and newest_is_current(), \
-        "the first save keeps what it wrote"
-    cfg.session_timeout_s = 3600
-    store.save(cfg)
-    store.save(cfg)  # same content again: no new file
-    names = store.backup_names()
-    assert len(names) == 2 and newest_is_current(), names
-    assert json.loads(store.read_backup(names[1]))["session_timeout_s"] == 28800
-    for i in range(BACKUPS_KEPT + 5):
-        cfg.session_timeout_s = 600 + i
         store.save(cfg)
-    names = store.backup_names()
-    assert len(names) == BACKUPS_KEPT, len(names)
-    assert newest_is_current(), "the newest backup is what config.json holds"
-    before = json.loads(store.read_backup(names[1]))["session_timeout_s"]
-    assert before == 600 + BACKUPS_KEPT + 3, before  # the version before the last save
-    # config.json edited by hand (or by an older release): kept before it is replaced
-    with open(store.path, "r+", encoding="utf-8") as fh:
-        doc = json.load(fh)
-        doc["session_timeout_s"] = 7200
-        fh.seek(0)
-        fh.truncate()
-        json.dump(doc, fh)
-    cfg.session_timeout_s = 900
-    store.save(cfg)
-    names = store.backup_names()
-    assert json.loads(store.read_backup(names[1]))["session_timeout_s"] == 7200, names
-    assert newest_is_current()
-    for bad in ("../config.json", "config.json", "config-20260101T000000Z.json.x", ""):
-        try:
-            store.read_backup(bad)
-        except ConfigError:
-            pass
-        else:
-            raise AssertionError(f"read_backup accepted {bad!r}")
-    info = store.backups()[0]
-    assert info["mappings"] == 0 and info["users"] == 0 and len(info["time"]) == 19, info
-    assert info["current"] is True and store.backups()[1]["current"] is False
+        assert len(store.backup_names()) == 1 and newest_is_current(), \
+            "the first save keeps what it wrote"
+        cfg.session_timeout_s = 3600
+        store.save(cfg)
+        store.save(cfg)  # same content again: no new file
+        names = store.backup_names()
+        assert len(names) == 2 and newest_is_current(), names
+        assert json.loads(store.read_backup(names[1]))["session_timeout_s"] == 28800
+        for i in range(BACKUPS_KEPT + 5):
+            cfg.session_timeout_s = 600 + i
+            store.save(cfg)
+        names = store.backup_names()
+        assert len(names) == BACKUPS_KEPT, len(names)
+        assert newest_is_current(), "the newest backup is what config.json holds"
+        before = json.loads(store.read_backup(names[1]))["session_timeout_s"]
+        assert before == 600 + BACKUPS_KEPT + 3, before  # the version before the last save
+        # config.json edited by hand (or by an older release): kept before it is replaced
+        with open(store.path, "r+", encoding="utf-8") as fh:
+            doc = json.load(fh)
+            doc["session_timeout_s"] = 7200
+            fh.seek(0)
+            fh.truncate()
+            json.dump(doc, fh)
+        cfg.session_timeout_s = 900
+        store.save(cfg)
+        names = store.backup_names()
+        assert json.loads(store.read_backup(names[1]))["session_timeout_s"] == 7200, names
+        assert newest_is_current()
+        for bad in ("../config.json", "config.json", "config-20260101T000000Z.json.x", ""):
+            try:
+                store.read_backup(bad)
+            except ConfigError:
+                pass
+            else:
+                raise AssertionError(f"read_backup accepted {bad!r}")
+        info = store.backups()[0]
+        assert info["mappings"] == 0 and info["users"] == 0 and len(info["time"]) == 19, info
+        assert info["current"] is True and store.backups()[1]["current"] is False
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print(f"store: each save keeps what it wrote (and the file it replaces if not kept yet), "
           f"no duplicates, newest {BACKUPS_KEPT} kept  OK")
 
@@ -219,46 +222,49 @@ def test_backup_list_cache():
     again only when it is new or changed (its size or modification time); the cache
     follows the pruning and the list stays what it was."""
     d = tempfile.mkdtemp(prefix="s2n_bkc_")
-    store = ConfigStore(os.path.join(d, "config.json"))
-    cfg = AppConfig()
-    for i in range(BACKUPS_KEPT + 1):
-        cfg.session_timeout_s = 600 + i
-        store.save(cfg)
-    parsed = []
-    real = config_module._backup_summary
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        cfg = AppConfig()
+        for i in range(BACKUPS_KEPT + 1):
+            cfg.session_timeout_s = 600 + i
+            store.save(cfg)
+        parsed = []
+        real = config_module._backup_summary
 
-    def counting(path):
-        parsed.append(os.path.basename(path))
-        return real(path)
+        def counting(path):
+            parsed.append(os.path.basename(path))
+            return real(path)
 
-    with mock.patch.object(config_module, "_backup_summary", counting):
-        first = store.backups()
-        assert len(parsed) == len(first) == BACKUPS_KEPT, (len(parsed), len(first))
-        parsed.clear()
-        again = store.backups()
-        assert parsed == [] and again == first, f"the second listing parsed {parsed}"
-        cfg.session_timeout_s = 3600
-        store.save(cfg)                      # one new backup, the oldest pruned
-        names = store.backup_names()
-        listed = store.backups()
-        assert parsed == [names[0]], parsed
-        assert [b["name"] for b in listed] == names and len(names) == BACKUPS_KEPT
-        assert set(store._backup_summaries) == set(names), "a pruned backup stays cached"
-        parsed.clear()
-        path = os.path.join(store.backup_dir, names[3])
-        with open(path, encoding="utf-8") as fh:
-            doc = json.load(fh)
-        doc["mappings"] = [mapping("bbbbbbbbbbb1", "X", 5001)]
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(doc, fh)
-        listed = store.backups()
-        assert parsed == [names[3]] and listed[3]["mappings"] == 1, (parsed, listed[3])
-        assert listed[3]["size"] == os.path.getsize(path)
-        parsed.clear()
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write('{"mappings": 5, "users": "x"}')   # not a configuration: no counts, no error
-        listed = store.backups()
-        assert listed[3]["mappings"] is None and listed[3]["users"] is None, listed[3]
+        with mock.patch.object(config_module, "_backup_summary", counting):
+            first = store.backups()
+            assert len(parsed) == len(first) == BACKUPS_KEPT, (len(parsed), len(first))
+            parsed.clear()
+            again = store.backups()
+            assert parsed == [] and again == first, f"the second listing parsed {parsed}"
+            cfg.session_timeout_s = 3600
+            store.save(cfg)                      # one new backup, the oldest pruned
+            names = store.backup_names()
+            listed = store.backups()
+            assert parsed == [names[0]], parsed
+            assert [b["name"] for b in listed] == names and len(names) == BACKUPS_KEPT
+            assert set(store._backup_summaries) == set(names), "a pruned backup stays cached"
+            parsed.clear()
+            path = os.path.join(store.backup_dir, names[3])
+            with open(path, encoding="utf-8") as fh:
+                doc = json.load(fh)
+            doc["mappings"] = [mapping("bbbbbbbbbbb1", "X", 5001)]
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(doc, fh)
+            listed = store.backups()
+            assert parsed == [names[3]] and listed[3]["mappings"] == 1, (parsed, listed[3])
+            assert listed[3]["size"] == os.path.getsize(path)
+            parsed.clear()
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write('{"mappings": 5, "users": "x"}')   # not a configuration: no counts, no error
+            listed = store.backups()
+            assert listed[3]["mappings"] is None and listed[3]["users"] is None, listed[3]
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("store: the backups list parses each file once, again only when it changed  OK")
 
 
