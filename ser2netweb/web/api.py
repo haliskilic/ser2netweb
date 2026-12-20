@@ -1363,9 +1363,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "bootloaders": {"type": "integer", "description": "(1.12.0) mappings of the body "
                             "with a bootloader — a board or a default environment in its "
                             "`bootenv` (only when the body speaks about bootloaders)"},
-            "bootloaders_left_out": {"type": "boolean", "description": "(1.12.0) the body's "
-                                     "bootloaders are left out: only an admin token imports "
-                                     "them (then a warning says so)"},
+            "bootloaders_left_out": {"type": "boolean", "description": "(1.12.0) the body "
+                                     "speaks about bootloaders, and they are left out: only "
+                                     "an admin token imports them (a warning says so when "
+                                     "the body has a board or a default environment for one "
+                                     "of its mappings; with none at all there is nothing "
+                                     "to say)"},
             "warnings": {"type": "array", "items": {"type": "string"}},
             "pools": {"type": "array", "items": {"$ref": "#/components/schemas/PortPool"},
                       "description": "the port pools a classic ser2net file's rotators "

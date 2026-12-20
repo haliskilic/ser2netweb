@@ -35,7 +35,11 @@ and REST tokens of both kinds. Checks:
     stored and the rest comes; a regular expression a board can't have makes the dry run
     and the preview say so and the import refused (nothing changes); the profile limit
     counts only the profiles an applied default names; a preview made by an admin and
-    applied after a demotion leaves the bootloaders and CAN buses out;
+    applied (or only looked at again) after a demotion leaves the bootloaders and CAN buses
+    out; only what the import writes is probed (a profile it keeps or that no applied
+    default names never refuses it), a plan changed under the lock is refused, the regex
+    worker down refuses it; a boards / mappings part that is no object wipes nothing; the
+    own export re-imported over a default an older release wrote changes nothing;
   * a replace import keeps a removed mapping's board until the removal is saved as default
     (then it is pruned, as a delete's); a board the file has that can't be read is left out
     with a warning, as are a bootenv that is no object and a default with a bad profile
@@ -56,6 +60,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
@@ -68,6 +73,8 @@ from ser2netweb.bootenv import board as boardmod
 from ser2netweb.bootenv import section as sect
 from ser2netweb.bootenv import transfer
 from ser2netweb.bootenv.profile import PROFILE_ONLY, PROFILES_MAX, REDACTED
+from ser2netweb.sequences.regexwork import RegexUnavailable
+from ser2netweb.web.routes import ops
 from ser2netweb.web.auth import hash_password, hash_token
 
 PW = "import-boot-pass-1"
@@ -699,6 +706,104 @@ def test_demoted_admin(doc: dict) -> None:
           "left out  OK")
 
 
+def test_rereview(doc: dict) -> None:
+    """What is probed is what is written; a part that is no object; a demoted admin's GET
+    of the preview; a stored default an older release wrote; the regex worker down."""
+    bad_lab = lab(params=[{"name": "ip", "kind": "ipv4", "pattern": "(unclosed"}])
+    # 1. a profile the import never writes can't refuse it: one of a stored name (kept) ...
+    kept_name = copy.deepcopy(doc)
+    kept_name["bootenv"]["profiles"]["lab"] = bad_lab
+    with App(node(bootenv={"profiles": {"lab": lab(), "cust": cust()}})) as a:
+        assert rest_import(a, ADMIN_T, kept_name, dry=True)["valid"] is True
+        answer = rest_import(a, ADMIN_T, kept_name)
+        assert answer["applied"] and a.state.config.bootenv["profiles"]["lab"] == lab() and \
+            a.state.config.bootenv["mappings"][A]["profile"] == "lab"
+    # ... and one no applied default names (a custom profile on a U-Boot board)
+    unused = copy.deepcopy(doc)
+    unused["bootenv"]["mappings"][A] = {"profile": "other", "values": {}}
+    unused["bootenv"]["profiles"]["other"] = {**cust(), "params": [
+        {"name": "q", "kind": "text", "pattern": "(unclosed"}]}
+    with App(node()) as a:
+        answer = rest_import(a, ADMIN_T, unused)
+        assert answer["applied"] and "other" not in a.state.config.bootenv["profiles"]
+        assert a.state.config.bootenv["boards"][A]["type"] == "uboot"
+    # ... while a profile it adds is tried (refused, nothing changed)
+    added = copy.deepcopy(doc)
+    added["bootenv"]["profiles"]["lab"] = bad_lab
+    with App(node()) as a:
+        answer = rest_import(a, ADMIN_T, added, dry=True)
+        assert answer["valid"] is False and answer["problem"].startswith(
+            "Bootloader profile “lab”:"), answer["problem"]
+    # the plan made under the lock writes something the probe didn't try: refused
+    with App(node()) as a, mock.patch.object(ops, "probe_bootloaders",
+                                             mock.AsyncMock(return_value=set())):
+        st, _h, text = a.call("POST", "/api/v1/import?mode=merge",
+                              raw_body=json.dumps(doc).encode(),
+                              headers={"Authorization": f"Bearer {ADMIN_T}",
+                                       "Content-Type": "application/json"})
+        assert st == 400 and "changed meanwhile: preview the import again" in text, text[:300]
+        assert a.state.config.mappings == [] and a.state.config.bootenv["boards"] == {}
+    # 2. a boards / mappings part that is no object: what it would say is unknown, nothing
+    # stored is wiped
+    here = boot_section()
+    for shape in ([1], "x", []):
+        for key in ("boards", "mappings"):
+            file = copy.deepcopy(doc)
+            file["bootenv"][key] = shape
+            with App(node([mapping(A, "alpha", 45501), mapping(B, "beta", 45502)],
+                          copy.deepcopy(here))) as a:
+                answer = rest_import(a, ADMIN_T, {**file, "mappings": file["mappings"][:2]})
+                assert any(f"bootenv.{key} is not a JSON object" in w
+                           for w in answer["warnings"]), (shape, key, answer["warnings"])
+                section = a.state.config.bootenv
+                if key == "boards":
+                    assert [r["bootloader"]["left_out"] for r in answer["rows"]] == \
+                        [["board"], ["board"]]
+                    assert section["boards"][A] == here["boards"][A] and \
+                        section["boards"][B] == here["boards"][B], (shape, key)
+                else:
+                    assert section["mappings"] == here["mappings"], (shape, key)
+    # 3. a demoted admin's GET of a pending preview: as an operator's
+    with App(node()) as a:
+        admin = session(a, "admin")
+        page, tok = preview(a, admin, json.dumps(doc).encode())
+        assert "from the file" in section_of(page)
+        next(u for u in a.state.config.users if u.username == "admin").role = "operator"
+        with mock.patch.object(ops, "probe_board",
+                               mock.AsyncMock(side_effect=AssertionError("probed"))):
+            st, _h, page = a.call("GET", f"/settings?import={tok}", headers={"Cookie": admin})
+        sec = section_of(page)
+        assert st == 200 and "The file’s bootloader settings are left out: only an admin " \
+               "can import them." in sec and "from the file" not in sec, sec[:1500]
+    # 4. the own export again, the stored default as an older release wrote it: unchanged
+    older = boot_section()
+    older["mappings"][A] = {"profile": "lab", "values": {"ip": "10.0.0.5"}, "ram_addr": "",
+                            "expect": {"serial#": "SN-A"}}
+    own = {"version": 1, "mappings": [mapping(A, "alpha", 45501)],
+           "bootenv": transfer.export_part(older, [A])}
+    plan = importer.parse_mappings_file(json.dumps(own).encode())
+    planned = transfer.plan(older, plan.bootloader, [A], {A})
+    assert planned.outcomes[0].changed is False and not planned.outcomes[0].changes, \
+        planned.outcomes[0].view()
+    # the regex worker can't be had: said, refused, nothing changed
+    from ser2netweb.bootenv import service
+    with App(node()) as a, mock.patch.object(service.REGEX_POOL, "probe", mock.AsyncMock(
+            side_effect=RegexUnavailable("no worker"))):
+        answer = rest_import(a, ADMIN_T, doc, dry=True)
+        assert answer["valid"] is False and "can't be checked now" in \
+            answer["problem"].replace("’", "'"), answer["problem"]
+        st, _h, text = a.call("POST", "/api/v1/import?mode=merge",
+                              raw_body=json.dumps(doc).encode(),
+                              headers={"Authorization": f"Bearer {ADMIN_T}",
+                                       "Content-Type": "application/json"})
+        assert st == 400 and a.state.config.mappings == [] and \
+            a.state.config.bootenv["boards"] == {}, (st, text[:200])
+    print("re-review: only what is written is probed (a kept or unused profile never "
+          "refuses), a plan changed under the lock is refused; a part that is no object "
+          "wipes nothing; a demoted admin's preview is an operator's; an older stored "
+          "default is no change; the regex worker down refuses  OK")
+
+
 # ------------------------------------------------------------------ older importers
 OLD_TAGS = ("v3.7.2", "v3.8.0")
 CHILD = r"""
@@ -793,6 +898,7 @@ def main() -> None:
     test_regex_refused(doc)
     test_profile_limit()
     test_demoted_admin(doc)
+    test_rereview(doc)
     test_older_importers(doc)
     print("\nPASS: the bootloader travels with its mapping through export and import")
 

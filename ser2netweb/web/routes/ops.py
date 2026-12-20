@@ -428,11 +428,11 @@ async def import_preview(state: AppState, plan: importer.ImportPlan,
                                                classic=plan.classic, absent=plan.absent,
                                                resolved=resolved)
     # (each mapping's bootloader after the import, by the id it gets: 3.9.0)
-    importer.bootloader_rows(rows, importer.bootloader_plan(state.config.bootenv, plan,
-                                                            resolved, current))
+    planned = importer.bootloader_plan(state.config.bootenv, plan, resolved, current)
+    importer.bootloader_rows(rows, planned)
     rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
     try:
-        await probe_bootloaders(plan)
+        await probe_bootloaders(plan, planned)
     except ConfigError as e:
         return rows, str(e)
     buses, touched_buses = importer.apply_can_import(state.config.can_buses, plan.can_buses,
@@ -474,17 +474,26 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
     bootenv/transfer.py) are written in the same save, by the ids the mappings get; their
     regular expressions are tried first. Raises ConfigError when the result can't be kept,
     and nothing has changed then. Shared by the import form and the REST API."""
-    await probe_bootloaders(plan)
+    # the regular expressions of what it would write now, tried before the lock (the
+    # regex worker); the plan made under the lock may write nothing else
+    resolved: list[str] = []
+    importer.apply_import(state.config.mappings, plan.mappings, mode, classic=plan.classic,
+                          absent=plan.absent, resolved=resolved)
+    probed = await probe_bootloaders(plan, importer.bootloader_plan(
+        state.config.bootenv, plan, resolved, state.config.mappings))
     async with state.edit_config() as edit:
         before = {m.id for m in state.config.mappings}
         rows = importer.plan_rows(state.config.mappings, plan.mappings, mode,
                                   classic=plan.classic, absent=plan.absent)
-        resolved: list[str] = []
+        resolved = []
         new_maps, touched = importer.apply_import(state.config.mappings, plan.mappings, mode,
                                                   classic=plan.classic, absent=plan.absent,
                                                   resolved=resolved)
         planned = importer.bootloader_plan(state.config.bootenv, plan, resolved,
                                            state.config.mappings)
+        if not _probe_keys(planned) <= probed:
+            raise ConfigError(_("The bootloader settings changed meanwhile: preview the "
+                                "import again."))
         importer.bootloader_rows(rows, planned)
         rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
         buses, touched_buses = importer.apply_can_import(state.config.can_buses,
@@ -522,27 +531,35 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
     return rows, new_maps, edit
 
 
-async def probe_bootloaders(plan: importer.ImportPlan) -> None:
-    """The regular expressions of the boards and profiles an admin's import brings, tried
-    in the regex worker as an edit's are (bootenv.service.probe_board / probe_profile).
+def _probe_keys(planned: transfer.Plan) -> set[str]:
+    """What of a plan probe_bootloaders tries: the regular expressions of each board it
+    writes, each profile it adds."""
+    keys = {json.dumps(["board", out.board["options"]["autoboot"].get("regex") or "",
+                        out.board["custom"].get("read_regex") or ""])
+            for out in planned.outcomes if out.board is not None}
+    return keys | {json.dumps(["profile", item], sort_keys=True, default=str)
+                   for item in planned.profiles_added.values()}
+
+
+async def probe_bootloaders(plan: importer.ImportPlan, planned: transfer.Plan) -> set[str]:
+    """The regular expressions of what an admin's import writes (`planned`:
+    importer.bootloader_plan): the boards and the profiles it adds — not a profile it
+    keeps, nor one no applied default names —, tried in the regex worker as an edit's are
+    (bootenv.service.probe_board / probe_profile). Returns what was tried (_probe_keys).
     Raises ConfigError (nothing changed)."""
-    part = plan.bootloader
-    if part is None or plan.bootloader_left_out:
-        return
-    for i, entry in enumerate(part.entries):
-        if entry is not None and entry.board is not None:
+    for i, out in enumerate(planned.outcomes):
+        if out.board is not None:
             try:
-                await probe_board(entry.board, "bootloader")
+                await probe_board(out.board, "bootloader")
             except SequenceError as e:
                 raise ConfigError(_("Mapping #{0} ({1}): {2}").format(
                     i + 1, plan.mappings[i].name, e)) from None
-    for name, item in part.profiles.items():
-        if item is not None:
-            try:
-                await probe_profile(item)
-            except SequenceError as e:
-                raise ConfigError(_("Bootloader profile “{0}”: {1}").format(name, e)) \
-                    from None
+    for name, item in planned.profiles_added.items():
+        try:
+            await probe_profile(item)
+        except SequenceError as e:
+            raise ConfigError(_("Bootloader profile “{0}”: {1}").format(name, e)) from None
+    return _probe_keys(planned)
 
 
 def import_conflict(config: AppConfig, mappings: list[MappingConfig],

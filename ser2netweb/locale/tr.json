@@ -4901,5 +4901,7 @@
   "The file’s default environment “{0}” can’t be used here ({1}); it keeps the one it has.": "Dosyadaki varsayılan ortam “{0}” burada kullanılamıyor ({1}); eşleme kendi varsayılan ortamını korur.",
   "and {0} more": "ve {0} tane daha",
   "profile “{0}” is not added: at most {1} profiles can be kept": "“{0}” profili eklenmedi: en çok {1} profil tutulabilir",
-  "the file says nothing about it": "dosya bundan söz etmiyor"
+  "the file says nothing about it": "dosya bundan söz etmiyor",
+  "The file’s bootloader settings can’t be read ({0} is not a JSON object), so that part is left out: the mappings keep theirs.": "Dosyadaki önyükleyici ayarları okunamıyor ({0} bir JSON nesnesi değil), bu yüzden o bölüm alınmadı: eşlemeler kendi ayarlarını korur.",
+  "The bootloader settings changed meanwhile: preview the import again.": "Önyükleyici ayarları bu arada değişti: içe aktarmayı yeniden önizle."
 }
