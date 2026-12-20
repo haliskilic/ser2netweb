@@ -1809,10 +1809,13 @@ restart runs):
   for a mapping that was only live then (added and not saved as default yet) shows under
   that mapping, by its name now. The settings section **Bootloader profiles** (`bootenv`)
   keeps the profiles and the reset queue (admins). A version written before 3.8.0 is read
-  with the board settings the 3.8.0 upgrade made of it (from its profiles' settings, and
-  U-Boot where the mapping's bootloader had been used before the upgrade — the time of the
-  oldest version written by 3.8.0 or later; a snapshot pulled or a job run after it does
-  not count), so the upgrade shows no board as added and a restore from it brings those.
+  with the board settings the 3.8.0 upgrade made of it: from its profiles' settings, and
+  U-Boot where the mapping's bootloader had been used — as the upgrade's own start-up save
+  says (the first version after it written by 3.8.0 or later; after a downgrade and
+  another upgrade, that upgrade's), not by snapshots or jobs, which are pruned or come
+  later; only when that version is gone (deleted by hand) by what the bootloader left in
+  the data folder, as 3.8.0 reads it. So the upgrade shows no board as added and a
+  restore from it brings those.
 - **Restore one mapping or CAN bus:** *Restore as it was* puts it back as the version on the
   left has it. It is an edit like any other: **live** (*Save as default* keeps it after a
   restart), checked as an edit is (ser2netweb's own ports, a serial port another enabled
