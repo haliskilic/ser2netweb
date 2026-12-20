@@ -20,8 +20,10 @@ prompt, where it is an empty user name — and no Ctrl-C at first contact (it wo
 command that runs quietly). Ctrl-C is sent only where nothing can be running: at a hush
 continuation prompt ("> ": an open quote someone left; it is never taken for the prompt),
 and after this job's own line was cut off (resync: a stop, before the rollback types
-anything). The last line the board printed is its prompt (learnt; the profile may name
-it). A board that runs Linux when its bootloader is wanted is reset by the profile's way —
+anything). The last line the board printed is its prompt (learnt; the mapping's board
+settings may name it: board.py — `options` here are those, with the profile-only ones of
+the profile applied). A board that runs Linux when its bootloader is wanted is reset by
+the board settings' way —
 its reset command at the prompt, a DTR or RTS pulse (polarity and length), a webhook (a
 power switch: one request or power off and on, through the reset queue per PDU —
 service.py and resetq.py send it) — when the job may reset it (service.py decides); a board that does not
@@ -450,8 +452,8 @@ class Console:
             # Ctrl-C only and drops every other key): never reset it on a guess
             if not self.can_reset() or not silent_reset:
                 why = silent_why if self.can_reset() else (
-                    "the profile has no reset, so a board that does not answer can't be "
-                    "brought to its bootloader")
+                    "the mapping's bootloader settings have no reset, so a board that does "
+                    "not answer can't be brought to its bootloader")
                 raise StepFailed("no_answer", "the board does not answer (Ctrl-U and a blank "
                                               "line got no prompt): it may be booting or "
                                               "running a command — a flash write, for "
@@ -487,13 +489,14 @@ class Console:
                       "storage could not be read): its stored environment was not loaded")
 
     async def reset_board(self) -> None:
-        """Reset the board the profile's way: its reset command, a DTR/RTS pulse or a
-        webhook — never without one (the default "none": an admin sets it)."""
+        """Reset the board the way its settings say: its reset command, a DTR/RTS pulse or
+        a webhook — never without one (the default "none": an admin sets it)."""
         r = self.o.get("reset") or {}
         how = r.get("method", "none")
-        if how == "none":   # (no reset unless an admin set one in the profile)
-            raise StepFailed("reset", "the profile has no reset: an admin sets one (the "
-                                      "board's reset command, a DTR/RTS pulse or a webhook)")
+        if how == "none":   # (no reset unless an admin set one in the board settings)
+            raise StepFailed("reset", "the mapping's bootloader settings have no reset: an "
+                                      "admin sets one (the board's reset command, a DTR/RTS "
+                                      "pulse or a webhook)")
         self.s.wait_mark = self.s.inbox.end   # (the autoboot text that comes after it)
         if how == "command":
             command = r.get("command") or "reset"
@@ -579,14 +582,14 @@ class Console:
             if e.reason != "timeout":
                 raise
             raise StepFailed("autoboot", "no autoboot text came after the reset (bootdelay 0, "
-                                         "or another text: see the profile's autoboot "
-                                         "pattern)") from None
+                                         "or another text: see the autoboot pattern of the "
+                                         "mapping's bootloader settings)") from None
         key = a.get("key") or "space"
         if key == "text":
             stop = self.cred.get("stop_string", "")
             if not stop:
-                raise StepFailed("autoboot", "the profile stops autoboot with a text, but "
-                                             "has none")
+                raise StepFailed("autoboot", "the mapping's bootloader settings stop autoboot "
+                                             "with a text, but have none")
             await self.s.send(stop.encode(self.encoding), secret=True)
         else:
             for _ in range(3):
@@ -912,7 +915,7 @@ class Console:
         on the way). save_mark and save_nonce stay for save_after_stop."""
         if self.custom is not None:
             if not self.custom.get("save"):
-                return False, "the profile has no save template", "ok"
+                return False, "the mapping's bootloader settings have no save template", "ok"
             out = await self.cmd(self.custom["save"], timeout=SAVE_TIMEOUT_S)
             return True, out, "ok"
         if probe.commands and not probe.has("saveenv"):

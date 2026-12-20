@@ -58,6 +58,7 @@ from .engine.supervisor import Supervisor
 from .logtext import one_line
 from .notify import Notifier
 from .syslog_out import SyslogForwarder
+from .bootenv import board as bootenv_board
 from .bootenv import section as bootenv_section
 from .bootenv.service import BootEnv
 from .sequences import library as console_library
@@ -1506,12 +1507,17 @@ class AppState:
         off the event loop. validate, backup and the result: ConfigStore.save, which also
         notes what is still accepted while broken (AppConfig.tolerated), here for the live
         configuration as well. Who writes it (changes.current_author: the request's account
-        and way, else ser2netweb itself) is noted with its backup. Raises ConfigError
-        (validate), OSError."""
+        and way, else ser2netweb itself) is noted with its backup. The bootloader settings
+        a load moved to the mappings and no save persisted yet (config.bootenv_migrated: a
+        start-up whose save failed, a reload, a restore) are audited by the save that
+        persists them. Raises ConfigError (validate), OSError."""
         disk = self.disk_config()
         kept = await asyncio.to_thread(self.store.save, disk, validate=validate, backup=backup,
                                        author=changes.current_author())
         self.config.tolerated = disk.tolerated
+        if self.config.bootenv_migrated:
+            counts, self.config.bootenv_migrated = self.config.bootenv_migrated, {}
+            self.audit("local", "bootenv_board_migrated", bootenv_board.audit_text(counts))
         return kept
 
     async def asave(self, *, backup: bool = True) -> bool:
@@ -1570,7 +1576,7 @@ class AppState:
                     {m.id for m in self.saved.mappings}
                 console_library.prune(self.config.console_library, mapping_ids,
                                       {u.username for u in self.config.users})
-                # (and a gone mapping's default bootloader environment)
+                # (and a gone mapping's default bootloader environment and board)
                 bootenv_section.prune(self.config.bootenv, mapping_ids)
             except BaseException:
                 undo()

@@ -3421,21 +3421,32 @@ olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir deği
 merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
 "reset": true | false, "reset_first": true, "ack_unsaved": true, "new_board": true
 (yöneticiler), "force": true, "ram_addr", "expect": {"serial#": ...}}`; bir sıfırlama
-profilde ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra `ack_unsaved`
-olmadan yapılmaz), bir metin —
+eşlemenin kart ayarlarında ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra
+`ack_unsaved` olmadan yapılmaz), bir metin —
 `file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
-ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda bağlantı ayarları
-kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
+ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda yalnızca profile ait
+seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
 eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
-yanıtlanmamış güç açma isteği); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
+yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootloader`
+(3.8.0, özellik `bootloader-board`) eşlemenin kartı — önyükleyicisinin türü (`type`: `none`,
+`uboot` ya da `custom`) ve üzerindeki her işin kullandığı bağlantı ayarları: `options`
+(komut istemi, duraklamalar, `autoboot`, `reset`, `linux`, …), `custom` şablonları ve
+`credentials` (REDACTED; REDACTED göndermek korur, `""` siler); `PUT` bir yöneticinin, verilmeyen
+bir anahtar varsayılanını alır. Türü `none` olan bir eşlemedeki her iş 409 `no_bootloader`
+alır; kartın türünden başka türde bir profil 400 (yol `profile`). `GET /bootenv/rows` her eşlemenin `{"type", "status",
+"dirty"}` bilgisini bir kerede verir (`status`: `same` ya da `differs` — en yeni anlık
+görüntünün varsayılan ortamla karşılaştırması —, `unread`, `no_default`, `problem`, türü
+`none` olana `""`); `GET /bootenv/mappings` ve `/bootenv/defaults` eşleme başına
+`"bootloader": {"type", "status"}` içerir; bir profilin `legacy_board` alanı onun 3.7'nin kart
+ayarlarını hâlâ taşıdığını söyler (saklanır, kullanılmaz); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
 (`{"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}`; `PUT` bir yöneticinin; `GET`
 saklanan güç açma isteklerini — PDU'nun adresi yalnızca yöneticilere —,
 `power_store_unreadable` alanını ve yöneticiler için hedef başına süren istekleri de verir);
 `POST` / `DELETE /mappings/<id>/bootenv/power-on` (bir yönetici; silinmiş bir eşlemenin
 kimliği de) saklanan bir güç açma isteğini hemen yeniden gönderir (sabitlenmiş istek;
-`{"use_current": true}`: onun yerine profilin şimdiki isteği) ya da kartın gücünü
+`{"use_current": true}`: onun yerine kart ayarlarının şimdiki isteği) ya da kartın gücünü
 denetledikten sonra iptal eder (`?token=` gösterildiği gibi) — sıfırlamanın kendi işi onu
 hâlâ gönderirken 409; `DELETE /bootenv/power-on/unreadable` (bir yönetici) ayrıştırılamayan
 güç açma kaydını onaylar; `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart

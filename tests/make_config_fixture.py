@@ -234,6 +234,55 @@ def _features_3_5_0(d: dict) -> None:
          "tls_sha256": "ab" * 32, "plain_http_trusted": False, "may_install": False}]}
 
 
+def _features_3_7_2(d: dict) -> None:
+    """What 3.6.0 to 3.7.2 added to config.json, as the release's own REST calls store it:
+    the bootloader environment (#201, #221) — a U-Boot profile whose board settings (a
+    two-step webhook reset with its URLs and a header line, a keyed autoboot stop, a
+    prompt, pacing, a Linux login) are 3.7's profile fields, a custom one (another
+    bootloader's templates), two mappings' default environments on them and the reset
+    queue —, the traffic history's default size and Syslog forwarding. tests/config/
+    test_upgrade_from_3_7.py adds the data folder (one more mapping's snapshots: a pull
+    with the built-in settings)."""
+    from ser2netweb.bootenv import section
+    from ser2netweb.bootenv.profile import parse_profile
+    pdu = "https://pdu.example.invalid/outlets/{outlet}"
+    lab, _w = parse_profile({
+        "type": "uboot", "description": "lab boards (made by 3.7.2)",
+        "vars": {"bootdelay": "3", "ipaddr": "{ip}", "serverip": "10.0.0.1"},
+        "params": [{"name": "ip", "kind": "ipv4"}, {"name": "outlet", "default": "1"}],
+        "options": {"prompt": "=> ", "char_delay_ms": 2, "line_delay_ms": 20,
+                    "timeout_s": 15, "reboot_verify": True, "method": "auto",
+                    "autoboot": {"key": "text", "timeout_s": 20},
+                    "reset": {"method": "webhook", "webhook_mode": "two_step", "off_s": 3,
+                              "off_body": '{"outlet": "{outlet}", "state": "off"}',
+                              "on_body": '{"outlet": "{outlet}", "state": "on"}'},
+                    "linux": {"user": "admin", "sudo": True}},
+        "credentials": {"stop_string": "dummy-stop-3.7.2",
+                        "login_password": "dummy-login-3.7.2",
+                        "webhook_off_url": pdu + "/off", "webhook_on_url": pdu + "/on",
+                        "webhook_header": "Authorization: Bearer dummy-pdu-token-3.7.2"}})
+    dev, _w = parse_profile({
+        "type": "custom", "description": "a device CLI",
+        "vars": {"mode": "auto"},
+        "custom": {"set": "config set {name} {value}", "delete": "config unset {name}",
+                   "save": "config save", "read": "config show", "quote": "double",
+                   "errors": ["ERR"]},
+        "options": {"prompt": "dev> ", "timeout_s": 20}})
+    bootenv = {"profiles": {"lab-uboot": lab, "dev-cli": dev}, "mappings": {}}
+    by_name = {m["name"]: m["id"] for m in d["mappings"]}
+    bootenv["mappings"][by_name["PLC-1 raw"]] = section.parse_default(
+        {"profile": "lab-uboot", "values": {"ip": "10.0.0.31", "outlet": "4"},
+         "expect": {"serial#": "LAB-0001"}}, bootenv)
+    bootenv["mappings"][by_name["Serial bridge"]] = section.parse_default(
+        {"profile": "dev-cli", "mode": "exact"}, bootenv)
+    bootenv["reset_queue"] = section.parse_reset_queue({"in_flight": 2, "gap_s": 0.5,
+                                                        "wait_max_s": 120})
+    d["bootenv"] = bootenv
+    d["history"] = {"default_mb": 250}
+    d["syslog"] = {"enabled": True, "host": "logs.example.invalid", "port": 1514,
+                   "transport": "tcp", "facility": "local3"}
+
+
 # version -> (the fixture it builds on, what the release added, an account made by it)
 FEATURES = {
     "2.8.0": ("2.7.1", _features_2_8_0, ("op28", "operator", "new-in-2.8.0-pass-1")),
@@ -241,6 +290,7 @@ FEATURES = {
     "3.3.1": ("3.2.0", _features_3_3_1, ("upd33", "admin", "new-in-3.3.1-pass-1")),
     "3.4.0": ("3.3.1", _features_3_4_0, ("live34", "operator", "new-in-3.4.0-pass-1")),
     "3.5.0": ("3.4.0", _features_3_5_0, ("ring35", "admin", "new-in-3.5.0-pass-1")),
+    "3.7.2": ("3.5.0", _features_3_7_2, ("boot37", "admin", "new-in-3.7.2-pass-1")),
 }
 
 

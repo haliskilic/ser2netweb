@@ -40,7 +40,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._uboot_sim import UBootSim
-from tests.bootenv.test_bootenv_sim import FAST, WHO, Hook, Rig
+from tests.bootenv.test_bootenv_sim import WHO, Hook, Rig
 
 from ser2netweb.bootenv.service import Source, Target
 from ser2netweb.sequences.jobs import Who
@@ -85,7 +85,8 @@ def test_second_review():
         # (stop_all cancels what did not end in time) leaves it; after a restart no job
         # saves until the board is reset
         r.add_profile("slow", {"vars": {f"v{i}": "x" for i in range(10)},
-                               "options": {**FAST, "method": "B", "line_delay_ms": 300}})
+                               "options": {"method": "B"}})
+        r.board("n1", options={"line_delay_ms": 300})
         job = r.apply("n1", "slow", reset=False)
 
         async def lines(n):
@@ -113,8 +114,8 @@ def test_second_review():
         assert "reset the board first" in res["detail"], res
         assert "y" not in sims["n1"].stored and not any(k.startswith("v")
                                                         for k in sims["n1"].stored)
-        r.add_profile("rf", {"vars": {"z": "1"}, "options": {**FAST, "reset": {
-            "method": "command"}, "autoboot": {"timeout_s": 10}}})
+        r.add_profile("rf", {"vars": {"z": "1"}})
+        r.board("n1", options={"reset": {"method": "command"}, "autoboot": {"timeout_s": 10}})
         out = r.ok(r.apply("n1", "rf", reset=True, reset_first=True), 90)
         assert out["persistent"] and not bootenv.dirty_of("n1")
         assert sims["n1"].stored.get("z") == "1" and not any(
@@ -131,7 +132,7 @@ def test_second_review():
             out = r.ok(r.start(bootenv.start_var, mid, op, "cnt"))
             assert out["value"] == "x" and sims[mid].env["cnt"] == "x", (mid, sims[mid].env)
         # ---- N3: other media's and versions' saveenv answers: stored once
-        r.add_profile("p4", {"vars": {"bootdelay": "4"}, "options": FAST})
+        r.add_profile("p4", {"vars": {"bootdelay": "4"}})
         for mid in OLD_SAVES:
             out = r.ok(r.apply(mid, "p4"))
             assert out["persistent"] and sims[mid].saves == 1, (mid, out)
@@ -149,13 +150,12 @@ def test_second_review():
                 (value, sims["bs"].stored.get("q"))
             out = r.ok(r.start(bootenv.start_var, "bs", op, "q"))
             assert out["value"] == value, out
-        r.add_profile("bsb", {"vars": {"q2": "a\\b"}, "options": {**FAST, "method": "B"}})
+        r.add_profile("bsb", {"vars": {"q2": "a\\b"}, "options": {"method": "B"}})
         res = r.failed(r.apply("bs", "bsb"), "precheck")
         assert "backslash" in res["detail"] and "q2" not in sims["bs"].env, res
         # ---- N8: saveenv stored it, the check after a reset failed: said so
-        r.add_profile("rv0", {"vars": {"bootdelay": "0"}, "options": {
-            **FAST, "reboot_verify": True, "reset": {"method": "command"},
-            "autoboot": {"timeout_s": 3}}})
+        r.add_profile("rv0", {"vars": {"bootdelay": "0"}, "options": {"reboot_verify": True}})
+        r.board("rv", options={"reset": {"method": "command"}, "autoboot": {"timeout_s": 3}})
         st = r.finish(r.apply("rv", "rv0", reset=True), 90)
         b = st["result"]["bootenv"]
         assert st["state"] == "failed" and sims["rv"].stored["bootdelay"] == "0", st["result"]
@@ -167,8 +167,8 @@ def test_second_review():
         assert sims["cut"].saves == 0
         # ---- N9: a web console that types to the board: no reset (unless asked for)
         sims["w"].state = "kernel"
-        r.add_profile("rw", {"vars": {"x": "1"}, "options": {**FAST, "reset": {
-            "method": "command"}}})
+        r.add_profile("rw", {"vars": {"x": "1"}})
+        r.board("w", options={"reset": {"method": "command"}})
         r.state.sequences.writers = lambda mid: {"writers": [{"kind": "console",
                                                               "label": "op's web console"}]}
         try:
@@ -179,8 +179,7 @@ def test_second_review():
         finally:
             del r.state.sequences.writers
         # ---- N11: a bulk by serial# does not wait for a job that ended before it began
-        r.add_profile("ser2", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip"}],
-                               "options": FAST})
+        r.add_profile("ser2", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip"}]})
 
         async def bulk():
             group = await bootenv.start_bulk(
@@ -219,14 +218,13 @@ def test_second_review():
             Hook.on_hit = lambda: loop.call_soon_threadsafe(sims["w"].power_on)
             url = f"http://127.0.0.1:{server.server_port}/outlet/{{outlet}}"
             r.add_profile("hook", {"vars": {"k": "{outlet}"},
-                                   "params": [{"name": "outlet"}],
-                                   "options": {**FAST, "reset": {
-                                       "method": "webhook",
-                                       "webhook_body": '{"outlet": "{outlet}"}'},
-                                       "autoboot": {"timeout_s": 10}},
-                                   "credentials": {"webhook_url": url}})
-            r.state.config.bootenv.setdefault("mappings", {})["w"] = {
-                "profile": "hook", "values": {"outlet": "3"}, "mode": "merge"}
+                                   "params": [{"name": "outlet"}]})
+            r.board("w", options={"reset": {"method": "webhook",
+                                            "webhook_body": '{"outlet": "{outlet}"}'},
+                                  "autoboot": {"timeout_s": 10}},
+                    credentials={"webhook_url": url})
+            r.state.config.bootenv["mappings"]["w"] = dict(
+                profile="hook", values={"outlet": "3"}, mode="merge")
             sims["w"].state = "kernel"
             r.ok(r.start(bootenv.start_apply, "w", op, Source("profile", "hook"),
                          values={"outlet": '4", "outlet": "all'}, reset=True), 60)
@@ -309,8 +307,10 @@ def test_third_review():
     op = Who("op", "operator", "op", "127.0.0.1")
     with Rig(sims) as r:
         bootenv = r.state.bootenv
-        r.add_profile("p4", {"vars": {"bootdelay": "4"}, "options": FAST})
-        reset = {**FAST, "reset": {"method": "command"}}
+        r.add_profile("p4", {"vars": {"bootdelay": "4"}})
+        reset = {"reset": {"method": "command"}}   # (board settings: Rig.board)
+        for mid in ("busy", "ma", "mb", "crc", "dmg"):
+            r.board(mid, options=reset)
         # ---- T1: a save counts only when its return code said so (hush: the nonce);
         # quiet failures (no MMC card, a FAT device, 2019's empty answer) are failures,
         # never "stored" from a RAM read-back; the mark stays
@@ -336,7 +336,7 @@ def test_third_review():
         assert sims["sf"].stored["serial#"] == "S5" and bootenv.dirty_of("sf"), b
         assert sum(c.startswith("saveenv") for c in sims["sf"].commands_run) == 1
         # ---- T2: a board that runs someone's silent command is never reset on a guess
-        r.add_profile("rc", {"vars": {"x": "1"}, "options": reset})
+        r.add_profile("rc", {"vars": {"x": "1"}})
         boots = sims["busy"].boots
         Term(r, "busy").send(b"sleep 6\r")
         res = r.failed(r.apply("busy", "rc"), "no_answer")
@@ -354,7 +354,8 @@ def test_third_review():
         # ... and a stop in the middle of a line: the rollback resyncs first (Ctrl-C), then
         # resets; nothing of the half line runs
         r.add_profile("chars", {"vars": {f"v{i}": f"value-{i}" for i in range(6)},
-                                "options": {**reset, "method": "B", "char_delay_ms": 40}})
+                                "options": {"method": "B"}})
+        r.board("mid", options={**reset, "char_delay_ms": 40})
         job = r.apply("mid", "chars", reset=True)
 
         async def mid_line():
@@ -388,7 +389,7 @@ def test_third_review():
         src = inspect.getsource(AppState.stop_engine)
         assert src.index("bootenv.wait_stop_first") < src.index("sequences.stop_all"), src
         # ---- T6: the mark is the board's: the boards' adapters come back swapped
-        r.add_profile("half", {"vars": {"bootcmd": "HALF"}, "options": reset})
+        r.add_profile("half", {"vars": {"bootcmd": "HALF"}})
         r.ok(r.apply("ma", "half", save=False))
         assert bootenv.dirty_of("ma")["identity"]["serial#"] == "A1"
         pa, pb = r.ptys["ma"].path, r.ptys["mb"].path
@@ -407,7 +408,7 @@ def test_third_review():
         assert any("for another board" in w for w in out["warnings"]), out
         assert sims["mb"].stored["y"] == "1" and sims["ma"].stored.get("bootcmd") != "HALF"
         res = r.failed(r.start(bootenv.start_var, "mb", op, "y", "1", op="set"), "precheck")
-        r.add_profile("p4r", {"vars": {"bootdelay": "4"}, "options": reset})
+        r.add_profile("p4r", {"vars": {"bootdelay": "4"}})
         out = r.ok(r.apply("mb", "p4r", reset=True, reset_first=True), 60)   # (board A reset)
         assert sims["ma"].stored["bootdelay"] == "4" and "bootcmd" not in sims["ma"].stored
         assert not bootenv.concerns("mb", {"serial#": "A1"}), bootenv._dirty
@@ -415,7 +416,7 @@ def test_third_review():
         # exact, warned about by factory; a printenv without -a is said
         out = r.ok(r.start(bootenv.start_pull, "dot", op))
         assert out["vars"].get(".flags") == "ipaddr:i" and ".flags" in out["unsafe"], out
-        r.add_profile("ex", {"vars": {"bootdelay": "3"}, "options": FAST})
+        r.add_profile("ex", {"vars": {"bootdelay": "3"}})
         out = r.ok(r.apply("dot", "ex", mode="exact"))
         assert sims["dot"].stored.get(".flags") == "ipaddr:i" and \
             "s2n_vis" not in sims["dot"].stored, sims["dot"].stored
@@ -431,8 +432,7 @@ def test_third_review():
         out = r.ok(r.apply("crc", "p4", force=True))
         assert sims["crc"].stored["bootdelay"] == "4" and not bootenv.dirty_of("crc"), out
         # ... and a reboot verify that finds it: never "stored"
-        r.add_profile("rv", {"vars": {"bootdelay": "5"}, "options": {**reset,
-                                                                     "reboot_verify": True}})
+        r.add_profile("rv", {"vars": {"bootdelay": "5"}, "options": {"reboot_verify": True}})
         res = r.failed(r.apply("dmg", "rv", reset=True), "verify")
         b = res["bootenv"]
         assert b["storage"] == "not loaded" and "default environment" in b["note"], b

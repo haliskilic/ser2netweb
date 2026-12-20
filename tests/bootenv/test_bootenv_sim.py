@@ -29,6 +29,9 @@ port, the simulator plays the board on its other end (POSIX; skipped on Windows)
     board that keeps printing is left alone, and none is reset while a network client is
     connected; two boards with one serial# both stop; a webhook's redirect is not followed;
   (the second and third reviews' groups: tests/test_bootenv_sim2.py)
+Each mapping is a U-Boot board with short timeouts (3.8.0: a mapping's board settings —
+reset, autoboot stop, prompt, pacing, Linux login, secrets, templates — are set on it,
+Rig.board; the profiles hold what is written and its profile-only options).
 
 Run: python3 tests/test_bootenv_sim.py
 """
@@ -43,11 +46,13 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
+from tests._bootenv_boards import boards, set_board
 from tests._uboot_sim import PtySim, UBootSim
 
 from ser2netweb.bootenv import profile as prof
 from ser2netweb.bootenv.service import Source, Target, parse_rows_csv
 from ser2netweb.sequences.jobs import Who
+from ser2netweb.sequences.model import SequenceError
 
 WHO = Who("tester", "admin", "tester", "127.0.0.1")
 FAST = {"timeout_s": 5, "autoboot": {"timeout_s": 10}}
@@ -76,7 +81,8 @@ class Rig:
         for sim in sims.values():
             sim.state = "prompt"
         cfg = {"mappings": [mapping(mid, p.path) for mid, p in self.ptys.items()],
-               "bootenv": {"profiles": profiles or {}}}
+               "bootenv": {"profiles": profiles or {},
+                           "boards": boards(self.ptys, options=FAST)}}
         self.app = App(cfg)
         self.app.loop.close()
         self.app.loop = self.loop
@@ -134,6 +140,10 @@ class Rig:
         item, _w = prof.parse_profile(raw)
         self.state.config.bootenv["profiles"][name] = item
 
+    def board(self, mid, kind="uboot", options=None, **kw):
+        """The mapping's board settings (FAST and `options` on top), as an admin sets them."""
+        return set_board(self.state, mid, kind, options={**FAST, **(options or {})}, **kw)
+
     def start(self, fn, *args, **kw):
         """Start a job (on the loop, as a request does)."""
         async def go():
@@ -149,7 +159,7 @@ class Rig:
 
 BASE = {"vars": {"bootdelay": "5", "ipaddr": "{ip}", "bootcmd": "run a; bootm ${loadaddr}",
                  "serverip": ""},
-        "params": [{"name": "ip", "kind": "ipv4"}], "options": FAST}
+        "params": [{"name": "ip", "kind": "ipv4"}]}
 
 
 def test_pull_and_merge():
@@ -209,7 +219,7 @@ def test_pull_and_merge():
         out = r.ok(r.apply("e", "base", values={"ip": "10.0.0.24"}))
         assert out["probe"]["parser"] == "simple" and out["method"] == "B"
         assert sims["e"].stored["bootcmd"] == "run a; bootm ${loadaddr}", sims["e"].stored
-        r.add_profile("spaces", {"vars": {"x": "a  b"}, "options": FAST})
+        r.add_profile("spaces", {"vars": {"x": "a  b"}})
         res = r.failed(r.apply("e", "spaces"), "precheck")
         assert "blanks" in res["detail"] and "x" not in sims["e"].env
         # ---- no saveenv: applied, not persistent
@@ -229,7 +239,7 @@ def test_exact_protected_factory():
                                                     "factory": "yes"})}
     with Rig(sims) as r:
         r.add_profile("exact", {"vars": {"bootdelay": "1", "loadaddr": "0x40200000",
-                                         "ethaddr": "66:55:44:33:22:11"}, "options": FAST})
+                                         "ethaddr": "66:55:44:33:22:11"}})
         # ---- exact with A: extra deleted; ethaddr, serial#, stdout kept
         out = r.ok(r.apply("a", "exact", mode="exact"))
         st = sims["a"].stored
@@ -244,8 +254,8 @@ def test_exact_protected_factory():
         assert "setenv -f 'ethaddr' '66:55:44:33:22:11'" in sims["b"].commands_run
         # ---- factory (forced: env default -f -a clears ethaddr and serial#): written back
         r.add_profile("fac", {"vars": {"bootdelay": "4"},
-                              "options": {**FAST, "protected": ["ethaddr", "eth*addr",
-                                                                "serial#", "board_id"]}})
+                              "options": {"protected": ["ethaddr", "eth*addr",
+                                                        "serial#", "board_id"]}})
         out = r.ok(r.apply("c", "fac", mode="factory", force=True))
         st = sims["c"].stored
         assert "env default -f -a" in sims["c"].commands_run
@@ -298,13 +308,17 @@ def test_reset_keyed_reboot():
             r.add_profile("keyed", {
                 "vars": {"bootdelay": "1", "k": "{outlet}"},
                 "params": [{"name": "outlet", "kind": "integer"}],
-                "options": {**FAST, "autoboot": {"regex": "enter the password", "key": "text",
-                                                 "timeout_s": 10},
-                            "reset": {"method": "webhook",
-                                      "webhook_body": '{"o": "{outlet}"}'},
-                            "reboot_verify": True},
-                "credentials": {"stop_string": "sTop", "webhook_url": url,
-                                "webhook_header": "X-Key: k1"}})
+                "options": {"reboot_verify": True}})
+            # (the board's settings: the keyed stop and the webhook reset, whose parameter
+            # is the mapping's default environment's value)
+            r.board("a", options={"autoboot": {"regex": "enter the password", "key": "text",
+                                               "timeout_s": 10},
+                                  "reset": {"method": "webhook",
+                                            "webhook_body": '{"o": "{outlet}"}'}},
+                    credentials={"stop_string": "sTop", "webhook_url": url,
+                                 "webhook_header": "X-Key: k1"})
+            r.state.config.bootenv["mappings"]["a"] = dict(
+                profile="keyed", values={"outlet": "3"}, mode="merge")
             # (no answer: never reset on a guess ...)
             res = r.failed(r.apply("a", "keyed", values={"outlet": "3"}), "no_answer")
             assert "nothing was reset" in res["detail"] and not Hook.hits, res
@@ -321,24 +335,29 @@ def test_reset_keyed_reboot():
             # verify) and a no-prompt board without a reset: a clear failure
             # (no reset by default: a reboot verify without one is not made, nothing typed)
             r.add_profile("plain", {"vars": {"bootdelay": "1", "x": "y"},
-                                    "options": {**FAST, "reboot_verify": True}})
+                                    "options": {"reboot_verify": True}})
             assert prof.parse_profile({"vars": {}})[0]["options"]["reset"]["method"] == "none"
             out = r.ok(r.apply("b", "plain"), 60)
             assert "reboot" not in out and "reset" not in sims["b"].commands_run, out
             assert any("no reset" in w for w in out["warnings"]), out
+            # (a profile's own reset is no longer used: the board's is)
             r.add_profile("plainr", {"vars": {"bootdelay": "1", "x": "z"},
                                      "options": {**FAST, "reboot_verify": True,
                                                  "reset": {"method": "command"}}})
             out = r.ok(r.apply("b", "plainr"), 60)
+            assert "reboot" not in out and "reset" not in sims["b"].commands_run, out
+            r.board("b", options={"reset": {"method": "command"}})
+            out = r.ok(r.apply("b", "plainr"), 60)
             assert out["reboot"]["ok"] and "reset" in sims["b"].commands_run
             sims["b"].state = "kernel"
+            r.board("b")
             res = r.failed(r.apply("b", "plain", reset=True), "no_answer")
-            assert "the profile has no reset" in res["detail"], res
+            assert "the mapping's bootloader settings have no reset" in res["detail"], res
             # a webhook's redirect is not followed (its secret header would go along)
-            r.add_profile("redir", {"vars": {"x": "1"}, "options": {
-                **FAST, "reset": {"method": "webhook"}},
-                "credentials": {"webhook_url": f"http://127.0.0.1:{server.server_port}"
-                                               "/redirect", "webhook_header": "X-Key: k2"}})
+            r.add_profile("redir", {"vars": {"x": "1"}})
+            r.board("b", options={"reset": {"method": "webhook"}},
+                    credentials={"webhook_url": f"http://127.0.0.1:{server.server_port}"
+                                                "/redirect", "webhook_header": "X-Key: k2"})
             res = r.failed(r.apply("b", "redir", reset=True), "reset")
             assert "redirect is not followed" in res["detail"], res
             assert not any(p == "/stolen" for p, _b, _k in Hook.hits), Hook.hits
@@ -354,26 +373,26 @@ def test_prechecks_pacing_abort():
             "b": UBootSim(rx_buffer=8, missing=("env import",)),
             "c": UBootSim(missing=("env import",))}
     with Rig(sims) as r:
-        r.add_profile("big", {"vars": {"big": "x" * 700}, "options": FAST})
+        r.add_profile("big", {"vars": {"big": "x" * 700}})
         n = len(sims["a"].commands_run)
         res = r.failed(r.apply("a", "big"), "precheck")
         assert "would take" in res["detail"] and res["bootenv"]["backup"]
         ran = sims["a"].commands_run[n:]
         assert not any(c.startswith(("setenv", "env import", "loady", "saveenv")) for c in ran)
-        r.add_profile("small", {"vars": {"x": "1"}, "options": FAST})
+        r.add_profile("small", {"vars": {"x": "1"}})
         res = r.failed(r.apply("a", "small", expect={"serial#": "B2"}), "identity")
         assert "another board" in res["detail"] and "x" not in sims["a"].env
         # ---- characters lost without pacing; none with it
         res = r.failed(r.apply("b", "small"), "echo")
         assert sims["b"].lost > 0 and "x" not in sims["b"].stored
         sims["b"].lost = 0
-        r.add_profile("paced", {"vars": {"x": "1", "y": "two words"},
-                                "options": {**FAST, "char_delay_ms": 4}})
+        r.add_profile("paced", {"vars": {"x": "1", "y": "two words"}})
+        r.board("b", options={"char_delay_ms": 4})
         r.ok(r.apply("b", "paced"), 90)
         assert sims["b"].stored["y"] == "two words" and sims["b"].lost == 0
         # ---- stopped before saveenv: the stored environment is untouched
-        r.add_profile("slow", {"vars": {f"v{i}": str(i) for i in range(30)},
-                               "options": {**FAST, "line_delay_ms": 150}})
+        r.add_profile("slow", {"vars": {f"v{i}": str(i) for i in range(30)}})
+        r.board("c", options={"line_delay_ms": 150})
         before = dict(sims["c"].stored)
         job = r.apply("c", "slow")
 
@@ -405,19 +424,26 @@ def test_linux_custom_single_bulk():
     with Rig(sims) as r:
         # ---- Linux: method C
         sims["a"].state = "login"
-        r.add_profile("lx", {"vars": {"bootdelay": "3", "bootargs": "console=ttyS0 quiet"},
-                             "options": FAST, "credentials": {"login_password": "secret"}})
+        r.add_profile("lx", {"vars": {"bootdelay": "3", "bootargs": "console=ttyS0 quiet"}})
+        r.board("a", credentials={"login_password": "secret"})
         job = r.apply("a", "lx")
         out = r.ok(job)
         assert out["method"] == "C" and out["persistent"], out
         assert sims["a"].stored["bootargs"] == "console=ttyS0 quiet"
         assert not sims["a"].files and "secret" not in r.transcript(job)
         # ---- custom profile
-        r.add_profile("cu", {"type": "custom", "vars": {"x": "a b", "y": ""},
-                             "custom": {"set": "setenv {name} {value}", "delete": "setenv {name}",
-                                        "save": "saveenv", "read": "printenv",
-                                        "quote": "single", "errors": ["Unknown command"]},
-                             "options": {**FAST, "prompt": "=> "}})
+        # (a custom profile runs on a board of another bootloader: its templates are the
+        # board's; on the U-Boot board it is refused)
+        r.add_profile("cu", {"type": "custom", "vars": {"x": "a b", "y": ""}})
+        try:
+            r.apply("b", "cu")
+            raise AssertionError("a custom profile ran on a U-Boot board")
+        except SequenceError as e:
+            assert e.path == "profile" and "use a profile of its type" in str(e), e
+        r.board("b", "custom", options={"prompt": "=> "},
+                custom={"set": "setenv {name} {value}", "delete": "setenv {name}",
+                        "save": "saveenv", "read": "printenv", "quote": "single",
+                        "errors": ["Unknown command"]})
         sims["b"].env["y"] = "old"
         out = r.ok(r.apply("b", "cu"))
         assert out["method"] == "B" and sims["b"].stored["x"] == "a b" and "y" not in sims["b"].stored
@@ -437,8 +463,7 @@ def test_linux_custom_single_bulk():
                        "precheck")
         assert "protected" in res["detail"]
         # ---- bulk by serial#
-        r.add_profile("ser", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip", "kind": "ipv4"}],
-                              "options": FAST})
+        r.add_profile("ser", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip", "kind": "ipv4"}]})
         targets, key = parse_rows_csv("serial#,ip\nS1,10.0.1.1\nS2,10.0.1.2\n", {"ip"},
                                       lambda ref: None)
         assert key == "serial#"
@@ -497,9 +522,8 @@ def test_review_regressions():
             pass
         # ---- H1: a rollback that can't put a value back marks the mapping dirty; a later
         # save is refused until a reset first
-        r.add_profile("bq", {"vars": {"q": "new", "z": "1"},
-                             "options": {**FAST, "method": "B", "line_delay_ms": 300,
-                                         "reset": {"method": "command"}}})
+        r.add_profile("bq", {"vars": {"q": "new", "z": "1"}, "options": {"method": "B"}})
+        r.board("b", options={"line_delay_ms": 300, "reset": {"method": "command"}})
         job = r.apply("b", "bq", reset=False)
 
         async def stop_after_first_line():
@@ -514,18 +538,18 @@ def test_review_regressions():
         assert st["state"] == "stopped" and b["rollback"] == "failed" and b["dirty"], b
         assert "could not be put back" in b["note"] and "reset the board" in b["note"], b
         assert bootenv.dirty_of("b") and sims["b"].stored["q"] == "it's"
-        r.add_profile("bz", {"vars": {"z": "2"}, "options": {**FAST,
-                                                             "reset": {"method": "command"}}})
+        r.add_profile("bz", {"vars": {"z": "2"}})
+        r.board("b", options={"reset": {"method": "command"}})
         res = r.failed(r.apply("b", "bz", reset=False), "precheck")
         assert "earlier job left" in res["detail"] and sims["b"].saves == 0
         out = r.ok(r.apply("b", "bz", reset_first=True))
         assert not bootenv.dirty_of("b") and sims["b"].stored["z"] == "2"
         assert sims["b"].stored["q"] == "it's", sims["b"].stored   # (the half write is gone)
-        # ... and a failure with a reset in the profile is rolled back by a reset
+        # ... and a failure with a reset in the board settings is rolled back by a reset
         r.add_profile("bslow", {"vars": {f"v{i}": "x" for i in range(10)},
-                                "options": {**FAST, "method": "B", "line_delay_ms": 300,
-                                            "reset": {"method": "command"},
-                                            "autoboot": {"timeout_s": 10}}})
+                                "options": {"method": "B"}})
+        r.board("b", options={"line_delay_ms": 300, "reset": {"method": "command"},
+                              "autoboot": {"timeout_s": 10}})
         boots = sims["b"].boots
         job = r.apply("b", "bslow", reset=True)
         r.run(stop_after_first_line())
@@ -533,20 +557,20 @@ def test_review_regressions():
         assert st["result"]["bootenv"]["rollback"] == "reset", st["result"]["bootenv"]
         assert sims["b"].boots > boots and "v0" not in sims["b"].env
         # ---- H2: saveenv erased and failed: tried again (the RAM copy is right)
-        r.add_profile("c1", {"vars": {"c": "1"}, "options": FAST})
+        r.add_profile("c1", {"vars": {"c": "1"}})
         out = r.ok(r.apply("c", "c1"))
         assert sims["c"].stored.get("c") == "1" and \
             any("failed once" in w for w in out["warnings"]), out
         sims["c"].save_fails = 2
-        r.add_profile("c2", {"vars": {"c": "2"}, "options": FAST})
+        r.add_profile("c2", {"vars": {"c": "2"}})
         res = r.failed(r.apply("c", "c2"), "save")
         b = res["bootenv"]
         assert b["storage"] == "unknown" and "Do not reset" in b["note"], b
         assert "nothing was stored" not in b["note"] and sims["c"].stored == {}
         # ---- H4: fw_printenv's default environment is not written over
         sims["d"].state = "login"
-        r.add_profile("lx", {"vars": {"ipaddr": "10.0.0.9"}, "options": FAST,
-                             "credentials": {"login_password": "secret"}})
+        r.add_profile("lx", {"vars": {"ipaddr": "10.0.0.9"}})
+        r.board("d", credentials={"login_password": "secret"})
         res = r.failed(r.apply("d", "lx"), "precheck")
         assert "default environment" in res["detail"] and sims["d"].stored == \
             {"bootcmd": "run mmcboot"}
@@ -556,7 +580,7 @@ def test_review_regressions():
         assert sims["d"].state == "login" and sims["d"].stored["ipaddr"] == "10.0.0.9"
         # ---- H5: factory writes back a protected value a line can't carry (by import)
         r.add_profile("fac", {"vars": {"bootdelay": "4"},
-                              "options": {**FAST, "protected": ["ethaddr", "serial#", "keep"]}})
+                              "options": {"protected": ["ethaddr", "serial#", "keep"]}})
         out = r.ok(r.apply("e", "fac", mode="factory"))
         st_e = sims["e"].stored
         assert st_e["keep"] == "it's" and st_e["ethaddr"] == "00:11:22:33:44:55", st_e
@@ -567,8 +591,7 @@ def test_review_regressions():
         assert "keep (protected)" in res["detail"]
         assert not any("env default" in c for c in sims["e"].commands_run[n:])
         # ---- M6: two boards with one serial#: both stop
-        r.add_profile("ser", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip"}],
-                              "options": FAST})
+        r.add_profile("ser", {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip"}]})
         group = r.start(bootenv.start_bulk, WHO, Source("profile", "ser"),
                         [Target(m, by_serial={"DUP": {"ip": "10.0.0.1"}}) for m in ("f", "g")])
         for j in group.jobs:
@@ -590,8 +613,8 @@ def test_review_regressions():
             return await asyncio.open_connection("127.0.0.1", port)
         reader, writer = r.run(client())
         r.run(asyncio.sleep(0.3))
-        r.add_profile("rg", {"vars": {"x": "1"}, "options": {**FAST,
-                                                             "reset": {"method": "command"}}})
+        r.add_profile("rg", {"vars": {"x": "1"}})
+        r.board("g", options={"reset": {"method": "command"}})
         res = r.failed(r.apply("g", "rg"), "no_answer")
         assert "someone else uses the board" in res["detail"], res
         res = r.failed(r.apply("g", "rg", reset=True), "no_answer")   # (asked: not either)

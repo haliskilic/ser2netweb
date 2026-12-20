@@ -353,6 +353,15 @@ def apply_here(request: dict, config_path: str) -> str:
     write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",
                        change.action, change.detail, ACTOR,
                        max_age_s=config.log_max_age_days * 86400)
+    if config.bootenv_migrated:   # (a config.json of a release before 3.8.0: moved and saved)
+        from .bootenv.board import audit_text
+        for note in config.load_notes:
+            if note.startswith("bootloader: "):
+                print(f"ser2netweb: {note}", file=sys.stderr)
+        write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",
+                           "bootenv_board_migrated", audit_text(config.bootenv_migrated),
+                           ACTOR, max_age_s=config.log_max_age_days * 86400)
+        config.bootenv_migrated = {}
     if created:
         admin = config.admin_ui
         return (f"{change.message}; {config_path} was created — the web UI will listen on "

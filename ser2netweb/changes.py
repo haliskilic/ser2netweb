@@ -126,7 +126,7 @@ CAN_SECRETS = (("mqtt", "password"), ("mqtt", "client_key_password"))
 _NOT_SETTINGS = ("version", "written_by", "secret_key", "instance_id")
 # AppConfig fields that are no part of config.json
 _INTERNAL = frozenset({"load_notes", "ids_created", "tolerated", "unknown_keys",
-                       "newer_writer"})
+                       "newer_writer", "bootenv_migrated"})
 # names and words of a field that holds a secret (secret_field); a name ending in "_key"
 # holds one too, but for these, which name a file (tests/test_change_history.py fails on
 # a field that looks like a secret and is in neither list)

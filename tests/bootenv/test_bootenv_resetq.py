@@ -23,6 +23,8 @@ L2 PUT bodies, L5 the boot caught after power came back, L7 URLs needed).
     next start, before any job runs on that mapping; a failed on keeps the mapping marked
     and the next job sends it first; every request audited (target, step, status); the
     preview default (no reset) unchanged.
+The reset is a mapping's board's since 3.8.0 (bootenv/board.py): the boards here get it
+(assign), the profiles hold the variables.
 
 Run: python3 tests/test_bootenv_resetq.py
 """
@@ -40,8 +42,9 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._uboot_sim import UBootSim
-from tests.bootenv.test_bootenv_sim import FAST, WHO, Rig
+from tests.bootenv.test_bootenv_sim import WHO, Rig
 
+from ser2netweb.bootenv import board as boardmod
 from ser2netweb.bootenv import profile as prof
 from ser2netweb.bootenv import resetq
 from ser2netweb.bootenv import section as sect
@@ -67,7 +70,9 @@ def test_requests_and_settings():
         "credentials": {"webhook_off_url": "https://pdu.example:8443/outlets/{outlet}/off?x=1",
                         "webhook_on_url": "https://pdu.example:8443/outlets/{outlet}/on",
                         "webhook_header": "Authorization: Bearer t0k"}}
-    item, _w = prof.parse_profile(two)
+    # (the reset is a mapping's board's: board.parse_board, profile.py's checks)
+    item = boardmod.parse_board({"type": "uboot", "options": two["options"],
+                                 "credentials": two["credentials"]})
     r = item["options"]["reset"]
     assert r["webhook_mode"] == "two_step" and r["off_s"] == 2.5 and r["off_method"] == "PUT"
     evil = 'a/../b?c=1&d#"},"x":"'
@@ -91,26 +96,26 @@ def test_requests_and_settings():
     assert resetq.target_of("https://[::1]/x") == "https://[::1]:443"
     # parameters never in a scheme or host; bodies valid JSON; bounds
     for key in ("webhook_off_url", "webhook_on_url"):
-        e = raises(prof.parse_profile, {"vars": {}, "credentials": {key: "http://{h}/x"}},
+        e = raises(boardmod.parse_board, {"credentials": {key: "http://{h}/x"}},
                    exc=SequenceError)
-        assert "fixed host" in str(e), e
-        raises(prof.parse_profile, {"vars": {}, "credentials": {key: "ftp://h/x"}},
-               exc=SequenceError)
-    raises(prof.parse_profile, {"vars": {}, "options": {"reset": {"on_body": "{bad"}}},
+        assert "fixed host" in str(e) and e.path == f"board.credentials.{key}", e
+        raises(boardmod.parse_board, {"credentials": {key: "ftp://h/x"}}, exc=SequenceError)
+    raises(boardmod.parse_board, {"options": {"reset": {"on_body": "{bad"}}},
            exc=SequenceError)
-    raises(prof.parse_profile, {"vars": {}, "options": {"reset": {"off_s": 301}}},
-           exc=SequenceError)
-    raises(prof.parse_profile, {"vars": {}, "options": {"reset": {"webhook_mode": "x"}}},
+    raises(boardmod.parse_board, {"options": {"reset": {"off_s": 301}}}, exc=SequenceError)
+    raises(boardmod.parse_board, {"options": {"reset": {"webhook_mode": "x"}}},
            exc=SequenceError)
     # defaults: one step, 5 s, and still no reset at all (the preview's)
-    d = prof.parse_profile({"vars": {}})[0]["options"]["reset"]
+    d = boardmod.parse_board({"type": "uboot"})["options"]["reset"]
     assert d["method"] == "none" and d["webhook_mode"] == "single" and d["off_s"] == 5
     # the URLs are secrets: REDACTED in views, kept when REDACTED comes back
-    view = prof.view(item, "p")
+    view = boardmod.view(item)
     assert view["credentials"]["webhook_off_url"] == prof.REDACTED
     assert view["credentials"]["webhook_on_url"] == prof.REDACTED
-    again, _w = prof.parse_profile({**two, "credentials": view["credentials"]}, item)
-    assert again["credentials"] == item["credentials"]
+    again = boardmod.parse_board({**view, "credentials": view["credentials"]}, item)
+    assert again["credentials"] == item["credentials"] and again == item
+    # (a 3.7 profile with the same reset is still read: kept, no longer used)
+    _item, _w = prof.parse_profile(two)
     assert "outlet" not in " ".join(_w)   # (used in the off/on bodies and URLs)
     # the queue's settings
     assert sect.reset_queue({}) == {"in_flight": 1, "gap_s": 1.0, "wait_max_s": 300.0}
@@ -127,12 +132,16 @@ def test_requests_and_settings():
     s = sect.normalize({"reset_queue": {"gap_s": 99}}, notes)
     assert notes and sect.reset_queue(s)["gap_s"] == 1.0
     # a webhook reset without its URLs is refused when saved (review L7)
+    e = raises(boardmod.parse_board, {"type": "uboot", "options": {"reset": {
+        "method": "webhook", "webhook_mode": "two_step"}},
+        "credentials": {"webhook_off_url": "http://h/off"}}, exc=SequenceError)
+    assert e.path == "board.credentials.webhook_on_url", e
+    raises(boardmod.parse_board, {"options": {"reset": {"method": "webhook"}}},
+           exc=SequenceError)
     e = raises(prof.parse_profile, {"vars": {}, "options": {"reset": {
         "method": "webhook", "webhook_mode": "two_step"}},
         "credentials": {"webhook_off_url": "http://h/off"}}, exc=SequenceError)
     assert "webhook_on_url" in e.path, e
-    raises(prof.parse_profile, {"vars": {}, "options": {"reset": {"method": "webhook"}}},
-           exc=SequenceError)
     # the PUT body: only a missing key means the defaults (review L2)
     for bad in ([], 0, False, "", None):
         raises(sect.parse_reset_queue, bad, exc=SequenceError)
@@ -496,19 +505,29 @@ class Pdu:
         self.server.shutdown()
 
 
+PROFILE = {"vars": {"bootdelay": "1", "s2n": "{n}"}, "params": [{"name": "n"}]}
+
+
 def two_step(pdu, off_s=1.5, header="X-Key: k9"):
-    return {"vars": {"bootdelay": "1", "s2n": "{n}"}, "params": [{"name": "n"}],
-            "options": {**FAST, "reset": {"method": "webhook", "webhook_mode": "two_step",
-                                          "off_s": off_s}},
+    """A board's two-step webhook reset on `pdu` (its outlet: the default environment's
+    value n)."""
+    return {"options": {"reset": {"method": "webhook", "webhook_mode": "two_step",
+                                  "off_s": off_s}},
             "credentials": {"webhook_off_url": pdu.url + "/off/{n}",
                             "webhook_on_url": pdu.url + "/on/{n}",
                             "webhook_header": header}}
 
 
 def one_step(pdu):
-    return {"vars": {"bootdelay": "1", "s2n": "{n}"}, "params": [{"name": "n"}],
-            "options": {**FAST, "reset": {"method": "webhook"}},
+    return {"options": {"reset": {"method": "webhook"}},
             "credentials": {"webhook_url": pdu.url + "/cycle/{n}"}}
+
+
+def add(r, name, reset):
+    """The profile `name` (PROFILE's variables) and the reset (two_step, one_step) the
+    boards assign()ed to it get."""
+    r.add_profile(name, PROFILE)
+    r.__dict__.setdefault("resets", {})[name] = reset
 
 
 def audit_lines(r):
@@ -538,6 +557,9 @@ def wait_until(r, cond, timeout=60.0, what="the condition"):
 
 
 def assign(r, mid, profile, n=None):
+    """The mapping's default environment: `profile` with the value n (the reset's
+    outlet); its board resets as add() said."""
+    r.board(mid, **r.resets[profile])
     r.state.config.bootenv["mappings"][mid] = {"profile": profile, "values": {"n": n or mid}}
 
 
@@ -562,7 +584,7 @@ def test_with_boards():
         pdu3 = Pdu(r, sims, delay=1.0)
         try:
             # ---- a two-step reset: off, the board's wait outside the queue, on
-            r.add_profile("two", two_step(pdu))
+            add(r, "two", two_step(pdu))
             assign(r, "two", "two")
             job = r.apply("two", "two", values={"n": "two"}, reset=True, reset_first=True)
             out = r.ok(job, 60)
@@ -581,7 +603,7 @@ def test_with_boards():
             assert any("on request to" in ln and "HTTP 200" in ln for ln in lines), lines
             # ---- ten concurrent one-step jobs on one PDU: one request at a time, the gap
             r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.4})
-            r.add_profile("one", one_step(pdu))
+            add(r, "one", one_step(pdu))
             for n in names[:10]:
                 assign(r, n, "one")
             before = len(pdu.hits)
@@ -606,7 +628,7 @@ def test_with_boards():
             # ---- review C1: ten concurrent TWO-step jobs: while every outlet is off, every
             # power-on record is on disk (what a crash relies on); then all powered on
             r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.1})
-            r.add_profile("twoc", two_step(pdu, off_s=4))
+            add(r, "twoc", two_step(pdu, off_s=4))
             for n in names[10:20]:
                 assign(r, n, "twoc")
             jobs = [r.apply(n, "twoc", values={"n": n}, reset=True, reset_first=True)
@@ -620,8 +642,8 @@ def test_with_boards():
                 assert r.finish(j, 120)["state"] == "done", j.result
             assert all(pdu.outlet[n] == "on" for n in names[10:20]) and not disk_records(r)
             # ---- two PDUs: side by side
-            r.add_profile("p2", one_step(pdu2))
-            r.add_profile("p3", one_step(pdu3))
+            add(r, "p2", one_step(pdu2))
+            add(r, "p3", one_step(pdu3))
             assign(r, "x1", "p2")
             assign(r, "x2", "p3")
             j2 = r.apply("x1", "p2", values={"n": "x1"}, reset=True, reset_first=True)
@@ -656,7 +678,7 @@ def test_with_boards():
             try:
                 r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue(
                     {"in_flight": 2, "gap_s": 0})
-                r.add_profile("slowoff1", two_step(pdu_slow, off_s=5))
+                add(r, "slowoff1", two_step(pdu_slow, off_s=5))
                 assign(r, "inf", "slowoff1")
                 job = r.apply("inf", "slowoff1", values={"n": "inf"}, reset=True,
                               reset_first=True)
@@ -675,7 +697,7 @@ def test_with_boards():
                 pdu_slow.close()
                 r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.2})
             # ---- a stop between off and on: the on goes anyway
-            r.add_profile("slowoff", two_step(pdu, off_s=4))
+            add(r, "slowoff", two_step(pdu, off_s=4))
             assign(r, "stop", "slowoff")
             job = r.apply("stop", "slowoff", values={"n": "stop"}, reset=True,
                           reset_first=True)
@@ -688,7 +710,7 @@ def test_with_boards():
             assert pdu.paths("stop")[-2:] == ["/off/stop", "/on/stop"], pdu.paths()
             assert bootenv.power_pending("stop") is None and sims["stop"].state != "off"
             # ---- review M4: two mappings that switch the same outlet: one reset at a time
-            r.add_profile("same", two_step(pdu, off_s=3))
+            add(r, "same", two_step(pdu, off_s=3))
             assign(r, "s1", "same", "shared")
             assign(r, "s2", "same", "shared")
             ja = r.apply("s1", "same", values={"n": "shared"}, reset=True, reset_first=True)
@@ -701,7 +723,7 @@ def test_with_boards():
             # ---- review M1: a server stop with more boards off than 20 s of gaps allows:
             # every power-on goes before the stop ends (the stop's gap, a scaled budget)
             r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 4})
-            r.add_profile("long", two_step(pdu, off_s=120))
+            add(r, "long", two_step(pdu, off_s=120))
             vs = [f"v{i}" for i in range(6)]
             for n in vs:
                 assign(r, n, "long")
@@ -736,9 +758,10 @@ def test_with_boards():
             bootenv.resetq.stop_gaps.clear()
             r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.2})
             # ---- a crash between off and on: the record kept on disk is sent at the next
-            # start, made from the profile as it is now, before any job runs on that mapping;
+            # start, made from the board settings as they are now, before any job runs on that
+            # mapping;
             # the job then catches the board's boot as after a reset (review L5)
-            r.add_profile("crashp", two_step(pdu2, off_s=1))
+            add(r, "crashp", two_step(pdu2, off_s=1))
             assign(r, "crash", "crashp")
             bootenv.power.store.arm("crash", resetq.record_of(
                 mapping="crash", mapping_name="crash", profile="crashp",
@@ -755,7 +778,7 @@ def test_with_boards():
                 feed(data)
             sims["crash"].feed = first_byte
             r.run(bootenv.load())   # (a start: the store read, the on request sent)
-            r.add_profile("plain", {"vars": {"s2n": "after"}, "options": FAST})
+            r.add_profile("plain", {"vars": {"s2n": "after"}})
             job = r.apply("crash", "plain")   # (at once: it waits for the on request)
             out = r.ok(job, 60)
             got = [h for h in pdu2.hits if h["path"] == "/on/crash"]
@@ -794,33 +817,34 @@ def test_with_boards():
             wait_until(r, lambda: bootenv.power_pending("late") is None, 30,
                        "the background retry")
             assert pdu.outlet["late"] == "on"
-            # ---- review H3: a refused token: the admin fixes the profile, and the kept
-            # request is made from the profile as it is now (the new header, never the old)
+            # ---- review H3: a refused token: the admin fixes the board settings, and the kept
+            # request is made from them as they are now (the new header, never the old)
             pdu.key = "good"
-            r.add_profile("tokp", two_step(pdu, off_s=0.5, header="X-Key: expired"))
+            add(r, "tokp", two_step(pdu, off_s=0.5, header="X-Key: expired"))
             assign(r, "tok", "tokp")
             job = r.apply("tok", "tokp", values={"n": "tok"}, reset=True, reset_first=True)
             res = r.failed(job, "reset", 60)
             assert "answered HTTP 401" in res["detail"], res
             assert "tok" not in pdu.outlet   # (never switched)
             assert "most likely not switched off" in r.transcript(job)
-            r.add_profile("tokp", two_step(pdu, off_s=0.5, header="X-Key: good"))   # (fixed)
+            r.board("tok", **two_step(pdu, off_s=0.5, header="X-Key: good"))   # (fixed)
 
             def tok_on():   # (powered on: its bootcmd fails, U-Boot's prompt shows)
                 sims["tok"].state = "prompt"
                 sims["tok"].say("\r\n=> ")
             pdu.actions["/on/tok"] = tok_on
-            # (an admin: send it again now — the pinned request; the profile's new header
-            # is adopted by itself since only the header differs; the audit names the admin)
+            # (an admin: send it again now — the pinned request; the settings' new header is
+            # adopted by itself since only the header differs; the audit names the admin)
             status = r.run(bootenv.power.retry("tok", {"ip": "10.9.9.9", "user": "alice"}))
             assert status == 200 and bootenv.power_pending("tok") is None
             assert [h["key"] for h in pdu.hits if h["path"] == "/on/tok"][-1] == "good"
             assert pdu.outlet["tok"] == "on"
             assert any("tok: on request to" in ln and "alice" in ln and "HTTP 200" in ln
                        for ln in audit_lines(r)), audit_lines(r)[-3:]
-            # ... a record whose profile is gone keeps its pinned request (said); an admin
-            # cancels it after checking the board's power
+            # ... a record whose board settings no longer reset in two steps keeps its pinned
+            # request (said); an admin cancels it after checking the board's power
             pdu.status = 503
+            r.board("tok")
             bootenv.power.store.arm("tok", {**resetq.record_of(
                 mapping="tok", mapping_name="tok", profile="gone-profile", values={},
                 outlet="o", on=resetq.HookRequest(step="on", url=pdu.url + "/on/tok",
@@ -828,7 +852,8 @@ def test_with_boards():
                 job="j", by="admin"), "state": "pending"})
             res = r.failed(r.apply("tok", "plain"), "reset", 60)
             assert "HTTP 503" in res["detail"], res
-            assert "is gone" in bootenv.power_pending("tok")["current_differs"]
+            assert "no two-step webhook reset any more" in \
+                bootenv.power_pending("tok")["current_differs"]
             tok = bootenv.power.store.get("tok")["token"]
             assert r.run(bootenv.power.cancel("tok", tok)) and bootenv.power_pending("tok") is None
             pdu.status = 200
@@ -859,7 +884,7 @@ def test_with_boards():
           "PDUs in parallel; a queue timeout; with two at a time an on only after its own "
           "off; a stop and a server stop (many boards, the stop's gap) send every on; one "
           "outlet from two mappings one reset at a time; a crash's on sent first from the "
-          "current profile, the boot caught; a failing on retried by itself and notified; a "
+          "current board settings, the boot caught; a failing on retried by itself and notified; a "
           "fixed token used by the retry; an admin's cancel; an unreadable store an alarm  OK")
 
 

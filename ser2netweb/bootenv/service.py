@@ -23,7 +23,7 @@ or found it running Linux (each of these only on evidence about the same board: 
 serial# / ethaddr, clear_for), or when an admin cleared it; while it is there no job runs
 saveenv on the mapping (it would store those changes too), also after a restart. A job
 that fails or is stopped after its first RAM change and before saveenv was sent is rolled
-back: the board is reset when the profile has a way to (RAM is then the stored
+back: the board is reset when its board settings have a way to (RAM is then the stored
 environment), else what differs from the backup is put back; a stop of the server (the
 job cancelled) leaves the mark. A job that sent saveenv and did not get its answer says
 the stored environment is unknown and how to recover (never "nothing was stored"): its
@@ -33,7 +33,16 @@ stored or someone acknowledges the loss (ack_unsaved), and every later job says 
 whose saveenv stored it and that failed later (the check after a reset) says so. While a
 job waits for saveenv's answer the mapping is not restarted (wait_saved): closing the
 port drops DTR and RTS, which reset a board wired for it. No job resets a board unless
-an admin set a reset in the profile (none by default: a preview in 3.6.0).
+an admin set a reset in the mapping's board settings (none by default: a preview in
+3.6.0).
+
+Where the settings come from (3.8.0, #251): how a board is reached and talks — prompt,
+autoboot stop, reset, pacing, Linux login, the custom templates, the secrets — is the
+mapping's board (board.py), filled with the built-in settings, for every job (pull,
+single variable, apply, factory, bulk, the reset queue, method C); a mapping whose board
+is of type none has no bootloader, and every job on it is refused (no_bootloader). A
+profile gives what an apply writes and its profile-only options (board.PROFILE_ONLY);
+one of the other type than the board's (a custom profile on a U-Boot board) is refused.
 
 Who may do what is the web layer's (web/routes/bootenv.py); this trusts its caller.
 """
@@ -61,13 +70,15 @@ from ..i18n import _
 from ..sequences.regexwork import LIMIT_S as REGEX_LIMIT_S
 from ..sequences.regexwork import POOL as REGEX_POOL
 from ..sequences.regexwork import RegexInvalid, RegexTimeout, RegexUnavailable, check_params
+from . import board as boardmod
 from . import envtext
 from . import power as powermod
 from . import resetq
 from . import section as sect
 from .device import KILL_LINE, Console
 from .plan import Plan, Probe, make_plan, verify
-from .profile import (default_options, params_of, parse_profile, resolve_values, resolved_vars)
+from .profile import (DEFAULT_VOLATILE, default_options, params_of, parse_profile,
+                      resolve_values, resolved_vars)
 from .snapshots import Snapshots, identity_of
 
 if TYPE_CHECKING:
@@ -92,6 +103,7 @@ CSV_ROWS_MAX = 10000
 CSV_LINE_MAX = 64 * 1024
 CSV_FIELD_MAX = 1024
 OPS = ("pull", "apply", "factory", "get", "set", "delete")
+NO_BOOTLOADER = "this mapping has no bootloader configured"
 STEPS = ("reach", "probe", "backup", "check", "write", "verify", "save", "reboot")
 
 
@@ -99,7 +111,7 @@ STEPS = ("reach", "probe", "backup", "check", "write", "verify", "save", "reboot
 class Source:
     """What an apply writes: a saved profile (`name`), the mapping's default environment
     (`default`), or variables given whole (a file's, `vars`; `base` names a profile whose
-    connection settings — options, credentials — are used)."""
+    profile-only options — method, protected variables, ... — are used)."""
     kind: str = "profile"          # profile, default, file
     name: str = ""
     vars: dict[str, str] = field(default_factory=dict)
@@ -177,6 +189,9 @@ class BootEnv:
         self._bulks: OrderedDict[str, Bulk] = OrderedDict()
         self._gate: Optional[asyncio.Semaphore] = None
         self._dirty: dict[str, dict[str, Any]] = {}
+        # each mapping's status against its default environment, with what it was worked
+        # out from (status_of: the newest snapshot, the default, its profile, the board)
+        self._status: dict[str, tuple[Any, str]] = {}
         # mappings whose job waits for saveenv's answer (set when it came)
         self._saving: dict[str, asyncio.Event] = {}
         # the webhook resets' queue per PDU and the power-on requests not answered yet
@@ -190,13 +205,15 @@ class BootEnv:
             supervisor.before_stop = self.wait_saved
 
     async def load(self) -> None:
-        """At start: the snapshots of mappings that are gone; the dirty marks (also those
-        of a job that was writing when the server stopped)."""
+        """At start: the snapshots of mappings that are gone, the index of each mapping's
+        newest one; the dirty marks (also those of a job that was writing when the server
+        stopped)."""
         if self.snapshots is None:
             return
         ids = {m.id for m in self.state.config.mappings} | \
             {m.id for m in getattr(getattr(self.state, "saved", None), "mappings", [])}
         gone = await asyncio.to_thread(self.snapshots.prune, ids)
+        await asyncio.to_thread(self.snapshots.index)
         self._dirty = await asyncio.to_thread(self.snapshots.marks)
         for key, info in self._dirty.items():
             why = {"writing": "a job was writing its RAM environment when ser2netweb stopped",
@@ -229,8 +246,8 @@ class BootEnv:
         """power-on.json could not be read: logged loudly and notified (power.py)."""
         text = (f"{why}: a board may have been left powered off by a two-step reset. The "
                 "jobs that can reset a board by webhook are refused until an admin has "
-                "checked the boards' power and acknowledged it (the Bootloader page, or "
-                "DELETE /api/v1/bootenv/power-on/unreadable)")
+                "checked the boards' power and acknowledged it (Settings → Bootloader "
+                "profiles, or DELETE /api/v1/bootenv/power-on/unreadable)")
         self.state.log(f"bootloader environment: ALARM: {text}")
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:
@@ -277,14 +294,15 @@ class BootEnv:
                                       "powered off, so nothing else was done. It is retried "
                                       "in the background; an admin can send it again or "
                                       f"cancel it after checking the board's power (“{name}”'s "
-                                      "bootloader pane, the Bootloader page, or POST / DELETE "
-                                      f"/api/v1/mappings/{key}/bootenv/power-on)") from None
+                                      "bootloader pane, Settings → Bootloader profiles, or "
+                                      f"POST / DELETE /api/v1/mappings/{key}/bootenv/power-on)"
+                                      ) from None
 
     def unreadable_refusal(self) -> str:
         return (f"{self.power.store.unreadable}: a board may have been left powered off by a "
                 "two-step reset, so no job that can reset a board by webhook runs until an "
-                "admin has checked the boards' power and acknowledged it (the Bootloader "
-                "page, or DELETE /api/v1/bootenv/power-on/unreadable)")
+                "admin has checked the boards' power and acknowledged it (Settings → "
+                "Bootloader profiles, or DELETE /api/v1/bootenv/power-on/unreadable)")
 
     async def wait_power_on(self, limit: float = 0.0) -> None:
         """At a server stop (after the jobs were stopped): power.PowerOns.wait_all."""
@@ -299,7 +317,44 @@ class BootEnv:
         return sect.profile(self.section, name)
 
     def default_of(self, mid: str) -> Optional[dict[str, Any]]:
-        return (self.section.get("mappings") or {}).get(mid)
+        """The mapping's default environment (without its board), None when it has none."""
+        return sect.default_of(self.section, mid)
+
+    # ---------------- the mapping's board (board.py)
+    def board_kind(self, mid: str) -> str:
+        """none, uboot or custom."""
+        return boardmod.kind_of(boardmod.of(self.section, mid))
+
+    def board_or_why(self, mid: str) -> tuple[Optional[dict[str, Any]], str]:
+        """The mapping's board with every setting filled in, or None and why no job can
+        use it (type none; settings this version can't read)."""
+        raw = boardmod.of(self.section, mid)
+        if boardmod.kind_of(raw) == "none":
+            return None, NO_BOOTLOADER
+        why = boardmod.problem(raw)
+        if why:
+            return None, f"the bootloader settings of this mapping can't be used: {why}"
+        return boardmod.parse_board(raw, raw), ""
+
+    def usable_board(self, mid: str) -> dict[str, Any]:
+        """board_or_why's board. Raises JobRefused: no_bootloader (type none), invalid."""
+        board, why = self.board_or_why(mid)
+        if board is None:
+            raise JobRefused("no_bootloader" if why == NO_BOOTLOADER else "invalid", why)
+        return board
+
+    def type_problem(self, mid: str, item: dict[str, Any]) -> str:
+        """Why the profile `item` can't run on the mapping's board ("" when it can): a
+        profile of the other type (a custom one on a U-Boot board)."""
+        kind = self.board_kind(mid)
+        have = item.get("type") or "uboot"
+        if kind == "none" or have == kind:
+            return ""
+        profiles = {"uboot": _("a U-Boot profile"),
+                    "custom": _("a profile for another bootloader")}
+        boards = {"uboot": "U-Boot", "custom": _("another bootloader")}
+        return _("this is {0}, and the bootloader of this mapping is {1}: use a profile of "
+                 "its type").format(profiles.get(have, have), boards.get(kind, kind))
 
     # ---------------- a board's RAM environment changed and not stored (dirty)
     # A mark belongs to a board on a mapping: it keeps the board's identity (serial#,
@@ -490,34 +545,121 @@ class BootEnv:
     def listing(self, mapping_id: str = "") -> list[dict[str, Any]]:
         return [s for s in self.state.sequences.listing(mapping_id) if s.get("kind") == KIND]
 
-    def connection_profile(self, mid: str, name: str = "") -> dict[str, Any]:
-        """The profile whose connection settings a pull or a single variable uses: the
-        one named (LookupError when there is none), else the mapping's default
-        environment's, else the defaults."""
+    def profile_part(self, mid: str, name: str = "") -> tuple[dict[str, Any], str]:
+        """The profile whose profile-only options (method, protected variables, ...) a
+        pull, a single variable or an apply of a text uses, and its name: the one named
+        (LookupError when there is none; SequenceError when it is of another type than
+        the board), else the mapping's default environment's (when it can run there),
+        else the built-in ones ("")."""
+        kind = self.board_kind(mid)
         item = self.profile(name) if name else None
         if name and item is None:
             raise LookupError(f"no profile is named {name!r}")
-        if item is None:
-            d = self.default_of(mid)
-            item = self.profile(d["profile"]) if d else None
-        if item is None or sect.problem(item):
-            return {"type": "uboot", "vars": {}, "params": [], "options": default_options(),
-                    "credentials": {}}
-        return sect.normalized(item)
-
-    def connection_name(self, mid: str, name: str = "") -> str:
-        """The name of the profile connection_profile picks ("" for the defaults)."""
-        if name:
-            return name
+        if name and item is not None:
+            why = sect.problem(item) or self.type_problem(mid, item)
+            if why:
+                raise SequenceError("profile", why)
+            return sect.normalized(item), name
         d = self.default_of(mid)
-        raw = self.profile(d["profile"]) if d else None
-        return d["profile"] if d and raw is not None and not sect.problem(raw) else ""
+        item = self.profile(d["profile"]) if d else None
+        if item is None or sect.problem(item) or self.type_problem(mid, item):
+            return {"type": kind if kind != "none" else "uboot", "vars": {}, "params": [],
+                    "options": default_options(), "credentials": {}}, ""
+        return sect.normalized(item), d["profile"] if d else ""
+
+    def connection_profile(self, mid: str, name: str = "") -> dict[str, Any]:
+        """What a pull or a single variable runs with: the mapping's board (JobRefused
+        when it has none) with profile_part's profile-only options (board.merged)."""
+        board = self.usable_board(mid)
+        return boardmod.merged(self.profile_part(mid, name)[0], board)
+
+    # ---------------- the board against its default environment
+    def default_problem(self, mid: str) -> str:
+        """Why the mapping's default environment can't be used ("" when it can, or there
+        is none)."""
+        d = self.default_of(mid)
+        if d is None:
+            return ""
+        item = self.profile(d.get("profile", ""))
+        if item is None:
+            return f"no profile is named {d.get('profile')!r}"
+        return sect.problem(item) or self.type_problem(mid, item)
+
+    def default_diff(self, mid: str, board_vars: dict[str, str]
+                     ) -> tuple[Optional[list[dict[str, Any]]], str]:
+        """How a board's variables differ from the mapping's default environment (what a
+        return to it would change: in merge mode only its variables; the protected and
+        U-Boot's runtime ones left out), or None and why it can't be told."""
+        d = self.default_of(mid)
+        if d is None:
+            return None, "this mapping has no default environment"
+        why = self.default_problem(mid)
+        if why:
+            return None, why
+        try:
+            item, _vals, wanted, _x = self.resolve(mid, Source("default"), None, partial=True)
+        except (SequenceError, LookupError) as e:
+            return None, str(e)
+        names = list(wanted) if d.get("mode") != "exact" else None
+        protected = item.get("options", {}).get("protected") or []
+        return [x for x in envtext.diff(board_vars, wanted, names=names,
+                                        ignore=DEFAULT_VOLATILE)
+                if not envtext.matches(x["name"], protected)], ""
+
+    async def status_of(self, mid: str, dumps: Optional[dict[str, str]] = None) -> str:
+        """The mapping's bootloader status: "" (type none), no_default, unread (no
+        snapshot yet), same or differs (its newest snapshot against its default
+        environment, as default_diff tells), problem (the default can't be used). Kept
+        with what it was worked out from: a snapshot is read again only when a newer one
+        came or the default, its profile or the board's type changed. `dumps`: the
+        profiles' JSON, kept across the calls of one listing."""
+        kind = self.board_kind(mid)
+        if kind == "none":
+            return ""
+        d = self.default_of(mid)
+        if d is None:
+            return "no_default"
+        found = self.snapshots.latest_of(mid) if self.snapshots is not None else None
+        if found is None:
+            return "unread"
+        dumps = {} if dumps is None else dumps
+        name = d.get("profile", "")
+        if name not in dumps:
+            dumps[name] = json.dumps(self.profile(name), sort_keys=True, default=str)
+        key = (found[0], json.dumps(d, sort_keys=True, default=str), dumps[name], kind)
+        cached = self._status.get(mid)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        snap = await asyncio.to_thread(self.snapshots.read, found[1])   # type: ignore[union-attr]
+        if snap is None:
+            return "unread"
+        diff, why = self.default_diff(mid, snap.get("vars") or {})
+        status = "problem" if why else ("differs" if diff else "same")
+        self._status[mid] = (key, status)
+        return status
+
+    def marked(self, mid: str) -> bool:
+        """Is any unsaved-changes mark on this mapping (its own, or another board's)?"""
+        return any(i.get("mapping", k.split("@")[0]) == mid for k, i in self._dirty.items())
+
+    async def rows(self) -> dict[str, dict[str, Any]]:
+        """Every mapping's {type, status, dirty} (the dashboard's rows: status_of)."""
+        dumps: dict[str, str] = {}
+        out = {}
+        for m in list(self.state.config.mappings):
+            out[m.id] = {"type": self.board_kind(m.id),
+                         "status": await self.status_of(m.id, dumps),
+                         "dirty": self.marked(m.id)}
+        for mid in [k for k in self._status if k not in out]:
+            del self._status[mid]
+        return out
 
     # ---------------- what an apply writes
     def resolve(self, mid: str, source: Source, values: Any, *, partial: bool = False
                 ) -> tuple[dict[str, Any], dict[str, str], dict[str, str], dict[str, Any]]:
         """(profile, its values, the variables filled in, the default environment's
-        settings when that is the source). Raises SequenceError / LookupError."""
+        settings when that is the source). The profile as stored (a job runs it with the
+        mapping's board: start_apply). Raises SequenceError / LookupError."""
         extra: dict[str, Any] = {}
         if source.kind == "default":
             d = self.default_of(mid)
@@ -538,9 +680,7 @@ class BootEnv:
             return item, vals, resolved_vars(item, vals), extra
         # a text, a file, a snapshot's variables: written exactly as they are ({name} is no
         # parameter there)
-        base = self.connection_profile(mid, source.base)
-        if source.base and self.profile(source.base) is None:
-            raise LookupError(f"no profile is named {source.base!r}")
+        base, _name = self.profile_part(mid, source.base)
         item = copy.deepcopy(base)
         item["vars"] = dict(source.vars)
         item["params"] = []
@@ -572,14 +712,16 @@ class BootEnv:
                    ack_unsaved: bool = False) -> Job:
         """Read the board's environment into a snapshot (kind "pull"); the board is reset
         (when it shows no prompt) only when `reset` (and _Run.may_reset allows it)."""
+        self._mapping(mid)
         try:
             item = self.connection_profile(mid, profile)
-        except LookupError as e:
+            name = self.profile_part(mid, profile)[1]
+        except (LookupError, SequenceError) as e:
             raise JobRefused("invalid", str(e)) from None
 
         async def body(session: Session, job: Job) -> dict[str, Any]:
             run = _Run(self, session, job, item, {}, reset=reset, ack_unsaved=ack_unsaved,
-                       profile_name=self.connection_name(mid, profile))
+                       profile_name=name)
             return await run.guard(run.pull)
 
         return self._start(mid, "Read the bootloader environment", who, body, item)
@@ -595,11 +737,18 @@ class BootEnv:
                           new_board: bool = False) -> Job:
         """Apply (module docstring). Raises JobRefused, SequenceError, LookupError."""
         self._mapping(mid)
+        board = self.usable_board(mid)
         if by_serial is not None:   # (the values come with the board's serial#)
             item, vals, wanted, extra = self.resolve(mid, source, {}, partial=True)
         else:
             item, vals, wanted, extra = self.resolve(mid, source, values)
+        why = self.type_problem(mid, item)
+        if why:
+            raise SequenceError("profile", why)
+        if by_serial is None:
             await check_patterns(item, vals)
+        # (what the profile writes, with the board's connection settings)
+        item = boardmod.merged(item, board)
         if source.kind == "default":
             mode = extra.get("mode") or "merge"
             ram_addr = ram_addr or extra.get("ram_addr") or ""
@@ -608,7 +757,7 @@ class BootEnv:
         # (the profile the job applies, as resolved: a kept power-on request names it)
         name = (extra.get("profile") if source.kind == "default" else
                 source.name if source.kind == "profile" else
-                self.connection_name(mid, source.base)) or ""
+                self.profile_part(mid, source.base)[1]) or ""
         what = {"default": "the default environment “{0}”".format(extra.get("profile")),
                 "file": f"“{source.text_name or 'a text'}”"}.get(source.kind,
                                                                 f"“{source.name}”")
@@ -638,15 +787,16 @@ class BootEnv:
             raise JobRefused("invalid", f"{name[:80]!r} is no variable name that can be "
                                         "named (letters, digits and _ . : / + @ % , # -, not "
                                         "a - or # first)")
+        self._mapping(mid)
         try:
             item = self.connection_profile(mid, profile)
-        except LookupError as e:
+            pname = self.profile_part(mid, profile)[1]
+        except (LookupError, SequenceError) as e:
             raise JobRefused("invalid", str(e)) from None
         if op == "get":
             async def body(session: Session, job: Job) -> dict[str, Any]:
                 run = _Run(self, session, job, item, {}, reset=bool(reset),
-                           ack_unsaved=ack_unsaved,
-                           profile_name=self.connection_name(mid, profile))
+                           ack_unsaved=ack_unsaved, profile_name=pname)
                 return await run.guard(lambda: run.get(name))
             return self._start(mid, f"Read {name}", who, body, item)
         wanted = {name: value if op == "set" and value is not None else ""}
@@ -657,7 +807,7 @@ class BootEnv:
 
         async def body2(session: Session, job: Job) -> dict[str, Any]:
             run = _Run(self, session, job, item, {}, reset=reset, ack_unsaved=ack_unsaved,
-                       profile_name=self.connection_name(mid, profile))
+                       profile_name=pname)
             return await run.guard(lambda: run.apply(wanted, mode="merge", method="auto",
                                                      save=save, force=force, single=True))
         return self._start(mid, title, who, body2, item)
@@ -673,10 +823,13 @@ class BootEnv:
         rows, seen = [], set()
         for n, t in enumerate(targets):
             problem = ""
+            usable, why_not = self.board_or_why(t.mapping)
             if self.state.config.get_mapping(t.mapping) is None:
                 problem = f"no mapping has the id {t.mapping!r}"
             elif t.mapping in seen:
                 problem = "this mapping is listed twice"
+            elif usable is None:
+                problem = why_not
             else:
                 try:
                     if t.by_serial is not None:
@@ -689,6 +842,9 @@ class BootEnv:
                     else:
                         item, vals, _w, _e = self.resolve(t.mapping, source, t.values)
                         await check_patterns(item, vals)
+                    why = self.type_problem(t.mapping, item)
+                    if why:
+                        raise SequenceError("profile", why)
                 except (SequenceError, LookupError) as e:
                     problem = str(e)
             seen.add(t.mapping)
@@ -994,33 +1150,20 @@ class _Run:
                 "mapping": self.job.mapping_id, "mapping_name": m.name if m else ""}
 
     def _job_outlets(self) -> list[str]:
-        """The outlets a webhook reset of this job's profile, or of its mapping's default
-        environment's, switches (sorted: locks are taken in order)."""
+        """The outlets a webhook reset of the mapping's board switches (with the default
+        environment's values; sorted: locks are taken in order)."""
         out: set[str] = set()
-        candidates = [(self.item, self.con.hook_values)]
-        d = self.env.default_of(self.job.mapping_id)
-        if d is not None:
-            raw = self.env.profile(d.get("profile", ""))
-            if raw is not None and not sect.problem(raw):
-                candidates.append((sect.normalized(raw), dict(d.get("values") or {})))
-        for item, values in candidates:
-            reset = (item.get("options") or {}).get("reset") or {}
-            if reset.get("method") != "webhook":
-                continue
+        reset = (self.item.get("options") or {}).get("reset") or {}
+        if reset.get("method") == "webhook":
             with contextlib.suppress(LookupError, ValueError):
-                out.add(resetq.outlet_of(resetq.build(reset, item.get("credentials") or {},
-                                                      values)))
+                out.add(resetq.outlet_of(resetq.build(
+                    reset, self.item.get("credentials") or {}, self.con.hook_values)))
         return sorted(out)
 
     def _can_webhook(self) -> bool:
-        """Whether this job may reset its board by webhook (its profile's, or its mapping's
-        default environment's)."""
-        if ((self.item.get("options") or {}).get("reset") or {}).get("method") == "webhook":
-            return True
-        d = self.env.default_of(self.job.mapping_id)
-        raw = self.env.profile(d.get("profile", "")) if d else None
-        return bool(raw and ((raw.get("options") or {}).get("reset") or {}).get(
-            "method") == "webhook")
+        """Whether this job may reset its board by webhook (the mapping's board's reset)."""
+        return ((self.item.get("options") or {}).get("reset") or {}).get(
+            "method") == "webhook"
 
     async def _hold_outlets(self) -> None:
         """The outlets this job's resets switch, held for the whole job: another mapping on
@@ -1071,7 +1214,7 @@ class _Run:
             self.power_restored = mark
 
     def _reset_budget(self) -> float:
-        """The longest a reset of this profile may legally take (a rollback's limit): a
+        """The longest a reset of the board may legally take (a rollback's limit): a
         two-step webhook's two requests (queue included), its time without power, the
         autoboot wait and the settling."""
         o = self.options
@@ -1118,7 +1261,7 @@ class _Run:
         return status
 
     async def webhook_reset(self) -> None:
-        """The profile's webhook reset (Console.reset_board): one request, or a power-off
+        """The board's webhook reset (Console.reset_board): one request, or a power-off
         request, the board's wait and a power-on request — pinned in its record before the
         off goes out and always sent once the off went (power.py)."""
         r = self.options.get("reset") or {}
@@ -1305,7 +1448,7 @@ class _Run:
 
     async def _rollback(self) -> None:
         """The RAM environment back as it was before the write: reset the board when the
-        profile has a way to (RAM is then the stored environment), else put back what
+        board has a way to (RAM is then the stored environment), else put back what
         differs from the backup; checked by reading it again. What can't be put back
         marks the mapping dirty: no other job saves its environment until the board was
         reset (or an admin says so)."""
@@ -1495,9 +1638,9 @@ class _Run:
         reached = await self._reach({"A": "uboot", "B": "uboot", "C": "linux"}.get(req, "any"))
         if reset_first and self.con.mode == "uboot":
             if not self.con.can_reset():
-                raise StepFailed("precheck", "a reset first was asked for, but the profile "
-                                             "has no way to reset the board (an admin sets "
-                                             "one)")
+                raise StepFailed("precheck", "a reset first was asked for, but the mapping's "
+                                             "bootloader settings have no way to reset the "
+                                             "board (an admin sets one)")
             if self.env.unsaved(mid, None) is not None and not self.ack_unsaved:
                 raise StepFailed("precheck", "no reset first: " + UNSAVED + "; acknowledge "
                                              "(ack_unsaved: true) to reset anyway")
@@ -1667,9 +1810,10 @@ class _Run:
                 and persistent and plan.method != "C":
             if self.con.can_reset():
                 await self._reboot_verify(plan)
-            else:   # (no reset unless an admin set one in the profile)
-                self.out["warnings"].append("not checked after a reset: the profile has no "
-                                            "reset (an admin sets one)")
+            else:   # (no reset unless an admin set one in the board settings)
+                self.out["warnings"].append("not checked after a reset: the mapping's "
+                                            "bootloader settings have no reset (an admin "
+                                            "sets one)")
         n = len(plan.sets) + len(plan.deletes) + len(plan.protected_sets)
         detail = (f"{n} variable(s) written with method {plan.method}"
                   + (", stored" if persistent else ", not stored")
@@ -1884,6 +2028,20 @@ async def probe_profile(item: dict[str, Any]) -> None:
         found.append(("custom.read_regex", item["custom"].get("read_regex") or ""))
     params = params_of(item)
     found += [(f"params[{i}].pattern", p.pattern) for i, p in enumerate(params) if p.pattern]
+    await _probe(found)
+    await check_patterns(item, {p.name: p.default for p in params if p.default}, "params")
+
+
+async def probe_board(board: dict[str, Any], path: str = "board") -> None:
+    """A board's regular expressions (the autoboot text, the custom templates' read regex)
+    tried in the regex worker before it is saved, as a profile's are. Raises
+    SequenceError."""
+    await _probe([(f"{path}.options.autoboot.regex",
+                   board["options"]["autoboot"].get("regex") or ""),
+                  (f"{path}.custom.read_regex", board["custom"].get("read_regex") or "")])
+
+
+async def _probe(found: list[tuple[str, str]]) -> None:
     for where, pattern in found:
         if not pattern:
             continue
@@ -1899,7 +2057,6 @@ async def probe_profile(item: dict[str, Any]) -> None:
         except RegexUnavailable as e:
             raise SequenceError(where, _("regular expressions can't be checked now: {0}").format(
                 e)) from None
-    await check_patterns(item, {p.name: p.default for p in params if p.default}, "params")
 
 
 def bool_field(value: Any) -> Optional[bool]:

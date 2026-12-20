@@ -31,9 +31,11 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _server  # noqa: F401  (puts the repo root on sys.path)
+from tests._bootenv_boards import board, split
 from tests._uboot_sim import UBootSim
 
 from ser2netweb.bootenv import device
+from ser2netweb.bootenv.board import merged
 from ser2netweb.bootenv.device import Console
 from ser2netweb.bootenv.plan import Plan, Probe, make_plan
 from ser2netweb.bootenv.profile import parse_custom, parse_profile
@@ -100,12 +102,16 @@ class Board(UBootSim):
 @contextlib.asynccontextmanager
 async def console(sim, profile=None, custom=None, state="prompt", prompt="=> ", mode="uboot",
                   lines=True):
-    """A Console on `sim` (at `state`, its prompt known unless `prompt` is None)."""
+    """A Console on `sim` (at `state`, its prompt known unless `prompt` is None); `profile`
+    written as 3.7 had it: its connection settings are the mapping's board's since 3.8.0
+    (the console gets them merged, as a job does)."""
     inbox = Inbox()
     session = Session(SimLink(sim, inbox, lines), inbox, options=Options(),
                       transcript=Transcript())
     session.start()
-    item = parse_profile(profile or {})[0]
+    prof, brd = split(profile or {})
+    item = merged(parse_profile(prof)[0], board(brd["type"], brd["options"],
+                                               brd["credentials"], brd["custom"]))
     con = Console(session, item["options"], item["credentials"], {}, custom=custom)
     if state is not None:
         sim.state = state
@@ -269,7 +275,7 @@ def test_resets():
                             "autoboot": {"key": "text", "timeout_s": 3}}}
         async with console(Board(bootdelay=1), prof) as con:
             await failed(con.reset_and_stop(), "autoboot",
-                         "stops autoboot with a text, but has none")
+                         "stop autoboot with a text, but have none")
     run(main())
     print("resets: a DTR line that can't be set, no queue for a webhook, settling, a bad "
           "CRC boot, an invalid autoboot regex, a keyed stop without its text  OK")
@@ -357,8 +363,8 @@ def test_writing():
         # saves: a custom profile without a save template; nowhere to save (simple parser)
         async with console(Board(), {"type": "custom"}, custom=parse_custom({"save": ""}),
                            mode="custom") as con:
-            assert await con.save(probe_of()) == (False, "the profile has no save template",
-                                                  "ok")
+            assert await con.save(probe_of()) == (
+                False, "the mapping's bootloader settings have no save template", "ok")
         sim = Board(parser="simple",
                     saveenv_text="Saving Environment to nowhere... not possible\r\n")
         async with console(sim) as con:

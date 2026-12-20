@@ -59,9 +59,9 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
                 "history-fleet", "console-sequences", "change-history", "content-alerts",
-                "bootloader-env")
+                "bootloader-env", "bootloader-board")
 # (features that are a preview: they work and are tested, and may still change)
-API_PREVIEW = ("bootloader-env",)
+API_PREVIEW = ("bootloader-env", "bootloader-board")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -1551,7 +1551,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "`bootloader-env` (1.10.0): a board's bootloader "
                                             "environment under /bootenv/... and "
                                             "/mappings/{id}/bootenv..., the token scope "
-                                            "bootenv-apply).")},
+                                            "bootenv-apply, "
+                                            "`bootloader-board` (3.8.0): each mapping's "
+                                            "board settings, GET / PUT /mappings/{id}/"
+                                            "bootloader, GET /bootenv/rows, `bootloader` "
+                                            "in /bootenv/mappings and /bootenv/defaults, "
+                                            "`legacy_board` in a profile).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
