@@ -6,6 +6,87 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.8.0] — 2026-12-20
+### Added
+- **Bootloader environment (Preview): each mapping has its own bootloader settings** (#251,
+  #252). Mapping → Edit → **Bootloader** (admins): *none*, *U-Boot* or *other* (another
+  bootloader or a device's command line), the default environment (a profile of that type,
+  this board's values, the mode, the RAM address, the expected serial# and ethaddr) and how
+  the board is reached: prompt, autoboot stop, a reset by command, DTR/RTS pulse or a one- or
+  two-step PDU webhook, pacing, Linux login, another bootloader's commands. Secrets are never
+  shown in the page, only whether one is set; they can be replaced or removed. These settings
+  are saved at once when the mapping is applied (a new one too), not as part of its live and
+  default settings; a refusal opens the form again with the reason at its field. Operators
+  and the *Bootloader: apply* token scope read them without secrets. REST:
+  `GET`/`PUT /api/v1/mappings/{id}/bootloader` (feature `bootloader-board`).
+- **The mappings table shows each mapping's bootloader** to operators and admins (#252): its
+  type, its board's state against the default environment (*same as default*, *differs from
+  default*, *not read yet*, *no default*, *problem*; *not stored* while a job left the board's
+  RAM environment unsaved) and a **Bootloader** button that opens the console with the
+  bootloader pane. A mapping without a bootloader shows none of it, and its console has no
+  *Bootloader…* button. `GET /api/v1/bootenv/rows` gives every mapping's type, state and
+  unsaved-changes mark at once; `/bootenv/mappings` and `/bootenv/defaults` gain
+  `bootloader`, profile views `legacy_board`.
+- **CAN bus page: a Log tab** (#253): the bus's own log (`logs/can/<id>.log`: starts and
+  stops, settings applied live, its services' clients, lending, errors), newest first, its
+  last 1000 lines, refreshed every 5 s while the tab is shown; for every role that sees the
+  bus page.
+- **Copying a mapping copies its bootloader settings** and its default environment's profile,
+  mode and RAM address (not its values and the board's identity).
+
+### Changed
+- **Bootloader jobs take the connection settings from the mapping, not from the applied
+  profile** (#251): applying a profile no longer resets a board with that profile's reset. A
+  profile says what to write (its variables and parameters, method, RAM address, protected and
+  volatile variables, save, check after a reset); a 3.7 profile's own connection settings stay
+  in config.json unused, and editing the profile keeps them. A mapping without a bootloader
+  refuses every job (409 `no_bootloader`); a profile of the other type than the mapping's
+  bootloader is refused, also as a default environment.
+- **Upgrading: the first start gives each mapping its bootloader settings** (config.json's
+  `bootenv.boards`): a mapping with a default environment gets that profile's settings; one
+  whose bootloader was used before (snapshots, an unsaved-changes mark, a kept power-on request
+  or a bootloader job) gets U-Boot with the built-in settings; the others get none. The file is
+  saved once (the previous one goes to backups/), with a log note per mapping and the audit
+  record `bootenv_board_migrated`; restoring or reloading a 3.7 config.json, or changing an
+  account from the command line, moves them the same way. Check them at mapping → Edit →
+  Bootloader. **Going back to 3.7.2** works: it ignores these settings (never shows or serves
+  them) and runs from the profiles' own, as before; its first save drops them, and the next
+  3.8.0 start rebuilds them from the profiles — so bootloader settings changed in 3.8.0 are
+  lost after a downgrade.
+- **The Bootloader page is gone: its parts are in Settings and in the console's bootloader
+  pane** (#252). *Settings → Bootloader profiles* (operators read, admins edit; viewers don't
+  see it) has the profiles, *Several boards…* on each profile, the reset queue, the power-on
+  requests still waiting and the power-on store's alarm. A mapping console's *Bootloader…*
+  pane gets *Snapshots* (the board's: view, compare with another of its snapshots, the
+  default environment or another board's latest or chosen one, save as a profile, delete) and
+  *Jobs* (the board's or every board's: details, transcript, stop), and shows the default
+  environment's values. The *Bootloader* link leaves the top bar; `/bootenv` leads to
+  Settings → Bootloader profiles.
+- **A console that can't type to the device** (read-only, a Modbus gateway, a serial↔serial
+  bridge) opens the bootloader pane with the board's stored snapshots, comparisons and jobs,
+  which had no place in the UI there before (#252).
+- **A simpler mapping row: Console and History** (#253). *Monitor* is now **Console**; the
+  row's *Log* and *Trace* buttons became tabs of **History**: *Traffic history*, *Log* (every
+  role) and *Trace files* (operators, as before). The tabs load when first shown (one that
+  failed is tried again when chosen) and the arrow keys move between them. The fragments
+  `/api/mappings/{id}/log` and `/traces` answer as before.
+- **The top bar's History is now "All history"**, as is the page it opens, and a line's
+  history page has an **← All history** link back to it (#253).
+- Turkish: the mapping's log is "Günlük", the trace files tab "Dosyaya kayıt", the console
+  "Konsol" (was "İzle").
+- REST API 1.11.0.
+- Tests: a weekly CI job runs the whole suite three times in a row on Linux and Windows
+  (Python 3.10 and 3.14) to catch tests that fail only now and then (#254); the test races
+  it and this release's work found are fixed.
+
+### Fixed
+- **CAN bus page: the History tab's Sessions and Events can be shown again.** Since 3.6.0,
+  choosing any tab of the bus page hid them, and choosing Sessions or Events hid the History
+  tab itself.
+- Bootloader: applying a text with `save_as_profile` on top of a profile that doesn't exist
+  answers 404 instead of a server error; a text saved as a profile takes the mapping's
+  bootloader type.
+
 ## [3.7.2] — 2026-12-19
 ### Changed
 - **Tests: about 860 new tests in 117 files; the suite covers 98.8% of the lines** (#246,
@@ -2478,7 +2559,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.7.2...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.8.0...HEAD
+[3.8.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.8.0
 [3.7.2]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.2
 [3.7.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.1
 [3.7.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.0

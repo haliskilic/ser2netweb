@@ -3514,7 +3514,7 @@ eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırla
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
 yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootloader`
-(3.8.0, özellik `bootloader-board`) eşlemenin kartı — önyükleyicisinin türü (`type`: `none`,
+(API 1.11.0, özellik `bootloader-board`) eşlemenin kartı — önyükleyicisinin türü (`type`: `none`,
 `uboot` ya da `custom`) ve üzerindeki her işin kullandığı bağlantı ayarları: `options`
 (komut istemi, duraklamalar, `autoboot`, `reset`, `linux`, …), `custom` şablonları ve
 `credentials` (REDACTED; REDACTED göndermek korur, `""` siler); `PUT` bir yöneticinin, verilmeyen

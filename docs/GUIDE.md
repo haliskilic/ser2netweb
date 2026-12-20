@@ -3398,7 +3398,7 @@ JSON — written exactly as it is, without parameters (`"profile"` then names th
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, `dirty` and
 `power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`; the
-board stays); `GET/PUT /mappings/<id>/bootloader` (3.8.0, feature `bootloader-board`)
+board stays); `GET/PUT /mappings/<id>/bootloader` (API 1.11.0, feature `bootloader-board`)
 the mapping's board — its bootloader's `type` (`none`, `uboot` or `custom`) and the
 connection settings every job on it uses: `options` (prompt, pacing, `autoboot`, `reset`,
 `linux`, …), the `custom` templates and the `credentials` (REDACTED; sending REDACTED keeps

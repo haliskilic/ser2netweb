@@ -53,7 +53,7 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.10.0"
+API_VERSION = "1.11.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
@@ -1552,7 +1552,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "environment under /bootenv/... and "
                                             "/mappings/{id}/bootenv..., the token scope "
                                             "bootenv-apply, "
-                                            "`bootloader-board` (3.8.0): each mapping's "
+                                            "`bootloader-board` (1.11.0): each mapping's "
                                             "board settings, GET / PUT /mappings/{id}/"
                                             "bootloader, GET /bootenv/rows, `bootloader` "
                                             "in /bootenv/mappings and /bootenv/defaults, "
