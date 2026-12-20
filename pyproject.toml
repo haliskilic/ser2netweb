@@ -137,7 +137,8 @@ version = { attr = "ser2netweb.__init__.__version__" }
 
 # ruff configuration for ser2netweb.
 # Focused on correctness over style: pyflakes (F), bugbear (B), async pitfalls
-# (ASYNC), syntax errors (E9) and the bandit security checks (S). Pure-style nits
+# (ASYNC), syntax errors (E9), invalid escape sequences (W605: a SyntaxWarning now, an error
+# under -W error and in a future Python) and the bandit security checks (S). Pure-style nits
 # (line length, quotes, import order) are intentionally not enforced. RUF100 reports a
 # `# noqa` that suppresses nothing, so every suppression stays one that is needed.
 [tool.ruff]
@@ -146,7 +147,7 @@ line-length = 100
 extend-exclude = ["vendor", "lib"]
 
 [tool.ruff.lint]
-select = ["E9", "F", "B", "ASYNC", "S", "RUF100"]
+select = ["E9", "F", "B", "ASYNC", "S", "W605", "RUF100"]
 ignore = [
     # B008: Starlette/dataclass patterns use callables in defaults intentionally.
     "B008",
