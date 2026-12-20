@@ -14,19 +14,28 @@ and REST tokens of both kinds. Checks:
     after the import and names the secret fields to fill in; applying it keeps type,
     options, custom templates, default environment and profiles, no credentials (a webhook
     reset without its URLs is none), in the same save as the import (one backup); the same
-    file again is "unchanged" and writes nothing;
+    file again is "unchanged", writes nothing and claims nothing (banner, log, audit);
   * an operator's import (web UI and REST token) leaves the bootloaders, says so in the
     preview / warnings, and imports the mappings;
   * a merge by name puts the board under the existing mapping's id, which keeps its own
-    credentials (and so its webhook reset); the preview lists the bootloader changes; a
-    mapping the file has no bootloader for keeps its own;
+    credentials (and so its webhook reset); the preview lists the bootloader changes; a file
+    that speaks about bootloaders sets a mapping it has none for to none, one that says
+    nothing about them leaves each mapping's own (the rows say which);
   * profiles: one of the same name and content is left alone, one with other content is
     kept (a note in the row) and the defaults name it; a default whose values don't fit the
     profile that stays is left out with why;
   * a configuration backup's "only its mappings" brings the boards back without the
-    backup's credentials (the current ones stay; the ones it had are named);
+    backup's credentials (the current ones stay; the ones it had are named), and none for a
+    mapping it has none for;
   * a config.json written by 3.7.2 (tests/fixtures/config-3.7.2.json) brings the boards
-    config.migrate_boards makes of it, without any of its secrets;
+    config.migrate_boards makes of it, without any of its secrets — U-Boot for a mapping
+    without a default environment whose bootloader was used here (its data folder);
+  * a part of the file that can't be used — a board, a default environment (values that
+    don't fit the profile that stays, the other bootloader type) — leaves that part as it is
+    stored and the rest comes; a regular expression a board can't have makes the dry run
+    and the preview say so and the import refused (nothing changes); the profile limit
+    counts only the profiles an applied default names; a preview made by an admin and
+    applied after a demotion leaves the bootloaders and CAN buses out;
   * a replace import keeps a removed mapping's board until the removal is saved as default
     (then it is pruned, as a delete's); a board the file has that can't be read is left out
     with a warning, as are a bootenv that is no object and a default with a bad profile
@@ -51,13 +60,14 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
 from tests._bootenv_boards import board
-from tests.config.test_upgrade_from_3_7 import FETCH_S, ROOT, _git, child_env, tail, unpack
+from tests.config.test_upgrade_from_3_7 import (FETCH_S, ROOT, _git, child_env, data_folder,
+                                               tail, unpack)
 
 from ser2netweb import importer, live
 from ser2netweb.bootenv import board as boardmod
 from ser2netweb.bootenv import section as sect
 from ser2netweb.bootenv import transfer
-from ser2netweb.bootenv.profile import PROFILE_ONLY, REDACTED
+from ser2netweb.bootenv.profile import PROFILE_ONLY, PROFILES_MAX, REDACTED
 from ser2netweb.web.auth import hash_password, hash_token
 
 PW = "import-boot-pass-1"
@@ -292,11 +302,14 @@ def test_round_trip(doc: dict) -> None:
         page, tok = preview(a, admin, json.dumps(doc).encode())
         sec = section_of(page)
         assert "updates" not in sec[sec.index("<tbody>"):], "the same file again changes nothing"
-        backups = len(a.state.store.backup_names())
+        backups, lines = len(a.state.store.backup_names()), len(a.lines)
         page = apply(a, admin, tok)
-        assert "Imported: 0 added, 0 updated, 3 unchanged." in page, \
-            page[page.find("banner"):][:300]
+        assert "Imported: 0 added, 0 updated, 3 unchanged." in page and \
+            "were saved at once" not in page, page[page.find("banner"):][:300]
         assert len(a.state.store.backup_names()) == backups, "nothing written"
+        assert not any("bootloader settings imported" in ln for ln in a.lines[lines:]), \
+            a.lines[lines:]
+        assert "bootloaders" not in audit(a, "config_import_merge"), "nothing imported"
         # a mapping the same as the file's whose bootloader is not: an update
         section["boards"][A]["options"]["prompt"] = "x> "
         section["mappings"][B]["mode"] = "merge"
@@ -333,7 +346,7 @@ def test_operator(doc: dict) -> None:
         answer = rest_import(a, OP_T, doc, dry=True)
         assert answer["bootloaders"] == 2 and answer["bootloaders_left_out"] is True
         assert any("only an admin can import them" in w for w in answer["warnings"])
-        assert [r["bootloader"]["from"] for r in answer["rows"]] == ["left", "left", "kept"]
+        assert [r["bootloader"]["from"] for r in answer["rows"]] == ["left", "left", "left"]
         answer = rest_import(a, OP_T, doc)
         assert answer["applied"] and a.state.config.bootenv["boards"] == {}
         assert "bootloaders" not in audit(a, "api_config_import_merge")
@@ -352,13 +365,17 @@ def test_merge_by_name(doc: dict) -> None:
         answer = rest_import(a, ADMIN_T, doc, dry=True)
         rows = {r["name"]: r for r in answer["rows"]}
         assert rows["alpha"]["action"] == "update" and rows["alpha"]["bootloader"] == {
-            "type": "uboot", "profile": "lab", "from": "file",
+            "type": "uboot", "profile": "lab", "from": "file", "left_out": [], "changed": True,
             "secrets_missing": ["login_password", "webhook_header"]}, rows["alpha"]
         changes = {c["what"]: (c["before"], c["after"]) for c in rows["alpha"]["changes"]}
         assert changes["Bootloader"] == ("U-Boot", "U-Boot, the file’s settings") and \
             changes["Default environment"] == ("—", "lab"), changes
-        assert rows["gamma"]["bootloader"]["from"] == "kept" and \
-            rows["gamma"]["bootloader"]["type"] == "uboot", "the file has none for it: kept"
+        gamma = rows["gamma"]
+        assert gamma["bootloader"]["from"] == "file" and gamma["bootloader"]["type"] == "none" \
+            and {"what": "Bootloader", "before": "U-Boot", "after": "none", "kept": False,
+                 "security": False} in gamma["changes"], gamma
+        assert "The file has bootloader settings, but none for this mapping: it is set to " \
+               "none." in json.dumps(gamma["notes"], ensure_ascii=False), gamma["notes"]
         assert "Its reset is set to none" not in json.dumps(rows["alpha"]["notes"])
         answer = rest_import(a, ADMIN_T, doc)
         assert answer["applied"], answer
@@ -372,11 +389,21 @@ def test_merge_by_name(doc: dict) -> None:
         assert got["options"]["prompt"] == "=> " and \
             got["options"]["reset"]["method"] == "webhook", "its own URLs keep the reset"
         assert section["mappings"]["e00000000001"]["profile"] == "lab"
-        assert section["boards"]["e00000000003"] == board("uboot"), "kept as it was"
-        assert "3 mappings, 2 bootloaders" in audit(a, "api_config_import_merge")
+        assert section["boards"]["e00000000003"]["type"] == "none", \
+            "the file speaks about bootloaders and has none for gamma: none"
+        assert "3 mappings, 3 bootloaders" in audit(a, "api_config_import_merge")
+    with App(node(maps, here)) as a:   # a file that says nothing about bootloaders
+        silent = {k: v for k, v in doc.items() if k != "bootenv"}
+        answer = rest_import(a, ADMIN_T, silent)
+        rows = {r["name"]: r for r in answer["rows"]}
+        assert [rows[n]["bootloader"]["from"] for n in ("alpha", "gamma")] == ["kept", "kept"]
+        assert rows["beta"]["bootloader"]["from"] == "none"
+        assert "The file says nothing about bootloaders: this mapping keeps its own." in \
+            json.dumps(rows["gamma"]["notes"], ensure_ascii=False)
+        assert a.state.config.bootenv["boards"] == here["boards"], "kept as they were"
     print("merge by name: the board goes under the existing id with that mapping's own "
-          "secrets; the preview lists the change; a mapping the file has none for keeps its "
-          "own  OK")
+          "secrets; the preview lists the change; a mapping a file speaking about "
+          "bootloaders has none for gets none, a silent file keeps each one's own  OK")
 
 
 def test_profiles(doc: dict) -> None:
@@ -400,8 +427,8 @@ def test_profiles(doc: dict) -> None:
         answer = rest_import(a, ADMIN_T, doc)
         alpha = next(r for r in answer["rows"] if r["name"] == "alpha")
         notes = " ".join(n["text"] for n in alpha["notes"])
-        assert "Its default environment “lab” is left out: not a parameter of this profile: " \
-               "ip" in notes, notes
+        assert "The file’s default environment “lab” can’t be used here (not a parameter of " \
+               "this profile: ip); it keeps the one it has." in notes, notes
         assert alpha["bootloader"]["profile"] == "" and \
             A not in a.state.config.bootenv["mappings"] and \
             a.state.config.bootenv["boards"][A]["type"] == "uboot"
@@ -435,14 +462,14 @@ def test_backup_mappings() -> None:
         assert got[A]["type"] == "uboot" and got[A]["options"]["prompt"] == "=> " and \
             not any(got[A]["credentials"].values()), got[A]["credentials"]
         assert got[A]["options"]["reset"]["method"] == "none"
-        assert got[C]["credentials"]["stop_string"] == "c-stop", \
-            "the backup has none for gamma: its board stays"
+        assert got[C]["type"] == "none" and got[C]["credentials"]["stop_string"] == "c-stop", \
+            "the backup has none for gamma: none, its own secrets kept"
         with open(a.state.store.path, encoding="utf-8") as fh:
             disk = json.load(fh)
         # (the boards: the node's own profiles keep what they have)
         no_secret(json.dumps(disk["bootenv"]["boards"]), "the boards after the restore")
     print("a backup's mappings only: the boards come back without the backup's secrets "
-          "(named), one it has none for stays  OK")
+          "(named), one it has none for gets none  OK")
 
 
 def test_37_file() -> None:
@@ -459,6 +486,7 @@ def test_37_file() -> None:
         rows = {r["name"]: r["bootloader"] for r in answer["rows"]}
         assert rows["PLC-1 raw"]["from"] == "file" and rows["PLC-1 raw"]["type"] == "uboot"
         assert rows["Serial bridge"] == {"type": "custom", "profile": "dev-cli", "from": "file",
+                                         "left_out": [], "changed": True,
                                          "secrets_missing": []}, rows["Serial bridge"]
         assert rows["Telnet console"]["type"] == "none", "no trace of its bootloader here"
         section = a.state.config.bootenv
@@ -474,6 +502,15 @@ def test_37_file() -> None:
         assert not leaked, f"the 3.7.2 file's secrets came: {leaked}"
         assert not any(p.get("credentials", {}).get("stop_string")
                        for p in section["profiles"].values())
+    with App(node()) as a:   # Telnet console's bootloader was used here: U-Boot, as upgraded
+        data_folder(a.tmp)
+        answer = rest_import(a, ADMIN_T, doc)
+        telnet = next(r for r in answer["rows"] if r["name"] == "Telnet console")
+        assert telnet["bootloader"]["type"] == "uboot" and telnet["bootloader"]["from"] == "file"
+        assert a.state.config.bootenv["boards"]["aaaa00000002"] == \
+            boardmod.default_board("uboot")
+        assert "aaaa00000003" not in a.state.config.bootenv["boards"], \
+            "nothing of it in the file nor here: none"
     print("a config.json of 3.7.2: the boards migrate_boards makes of it, none of its "
           "secrets  OK")
 
@@ -484,7 +521,7 @@ def test_replace_and_unreadable() -> None:
                  "bootenv": {"boards": {"d00000000001": {"type": "uboot",
                                                          "options": {"prompt": 7}}}}}
         answer = rest_import(a, ADMIN_T, other, mode="replace")
-        assert any("its bootloader settings can’t be used here" in w
+        assert any("its bootloader settings in the file can’t be used here" in w
                    for w in answer["warnings"]), answer["warnings"]
         assert [m.name for m in a.state.config.mappings] == ["delta"]
         section = a.state.config.bootenv
@@ -506,8 +543,17 @@ def test_odd_files(doc: dict) -> None:
     assert plan.bootloader is None and any("(bootenv) can’t be read" in w
                                            for w in plan.warnings), plan.warnings
     plan = parsed({"mappings": {A: {"profile": "../" + "x" * 100}}})
-    assert plan.bootloader is None and any("its default environment can’t be read" in w
-                                           for w in plan.warnings), plan.warnings
+    assert plan.bootloader.entries[0].default_bad and any(
+        "its default environment in the file can’t be read; it keeps the one it has." in w
+        for w in plan.warnings), plan.warnings
+    plan = parsed({"mappings": {A: {"profile": "lab",
+                                    "values": {f"v{i}": "1" for i in range(5000)}}}})
+    assert plan.bootloader.entries[0].default_bad, "more values than a profile has parameters"
+    assert max(len(w) for w in plan.warnings) < 400, "a short note"
+    plan = parsed({"boards": {A: {"type": "uboot", "options": {
+        f"unknown{i}": 1 for i in range(5000)}}}})
+    assert plan.bootloader.entries[0].board_bad and max(len(w) for w in plan.warnings) < 500 \
+        and any(" more);" in w for w in plan.warnings), [w[:600] for w in plan.warnings]
     plan = parsed({"boards": {A: {"type": "uboot", "options": {"reset": {
         "method": "webhook"}}, "credentials": {"webhook_url": "x"}}},
         "mappings": {A: {"profile": "gone"}}, "profiles": {"other": lab()}})
@@ -523,15 +569,134 @@ def test_odd_files(doc: dict) -> None:
     assert out.board["credentials"]["webhook_url"] == "" and \
         out.board["credentials"]["stop_string"] == "kept" and \
         out.board["options"]["reset"]["method"] == "none" and out.missing == ["webhook_url"]
-    assert any("“gone” is left out: no profile has this name" in n
+    assert any("default environment “gone” can’t be used here (no profile has this name)" in n
                for n in out.notes), out.notes
     assert planned.profiles_added == {}, "no default names it: not added"
     # the file's mapping without an id gets a new one: nothing links its bootloader
     bare = {"version": 1, "mappings": [{k: v for k, v in mapping(A, "alpha", 45501).items()
                                         if k != "id"}], "bootenv": doc["bootenv"]}
-    assert importer.parse_mappings_file(json.dumps(bare).encode()).bootloader is None
+    entry = importer.parse_mappings_file(json.dumps(bare).encode()).bootloader.entries[0]
+    assert entry is not None and not entry.says(), "the file speaks: none for it"
     print("odd files: a bootenv that is no object, a bad profile name, a stored secret that "
           "can't be used, a profile in neither: left out with why  OK")
+
+
+def test_unusable_parts(doc: dict) -> None:
+    """A part of the file that can't be used never wipes what the mapping has: the rest of
+    its bootloader comes, checked against the board the mapping ends up with."""
+    mine = board("uboot", options={"prompt": "mine> "}, credentials={"stop_string": "mine"})
+    here = {"profiles": {"lab": lab()}, "boards": {A: mine},
+            "mappings": {A: {"profile": "lab", "values": {"ip": "10.0.0.9"}, "mode": "merge"}}}
+    # 1. the board can't be read here (a field of another version), the default can
+    bad_board = copy.deepcopy(doc)
+    bad_board["bootenv"]["boards"][A]["options"]["future_option"] = 1
+    with App(node([mapping(A, "alpha", 45501)], copy.deepcopy(here))) as a:
+        answer = rest_import(a, ADMIN_T, {**bad_board, "mappings": bad_board["mappings"][:1]})
+        row = answer["rows"][0]
+        assert row["bootloader"]["left_out"] == ["board"] and \
+            row["bootloader"]["type"] == "uboot", row["bootloader"]
+        assert "can’t be used here (bootloader.options: unknown fields: future_option); it " \
+               "keeps the ones it has." in json.dumps(answer["warnings"], ensure_ascii=False)
+        section = a.state.config.bootenv
+        assert section["boards"][A] == mine, "its own board stays, secrets and all"
+        assert section["mappings"][A]["values"] == {"ip": "10.0.0.5"}, "the file's default came"
+    # 2. the board can, the default can't (its values don't fit the profile that stays,
+    # which has other content than the file's)
+    other_lab = lab(params=[{"name": "addr", "kind": "ipv4"}], vars={"ipaddr": "{addr}"})
+    here2 = {**copy.deepcopy(here), "profiles": {"lab": other_lab},
+             "mappings": {A: {"profile": "lab", "values": {"addr": "10.0.0.9"}}}}
+    with App(node([mapping(A, "alpha", 45501)], here2)) as a:
+        answer = rest_import(a, ADMIN_T, {**doc, "mappings": doc["mappings"][:1]})
+        row = answer["rows"][0]
+        notes = " ".join(n["text"] for n in row["notes"])
+        assert row["bootloader"]["left_out"] == ["default"] and \
+            row["bootloader"]["profile"] == "lab", row["bootloader"]
+        assert "can’t be used here (not a parameter of this profile: ip); it keeps the one " \
+               "it has." in notes and "names it" not in notes, notes
+        section = a.state.config.bootenv
+        assert section["mappings"][A] == {"profile": "lab", "values": {"addr": "10.0.0.9"}}, \
+            "its own default stays"
+        assert section["boards"][A]["options"]["prompt"] == "=> " and \
+            section["boards"][A]["credentials"]["stop_string"] == "mine", "the file's board came"
+        assert section["profiles"]["lab"] == other_lab
+    # 3. a default naming a profile of the other bootloader type: left out, with why
+    other_type = copy.deepcopy(doc)
+    other_type["bootenv"]["mappings"][A] = {"profile": "cust", "values": {}, "mode": "merge"}
+    with App(node([mapping(A, "alpha", 45501)], copy.deepcopy(here))) as a:
+        answer = rest_import(a, ADMIN_T, {**other_type, "mappings": other_type["mappings"][:1]})
+        notes = " ".join(n["text"] for n in answer["rows"][0]["notes"])
+        assert "default environment “cust” can’t be used here (this is a profile for another " \
+               "bootloader, and the bootloader of this mapping is U-Boot" in notes, notes
+        assert a.state.config.bootenv["mappings"][A]["profile"] == "lab" and \
+            "cust" not in a.state.config.bootenv["profiles"], "nothing names it: not added"
+    print("a part of the file that can't be used (board, default, the other type) leaves "
+          "that part as it is; the rest comes  OK")
+
+
+def test_regex_refused(doc: dict) -> None:
+    bad = copy.deepcopy(doc)
+    bad["bootenv"]["boards"][A]["options"]["autoboot"]["regex"] = "(unclosed"
+    with App(node()) as a:
+        answer = rest_import(a, ADMIN_T, bad, dry=True)
+        assert answer["valid"] is False and "is not a valid regular expression" in \
+            answer["problem"], answer["problem"]
+        admin = session(a, "admin")
+        page, tok = preview(a, admin, json.dumps(bad).encode())
+        sec = section_of(page)
+        assert "This import can’t be applied" in sec and "regular expression" in sec
+        assert 'type="submit" disabled' in sec, "apply is offered"
+        st, _h, text = a.call("POST", "/api/v1/import?mode=merge", raw_body=json.dumps(bad).encode(),
+                              headers={"Authorization": f"Bearer {ADMIN_T}",
+                                       "Content-Type": "application/json"})
+        assert st == 400 and "regular expression" in json.loads(text)["detail"], (st, text[:300])
+        assert a.state.config.mappings == [] and a.state.config.bootenv["boards"] == {}, \
+            "a refused import changes nothing"
+        answer = rest_import(a, OP_T, bad, dry=True)
+        assert answer["valid"] is True, "an operator's import leaves the boards: not tried"
+    print("a regular expression the board can't have: the dry run and the preview say so, "
+          "the import is refused, nothing changes  OK")
+
+
+def test_profile_limit() -> None:
+    stored = {f"p{i:03d}": {"type": "uboot", "vars": {"a": "1"}}
+              for i in range(PROFILES_MAX - 1)}
+    ids = ["f00000000001", "f00000000002", "f00000000003"]
+    file = {"version": 1, "mappings": [mapping(mid, f"m{n}", 45521 + n)
+                                       for n, mid in enumerate(ids)],
+            "bootenv": {"boards": {mid: board("uboot") for mid in ids},
+                        "mappings": {ids[0]: {"profile": "cprof"}, ids[1]: {"profile": "uprof"},
+                                     ids[2]: {"profile": "uprof2"}},
+                        "profiles": {"cprof": cust(),
+                                     "uprof": {"type": "uboot", "vars": {"m": "1"}},
+                                     "uprof2": {"type": "uboot", "vars": {"m": "2"}}}}}
+    plan = importer.parse_mappings_file(json.dumps(file).encode())
+    section = {"profiles": copy.deepcopy(stored), "mappings": {}, "boards": {}}
+    planned = transfer.plan(section, plan.bootloader, ids, set())
+    assert list(planned.profiles_added) == ["uprof"], "the one unused doesn't count"
+    first, second, third = (o.notes for o in planned.outcomes)
+    assert any("for another bootloader" in n for n in first), first
+    assert planned.outcomes[1].profile == "uprof" and not second
+    assert any("profile “uprof2” is not added: at most 200 profiles can be kept" in n
+               for n in third), third
+    transfer.apply(section, planned)
+    assert len(section["profiles"]) == PROFILES_MAX
+    print("the profile limit counts only the profiles an applied default names  OK")
+
+
+def test_demoted_admin(doc: dict) -> None:
+    with App(node()) as a:
+        admin = session(a, "admin")
+        page, tok = preview(a, admin, json.dumps({**doc, "can_buses": [
+            {"id": "b10000000001", "name": "lab-bus", "enabled": False,
+             "adapter": {"backend": "sim", "channel": "s2n-impboot"}}]}).encode())
+        assert "U-Boot · lab" in section_of(page)
+        next(u for u in a.state.config.users if u.username == "admin").role = "operator"
+        page = apply(a, admin, tok)
+        assert "Imported: 3 added" in page, page[page.find("banner"):][:300]
+        assert a.state.config.bootenv["boards"] == {} and a.state.config.can_buses == [], \
+            "an admin no longer: the bootloaders and CAN buses are left out at apply"
+    print("a preview made by an admin, applied after a demotion: bootloaders and CAN buses "
+          "left out  OK")
 
 
 # ------------------------------------------------------------------ older importers
@@ -624,6 +789,10 @@ def main() -> None:
     test_37_file()
     test_replace_and_unreadable()
     test_odd_files(doc)
+    test_unusable_parts(doc)
+    test_regex_refused(doc)
+    test_profile_limit()
+    test_demoted_admin(doc)
     test_older_importers(doc)
     print("\nPASS: the bootloader travels with its mapping through export and import")
 
