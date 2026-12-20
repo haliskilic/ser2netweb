@@ -23,7 +23,9 @@ its config.json section through section.py):
   snapshots  a mapping's pulled environments on disk (data/bootenv/), with the board's
              identity;
   service    the jobs (AppState.bootenv): pull, apply, factory, single variables, bulk,
-             the default environment; audit and logs come with the sequences' jobs.
+             the default environment; audit and logs come with the sequences' jobs;
+  versions   a mapping's board and default environment in the change history: its
+             fields there, what a restore from a version does to them (3.9.0).
 The web layer (web/routes/bootenv.py) offers it under /api/v1/bootenv and
 /api/v1/mappings/{id}/bootenv (REST) and /api/bootenv (the pages); docs/GUIDE.md
 "Bootloader environment" has the user side.

@@ -322,6 +322,7 @@ PORTABLE = [
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item
     "config/test_change_history_edges.py",  # ... the summaries' pass, refusals, odd versions
+    "config/test_change_history_bootloader.py",  # ... a mapping's bootloader: its fields, roles, restore
     "can/test_can_config.py",      # CAN buses in config.json: defaults, notes, edit rules, port clashes
     "can/test_can_config_rules.py",  # CAN bus settings: record, signals, alerts and MQTT rules; warnings; lists
     "can/test_can_manager.py",     # CAN buses in the lifecycle: apply, reload, restore, import, files

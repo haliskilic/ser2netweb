@@ -59,7 +59,7 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
                 "history-fleet", "console-sequences", "change-history", "content-alerts",
-                "bootloader-env", "bootloader-board")
+                "bootloader-env", "bootloader-board", "change-history-bootloader")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env", "bootloader-board")
 
@@ -1556,7 +1556,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "board settings, GET / PUT /mappings/{id}/"
                                             "bootloader, GET /bootenv/rows, `bootloader` "
                                             "in /bootenv/mappings and /bootenv/defaults, "
-                                            "`legacy_board` in a profile).")},
+                                            "`legacy_board` in a profile, "
+                                            "`change-history-bootloader` (1.12.0): a "
+                                            "mapping's bootloader in /config/versions "
+                                            "(`only_bootloader`) and /config/diff "
+                                            "(\"bootloader.*\" fields), restored with it by "
+                                            "an admin token's POST /config/restore "
+                                            "(`bootloader`, `bootloader_*`).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {

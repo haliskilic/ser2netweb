@@ -442,7 +442,7 @@ def test_versions_and_restore() -> None:
             assert st == 200 and out == {
                 "kind": "mapping", "id": B, "name": "beta", "version": first, "as_new": True,
                 "changed": True, "secrets_missing": [], "databases_left": [], "transmit_off": [],
-                "saved": False,
+                "bootloader": "none", "saved": False,
                 "live_change": "added"}, out
             assert [m.id for m in a.state.config.mappings] == [A, B]
             assert a.state.config.get_mapping(B).serial.baudrate == 19200

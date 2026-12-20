@@ -27,9 +27,10 @@
 <details class="change-item" open id="change-{{ kind }}-{{ x.id|domid }}">
   <summary><strong>{{ x.name|softbreak }}</strong> <span class="tag">{{ x.label }}</span></summary>
   {% if x.rows %}{{ rows_table(x.rows) }}{% endif %}
-  {% set allowed = may_restore_mapping if kind == 'mapping' else may_restore_bus %}
+  {% set allowed = (may_restore_mapping if kind == 'mapping' else may_restore_bus) and x.in_left %}
   {% if diff.restorable and allowed and x.change != 'added' and x.transmit_off %}<p class="muted">{{ _("Restored, it sends nothing by itself: these come back off until someone starts them on its page: %(fields)s.", fields=x.transmit_off) }}</p>{% endif %}
   {% if diff.restorable and allowed and x.change != 'added' and x.missing %}<p class="muted">{{ _("Restored, these secret fields stay empty and must be filled in: %(fields)s.", fields=x.missing) }}</p>{% endif %}
+  {% if diff.restorable and allowed and x.change != 'added' %}{% for line in x.bootloader %}<p class="muted change-bootloader">{{ line }}</p>{% endfor %}{% endif %}
   {% if diff.restorable and allowed and x.change != 'added' %}
   {% set question = _('Restore mapping “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) if kind == 'mapping' else _('Restore CAN bus “%(name)s” as it was in the version of %(time)s? It becomes a live change: Save as default keeps it after a restart.', name=x.name, time=diff.a_label) %}
   <form method="post" action="{{ base }}/changes/restore" class="inline" data-confirm="{{ question }}">
@@ -85,6 +86,7 @@
   {% endfor %}{% endif %}
   {% if diff.hidden %}<p class="muted">{{ ngettext("%(num)s more settings section differs; only admins see it.", "%(num)s more settings sections differ; only admins see them.", diff.hidden) }}</p>{% endif %}
   {% if diff.restorable and not diff.same %}<p class="muted">{{ _("Restore puts one mapping or CAN bus back as it is in the version of %(time)s; one that exists keeps running or stopped as it is now, and keeps its secrets only where the version uses the same endpoint.", time=diff.a_label) }}</p>{% endif %}
+  {% if diff.restorable and not diff.same and sees_values and diff.mappings %}<p class="muted">{{ _("An admin’s restore of a mapping puts its bootloader (board settings and default environment) back too, saved at once and never with the version’s secrets; an operator’s leaves the bootloader as it is.") }}</p>{% endif %}
   </section>
   {% endif %}
 
