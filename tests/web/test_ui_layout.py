@@ -49,6 +49,12 @@ in Turkish, whose texts are longer:
   * Settings → Single sign-on: when the request reached the server with another address
     than the browser's (a reverse proxy's X-Forwarded-Host), the redirect URI for the
     browser's address is shown too, and not otherwise;
+  * (3.8.0) the mapping form's Bootloader part (bootloader_checks): a change in it counts
+    as unsaved, it is saved after the mapping, a refusal is said and the form opens again
+    with what was typed and the reason at its field; the row then shows the board's type
+    and a Bootloader button that opens the console with its pane (the layout at every
+    width: the rows' bootloader line and button, the form's every group, a read-only
+    mapping's pane with its stored data);
   * the mapping form's Device field: "Other device path…" gives the select's name to the
     text box (the typed path is posted as serial_port), ↻ lists the ports again and keeps
     the typed path; the ports panel's Refresh keeps "show all ports";
@@ -121,6 +127,7 @@ BY_ID = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0"
 LONG_HOST = "very-long-hostname-for-the-remote-serial-server.factory-floor.example-industries.internal"
 USER = "operations.supervisor.building-b.east-wing"   # long account name in the top bar
 TRACE_ID = "uilayout0001"  # the long-named mapping traces: History's Trace files tab's file rows
+SHORT_ID = "uilayoutshrt"  # "short" (its bootloader: demo_bootenv)
 TRACE_NAME = "production-line-3-plc-siemens-s7-1500-main-controller-building-b-east.trace"
 PASSWORD = "layout-pass-123"
 
@@ -228,7 +235,7 @@ def demo_mappings(prefix, raw_port):
         {"name": prefix + "bridge_" + LONG_NAME.lower(), "enabled": False, "kind": "serialbridge",
          "serial": {"port": BY_ID, "baudrate": 115200},
          "serial_b": {"port": BY_ID.replace("A50285BI", "B71234CD"), "baudrate": 115200}},
-        {"name": prefix + "short", "enabled": True, "serial": {"port": "/dev/ttyUSB0"},
+        {"id": SHORT_ID, "name": prefix + "short", "enabled": True, "serial": {"port": "/dev/ttyUSB0"},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
                      "port": raw_port, "max_connections": 4}},
         # Turkish names for the search and the sort (feedback_checks)
@@ -237,6 +244,27 @@ def demo_mappings(prefix, raw_port):
         {"name": prefix + "istanbul hat 2", "enabled": False, "serial": {"port": "/dev/ttyUSB2"},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1", "port": free_port()}},
     ]
+
+
+def demo_bootenv():
+    """(3.8.0) The bootloaders of node A: the long-named mapping (read-only: its console's
+    pane shows the stored data only) is a U-Boot board with a default environment and a
+    two-step webhook reset with its secrets (its form shows nearly every field, and long
+    values); "short" another bootloader without a default environment."""
+    return {"profiles": {"lab": {"vars": {"ipaddr": "{ip}"}, "params": [
+                {"name": "ip", "kind": "ipv4",
+                 "label": "IP address of the board on the bench network " + LONG_WORDS}]}},
+            "mappings": {TRACE_ID: {"profile": "lab", "values": {"ip": "10.0.0.5"},
+                                    "mode": "merge", "expect": {"serial#": "SN-" + LONG_NAME}}},
+            "boards": {TRACE_ID: {"type": "uboot", "options": {
+                           "prompt": "=> ", "autoboot": {"key": "text"},
+                           "reset": {"method": "webhook", "webhook_mode": "two_step",
+                                     "off_body": '{"outlet": "3", "state": "off"}'}},
+                           "credentials": {"stop_string": "st0p",
+                                           "webhook_off_url": f"https://{LONG_HOST}/outlet/3/off",
+                                           "webhook_on_url": f"https://{LONG_HOST}/outlet/3/on",
+                                           "webhook_header": "Authorization: Bearer x"}},
+                       SHORT_ID: {"type": "custom"}}}
 
 
 CAN_LONG = "PRODUCTION_LINE_3_CAN_ENGINE_CONTROL_UNIT_TEST_BENCH_EAST_WING"  # (64 at most)
@@ -549,6 +577,50 @@ def history_tab_checks(page, bad, active, row_button, press):
     page.remove_listener("request", on_request)
 
 
+def bootloader_checks(page, bad, row_button, press, until):
+    """(3.8.0) The mapping form's Bootloader part in a browser: a change in it counts as
+    unsaved; it is saved after the mapping; a refusal is said and the form opens again with
+    what was typed and the reason at its field; once saved, the row shows the type and a
+    Bootloader button that opens the console with its pane (jobs there: "short" types)."""
+    part = "#form-panel #bootloader-form"
+
+    def field(path):
+        return f'{part} [data-be-path="{path}"]'
+    dirty = "() => document.querySelector('#form-panel form.mform').getAttribute('data-dirty')"
+    press(row_button("short", "edit"))
+    page.wait_for_selector(field("board.options.reset.method"))
+    page.select_option(field("board.type"), "uboot")
+    if page.evaluate(dirty) != "1":
+        bad("bootloader: a change in the form's Bootloader part does not count as unsaved")
+    if not page.is_visible(field("board.options.prompt")) or page.is_visible(field("board.custom.set")):
+        bad("bootloader: U-Boot shows no connection fields, or another bootloader's commands")
+    page.select_option(field("board.options.reset.method"), "webhook")
+    page.click("#form-panel button[type=submit]")
+    if not until("() => document.getElementById('ui-alert').textContent"
+                 ".includes('bootloader settings were not saved')"):
+        bad("bootloader: a refused board was not said")
+    if not until(f"() => document.querySelector('{part} "
+                 "[data-be-err=\"board.credentials.webhook_url\"]')"):
+        bad("bootloader: the form did not open again with the reason at the webhook URL")
+    elif page.input_value(field("board.options.reset.method")) != "webhook" \
+            or page.evaluate(dirty) != "1":
+        bad("bootloader: the form shown again lost what was typed or is not unsaved")
+    page.fill(field("board.credentials.webhook_url"), "https://pdu.example/outlet/1")
+    page.click("#form-panel button[type=submit]")
+    if not until("() => document.getElementById('ui-status').textContent"
+                 ".includes('Bootloader settings of “short” saved.')"):
+        bad("bootloader: a saved board was not confirmed")
+    if not until("() => { const r = document.getElementById('m-uilayoutshrt-boot');"
+                 " return r && r.textContent.includes('U-Boot'); }"):
+        bad("bootloader: the row does not show the board's new type")
+    press(row_button("short", "bootloader"))
+    if not until("() => { const p = document.getElementById('bootenv-pane');"
+                 " return p && !p.hidden && p.textContent.includes('Read from the board'); }"):
+        bad("bootloader: the row's Bootloader button did not open the console's pane")
+    page.click("#console-close")
+    page.evaluate("document.querySelectorAll('#ui-alert .dismiss').forEach(b => b.click())")
+
+
 def feedback_checks(browser, base, problems):
     """The dashboard's behaviour around its requests (app.js), in a browser context of its
     own. Failed requests are part of it: the browser's "failed to load" lines and htmx's
@@ -711,6 +783,8 @@ def feedback_checks(browser, base, problems):
     page.wait_for_timeout(300)
     if active() != short_edit:
         bad(f"after a save the focus is not on the row's Edit: {active()!r}")
+
+    bootloader_checks(page, bad, row_button, press, until)
 
     # a failed action is shown (a copy can't run while its original holds the serial port)
     press(row_button("short", "copy"))
@@ -1621,6 +1695,7 @@ def main():
               "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
                           "peers": [f"127.0.0.1:{ui_b}"]},
               "mappings": demo_mappings("", raw_a) + kitchen_sinks() + [modbus_mapping(free_port())],
+              "bootenv": demo_bootenv(),
               "can_buses": demo_can_buses(),
               # an archive destination with a long name and folder that can't be reached
               # (its status line too): Settings -> Traffic history -> Archive destinations
@@ -1812,9 +1887,15 @@ def main():
                     check(f"{lang} archive destinations @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
-                    for view in ("Console", "Edit", "History"):
+                    for view in ("Console", "Edit", "History", "Bootloader"):
                         dashboard()
                         open_view(TR[view] if lang == "tr" else view)
+                        if view == "Edit":   # (3.8.0) every group of its Bootloader part
+                            page.wait_for_selector("#bootloader-form [data-be-path]")
+                            page.evaluate("document.querySelectorAll('#bootloader-form "
+                                          "details').forEach(d => { d.open = true; })")
+                        if view == "Bootloader":   # the console's pane, open (stored data)
+                            page.wait_for_selector("#bootenv-pane:not([hidden]) [data-be-act]")
                         if view == "History":  # its sessions, then its events (a row may
                             # say "Replay…": the serial Replay box is in the tab's slot)
                             page.wait_for_function(

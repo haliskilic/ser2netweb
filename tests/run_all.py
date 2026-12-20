@@ -102,6 +102,7 @@ PORTABLE = [
     "bootenv/test_bootenv_console.py",  # ... the console driver on the simulator (no port)
     "bootenv/test_bootenv_service.py",  # ... the service's bookkeeping; jobs' work on the simulator
     "bootenv/test_bootenv_board.py",  # ... a mapping's board settings (3.8.0): model, migration, REST
+    "bootenv/test_bootenv_ui.py",     # ... the form's Bootloader part, the rows, the console (3.8.0)
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics

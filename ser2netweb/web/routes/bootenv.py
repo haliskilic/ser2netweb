@@ -46,8 +46,10 @@ from ...bootenv import board as boardmod
 from ...bootenv import envtext
 from ...bootenv import power as powermod
 from ...bootenv import section as sect
+from ...bootenv.escape import QUOTES
 from ...bootenv.profile import (BOARD_OPTIONS, DEFAULT_VOLATILE, METHODS, MODES, NAME,
-                                PROFILES_MAX, literal, parse_profile, parse_vars,
+                                PROFILES_MAX, RESETS, STOP_KEYS, WEBHOOK_METHODS,
+                                WEBHOOK_MODES, literal, parse_profile, parse_vars,
                                 resolve_values, resolved_vars, view)
 from ...bootenv.service import (KIND, NO_BOOTLOADER, Source, Target, bool_field,
                                 parse_rows_csv, probe_board, probe_profile)
@@ -102,6 +104,35 @@ def _real_admin(who: Who) -> bool:
 
 def _status_url(who: Who, jid: str) -> str:
     return f"{API if who.rest else UI}/bootenv/jobs/{jid}"
+
+
+def form_view(state: AppState, mid: str = "") -> dict[str, Any]:
+    """What the mapping form's Bootloader part starts from (3.8.0, #251: an admin's;
+    _mapping_form.html, static/bootenv.js): the mapping's board as GET .../bootloader
+    shows it (secrets REDACTED: never one in the page), its default environment, the
+    profiles it may name (their type, parameters and RAM address) and the choices of the
+    board's fields. `mid` "": a new mapping (type none, the built-in settings). The form
+    saves them through PUT .../bootloader and .../bootenv/default after the mapping."""
+    section = state.config.bootenv
+    raw = boardmod.of(section, mid) if mid else boardmod.default_board("none")
+    problem = boardmod.problem(raw)
+    board = raw if problem else boardmod.parse_board(raw, raw)
+    profiles = []
+    for name, item in (section.get("profiles") or {}).items():
+        if not isinstance(item, dict):
+            continue
+        norm = sect.normalized(item)
+        profiles.append({"name": name, "type": norm.get("type") or "uboot",
+                         "params": norm.get("params") or [],
+                         "ram_addr": (norm.get("options") or {}).get("ram_addr") or "",
+                         "problem": sect.problem(item)})
+    return {"mapping": mid, "board": boardmod.view(board), "problem": problem,
+            "default": state.bootenv.default_of(mid) if mid else None,
+            "profiles": profiles,
+            "choices": {"reset": list(RESETS), "key": list(STOP_KEYS),
+                        "webhook_mode": list(WEBHOOK_MODES),
+                        "webhook_method": list(WEBHOOK_METHODS), "quote": list(QUOTES),
+                        "mode": list(sect.DEFAULT_MODES)}}
 
 
 class BootenvCalls:

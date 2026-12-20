@@ -599,6 +599,31 @@
     {% endif %}
   </fieldset>
 
+  {% if bootloader and not remote %}
+  {#- the mapping's bootloader (3.8.0, #251; admins only, this node's form): its type, how
+      the board is reached and its default environment. static/bootenv.js builds the fields
+      from data-bootloader (routes/bootenv.form_view: no secret in it, only whether one is
+      set) and saves them once the mapping is saved, with PUT /api/mappings/{id}/bootloader
+      and then PUT / DELETE .../bootenv/default: at once, no live / default layer. Its
+      fields have no name: the mapping's own save never posts them. #}
+  {%- set bt = bootloader.board.type %}
+  <fieldset class="be-form" id="bootloader-form" data-bootloader-form data-bootloader="{{ bootloader | tojson | forceescape }}">
+    <legend>{{ _("Bootloader") }} <span class="tag tag-warn">{{ _("Preview") }}</span></legend>
+    <p class="muted mb-sm">{{ _("The board on this port: how its bootloader is reached and its default environment (its console’s “Bootloader…” reads, compares and writes the environment). Only admins see and change these settings. They are saved at once when the mapping is applied, and are not part of the mapping’s live and default settings: “Back to default” and a restart keep them.") }}</p>
+    <div class="grid3">
+      <label>{{ _("Bootloader") }}
+        <select data-be-type aria-describedby="bootloader-form-msg">
+          <option value="none"{% if bt not in ('uboot', 'custom') %} selected{% endif %}>{{ _("none") }}</option>
+          <option value="uboot"{% if bt == 'uboot' %} selected{% endif %}>U-Boot</option>
+          <option value="custom"{% if bt == 'custom' %} selected{% endif %}>{{ _("other (another bootloader or a device’s command line)") }}</option>
+        </select></label>
+    </div>
+    <p class="err-text mb-sm" id="bootloader-form-msg" data-be-form-msg role="alert" hidden></p>
+    <div data-be-form-body></div>
+    {% include "_bootenv_texts.html" %}
+  </fieldset>
+  {% endif %}
+
   {#- Apply: live (ser2netweb/live.py), a restart runs the default; the second button saves
       it as default too (a node before 3.4.0 has no defaults: one button) #}
   <div class="form-actions">
