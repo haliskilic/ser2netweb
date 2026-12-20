@@ -14,9 +14,13 @@ would update the newest backup in place writes a backup of its own when that one
 
 Stored next to authors.json, in backups/kept.json: {backup name: {"note", "by", "time"}}
 ("by": the account, a REST API token's audit name; "time": UTC epoch), written atomically;
-the entries of backups that are gone are dropped at its next write. A release before 3.9.0
-ignores the file: it prunes and deletes kept backups as any other (the guide's downgrade
-note) and leaves the file as it is.
+the entries of backups that are gone are dropped at its next write. A kept.json that can't
+be read (in use, its permissions, not what ser2netweb writes) is never taken for "nothing
+kept": pruning, deleting backups, keeping, releasing and taking an account out of the
+backups wait until it is fixed or removed (config.KeptUnreadable), and the Change history
+page and Settings -> Configuration backups tell admins (ConfigStore.kept_problem). A
+release before 3.9.0 ignores the file: it prunes and deletes kept backups as any other (the
+guide's downgrade note) and leaves the file as it is.
 
 Who sees what (view): everyone who sees the versions sees the mark and its note; operators
 and admins also who kept it and when, as a version's author. Audited as

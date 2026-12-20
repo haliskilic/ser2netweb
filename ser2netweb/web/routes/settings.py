@@ -194,11 +194,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.updates.refresh()  # (what this installation installs by itself)
         # the list reads the backup files: not on the event loop (ConfigStore.backups)
         backups = await asyncio.to_thread(state.store.backups) if admin else []
-        # names in a backup that are no account now (deleted since): Settings can take
-        # them out of every backup
+        # names in a backup, or of who kept a version, that are no account now (deleted
+        # since): Settings can take them out of every backup
         current = {u.username for u in state.config.users}
+        folded = {n.casefold() for n in current}
+        keepers = await asyncio.to_thread(state.store.keepers) if admin else set()
         gone_accounts = sorted({a["username"] for b in backups for a in b["accounts"]
-                                if a["username"] and a["username"] not in current})
+                                if a["username"] and a["username"] not in current}
+                               | {n for n in keepers if n.casefold() not in folded})
+        # a kept.json that can't be read stops pruning: said in Configuration backups
+        kept_problem = await asyncio.to_thread(state.store.kept_problem) if admin else None
         disk = await asyncio.to_thread(storage.usage, state.data_dir) if admin else None
         # Settings -> Traffic history: the lines, the deleted ones, the disk
         history_view = await history_routes.settings_view(state) if admin else None
@@ -237,6 +242,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       address_hint=hint_kind, address_command=hint_command,
                       import_preview=import_preview, restore_preview=restore_preview,
                       backups=backups, backup_gone_accounts=gone_accounts,
+                      kept_problem=kept_problem,
                       newer_writer=state.config.newer_writer,
                       unknown_keys=state.config.unknown_keys,
                       admin=state.config.admin_ui, hsts_max=HSTS_MAX_AGE_MAX,
@@ -2455,19 +2461,29 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if any(u.username == username for u in state.config.users):
                 return await _failed(request, "backups", _(
                     "'{0}' is an account now: delete it under Users first.").format(username))
-            try:
+            try:   # (the backups, then who kept a version: kept.json)
                 changed = await asyncio.to_thread(state.store.remove_account, username)
+                keeper = await asyncio.to_thread(state.store.remove_keeper, username)
+            except ConfigError as e:   # (kept.json can't be read: nothing changed)
+                return await _failed(request, "backups", str(e))
             except OSError as e:
                 return await _failed(request, "backups", _("Could not change the backups: "
                                                            "{0}").format(e))
-        if not changed:
+        if not changed and not keeper:
             return await _failed(request, "backups", _("No backup holds an account named "
                                                        "'{0}'.").format(username))
-        state.log(f"account {username!r} removed from {changed} configuration backups")
-        ctx.audit(request, "config_backup_account_remove", f"{username}: {changed} backups")
-        return _done(request, "backups", ok=ngettext(
-            "'{0}' was removed from {1} configuration backup.",
-            "'{0}' was removed from {1} configuration backups.", changed).format(username, changed))
+        state.log(f"account {username!r} removed from {changed} configuration backups"
+                  + (f" and from who kept {keeper} of them" if keeper else ""))
+        ctx.audit(request, "config_backup_account_remove", f"{username}: {changed} backups"
+                  + (f", {keeper} kept versions" if keeper else ""))
+        parts = [ngettext("'{0}' was removed from {1} configuration backup.",
+                          "'{0}' was removed from {1} configuration backups.",
+                          changed).format(username, changed)] if changed else []
+        if keeper:
+            parts.append(ngettext("'{0}' no longer shows as who kept {1} version.",
+                                  "'{0}' no longer shows as who kept {1} versions.",
+                                  keeper).format(username, keeper))
+        return _done(request, "backups", ok=" ".join(parts))
 
     async def config_reload(request: Request) -> Response:
         """Read config.json again and apply it, as SIGHUP / `ser2netweb --reload` do

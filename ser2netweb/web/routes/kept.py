@@ -1,8 +1,9 @@
 """Keep a version of the configuration (ser2netweb/kept.py): what the change history's page
 (routes/changes.py) and the REST API do with it.
 
-  POST /changes/keep                  {version, note}: keep a configuration backup with a
-                                      note (admins); a kept one gets the new note
+  POST /changes/keep                  {version, note, edit}: keep a configuration backup
+                                      with a note (admins); a kept one gets the new note
+                                      (edit: its Edit note…)
   POST /changes/release               {version}: stop keeping it (admins)
 
   PUT    /api/v1/config/versions/{version}/keep   {"note"} (optional): an admin token
@@ -20,7 +21,8 @@ from starlette.responses import JSONResponse, Response
 
 from ... import clock, kept
 from ...config import (
-    KEEP_NOTE_MAX, KEPT_MAX, ROLE_RANK, ConfigError, KeptLimit, NoSuchBackup, backup_time,
+    KEEP_NOTE_MAX, KEPT_MAX, ROLE_RANK, ConfigError, KeptLimit, KeptUnreadable, NoSuchBackup,
+    backup_time,
 )
 from ...i18n import _
 from ..starlette_compat import Route
@@ -63,12 +65,16 @@ async def form_post(state: AppState, form: ImmutableMultiDict[str, str], release
                                          ip=ip, user=user)
     except NoSuchBackup:
         return None, _("No such version: it may have been deleted meanwhile.")
+    except KeptUnreadable as e:
+        return None, str(e)
     except ConfigError as e:   # (the note, KEPT_MAX)
         return None, _("Not kept: {0}").format(e)
     except OSError as e:
         return None, _("Could not change the kept versions: {0}").format(e)
     if not changed:
         return _("The version of {0} UTC is kept already.").format(when), None
+    if form.get("edit"):
+        return _("The note of the kept version of {0} UTC is saved.").format(when), None
     return _("The version of {0} UTC is kept: neither the limit of 50 versions nor Retention "
              "deletes it until it is no longer kept.").format(when), None
 
@@ -113,6 +119,8 @@ def api_routes(state: AppState) -> list[Route]:
             return _error(404, "not_found", f"no configuration backup {name}")
         except KeptLimit as e:
             return _error(409, "kept_limit", str(e))
+        except KeptUnreadable as e:
+            return _error(409, "kept_unreadable", str(e))
         except ConfigError as e:
             return _error(400, "validation", str(e))
         except OSError as e:
@@ -128,6 +136,8 @@ def api_routes(state: AppState) -> list[Route]:
                                          user=_caller(request), api=True)
         except NoSuchBackup:
             return _error(404, "not_found", f"no configuration backup {name}")
+        except KeptUnreadable as e:
+            return _error(409, "kept_unreadable", str(e))
         except OSError as e:
             return _error(500, "save_failed", str(e))
         return await answer(request, name, None, changed)
@@ -186,15 +196,18 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             description="A kept configuration backup is never deleted by the limit of 50 "
                         "versions or by log_max_age_days, and doesn't count toward them; "
                         "Settings refuses to delete it until it is released. At most "
-                        f"{KEPT_MAX} (409 `kept_limit`). A kept one gets the new note. An "
+                        f"{KEPT_MAX} (409 `kept_limit`). A kept one gets the new note. 409 "
+                        "`kept_unreadable` while backups/kept.json can't be read (nothing is "
+                        "pruned then either): fix or remove it. An "
                         "admin token only (403); audited as api_config_version_keep. 404 for "
                         "an id that is no configuration backup (live and default are none). "
                         "A release before 3.9.0 ignores the mark."),
         "delete": op(
             "Stop keeping a version of the configuration",
             ("200", "ConfigKept", "not kept (any more)"),
-            "NotFound", "SaveFailed", write=True, parameters=version,
+            "NotFound", "Conflict", "SaveFailed", write=True, parameters=version,
             description="It goes again as any other version does: by the limit of 50 "
                         "versions, by log_max_age_days. An admin token only (403); audited as "
-                        "api_config_version_release when it was kept."),
+                        "api_config_version_release when it was kept. 409 `kept_unreadable` "
+                        "while backups/kept.json can't be read."),
     }}

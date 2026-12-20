@@ -6486,15 +6486,23 @@ class KeptBackup(ConfigError):
     """A kept backup can't be deleted until it is released."""
 
 
+class KeptUnreadable(ConfigError):
+    """KEPT_FILE is there but can't be read (in use, its permissions, not what ser2netweb
+    writes): nothing that could lose a kept backup goes ahead - no pruning, no deleting, no
+    rewrite of the file - until it is fixed or removed (ConfigStore.kept_problem)."""
+
+
 def keep_note_problem(note: Any) -> Optional[str]:
     """What is wrong with a kept version's note (plain text on one line, at most
-    KEEP_NOTE_MAX characters), None when nothing is."""
+    KEEP_NOTE_MAX characters, without control or format characters: as
+    node_name_problem), None when nothing is."""
     if not isinstance(note, str):
         return _("The note must be text.")
-    if len(note) > KEEP_NOTE_MAX:
+    text = note.strip()
+    if len(text) > KEEP_NOTE_MAX:
         return _("A note has at most {0} characters.").format(KEEP_NOTE_MAX)
-    if unstorable_text(note) or any(unicodedata.category(c) in ("Cc", "Cs", "Zl", "Zp")
-                                    for c in note):
+    if unstorable_text(text) or any(unicodedata.category(c) in ("Cc", "Cf", "Cs", "Zl", "Zp")
+                                    for c in text):
         return _("A note is plain text on one line: no line breaks or control characters.")
     return None
 
@@ -6585,6 +6593,7 @@ class ConfigStore:
         # KEPT_FILE's changes, and what pruning or deleting backups reads of it (the hourly
         # retention runs outside the config lock)
         self._kept_lock = threading.RLock()
+        self._kept_unreadable_noted = False   # (KEPT_FILE can't be read: logged once)
         # where a backup that fails, or a clock behind the backups, is reported (AppState
         # sets its log; a save itself never fails because of a backup)
         self.log: Any = lambda _msg: None
@@ -6850,7 +6859,7 @@ class ConfigStore:
         try:
             with open(self._authors_path(), encoding="utf-8") as fh:
                 doc = json.load(fh)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):   # (nested too deep: as no JSON)
             return {}
         if not isinstance(doc, dict):
             return {}
@@ -6876,7 +6885,7 @@ class ConfigStore:
         Best effort: logged when it can't be written."""
         with self._authors_lock:
             try:
-                names = set(self.backup_names())
+                names = set(self._listing())   # (not "none" when it can't be listed now)
                 before = self._read_authors()
                 kept = {k: v for k, v in change(before).items() if k in names}
                 if kept == before:
@@ -6945,28 +6954,62 @@ class ConfigStore:
         return os.path.join(self.backup_dir, KEPT_FILE)
 
     def _read_kept(self) -> Optional[dict[str, dict[str, Any]]]:
-        """KEPT_FILE's entries ({} when there is none, or it holds no object); None when it is
-        there but can't be read now (pruning then waits: a kept backup must not go)."""
+        """KEPT_FILE's entries ({} when there is none); None when it is there but can't be
+        read now or holds what ser2netweb doesn't write (not UTF-8, not JSON, nested too deep,
+        no object): pruning, deleting and rewriting it then wait (kept_problem; logged once).
+        Every backup name in it counts as kept; an entry that is no object reads as one
+        without a note."""
         try:
             with open(self._kept_path(), encoding="utf-8") as fh:
                 doc = json.load(fh)
         except FileNotFoundError:
+            self._kept_unreadable_noted = False
             return {}
-        except ValueError:
-            return {}   # (not written by ser2netweb: it writes the file whole)
-        except OSError:
+        except (OSError, ValueError, RecursionError) as e:   # (UnicodeDecodeError: ValueError)
+            self._note_kept_unreadable(e)
             return None
         if not isinstance(doc, dict):
-            return {}
-        return {k: v for k, v in doc.items() if isinstance(k, str) and isinstance(v, dict)}
+            self._note_kept_unreadable(ValueError("not a JSON object"))
+            return None
+        self._kept_unreadable_noted = False
+        out: dict[str, dict[str, Any]] = {}
+        for name, entry in doc.items():
+            entry = entry if isinstance(entry, dict) else {}
+            when = entry.get("time")
+            out[name] = {"note": entry["note"] if isinstance(entry.get("note"), str) else "",
+                         "by": entry["by"] if isinstance(entry.get("by"), str) else "",
+                         "time": when if isinstance(when, (int, float))
+                         and not isinstance(when, bool) else None}
+        return out
+
+    def _note_kept_unreadable(self, e: BaseException) -> None:
+        """Log (once, until it can be read again) that KEPT_FILE can't be read."""
+        if not self._kept_unreadable_noted:
+            self._kept_unreadable_noted = True
+            self.log(f"WARNING: {self._kept_path()} can't be read ({type(e).__name__}: "
+                     f"{str(e)[:200]}): no configuration backup is pruned or deleted, and no "
+                     "version is kept or released, until it is fixed or removed")
+
+    def kept_problem(self) -> Optional[str]:
+        """What the pages tell an admin when KEPT_FILE can't be read (None: it can, or there
+        is none). Blocking."""
+        if self._read_kept() is not None:
+            return None
+        return _("{0} can’t be read: fix or remove it; until then no configuration backup is "
+                 "pruned.").format(os.path.join("backups", KEPT_FILE))
+
+    def _kept_or_refuse(self) -> dict[str, dict[str, Any]]:
+        """KEPT_FILE's entries; KeptUnreadable (kept_problem's text) when it can't be read."""
+        kept = self._read_kept()
+        if kept is None:
+            raise KeptUnreadable(self.kept_problem() or KEPT_FILE)
+        return kept
 
     def _unkept_names(self) -> list[str]:
         """The backups that are not kept, newest first: those pruning may take ([] while
         KEPT_FILE can't be read: logged)."""
         kept = self._read_kept()
         if kept is None:
-            self.log(f"WARNING: {self._kept_path()} can't be read: no configuration backup is "
-                     "pruned until it can (it names the backups kept for good)")
             return []
         return [n for n in self.backup_names() if n not in kept]
 
@@ -6977,19 +7020,33 @@ class ConfigStore:
 
     def kept(self) -> dict[str, dict[str, Any]]:
         """The kept backups there are, by name: {"note", "by" (who kept it: an account, a
-        REST API token's audit name), "time" (when, UTC epoch)}. Blocking."""
+        REST API token's audit name), "time" (when, UTC epoch; None: unknown)}; {} when
+        KEPT_FILE can't be read (kept_problem). Blocking."""
         names = set(self.backup_names())
         return {k: v for k, v in (self._read_kept() or {}).items() if k in names}
+
+    def keepers(self) -> set[str]:
+        """The account names that kept a version (an access token's account too; not a REST
+        API token): what Settings offers to remove besides the backups' accounts."""
+        out = set()
+        for entry in self.kept().values():
+            by = entry["by"]
+            if by.startswith("cluster-peer:"):
+                by = by.partition("/")[2]
+            elif by.endswith(")") and " (token:" in by:
+                by = by.rpartition(" (token:")[0]
+            if by and by != "api-token" and not by.startswith("api-token:"):
+                out.add(by)
+        return out
 
     def _write_kept(self, change: Any) -> dict[str, dict[str, Any]]:
         """KEPT_FILE with `change` applied ({name: entry} -> {name: entry}), keeping only the
         backups there are; written (atomically) only when it differs, removed when it is
-        empty. OSError when it can't be read or written. Returns what it holds now."""
+        empty. KeptUnreadable when it can't be read (it is left as it is); OSError when the
+        backups can't be listed or it can't be written. Returns what it holds now."""
         with self._kept_lock:
-            before = self._read_kept()
-            if before is None:
-                raise OSError(f"{self._kept_path()} can't be read")
-            names = set(self.backup_names())
+            before = self._kept_or_refuse()
+            names = set(self._listing())
             after = {k: v for k, v in change(dict(before)).items() if k in names}
             if after != before:
                 if after:
@@ -7003,15 +7060,17 @@ class ConfigStore:
     def keep(self, name: str, note: str = "", by: str = "") -> tuple[dict[str, Any], bool]:
         """Keep backup `name` for good, with `note` (keep_note_problem), noted as kept by
         `by` now; a kept one gets the new note (and who and when). Returns (its entry,
-        whether anything changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept), ConfigError
-        for the note; OSError when KEPT_FILE can't be written. Blocking."""
+        whether anything changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept),
+        KeptUnreadable, ConfigError for the note; OSError when KEPT_FILE can't be written.
+        Blocking."""
         if problem := keep_note_problem(note):
             raise ConfigError(problem)
         note = note.strip()
         with self._kept_lock:
             self._known_backup(name)
+            self._kept_or_refuse()
             kept = self.kept()
-            if name in kept and kept[name].get("note", "") == note:
+            if name in kept and kept[name]["note"] == note:
                 return kept[name], False
             if name not in kept and len(kept) >= KEPT_MAX:
                 raise KeptLimit(_("{0} versions are kept already, the most there can be: stop "
@@ -7022,19 +7081,42 @@ class ConfigStore:
 
     def release(self, name: str) -> bool:
         """Stop keeping backup `name`: pruned again as any other (by count, by age). Returns
-        whether it was kept. NoSuchBackup; OSError when KEPT_FILE can't be written.
-        Blocking."""
+        whether it was kept. NoSuchBackup, KeptUnreadable; OSError when KEPT_FILE can't be
+        written. Blocking."""
         with self._kept_lock:
             self._known_backup(name)
-            was = name in self.kept()
+            was = name in self._kept_or_refuse()
             self._write_kept(lambda k: {n: e for n, e in k.items() if n != name})
             return was
 
+    def remove_keeper(self, username: str) -> int:
+        """Take the account named `username` (as remove_author matches it: its access tokens,
+        any letter case) out of who kept a version: the version stays kept, with its note.
+        Returns how many marks named it. KeptUnreadable; OSError. Blocking."""
+        folded = username.casefold()
+        with self._kept_lock:
+            kept, names = self._kept_or_refuse(), set(self._listing())
+            mine = [n for n, e in kept.items()
+                    if n in names and _names_account(e["by"], folded)]
+            if mine:
+                self._write_kept(lambda k: {n: ({**e, "by": ""} if n in mine else e)
+                                            for n, e in k.items()})
+            return len(mine)
+
     def backup_names(self) -> list[str]:
-        """Backup file names, newest first."""
+        """Backup file names, newest first ([] when the folder can't be listed)."""
+        try:
+            return self._listing()
+        except OSError:
+            return []
+
+    def _listing(self) -> list[str]:
+        """backup_names(), but OSError when the folder is there and can't be listed now:
+        what rewrites KEPT_FILE or AUTHORS_FILE, or deletes backups, must not take that for
+        "there are none"."""
         try:
             names = [n for n in os.listdir(self.backup_dir) if _BACKUP_NAME.match(n)]
-        except OSError:
+        except FileNotFoundError:
             return []
         return sorted(names, key=_backup_order, reverse=True)
 
@@ -7096,13 +7178,10 @@ class ConfigStore:
 
     def delete_backup(self, name: str) -> None:
         """Delete one backup, and who wrote it (NoSuchBackup for an unknown name; KeptBackup
-        for a kept one: released first; OSError when KEPT_FILE can't be read)."""
+        for a kept one: released first; KeptUnreadable)."""
         with self._kept_lock:
             path = self._known_backup(name)
-            kept = self._read_kept()
-            if kept is None:
-                raise OSError(f"{self._kept_path()} can't be read")
-            if name in kept:
+            if name in self._kept_or_refuse():
                 raise KeptBackup(_("The backup of {0} UTC is kept: stop keeping it under Change "
                                    "history first, then delete it.").format(backup_time(name)))
             os.remove(path)
@@ -7110,16 +7189,18 @@ class ConfigStore:
 
     def delete_backups(self) -> int:
         """Delete every backup but the kept ones (keep()), and who wrote them (AUTHORS_FILE);
-        how many were deleted (OSError, nothing deleted, when KEPT_FILE can't be read)."""
+        how many were deleted. Nothing is deleted when KEPT_FILE can't be read
+        (KeptUnreadable) or backups/ can't be listed (OSError)."""
         gone = 0
         with self._kept_lock:
-            if self._read_kept() is None:
-                raise OSError(f"{self._kept_path()} can't be read")
-            for name in self._unkept_names():
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(os.path.join(self.backup_dir, name))
-                    gone += 1
-            left = bool(self.backup_names())
+            kept = self._kept_or_refuse()
+            names = self._listing()
+            for name in names:
+                if name not in kept:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(self.backup_dir, name))
+                        gone += 1
+            left = any(n in kept for n in names)
         if left:   # (the kept ones and who wrote them stay)
             self._rewrite_authors(lambda kept: kept, "deleted backups")
             return gone
@@ -7130,7 +7211,7 @@ class ConfigStore:
                 pass
             except OSError as e:   # (Windows: another handle has it open; the backups are gone)
                 self.log(f"WARNING: could not delete {self._authors_path()}: {e}")
-        with contextlib.suppress(OSError):   # (entries of backups an older release pruned)
+        with contextlib.suppress(OSError, ConfigError):   # (entries of backups gone before)
             self._write_kept(lambda k: k)
         return gone
 
@@ -7139,27 +7220,22 @@ class ConfigStore:
         a backup from before accounts existed, the top-level password_hash is the 'admin'
         account), rewriting each one atomically under its name with everything else as
         it was: restoring those backups can't bring the account back (a kept one stays kept);
-        the notes of what it wrote out of AUTHORS_FILE (remove_author); and its name out of
-        KEPT_FILE (who kept a version: the mark and its note stay). Returns how many backups
-        were changed."""
+        and the notes of what it wrote out of AUTHORS_FILE (remove_author). Who kept a
+        version: remove_keeper. Returns how many backups were changed; KeptUnreadable, before
+        anything changed, while KEPT_FILE can't be read (that one goes next)."""
+        self._kept_or_refuse()
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
             try:
                 with open(path, encoding="utf-8") as fh:
                     doc = json.load(fh)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 continue
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
                 _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
                 changed += 1
         self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
-        folded = username.casefold()
-        try:   # (who kept a version: KEPT_FILE)
-            self._write_kept(lambda k: {n: ({**e, "by": ""} if _names_account(e.get("by"), folded)
-                                            else e) for n, e in k.items()})
-        except OSError as e:
-            self.log(f"WARNING: could not take {username} out of {self._kept_path()}: {e}")
         return changed
 
     def read_backup(self, name: str) -> str:
@@ -7257,7 +7333,7 @@ def _backup_summary(path: str) -> dict[str, Any] | None:
                              "digest": hashlib.sha256(data).hexdigest()}
     try:
         doc = json.loads(data.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):   # (nested too deep: no configuration either)
         return empty
     try:
         accounts = _backup_accounts(doc)

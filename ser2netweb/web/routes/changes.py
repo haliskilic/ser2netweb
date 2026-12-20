@@ -210,6 +210,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         kind, item_id = _item_param(params)
         listed = await changes.versions(state, role)
         kept_count = sum(1 for v in listed if v.kept)
+        # (a kept.json that can't be read stops pruning: admins are told)
+        kept_problem = (await asyncio.to_thread(state.store.kept_problem)
+                        if ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"] else None)
         if kind is not None and item_id:
             listed = [v for v in listed if changes.touches(v, kind, item_id)]
         a, b = params.get("a") or "", params.get("b") or changes.LIVE
@@ -272,7 +275,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
             may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
             may_keep=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"], kept_count=kept_count,
-            kept_max=KEPT_MAX, note_max=KEEP_NOTE_MAX,
+            kept_max=KEPT_MAX, note_max=KEEP_NOTE_MAX, kept_problem=kept_problem,
             choices=[(v.id, _version_label(v.id)) for v in listed
                      if v.kind != changes.BACKUP or v.readable],
             page_url=None if request.method == "GET" else _query(params),
