@@ -79,7 +79,7 @@ def parse_board(raw: Any, old: Optional[dict[str, Any]] = None,
                 path: str = "board") -> dict[str, Any]:
     """A board from its JSON (module docstring): a key left out takes its default;
     `old` the stored board it replaces (a secret sent as REDACTED, or left out, keeps the
-    stored one; "" clears it). Raises SequenceError."""
+    stored one — one that is no text: cleared —; "" clears it). Raises SequenceError."""
     d = _obj(raw if raw is not None else {}, path)
     p = f"{path}."
     _keys(d, set(FIELDS), path)
@@ -89,8 +89,11 @@ def parse_board(raw: Any, old: Optional[dict[str, Any]] = None,
     full = parse_options(given, f"{p}options")
     options = {k: full[k] for k in BOARD_OPTIONS}
     stored = (old or {}).get("credentials") if isinstance(old, dict) else None
+    # (a stored secret that is no text — a hand edit — is kept by nothing: REDACTED or a
+    # secret left out clears it, as a page shows it "not set")
     credentials = parse_credentials(d.get("credentials"),
-                                    stored if isinstance(stored, dict) else None,
+                                    {k: v for k, v in stored.items() if isinstance(v, str)}
+                                    if isinstance(stored, dict) else None,
                                     f"{p}credentials")
     check_webhook(options, credentials, p)
     return {"type": kind, "options": options,

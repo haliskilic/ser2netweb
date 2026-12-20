@@ -353,7 +353,10 @@ def test_problem_board_repaired():
     cfg["bootenv"]["boards"][B] = {"type": "custom", "options": {
         "newopt": 1, "prompt": "X> ", "timeout_s": "slow",
         "reset": {"method": "dtr", "pulse_ms": 50, "zzz": 1}},
-        "custom": {"set": "set {name}={value}", "quote": "nope"}}
+        "custom": {"set": "set {name}={value}", "quote": "nope"},
+        # (secrets that are no text: shown "not set", cleared by the save; a good one kept)
+        "credentials": {"stop_string": 5, "login_password": None, "webhook_url": ["x"],
+                        "webhook_header": "X-Key: k3y"}}
     with App(cfg) as a:
         admin = Page(a, user="admin")
         st, _h, page = admin.get(f"/api/mappings/{B}/form")
@@ -365,6 +368,10 @@ def test_problem_board_repaired():
         assert b["options"]["reset"]["method"] == "dtr" and b["options"]["reset"]["pulse_ms"] == 50
         assert "zzz" not in b["options"]["reset"], b["options"]["reset"]
         assert b["custom"]["set"] == "set {name}={value}" and b["custom"]["quote"] == "single"
+        assert b["credentials"] == {"stop_string": "", "login_password": "", "webhook_url": "",
+                                    "webhook_off_url": "", "webhook_on_url": "",
+                                    "webhook_header": "********"}, b["credentials"]
+        assert "k3y" not in page
         # (as static/bootenv.js sends it: the board as shown, secrets kept)
         ui = Client(a, user="admin")
         body = {**b, "credentials": {k: "********" for k in b["credentials"]}, "rev": data["rev"]}
@@ -372,6 +379,10 @@ def test_problem_board_repaired():
         assert st == 200 and out["problem"] == "", (st, out)
         stored = a.state.config.bootenv["boards"][B]
         assert "newopt" not in stored["options"] and stored["options"]["prompt"] == "X> "
+        assert stored["credentials"] == {"stop_string": "", "login_password": "",
+                                         "webhook_url": "", "webhook_off_url": "",
+                                         "webhook_on_url": "", "webhook_header": "X-Key: k3y"}, \
+            stored["credentials"]
     print("mapping form: a stored board this version can't use opens with what it can read, "
           "and a save repairs it  OK")
 
