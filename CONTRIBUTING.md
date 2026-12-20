@@ -45,9 +45,11 @@ Python 3.13, gated by the check `ci-ok (draft: reduced suite)`; the required `ci
 only from the whole suite, which "Ready for review" starts. A new job of `ci.yml` is skipped for drafts unless it belongs to the reduced
 suite (`tests/packaging/test_ci_gate.py` checks that too). Between pull requests,
 `.github/workflows/scheduled.yml` re-runs the dependency audit daily, and weekly the Docker
-image build and a soak of the serial data path (`tests/stress_24.py`: 24 bridges, every
+image build, a soak of the serial data path (`tests/stress_24.py`: 24 bridges, every
 device unplugged and plugged back 20 times, open files and memory checked; the CI test legs
-run it small), and `.github/workflows/image-refresh.yml` scans the published image weekly and
+run it small) and a flake hunt: the whole suite three times in a row on Linux and Windows
+with Python 3.10 and 3.14 (`tests/flake_hunt.py`; the job summary names the test files that
+failed in each round), and `.github/workflows/image-refresh.yml` scans the published image weekly and
 rebuilds the latest release on a moved base image (`docs/DOCKER.md`), and
 `.github/workflows/latest-deps.yml` runs the suite weekly with the newest release of every
 dependency instead of the pins (not a merge condition either). Every action in the workflows is pinned to a full commit SHA with its version
@@ -341,7 +343,9 @@ değilse taslaklarda atlanır (`tests/packaging/test_ci_gate.py` bunu da denetle
 `.github/workflows/scheduled.yml` bağımlılık denetimini her gün; Docker imajını ve seri veri
 yolunun uzun yük testini (`tests/stress_24.py`: 24 köprü, her cihaz 20 kez çıkarılıp geri
 takılır, açık dosyalar ve bellek denetlenir; CI test leg'leri küçük boyutta çalıştırır) her
-hafta yeniden çalıştırır; `.github/workflows/image-refresh.yml` yayımlanan imajı her hafta tarar ve
+hafta yeniden çalıştırır; ara sıra başarısız olan testleri bulmak için de her hafta bütün test
+takımını Linux ve Windows'ta Python 3.10 ve 3.14 ile arka arkaya üç kez çalıştırır
+(`tests/flake_hunt.py`; iş özeti her turda başarısız olan test dosyalarını listeler); `.github/workflows/image-refresh.yml` yayımlanan imajı her hafta tarar ve
 taban imaj değiştiyse son sürümü yeniden derler (`docs/DOCKER.md`);
 `.github/workflows/latest-deps.yml` de test takımını her hafta pin'ler yerine her bağımlılığın
 en yeni sürümüyle çalıştırır (o da birleştirme koşulu değildir). Workflow'lardaki her action, sürümü bir yorumda olacak şekilde tam bir
