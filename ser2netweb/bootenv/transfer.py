@@ -265,16 +265,24 @@ def read(raw: Any, ids: list[str], names: list[str], warnings: list[str],
                           "are left out: the mappings keep their own."))
         return None
 
+    bad: set[str] = set()
+
     def part(key: str) -> dict[str, Any]:
         value = raw.get(key)
-        return value if isinstance(value, dict) else {}
+        if value is None or isinstance(value, dict):
+            return value or {}
+        bad.add(key)   # (no object: what it would say is unknown — nothing is wiped)
+        warnings.append(_("The file’s bootloader settings can’t be read ({0} is not a JSON "
+                          "object), so that part is left out: the mappings keep theirs.").format(
+            f"bootenv.{key}"))
+        return {}
     boards, defaults, profiles = part("boards"), part("mappings"), part("profiles")
     entries: list[Optional[Entry]] = []
     for i, (mid, name) in enumerate(zip(ids, names, strict=True), 1):
         if says is not None and mid not in says:
             entries.append(None)
             continue
-        entry = Entry()
+        entry = Entry(board_bad="boards" in bad, default_bad="mappings" in bad)
         if mid in boards:
             try:
                 entry.board, entry.secrets = _read_board(boards[mid])
@@ -332,6 +340,7 @@ class Outcome:
     changes: list[dict[str, Any]] = field(default_factory=list)   # (an existing mapping's)
     board: Optional[dict[str, Any]] = None    # to store (None: the stored one stays)
     default: Optional[dict[str, Any]] = None  # after the import (None: none)
+    default_changed: bool = False             # ... another than the stored one (to store)
     changed: bool = False        # it changes the stored board or default environment
 
     def view(self) -> dict[str, Any]:
@@ -388,7 +397,7 @@ def _changes(section: dict[str, Any], mid: str, out: Outcome) -> list[dict[str, 
             {k: v for k, v in new_board.items() if k != "credentials"}:
         rows.append((_("Bootloader"), kind_label(old_kind),
                      _("{0}, the file’s settings").format(kind_label(out.kind))))
-    old_default = sect.default_of(section, mid)
+    old_default = _normal(section, sect.default_of(section, mid))
     if old_profile != out.profile:
         rows.append((_("Default environment"), old_profile or "—", out.profile or "—"))
     elif out.default is not None and old_default != out.default:
@@ -396,6 +405,20 @@ def _changes(section: dict[str, Any], mid: str, out: Outcome) -> list[dict[str, 
                      _("{0}, the file’s values").format(out.profile)))
     return [{"what": w, "before": b, "after": a, "kept": False, "security": False}
             for w, b, a in rows]
+
+
+def _normal(section: dict[str, Any], d: Optional[dict[str, Any]]
+            ) -> Optional[dict[str, Any]]:
+    """A stored default environment as an edit of this version stores it (parse_default:
+    "mode" filled in, an empty RAM address or identity left out), so one written by an
+    older release or by hand compares equal to the same one from a file; as it is when it
+    can't be read."""
+    if d is None:
+        return None
+    try:
+        return sect.parse_default(d, section)
+    except SequenceError:
+        return d
 
 
 def _check_default(raw: dict[str, Any], profiles: dict[str, Any], kind: str
@@ -516,7 +539,9 @@ def plan(section: dict[str, Any], part: Optional[FilePart], rids: list[str],
         out.profile = out.default["profile"] if out.default is not None else ""
         if out.board is not None and out.board == boardmod.of(section, rid):
             out.board = None   # (the same: nothing to write)
-        out.changed = out.board is not None or out.default != stored_default
+        out.default_changed = "default" not in out.left_out \
+            and out.default != _normal(section, stored_default)
+        out.changed = out.board is not None or out.default_changed
         if rid in existing and not entry.says() and (_stored(section, rid) != ("none", "")):
             out.notes.append(_("The file has bootloader settings, but none for this mapping: "
                                "it is set to none."))
@@ -537,7 +562,7 @@ def apply(section: dict[str, Any], planned: Plan) -> None:
             continue
         if out.board is not None:
             section.setdefault("boards", {})[rid] = copy.deepcopy(out.board)
-        if out.default != sect.default_of(section, rid):
+        if out.default_changed:
             if out.default is None:
                 (section.get("mappings") or {}).pop(rid, None)
             else:

@@ -328,6 +328,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if item is None:
                 return await settings_get(request, section="import", error=_(
                     "This import preview has expired. Upload the file again."))
+            if not has_role(current_user(request), "admin"):  # (no admin any more since
+                importer.without_can_buses(item["plan"])      # the upload: as then)
+                importer.without_bootloader(item["plan"])
             return await settings_get(request, import_preview=await _preview_of(pending, item))
         if (version := request.query_params.get("install")) is not None \
                 and not require_role(request, "admin") and state.config.updates.active:
