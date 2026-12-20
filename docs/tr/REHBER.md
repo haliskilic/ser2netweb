@@ -48,8 +48,8 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
 - [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
-- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Geçmişe genel
-  bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)
+- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Tüm
+  geçmiş](#diğer-düğümler-ve-tüm-geçmiş)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
 - [Servis olarak çalıştırma](#servis-olarak-çalıştırma):
@@ -1308,8 +1308,11 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   **Uygula ve varsayılan olarak kaydet** onu bir sonraki başlatmanın çalıştıracağı varsayılan
   da yapar; eşlemenin canlı değişikliği varsa form varsayılandan farklarını ve
   **Varsayılana dön**'ü gösterir.
-- **Log:** eşlemenin geçmiş logu (en yeni üstte, restart sonrası kalıcı).
-- **İzle:** tarayıcıda canlı seri terminal (xterm.js); salt okunur olmayan ağ
+- **Satırın düğmeleri** (3.8.0): her rol için **Konsol** ve **Geçmiş**; operator ve
+  admin'ler için **Başlat** / **Durdur** / **Yeniden başlat**, **Düzenle**, **Kopyala** ve
+  **Sil**. Eşlemenin günlüğü ve trace dosyaları **Geçmiş**'in sekmeleridir (3.8.0 öncesinde
+  satırdaki **Log** ve **Trace** düğmeleriydi; **Konsol** da **İzle**'ydi).
+- **Konsol:** tarayıcıda canlı seri terminal (xterm.js); salt okunur olmayan ağ
   eşlemelerinde operator'ler cihaza yazabilir (Modbus gateway konsolu yalnızca hattı izler
   ve hex görünümünde açılır); konsoldaki **BREAK gönder** düğmesi, telnet istemcisinin
   BREAK'i gibi seri hattı 0,25 sn break durumunda tutar (denetim kaydına `mapping_break`
@@ -1324,9 +1327,16 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   komutları ve dizileri tutar, onları sunucuda çalıştırır (birden çok eşlemede birden de)
   ve XMODEM / YMODEM ile dosya gönderir: bkz.
   [Konsol komutları ve diziler](#konsol-komutları-ve-diziler).
-- **Trace** (operator): eşlemenin trace dosyaları; listelenir, indirilir ve silinir (tek
-  dosya ya da tümü, denetim kaydına yazılır). **Süreli kayıt:** trace'i kapalı bir eşlemede
-  *Kaydet*, trafiği 15 dakika, 1 saat ya da 24 saat boyunca kaydeder ve sonra trace'i
+- **Geçmiş:** üç sekmeli bir panel. **Trafik geçmişi**: eşlemenin oturumları ve olayları,
+  oldukları anda kaydedilir ([Geçmiş sekmesi](#geçmiş-sekmesi)). **Günlük**: eşlemenin
+  günlüğü, ser2netweb'in onunla yaptıkları — başlatma ve durdurmalar, bağlanan ve ayrılan
+  istemciler, hatalar ve uyarılar (en yeni üstte, sekme gösterilirken 5 saniyede bir
+  yenilenir, yeniden başlatmadan sonra da kalır; `logs/<id>.log`). **Dosyaya kayıt**
+  (operator'ler: trace'ler cihaza gönderileni de içerir): aşağıya bakın. Günlük ve Dosyaya
+  kayıt sekmeleri ilk gösterildiklerinde yüklenir; sekmeler arasında ok tuşlarıyla geçilir.
+- **Geçmiş → Dosyaya kayıt** (operator): eşlemenin trace dosyaları; listelenir, indirilir ve
+  silinir (tek dosya ya da tümü, denetim kaydına yazılır). **Süreli kayıt:** trace'i kapalı
+  bir eşlemede *Kaydet*, trafiği 15 dakika, 1 saat ya da 24 saat boyunca kaydeder ve sonra trace'i
   kendiliğinden kapatır — diski dolduran bir trace'i açık bırakmadan bir arızayı yakalamak
   için. İstemciler bağlı kalır (eşleme yeniden başlatılmaz), trafik
   `traces/<id>-capture.log` dosyasına yazılır, *Şimdi durdur* kaydı erken bitirir ve bitiş
@@ -1642,7 +1652,7 @@ paylaşır.
 
 ## Konsol komutları ve diziler
 
-Bir eşlemenin konsolunun (**İzle**) yanındaki **Komutlar** paneli, tarayıcıda değil
+Bir eşlemenin konsolunun (**Konsol**) yanındaki **Komutlar** paneli, tarayıcıda değil
 **sunucuda** çalışan komutları ve dizileri tutar: sayfayı kapatmak bir diziyi durdurmaz, REST
 API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yazan bir konsolda
 (salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
@@ -2403,8 +2413,9 @@ bilgisayarın CAN sağlık raporuyla birlikte sade bir dille teşhis, bit zamanl
 hesaplayıcısı, sürücü test araçları, rest-bus simülasyonuyla DBC sinyalleri, alarmlar,
 MQTT / Sparkplug B, kayıtlar (bir çerçeve, hata, hat durumu, sinyal ya da seri konsoldaki
 bir metinle, öncesindeki saniyelerle başlayan yakalamalar; son çerçeveler bir kayıt dosyası
-olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma ve CAN hatlarıyla seri
-konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi. Bir admin hat
+olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma, CAN hatlarıyla seri
+konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi, hattın trafik
+geçmişi ve günlüğü (**Günlük** sekmesi, 3.8.0). Bir admin hat
 eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
@@ -2500,8 +2511,10 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
 
 ### Geçmiş sekmesi
 
-Panodaki bir eşleme satırında **Geçmiş** (panel; *Kendi sayfasında aç* `/history/<hat>`
-sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
+Panodaki bir eşleme satırında **Geçmiş** (panelin **Trafik geçmişi** sekmesi; eşlemenin
+**Günlük** ve **Dosyaya kayıt** sekmelerinin yanında; *Kendi sayfasında aç* `/history/<hat>`
+sayfasını verir, oradaki **← Tüm geçmiş** her hattın geçmişine döner) ve bir CAN hattı
+sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** sekmesindedir):
 
 ![Bir Modbus ağ geçidinin Geçmiş sekmesi: Modbus alanları çözülmüş olaylar ve sanal cihaz olarak yeniden oynatma](../screenshots/tr/08-history.png)
 
@@ -2856,12 +2869,12 @@ kalır.
   durumlarını bir admin token'ıyla okuma; bir hedefi değiştirmek, sınamak ya da çalıştırmak
   yalnızca bir adminin web oturumuyla olur, hiçbir token yapamaz. Bkz. [REST API](#rest-api).
 
-### Diğer düğümler ve Geçmişe genel bakış
+### Diğer düğümler ve Tüm geçmiş
 
 Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
 okuyarak gösterir:
 
-![Geçmişe genel bakış: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
+![Tüm geçmiş: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
 
 - **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
   **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):
@@ -2879,7 +2892,7 @@ okuyarak gösterir:
   orada Geçmiş: okuma kapsamı varsa** okunur (token'ı düğüm üretirken ekleme penceresinde
   işaretleyin ya da sonra o düğümde token'a yerinde ekleyin: *Ayarlar → REST API token'ı →
   Kapsamlar…*). Kapsamı olmayan bir token — 3.5'in *Filo güncellemeleri* için yapıştırılmış bir
-  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: genel bakış token'ın
+  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: Tüm geçmiş token'ın
   geçmişi okuyamadığını söyler (ona orada kapsamı verin ya da düğümü yeniden kaydedin). Her
   istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
   o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
@@ -2905,11 +2918,12 @@ okuyarak gösterir:
   dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
   3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
   (buradaki `history_export` düğümü adlandırır).
-- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve genel bakış
+- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve Tüm geçmiş
   *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
 
-Üst çubuktaki **Geçmiş** (`/history`) **Geçmişe genel bakış**'tır: her düğümün — bu düğüm,
-cluster'ınkiler ve uzak düğümler — her hattı; düğümü, türü, sınırından kullanılan boyutu,
+Üst çubuktaki **Tüm geçmiş** (`/history`; 3.8.0 öncesinde *Geçmiş* bağlantısı ve *Geçmişe
+genel bakış* sayfası) her düğümün — bu düğüm,
+cluster'ınkiler ve uzak düğümler — her hattını gösterir: düğümü, türü, sınırından kullanılan boyutu,
 kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
 yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
 adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
@@ -3112,10 +3126,10 @@ yapılandırmayı `backups/` içinde tutar.
 (`name`, bayt olarak `size`, son yazılma zamanı Unix zamanı olarak `time`; ayrıca `tracing`,
 şu an yazılan `file` ve `capture_until`). Listelemek ve bir dosyayı indirmek
 (`GET .../traces/{name}`, denetim kaydına yazılır) **operator ya da admin token'ı** ister —
-trace'ler cihaza gönderileni de içerir, viewer web arayüzünde de Trace panelini görmez
+trace'ler cihaza gönderileni de içerir, viewer web arayüzünde de Dosyaya kayıt sekmesini görmez
 (viewer token'ına `403`). `DELETE .../traces/{name}` tek dosyayı, `DELETE .../traces` hepsini
 siler (açık bir trace yeni bir dosyada sürer). `{"minutes": n}` (1 - 1440) gövdeli
-`POST /mappings/{id}/capture`, Trace panelindeki gibi süreli bir kayıt başlatır; kayıt
+`POST /mappings/{id}/capture`, Dosyaya kayıt sekmesindeki gibi süreli bir kayıt başlatır; kayıt
 sürerken yeniden gönderilirse yeni bitiş zamanı geçerli olur, `DELETE .../capture` kaydı
 bitirir; `trace_both` ile zaten kaydedilen bir eşleme `409` yanıtı verir.
 `options.trace_until` (kaydın bitiş zamanı) salt okunurdur: `PUT`, `PATCH` ya da
@@ -3305,8 +3319,8 @@ kaç tanesi, ve `status`);
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
 
-**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Geçmişe genel
-bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)): `GET /history/overview` her düğümü listeler
+**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Tüm
+geçmiş](#diğer-düğümler-ve-tüm-geçmiş)): `GET /history/overview` her düğümü listeler
 (`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
 düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
 `unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
@@ -4780,7 +4794,7 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
     sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
     kutuların istediği kapsamlarla bir token oluşturur (*Güncelleme kurabilir* ile *Filo:
     izleme ve güncelleme*, yoksa *Filo: izleme*, işaretlenmişse **Geçmiş: okuma** — bu düğüm
-    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-geçmişe-genel-bakış) de gösterir;
+    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-tüm-geçmiş) de gösterir;
     tek token, birden çok kapsam; adı `fleet-<bu düğümün adı>-<6 onaltılık basamak>`; 3.6.0
     öncesi bir düğüm yalnızca filo kapsamını üretir ve sayfa orada geçmiş için 3.6 gerektiğini
     söyler),
@@ -5022,8 +5036,9 @@ klasörünü verin:
   çıktıdaki kopyasını onu toplayan tutar: Docker'da `docker-compose.yml`'deki `logging:`
   seçenekleri (ya da `local` sürücüsü), systemd günlüğünde `/etc/systemd/journald.conf`
   içindeki `MaxRetentionSec=` / `SystemMaxUse=` bunu sınırlar.
-- `logs/<id>.log` — eşleme başına geçmiş (saatlik bakım: 15 günden eski satırlar silinir,
-  ama Log panelinin gösterdiği son 1000 satır hiçbir zaman; böylece ileri atlayan bir saat
+- `logs/<id>.log` — eşleme başına günlük, Geçmiş panelinin **Günlük** sekmesi (saatlik
+  bakım: 15 günden eski satırlar silinir, ama Günlük sekmesinin gösterdiği son 1000 satır
+  hiçbir zaman; böylece ileri atlayan bir saat
   ya da düzeltilen bir tarih log'u boşaltmaz. Ayarlar → *Saklama süresi*'nde daha kısa bir
   süre belirlenmişse, kaç satır kalırsa kalsın bundan eskisi tutulmaz. 100 MB'ı aşan log
   90 MB'a kısaltılır).
@@ -5031,7 +5046,7 @@ klasörünü verin:
   tutulur; boyut sınırına gelince döner (varsayılan 10 MB × 3 eski dosya). v2.7'deki tam
   yollar dosya adına indirgenir ve açılışta log'a yazılır. Yazılamayan bir trace (klasör
   silinmiş, disk dolu, dosya tanıtıcısı kalmamış) durmak yerine bekler: panodaki satır ve
-  Trace paneli nedenini gösterir, ser2netweb birkaç saniyede bir yeniden dener (klasörü de
+  Dosyaya kayıt sekmesi nedenini gösterir, ser2netweb birkaç saniyede bir yeniden dener (klasörü de
   yeniden oluşturur) ve trace sonra kaç baytın eksik olduğunu yazar. Trace, disk dolmadan
   önce de bekler: veri klasörünün diskinde 256 MB'tan az boş yer kaldığında (daha büyük bir
   diskte diskin %5'i, en fazla 1 GB; her yeni dosyada ve her 8 MB yazıldığında bakılır).
@@ -5039,7 +5054,7 @@ klasörünü verin:
   sayısı* düşürülünce fazladan kalan döndürülmüş dosyalar trace başlarken silinir.
   Trace'ler iki yöndeki ham trafiği, kişisel veriler ve cihaza yazılan parolalar dahil,
   olduğu gibi tutar: artık
-  gerekmediklerinde Trace panelinden silin (yazılmakta olan dosya bir sonraki trafikle
+  gerekmediklerinde Geçmiş → Dosyaya kayıt sekmesinden silin (yazılmakta olan dosya bir sonraki trafikle
   yeniden başlar) ya da Ayarlar → *Saklama süresi* ile belli bir gün sayısı boyunca
   yazılmayanların silinmesini sağlayın (varsayılan olarak kapalı; her saat kontrol edilir;
   aynı panel diskteki boş yeri ve trace'lerin ne zaman beklediğini gösterir, `/metrics`'te
@@ -5050,7 +5065,8 @@ klasörünü verin:
   eşlemelerinkiler sonraki açılışa kadar kalır (geri alınan bir geri yükleme onları bulur),
   açılış onları siler ve kaç dosya olduğunu log'a yazar.
 - `can/<hat kimliği>/`, `logs/can/<hat kimliği>.log`, `traces/can/` — bir CAN hattının kendi
-  dosyaları, log'u (bir eşlemeninki gibi kırpılır) ve trace'leri. Yalnızca bir CAN hattı
+  dosyaları, günlüğü (bir eşlemeninki gibi kırpılır; hat sayfasının **Günlük** sekmesi son
+  1000 satırını gösterir) ve trace'leri. Yalnızca bir CAN hattı
   kurulunca oluşurlar; artık olmayan bir hattınkileri sonraki açılış siler ve log'a yazar.
 - `tls/` — self-signed üretilirse sertifika/anahtar ve tarayıcıdan yüklenen TLS dosyaları
   (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`; göreli `tls/uploaded-…` yollarıyla

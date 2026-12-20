@@ -13,7 +13,9 @@
   <div class="panel-head">
     <h2>{{ _("History — %(name)s", name=line.label|softbreak) }}{% if remote %} <span class="tag" id="history-node" title="{{ _('read through this node') }}">{{ _("on %(node)s", node=remote.name) }}</span>{% endif %}{% if line.deleted %} <span class="tag tag-warn">{{ _("deleted") }}</span>{% endif %}</h2>
     <div class="actions">
-      {% if remote %}<a class="btn sm" href="{{ base }}/history">{{ _("History overview →") }}</a>
+      {#- back to every line's history (the top bar's "All history") #}
+      <a class="btn sm" id="history-all" href="{{ base }}/history">{{ _("← All history") }}</a>
+      {% if remote %}
       {% if remote.url %}<a class="btn sm" href="{{ remote.url }}" target="_blank" rel="noopener noreferrer">{{ _("Open %(node)s", node=remote.name) }}</a>{% endif %}
       {% elif line.kind == 'can' and not line.deleted %}<a class="btn sm" href="{{ base }}/can/{{ line.id }}">{{ _("The CAN bus →") }}</a>
       {% elif not line.deleted %}<a class="btn sm" href="{{ base }}/">{{ _("Mappings →") }}</a>{% endif %}

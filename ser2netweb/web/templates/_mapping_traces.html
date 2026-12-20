@@ -1,12 +1,27 @@
+{#- A mapping's trace files (routes/mappings.py _traces_panel; operators): the Trace files
+    tab of its History panel (in_tab: ?in=history, _history_panel.html; no heading of its
+    own, what is done here answers into #mh-traces), or a panel of its own in #form-panel
+    (the same calls without ?in=history) #}
+{% set q = '?in=history' if in_tab else '' %}
+{% set target = '#mh-traces' if in_tab else '#form-panel' %}
+{% macro trace_actions() %}
+    {% if files %}<button class="btn sm danger" id="traces-delete-all" hx-delete="{{ base }}/api/mappings/{{ mid }}/traces{{ q }}" hx-target="{{ target }}" hx-swap="innerHTML"
+            hx-confirm="{{ ngettext('Delete the %(num)s trace file of “%(name)s”?', 'Delete all %(num)s trace files of “%(name)s”?', files|length, name=mapping_name) }}">{{ _("Delete all") }}</button>{% endif %}
+    <button class="btn sm" id="traces-refresh" hx-get="{{ base }}/api/mappings/{{ mid }}/traces{{ q }}" hx-target="{{ target }}" hx-swap="innerHTML">{{ _("↻ Refresh") }}</button>
+{%- endmacro %}
+{% if in_tab %}
+<div class="actions tab-actions">
+{{ trace_actions() }}
+</div>
+{% else %}
 <div class="form-head">
   <h3 id="panel-title" tabindex="-1">{{ _("Traces — %(name)s", name=mapping_name|softbreak) }}</h3>
   <div class="actions">
-    {% if files %}<button class="btn sm danger" id="traces-delete-all" hx-delete="{{ base }}/api/mappings/{{ mid }}/traces" hx-target="#form-panel" hx-swap="innerHTML"
-            hx-confirm="{{ ngettext('Delete the %(num)s trace file of “%(name)s”?', 'Delete all %(num)s trace files of “%(name)s”?', files|length, name=mapping_name) }}">{{ _("Delete all") }}</button>{% endif %}
-    <button class="btn sm" id="traces-refresh" hx-get="{{ base }}/api/mappings/{{ mid }}/traces" hx-target="#form-panel" hx-swap="innerHTML">{{ _("↻ Refresh") }}</button>
+{{ trace_actions() }}
     <button type="button" class="btn sm" id="traces-close" data-cancel>{{ _("Close") }}</button>
   </div>
 </div>
+{% endif %}
 {% if ok %}<div class="banner ok">{{ ok }}</div>{% endif %}
 {% if error %}<div class="banner error">{{ error }}</div>{% endif %}
 {% if tracing and trace_error %}
@@ -19,10 +34,10 @@
 {% endif %}
 {% if capture_until %}
 <div class="banner notice" id="capture-running">{{ _("Timed recording: stops by itself at %(time)s.", time=capture_until) }}
-  <button class="btn sm" id="capture-stop" hx-delete="{{ base }}/api/mappings/{{ mid }}/capture" hx-target="#form-panel" hx-swap="innerHTML">{{ _("Stop now") }}</button></div>
+  <button class="btn sm" id="capture-stop" hx-delete="{{ base }}/api/mappings/{{ mid }}/capture{{ q }}" hx-target="{{ target }}" hx-swap="innerHTML">{{ _("Stop now") }}</button></div>
 {% endif %}
 {% if not permanent %}
-<form class="toolbar" id="capture-form" hx-post="{{ base }}/api/mappings/{{ mid }}/capture" hx-target="#form-panel" hx-swap="innerHTML">
+<form class="toolbar" id="capture-form" hx-post="{{ base }}/api/mappings/{{ mid }}/capture{{ q }}" hx-target="{{ target }}" hx-swap="innerHTML">
   <label>{{ _("Record for") if not capture_until else _("Record on for") }}
     <select name="minutes" id="capture-minutes">
       {% for n in capture_choices %}<option value="{{ n }}">{% if n < 60 %}{{ ngettext("%(num)s minute", "%(num)s minutes", n) }}{% else %}{{ ngettext("%(num)s hour", "%(num)s hours", n // 60) }}{% endif %}</option>{% endfor %}
@@ -45,7 +60,7 @@
       <td class="mono nowrap" data-label="{{ _('Last written') }}">{{ f.time }}</td>
       <td class="col-actions"><div class="row-actions"><div class="btn-group">
         <a class="btn sm" href="{{ base }}/api/mappings/{{ mid }}/traces/{{ f.name|urlencode }}">{{ _("⤓ Download") }}</a>
-        <button class="btn sm danger" hx-delete="{{ base }}/api/mappings/{{ mid }}/traces/{{ f.name|urlencode }}" hx-target="#form-panel" hx-swap="innerHTML"
+        <button class="btn sm danger" hx-delete="{{ base }}/api/mappings/{{ mid }}/traces/{{ f.name|urlencode }}{{ q }}" hx-target="{{ target }}" hx-swap="innerHTML"
                 hx-confirm="{{ _('Delete the trace file “%(name)s”?', name=f.name) }}">{{ _("Delete") }}</button>
       </div></div></td>
     </tr>

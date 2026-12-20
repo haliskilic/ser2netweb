@@ -1532,8 +1532,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             gone = await state.run_trace_maintenance()
             parts.append(_("Saved: trace files not written for {0} days are deleted (checked "
                            "every hour).").format(days) if days else
-                         _("Saved: trace files are kept until they are deleted in a mapping’s "
-                           "Trace panel."))
+                         _("Saved: trace files are kept until they are deleted under a "
+                           "mapping’s History → Trace files."))
             if gone:
                 parts.append(ngettext("Deleted now: {0} trace file.", "Deleted now: {0} trace files.",
                                       gone).format(gone))

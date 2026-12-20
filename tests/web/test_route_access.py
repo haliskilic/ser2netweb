@@ -533,6 +533,7 @@ ROUTES = {
     ("GET", "/api/can/table"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/header"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/clients"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/log"): (VIEWER, NONE),  # its Log tab, as a mapping's log
     ("GET", "/api/can/buses/{bid}/export"): (VIEWER, NONE),  # the ring buffer as a log file
     # ---- routes/mappings.py ----
     ("GET", "/"): (VIEWER, NONE),
@@ -543,7 +544,7 @@ ROUTES = {
     ("GET", "/api/mappings/form"): (OPERATOR, NONE),  # the form renders stored secrets
     ("GET", "/api/mappings/{mid}/form"): (OPERATOR, NONE),
     ("POST", "/api/mappings/{mid}/modbus-read"): (OPERATOR, HEADER),  # a test read on the bus
-    ("GET", "/api/mappings/{mid}/log"): (VIEWER, NONE),
+    ("GET", "/api/mappings/{mid}/log"): (VIEWER, NONE),  # (?in=history: History's Log tab)
     ("GET", "/api/mappings/{mid}/console-view"): (VIEWER, NONE),
     ("GET", "/api/mappings/{mid}/traces"): (OPERATOR, NONE),  # traces hold what is sent to the device
     ("GET", "/api/mappings/{mid}/traces/{name}"): (OPERATOR, NONE),

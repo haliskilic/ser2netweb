@@ -146,6 +146,13 @@ def snapshot_response(fh: BinaryIO, filename: str, media_type: str, head: bool =
         "Content-Length": str(size), "Content-Disposition": disposition})
 
 
+def in_history(request: Request) -> bool:
+    """A mapping's log or trace files asked for by a tab of its History panel (?in=history,
+    _history_panel.html): shown without a heading of their own, and they refresh into
+    that tab instead of #form-panel."""
+    return request.query_params.get("in") == "history"
+
+
 def _bulk_refused(refused: list[ActionResult], total: int) -> str:
     """Why some mappings of a bulk start / restart were not changed (the others were)."""
     reasons = list(dict.fromkeys(str(r.error) for r in refused))  # once each, in order
@@ -379,21 +386,26 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                             for p, v, e in rows])
 
     async def mapping_log(request: Request) -> Response:
+        """A mapping's log, newest first: the Log tab of its History panel (?in=history:
+        it refreshes into that tab, _history_panel.html), else a panel of its own in
+        #form-panel (as before 3.8.0)."""
         mid = request.path_params["mid"]
+        in_tab = in_history(request)
         m = state.config.get_mapping(mid)
         if not m:
             # deleted meanwhile: 286 makes htmx stop the panel's 5-second refresh, and the
             # panel says why (a 404 would be polled - and reported - every 5 seconds)
-            return render(request, "_mapping_log.html", status_code=286, gone=True)
-        lines = await asyncio.to_thread(state.read_mapping_log, mid, 1000)
+            return render(request, "_mapping_log.html", status_code=286, gone=True,
+                          in_tab=in_tab)
+        lines = await asyncio.to_thread(state.read_mapping_log, mid)  # (the last 1000)
         # refreshed every 5 s: 204 while the browser shows these lines already (the hash
         # goes into the panel, which each refresh replaces)
-        digest = hashlib.sha256(json.dumps([getattr(request.state, "lang", ""), m.name, lines])
-                                .encode()).hexdigest()[:16]
+        digest = hashlib.sha256(json.dumps([getattr(request.state, "lang", ""), m.name, lines,
+                                            in_tab]).encode()).hexdigest()[:16]
         if request.headers.get("x-content-hash") == digest:
             return Response(status_code=204)
         return await ctx.arender(request, "_mapping_log.html", mid=mid, mapping_name=m.name,
-                                 lines=lines, content_hash=digest)
+                                 lines=lines, content_hash=digest, in_tab=in_tab)
 
     def _trace_files(mid: str) -> list[dict]:
         return [{**f, "size_text": bytesize(f["size"]), "time": clock.stamp(f["mtime"])}
@@ -406,7 +418,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         st = state.supervisor.status(m.id) or {}
         until = state.captures.until(m)
         return render(request, "_mapping_traces.html", status_code=400 if error else 200,
-                      mid=m.id, mapping_name=m.name, files=files,
+                      mid=m.id, mapping_name=m.name, files=files, in_tab=in_history(request),
                       tracing=bool(o.trace_file), current=f"{m.id}-{o.trace_file}",
                       max_mb="%g" % o.trace_max_mb, keep=o.trace_keep, hexdump=o.trace_hexdump,
                       trace_error=st.get("trace_error", ""), ok=ok, error=error,

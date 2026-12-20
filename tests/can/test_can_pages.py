@@ -7,7 +7,8 @@ bus, "quiet" listens on it, "off" is switched off).
     also edit and delete, and "+ Add CAN bus"); a server without buses says what a CAN
     bus is and that the adapter must be plugged in;
   * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, recording,
-    diagnosis, bit timing, clients; an operator also transmit, replay, simulation and tools;
+    diagnosis, bit timing, clients, history, log; an operator also transmit, replay,
+    simulation and tools;
     settings for admins,
     and for operators where the bus allows it; lending only on a bus that lends; the Bit
     timing tab's "Apply while the bus runs" for those, "Apply and start the bus afresh" for
@@ -16,8 +17,10 @@ bus, "quiet" listens on it, "off" is switched off).
     "connect from your PC" lines with the bus's name (vcan0 made with the CAN FD MTU;
     Wireshark live on Windows through cmd with its full path, and on Linux; the pcapng
     service's lines for both, through Wireshark's stdin), a link to the access tokens;
-  * the polled fragments (the table, the header, the clients) answer 204 while the
+  * the polled fragments (the table, the header, the clients, the log) answer 204 while the
     browser has them; the header shows a lock with its holder and note;
+  * the Log tab (3.8.0): the bus's log file (logs/can/<id>.log) for every role, newest
+    first, its last 1000 lines at most, escaped; an unknown bus 404; in Turkish "Günlük";
   * /can/new and /can/{id}/edit: admins only; a new bus has the listen-only / take-part
     choice open (required, none ticked); the stored one is ticked when editing; the
     driver-test modes and TDC in the form and the Settings tab, greyed out with the reason
@@ -120,7 +123,7 @@ def _pages(srv: Server, pcap_port: int) -> None:
     # ---------------------------------------------------------------- one bus
     st, _h, page = view.get(f"/can/{LAB}")
     assert st == 200 and tabs(page) == ["trace", "ids", "signals", "recording", "diagnosis",
-                                        "bittiming", "clients", "history"], tabs(page)
+                                        "bittiming", "clients", "history", "log"], tabs(page)
     assert f'data-stream="/api/v1/can/buses/{LAB}/stream"' in page
     assert "/static/can-trace.js?v=" in page and "<script>" not in page
     assert "ser2netweb-can dump lab" in page and 'href="/settings#access-tokens"' in page
@@ -140,7 +143,7 @@ def _pages(srv: Server, pcap_port: int) -> None:
     st, _h, page = op.get(f"/can/{LAB}")   # (lab: operators may change the bit timing)
     assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
                           "simulation", "tools", "diagnosis", "bittiming", "settings",
-                          "clients", "history"], tabs(page)
+                          "clients", "history", "log"], tabs(page)
     # the Bit timing tab: set on the running bus (operators where it allows it), not the
     # admins' apply that starts the bus afresh
     assert ">Apply while the bus runs</button>" in page and 'id="bt-save"' not in page
@@ -150,12 +153,12 @@ def _pages(srv: Server, pcap_port: int) -> None:
     st, _h, page = op.get(f"/can/{PEER}")
     assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
                           "simulation", "tools", "diagnosis", "bittiming",
-                          "clients", "history"], tabs(page)
+                          "clients", "history", "log"], tabs(page)
     assert 'id="bt-apply"' not in page and 'id="bt-save"' not in page
     st, _h, page = admin.get(f"/can/{PEER}")
     assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
                           "simulation", "tools", "diagnosis", "bittiming", "settings",
-                          "clients", "history"], tabs(page)
+                          "clients", "history", "log"], tabs(page)
     assert f'href="/can/{PEER}/edit"' in page
     assert ">Apply while the bus runs</button>" in page
     assert ">Apply and start the bus afresh</button>" in page
@@ -166,7 +169,8 @@ def _pages(srv: Server, pcap_port: int) -> None:
     print("/can/{id}: tabs by role and bus, stream address, PC commands, notes as text  OK")
 
     # ---------------------------------------------------------------- fragments
-    for path in (f"/api/can/buses/{LAB}/header", f"/api/can/buses/{LAB}/clients"):
+    for path in (f"/api/can/buses/{LAB}/header", f"/api/can/buses/{LAB}/clients",
+                 f"/api/can/buses/{LAB}/log"):
         st, h, body = get(view, path)
         assert st == 200 and h.get("X-Content-Hash"), (path, st)
         st2, h2, _ = get(view, path, **{"X-Content-Hash": h["X-Content-Hash"]})
@@ -184,6 +188,27 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert "socketcand" in clients and "Clients on the bus" in clients
     assert view.get("/api/can/buses/nosuchbus/header")[0] == 404
     print("fragments: 204 while unchanged; the header names a lock's holder and note  OK")
+
+    # ---------------------------------------------------------------- the Log tab
+    log_file = os.path.join(srv.data, "logs", "can", f"{LAB}.log")
+    with open(log_file, "a", encoding="utf-8") as fh:
+        for i in range(1200):
+            fh.write(f"2026-12-20 10:00:00 log-tab line {i:04d} <b>x</b>\n")
+    for who, b in (("view", view), ("op", op), ("admin", admin)):
+        st, _h, body = b.get(f"/api/can/buses/{LAB}/log")
+        assert st == 200 and '<pre class="logbox">' in body, (who, st, body[:300])
+        lines = body.split('<pre class="logbox">')[1].split("</pre>")[0].splitlines()
+        # exactly the last 1000 lines of the file (1200 written last), the newest first
+        assert len(lines) == 1000, len(lines)
+        assert [re.search(r"log-tab line (\d{4})", ln).group(1) for ln in lines] == \
+            [f"{i:04d}" for i in range(1199, 199, -1)], (lines[:2], lines[-2:])
+        assert all(ln.endswith(" &lt;b&gt;x&lt;/b&gt;") for ln in lines), "escaped"
+        assert 'hx-target="#can-log"' in body and "persists across restarts" in body
+    assert view.get("/api/can/buses/nosuchbus/log")[0] == 404
+    st, _h, page = view.get(f"/can/{LAB}")
+    assert f'hx-get="/api/can/buses/{LAB}/log" hx-trigger="every 5s, refreshTab"' in page
+    print("Log tab: the bus's log for every role, newest first, the last 1000 lines, "
+          "escaped; 404 for an unknown bus  OK")
 
     # ---------------------------------------------------------------- the form
     assert op.get("/can/new")[2].strip() == "Forbidden: requires the admin role."
@@ -263,6 +288,7 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert out["problem"].startswith("Adaptör ödünç verilemiyor: "), out
     st, _h, page = tr.get(f"/can/{LAB}")
     assert ">Kimlikler<" in page and "data-can-i18n=" in page, "the page in Turkish"
+    assert 'data-tab="log">Günlük</button>' in page, "the Log tab in Turkish"
     texts = json.loads(html.unescape(re.search(r'data-can-i18n="([^"]*)"', page).group(1)))
     assert texts["tr_live"] == "canlı" and texts["tr_lost"][1].startswith("{0} çerçeve"), texts
     print("lending from the page: read by all, operators take / give back, refusals in the "
@@ -272,8 +298,10 @@ def _pages(srv: Server, pcap_port: int) -> None:
     for _ in range(2):
         view.get("/api/can/table")
         view.get(f"/api/can/buses/{LAB}/header")
+        view.get(f"/api/can/buses/{LAB}/log")
     log = srv.output()
     assert "GET /api/can/table" not in log and f"GET /api/can/buses/{LAB}/header" not in log
+    assert f"GET /api/can/buses/{LAB}/log" not in log
     assert f"GET /can/{LAB} -> 200" in log, "pages are logged"
     print("the pages' polls stay out of the request log  OK")
 

@@ -388,6 +388,8 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; the result set on the running bus at once (*Apply while the bus runs*: admins, operators where the bus allows it) or put into the bus's settings, which starts it afresh (*Apply and start the bus afresh*: admins); the bit-rate scan |
 | **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
+| **History** | everybody (the frames themselves: operators) | the bus's traffic history: its sessions and recorded frames, search, downloads; see [The History tab](GUIDE.md#the-history-tab) |
+| **Log** | everybody | the bus's log (`logs/can/<bus id>.log`, 3.8.0): starts, stops and restarts, settings applied live or not, its services, signals and lending, errors; newest first, its last 1000 lines, refreshed every 5 s while the tab is shown |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
 
 ![The Identifiers tab: count, rate, period and the last data of each identifier](screenshots/can-03-identifiers.png)

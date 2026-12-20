@@ -1648,7 +1648,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                           ("200", "TraceList", "its trace files, newest first, and whether "
                                                "it is traced now"), "NotFound",
                           operator=True, description="A viewer token gets 403, as a viewer "
-                                                     "gets no Trace panel in the web UI."),
+                                                     "gets no Trace files tab in the web UI."),
                 "delete": op("Delete all trace files of a mapping",
                              ("200", "TracesDeleted", "what was deleted, and what could not "
                                                       "be"), "NotFound", write=True,
