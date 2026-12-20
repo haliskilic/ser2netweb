@@ -29,11 +29,13 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
+from tests._bootenv_boards import board, entries
 from tests._server import free_port
 from tests.bootenv.test_bootenv_console import Board, SimLink
 
 from ser2netweb.bootenv import envtext, service
 from ser2netweb.bootenv import section as sect
+from ser2netweb.bootenv.board import merged
 from ser2netweb.bootenv.service import KIND, Source, Target, _Run, probe_profile
 from ser2netweb.sequences.engine import Inbox, Options, Session, StepFailed, Transcript
 from ser2netweb.sequences.jobs import Job, JobRefused, Who
@@ -72,7 +74,8 @@ async def araises(aw, exc, contains=""):
 
 
 def test_bookkeeping():
-    bootenv = {"profiles": {"broken": {"vars": {"a b": "1"}}, "ok": {"vars": {"x": "1"}}}}
+    bootenv = {"profiles": {"broken": {"vars": {"a b": "1"}}, "ok": {"vars": {"x": "1"}}},
+               "mappings": entries([A, B])}
     with App(config(bootenv)) as a:
         env = a.state.bootenv
         loop = a.loop
@@ -221,14 +224,16 @@ async def side_by_side(*cases):
 
 
 def test_jobs_on_the_simulator():
-    profiles = {"base": {"vars": {"bootdelay": "3", "k": "v"}, "options": {"timeout_s": 5}},
-                "dtr": {"vars": {"bootdelay": "3"},
-                        "options": {"reset": {"method": "dtr", "pulse_ms": 10},
-                                    "reboot_verify": True, "autoboot": {"timeout_s": 5}}}}
+    # (what a job runs with: the profile's variables and profile-only options — the reboot
+    # check — with the mapping's board settings — its reset, autoboot and timeouts)
+    profiles = {"base": {"vars": {"bootdelay": "3", "k": "v"}},
+                "dtr": {"vars": {"bootdelay": "3"}, "options": {"reboot_verify": True}}}
     with App(config({"profiles": profiles}, serial={"flowcontrol": "xonxoff"})) as a:
         env = a.state.bootenv
-        base = sect.normalized(profiles["base"])
-        dtr = sect.normalized(profiles["dtr"])
+        quick = board(options={"timeout_s": 5})
+        base = merged(sect.normalized(profiles["base"]), quick)
+        dtr = merged(sect.normalized(profiles["dtr"]), board(options={
+            "reset": {"method": "dtr", "pulse_ms": 10}, "autoboot": {"timeout_s": 5}}))
 
         async def no_print_a():
             # printenv without -a; the mapping's XON/XOFF: method B, not A

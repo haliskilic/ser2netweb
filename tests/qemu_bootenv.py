@@ -28,7 +28,9 @@ anew on the same flash image, where U-Boot keeps its environment).
 
 Needs qemu-system-arm / qemu-system-aarch64 (the CI job installs them; not run by
 run_all.py). The REST calls go through the in-process app (tests/_asgi.py) with a token of
-the scope bootenv-apply; the mapping's serial port is QEMU's PTY. Writes a JSON summary
+the scope bootenv-apply; the mapping's serial port is QEMU's PTY. Its board settings (the
+reset by command, the timeouts; 3.8.0: the mapping's, not a profile's) are BOARD; a job
+that needs pacing or no reset gets them for its run (Run.board, an admin's PUT). Writes a JSON summary
 and every job's transcript to --out; exits 1 when a step fails.
 """
 from __future__ import annotations
@@ -53,8 +55,10 @@ TOKEN = "s2n_qemubootenv"
 ADMIN = "s2n_qemuadmin"
 FLASH_BYTES = 64 * 1024 * 1024
 PROTECTED = ["ethaddr", "eth*addr", "serial#", "s2n_keep", "a_keep"]
-OPTIONS = {"timeout_s": 15, "reset": {"method": "command", "command": "reset"},
-           "autoboot": {"timeout_s": 60}, "reboot_verify": True}
+# the mapping's board settings, and the profiles' own options (how an apply writes)
+BOARD = {"timeout_s": 15, "reset": {"method": "command", "command": "reset"},
+         "autoboot": {"timeout_s": 60}}
+OPTIONS = {"reboot_verify": True}
 
 
 class Qemu:
@@ -115,25 +119,21 @@ def config(pty: str) -> dict:
               "options": {**OPTIONS, "method": "B"}},
         "fac": {"vars": {"s2n_fac": "on top"},
                 "options": {**OPTIONS, "protected": PROTECTED}},
+        # (written with the board's line delay set to 300 ms)
         "slow": {"vars": {f"s2n_slow{i}": str(i) for i in range(20)},
-                 "options": {**OPTIONS, "method": "B", "line_delay_ms": 300,
-                             "reboot_verify": False}},
+                 "options": {**OPTIONS, "method": "B", "reboot_verify": False}},
         "exact": {"vars": {"bootdelay": "2", "s2n_exact": "only me", "bootcmd": "echo s2n"},
                   "options": {**OPTIONS, "protected": PROTECTED}},
-        # (a write without a reset in the profile: its rollback puts values back, slowly)
+        # (a write while the board has no reset: its rollback puts values back, slowly)
         "slowr": {"vars": {f"s2n_r{i}": str(i) for i in range(12)},
-                  "options": {**OPTIONS, "method": "B", "char_delay_ms": 40,
-                              "line_delay_ms": 200, "reset": {"method": "none"},
-                              "reboot_verify": False}},
+                  "options": {**OPTIONS, "method": "B", "reboot_verify": False}},
         "rf": {"vars": {"s2n_rf": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
         "bsb": {"vars": {"s2n_bsb": "a\\b"}, "options": {**OPTIONS, "method": "B"}},
         "chars": {"vars": {f"s2n_c{i}": f"value-{i}" for i in range(6)},
-                  "options": {**OPTIONS, "method": "B", "char_delay_ms": 60,
-                              "reboot_verify": False}},
+                  "options": {**OPTIONS, "method": "B", "reboot_verify": False}},
         # (the final check's: typed slowly, no reset — its rollback puts values back)
         "slowsave": {"vars": {"s2n_st": "1"},
-                     "options": {**OPTIONS, "method": "B", "char_delay_ms": 60,
-                                 "reset": {"method": "none"}, "reboot_verify": False}},
+                     "options": {**OPTIONS, "method": "B", "reboot_verify": False}},
         "fs": {"vars": {"s2n_fs": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
         "fa": {"vars": {"s2n_fa": "1"}, "options": {**OPTIONS, "reboot_verify": False}},
     }
@@ -148,7 +148,8 @@ def config(pty: str) -> dict:
             "mappings": [{"id": "qemu", "name": "qemu", "serial": {"port": pty,
                                                                    "baudrate": 115200},
                           "network": {"bind_ip": "127.0.0.1", "port": port}}],
-            "bootenv": {"profiles": profiles}}
+            "bootenv": {"profiles": profiles, "mappings": {
+                "qemu": {"profile": "", "board": {"type": "uboot", "options": BOARD}}}}}
 
 
 IDENTITY = {"ethaddr": "52:54:00:12:34:56", "serial#": "SN-0001"}
@@ -217,6 +218,13 @@ class Run:
         if status["state"] != "failed":
             raise AssertionError(f"{name}: {status['state']} (it should have failed)")
         return res
+
+    async def board(self, **options) -> None:
+        """The mapping's board settings: BOARD with `options` on top (an admin's PUT)."""
+        st, out = await self.call("PUT", "/mappings/qemu/bootenv/board",
+                                  {"type": "uboot", "options": {**BOARD, **options}},
+                                  token=ADMIN)
+        assert st == 200, (st, out)
 
     async def term(self, text: str, linger: float = 1.0) -> None:
         """A colleague's terminal: a TCP client of the mapping types `text` and leaves."""
@@ -306,7 +314,9 @@ async def scenario(r: Run, restart) -> None:
     assert v.get("a_keep") == "it's" and all(v.get(k) == val for k, val in IDENTITY.items()), v
     assert "s2n_b" not in v and "s2n_one" not in v, v
     # a write stopped half-way: rolled back by a reset (nothing of it stored), then a set
+    await r.board(line_delay_ms=300)
     status = await r.stop_half_way("stopped-B", {"profile": "slow"})
+    await r.board()
     bs = status["result"]["bootenv"]
     assert status["state"] == "stopped" and bs.get("rollback") == "reset", bs
     await r.job("set-after-rollback", "PUT", "/mappings/qemu/bootenv/vars/s2n_after",
@@ -377,6 +387,7 @@ async def third_review(r: Run) -> None:
     b = await r.job("pull-after-open-quote", "GET", "/mappings/qemu/bootenv")
     assert "s2n_q" not in b["vars"], b["vars"]
     # a stop in the middle of a line: resync (Ctrl-C), then the rollback's reset
+    await r.board(char_delay_ms=60)
     st, out = await r.call("POST", "/mappings/qemu/bootenv/apply",
                            {"profile": "chars", "reset": True})
     assert st in (200, 202), (st, out)
@@ -394,6 +405,7 @@ async def third_review(r: Run) -> None:
     r.steps.append({"step": "stopped-mid-line", "state": job.state, "seconds": 0,
                     "method": "B", "rollback": bo.get("rollback")})
     assert job.state == "stopped" and bo.get("rollback") == "reset", job.result
+    await r.board()
     b = await r.job("pull-after-mid-line", "GET", "/mappings/qemu/bootenv")
     assert not any(re.fullmatch(r"s2n_c\d", k) for k in b["vars"]), b["vars"]
     # a hidden variable (".name"): read with printenv -a, never written or deleted
@@ -407,6 +419,7 @@ async def final_check(r: Run, restart) -> None:
     a = r.a
     # a stop while the saveenv line is being typed: the half line is cleared (Ctrl-U), the
     # write rolled back; saveenv never ran and nothing waits for its answer
+    await r.board(char_delay_ms=60, reset={"method": "none"})
     st, out = await r.call("POST", "/mappings/qemu/bootenv/apply",
                            {"profile": "slowsave", "reset": False})
     assert st in (200, 202), (st, out)
@@ -434,6 +447,7 @@ async def final_check(r: Run, restart) -> None:
     assert job.state == "stopped" and not bo.get("save_sent"), job.result
     assert bo.get("rollback") == "restored" and waited < 60, (waited, job.result)
     assert "Saving Environment" not in text and not a.state.bootenv.dirty_of("qemu"), text[-800:]
+    await r.board()
     await r.console("setenv s2n_after_typing 1")   # (runs as typed: no half line before it)
     b = await r.job("pull-after-stopped-typing", "GET", "/mappings/qemu/bootenv")
     assert b["vars"].get("s2n_after_typing") == "1" and "s2n_st" not in b["vars"], b["vars"]
@@ -494,10 +508,11 @@ async def second_review(r: Run, restart) -> None:
     for name, value in BACKSLASHES.items():
         assert b["vars"].get(name) == value, (name, b["vars"].get(name), value)
     assert "s2n_bsb" not in b["vars"], b["vars"]
-    # ser2netweb stops while a write (no reset in its profile) is rolled back: the mark
-    # written before the first RAM change stays; after the "restart" no job saves until
-    # a reset (asked for first)
+    # ser2netweb stops while a write (no reset in the board settings) is rolled back: the
+    # mark written before the first RAM change stays; after the "restart" no job saves
+    # until a reset (asked for first)
     a = r.a
+    await r.board(char_delay_ms=40, line_delay_ms=200, reset={"method": "none"})
     st, out = await r.call("POST", "/mappings/qemu/bootenv/apply",
                            {"profile": "slowr", "reset": False})
     assert st in (200, 202), (st, out)
@@ -520,6 +535,7 @@ async def second_review(r: Run, restart) -> None:
     assert a.state.bootenv.dirty_of("qemu"), "the mark did not survive the restart"
     r.steps.append({"step": "server-stop-marked", "state": "done", "seconds": 0,
                     "method": "B"})
+    await r.board()
     res = await r.failing("set-while-dirty", "PUT", "/mappings/qemu/bootenv/vars/s2n_y",
                           {"value": "1"})
     assert res["reason"] == "precheck" and "reset the board first" in res["detail"], res

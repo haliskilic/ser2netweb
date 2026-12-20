@@ -10,6 +10,10 @@ data folder:
 The last KEEP_PER_MAPPING of a mapping are kept (the oldest go first); a mapping that is
 gone from the configuration loses its folder at the next start (prune). A backup restores
 the board by an exact apply of it. File I/O: call these in a worker thread.
+
+Each mapping's newest snapshot is known without reading the folders again (latest_of:
+the dashboard asks for every mapping's at each refresh): an index built once (index(),
+at the start) and kept by save, delete and prune — the only writers of the folders.
 """
 from __future__ import annotations
 
@@ -43,6 +47,8 @@ class Snapshots:
     def __init__(self, folder: str) -> None:
         self.folder = folder
         self._lock = threading.Lock()
+        # mapping id -> (taken ms, id, path) of its newest snapshot (None until index())
+        self._latest: Optional[dict[str, tuple[int, str, str]]] = None
 
     def _dir(self, mid: str) -> str:
         if not _MID.fullmatch(mid):
@@ -94,7 +100,41 @@ class Snapshots:
             for _ms, _sid, old in files[:max(0, len(files) - KEEP_PER_MAPPING)]:
                 with contextlib.suppress(OSError):
                     os.remove(old)
+            if self._latest is not None:
+                self._index_one(mapping)
         return snap
+
+    # ---------------- the newest snapshot of each mapping (module docstring)
+    def _index_one(self, mid: str) -> None:
+        files = self._files(mid)
+        if files:
+            self._latest[mid] = files[-1]   # type: ignore[index]
+        else:
+            self._latest.pop(mid, None)   # type: ignore[union-attr]
+
+    def index(self) -> None:
+        """Build the index of each mapping's newest snapshot (at the start)."""
+        with self._lock:
+            self._latest = {}
+            for mid in self._mappings():
+                self._index_one(mid)
+
+    def latest_of(self, mid: str) -> Optional[tuple[str, str]]:
+        """(id, path) of the mapping's newest snapshot, from the index (built now when it
+        was not yet), or None."""
+        if self._latest is None:
+            self.index()
+        found = (self._latest or {}).get(mid)
+        return (found[1], found[2]) if found else None
+
+    def read(self, path: str) -> Optional[dict[str, Any]]:
+        """A snapshot by its file (latest_of), None when it can't be read."""
+        try:
+            with open(path, encoding="utf-8") as fh:
+                snap = json.load(fh)
+        except (OSError, ValueError):
+            return None
+        return snap if isinstance(snap, dict) else None
 
     def _find(self, sid: str) -> Optional[str]:
         if not re.fullmatch(r"[0-9a-f]{12}", sid or ""):
@@ -142,10 +182,15 @@ class Snapshots:
         path = self._find(sid)
         if path is None:
             return False
-        with self._lock, contextlib.suppress(OSError):
-            os.remove(path)
+        with self._lock:
+            try:
+                os.remove(path)
+            except OSError:
+                return False
+            finally:
+                if self._latest is not None:
+                    self._index_one(os.path.basename(os.path.dirname(path)))
             return True
-        return False
 
     # a mapping marked dirty (service.BootEnv: its board's RAM environment changed and not
     # stored): <mapping>/dirty.json, flushed to the disk before it counts (it is written
@@ -222,4 +267,7 @@ class Snapshots:
             with contextlib.suppress(OSError):
                 os.rmdir(self._dir(mid))
                 gone += 1
+            with self._lock:
+                if self._latest is not None:
+                    self._index_one(mid)
         return gone

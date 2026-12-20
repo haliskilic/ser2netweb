@@ -6,17 +6,26 @@
           "profile": "uboot-base", "values": {"ipaddr": "192.168.1.53"},
           "mode": "merge",                              # or exact: how it returns to it
           "ram_addr": "",                               # "" = the profile's
-          "expect": {"serial#": "A1234"}}},             # the board's identity, if given
+          "expect": {"serial#": "A1234"},               # the board's identity, if given
+          "board": {...}}},                             # its board (board.py, 3.8.0)
       "reset_queue": {"in_flight": 1, "gap_s": 1,       # the webhook resets' queue per
                       "wait_max_s": 300}}               # PDU (resetq.py; when not default)
+
+A mapping's entry holds its default environment and (3.8.0) its board: the profile ""
+means no default environment (values, mode, ram_addr and expect are left out then), an
+entry without "board" a board of type none. An entry with neither is not kept; a board
+of type none with every built-in setting is written as {"type": "none"} (to_raw) — an
+admin's choice, which a migration run again (board.migrate: a downgrade and an upgrade,
+or a build that still says 3.7) leaves alone.
 
 Admins edit it (Settings-like: it is not part of the live / default layer of mappings,
 ser2netweb/live.py): every change goes through AppState.edit_config and is written at
 once. Loading only fixes the shape (normalize, with a load note each): a profile this
 version can't read (a newer one's, a hand edit) is kept as it is, listed with `problem`
-and never run; a mapping's default naming a profile that is gone stays and is reported
-when it is used. The defaults of mappings that are gone from the live and the saved
-configuration go in the same save (prune).
+and never run; so is a board (the mapping's jobs are refused with why); a mapping's
+default naming a profile that is gone stays and is reported when it is used. The
+entries of mappings that are gone from the live and the saved configuration go in the
+same save (prune).
 """
 from __future__ import annotations
 
@@ -26,6 +35,7 @@ from typing import Any, Optional
 
 from ..i18n import _
 from ..sequences.model import SequenceError
+from . import board as boardmod
 from . import envtext
 from .profile import NAME, parse_profile, ram_addr_ok, resolve_values
 from .resetq import QUEUE_DEFAULTS, QUEUE_LIMITS, settings_of
@@ -66,7 +76,15 @@ def normalize(raw: Any, notes: list[str]) -> dict[str, Any]:
                 notes.append(f"bootloader environment: the default environment of mapping "
                              f"{str(mid)[:40]!r} is not usable, so it was left out")
                 continue
-            out["mappings"][mid] = copy.deepcopy(item)
+            entry = out["mappings"][mid] = copy.deepcopy(item)
+            if "board" in entry:
+                why = boardmod.problem(entry["board"])
+                if why:
+                    notes.append(f"bootloader environment: the board settings of mapping "
+                                 f"{mid!r} can't be used here ({why}): they are kept as they "
+                                 "are, and no job runs on it")
+                else:   # (the defaults filled in, as an admin's change stores them)
+                    entry["board"] = boardmod.parse_board(entry["board"], entry["board"])
     else:
         notes.append("bootloader environment: bootenv.mappings is not an object, so it "
                      "was left out")
@@ -111,15 +129,46 @@ def to_raw(section: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if section.get("profiles"):
         out["profiles"] = copy.deepcopy(section["profiles"])
-    if section.get("mappings"):
-        out["mappings"] = copy.deepcopy(section["mappings"])
+    maps = {mid: copy.deepcopy(d) for mid, d in (section.get("mappings") or {}).items()
+            if not empty_entry(d)}
+    for entry in maps.values():
+        if "board" in entry and boardmod.is_plain(entry["board"]):
+            entry["board"] = {"type": "none"}   # (the defaults are filled in at load)
+    if maps:
+        out["mappings"] = maps
     if section.get("reset_queue") and reset_queue(section) != settings_of(None):
         out["reset_queue"] = dict(reset_queue(section))
     return out
 
 
+def empty_entry(entry: dict[str, Any]) -> bool:
+    """A mapping's entry with neither a default environment nor a board: the same as
+    none."""
+    return not entry.get("profile") and set(entry) <= {"profile"}
+
+
+def copy_entry(section: dict[str, Any], source: str, target: str) -> bool:
+    """A copy of a mapping (its duplicate) gets its board (secrets included: they never
+    leave the server) and its default environment's profile, mode and RAM address — not
+    its values and identity, which are the other board's. Whether there was any."""
+    entry = (section.get("mappings") or {}).get(source)
+    if not entry:
+        return False
+    new: dict[str, Any] = {"profile": entry.get("profile") or ""}
+    if new["profile"]:
+        new.update({"values": {}, "mode": entry.get("mode") or "merge"})
+        if entry.get("ram_addr"):
+            new["ram_addr"] = entry["ram_addr"]
+    if "board" in entry and not boardmod.is_plain(entry["board"]):
+        new["board"] = copy.deepcopy(entry["board"])
+    if empty_entry(new):
+        return False
+    section.setdefault("mappings", {})[target] = new
+    return True
+
+
 def prune(section: dict[str, Any], mapping_ids: set[str]) -> None:
-    """The defaults of mappings that are gone."""
+    """The entries of mappings that are gone."""
     maps = section.get("mappings") or {}
     for mid in [m for m in maps if m not in mapping_ids]:
         del maps[mid]
@@ -145,6 +194,15 @@ def normalized(item: dict[str, Any]) -> dict[str, Any]:
         return parse_profile(item, item)[0]
     except SequenceError:
         return item
+
+
+def default_of(section: dict[str, Any], mid: str) -> Optional[dict[str, Any]]:
+    """A mapping's default environment (its entry without the board), None when it has
+    none (no entry, or the profile "")."""
+    entry = (section.get("mappings") or {}).get(mid)
+    if not entry or not entry.get("profile"):
+        return None
+    return {k: v for k, v in entry.items() if k != "board"}
 
 
 def users_of(section: dict[str, Any], name: str) -> list[str]:

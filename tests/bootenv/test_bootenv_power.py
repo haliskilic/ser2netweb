@@ -1,17 +1,19 @@
 """The power-on requests kept for two-step webhook resets (ser2netweb/bootenv/power.py)
 and their store (resetq.PowerOnStore), unit by unit: PowerOns on a stand-in of the
-bootloader environment (its profiles, the reset queue with a fake PDU as its sender, a
-log and a notifier), no server, no board.
+bootloader environment (the mappings' board settings — the reset is the board's since
+3.8.0 —, the reset queue with a fake PDU as its sender, a log and a notifier), no server,
+no board.
 
-  * the record as a page shows it: a damaged one, a profile that is gone, no longer
-    two-step or missing a value, the requests shown to admins only;
+  * the record as a page shows it: a damaged one, a mapping that is gone or has no
+    bootloader any more, board settings no longer two-step or missing a value, the
+    requests shown to admins only;
   * a reset's record: armed (and not when the store can't be written), disowned, sent
     once its job hands it over while another job waits for it; a waiter that gave up;
   * the retry loop: a failure retried, a record replaced during its try left alone, a
     loop cancelled mid-request (its waiters told), a loop that ends by an error
     restarted by its supervisor, a store that can't be read read again until it can;
   * admins: sent again (also one under review), re-targeted (refused: nothing kept,
-    owned, another token, a profile that resolves to nothing), cancelled;
+    owned, another token, board settings that resolve to nothing), cancelled;
   * a server stop: kept requests sent with the time left, retried until it is up, the
     ones left said; the notifications per PDU;
   * OutletLocks: a release by someone who doesn't hold it changes nothing.
@@ -32,10 +34,12 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _server  # noqa: F401  (puts the repo root on sys.path)
+from tests._bootenv_boards import board_of
 
 from ser2netweb.bootenv import power as powermod
 from ser2netweb.bootenv import resetq
 from ser2netweb.bootenv import section as sect
+from ser2netweb.bootenv.service import BootEnv
 
 PDU = "http://pdu.test:8080"
 
@@ -74,11 +78,26 @@ class Mapping:
         self.id, self.name = mid, mid.upper()
 
 
+class Entries(dict):
+    """The mappings' entries: a mapping not set here has the board of the profile "two"
+    (as a migration from 3.7 gave it); {"profile": ""}: no bootloader."""
+
+    def __bool__(self):
+        return True
+
+    def get(self, mid, default=None):
+        if mid not in self and mid.startswith("m"):
+            return {"profile": "two", "board": board_of(two_step("/on"))}
+        return super().get(mid, default)
+
+
 class Env:
     """What PowerOns uses of service.BootEnv."""
 
+    board_or_why = BootEnv.board_or_why
+
     def __init__(self, folder, pdu, notifier=True):
-        self.section = {"profiles": {"two": two_step("/on")}, "mappings": {},
+        self.section = {"profiles": {"two": two_step("/on")}, "mappings": Entries(),
                         "reset_queue": {"in_flight": 4, "gap_s": 0}}
         self.logs: list[str] = []
         config = type("Config", (), {"secret_key": "k" * 32,
@@ -94,6 +113,11 @@ class Env:
 
     def profile(self, name):
         return sect.profile(self.section, name)
+
+    def set_board(self, mid, raw):
+        """The mapping's board: of a 3.7-style profile `raw`; None: no bootloader."""
+        self.section["mappings"][mid] = {"profile": ""} if raw is None else {
+            "profile": "", "board": board_of(raw)}
 
 
 def two_step(on_path, values_in_url=False):
@@ -146,7 +170,7 @@ def test_pending_views():
         with env_in_tmp() as (env, pdu):
             power = env.power
             assert power.pending("m1") is None and power.busy() is False
-            # the profile resolves to the pinned request: nothing differs
+            # the board settings resolve to the pinned request: nothing differs
             env.store.arm("m1", record("m1"))
             p = power.pending("m1")
             assert p["state"] == "pending" and p["current_differs"] == "", p
@@ -163,27 +187,30 @@ def test_pending_views():
             env.store.arm("gone1", record("gone1"))
             p = power.pending("gone1")
             assert p["mapping_gone"] is True and p["mapping_name"] == "GONE1", p
-            # the profile is gone / no longer two-step / lacks a value for the URL
+            assert p["current_differs"] == "its mapping is gone", p
+            # the mapping has no bootloader any more / its board settings are no longer
+            # two-step / lack a value for the URL (the profile the job applied, named in
+            # the record, changes nothing: the reset is the board's)
+            env.section["profiles"].pop("two", None)
+            assert power.current_of(power.store.get("m1"))[1] == ""
             for prof, why in (
-                    (None, "its profile “two” is gone"),
-                    ({"vars": {}}, "its profile “two” has no two-step webhook reset any "
-                                   "more"),
+                    (None, "its mapping: this mapping has no bootloader configured"),
+                    ({"vars": {}}, "its mapping's bootloader settings have no two-step "
+                                   "webhook reset any more"),
                     (two_step("/on", values_in_url=True),
-                     "its profile “two”: {outlet} has no value")):
-                if prof is None:
-                    env.section["profiles"].pop("two", None)
-                else:
-                    env.section["profiles"]["two"] = prof
+                     "its mapping's bootloader settings: {outlet} has no value")):
+                env.set_board("m1", prof)
                 reqs, text = power.current_of(power.store.get("m1"))
                 assert reqs is None and text.startswith(why), (text, why)
                 p = power.pending("m1", admin=True)
                 assert p["current_differs"].startswith(why), p
                 assert "current_digest" not in p, p
             # another URL: the re-target offered to admins (digest, both requests shown)
-            env.section["profiles"]["two"] = two_step("/on-new")
+            env.set_board("m1", two_step("/on-new"))
             p = power.pending("m1", admin=True)
-            assert p["current_differs"] == ("its profile now resolves to another request "
-                                            "(the same PDU, another URL, body or method)"), p
+            assert p["current_differs"] == (
+                "its mapping's bootloader settings now resolve to another request (the same "
+                "PDU, another URL, body or method)"), p
             assert p["request_shown"]["url"] == PDU + "/…" and p["current_digest"], p
             assert p["request_shown"]["url_mark"] != p["current_shown"]["url_mark"], p
             all_ = power.all_pending(admin=False)
@@ -193,7 +220,8 @@ def test_pending_views():
             assert power.records_for("m9", [outlet]) == ["m1", "m2", "gone1"]
             assert power.records_for("m2", []) == ["m2"]
     asyncio.run(main())
-    print("pending: damaged records, gone or changed profiles, admins' re-target view  OK")
+    print("pending: damaged records, a mapping gone or without a bootloader, changed board "
+          "settings, admins' re-target view  OK")
 
 
 # ------------------------------------------------------------------ a reset's own record
@@ -457,21 +485,22 @@ def test_admin_actions():
                     continue
                 raise AssertionError("an owned record was acted on")
             power.release_owner("m1")
-            # re-target: another token, a profile that resolves to nothing, a stale digest
+            # re-target: another token, board settings that resolve to nothing, a stale
+            # digest
             try:
                 await power.adopt("m1", "other", "d")
             except powermod.PowerOnStale as e:
                 assert "replaced meanwhile" in str(e)
-            env.section["profiles"]["two"] = {"vars": {}}
+            env.set_board("m1", {"vars": {}})
             try:
                 await power.adopt("m1", token, "d")
             except powermod.PowerOnFailed as e:
                 assert "no two-step webhook reset any more" in str(e), e
-            env.section["profiles"]["two"] = two_step("/on-new")
+            env.set_board("m1", two_step("/on-new"))
             try:
                 await power.adopt("m1", token, "d")
             except powermod.PowerOnStale as e:
-                assert "changed since the page showed it" in str(e)
+                assert "changed since the page showed them" in str(e), e
             digest = power.pending("m1", admin=True)["current_digest"]
             old, new = await power.adopt("m1", token, digest)
             assert old == new == "http://pdu.test:8080", (old, new)

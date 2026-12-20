@@ -6,18 +6,20 @@ request is answered with success.
 its power-off request it writes a record to resetq.PowerOnStore (one read-modify-write
 under one lock, off the event loop: concurrent resets never lose each other's records):
 the mapping, the profile the job applied (its name, as the job resolved it — never looked
-up by matching settings), the parameter values, the outlet (a digest of the resolved off
-and on URLs) and the power-on request itself, pinned as it was resolved (method, URL,
-body, the secret header line; power-on.json is owner-only, the same trust as config.json's
-credentials). Every try sends the pinned request: the outlet that was switched off is the
-one switched on. A try compares it with what the profile resolves to now (the same values):
-when only the header differs (a rotated token) the new header is adopted by itself; any
-other difference — another URL, body or method, a profile deleted or no longer two-step —
-keeps the pinned request and is shown (`current`, worked out again whenever a page asks),
-and an admin may explicitly use the profile's current request instead (adopt: bound to the
+up by matching settings; shown, and what 3.7 compares with), the parameter values, the
+outlet (a digest of the resolved off and on URLs) and the power-on request itself, pinned
+as it was resolved (method, URL, body, the secret header line; power-on.json is
+owner-only, the same trust as config.json's credentials). Every try sends the pinned
+request: the outlet that was switched off is the one switched on. A try compares it with
+what the mapping's board settings (board.py: the reset is the board's since 3.8.0) resolve
+to now (the same values): when only the header differs (a rotated token) the new header is
+adopted by itself; any other difference — another URL, body or method, a mapping deleted,
+without a bootloader or no longer resetting in two steps — keeps the pinned request and is
+shown (`current`, worked out again whenever a page asks), and an admin may explicitly use
+the board settings' current request instead (adopt: bound to the
 record's token and the digest of the request the admin was shown — an HMAC with this
 node's secret key; the dialog shows each request's method, PDU, a fingerprint of its URL
-and its body — never the URL's path or query, which the profile pages never show either —,
+and its body — never the URL's path or query, which the settings pages never show either —,
 confirmed, audited); its generation grows, so a try of the older request under way never
 removes it.
 A header change that can route elsewhere (Host, Forwarded, X-Forwarded-*) or renames the
@@ -37,8 +39,8 @@ page, and notified as board_power_off (one notification per PDU, naming its boar
 record whose mapping was deleted stays (listed on the Bootloader page) until an admin
 cancels it.
 
-**Outlets.** A job on a mapping whose profile (or default environment's) resets by webhook
-holds its outlet's lock for the whole job (OutletLocks), so a reset from another mapping
+**Outlets.** A job on a mapping whose board settings reset it by webhook holds its outlet's
+lock for the whole job (OutletLocks), so a reset from another mapping
 that switches the same outlet (one board, two consoles) waits until it ended — never cuts
 the power while the other one writes or saves. A job's power-on requests (its own, or a
 kept one it waits for on that outlet) are delegated to it and so never wait for its lock.
@@ -213,8 +215,8 @@ class PowerOns:
     # ---------------- looking
     def pending(self, mid: str, admin: bool = False) -> Optional[dict[str, Any]]:
         """A mapping's record as the pages show it (never the request: it holds secrets;
-        the PDUs' addresses for admins only). How it compares with what its profile
-        resolves to is worked out now (a profile edited since the last try is seen at
+        the PDUs' addresses for admins only). How it compares with what its mapping's board
+        settings resolve to is worked out now (settings edited since the last try are seen at
         once); an admin is shown the requests only when a re-target is offered — their
         method, PDU, URL fingerprint and body (resetq.shown_request), never the URL."""
         record = self.store.get(mid)
@@ -224,7 +226,7 @@ class PowerOns:
         owned = mid in self._owners
         try:
             _req, current, cur = self._compare(record)
-        except Exception:   # (a damaged record or profile: as the last try saw it)
+        except Exception:   # (a damaged record or settings: as the last try saw it)
             current, cur = record.get("current"), None
         current = current if isinstance(current, dict) else {}
         out = {"since": record.get("since"), "job": record.get("job", ""),
@@ -281,31 +283,32 @@ class PowerOns:
                 out.append(key)
         return out
 
-    # ---------------- the request: pinned, compared with the current profile
+    # ---------------- the request: pinned, compared with the current board settings
     def current_of(self, record: dict[str, Any]) -> tuple[Optional[list[resetq.HookRequest]],
                                                            str]:
-        """What the record's profile resolves to now with its values ([off, on]), or None
-        and why not."""
-        name = record.get("profile", "")
-        item = self.env.profile(name) if name else None
-        if item is None:
-            return None, f"its profile “{name}” is gone"
-        item = sect.normalized(item)
-        reset = (item.get("options") or {}).get("reset") or {}
+        """What the record's mapping's board settings resolve to now with its values
+        ([off, on]), or None and why not."""
+        mid = str(record.get("mapping") or "")
+        if self.env.state.config.get_mapping(mid) is None:
+            return None, "its mapping is gone"
+        board, why = self.env.board_or_why(mid)
+        if board is None:
+            return None, f"its mapping: {why}"
+        reset = board["options"]["reset"]
         if reset.get("method") != "webhook" or reset.get("webhook_mode") != "two_step":
-            return None, f"its profile “{name}” has no two-step webhook reset any more"
+            return None, "its mapping's bootloader settings have no two-step webhook reset " \
+                         "any more"
         try:
-            reqs = resetq.build(reset, item.get("credentials") or {},
-                                dict(record.get("values") or {}))
+            reqs = resetq.build(reset, board["credentials"], dict(record.get("values") or {}))
         except (LookupError, ValueError) as e:
-            return None, f"its profile “{name}”: {e}"
+            return None, f"its mapping's bootloader settings: {e}"
         return reqs, ""
 
     def _compare(self, record: dict[str, Any]) -> tuple[
             resetq.HookRequest, Optional[dict[str, Any]], Optional[resetq.HookRequest]]:
         """The request to send (the pinned one; a header-only difference adopted), the
-        record's `current` (None: the profile resolves to the pinned request) and the
-        profile's current request when an admin may use it instead (a re-target)."""
+        record's `current` (None: the board settings resolve to the pinned request) and their
+        current request when an admin may use it instead (a re-target)."""
         pinned = resetq.HookRequest.from_dict(record.get("request") or {})
         reqs, why = self.current_of(record)
         if reqs is None:
@@ -317,7 +320,7 @@ class PowerOns:
         if (cur.method, cur.url, cur.body) != (pinned.method, pinned.url, pinned.body) \
                 or routed or renamed:
             # (the PDU's address only in the admins' fields, never in this text)
-            why = ("its profile now resolves to another request"
+            why = ("its mapping's bootloader settings now resolve to another request"
                    + (" (another PDU)" if cur.target != pinned.target else
                       " (another header line)" if routed or renamed else
                       " (the same PDU, another URL, body or method)"))
@@ -514,8 +517,9 @@ class PowerOns:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(self.store.update, mid, change)
             if adopted:
-                self.env.state.log(f"bootloader environment: {name}: the profile's new header "
-                                   "line is used for the kept power-on request (the same URL)")
+                self.env.state.log(f"bootloader environment: {name}: the new header line of "
+                                   "the mapping's bootloader settings is used for the kept "
+                                   "power-on request (the same URL)")
         error = ""
         status = 0
         outlet = record.get("outlet", "")
@@ -659,11 +663,11 @@ class PowerOns:
         return await self._next_outcome(mid)
 
     async def adopt(self, mid: str, token: str, expect: str) -> tuple[str, str]:
-        """An admin: the profile's current request replaces the pinned one — only the
+        """An admin: the board settings' current request replaces the pinned one — only the
         record (`token`) and the request (`expect`: resetq.request_digest) the admin saw;
         the record's generation grows, so a try of the older request under way never
         removes it. Old and new target returned (for the audit). Raises PowerOnBusy,
-        PowerOnStale, KeyError, PowerOnFailed (the profile resolves to nothing)."""
+        PowerOnStale, KeyError, PowerOnFailed (the settings resolve to nothing)."""
         record = self.store.get(mid)
         if record is None:
             raise KeyError(mid)
@@ -676,7 +680,8 @@ class PowerOns:
             raise PowerOnFailed(why)
         on = reqs[-1]
         if resetq.request_digest(on, self.env.state.config.secret_key) != expect:
-            raise PowerOnStale("the profile changed since the page showed it: look again")
+            raise PowerOnStale("the bootloader settings changed since the page showed them: "
+                               "look again")
         old_target = record.get("target", "")
 
         def change(old: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:

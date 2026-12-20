@@ -5,15 +5,17 @@ U-Boot simulator and a fake HTTP PDU (tests/test_bootenv_resetq.py has the PDU a
     notified, retried) — the job ends, nothing hangs, the retry loop lives on;
   * N1 / N2: an admin's "send again" or "cancel" while the reset's own job owns the record
     (its off_s wait): refused, the job's own power-on goes, the pane says "in progress";
-  * N3: the profile's power-on URL edited during off_s: the pinned request goes to the
-    outlet that was switched off; a kept record whose profile now resolves elsewhere keeps
-    its pinned request (said), and an admin's explicit "use the current request" re-targets
-    it (old and new target in the answer);
-  * N5: two profiles with the same reset: the record names the profile the job applied;
+  * N3: the board settings' power-on URL edited during off_s: the pinned request goes to
+    the outlet that was switched off; a kept record whose mapping's board settings now
+    resolve elsewhere keep its pinned request (said), and an admin's explicit "use the
+    current request" re-targets it (old and new target in the answer);
+  * N5: two profiles on boards with the same reset: the record names the profile the job
+    applied;
   * N8: once a server stop began no new power-off goes out (the reset fails cleanly);
   * N9: two mappings on one outlet: a job on one holds the outlet for its whole run, so a
     job on the other waits (never cuts the power while the first one saves);
   * L-d: a deleted mapping's record stays (retried) until an admin cancels it.
+The reset is a mapping's board's since 3.8.0 (tests/test_bootenv_resetq.py: add, assign).
 
 Run: python3 tests/test_bootenv_resetq2.py
 """
@@ -29,9 +31,10 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._uboot_sim import UBootSim
-from tests.bootenv.test_bootenv_resetq import Pdu, assign, two_step, wait_until
-from tests.bootenv.test_bootenv_sim import FAST, Rig
+from tests.bootenv.test_bootenv_resetq import PROFILE, Pdu, add, assign, two_step, wait_until
+from tests.bootenv.test_bootenv_sim import Rig
 
+from ser2netweb.bootenv import board as boardmod
 from ser2netweb.bootenv import power as powermod
 from ser2netweb.bootenv import resetq
 from ser2netweb.bootenv import section as sect
@@ -80,7 +83,7 @@ def test_rereview():
             # the job ends, the record has a try and an error, retried, notified
             prof = two_step(pdu, off_s=0.5)
             prof["credentials"]["webhook_on_url"] = f"http://127.0.0.1:{banner.port}/on/{{n}}"
-            r.add_profile("bannerp", prof)
+            add(r, "bannerp", prof)
             assign(r, "n6", "bannerp")
             job = r.apply("n6", "bannerp", values={"n": "n6"}, reset=True, reset_first=True)
             st = r.finish(job, 60)
@@ -91,9 +94,9 @@ def test_rereview():
             assert any(e[0] == "board_power_off" for e in notes), notes
             hits = banner.hits
             wait_until(r, lambda: banner.hits > hits, 20, "a retry")   # (the loop lives)
-            # ... fixed by an admin: the profile's current request used instead (the URL
-            # differs, so only by an explicit action), the board powered on
-            r.add_profile("bannerp", two_step(pdu, off_s=0.5))
+            # ... fixed by an admin: the board settings' current request used instead (the
+            # URL differs, so only by an explicit action), the board powered on
+            r.board("n6", **two_step(pdu, off_s=0.5))
             wait_until(r, lambda: bootenv.power_pending("n6")["current_differs"], 20,
                        "the difference seen")
             pdu.actions["/on/n6"] = lambda: (setattr(sims["n6"], "state", "prompt"),
@@ -111,7 +114,7 @@ def test_rereview():
             assert pdu.outlet["n6"] == "on" and bootenv.power_pending("n6") is None
             # ---- N1 / N2: during the reset's off_s the record is its job's: an admin's
             # "send again" and "cancel" are refused, the job's own power-on goes
-            r.add_profile("slow", two_step(pdu, off_s=3))
+            add(r, "slow", two_step(pdu, off_s=3))
             assign(r, "n1", "slow")
             job = r.apply("n1", "slow", values={"n": "n1"}, reset=True, reset_first=True)
             wait_until(r, lambda: pdu.outlet.get("n1") == "off", 30, "the off")
@@ -127,21 +130,23 @@ def test_rereview():
             out = r.ok(job, 60)
             assert pdu.paths("n1") == ["/off/n1", "/on/n1"] and pdu.outlet["n1"] == "on", out
             assert bootenv.power_pending("n1") is None
-            # ---- N3: the profile's power-on URL edited during off_s: the pinned request
-            # goes to the outlet that was switched off, never to the new one
-            r.add_profile("edited", two_step(pdu, off_s=2))
+            # ---- N3: the board settings' power-on URL edited during off_s: the pinned
+            # request goes to the outlet that was switched off, never to the new one
+            add(r, "edited", two_step(pdu, off_s=2))
             assign(r, "n3", "edited")
             job = r.apply("n3", "edited", values={"n": "n3"}, reset=True, reset_first=True)
             wait_until(r, lambda: pdu.outlet.get("n3") == "off", 30, "the off")
             moved = two_step(pdu, off_s=2)
             moved["credentials"]["webhook_on_url"] = pdu.url + "/on/other-{n}"
-            r.add_profile("edited", moved)
+            r.board("n3", **moved)
             r.ok(job, 60)
             assert pdu.paths("n3") == ["/off/n3", "/on/n3"], pdu.paths("n3")
             assert "/on/other-n3" not in pdu.paths() and pdu.outlet["n3"] == "on"
-            # ---- N5: two profiles with the same reset: the record names the one applied
-            r.add_profile("copy-old", {**two_step(pdu, off_s=2), "vars": {"x": "1"}})
-            r.add_profile("board", two_step(pdu, off_s=2))
+            # ---- N5: two profiles, boards with the same reset: the record names the one
+            # applied
+            add(r, "copy-old", two_step(pdu, off_s=2))
+            r.add_profile("copy-old", {**PROFILE, "vars": {"x": "1"}})
+            add(r, "board", two_step(pdu, off_s=2))
             assign(r, "c5", "board")
             job = r.apply("c5", "board", values={"n": "c5"}, reset=True, reset_first=True)
             wait_until(r, lambda: bootenv.power.store.get("c5") is not None, 30, "the record")
@@ -151,10 +156,10 @@ def test_rereview():
             assert pdu.outlet["c5"] == "on"
             # ---- N9: two mappings on one outlet (one board, two consoles): a job on one
             # holds the outlet for its whole run; a job on the other waits for it
-            r.add_profile("shared", two_step(pdu, off_s=2))
+            add(r, "shared", two_step(pdu, off_s=2))
             assign(r, "a9", "shared", "both")
             assign(r, "b9", "shared", "both")
-            r.add_profile("plain", {"vars": {"s2n": "x"}, "options": FAST})
+            r.add_profile("plain", {"vars": {"s2n": "x"}})
             pdu.actions["/off/both"] = sims["a9"].power_off   # (the outlet: a9's board)
             pdu.actions["/on/both"] = sims["a9"].power_on
             ja = r.apply("a9", "shared", values={"n": "both"}, reset=True, reset_first=True)
@@ -186,7 +191,7 @@ def test_rereview():
             async def stop_begins():
                 bootenv.power.begin_stop()
             r.run(stop_begins())
-            r.add_profile("stopp", two_step(pdu, off_s=1))
+            add(r, "stopp", two_step(pdu, off_s=1))
             assign(r, "n8", "stopp")
             res = r.failed(r.apply("n8", "stopp", values={"n": "n8"}, reset=True,
                                    reset_first=True), "reset", 60)
@@ -196,7 +201,7 @@ def test_rereview():
             banner.close()
     print("re-review: a banner instead of HTTP is a failed try (retried, notified, the job "
           "ends); an admin's send / cancel refused while the reset's job owns the record; "
-          "an edited profile never re-targets the pinned power-on, an admin's explicit "
+          "edited board settings never re-target the pinned power-on, an admin's explicit "
           "re-target does; the record names the applied profile; one outlet held for a "
           "whole job across mappings; a deleted mapping's record kept until cancelled; no "
           "power-off once a stop began  OK")
@@ -241,7 +246,7 @@ def test_third_review():
             bootenv.power.store.disarm("l6")
             # ---- M2: a re-target while an older try is in flight: the older answer does
             # not remove the record; the new request goes, and the admin hears its answer
-            r.add_profile("m2p", two_step(pdu, off_s=1))   # (now: PDU "pdu", /on/m2)
+            r.board("m2", **two_step(pdu, off_s=1))   # (now: PDU "pdu", /on/m2)
             keep("m2", "m2p", slow.url + "/on/m2")         # (pinned: the slow PDU)
             r.run(kick())
             wait_until(r, lambda: bootenv.resetq.waiting().get(
@@ -257,7 +262,7 @@ def test_third_review():
                 (slow.paths(), pdu.paths())
             # ---- M3: a confirmation of what is no longer there: refused
             pdu.status = 503
-            r.add_profile("m3p", two_step(pdu, off_s=1))
+            r.board("m3", **two_step(pdu, off_s=1))
             keep("m3", "m3p", slow.url + "/on/m3")
             slow.status = 503
             r.run(kick())
@@ -266,7 +271,7 @@ def test_third_review():
             shown = bootenv.power_pending("m3", True)
             moved = two_step(pdu, off_s=1)
             moved["credentials"]["webhook_on_url"] = pdu.url + "/on/elsewhere-{n}"
-            r.add_profile("m3p", moved)   # (edited again after the page showed it)
+            r.board("m3", **moved)   # (edited again after the page showed it)
             for token, digest in ((shown["token"], shown["current_digest"]),
                                   ("stale", shown["current_digest"])):
                 try:
@@ -276,7 +281,7 @@ def test_third_review():
                 else:
                     raise AssertionError("a stale confirmation re-targeted")
             assert bootenv.power.store.get("m3")["request"]["url"] == slow.url + "/on/m3"
-            # (verification N-b: looking again shows what the profile resolves to now —
+            # (verification N-b: looking again shows what the settings resolve to now —
             # worked out on the GET, not at the last try —, and that confirmation goes)
             fresh = bootenv.power_pending("m3", True)
             assert fresh["current_digest"] != shown["current_digest"], (fresh, shown)
@@ -288,7 +293,7 @@ def test_third_review():
             # ---- L3 / L4: a Host header change is no rotated token; operators see no
             # PDU address in any field
             hp = two_step(pdu, off_s=1, header="Host: other-pdu.lan")
-            r.add_profile("h3p", hp)
+            r.board("h3", **hp)
             pdu.status = 503
             keep("h3", "h3p", pdu.url + "/on/h3", header="X-Key: k9")
             r.run(kick())
@@ -304,17 +309,16 @@ def test_third_review():
             r.run(bootenv.power.cancel("h3", seen["token"]))
             # ---- L5: a job refused because of another mapping's record on its outlet
             # names that mapping and its endpoint
-            r.add_profile("pair", two_step(pdu, off_s=1))
+            add(r, "pair", two_step(pdu, off_s=1))
             assign(r, "s1", "pair", "both")
             assign(r, "s2", "pair", "both")
-            reqs = resetq.build(sect.normalized(r.state.config.bootenv["profiles"]["pair"])[
-                "options"]["reset"], r.state.config.bootenv["profiles"]["pair"]["credentials"],
-                {"n": "both"})
+            pair = bootenv.board_or_why("s1")[0]
+            reqs = resetq.build(pair["options"]["reset"], pair["credentials"], {"n": "both"})
             bootenv.power.store.arm("s1", {**resetq.record_of(
                 mapping="s1", mapping_name="s1", profile="pair", values={"n": "both"},
                 outlet=resetq.outlet_of(reqs), on=reqs[-1], job="j", by="admin"),
                 "state": "pending"})
-            r.add_profile("plain", {"vars": {"s2n": "x"}, "options": FAST})
+            r.add_profile("plain", {"vars": {"s2n": "x"}})
             res = r.failed(r.apply("s2", "plain"), "reset", 60)
             assert "kept for mapping “s1”" in res["detail"], res
             assert "/api/v1/mappings/s1/bootenv/power-on" in res["detail"], res
@@ -362,7 +366,7 @@ def test_third_review():
             r.state.log = real_log
             # ---- M1: a server stop while one job waits for saveenv (emulated: 30 s) and
             # another board is in its off_s wait: that board's power-on goes at once
-            r.add_profile("long", two_step(pdu, off_s=60))
+            add(r, "long", two_step(pdu, off_s=60))
             assign(r, "st", "long")
             job = r.apply("st", "long", values={"n": "st"}, reset=True, reset_first=True)
             wait_until(r, lambda: pdu.outlet.get("st") == "off", 30, "the off")
@@ -412,7 +416,8 @@ def test_verification():
     runtime.stop_engine, a saveenv wait before the jobs)."""
     from ser2netweb import runtime
     from ser2netweb.bootenv import service as servicemod
-    with Rig({}) as r:
+    sims = {n: UBootSim(env={"bootdelay": "1"}, tick=0.02) for n in ("v2a", "v2b")}
+    with Rig(sims) as r:
         bootenv = r.state.bootenv
         r.state.config.bootenv["reset_queue"] = sect.parse_reset_queue({"gap_s": 0.2})
         pdu = Pdu(r, {}, delay={"on": 0.6, "off": 0.0})
@@ -430,7 +435,8 @@ def test_verification():
             # ---- V-2: the webhook's key sits in the URL's path
             ha = two_step(pdu, off_s=1)
             ha["credentials"]["webhook_on_url"] = pdu.url + "/on/NEW-s3cr3t-{n}"
-            r.add_profile("ha", ha)
+            for mid in ("v2a", "v2b"):
+                r.board(mid, **ha)
             keep("v2a", "ha", pdu.url + "/on/OLD-s3cr3t-v2a")   # (re-target offered)
             keep("v2b", "ha", pdu.url + "/on/NEW-s3cr3t-v2b")   # (the same request)
             seen = bootenv.power_pending("v2a", True)
@@ -446,8 +452,8 @@ def test_verification():
             assert "s3cr3t" not in json.dumps(bootenv.power.all_pending(False))
             # (the digest is keyed with this node's secret key: not a plain hash)
             import hashlib
-            cur = resetq.build(sect.normalized(r.state.config.bootenv["profiles"]["ha"])[
-                "options"]["reset"], ha["credentials"], {"n": "v2a"})[-1]
+            cur = resetq.build(boardmod.parse_board({"type": "uboot", **ha})["options"]["reset"],
+                               ha["credentials"], {"n": "v2a"})[-1]
             plain = hashlib.sha256(f"POST\n{cur.url}\n\nx-key".encode()).hexdigest()[:16]
             assert seen["current_digest"] == resetq.request_digest(
                 cur, r.state.config.secret_key) != plain
@@ -456,7 +462,6 @@ def test_verification():
             # ---- N-a: the PDU answers 200, but the record can't be removed (a full
             # disk): said as such — no "re-targeted" —, the record stays, and once the disk
             # has room again it goes
-            r.add_profile("plain2", two_step(pdu, off_s=1))
             keep("na", "plain2", pdu.url + "/on/na")
             full = [True]
             real_write = bootenv.power.store._write

@@ -33,6 +33,13 @@ history masks the whole "credentials" object (its name says it holds secrets). A
 that sends REDACTED (or leaves one out) keeps the stored value, "" clears it. What the
 board receives is recorded in the job's transcript as it was sent (not masked).
 
+Since 3.8.0 (#251) a board's connection settings — the options in BOARD_OPTIONS, the
+custom templates and the credentials — are the mapping's (board.py: the mapping's
+"board"), not the profile's: a profile is what an apply writes (its variables,
+parameters and the options in PROFILE_ONLY). A profile keeps the board fields it has in
+config.json (an earlier release reads them after a downgrade) and may still be given
+them, but nothing uses them any more ("legacy": board.legacy_board).
+
 Everything here is pure: parse_profile raises SequenceError(path, message), as the
 sequences' model does.
 """
@@ -99,6 +106,11 @@ OPTIONS: dict[str, Any] = {
     "linux": {"user": "root", "shell_prompt": "", "sudo": False,
               "fw_printenv": "fw_printenv", "fw_setenv": "fw_setenv", "tmp_dir": BOARD_TMP},
 }
+# the options that are the board's (a mapping's, board.py) and those that stay the
+# profile's (how an apply writes)
+BOARD_OPTIONS = ("prompt", "char_delay_ms", "line_delay_ms", "echo", "line_max", "max_args",
+                 "timeout_s", "autoboot", "reset", "linux")
+PROFILE_ONLY = ("method", "ram_addr", "protected", "volatile", "save", "reboot_verify")
 CUSTOM: dict[str, Any] = {
     "set": "setenv {name} {value}",
     "delete": "setenv {name}",
@@ -424,18 +436,24 @@ def parse_profile(raw: Any, old: Optional[dict[str, Any]] = None,
     unused = names - used
     if unused:
         warnings.append(f"parameters not used in any value: {', '.join(sorted(unused))}")
-    reset = out["options"]["reset"]
-    if reset["method"] == "webhook":   # (a webhook reset without its URLs could not run)
-        needed = (("webhook_off_url", "webhook_on_url") if reset["webhook_mode"] == "two_step"
-                  else ("webhook_url",))
-        for key in needed:
-            if not out["credentials"].get(key):
-                raise SequenceError(f"{p}credentials.{key}", _(
-                    "is needed for this webhook reset"))
+    check_webhook(out["options"], out["credentials"], p)
     if out["options"]["method"] == "C" and kind == "custom":
         raise SequenceError(f"{p}options.method", _("a custom profile writes with its "
                                                     "templates (method B)"))
     return out, warnings
+
+
+def check_webhook(options: dict[str, Any], credentials: dict[str, str], p: str) -> None:
+    """A webhook reset without its URLs could not run (`p`: the path's prefix, "" or
+    "name."). Raises SequenceError."""
+    reset = options["reset"]
+    if reset["method"] == "webhook":
+        needed = (("webhook_off_url", "webhook_on_url") if reset["webhook_mode"] == "two_step"
+                  else ("webhook_url",))
+        for key in needed:
+            if not credentials.get(key):
+                raise SequenceError(f"{p}credentials.{key}", _(
+                    "is needed for this webhook reset"))
 
 
 def _templates(profile: dict[str, Any]) -> list[str]:

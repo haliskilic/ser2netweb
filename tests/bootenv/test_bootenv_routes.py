@@ -35,6 +35,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
+from tests._bootenv_boards import board, board_of
 from tests._device import FakeDevice, _fast_pause
 from tests._server import free_port
 
@@ -381,6 +382,7 @@ def _defaults(a, c):
     st, out = op.call("GET", "/bootenv/defaults")
     row = next(m for m in out["mappings"] if m["mapping"] == B)
     assert row["problem"] == "no profile is named 'gone'", row
+    assert row["bootloader"] == {"type": "none", "status": ""}, row   # (no board)
     st, out = admin.call("PUT", f"/mappings/{A}/bootenv/default", raw=b"{",
                          headers={"Content-Type": "application/json"})
     check(st, out, 400, "invalid_json")
@@ -546,12 +548,13 @@ def _apply_refusals(a, c):
     # a missing profile is named as such, also when "default" is in its name (3.7.2: it
     # was taken for the mapping's missing default environment) — and when it is the
     # profile of a default environment that is there
-    a.state.config.bootenv["mappings"][C] = {"profile": "default-gone"}
+    entry_c = a.state.config.bootenv["mappings"][C]
+    entry_c["profile"] = "default-gone"
     try:
         st, out = post(admin, raw=b"", path=f"/mappings/{C}/bootenv/apply")
         check(st, out, 404, "not_found", "no profile is named 'default-gone'")
     finally:
-        a.state.config.bootenv["mappings"].pop(C)
+        entry_c["profile"] = ""
     for body, why, path in (
             ({"profile": "base", "force": "maybe"}, "force, save, reset", None),
             ({"profile": "base", "mode": "wild"}, "mode: one of merge", "mode"),
@@ -803,7 +806,8 @@ def _bulk_refusals(a, c):
     st, out = op.call("GET", "/bootenv/mappings")
     assert out["mappings"][0] == {"id": A, "name": "a", "supported": False,
                                   "reason": "stopped", "default": "base",
-                                  "default_mode": None}, out
+                                  "default_mode": None,
+                                  "bootloader": {"type": "uboot", "status": "unread"}}, out
     rec = audit(a, "bootenv_bulk")
     assert rec and rec[-1]["detail"].startswith("Return to the default environment on 1"), rec
     assert [r["action"] for r in audit(a) if "bulk" in r["action"]] == [
@@ -821,8 +825,11 @@ APPLYING = {"profiles": {"base": {"vars": {"bootdelay": "3", "ipaddr": "{ip}"},
                                   "params": [{"name": "ip", "kind": "ipv4"}]},
                          "other": {"vars": {"bootdelay": "1"}},
                          "x": {"vars": {}}},
-            "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.1"}},
-                         B: {"profile": "other"}}}
+            # (3.8.0: U-Boot boards — a mapping without a board has no bootloader)
+            "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.1"},
+                             "board": board()},
+                         B: {"profile": "other", "board": board()},
+                         C: {"profile": "", "board": board()}}}
 
 
 def test_editing():
@@ -879,6 +886,7 @@ class FakePDU:
 
 
 def two_step(pdu, on_path):
+    """A board's two-step webhook reset (its settings as a 3.7 profile had them)."""
     return {"vars": {}, "options": {"reset": {"method": "webhook", "webhook_mode": "two_step",
                                               "off_s": 0}},
             "credentials": {"webhook_off_url": pdu.url("/off"),
@@ -907,7 +915,8 @@ def wait_for(a, cond, timeout=10.0, what="the condition"):
 def test_power_on_requests():
     pdu = FakePDU()
     try:
-        with App(config(bootenv={"profiles": {"two": two_step(pdu, "/on2")}})) as a:
+        with App(config(bootenv={"profiles": {"two": {"vars": {}}}, "mappings": {
+                A: {"profile": "", "board": board_of(two_step(pdu, "/on2"))}}})) as a:
             view, op, admin, scoped, ui_op, ui_admin = clients(a)
             power = a.state.bootenv.power
             path = f"/mappings/{A}/bootenv/power-on"
@@ -920,8 +929,9 @@ def test_power_on_requests():
             st, out = op.call("GET", f"/mappings/{A}/bootenv/default")
             pend = out["power_on_pending"]
             assert pend["state"] == "pending" and "target" not in pend, pend
-            assert pend["current_differs"].startswith("its profile now resolves to another "
-                                                      "request (the same PDU"), pend
+            assert pend["current_differs"].startswith(
+                "its mapping's bootloader settings now resolve to another request (the same "
+                "PDU"), pend
             for c, m in ((op, "POST"), (scoped, "POST"), (op, "DELETE")):
                 st, out = c.call(m, path + "?token=x")
                 check(st, out, 403, "forbidden")
@@ -939,7 +949,8 @@ def test_power_on_requests():
             # a stale view: another digest, another token
             st, out = admin.call("POST", path, {"use_current": True, "token": record["token"],
                                                 "expect": "0" * 16})
-            check(st, out, 409, "changed", "the profile changed since the page showed it")
+            check(st, out, 409, "changed", "the bootloader settings changed since the page "
+                                           "showed them")
             assert out["power_on_pending"]["token"] == record["token"], out
             st, out = admin.call("POST", path, {"use_current": True, "token": "old",
                                                 "expect": pend["current_digest"]})
@@ -950,7 +961,7 @@ def test_power_on_requests():
             assert st == 200 and out["sent"] is False and out["error"] == "HTTP 500", out
             assert out["power_on_pending"]["tries"] == 1, out
             assert pdu.seen[-1][:2] == ("POST", "/on1"), pdu.seen
-            # re-targeted to the profile's current request, then answered
+            # re-targeted to the board settings' current request, then answered
             pdu.status = 200
             st, out = admin.call("POST", path, {"use_current": True, "token": record["token"],
                                                 "expect": pend["current_digest"]})
@@ -1019,7 +1030,7 @@ def test_power_on_requests():
 def test_jobs_on_a_silent_device():
     dev = FakeDevice()
     bootenv = {"profiles": {"base": {"vars": {"bootdelay": "3"}}},
-               "mappings": {R: {"profile": "base"}}}
+               "mappings": {R: {"profile": "base", "board": board()}}}
 
     async def open_any(settings):
         if settings.port != f"/dev/{R}":
@@ -1055,7 +1066,7 @@ def test_jobs_on_a_silent_device():
             assert out2["job"] == jid, out2
             st, out2 = ui_op.call("POST", f"/mappings/{R}/bootenv/vars/bootdelay/read")
             check(st, out2, 409, "busy", "Another job holds the serial port")
-            # the job ends: nothing answers (the profile has no reset)
+            # the job ends: nothing answers (the board settings have no reset)
             st, out = op.call("GET", f"/bootenv/jobs/{jid}?wait=20")
             assert st == 200 and out["state"] == "failed", (st, out)
             assert out["result"]["reason"] == "no_answer", out
@@ -1090,7 +1101,8 @@ def test_jobs_on_a_silent_device():
             st, out = op.call("GET", "/bootenv/mappings")
             row = next(m for m in out["mappings"] if m["id"] == R)
             assert row == {"id": R, "name": "r", "supported": True, "reason": "",
-                           "default": "base", "default_mode": None}, row
+                           "default": "base", "default_mode": None,
+                           "bootloader": {"type": "uboot", "status": "unread"}}, row
         finally:
             a.loop.run_until_complete(a.state.sequences.stop_all())
             a.loop.run_until_complete(dev.close())

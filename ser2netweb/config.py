@@ -38,6 +38,7 @@ from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Optional, Union
 from . import __version__, contentrules, envvars, i18n
 from .i18n import LANGUAGES, _
+from .bootenv import board as _bootenv_board
 from .bootenv import section as _bootenv
 from .sequences import library as _library
 from .textfold import fold  # how names compare; still importable as ser2netweb.config.fold
@@ -5403,6 +5404,11 @@ class AppConfig:
     # save writes this version's "written_by").
     unknown_keys: list[str] = field(default_factory=list, repr=False, compare=False)
     newer_writer: str = field(default="", repr=False, compare=False)
+    # What loading config.json moved into the mappings' bootloader settings (a file
+    # written before 3.8.0: migrate_boards), its counts; {} when nothing. Start-up saves
+    # it once and audits it (runtime.prepare_config). Never persisted.
+    bootenv_migrated: dict[str, int] = field(default_factory=dict, repr=False,
+                                             compare=False)
 
     # ----- (de)serialization -----
     @staticmethod
@@ -5419,7 +5425,7 @@ class AppConfig:
                "external_users_expire_days", "users", "ldap", "oidc", "cluster",
                "notifications", "syslog", "updates", "mappings", "can_buses", "load_notes",
                "console_library", "bootenv",
-               "ids_created", "tolerated", "unknown_keys", "newer_writer")
+               "ids_created", "tolerated", "unknown_keys", "newer_writer", "bootenv_migrated")
         top = _read_fields(AppConfig, d, notes, skip=own,
                            keep=("password_hash", "pwd_version", "written_by"))
         admin = dict(_section(d, "admin_ui"))
@@ -6327,6 +6333,23 @@ def _version_parts(text: str) -> Optional[tuple[int, ...]]:
     return tuple(int(x or 0) for x in m.groups()) if m else None
 
 
+def migrate_boards(config: AppConfig, writer: Any, data_dir: str) -> dict[str, int]:
+    """A configuration from a config.json written before 3.8.0 (`writer`: its
+    "written_by"; also none): each mapping without board settings gets them — its
+    default environment's profile's, or U-Boot's built-in ones when its bootloader was
+    used (what it left in `data_dir`), else none (bootenv/board.py: migrate) —, with a
+    load note each. The counts when any mapping got some, else {} (nothing to save)."""
+    if not _bootenv_board.due(writer):
+        return {}
+    entries = config.bootenv.get("mappings") or {}
+    todo = [(m.id, m.name) for m in config.mappings if "board" not in (entries.get(m.id) or {})]
+    if not todo:
+        return {}
+    used = _bootenv_board.used_on_disk(data_dir, {mid for mid, _n in todo}) if data_dir else set()
+    counts = _bootenv_board.migrate(config.bootenv, todo, used, config.load_notes)
+    return counts if counts["from_profile"] or counts["used"] else {}
+
+
 def _newer_version(text: str, than: str) -> bool:
     a, b = _version_parts(text), _version_parts(than)
     return a is not None and b is not None and a > b
@@ -6546,6 +6569,9 @@ class ConfigStore:
             filled = fill_missing_ids(doc)
             config = AppConfig.from_dict(doc)
             config.ids_created = config.ids_created or filled
+            # (3.8.0: the board settings move from the profiles to the mappings)
+            config.bootenv_migrated = migrate_boards(config, doc.get("written_by"),
+                                                     os.path.dirname(self.path))
             self.note_read(seen)
         config.load_notes.extend(self.notes)
         return config

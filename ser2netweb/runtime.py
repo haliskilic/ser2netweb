@@ -224,12 +224,15 @@ def prepare_config(config_path: str, reconfigure: bool = False):
 
     problems = config.tolerate_problems()
     notes.extend(f"WARNING: config.json: {p}" for p in problems)
+    # (a config.json of a release before 3.8.0: the mappings' bootloader settings, moved
+    # from their profiles by loading it — config.migrate_boards — are saved once)
+    migrated = config.bootenv_migrated
     # also the first admin from the environment, or a config.json without secret_key /
     # instance_id (made by hand, or a downloaded backup put in its place): keep them, or
     # every restart would sign everyone out and give this node a new cluster id (and a
     # mapping or CAN bus without an id a new one at every load)
     if ((first_run or reconfigure or env_set or env_port) and not store.matches(config)
-            or config.ids_created or admin or moved):
+            or config.ids_created or admin or moved or migrated):
         try:
             # not validated: what this config breaks was accepted just above, so a check
             # could only fail on a file it looks for that went away since, and that must
@@ -244,7 +247,17 @@ def prepare_config(config_path: str, reconfigure: bool = False):
                          f"({_os_error(e, data_dir)}) — ser2netweb runs with these settings, "
                          "but can't keep any change until config.json can be written (keep "
                          "the data directory writable, and don't mount config.json on its "
-                         "own)")
+                         "own)" + ("; the mappings' bootloader settings are moved again at "
+                                   "the next start" if migrated else ""))
+            migrated = {}
+    if migrated:
+        write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",
+                           "bootenv_board_migrated",
+                           f"bootloader settings moved from the profiles to the mappings: "
+                           f"{migrated['from_profile']} from their default environment's "
+                           f"profile, {migrated['used']} used before (U-Boot, built-in "
+                           f"settings), {migrated['none']} without a bootloader",
+                           max_age_s=config.log_max_age_days * 86400)
     if admin:
         write_audit_record(os.path.join(os.path.dirname(store.path), "audit.log"), "local",
                            "first_run_setup",

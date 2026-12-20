@@ -19,6 +19,7 @@ from .. import tlsupload
 from ..starlette_compat import Route as LimitedRoute
 
 from ... import capture, clock, live
+from ...bootenv import section as bootenv_section
 from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll, console_charset,
                        console_encoding, content_rule_warnings, mapping_revision)
 from ...engine import netinfo, portlist
@@ -197,6 +198,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     too_large = console_library.copy_problem(lib, m.id)
                     if not too_large:
                         console_library.copy_list(lib, m.id, dup.id)
+                    # its bootloader settings and default environment's profile (written
+                    # at once too; not its values and identity, the other board's)
+                    bootenv_section.copy_entry(state.config.bootenv, m.id, dup.id)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)
         if dup is None:
