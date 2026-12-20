@@ -132,25 +132,41 @@ def missing_text(missing: list[dict[str, Any]]) -> str:
 
 def bootloader_lines(plan: Optional[bootversions.Plan], done: bool = False) -> list[str]:
     """What a restore does to a mapping's bootloader (changes.preview / Restored), for the
-    page: before it (`done` False) or after it."""
+    page: before it (`done` False) or after it. Its board settings and its default
+    environment each come back, or are left with why."""
     if plan is None:
         return []
     out = []
-    if plan.status == bootversions.RESTORED and not done:
-        out.append(_("Restored, its bootloader (board settings and default environment) comes "
-                     "back as it was too, saved at once."))
-    elif plan.status == bootversions.RESTORED:
+    board_left, default_left = bool(plan.problem), bool(plan.default_problem)
+    if plan.status == bootversions.RESTORED and not (board_left or default_left):
         out.append(_("Its bootloader (board settings and default environment) is back as it "
-                     "was too; that is saved at once, as every bootloader change."))
+                     "was too; that is saved at once, as every bootloader change.") if done
+                   else _("Restored, its bootloader (board settings and default environment) "
+                          "comes back as it was too, saved at once."))
+    elif plan.status == bootversions.RESTORED and board_left:
+        out.append(_("Its default environment is back as it was too, saved at once.") if done
+                   else _("Restored, its default environment comes back as it was too, saved "
+                          "at once."))
+    elif plan.status == bootversions.RESTORED:
+        out.append(_("Its board settings are back as they were too, saved at once.") if done
+                   else _("Restored, its board settings come back as they were too, saved at "
+                          "once."))
     elif plan.status == bootversions.LEFT and plan.reason == bootversions.ADMIN_ONLY:
-        out.append(_("Restored, its bootloader stays as it is: only admins restore it.")
-                   if not done else _("Its bootloader was left as it is: only admins "
-                                      "restore it."))
-    elif plan.status == bootversions.LEFT:
-        out.append((_("Restored, its bootloader stays as it is: the version’s can’t be used "
-                      "here ({0}).") if not done else
-                    _("Its bootloader was left as it is: the version’s can’t be used here "
-                      "({0}).")).format(plan.problem))
+        out.append(_("Its bootloader was left as it is: only admins restore it.") if done
+                   else _("Restored, its bootloader stays as it is: only admins restore it."))
+    elif plan.status == bootversions.SAME and (plan.reset_none or plan.secrets_missing):
+        out.append(_("Its bootloader is already as the version has it, as far as it can be "
+                     "without the version’s secrets."))
+    if board_left:
+        out.append((_("Its board settings were left as they are: the version’s can’t be used "
+                      "here ({0}).") if done else
+                    _("Restored, its board settings stay as they are: the version’s can’t be "
+                      "used here ({0}).")).format(plan.problem))
+    if default_left:
+        out.append((_("Its default environment was left as it is: the version’s can’t be used "
+                      "now ({0}).") if done else
+                    _("Restored, its default environment stays as it is: the version’s can’t "
+                      "be used now ({0}).")).format(plan.default_problem))
     if plan.secrets_missing:
         out.append((_("Restored, these bootloader secrets stay empty and must be filled in: "
                       "{0}.") if not done else
@@ -367,10 +383,8 @@ def restored_text(done: changes.Restored) -> str:
     when = changes.label(done.version)
     boot = done.bootloader
     if not done.changed and boot is not None and boot.status == bootversions.RESTORED:
-        parts = [_("Mapping “{0}” was already as it was in the version of {1}; its bootloader "
-                   "(board settings and default environment) is back as it was, saved at "
-                   "once.").format(done.name, when)]
-        return " ".join(parts + bootloader_lines(boot, done=True)[1:])
+        return " ".join([_("Mapping “{0}” was already as it was in the version of {1}.").format(
+            done.name, when), *bootloader_lines(boot, done=True)])
     if not done.changed:
         text = (_("Mapping “{0}” is already as it was in the version of {1}: nothing changed.")
                 if done.kind == changes.MAPPING else
@@ -677,15 +691,27 @@ def openapi_schemas() -> dict[str, Any]:
                                           "change; `changed` is the mapping's settings "
                                           "alone); same: already so; left: not touched "
                                           "(bootloader_left_reason); none: neither the "
-                                          "version nor the mapping now has a bootloader"},
+                                          "version nor the mapping now has a bootloader. "
+                                          "An operator token gets same or left: invalid "
+                                          "when an admin's restore would change nothing"},
             "bootloader_left_reason": {
                 "type": "string", "enum": [bootversions.ADMIN_ONLY, bootversions.INVALID],
                 "description": "with bootloader left: admin_only (an operator token's "
-                               "restore leaves the bootloader as it is: only admins change "
-                               "it), invalid (the version's board settings can't be used "
-                               "here: bootloader_problem)"},
+                               "restore leaves the bootloader as it is when an admin's would "
+                               "change it: only admins change it), invalid (what the version "
+                               "has can't be used now: bootloader_problem, "
+                               "bootloader_default_problem)"},
             "bootloader_problem": {"type": "string",
-                                   "description": "with bootloader_left_reason invalid: why"},
+                                   "description": "the version's board settings were left "
+                                                  "(the current ones stay): why they can't "
+                                                  "be used here"},
+            "bootloader_default_problem": {
+                "type": "string",
+                "description": "the version's default environment was left (the current one "
+                               "stays): why it can't be used now, checked as its PUT checks "
+                               "it (its values, its profile's type against the board the "
+                               "mapping has after the restore). The board settings and the "
+                               "default environment come back each on its own"},
             "bootloader_secrets_missing": {
                 "type": "array", "items": {"type": "string"},
                 "description": "the bootloader's secrets the version has set that are empty "
@@ -699,8 +725,9 @@ def openapi_schemas() -> dict[str, Any]:
             "bootloader_profile_missing": {"type": "string",
                                            "description": "the profile the restored default "
                                                           "environment names, which no longer "
-                                                          "exists (the default is kept as it "
-                                                          "is; a job that uses it says so)"},
+                                                          "exists (the default comes back as "
+                                                          "it is; a job that uses it says "
+                                                          "so)"},
             "saved": {"type": "boolean", "description": "false: a live change"},
             "live_change": {"type": "string", "nullable": True},
             "warnings": {"type": "array", "items": {"type": "string"},

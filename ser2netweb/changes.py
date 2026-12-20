@@ -101,6 +101,7 @@ from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Optional
 
 from . import clock, live, workerproc
+from .bootenv import board as boardmod
 from .bootenv import versions as bootversions
 from .config import (
     REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, fill_missing_ids,
@@ -258,11 +259,24 @@ def secret_field(name: str) -> bool:
             or any(w in _SECRET_WORDS for w in n.split("_")))
 
 
-def bootloader_secret(name: str) -> bool:
+def by_name(path: str, name: str) -> bool:
+    """Whether the setting at `path` holds a secret, as its name says (secret_field)."""
+    return secret_field(name)
+
+
+# the autoboot stop key of a board ("space", "enter", ...) and of a profile: no secret
+_STOP_KEY = ".options.autoboot.key"
+
+
+def bootloader_secret(path: str, name: str) -> bool:
     """Whether a setting of a bootloader (a mapping's board and default environment, the
-    profiles) holds a secret: secret_field's, but the autoboot stop key ("key": space,
-    enter, ...) is none; its secrets are its credentials."""
-    return name != "key" and secret_field(name)
+    profiles) holds a secret: secret_field's, but the autoboot stop key
+    ("bootloader.options.autoboot.key", a profile's "bootenv.profiles.<name>.options.
+    autoboot.key") is none; any other setting named "key" (a variable, a value) is one."""
+    if name == "key" and path.endswith(_STOP_KEY) and \
+            path.startswith((bootversions.PATH + ".", BOOTENV + ".profiles.")):
+        return False
+    return secret_field(name)
 
 
 def section_visible(section: str, role: str) -> bool:
@@ -322,29 +336,105 @@ def full(cfg: AppConfig) -> dict[str, Any]:
     return d
 
 
-def read_config(doc: dict[str, Any], data_dir: str = "") -> AppConfig:
+# the mappings whose bootloader was used before a time, by (data folder, time): worked out
+# once each (used_before), so a version reads the same however often it is read
+_USED: OrderedDict[tuple[str, Optional[float]], frozenset[str]] = OrderedDict()
+_USED_LOCK = threading.Lock()
+USED_KEPT = 4
+
+
+def used_before(data_dir: str, cutoff: Optional[float]) -> frozenset[str]:
+    """The mappings whose bootloader was used before `cutoff` (upgrade_cutoff; None:
+    whenever), by what it left in `data_dir` (bootenv/board.used_before), worked out once
+    per data folder and time in this process: a snapshot or job made later changes nothing
+    of it. Blocking."""
+    key = (os.path.abspath(data_dir), cutoff)
+    with _USED_LOCK:
+        if key in _USED:
+            _USED.move_to_end(key)
+            return _USED[key]
+    found = frozenset(boardmod.used_before(data_dir, cutoff))
+    with _USED_LOCK:
+        _USED[key] = found
+        while len(_USED) > USED_KEPT:
+            _USED.popitem(last=False)
+    return found
+
+
+# per backups folder: (the backups' names, upgrade_cutoff of them)
+_CUTOFFS: dict[str, tuple[tuple[str, ...], Optional[float]]] = {}
+_WRITTEN_BY_HEAD = 4096
+
+
+def _written_by(path: str) -> Optional[str]:
+    """The release that wrote a backup, from its first bytes (None: it says none)."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(_WRITTEN_BY_HEAD)
+    except OSError:
+        return None
+    m = _WRITTEN_BY.search(head)
+    return m.group(1).decode("utf-8", "replace") if m else None
+
+
+def upgrade_cutoff(store: Any, infos: Optional[list[dict[str, Any]]] = None
+                   ) -> Optional[float]:
+    """When ser2netweb 3.8.0 or later first wrote this configuration: the time the oldest
+    backup it wrote is named for; None when none did (then "now": every trace counts). A
+    version written before 3.8.0 gets its boards as its upgrade gave them: by the use of
+    the bootloader from before then only (read_config), not by snapshots and jobs made, or
+    an admin's use, after it. From the backups' first bytes, oldest first (`infos`:
+    version_infos's, read already), kept while the backups are the same. Blocking."""
+    folder = store.backup_dir
+    if infos is not None:
+        names = tuple(i["name"] for i in infos)
+        written: Optional[dict[str, Any]] = {i["name"]: i.get("written_by") for i in infos}
+    else:
+        names = tuple(store.backup_names())
+        known = _CUTOFFS.get(folder)
+        if known is not None and known[0] == names:
+            return known[1]
+        written = None
+    out = None
+    for name in reversed(names):   # (newest first: the oldest first)
+        writer = written.get(name) if written is not None \
+            else _written_by(os.path.join(folder, name))
+        if isinstance(writer, str) and not boardmod.due(writer):
+            out = backup_epoch(name)
+            break
+    _CUTOFFS[folder] = (names, out)
+    return out
+
+
+def read_config(doc: dict[str, Any], data_dir: str = "",
+                cutoff: Optional[float] = None) -> AppConfig:
     """A version's configuration as this release reads it (AppConfig.from_dict), its
     mappings' boards too: one written before 3.8.0 gets those config.migrate_boards gives
     it, as its upgrade did (from the profiles' legacy settings; U-Boot where the mapping's
-    bootloader was used, by what it left in `data_dir`), so they are no difference. Reads
-    only: no audit, nothing written. Raises what from_dict raises."""
+    bootloader was used before `cutoff`, the upgrade: used_before, by what it left in
+    `data_dir`), so they are no difference. Reads only: no audit, nothing written. Raises
+    what from_dict raises."""
     cfg = AppConfig.from_dict(doc)
-    migrate_boards(cfg, doc.get("written_by"), data_dir)
+    writer = doc.get("written_by")
+    if boardmod.due(writer):
+        used = set(used_before(data_dir, cutoff)) if data_dir else set()
+        migrate_boards(cfg, writer, data_dir, used=used)
     return cfg
 
 
-def normalized(doc: Any, text: Optional[str] = None, data_dir: str = "") -> dict[str, Any]:
+def normalized(doc: Any, text: Optional[str] = None, data_dir: str = "",
+               cutoff: Optional[float] = None) -> dict[str, Any]:
     """A backup's JSON (`doc`, read from `text`) as this version reads it
     (full(read_config(doc))). A mapping or CAN bus without an id gets the one every
     reading of it gives it (config.fill_missing_ids: derived from itself, as the start and a
     reload do); the boards of one written before 3.8.0 are what its upgrade made (data_dir:
-    the data folder, read_config). Raises UnreadableVersion for anything else than a
-    configuration."""
+    the data folder, cutoff: the upgrade's time, read_config). Raises UnreadableVersion for
+    anything else than a configuration."""
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
     fill_missing_ids(doc)
     try:
-        cfg = read_config(doc, data_dir)
+        cfg = read_config(doc, data_dir, cutoff)
         return full(cfg)
     except (ConfigError, ValueError, TypeError, AttributeError, RecursionError) as e:
         raise UnreadableVersion(str(e) or type(e).__name__) from None
@@ -375,13 +465,14 @@ def _load(state: AppState, name: str) -> dict[str, Any]:
     """A backup, normalized (the last PARSED_KEPT are kept, by file: a backup is written
     once). Blocking."""
     path = os.path.join(state.store.backup_dir, name)
-    key = (path, _stamp(path))
+    cutoff = upgrade_cutoff(state.store)
+    key = (path, _stamp(path), cutoff)
     with _PARSED_LOCK:
         if key in _PARSED:
             _PARSED.move_to_end(key)
             return _PARSED[key]
     text, doc = _read_backup(state, name)
-    out = normalized(doc, text, state.data_dir)
+    out = normalized(doc, text, state.data_dir, cutoff)
     with _PARSED_LOCK:
         _PARSED[key] = out
         while len(_PARSED) > PARSED_KEPT:
@@ -504,16 +595,16 @@ def _objects(value: Any) -> Optional[list[dict]]:
 
 
 def _walk(old: Any, new: Any, path: str, name: str, out: list[Field],
-          secret: Callable[[str], bool] = secret_field) -> None:
+          secret: Callable[[str, str], bool] = by_name) -> None:
     """Append to `out` every setting in which `new` differs from `old` (either can be
     MISSING), in the order of the settings. An object is compared key by key (a USB
     identity, "match", as one value, as the forms show it); a list of objects item by
     item, matched by _list_key; anything else as one value. A secret (`secret` says by
-    its name), whatever its value is (an object of credentials too: set when any of its
-    own is), as one masked value."""
+    its path and name), whatever its value is (an object of credentials too: set when any
+    of its own is), as one masked value."""
     if old == new:
         return
-    if name and secret(name):
+    if name and secret(path, name):
         out.append(Field(path, _hidden(old), _hidden(new), True))
         return
     if (isinstance(old, dict) or old is MISSING) and (isinstance(new, dict) or new is MISSING) \
@@ -541,9 +632,9 @@ def _walk(old: Any, new: Any, path: str, name: str, out: list[Field],
 
 
 def fields(old: Any, new: Any, path: str = "",
-           secret: Callable[[str], bool] = secret_field) -> list[Field]:
-    """The settings in which `new` differs from `old` (_walk; `secret`: which names hold
-    a secret)."""
+           secret: Callable[[str, str], bool] = by_name) -> list[Field]:
+    """The settings in which `new` differs from `old` (_walk; `secret`: which settings, by
+    path and name, hold a secret)."""
     out: list[Field] = []
     _walk(old, new, path, path.rpartition(".")[2], out, secret)
     return out
@@ -697,7 +788,7 @@ def diff(old: dict[str, Any], new: dict[str, Any], role: str = "admin", *,
         if x == y:
             continue
         found = fields(x, y, "" if section == GENERAL else section,
-                       bootloader_secret if section == BOOTENV else secret_field)
+                       bootloader_secret if section == BOOTENV else by_name)
         if not found:   # (only a part that is empty on one side and missing on the other)
             continue
         if not section_visible(section, role):
@@ -842,6 +933,9 @@ _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
 _FILLERS: dict[str, asyncio.Future] = {}
 # per backups folder: the backups found unreadable ((name, size and mtime)): shown so
 _UNREADABLE: dict[str, set[tuple]] = {}
+# per backups folder: the upgrade_cutoff its summaries were worked out with (another one:
+# they are worked out again)
+_SUMMARY_CUTOFFS: dict[str, Optional[float]] = {}
 # the states shutting down: their summaries' pass stops at the next version
 _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 
@@ -850,11 +944,12 @@ _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 _PROCS: dict[str, subprocess.Popen] = {}
 
 
-def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
+def _read_file(path: str, cutoff: Optional[float] = None
+               ) -> tuple[Optional[dict[str, Any]], str]:
     """A backup file read as a configuration for the pass: (its normalized settings, _OK);
     (None, _BAD) when its content is none (the same next time: kept so); (None, _AGAIN)
     when reading it failed for now - in use, a permission, memory: tried again at the next
-    pass."""
+    pass. `cutoff`: upgrade_cutoff's (a version written before 3.8.0)."""
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
@@ -864,7 +959,8 @@ def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
         return None, _AGAIN
     try:   # (the backups' folder is in the data folder: ConfigStore.backup_dir)
         return normalized(json.loads(text), text,
-                          os.path.dirname(os.path.dirname(os.path.abspath(path)))), _OK
+                          os.path.dirname(os.path.dirname(os.path.abspath(path))),
+                          cutoff), _OK
     except (ValueError, RecursionError):   # (UnreadableVersion is a ValueError)
         return None, _BAD
     except Exception:
@@ -872,19 +968,22 @@ def _read_file(path: str) -> tuple[Optional[dict[str, Any]], str]:
 
 
 def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, Any]], None],
-          stopped: Callable[[], bool] = lambda: False, delay: float = 0.0) -> None:
+          stopped: Callable[[], bool] = lambda: False, delay: float = 0.0,
+          cutoff: Optional[float] = None) -> None:
     """Work out what changed in each (older, newer) pair of backup files in `folder`, as
     compare() tells it (both read as configurations), handing each result to `emit`:
     {"older", "newer", "summary": Summary.raw() or None, "files": {name: _OK | _BAD |
-    _AGAIN}}. Each file is read once for its two pairs (at most two are alive). In the
-    pass's own process (worker_main), or in a worker thread when that can't be started."""
+    _AGAIN}}. Each file is read once for its two pairs (at most two are alive), one
+    written before 3.8.0 with the boards its upgrade gave it (`cutoff`: upgrade_cutoff's;
+    the use of its bootloader worked out once for the pass: used_before). In the pass's own
+    process (worker_main), or in a worker thread when that can't be started."""
     read: dict[str, tuple[Optional[dict[str, Any]], str]] = {}
     for older, newer in jobs:
         if stopped():
             return
         for name in (older, newer):
             if name not in read:
-                read[name] = _read_file(os.path.join(folder, name))
+                read[name] = _read_file(os.path.join(folder, name), cutoff)
         (a, sa), (b, sb) = read[older], read[newer]
         summary = None
         if a is not None and b is not None:
@@ -902,14 +1001,19 @@ def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, An
 
 def worker_main() -> int:
     """The summaries' pass's own process: the request from stdin ({"folder", "jobs":
-    [[older, newer], ...], "delay"}), one JSON line per pair to stdout (_pass). Its cyclic
-    GC and its GIL are its own: the server's event loop doesn't wait for them."""
+    [[older, newer], ...], "delay", "cutoff": upgrade_cutoff's or null}), one JSON line
+    per pair to stdout (_pass). Its cyclic GC and its GIL are its own: the server's event
+    loop doesn't wait for them."""
     workerproc.ignore_stop_signals()   # (the server stops it: workerproc.py)
     try:
         req = json.loads(sys.stdin.buffer.read())
         folder = str(req["folder"])
         jobs = [(str(a), str(b)) for a, b in req["jobs"]]
         delay = float(req.get("delay") or 0)
+        cutoff = req.get("cutoff")
+        if cutoff is not None and (isinstance(cutoff, bool)
+                                   or not isinstance(cutoff, (int, float))):
+            return 2
     except (ValueError, KeyError, TypeError):
         return 2
     if not all(backup_epoch(n) is not None and os.path.basename(n) == n
@@ -920,7 +1024,8 @@ def worker_main() -> int:
     def emit(msg: dict[str, Any]) -> None:
         out.write(json.dumps(msg) + "\n")
         out.flush()
-    _pass(folder, jobs, emit, delay=delay)
+    _pass(folder, jobs, emit, delay=delay,
+          cutoff=float(cutoff) if cutoff is not None else None)
     return 0
 
 
@@ -950,7 +1055,9 @@ def _run_pass_process(state: AppState, folder: str, jobs: list[tuple[str, str]],
             return False
         try:
             proc.stdin.write(json.dumps({"folder": folder, "jobs": jobs,
-                                         "delay": PASS_DELAY_S}).encode())
+                                         "delay": PASS_DELAY_S,
+                                         # (_summaries': upgrade_cutoff's)
+                                         "cutoff": _SUMMARY_CUTOFFS.get(folder)}).encode())
             proc.stdin.close()
         except OSError:
             pass   # (it is gone already: told below)
@@ -1020,8 +1127,11 @@ def _summaries(state: AppState, names: list[str]) -> None:
             raw = msg.get("summary")
             known[(keys[msg["newer"]], keys[msg["older"]])] = (
                 Summary.from_raw(raw) if isinstance(raw, dict) else None)
+    cutoff = upgrade_cutoff(store)
+    _SUMMARY_CUTOFFS[folder] = cutoff
     if jobs and state not in _STOPPED and not _run_pass_process(state, folder, jobs, emit):
-        _pass(folder, jobs, emit, stopped=lambda: state in _STOPPED, delay=PASS_DELAY_S)
+        _pass(folder, jobs, emit, stopped=lambda: state in _STOPPED, delay=PASS_DELAY_S,
+              cutoff=cutoff)
     wanted = set(pairs)
     _SUMMARIES[folder] = {k: v for k, v in known.items() if k in wanted}
     there = set(names)
@@ -1211,6 +1321,12 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
     infos = await asyncio.to_thread(version_infos, state.store)
     authors = await asyncio.to_thread(state.store.authors)
     names = [b["name"] for b in infos]
+    # (the upgrade's time, which a version written before 3.8.0 is read by: another one
+    # now - its oldest backup pruned - and the summaries are worked out again)
+    cutoff = upgrade_cutoff(state.store, infos)
+    folder = state.store.backup_dir
+    if folder in _SUMMARY_CUTOFFS and _SUMMARY_CUTOFFS[folder] != cutoff:
+        _SUMMARIES.pop(folder, None)
     summaries = await _summaries_now(state, names)
     unreadable = _UNREADABLE.get(state.store.backup_dir, set())   # (found by the summaries)
     current = bool(infos) and bool(infos[0].get("current"))
@@ -1576,7 +1692,8 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
     fill_missing_ids(doc)   # (the ids the versions list and a reload gave it)
     try:   # (one written before 3.8.0: the boards its upgrade made)
-        cfg = await asyncio.to_thread(read_config, doc, state.data_dir)
+        cfg = await asyncio.to_thread(
+            lambda: read_config(doc, state.data_dir, upgrade_cutoff(state.store)))
     except (ConfigError, ValueError, TypeError, AttributeError) as e:
         raise UnreadableVersion(str(e)) from None
     source: list = cfg.mappings if kind == MAPPING else cfg.can_buses

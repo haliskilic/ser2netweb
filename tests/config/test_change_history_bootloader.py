@@ -16,12 +16,17 @@ ser2netweb/changes.py, web/routes/changes.py).
     default too), written to config.json at once in the same edit and audited with the
     restore; its secrets are never the version's (the current ones stay; those the
     version had set and are empty now are named; a webhook reset without its URLs now
-    comes back as none); a default naming a profile that is gone comes back as it is and
-    is named; a board this release can't use is left (invalid); an operator's leaves it
-    (admin_only); the page says each before and after;
+    comes back as none); the board settings and the default environment each on its own:
+    a board this release can't use is left (why), a default checked as its PUT is (its
+    values, its profile's type against the board after it) is left when that fails
+    (why), one naming a profile that is gone comes back as it is and is named; an
+    operator's leaves it (admin_only) when an admin's would change it, else says what an
+    admin's would (same, left); a save that fails changes and audits nothing; the page
+    says each before and after; only the autoboot stop key is no secret;
   * a version written before 3.8.0 is read with the boards its upgrade makes
-    (config.migrate_boards, its data folder): no phantom board additions, and a restore
-    from it brings them;
+    (config.migrate_boards, its data folder, only the traces from before the upgrade:
+    bootenv/board.used_before, changes.upgrade_cutoff; also in the summaries' own
+    process): no phantom board additions, and a restore from it brings them;
   * the REST API: feature change-history-bootloader, openapi.json's fields.
 No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
 
@@ -453,8 +458,12 @@ def test_restore_edges() -> None:
             assert a.state.bootenv.board_kind(B) == "custom"
             padmin = h.Client(a, user="admin")
             st, page, _h = padmin.call("GET", f"/changes?a={first}&b=live&mapping={B}")
-            assert "Restored, its bootloader stays as it is: the version’s can’t be used " \
-                   "here (" in page, page[-3000:]
+            assert "Restored, its board settings stay as they are: the version’s can’t be " \
+                   "used here (" in page, page[-3000:]
+            pop = h.Client(a, user="op")
+            st, page, _h = pop.call("GET", f"/changes?a={first}&b=live&mapping={B}")
+            assert "only admins restore it" not in page and \
+                "Restored, its board settings stay as they are" in page, page[-3000:]
             done = changes.Restored(changes.MAPPING, A, "alpha", first, changed=False,
                                     bootloader=bootversions.Plan(
                                         bootversions.RESTORED, profile_missing="gone"))
@@ -563,6 +572,313 @@ def test_plan() -> None:
     print("restore: a board whose regular expression is refused is left as it is  OK")
 
 
+def test_review_fixes() -> None:
+    """Each part on its own, checked as its PUT is: a default environment whose profile is
+    of the other type now, or whose values no longer fit, stays as it is (named, why);
+    a board this release can't use doesn't keep a usable default from coming back; only
+    the autoboot stop key is no secret; a restore whose save fails changes nothing."""
+    # only the stop key is shown: a variable or a value named "key" is a secret
+    base = config()
+    base["bootenv"]["profiles"]["lab"]["vars"]["key"] = "profile-key-secret"
+    base["bootenv"]["profiles"]["lab"]["options"] = {"autoboot": {"key": "space"}}
+    old = full(base)
+    cfg = copy.deepcopy(base)
+    cfg["bootenv"]["profiles"]["lab"]["vars"]["key"] = "profile-key-secret-2"
+    cfg["bootenv"]["profiles"]["lab"]["options"]["autoboot"]["key"] = "enter"
+    cfg["bootenv"]["boards"][A]["options"]["autoboot"]["key"] = "enter"
+    cfg["bootenv"]["mappings"][A]["values"] = {"ip": "10.0.0.5", "key": "value-key-secret"}
+    d = changes.diff(old, full(cfg))
+    text = json.dumps(d.to_json())
+    assert "key-secret" not in text, text
+    by = {f.path: f.to_json() for m in d.mappings for f in m.fields}
+    by.update({f.path: f.to_json() for s in d.settings for f in s.fields})
+    assert by["bootloader.options.autoboot.key"] == {
+        "path": "bootloader.options.autoboot.key", "from": "space", "to": "enter"}, by
+    assert by["bootloader.default.values.key"] == {
+        "path": "bootloader.default.values.key", "to": "********", "secret": True}, by
+    assert by["bootenv.profiles.lab.vars.key"]["secret"] and \
+        by["bootenv.profiles.lab.options.autoboot.key"]["to"] == "enter", by
+    assert changes.bootloader_secret("bootloader.default.values.key", "key") and \
+        not changes.bootloader_secret("bootloader.options.autoboot.key", "key") and \
+        changes.bootloader_secret("bootloader.credentials", "credentials")
+    print("differences: only the autoboot stop key shows; a variable or value named key is "
+          "masked  OK")
+
+    try:
+        with App(config()) as a:
+            t0 = time.time()
+            h.at(t0 - 7200)
+            h.run(a, a.state.write_config())
+            first = a.state.store.backup_names()[0]
+            admin, op = h.Client(a, h.ADMIN_T), h.Client(a, h.OP_T)
+            h.at(t0 - 3600)
+            # A's default goes and "lab" becomes a profile for another bootloader
+            assert admin.call("DELETE", f"/api/v1/mappings/{A}/bootenv/default")[0] == 200
+            st, prof, _h = admin.call("GET", "/api/v1/bootenv/profiles/lab")
+            body = {k: v for k, v in prof.items()
+                    if k in ("description", "vars", "params", "options")}
+            st, out, _h = admin.call("PUT", "/api/v1/bootenv/profiles/lab",
+                                     dict(body, type="custom"))
+            assert st == 200, out
+            h.at(None)
+            st, out, _h = admin.call("POST", "/api/v1/config/restore",
+                                     {"version": first, "mapping": A})
+            assert st == 200 and out["bootloader"] == "left" and \
+                out["bootloader_left_reason"] == "invalid" and \
+                "a profile for another bootloader" in out["bootloader_default_problem"] and \
+                "bootloader_problem" not in out, out
+            assert a.state.bootenv.default_of(A) is None
+            st, out, _h = op.call("POST", "/api/v1/config/restore",
+                                  {"version": first, "mapping": A})
+            assert out["bootloader"] == "left" and out["bootloader_left_reason"] == "invalid", \
+                out
+            st, page, _h = h.Client(a, user="admin").call(
+                "GET", f"/changes?a={first}&b=live&mapping={A}")
+            assert "Restored, its default environment stays as it is: the version’s can’t " \
+                   "be used now (profile: this is a profile for another bootloader" in page, \
+                page[-3000:]
+            # "lab" U-Boot again, its parameter renamed: the version's values don't fit
+            st, out, _h = admin.call("PUT", "/api/v1/bootenv/profiles/lab", dict(
+                body, type="uboot", vars={"ipaddr": "{addr}"},
+                params=[{"name": "addr", "kind": "ipv4"}]))
+            assert st == 200, out
+            st, out, _h = admin.call("POST", "/api/v1/config/restore",
+                                     {"version": first, "mapping": A})
+            assert out["bootloader"] == "left" and "not a parameter of this profile: ip" in \
+                out["bootloader_default_problem"], out
+            assert a.state.bootenv.default_of(A) is None
+            print("restore: a default environment checked as its PUT is (the profile's type "
+                  "against the board, its values): left as it is, why named  OK")
+
+            # B: its board can't be used here, its default can: the default comes back alone
+            a.state.config.bootenv["boards"][B] = {"type": "uboot",
+                                                   "options": {"from_the_future": 1}}
+            st, out, _h = admin.call("PUT", f"/api/v1/mappings/{B}/bootenv/default",
+                                     {"profile": "lab", "values": {"addr": "10.0.0.8"}})
+            assert st == 200, out
+            h.at(t0 - 1800)
+            h.run(a, a.state.write_config())
+            second = a.state.store.backup_names()[0]
+            h.at(None)
+            st, out, _h = admin.call("PUT", f"/api/v1/mappings/{B}/bootloader",
+                                     {"type": "uboot"})
+            assert st == 200, out
+            assert admin.call("DELETE", f"/api/v1/mappings/{B}/bootenv/default")[0] == 200
+            st, page, _h = h.Client(a, user="admin").call(
+                "GET", f"/changes?a={second}&b=live&mapping={B}")
+            assert "Restored, its default environment comes back as it was too, saved at " \
+                   "once." in page and "Restored, its board settings stay as they are: the " \
+                   "version’s can’t be used here (" in page, page[-3000:]
+            st, out, _h = admin.call("POST", "/api/v1/config/restore",
+                                     {"version": second, "mapping": B})
+            assert out["bootloader"] == "restored" and "from_the_future" in \
+                out["bootloader_problem"] and "bootloader_left_reason" not in out, out
+            assert a.state.bootenv.default_of(B) == {"profile": "lab",
+                                                     "values": {"addr": "10.0.0.8"},
+                                                     "mode": "merge"}
+            assert a.state.bootenv.board_kind(B) == "uboot" and \
+                "from_the_future" not in json.dumps(a.state.config.bootenv["boards"][B])
+            done = changes.Restored(changes.MAPPING, B, "beta", second, changed=False,
+                                    bootloader=bootversions.Plan(
+                                        bootversions.RESTORED, problem="why"))
+            assert rchanges.restored_text(done) == (
+                f"Mapping “beta” was already as it was in the version of "
+                f"{changes.label(second)}. Its default environment is back as it was too, "
+                "saved at once. Its board settings were left as they are: the version’s "
+                "can’t be used here (why).")
+            print("restore: a board that can't be used here leaves the default environment "
+                  "free to come back on its own  OK")
+
+            # a restore whose save fails: nothing changed, nothing audited
+            assert admin.call("DELETE", f"/api/v1/mappings/{B}/bootenv/default")[0] == 200
+            op.call("DELETE", f"/api/v1/mappings/{B}")
+            op.call("POST", f"/api/v1/mappings/{B}/save-default")
+            a.state.config.bootenv["boards"][A]["options"]["prompt"] = "# "   # (A's: back)
+            disk, boot = h.on_disk(a), copy.deepcopy(a.state.config.bootenv)
+            ids, audit_before = [m.id for m in a.state.config.mappings], h.audit(a)
+            real = a.state.store.save
+
+            def boom(*args, **kw):
+                raise OSError("no space left (test)")
+            a.state.store.save = boom
+            try:
+                for mid in (B, A):
+                    st, out, _h = admin.call("POST", "/api/v1/config/restore",
+                                             {"version": second, "mapping": mid})
+                    assert st == 500 and out["error"] == "save_failed" and \
+                        "no space left" in out["detail"], (mid, st, out)
+                    assert a.state.config.bootenv == boot and h.on_disk(a) == disk and \
+                        [m.id for m in a.state.config.mappings] == ids, mid
+                padmin = h.Client(a, user="admin")
+                st, page, _h = padmin.call("POST", "/changes/restore", fields={
+                    "_csrf": h.CSRF, "version": second, "kind": "mapping", "id": B})
+                assert st == 400 and "Not restored: Could not save config.json" in page, st
+            finally:
+                a.state.store.save = real
+            assert a.state.config.bootenv == boot and B not in ids
+            assert "mapping_restore" not in h.audit(a)[len(audit_before):], \
+                h.audit(a)[len(audit_before):]
+            print("restore: a save that fails changes nothing (the mapping, its bootloader, "
+                  "config.json) and audits nothing; 500 save_failed, the page says why  OK")
+    finally:
+        h.at(None)
+
+
+def test_used_before() -> None:
+    """bootenv/board.used_before: each trace by its own time; changes.used_before keeps
+    what it found per data folder and time; changes.upgrade_cutoff: the oldest backup
+    written by 3.8.0 or later."""
+    root = tempfile.mkdtemp(prefix="s2n_chused_")
+    try:
+        cut = 1_790_000_000.0
+        old_ms, new_ms = int((cut - 60) * 1000), int((cut + 60) * 1000)
+        snaps = os.path.join(root, "bootenv")
+        for mid, name, mtime in (("m1", f"{old_ms}-0123456789ab.json", None),
+                                 ("m9", f"{new_ms}-0123456789ab.json", None),
+                                 ("m2", "dirty.json", cut - 60), ("m3", "dirty.json", cut + 60)):
+            os.makedirs(os.path.join(snaps, mid), exist_ok=True)
+            path = os.path.join(snaps, mid, name)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            if mtime is not None:
+                os.utime(path, (mtime, mtime))
+        os.makedirs(os.path.join(snaps, "not-a-mapping"))
+        with open(os.path.join(snaps, "m11"), "w", encoding="utf-8") as fh:   # (no folder)
+            fh.write("x")
+        with open(os.path.join(snaps, "power-on.json"), "w", encoding="utf-8") as fh:
+            json.dump({"m4": {"since": cut - 60}, "m5": {"since": cut + 60}, "m6": "x"}, fh)
+        jobs = os.path.join(root, "jobs")
+        os.makedirs(jobs)
+        for ms, kind, mid in ((old_ms, "bootenv", "m7"), (new_ms, "bootenv", "m8"),
+                              (old_ms + 1, "sequence", "m10")):
+            with open(os.path.join(jobs, f"{ms:013d}-{ms:016x}.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump({"kind": kind, "mapping": mid}, fh)
+        assert boardmod.used_before(root, cut) == {"m1", "m2", "m4", "m7"}
+        assert boardmod.used_before(root) == {"m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8",
+                                              "m9"}
+        assert boardmod.used_before(os.path.join(root, "nothing"), cut) == set()
+        os.makedirs(os.path.join(root, "odd", "bootenv"))
+        with open(os.path.join(root, "odd", "bootenv", "power-on.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump(["m4"], fh)
+        assert boardmod.used_before(os.path.join(root, "odd")) == set()
+        found = changes.used_before(root, cut)
+        with open(os.path.join(snaps, "m3", f"{old_ms}-0123456789ab.json"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("{}")
+        assert changes.used_before(root, cut) == found == {"m1", "m2", "m4", "m7"}, \
+            "worked out once per data folder and time"
+        print("used before: snapshots and jobs by their names' time, a dirty mark by its "
+              "file's, a power-on request by its since; kept per folder and time  OK")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    class Store:
+        def __init__(self, folder: str, names: list[str]) -> None:
+            self.backup_dir, self.names = folder, names
+
+        def backup_names(self) -> list[str]:
+            return list(self.names)
+    folder = tempfile.mkdtemp(prefix="s2n_chcut_")
+    try:
+        names = ["config-20261210T100000Z.json", "config-20261205T100000Z.json",
+                 "config-20261201T100000Z.json"]
+        for name, writer in zip(names, ("3.9.0", "3.8.0", "3.7.2"), strict=True):
+            with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
+                json.dump({"written_by": writer, "mappings": []}, fh)
+        store = Store(folder, names)
+        assert changes.upgrade_cutoff(store) == changes.backup_epoch(names[1])
+        assert changes.upgrade_cutoff(Store(folder, names[2:])) is None
+        infos = [{"name": n, "written_by": w} for n, w in
+                 zip(names, ("3.9.0", None, "3.7.2"), strict=True)]
+        assert changes.upgrade_cutoff(store, infos) == changes.backup_epoch(names[0])
+        print("upgrade cutoff: the oldest backup written by 3.8.0 or later, none without one  "
+              "OK")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_used_after_the_upgrade() -> None:
+    """A mapping's bootloader used after the upgrade (a snapshot pulled later) is no
+    trace of then: the 3.7 version and the upgrade's compare the same - also in the
+    summaries' own process -, and a restore from the 3.7 version brings none; one used
+    before the upgrade (a snapshot of then) gets U-Boot in both."""
+    with open(FIXTURE, encoding="utf-8") as fh:
+        orig = json.load(fh)
+    for m in orig["mappings"]:
+        m["enabled"] = False
+    rfc = "aaaa00000003"
+    try:
+        with App(copy.deepcopy(orig)) as a:
+            data = a.state.data_dir
+            os.makedirs(os.path.join(data, "bootenv", TELNET))
+            with open(os.path.join(data, "bootenv", TELNET, "1765400000000-0123456789ab.json"),
+                      "w", encoding="utf-8") as fh:
+                json.dump({"id": "0123456789ab", "mapping": TELNET, "vars": {}}, fh)
+            os.makedirs(a.state.store.backup_dir, exist_ok=True)
+            v37 = "config-20261201T120000Z.json"
+            with open(os.path.join(a.state.store.backup_dir, v37), "w", encoding="utf-8") as fh:
+                json.dump(orig, fh)
+            # the upgrade: Telnet console's bootloader was used (U-Boot), RFC's not (none)
+            counts = migrate_boards(a.state.config, "3.7.2", data)
+            assert counts["used"] == 1 and rfc not in a.state.config.bootenv["boards"], counts
+            t0 = time.time()
+            h.at(t0 - 3600)
+            h.run(a, a.state.write_config())
+            upgrade = a.state.store.backup_names()[0]
+            # later: RFC's bootloader is pulled (a snapshot of now) and an admin sets it up
+            os.makedirs(os.path.join(data, "bootenv", rfc))
+            with open(os.path.join(data, "bootenv", rfc,
+                                   f"{int((t0 - 1800) * 1000)}-0123456789ab.json"), "w",
+                      encoding="utf-8") as fh:
+                json.dump({"id": "0123456789ab", "mapping": rfc, "vars": {}}, fh)
+
+            async def set_board() -> None:
+                async with a.state.edit_config():
+                    a.state.config.bootenv["boards"][rfc] = boardmod.parse_board(
+                        {"type": "uboot", "options": {"prompt": "rfc> "}})
+            h.at(t0 - 1800)
+            h.run(a, set_board())
+            h.at(None)
+            assert changes.upgrade_cutoff(a.state.store) == changes.backup_epoch(upgrade)
+            changes._SUMMARIES.clear()
+            changes._PARSED.clear()
+            vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
+            assert not any("worked out in a thread" in line for line in a.lines), a.lines[-5:]
+            assert vs[upgrade].changes is not None and \
+                vs[upgrade].changes.to_json("admin")["mappings"] == [], \
+                vs[upgrade].changes
+            newest = a.state.store.backup_names()[0]
+            assert vs[newest].changes is not None and vs[newest].changes.bootloader_only == \
+                [rfc], vs[newest].changes
+            assert h.run(a, changes.compare(a.state, v37, upgrade)).same
+            print("the upgrade's version: no phantom change for a bootloader used after it, "
+                  "the 3.7 version read in the summaries' own process  OK")
+            out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, rfc, role="admin"))
+            assert out.bootloader is not None and out.bootloader.status == "restored" and \
+                a.state.bootenv.board_kind(rfc) == "none", out.bootloader
+            out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, TELNET, role="admin"))
+            assert out.bootloader is not None and out.bootloader.status == "same", \
+                out.bootloader
+            print("restore from the 3.7 version: none for the bootloader used only after the "
+                  "upgrade, U-Boot (the same) for the one used before  OK")
+    finally:
+        h.at(None)
+
+    # the pass's process takes the upgrade's time; anything else is refused
+    import subprocess
+    entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
+             f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
+    root = os.path.dirname(HERE)
+    for cutoff, code in (("x", 2), (True, 2), (1790000000.5, 0), (None, 0)):
+        done = subprocess.run(entry, input=json.dumps({"folder": HERE, "jobs": [],
+                                                       "cutoff": cutoff}),
+                              capture_output=True, text=True, cwd=root, timeout=60)
+        assert done.returncode == code, (cutoff, done.returncode, done.stderr[-500:])
+    print("the summaries' process: the upgrade's time a number or null, else refused  OK")
+
+
 # ---------------------------------------------------------------- before 3.8.0
 def test_version_before_3_8() -> None:
     with open(FIXTURE, encoding="utf-8") as fh:
@@ -626,11 +942,17 @@ def test_version_before_3_8() -> None:
             now["options"]["char_delay_ms"] == 2 and \
             now["options"]["reset"]["method"] == "none" and \
             not any(now["credentials"].values()), now
-        # (an operator's: the version's webhook reset is not what there is: left)
-        out = h.run(a, changes.restore(a.state, name, changes.MAPPING, PLC))
-        assert out.bootloader is not None and out.bootloader.status == "left"
+        # (an admin's again changes nothing - its webhook reset can't come back without its
+        # URLs -, so an operator's is told the same, not "only admins")
         out = h.run(a, changes.restore(a.state, name, changes.MAPPING, PLC, role="admin"))
+        assert out.bootloader is not None and out.bootloader.status == "same" and \
+            out.bootloader.reset_none, out
+        out = h.run(a, changes.restore(a.state, name, changes.MAPPING, PLC))
         assert out.bootloader is not None and out.bootloader.status == "same", out
+        lines = rchanges.bootloader_lines(out.bootloader)
+        assert lines[0] == ("Its bootloader is already as the version has it, as far as it "
+                            "can be without the version’s secrets.") and \
+            not any("only admins" in line for line in lines), lines
         print("restore from a version written by 3.7.2: the board its upgrade makes, never its "
               "secrets  OK")
 
@@ -642,7 +964,7 @@ def test_openapi() -> None:
     schemas = spec["components"]["schemas"]
     restored = schemas["ConfigRestored"]["properties"]
     for key in ("bootloader", "bootloader_left_reason", "bootloader_problem",
-                "bootloader_secrets_missing", "bootloader_reset_none",
+                "bootloader_default_problem", "bootloader_secrets_missing", "bootloader_reset_none",
                 "bootloader_profile_missing"):
         assert key in restored, key
     assert restored["bootloader"]["enum"] == ["restored", "same", "left", "none"]
@@ -661,6 +983,9 @@ def main() -> None:
     test_restore()
     test_restore_edges()
     test_plan()
+    test_review_fixes()
+    test_used_before()
+    test_used_after_the_upgrade()
     test_version_before_3_8()
     test_openapi()
     print("\nPASS: change history: a mapping's bootloader")

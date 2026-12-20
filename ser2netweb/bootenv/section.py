@@ -223,6 +223,20 @@ def default_of(section: dict[str, Any], mid: str) -> Optional[dict[str, Any]]:
     return entry
 
 
+def type_problem(kind: str, item: dict[str, Any]) -> str:
+    """Why the profile `item` can't run on a board of type `kind` ("" when it can): a
+    profile of the other type (a custom one on a U-Boot board); on type none any can be
+    named."""
+    have = item.get("type") or "uboot"
+    if kind == "none" or have == kind:
+        return ""
+    profiles = {"uboot": _("a U-Boot profile"),
+                "custom": _("a profile for another bootloader")}
+    boards = {"uboot": "U-Boot", "custom": _("another bootloader")}
+    return _("this is {0}, and the bootloader of this mapping is {1}: use a profile of "
+             "its type").format(profiles.get(have, have), boards.get(kind, kind))
+
+
 def users_of(section: dict[str, Any], name: str) -> list[str]:
     """The mappings whose default environment is this profile."""
     return [mid for mid, d in (section.get("mappings") or {}).items()

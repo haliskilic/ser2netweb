@@ -6334,21 +6334,28 @@ def _version_parts(text: str) -> Optional[tuple[int, ...]]:
     return tuple(int(x or 0) for x in m.groups()) if m else None
 
 
-def migrate_boards(config: AppConfig, writer: Any, data_dir: str) -> dict[str, int]:
+def migrate_boards(config: AppConfig, writer: Any, data_dir: str,
+                   used: Optional[set[str]] = None) -> dict[str, int]:
     """A configuration from a config.json written before 3.8.0 (`writer`: its
     "written_by"; also none): each mapping without board settings gets them — its
     default environment's profile's, or U-Boot's built-in ones when its bootloader was
-    used (what it left in `data_dir`), else none (bootenv/board.py: migrate) —, with a
-    load note each. The counts when any mapping got some, else {} (nothing to save); kept
-    in config.bootenv_migrated for whoever saves it, who audits it (bootenv_board_migrated:
-    the start, AppState.write_config, an account change from the command line)."""
+    used (what it left in `data_dir`; `used`: those mappings, worked out by the caller:
+    the change history's, bootenv/board.used_before), else none (bootenv/board.py:
+    migrate) —, with a load note each. The counts when any mapping got some, else {}
+    (nothing to save); kept in config.bootenv_migrated for whoever saves it, who audits it
+    (bootenv_board_migrated: the start, AppState.write_config, an account change from the
+    command line)."""
     if not _bootenv_board.due(writer):
         return {}
     boards = config.bootenv.get("boards") or {}
     todo = [(m.id, m.name) for m in config.mappings if m.id not in boards]
     if not todo:
         return {}
-    used = _bootenv_board.used_on_disk(data_dir, {mid for mid, _n in todo}) if data_dir else set()
+    if used is not None:
+        used = used & {mid for mid, _n in todo}
+    else:
+        used = _bootenv_board.used_on_disk(data_dir, {mid for mid, _n in todo}) \
+            if data_dir else set()
     counts = _bootenv_board.migrate(config.bootenv, todo, used, config.load_notes)
     if not (counts["from_profile"] or counts["used"]):
         return {}
