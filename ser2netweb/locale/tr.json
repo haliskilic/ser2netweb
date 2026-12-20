@@ -4828,7 +4828,7 @@
   "Profile “{0}” is here already, with other content than the file’s: it is kept as it is, and this mapping’s default environment names it.": "“{0}” profili burada zaten var ve içeriği dosyadakinden farklı: olduğu gibi korunur ve bu eşlemenin varsayılan ortamı onu kullanır.",
   "Profile “{0}” is not added: at most {1} profiles can be kept.": "“{0}” profili eklenmedi: en çok {1} profil tutulabilir.",
   "Profile “{0}” of the file can’t be used here ({1}), so it is left out.": "Dosyadaki “{0}” profili burada kullanılamıyor ({1}), bu yüzden alınmadı.",
-  "Secret fields are never imported: an admin fills in {0} at mapping → Edit → Bootloader.": "Gizli alanlar asla içe aktarılmaz: bir yönetici eşleme → Düzenle → Önyükleyici altında şunları doldurur: {0}.",
+  "Secret fields are never imported: an admin fills these in at mapping → Edit → Bootloader: {0}.": "Gizli alanlar asla içe aktarılmaz: bir yönetici eşleme → Düzenle → Önyükleyici altında şunları doldurur: {0}.",
   "The bootloader settings of {0} mapping were saved at once.": "{0} eşlemenin önyükleyici ayarları hemen kaydedildi.",
   "The bootloader settings of {0} mappings were saved at once.": "{0} eşlemenin önyükleyici ayarları hemen kaydedildi.",
   "The file was written before 3.8.0: its mappings’ bootloader settings are taken from their default environments’ profiles, as the upgrade to 3.8.0 does.": "Dosya 3.8.0'dan önce yazılmış: eşlemelerinin önyükleyici ayarları, 3.8.0'a yükseltmenin yaptığı gibi varsayılan ortamlarının profillerinden alınır.",

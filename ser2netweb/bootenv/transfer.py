@@ -362,8 +362,8 @@ def plan(section: dict[str, Any], part: Optional[FilePart], rids: list[str],
             out.board, out.kind = board, board["type"]
             out.missing = [k for k in entry.secrets if not board["credentials"].get(k)]
             if out.missing:
-                out.notes.append(_("Secret fields are never imported: an admin fills in {0} "
-                                   "at mapping → Edit → Bootloader.").format(
+                out.notes.append(_("Secret fields are never imported: an admin fills these "
+                                   "in at mapping → Edit → Bootloader: {0}.").format(
                     ", ".join(labels[k] for k in out.missing)))
             out.default, out.profile = None, ""
             if entry.default is not None:
