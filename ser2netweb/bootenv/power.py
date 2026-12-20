@@ -34,10 +34,10 @@ that fails — any answer but 2xx, no answer, *any* error but a cancellation (a 
 HTTP was expected, TLS, …) — is retried in the background with a growing interval
 (RETRY_FIRST_S, doubled each time, at most RETRY_MAX_S), without end, until it succeeds or
 an admin cancels it; the retry loop runs under a supervisor that restarts it if it ever
-ends by an error. Failures are logged, shown on the mapping's pane and the Bootloader
-page, and notified as board_power_off (one notification per PDU, naming its boards). A
-record whose mapping was deleted stays (listed on the Bootloader page) until an admin
-cancels it.
+ends by an error. Failures are logged, shown on the mapping's bootloader pane and in
+Settings → Bootloader profiles, and notified as board_power_off (one notification per PDU,
+naming its boards). A record whose mapping was deleted stays (listed in Settings →
+Bootloader profiles) until an admin cancels it.
 
 **Outlets.** A job on a mapping whose board settings reset it by webhook holds its outlet's
 lock for the whole job (OutletLocks), so a reset from another mapping
@@ -612,8 +612,8 @@ class PowerOns:
         text = (f"{len(names) or 1} board(s) may be powered off ({', '.join(names[:10])}"
                 f"{'…' if len(names) > 10 else ''}): the power-on request of a two-step reset "
                 f"to {target} failed ({error}). It is retried until it is answered; an admin "
-                "can send it again or cancel it after checking the boards' power (the "
-                "Bootloader page)")
+                "can send it again or cancel it after checking the boards' power (Settings "
+                "→ Bootloader profiles)")
         # (a board newly failing on that PDU is said at once, past the repeat interval)
         seen = self._notified.setdefault(target, set())
         new = set(names) - seen
@@ -636,7 +636,7 @@ class PowerOns:
             if record.get("state") == "review":
                 raise PowerOnFailed("it was read from a power-on store that could not be "
                                     "parsed and waits for an admin's review (send or cancel "
-                                    "it on the Bootloader page)", key=key)
+                                    "it in Settings → Bootloader profiles)", key=key)
             outlet = record.get("outlet", "")
             if outlet in outlets:
                 self.locks.delegate(outlet, key)

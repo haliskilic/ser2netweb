@@ -246,8 +246,8 @@ class BootEnv:
         """power-on.json could not be read: logged loudly and notified (power.py)."""
         text = (f"{why}: a board may have been left powered off by a two-step reset. The "
                 "jobs that can reset a board by webhook are refused until an admin has "
-                "checked the boards' power and acknowledged it (the Bootloader page, or "
-                "DELETE /api/v1/bootenv/power-on/unreadable)")
+                "checked the boards' power and acknowledged it (Settings → Bootloader "
+                "profiles, or DELETE /api/v1/bootenv/power-on/unreadable)")
         self.state.log(f"bootloader environment: ALARM: {text}")
         notifier = getattr(self.state, "notifier", None)
         if notifier is not None:
@@ -294,14 +294,15 @@ class BootEnv:
                                       "powered off, so nothing else was done. It is retried "
                                       "in the background; an admin can send it again or "
                                       f"cancel it after checking the board's power (“{name}”'s "
-                                      "bootloader pane, the Bootloader page, or POST / DELETE "
-                                      f"/api/v1/mappings/{key}/bootenv/power-on)") from None
+                                      "bootloader pane, Settings → Bootloader profiles, or "
+                                      f"POST / DELETE /api/v1/mappings/{key}/bootenv/power-on)"
+                                      ) from None
 
     def unreadable_refusal(self) -> str:
         return (f"{self.power.store.unreadable}: a board may have been left powered off by a "
                 "two-step reset, so no job that can reset a board by webhook runs until an "
-                "admin has checked the boards' power and acknowledged it (the Bootloader "
-                "page, or DELETE /api/v1/bootenv/power-on/unreadable)")
+                "admin has checked the boards' power and acknowledged it (Settings → "
+                "Bootloader profiles, or DELETE /api/v1/bootenv/power-on/unreadable)")
 
     async def wait_power_on(self, limit: float = 0.0) -> None:
         """At a server stop (after the jobs were stopped): power.PowerOns.wait_all."""
