@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.7.2**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.8.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -395,11 +395,31 @@
   left open, paused recording, stopped replay totals, Kvaser status source), updates (Fleet
   deadline, pip way back, deep JSON, relay cut downloads and file handles).
 
+### v3.8.0 — bootloader settings per mapping, a simpler mapping row (issues [#251](https://github.com/haliskilic/ser2netweb/issues/251)–[#253](https://github.com/haliskilic/ser2netweb/issues/253))
+- **Bootloader per mapping (Preview):** a mapping's bootloader type (none, U-Boot, other) and
+  how its board is reached (prompt, autoboot stop, reset incl. PDU webhooks, pacing, Linux
+  login, a custom bootloader's commands, their secrets) move from the profiles to the mapping
+  form; every bootloader job uses them (#251). The first start moves them from each default
+  environment's profile; going back to 3.7.2 keeps working.
+- **Bootloader in the mapping row and console:** a tag, the board's state against its default
+  and a Bootloader button where one is set; the Bootloader page's parts moved to Settings →
+  Bootloader profiles and to the console's pane (snapshots, compare with another board, jobs)
+  (#252).
+- **A simpler mapping row:** Console and History; Log and Trace files are History's tabs;
+  "All history" in the top bar; a Log tab on the CAN bus page (#253).
+- **Tests:** a weekly flake hunt (the whole suite three times on Linux and Windows) (#254).
+
 ---
 
 ## Planned
 
+### Next: v3.9.0 — configuration history you can compare and restore from
+- Compare a backup or an earlier version with the current settings; restore one mapping (or
+  CAN bus) from it instead of the whole file.
+
 ### When hardware is at hand
+- Bootloader environment on real boards (U-Boot over serial, PDU resets), then the Preview
+  badge goes
 - RTU inter-frame tuning for the Modbus gateway
 - CAN: full load at 1 Mbit/s on real adapters; J2534 in exclusive mode on a borrowed
   adapter; the TX rate through CANlib on Windows and CANlib's classic default sample point

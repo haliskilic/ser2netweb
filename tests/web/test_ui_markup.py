@@ -21,7 +21,10 @@ portable test guards the template side of the contract on every platform:
     each role's buttons; the bus header names locks, a stuck transmit path and settings
     that differ; the bus page's tabs are an ARIA tablist by role; its scripts' texts are on
     the page; the bus form is sent by can.js with a required listen-only / take-part
-    choice; the CAN scripts put no server HTML into the page.
+    choice; the CAN scripts put no server HTML into the page;
+  * the bootloader environment (3.8.0): Settings → Bootloader profiles only for operators
+    and admins, the profile editor without the board's settings, the console pane's
+    snapshots, comparisons and jobs — static/bootenv.js run on a DOM stand-in with node.
 
 Run: python3 tests/test_ui_markup.py
 """
@@ -34,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -161,9 +165,18 @@ def test_mappings_table():
         assert "<img" not in out and "&lt;img" in out, "mapping name/path must be escaped"
         assert "by-<wbr>id/" in out, "device paths should get soft line breaks"
         n_btn = sum(1 for n in root.walk() if n.tag == "button")
-        # (with Trace for every mapping: a timed capture is started there; History for every
-        # mapping and every role: its traffic history)
-        assert n_btn == (8 + 7 + 8 + 3 if can_edit else 3 * 3), f"unexpected button count {n_btn}"
+        # (3.8.0: Console and History for every mapping and every role - the log and the
+        # trace files are tabs of History -; Stop/Restart or Start, Edit, Copy, Delete for
+        # operators: m2 is disabled)
+        assert n_btn == (7 + 6 + 7 if can_edit else 2 * 3), f"unexpected button count {n_btn}"
+        for mid, run in (("m1", ["run", "restart"]), ("m2", ["run"]), ("m3", ["run", "restart"])):
+            ids = [n.attrs["id"][len(f"m-{mid}-"):] for n in root.walk()
+                   if n.tag == "button" and n.attrs.get("id", "").startswith(f"m-{mid}-")]
+            want = [*run, "edit", "console", "history", "copy", "delete"] if can_edit else \
+                ["console", "history"]
+            assert ids == want, (can_edit, mid, ids)
+        assert ">Console</button>" in out and ">Monitor<" not in out and ">Trace<" not in out
+        assert "/log\"" not in out and "/traces\"" not in out, "Log and Trace are History's tabs"
         err = next(n for n in root.walk() if "err-small" in n.classes())
         assert err.attrs.get("title", "").endswith(BY_ID), "full error belongs in the tooltip"
         # the counters say what they count; dropped data is flagged in the same cell
@@ -173,9 +186,31 @@ def test_mappings_table():
         warn = [n for n in cell.walk() if "err-small" in n.classes()]
         assert len(warn) == 1 and "not written to the serial device" in warn[0].attrs["title"], warn
         assert out.count("7 bytes dropped") == 1, "only the mapping that dropped data is flagged"
+    # (3.8.0) a mapping with a bootloader (api_status gives `boot` to operators and admins
+    # only: the rows of GET /api/bootenv/rows that aren't type none): its type, its status,
+    # an unsaved-changes mark, a Bootloader button after History
+    boot = {"m1": {"type": "uboot", "status": "differs", "dirty": True},
+            "m2": {"type": "custom", "status": "no_default", "dirty": False},
+            "m3": {"type": "uboot", "status": "", "dirty": False}}
+    out = tpl.render(mappings=mappings(), statuses=statuses, can_edit=True, boot=boot)
+    root = check_table_contract(out, "mappings table with bootloaders")
+    for mid, run in (("m1", ["run", "restart"]), ("m2", ["run"]), ("m3", ["run", "restart"])):
+        ids = [n.attrs["id"][len(f"m-{mid}-"):] for n in root.walk()
+               if n.tag == "button" and n.attrs.get("id", "").startswith(f"m-{mid}-")]
+        assert ids == [*run, "edit", "console", "history", "bootloader", "copy", "delete"], ids
+    line = {n.attrs["id"]: n for n in root.walk() if "be-row" in n.classes()}
+    assert sorted(line) == ["m-m1-boot", "m-m2-boot", "m-m3-boot"], sorted(line)
+    tags = {k: [t.attrs.get("class") for t in v.walk() if t.tag == "span"]
+            for k, v in line.items()}
+    assert tags == {"m-m1-boot": ["tag", "tag tag-warn", "tag tag-warn"],
+                    "m-m2-boot": ["tag", "tag"], "m-m3-boot": ["tag"]}, tags
+    assert ">U-Boot</span>" in out and ">other</span>" in out and ">differs from default<" in out
+    assert "bootloader=1" in out and out.count('data-be-status="') == 2, out.count("data-be-status")
+    assert all(n.attrs.get("title") for v in line.values() for n in v.walk() if n.tag == "span")
     empty = tpl.render(mappings=[], statuses={}, can_edit=True)
     check_table_contract(empty, "empty mappings table")
-    print("mappings table: wrapper, card labels, buttons in their cell, escaping  OK")
+    print("mappings table: wrapper, card labels, buttons in their cell, escaping; a mapping's "
+          "bootloader (type, status, Bootloader button)  OK")
 
 
 def test_durations_translated():
@@ -985,9 +1020,11 @@ def test_polled_controls_keep_their_ids():
 
 def test_panel_openers_scroll_it_into_view():
     """The form panel sits above the table: every button that opens it (Add, a row's Edit /
-    Log / Monitor / Trace / History, a peer's Edit) and the form itself (an error re-render) scroll
-    it into view (show:top); the log's and the traces' own refreshes don't (no jumping).
-    Each panel has a heading app.js can focus, and the form's error banner is an alert."""
+    Console / History, a peer's Edit) and the form itself (an error re-render) scroll it into
+    view (show:top); the log's and the traces' own refreshes don't (no jumping). Each panel
+    has a heading app.js can focus, and the form's error banner is an alert. The log and the
+    trace files as History's tabs (?in=history) have no heading of their own, and every call
+    of theirs answers into their tab, never #form-panel."""
     env = make_templates().env
     rows = parse(env.get_template("_mappings_body.html").render(
         mappings=[MappingConfig.from_dict({"id": "t1", "name": "t", "serial": {"port": "COM3"},
@@ -1000,8 +1037,8 @@ def test_panel_openers_scroll_it_into_view():
                                "mappings": [{"id": "x1", "name": "a", "enabled": True}]}]))
     openers = [n for root in (rows, cluster, parse(dashboard())) for n in root.walk()
                if n.attrs.get("hx-target") == "#form-panel"]
-    # Edit Log Monitor Trace History / Edit / Add
-    assert len(openers) == 5 + 1 + 1, [o.attrs for o in openers]
+    # Edit Console History / Edit / Add
+    assert len(openers) == 3 + 1 + 1, [o.attrs for o in openers]
     for o in openers:
         assert o.attrs.get("hx-swap") == "innerHTML show:top", o.attrs
     form = parse(env.get_template("_mapping_form.html").render(
@@ -1025,8 +1062,99 @@ def test_panel_openers_scroll_it_into_view():
         for n in root.walk():
             if "hx-get" in n.attrs:
                 assert n.attrs.get("hx-swap") == "innerHTML", n.attrs
+    # the tabs of the History panel (_history_panel.html)
+    files = [{"name": "t1-a.log", "size_text": "1 B", "time": "now"}]
+    tab_log = parse(env.get_template("_mapping_log.html").render(
+        mid="t1", mapping_name="t", lines=["x"], content_hash="0", in_tab=True))
+    tab_traces = parse(env.get_template("_mapping_traces.html").render(
+        mid="t1", mapping_name="t", files=files, capture_choices=[15], capture_until="now",
+        in_tab=True))
+    tab_gone = parse(env.get_template("_mapping_log.html").render(gone=True, in_tab=True))
+    for root, target in ((tab_log, "#mh-log"), (tab_traces, "#mh-traces"), (tab_gone, "")):
+        assert not [n for n in root.walk() if n.attrs.get("id") == "panel-title"
+                    or "data-cancel" in n.attrs], "History's heading and Close are the panel's"
+        calls = [n for n in root.walk() if {"hx-get", "hx-post", "hx-delete"} & set(n.attrs)]
+        assert calls or not target
+        for n in calls:
+            url = n.attrs.get("hx-get") or n.attrs.get("hx-post") or n.attrs.get("hx-delete")
+            assert url.endswith("?in=history") and n.attrs.get("hx-target") == target, n.attrs
+            assert n.attrs.get("hx-swap") == "innerHTML", n.attrs
+    poll = next(n for n in tab_log.walk() if "every 5s" in n.attrs.get("hx-trigger", ""))
+    assert poll.attrs["hx-trigger"] == "every 5s, mhShow", poll.attrs
     print("panel openers and the form scroll the panel into view, its own refreshes don't; "
-          "each panel has a focusable heading  OK")
+          "each panel has a focusable heading; History's Log and Trace files tabs answer "
+          "into their tab  OK")
+
+
+def test_history_panel_tabs():
+    """A mapping's History panel (the row's History button) is a tablist: Traffic history,
+    Log for every role, Trace files for operators (traces hold what is sent to the device).
+    Each tab names its panel, which names it back; the first is chosen, the others' panels
+    are hidden and load from the calls the row's Log and Trace buttons made (with
+    ?in=history) only when they are first shown. The traffic history's own tablist
+    (Sessions / Events) is inside its panel; "Open on a page of its own" goes with it. In
+    Turkish the tabs are Trafik geçmişi / Günlük / Dosyaya kayıt."""
+    from ser2netweb import i18n
+    env = make_templates().env
+    history = {"key": "m-t1", "label": "t", "kind": "mapping", "content": False,
+               "is_admin": False, "modbus": "", "encoding": "", "formats": [],
+               "default_mb": 64, "max_mb": 1024, "page": 200}
+    tpl = env.get_template("_history_panel.html")
+    for traces, want in ((False, ["traffic", "log"]), (True, ["traffic", "log", "traces"])):
+        out = tpl.render(mapping_name="t", mid="t1", traces=traces,
+                         history=dict(history, content=traces))
+        root = parse(out)
+        lists = [n for n in root.walk() if n.attrs.get("role") == "tablist"]
+        assert len(lists) == 2 and "data-mh-tabs" in lists[0].attrs, [n.attrs for n in lists]
+        assert lists[0].attrs.get("aria-label"), "the tab list has a name"
+        tabs = [n for n in lists[0].children if n.attrs.get("role") == "tab"]
+        assert [t.attrs["data-mh-tab"] for t in tabs] == want, tabs
+        assert [t.attrs.get("tabindex") for t in tabs] == ["0"] + ["-1"] * (len(tabs) - 1)
+        panels = {n.attrs["id"]: n for n in root.walk()
+                  if n.attrs.get("role") == "tabpanel" and "data-mh-panel" in n.attrs}
+        assert len(panels) == len(tabs), panels
+        for i, t in enumerate(tabs):
+            assert t.tag == "button" and t.attrs.get("type") == "button", t.attrs
+            p = panels[t.attrs["aria-controls"]]
+            assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
+            assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
+            assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
+        traffic = panels["mh-traffic"]
+        assert any("data-history" in n.attrs for n in traffic.walk()), "the traffic history"
+        assert any(n.attrs.get("role") == "tablist" for n in traffic.walk()), "Sessions / Events"
+        assert panels["mh-log"].attrs["hx-get"] == "/api/mappings/t1/log?in=history"
+        for p in list(panels.values())[1:]:
+            assert p.attrs.get("hx-trigger") == "mhLoad", "loaded when first shown"
+        assert ("/api/mappings/t1/traces" in out) == traces, "trace files: operators only"
+        if traces:
+            assert panels["mh-traces"].attrs["hx-get"] == "/api/mappings/t1/traces?in=history"
+        link = next(n for n in root.walk() if n.attrs.get("id") == "history-page-link")
+        assert link.attrs.get("data-mh-only") == "traffic", link.attrs
+        ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+        assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    tok = i18n.set_language("tr")
+    try:
+        out = tpl.render(mapping_name="t", mid="t1", traces=True, history=history)
+    finally:
+        i18n.reset(tok)
+    names = re.findall(r'data-mh-tab="\w+">([^<]*)<', out)
+    assert names == ["Trafik geçmişi", "Günlük", "Dosyaya kayıt"], names
+    # a failed load says so in the tab (history.js puts data-failed there), in Turkish too
+    failed = re.search(r'data-failed="([^"]*)"', tpl.render(
+        mapping_name="t", mid="t1", traces=False, history=history)).group(1)
+    assert failed == "This tab could not be loaded. Choose it again to try once more.", failed
+    assert "yeniden seç" in re.search(r'data-failed="([^"]*)"', out).group(1)
+    # (what the scripts do with these - the arrow keys, the load when a tab is first shown and
+    # again after a failed one, no refresh while hidden - is driven in a browser:
+    # test_ui_layout.py history_tab_checks; here only that the hooks are there)
+    js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "history.js"),
+              encoding="utf-8").read()
+    assert "[data-mh-tabs]" in js and '"ArrowRight"' in js and '"mhLoad"' in js
+    app = open(os.path.join(ROOT, "ser2netweb", "web", "static", "app.js"),
+               encoding="utf-8").read()
+    assert '[role="tabpanel"][hidden]' in app, "no polling in a hidden tab"
+    print("History panel: a tablist (traffic history, log, trace files for operators), "
+          "each loaded when first shown  OK")
 
 
 def test_keyboard_and_screen_readers():
@@ -1369,14 +1497,19 @@ def test_can_bus_page():
     operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
                 "tools", "diagnosis", "bittiming"]
     for bus, args, want in (
-            (can_buses()[0], (False, False, False), viewer + ["clients", "history"]),
-            (can_buses()[0], (True, False, False), operator + ["clients", "history"]),
-            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history"]),
-            (lends, (True, True, True), operator + ["settings", "clients", "history",
+            (can_buses()[0], (False, False, False), viewer + ["clients", "history", "log"]),
+            (can_buses()[0], (True, False, False), operator + ["clients", "history", "log"]),
+            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history",
+                                                              "log"]),
+            (lends, (True, True, True), operator + ["settings", "clients", "history", "log",
                                                      "lending"])):
         root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
-        # (the page's tabs; the History tab has a tablist of its own inside its panel)
+        # (the page's tabs; the History tab has a tablist of its own inside its panel, which
+        # can.js leaves alone: it takes the tabs of [data-bus-tabs] only)
+        lists = [n for n in root.walk() if n.attrs.get("role") == "tablist"]
+        assert len(lists) == 2 and "data-bus-tabs" in lists[0].attrs, [n.attrs for n in lists]
         tabs = [n for n in root.walk() if n.attrs.get("role") == "tab" and "data-tab" in n.attrs]
+        assert tabs == [n for n in lists[0].walk() if n.attrs.get("role") == "tab"]
         assert [t.attrs["data-tab"] for t in tabs] == want, [t.attrs["data-tab"] for t in tabs]
         panels = {n.attrs["id"]: n for n in root.walk()
                   if n.attrs.get("role") == "tabpanel" and "data-tab-panel" in n.attrs}
@@ -1398,6 +1531,11 @@ def test_can_bus_page():
             assert f"/static/{name}?v={version}" in srcs, name
         ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
         assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    can_js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "can.js"),
+                  encoding="utf-8").read()
+    init = can_js[can_js.index("function initTabs(page)"):][:600]
+    assert 'page.querySelector("[data-bus-tabs]")' in init and \
+        "page.querySelectorAll('[role=\"tab\"]')" not in init, init
     texts: dict = {}   # (can.js merges every [data-can-i18n] element of the page)
     for n in root.walk():
         if "data-can-i18n" in n.attrs:
@@ -1593,8 +1731,12 @@ def test_console_commands_panel():
 
 def test_bootenv_pane():
     """The bootloader environment (issue #201): static/bootenv.js loads on the dashboard and
-    the Bootloader page, puts server texts in as text (no HTML sinks); the console's button
-    and pane come with the commands panel only; the page has its texts."""
+    (3.8.0) on Settings for operators and admins, puts server texts in as text (no HTML
+    sinks); the console's button and pane come with a bootloader only (3.8.0: not type
+    none; routes/mappings.py says so for operators and admins), naming the mapping, on a
+    console that can't type for its stored data only, opened at once from the row;
+    Settings → Bootloader profiles has what the script fills, and every text the script
+    names; the mapping form's Bootloader part (an admin's) has its data and texts."""
     src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
                encoding="utf-8").read()
     writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
@@ -1608,22 +1750,78 @@ def test_bootenv_pane():
     assert "/static/bootenv.js?v=" in head
     console = env.get_template("_console.html")
     out = console.render(mid="a", mapping_name="<b>x</b>", interactive=True, commands=True,
-                         cmd_admin=True, cmd_account=True)
+                         cmd_admin=True, cmd_account=True, bootloader=True)
     assert "data-bootenv-open" in out and 'id="bootenv-pane"' in out and "<b>x</b>" not in out
+    assert 'data-mapping="a"' in out and 'data-mapping-name="&lt;b&gt;x&lt;/b&gt;"' in out
+    assert 'data-admin="1"' in out and "data-stored-only" not in out
+    assert "data-bootenv-autoopen" not in out
     texts = re.search(r'data-bootenv-i18n="([^"]*)"', out)
     assert texts and json.loads(html.unescape(texts.group(1)))["pull"] == "Read from the board"
-    for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
-        assert "bootenv-pane" not in console.render(mid="a", mapping_name="a", **flags)
-    page = env.get_template("bootenv.html")
-    head = "".join(page.blocks["head"](page.new_context({"request": None})))
-    assert "/static/bootenv.js?v=" in head
-    # a preview (3.6.0): the page and the pane carry the badge and the note to the guide
+    # (3.8.0) no bootloader (type none, a viewer): none of it, the commands panel stays
+    for flags in ({"interactive": False, "commands": False}, {"interactive": True},
+                  {"interactive": True, "commands": True}):
+        out2 = console.render(mid="a", mapping_name="a", **flags)
+        assert "bootenv-pane" not in out2 and "data-bootenv" not in out2, flags
+    # a console that can't type: its stored data (no commands panel); the row's button
+    out2 = console.render(mid="a", mapping_name="a", interactive=False, commands=False,
+                          bootloader=True, bootloader_open=True)
+    assert 'data-stored-only="1"' in out2 and 'id="bootenv-pane"' in out2, out2
+    assert "data-bootenv-autoopen" in out2 and "console-cmds" not in out2
+    # the mapping form's Bootloader part: an admin's (routes/mappings.py), this node's form
+    form = env.get_template("_mapping_form.html")
+    from ser2netweb.config import MappingConfig
+    from ser2netweb.web.routes.forms import form_context
+    req = types.SimpleNamespace(state=types.SimpleNamespace(csrf_token="t", lang="en", user=None))
+    data = {"mapping": "m1", "board": {"type": "custom", "options": {}, "custom": {},
+                                       "credentials": {"webhook_url": "********"}},
+            "problem": "", "default": None, "profiles": [], "choices": {}}
+    base = form_context(MappingConfig(name="m"), [], [], is_new=False)
+    page = form.render(request=req, **base, bootloader=data)
+    part = re.search(r'data-bootloader="([^"]*)"', page)
+    assert part and json.loads(html.unescape(part.group(1))) == data
+    assert '<option value="custom" selected>' in page and "data-bootenv-i18n" in page
+    assert "data-be-form-body" in page and "data-be-type" in page and "data-be-form-msg" in page
+    for ctx in ({"bootloader": None}, {"bootloader": data, "remote": {
+            "host": "h", "port": 1, "id": "m1", "addr": "h:1"}}):
+        assert "data-bootloader" not in form.render(request=req, **{**base, **ctx}), ctx
+    # (3.8.0) the Bootloader page is gone: Settings loads the script for operators and
+    # admins only, and its section has the parts the script fills
+    assert "bootenv.html" not in env.list_templates()
+    assert "/bootenv" not in env.loader.get_source(env, "_shell.html")[0]
+    settings = env.get_template("settings.html")
+    for role, loads in (("viewer", False), ("operator", True), ("admin", True)):
+        ctx = settings.new_context({"request": None, "me": types.SimpleNamespace(role=role)})
+        head = "".join(settings.blocks["head"](ctx))
+        assert ("/static/bootenv.js?v=" in head) == loads, (role, head)
+    source = env.loader.get_source(env, "settings.html")[0]
+    section = source[source.index('id="bootloader-profiles"'):]
+    section = section[:section.index("</section>")]
+    for part in ('data-bootenv-settings', 'data-be-msg', 'data-be="profiles"', 'data-be="editor"',
+                 'data-be="bulk"', 'data-be="settings"', 'data-be-preview', 'be-preview-note',
+                 "{% if is_admin %}"):
+        assert part in section, part
+    # (inside {% if is_operator %}: a viewer's Settings has no trace of it)
+    from jinja2 import nodes
+    gates = [n for n in env.parse(source).find_all(nodes.If)
+             if isinstance(n.test, nodes.Name) and n.test.name == "is_operator"
+             and any('id="bootloader-profiles"' in d.data
+                     for b in n.body for d in b.find_all(nodes.TemplateData))]
+    assert len(gates) == 1 and any("_bootenv_texts.html" in str(getattr(b, "template", ""))
+                                   for b in gates[0].find_all(nodes.Include)), gates
+    assert '{% include "_bootenv_texts.html" %}' in source
+    # a preview (3.6.0): Settings and the pane carry the badge and the note to the guide
     texts = json.loads(html.unescape(texts.group(1)))
     assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
         "/docs/GUIDE.md#bootloader-environment"), texts
     assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
-    assert "data-be-preview" in env.loader.get_source(env, "bootenv.html")[0]
     assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
+    # every text the script names is on the page (t("key"); "state_" + … and the like are
+    # the keys with that start)
+    starts = set(re.findall(r'\bt\("(\w+_)" \+', src))
+    for key in set(re.findall(r'\bt\("(\w+)"', src)) - starts:
+        assert key in texts, key
+    for start in starts:
+        assert any(k.startswith(start) for k in texts), start
     tr = json.load(open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
     assert tr["Preview"] == "Önizleme"
     # the guide link (3.6.1): a web page as the URL parser reads it, never another kind of
@@ -1648,9 +1846,905 @@ def test_bootenv_pane():
             assert bool(out) == ok and (not ok or out.startswith(("http://", "https://"))), \
                 (value, out)
         assert got[3] == "https://node.example/docs/GUIDE.md", got[3]
-    print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
-          "the console's button and pane with the commands panel only, the guide link a web "
+    print("bootloader environment: its script on the dashboard and on Settings (operators, "
+          "admins), what its section there needs, every text it names, no HTML sinks, "
+          "the console's button and pane with a bootloader only (its stored data where the "
+          "console can't type), the form's part, the guide link a web "
           f"page only{'' if node else ' (node not here: its cases not run)'}  OK")
+
+
+# a stand-in for the browser's DOM (only what static/bootenv.js uses) and the scenes of
+# test_bootenv_dom, run with node; prints what it found as JSON
+BOOTENV_DOM_JS = r"""
+function El(tag) {
+  this.tagName = String(tag).toUpperCase(); this.children = []; this.attrs = {};
+  this.parentNode = null; this.className = ""; this._text = ""; this.hidden = false;
+  this.disabled = false; this.checked = false; this.selected = false; this.value = "";
+  this.type = ""; this.href = ""; this._ls = {}; this._opts = 0;
+  var self = this;
+  this.classList = {toggle: function (c, on) {
+    var k = self.className.split(" ").filter(function (x) { return x && x !== c; });
+    if (on) k.push(c);
+    self.className = k.join(" ");
+  }};
+}
+El.prototype.appendChild = function (c) {
+  if (c.parentNode) c.parentNode.removeChild(c);
+  c.parentNode = this;
+  this.children.push(c);
+  if (this.tagName === "SELECT" && c.tagName === "OPTION") {
+    if (c.selected || !this._opts) this.value = c.value;
+    this._opts++;
+  }
+  return c;
+};
+El.prototype.removeChild = function (c) {
+  this.children.splice(this.children.indexOf(c), 1);
+  c.parentNode = null;
+  return c;
+};
+Object.defineProperty(El.prototype, "textContent", {
+  get: function () { return this._text + this.children.map(function (c) { return c.textContent; }).join(""); },
+  set: function (v) {
+    this.children.forEach(function (c) { c.parentNode = null; });
+    this.children = []; this._text = String(v); this._opts = 0;
+    if (this.tagName === "SELECT") this.value = "";
+  }});
+Object.defineProperty(El.prototype, "innerHTML", {
+  get: function () { return this.textContent; },
+  set: function (v) { if (v !== "") throw new Error("markup put in: " + v); this.textContent = ""; }});
+Object.defineProperty(El.prototype, "firstChild", {get: function () { return this.children[0] || null; }});
+El.prototype.setAttribute = function (k, v) {
+  this.attrs[k] = String(v);
+  if (k === "class") this.className = String(v);
+};
+El.prototype.getAttribute = function (k) { return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
+El.prototype.addEventListener = function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); };
+El.prototype.fire = function (t) { (this._ls[t] || []).forEach(function (f) { f({target: this}); }, this); };
+El.prototype.click = function () { if (!this.disabled) this.fire("click"); };
+El.prototype.contains = function (x) { for (; x; x = x.parentNode) if (x === this) return true; return false; };
+El.prototype.scrollIntoView = function () {};
+El.prototype.matches = function (sel) {
+  var m = /^(\w+)?(?:#([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(sel);
+  if (!m) throw new Error("selector " + sel);
+  return (!m[1] || this.tagName === m[1].toUpperCase()) && (!m[2] || this.attrs.id === m[2]) &&
+    (!m[3] || (m[3] in this.attrs && (m[4] === undefined || this.attrs[m[3]] === m[4])));
+};
+El.prototype.querySelectorAll = function (sel) {
+  var out = [];
+  (function walk(n) { n.children.forEach(function (c) { if (c.matches(sel)) out.push(c); walk(c); }); })(this);
+  return out;
+};
+El.prototype.querySelector = function (sel) { return this.querySelectorAll(sel)[0] || null; };
+function make(tag, attrs, parent) {
+  var e = new El(tag);
+  Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+  if (attrs && attrs.hidden) e.hidden = true;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+var document = {
+  readyState: "complete", _ls: {},
+  createElement: function (t) { return new El(t); },
+  createTextNode: function (s) { var n = new El("#text"); n._text = String(s); return n; },
+  querySelector: function (s) { return this.body.querySelector(s); },
+  getElementById: function (id) { return this.body.querySelector("#" + id); },
+  addEventListener: function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); },
+  settle: function () { (this._ls["htmx:afterSettle"] || []).forEach(function (f) { f(); }); },
+  // an event to the document's listeners; whether one prevented its default
+  fire: function (t, detail, extra) {
+    var ev = Object.assign({detail: detail, defaultPrevented: false,
+                            preventDefault: function () { ev.defaultPrevented = true; }}, extra || {});
+    (this._ls[t] || []).forEach(function (f) { f(ev); });
+    return ev;
+  }
+};
+var AJAX = [], TRIG = [], NOTES = [];   // htmx.ajax / htmx.trigger / the feedback area
+var window = {location: {href: "https://node.example/s2n/"}, confirm: function () { return true; },
+              prompt: function () { return "from-snap"; },
+              htmx: {ajax: function (m, url, o) { AJAX.push([m, url, o.target]); },
+                     trigger: function (el, ev) { TRIG.push(ev); }},
+              feedback: {show: function (key, kind, text) { NOTES.push([kind, text]); }}};
+var setTimeout = function () { return 0; }, clearTimeout = function () {};
+var ROUTES = {}, CALLS = [], HELD = null;   // HELD: an array, the answers wait there
+function fetch(url, opts) {
+  var key = opts.method + " " + url, body = opts.body ? JSON.parse(opts.body) : undefined;
+  CALLS.push([opts.method, url, body]);
+  var r = typeof ROUTES[key] === "function" ? ROUTES[key](body) : ROUTES[key];
+  if (r === undefined) r = [404, {error: "not_found", detail: "no route: " + key}];
+  if (!Array.isArray(r)) r = [200, r];
+  var answer = {ok: r[0] < 300, status: r[0], headers: {get: function () { return null; }},
+                text: function () { return Promise.resolve(JSON.stringify(r[1])); }};
+  if (HELD) return new Promise(function (done) { HELD.push(function () { done(answer); }); });
+  return Promise.resolve(answer);
+}
+var TEXTS = //@TEXTS@;
+document.body = make("body");
+make("div", {"data-bootenv-i18n": TEXTS}, document.body);
+
+//@SOURCE@
+
+function settle() {
+  var n = 0;
+  return new Promise(function (done) { (function next() { if (++n > 30) done(); else setImmediate(next); })(); });
+}
+function texts(nodes) { return nodes.map(function (n) { return n.textContent; }); }
+function byText(root, tag, text) {
+  var hit = root.querySelectorAll(tag).filter(function (n) { return n.textContent === text; });
+  if (!hit.length) throw new Error("no " + tag + " " + JSON.stringify(text));
+  return hit[0];
+}
+function last(method, url) {
+  var hit = CALLS.filter(function (c) { return c[0] === method && c[1] === url; });
+  return hit.length ? hit[hit.length - 1] : null;
+}
+function page(admin) {
+  var body = make("body");
+  make("div", {"data-bootenv-i18n": TEXTS}, body);
+  var sec = make("section", {id: "bootloader-profiles", "data-bootenv-settings": "", "data-admin": admin ? "1" : "0"}, body);
+  if (admin) make("button", {"data-be-new": ""}, sec);
+  make("p", {"data-be-msg": ""}, sec);
+  ["profiles", "editor", "bulk", "settings"].forEach(function (k) {
+    make("div", {"data-be": k, hidden: k === "editor" || k === "bulk"}, sec);
+  });
+  document.body = body;
+  document.settle();
+  return sec;
+}
+function console_(admin) {
+  var body = make("body");
+  make("div", {"data-bootenv-i18n": TEXTS}, body);
+  make("aside", {id: "console-cmds", "data-mapping": "m1", "data-mapping-name": "Board-1",
+                 "data-admin": admin ? "1" : "0"}, body);
+  var open = make("button", {"data-bootenv-open": ""}, body);
+  var pane = make("section", {id: "bootenv-pane", hidden: true}, body);
+  document.body = body;
+  document.settle();
+  open.click();
+  return pane;
+}
+var LEGACY = {name: "lab", type: "uboot", description: "lab", vars: {ipaddr: "{ip}"},
+  params: [{name: "ip"}], used_by: ["m1"], used_by_names: ["Board-1"], legacy_board: true,
+  options: {method: "B", ram_addr: "${loadaddr}", protected: ["ethaddr"], volatile: ["ver"],
+            save: true, reboot_verify: false, prompt: "=> ", char_delay_ms: 5, line_delay_ms: 0,
+            echo: true, line_max: 256, max_args: 16, timeout_s: 10,
+            autoboot: {regex: "x", key: "space", timeout_s: 30},
+            reset: {method: "webhook", webhook_mode: "single"}, linux: {user: "root"}},
+  credentials: {stop_string: "", login_password: "********", webhook_url: "********"}};
+var CUSTOM = {name: "cli", type: "custom", description: "", vars: {}, params: [],
+  options: {method: "B"}, custom: {set: "set {name} {value}"}, credentials: {}};
+var MAPPINGS = {mappings: [
+  {id: "m1", name: "Board-1", supported: true, default: "lab", bootloader: {type: "uboot"}},
+  {id: "m2", name: "Board-2", supported: true, default: null},
+  {id: "m3", name: "Plain", supported: true, default: null, bootloader: {type: "none"}}]};
+function row(tr) {   // a table row: its buttons
+  return texts(tr.querySelectorAll("button"));
+}
+
+(async function () {
+  var R = {};
+  // ---- Settings → Bootloader profiles: an operator reads, an admin edits
+  ROUTES = {
+    "GET /api/bootenv/profiles": {profiles: [LEGACY, CUSTOM]},
+    "GET /api/bootenv/settings": {reset_queue: {in_flight: 1, gap_s: 1, wait_max_s: 300},
+                                  power_on_pending: {}, power_store_unreadable: "power-on.json is damaged"},
+    "GET /api/bootenv/mappings": MAPPINGS,
+    "PUT /api/bootenv/profiles/lab": function (b) { return [200, Object.assign({}, LEGACY, {warnings: []})]; },
+    "PUT /api/bootenv/profiles/cli": function (b) { return [200, Object.assign({}, CUSTOM, {warnings: []})]; },
+    "POST /api/bootenv/profiles": function (b) { return [201, Object.assign({}, b, {warnings: []})]; }};
+  for (var admin of [false, true]) {
+    CALLS.length = 0;   // (each run's own calls)
+    var sec = page(admin);
+    await settle();
+    var who = admin ? "admin" : "op", out = R[who] = {};
+    var profiles = sec.querySelector('[data-be="profiles"]'), queue = sec.querySelector('[data-be="settings"]');
+    out.rows = sec.querySelector('[data-be="profiles"]').querySelectorAll("tr").map(row);
+    out.queue = {buttons: texts(queue.querySelectorAll("button")),
+                 disabled: queue.querySelectorAll("input").map(function (i) { return i.disabled; }),
+                 text: queue.textContent};
+    byText(profiles.querySelectorAll("tr")[0], "button", admin ? "Edit" : "View").click();
+    await settle();
+    var ed = sec.querySelector('[data-be="editor"]');
+    var areas = ed.querySelectorAll("textarea");
+    out.editor = {hidden: ed.hidden, text: ed.textContent,
+                  passwords: ed.querySelectorAll("input").filter(function (i) { return i.type === "password"; }).length,
+                  fields: ed.querySelectorAll("input").length + areas.length + ed.querySelectorAll("select").length,
+                  disabled: ed.querySelectorAll("textarea").concat(ed.querySelectorAll("select")).every(function (c) { return c.disabled; }),
+                  buttons: texts(ed.querySelectorAll("button")),
+                  options: JSON.parse(areas[areas.length - 1].value)};
+    if (admin) {
+      byText(ed, "button", "Save").click();
+      await settle();
+      out.put = last("PUT", "/api/bootenv/profiles/lab")[2];
+      byText(profiles.querySelectorAll("tr")[1], "button", "Edit").click();
+      await settle();
+      byText(sec.querySelector('[data-be="editor"]'), "button", "Save").click();
+      await settle();
+      out.put_custom = last("PUT", "/api/bootenv/profiles/cli")[2];
+      sec.querySelector("[data-be-new]").click();
+      await settle();
+      ed = sec.querySelector('[data-be="editor"]');
+      out.new_text = ed.textContent;
+      ed.querySelectorAll("input")[0].value = "fresh";
+      byText(ed, "button", "Save").click();
+      await settle();
+      out.post = last("POST", "/api/bootenv/profiles")[2];
+    }
+    byText(profiles.querySelectorAll("tr")[0], "button", "Several boards…").click();
+    await settle();
+    var bulk = sec.querySelector('[data-be="bulk"]');
+    out.bulk = {hidden: bulk.hidden, title: bulk.querySelector("h3").textContent,
+                selects: bulk.querySelectorAll("select").map(function (s) { return s.value; }),
+                modes: bulk.querySelectorAll("select")[2].children.length,
+                boards: texts(bulk.querySelectorAll("label")).filter(function (t) { return /Board|Plain/.test(t); })};
+  }
+  // ---- the console's pane: snapshots, compare, jobs
+  ROUTES = {
+    "GET /api/mappings/m1/bootenv/default": {mapping: "m1", default: {profile: "lab", mode: "merge",
+      values: {ip: "10.0.0.5"}}, latest: null, diff: null, problem: "", dirty: null, power_on_pending: null},
+    "GET /api/bootenv/snapshots?mapping=m1": {snapshots: [
+      {id: "aaaaaaaaaaa1", taken: 1700000100, kind: "after", count: 30, identity: {"serial#": "S1"}},
+      {id: "aaaaaaaaaaa0", taken: 1700000000, kind: "pull", count: 29, identity: {}}]},
+    "GET /api/bootenv/snapshots?mapping=m2": {snapshots: [
+      {id: "bbbbbbbbbbb0", taken: 1700000050, kind: "pull", count: 28, identity: {}}]},
+    "GET /api/bootenv/snapshots?mapping=m4": {snapshots: [
+      {id: "ddddddddddd0", taken: 1700000070, kind: "pull", count: 27, identity: {}}]},
+    // (the admin's run: Board-1 without a default environment)
+    "GET /api/bootenv/mappings": function () {
+      var list = MAPPINGS.mappings.map(function (m) {
+        return m.id === "m1" && paneAdmin ? Object.assign({}, m, {default: null}) : m;
+      });
+      return {mappings: list.concat([{id: "m4", name: "Board-4", supported: true, default: null}])};
+    },
+    "GET /api/bootenv/profiles/lab": {name: "lab", options: {protected: ["eth*addr", "serial#"]}},
+    // (with the default: also protected variables, which the pane leaves out)
+    "POST /api/bootenv/diff": function (b) {
+      var diff = [{name: "ipaddr", change: "changed", a: "10.0.0.5", b: "10.0.0.6"}];
+      if (b.b["default"]) diff.push({name: "eth1addr", change: "changed", a: "x", b: "y"},
+                                    {name: "serial#", change: "removed", a: "S1", b: null});
+      return {a: "snapshot x", b: "y", diff: diff};
+    },
+    "POST /api/bootenv/profiles": [201, {name: "from-snap"}],
+    "GET /api/bootenv/jobs?mapping=m1": {jobs: [
+      {id: "j1", state: "running", title: "Read the board", started: 1700000200, mapping_name: "Board-1"},
+      {id: "j0", state: "done", title: "Apply lab", started: 1700000100, mapping_name: "Board-1", result: {detail: "ok"}}]},
+    "GET /api/bootenv/jobs": {jobs: [
+      {id: "j1", state: "running", title: "Read the board", started: 1700000200, mapping_name: "Board-1"},
+      {id: "j9", state: "failed", title: "Read the board", started: 1, mapping_name: "Old board"}]},
+    "POST /api/bootenv/jobs/j1/stop": {},
+    "GET /api/bootenv/jobs/j0?transcript=0": {id: "j0", state: "done", result: {detail: "ok",
+      bootenv: {op: "pull", vars: {a: "1"}}}}};
+  var paneAdmin = false;
+  for (var admin of [false, true]) {
+    CALLS.length = 0;   // (each run's own calls)
+    paneAdmin = admin;
+    var pane = console_(admin);
+    await settle();
+    var who = admin ? "admin" : "op", out = R["pane_" + who] = {};
+    out.hidden = pane.hidden;
+    out.buttons = texts(pane.querySelectorAll("button"));
+    out.info = pane.textContent;
+    byText(pane, "button", "Snapshots").click();
+    await settle();
+    var trs = pane.querySelectorAll("tr");
+    out.snap_rows = trs.length;
+    out.snap_buttons = row(trs[1]);
+    var form = pane.querySelectorAll("div").filter(function (d) { return d.className === "be-compare"; })[0];
+    var sel = form.querySelectorAll("select");   // this board's, with, its other, board, theirs
+    out.cmp = {a: sel[0].value, kinds: sel[1].children.map(function (o) { return o.value; }),
+               b: sel[2].value, boards: sel[3].children.map(function (o) { return o.value; }),
+               theirs: sel[4].children.map(function (o) { return o.value; }),
+               hidden: form.querySelectorAll("label").map(function (l) { return l.hidden; })};
+    byText(form, "button", "Show the differences").click();
+    await settle();
+    out.diff_this = last("POST", "/api/bootenv/diff")[2];
+    sel[1].value = "other";
+    sel[1].fire("change");
+    byText(form, "button", "Show the differences").click();
+    await settle();
+    out.diff_latest = last("POST", "/api/bootenv/diff")[2];
+    out.heads = texts(pane.querySelectorAll("th")).slice(-3);
+    sel[4].value = "bbbbbbbbbbb0";
+    byText(form, "button", "Show the differences").click();
+    await settle();
+    out.diff_theirs = last("POST", "/api/bootenv/diff")[2];
+    out.heads_theirs = texts(pane.querySelectorAll("th")).slice(-3);
+    // Board-2, Board-4, Board-2 again while the first answer is still on its way: only the
+    // last one fills the list
+    HELD = [];
+    ["m2", "m4", "m2"].forEach(function (id) { sel[3].value = id; sel[3].fire("change"); });
+    var held = HELD;
+    HELD = null;
+    held.forEach(function (go) { go(); });
+    await settle();
+    out.stale = {asked: held.length, theirs: sel[4].children.map(function (o) { return o.value; })};
+    if (out.cmp.kinds.indexOf("default") >= 0) {   // (a chosen snapshot with the default)
+      sel[0].value = "aaaaaaaaaaa0";
+      sel[1].value = "default";
+      sel[1].fire("change");
+      out.default_hidden = form.querySelectorAll("label").map(function (l) { return l.hidden; });
+      byText(form, "button", "Show the differences").click();
+      await settle();
+      out.default_profile = !!last("GET", "/api/bootenv/profiles/lab");
+      out.diff_default = last("POST", "/api/bootenv/diff")[2];
+      var tables = pane.querySelectorAll("table").filter(function (x) { return x.className === "grid be-diff"; });
+      var rows = tables[tables.length - 1].querySelectorAll("tr").slice(1);
+      out.default_rows = rows.map(function (tr) { return tr.children[0].textContent; });
+      out.heads_default = texts(pane.querySelectorAll("th")).slice(-3);
+    }
+    if (admin) {
+      byText(pane.querySelectorAll("tr")[1], "button", "Save as a profile…").click();
+      await settle();
+      out.save_as = last("POST", "/api/bootenv/profiles")[2];
+    }
+    byText(pane, "button", "Jobs").click();
+    await settle();
+    trs = pane.querySelectorAll("tr");
+    out.jobs = trs.map(function (tr) { return [tr.textContent, row(tr)]; });
+    out.transcript = pane.querySelectorAll("a").map(function (a) { return a.href; });
+    byText(trs[0], "button", "Stop").click();
+    await settle();
+    out.stopped = !!last("POST", "/api/bootenv/jobs/j1/stop");
+    byText(trs[1], "button", "Details").click();
+    await settle();
+    out.details = !!last("GET", "/api/bootenv/jobs/j0?transcript=0");
+    var scope = pane.querySelectorAll("select")[0];
+    scope.value = "all";
+    scope.fire("change");
+    await settle();
+    out.all = !!last("GET", "/api/bootenv/jobs") && pane.textContent.indexOf("Old board") >= 0;
+  }
+  // ---- (3.8.0) a console that can't type: what is stored; opened at once from the row
+  ROUTES["GET /api/mappings/m1/bootenv/default"] = {mapping: "m1", default: null, latest: null,
+    diff: null, problem: "", dirty: null, power_on_pending: {state: "pending", mapping_name: "Board-1",
+    error: "HTTP 500", tries: 2, token: "tk"}};
+  for (var admin of [false, true]) {
+    var body = make("body");
+    make("div", {"data-bootenv-i18n": TEXTS}, body);
+    make("button", {"data-bootenv-open": "", "data-mapping": "m1", "data-mapping-name": "Board-1",
+                    "data-admin": admin ? "1" : "0", "data-stored-only": "1",
+                    "data-bootenv-autoopen": ""}, body);
+    var pane = make("section", {id: "bootenv-pane", hidden: true}, body);
+    document.body = body;
+    document.settle();
+    await settle();
+    R["stored_" + (admin ? "admin" : "op")] = {hidden: pane.hidden,
+      buttons: texts(pane.querySelectorAll("button")), text: pane.textContent};
+  }
+
+  // ---- (3.8.0) the mapping form's Bootloader part
+  var OPTIONS = {prompt: "=> ", char_delay_ms: 0, line_delay_ms: 0, echo: true, line_max: 256,
+    max_args: 16, timeout_s: 10, autoboot: {regex: "stop autoboot", key: "space", timeout_s: 30},
+    reset: {method: "webhook", command: "reset", active: true, pulse_ms: 200, webhook_mode: "single",
+            webhook_method: "POST", webhook_body: "", off_method: "POST", off_body: "",
+            on_method: "POST", on_body: "", off_s: 5, settle_s: 0},
+    linux: {user: "root", shell_prompt: "", sudo: false, fw_printenv: "fw_printenv",
+            fw_setenv: "fw_setenv", tmp_dir: "/tmp"}};
+  var DATA = {mapping: "m9", problem: "", rev: "r1",
+    board: {type: "uboot", options: OPTIONS, custom: {set: "setenv {name} {value}", delete: "setenv {name}",
+            save: "saveenv", read: "printenv", read_regex: "^(?P<name>[^=]+)=(?P<value>.*)$",
+            factory: "", quote: "single", errors: []},
+            credentials: {stop_string: "", login_password: "", webhook_url: "********",
+                          webhook_off_url: "", webhook_on_url: "", webhook_header: "********"}},
+    "default": {profile: "lab", values: {ip: "10.0.0.5"}, mode: "merge",
+                expect: {"serial#": "S1", board: "som"}},
+    profiles: [{name: "lab", type: "uboot", params: [{name: "ip", kind: "ipv4"}], ram_addr: "${loadaddr}", problem: ""},
+               {name: "cli", type: "custom", params: [], ram_addr: "", problem: ""},
+               {name: "lab2", type: "uboot", params: [{name: "ip"}, {name: "pick", kind: "choice",
+                choices: ["a", "b"], "default": "a"}], ram_addr: "0x82000000", problem: ""},
+               {name: "broken", type: "uboot", params: [], ram_addr: "", problem: "bad"}],
+    choices: {reset: ["none", "command", "dtr", "rts", "webhook"], key: ["space", "enter", "ctrl-c", "text"],
+              webhook_mode: ["single", "two_step"], webhook_method: ["POST", "GET", "PUT"],
+              quote: ["none", "single", "double", "backslash"], mode: ["merge", "exact"]}};
+  // the form as _mapping_form.html renders it, shown (htmx settles it); `reshown`: the
+  // server's form after a refused save (data-dirty)
+  function mform(data, reshown) {
+    var body = make("body");
+    var panel = make("div", {id: "form-panel"}, body);
+    var form = make("form", reshown ? {"class": "mform", "data-dirty": "1"} : {"class": "mform"}, panel);
+    make("input", {name: "name"}, form).value = "Board-9";
+    make("input", {name: "serial_baudrate"}, form).value = "115200";
+    var box = make("fieldset", {"data-bootloader-form": "", "data-bootloader": JSON.stringify(data)}, form);
+    var sel = new El("select");
+    sel.setAttribute("data-be-type", "");
+    ["none", "uboot", "custom"].forEach(function (v) {
+      var o = new El("option"); o.value = v; o.selected = v === data.board.type; sel.appendChild(o);
+    });
+    box.appendChild(sel);
+    make("p", {"data-be-form-msg": "", hidden: true}, box);
+    make("div", {"data-be-form-body": ""}, box);
+    make("div", {"data-bootenv-i18n": TEXTS}, box);
+    document.body = body;
+    document.settle();
+    return {form: form, box: box, panel: panel};
+  }
+  function at(f, path) {
+    var x = f.box.querySelector('[data-be-path="' + path + '"]');
+    if (!x) throw new Error("no field " + path);
+    return x;
+  }
+  function put(f, path, value) {   // typed or picked
+    var x = at(f, path);
+    if (x.type === "checkbox") { x.checked = value; x.fire("change"); }
+    else { x.value = value; x.fire(x.tagName === "SELECT" ? "change" : "input"); }
+  }
+  function touch(f) {   // a field of the mapping itself changed
+    f.form.querySelector('input[name="serial_baudrate"]').value = "57600";
+  }
+  // the mapping's form sent (by `by`, a button): its answer, then the swap — or "skipped"
+  // when the script sent only the Bootloader part
+  function submit(f, status, id, by) {
+    document.fire("submit", null, {submitter: by || null});
+    var detail = {elt: f.form};
+    if (document.fire("htmx:beforeRequest", detail).defaultPrevented) return "skipped";
+    detail.xhr = {status: status, getResponseHeader: function (h) { return h === "X-Mapping-Id" ? id : null; }};
+    document.fire("htmx:beforeSwap", detail);
+    if (status < 300) f.panel.removeChild(f.form);
+    return "sent";
+  }
+  function errorsAt(f, path) {   // the reasons shown at a field
+    return at(f, path).parentNode.querySelectorAll("span").filter(function (x) {
+      return x.getAttribute("data-be-err") !== null;
+    }).map(function (x) { return x.textContent; });
+  }
+  function ours() {   // the board and default calls of this run
+    return CALLS.filter(function (c) { return /bootloader|bootenv\/default/.test(c[1]); });
+  }
+  function shownIn(f) {   // the fields shown (not hidden themselves or by a parent in the part)
+    return f.box.querySelectorAll("[data-be-path]").filter(function (x) {
+      for (var n = x; n && n !== f.box; n = n.parentNode) if (n.hidden) return false;
+      return true;
+    }).map(function (x) { return x.getAttribute("data-be-path"); });
+  }
+  var BOARD_OK = function (b) { return [200, {board: b}]; }, DEF_OK = function (b) { return [200, {default: b}]; };
+  ROUTES = {"PUT /api/mappings/m9/bootloader": BOARD_OK, "PUT /api/mappings/m9/bootenv/default": DEF_OK,
+            "DELETE /api/mappings/m9/bootenv/default": [200, {default: null}],
+            "PUT /api/mappings/new1/bootloader": BOARD_OK};
+  var Fm = R.form = {};
+  CALLS.length = 0;
+  var f = mform(DATA);
+  Fm.secrets = f.box.querySelectorAll("[data-be-secret]").map(function (l) { return [l.getAttribute("data-be-secret"), l.textContent]; });
+  Fm.secret_values = f.box.querySelectorAll("input").filter(function (i) { return /credentials/.test(i.getAttribute("data-be-path") || ""); })
+    .map(function (i) { return [i.value, i.attrs.placeholder || ""]; });
+  Fm.clear_boxes = f.box.querySelectorAll("[data-be-clear]").map(function (x) { return x.getAttribute("data-be-clear"); });
+  Fm.profiles = at(f, "default.profile").children.map(function (o) { return o.value; });
+  Fm.ram = at(f, "default.ram_addr").attrs.placeholder;
+  Fm.shown = shownIn(f);
+  Fm.body_hidden = f.box.querySelector("[data-be-form-body]").hidden;
+  Fm.clean = f.form.getAttribute("data-dirty");
+  submit(f, 200, "m9");   // nothing changed: nothing more is sent
+  await settle();
+  Fm.unchanged = ours();
+  // the board: a prompt, the autoboot stopped by a text (its secret typed), the header removed
+  f = mform(DATA);
+  put(f, "board.options.prompt", "U-Boot> ");
+  put(f, "board.options.autoboot.key", "text");
+  Fm.shown_stop = shownIn(f).indexOf("board.credentials.stop_string") >= 0;
+  put(f, "board.credentials.stop_string", "st0p");
+  var clr = f.box.querySelector('[data-be-clear="webhook_header"]'); clr.checked = true; clr.fire("change");
+  put(f, "board.options.char_delay_ms", "5");
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.board_only = ours();
+  Fm.notes_ok = NOTES.slice(); Fm.trig = TRIG.slice();
+  // the default environment only: a value, ethaddr; another profile and its values
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "default.values.ip", "10.0.0.7");
+  put(f, "default.expect.ethaddr", "02:00:00:00:00:09");
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.default_only = ours();
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "default.profile", "lab2");
+  Fm.ram2 = at(f, "default.ram_addr").attrs.placeholder;
+  Fm.params2 = f.box.querySelectorAll("[data-be-path]").map(function (x) { return x.getAttribute("data-be-path"); })
+    .filter(function (p) { return p.indexOf("default.values.") === 0; });
+  put(f, "default.values.pick", "b");
+  put(f, "default.mode", "exact");
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.default_other = ours();
+  // the board refused (its path: a field), then the default: the form again, the reason there
+  CALLS.length = 0; NOTES.length = 0; AJAX.length = 0;
+  ROUTES["PUT /api/mappings/m9/bootloader"] = [400, {error: "validation", path: "board.credentials.webhook_off_url",
+    message: "is needed for this webhook reset", detail: "board.credentials.webhook_off_url: is needed for this webhook reset"}];
+  f = mform(DATA);
+  put(f, "board.options.reset.webhook_mode", "two_step");
+  Fm.shown_two = shownIn(f).filter(function (p) { return /reset|credentials\.webhook/.test(p); });
+  put(f, "default.values.ip", "10.0.0.8");
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.refused = {calls: ours(), notes: NOTES.slice(), ajax: AJAX.slice()};
+  f = mform(DATA);   // (the form again: the board as stored)
+  var bad = at(f, "board.credentials.webhook_off_url");
+  Fm.again = {mode: at(f, "board.options.reset.webhook_mode").value, ip: at(f, "default.values.ip").value,
+              invalid: bad.attrs["aria-invalid"], at: bad.parentNode.querySelectorAll("span")
+                .filter(function (x) { return x.getAttribute("data-be-err") !== null; }).map(function (x) { return x.textContent; }),
+              msg: [f.box.querySelector("[data-be-form-msg]").hidden, f.box.querySelector("[data-be-form-msg]").textContent],
+              dirty: f.form.getAttribute("data-dirty")};
+  ROUTES["PUT /api/mappings/m9/bootloader"] = BOARD_OK;
+  ROUTES["PUT /api/mappings/m9/bootenv/default"] = [400, {error: "validation", path: "values.ip",
+    message: "must be an IPv4 address", detail: "values.ip: must be an IPv4 address"}];
+  CALLS.length = 0; AJAX.length = 0;
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.default_refused = {calls: ours().map(function (c) { return c[0] + " " + c[1]; }), ajax: AJAX.length};
+  f = mform(DATA);
+  Fm.default_again = {at: at(f, "default.values.ip").parentNode.querySelectorAll("span")
+    .filter(function (x) { return x.getAttribute("data-be-err") !== null; }).map(function (x) { return x.textContent; }),
+    ip: at(f, "default.values.ip").value};
+  ROUTES["PUT /api/mappings/m9/bootenv/default"] = DEF_OK;
+  // no default environment any more: DELETE; type none: the board only (its settings kept)
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "default.profile", "");
+  Fm.shown_nodefault = shownIn(f).filter(function (p) { return p.indexOf("default.") === 0; });
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.deleted = ours();
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.type", "none");
+  Fm.none_hidden = f.box.querySelector("[data-be-form-body]").hidden;
+  put(f, "default.values.ip", "10.0.0.9");   // (hidden: kept as stored)
+  touch(f);
+  submit(f, 200, "m9");
+  await settle();
+  Fm.none = ours();
+  // another type: its profiles, the commands of the other bootloader
+  f = mform(DATA);
+  put(f, "board.type", "custom");
+  Fm.custom = {profiles: at(f, "default.profile").children.map(function (o) { return o.value; }),
+               shown: shownIn(f).filter(function (p) { return p.indexOf("board.custom.") === 0; }).length};
+  // refused as a whole (400: the mapping was not saved): what was typed is shown again
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.options.prompt", "=>> ");
+  touch(f);
+  submit(f, 400, null);
+  f = mform(DATA);
+  Fm.reshown = {prompt: at(f, "board.options.prompt").value, msg: f.box.querySelector("[data-be-form-msg]").hidden,
+                calls: ours().length, dirty: f.form.getAttribute("data-dirty")};
+  // a new mapping: saved under the id its save names
+  CALLS.length = 0;
+  var fresh = JSON.parse(JSON.stringify(DATA));
+  fresh.mapping = ""; fresh.rev = ""; fresh["default"] = null; fresh.board.type = "none";
+  fresh.board.credentials = {stop_string: "", login_password: "", webhook_url: "", webhook_off_url: "",
+                             webhook_on_url: "", webhook_header: ""};
+  fresh.board.options.reset.method = "none";
+  f = mform(fresh);
+  Fm.fresh_hidden = f.box.querySelector("[data-be-form-body]").hidden;
+  put(f, "board.type", "uboot");
+  put(f, "board.options.reset.method", "dtr");
+  Fm.shown_dtr = shownIn(f).filter(function (p) { return /reset/.test(p); });
+  submit(f, 200, "new1");
+  await settle();
+  Fm.fresh = ours();
+
+  // ---- only the Bootloader part changed (the mapping's fields as shown): the mapping is
+  // not sent (its save would apply it again), the part alone is saved, the form closes
+  ROUTES["PUT /api/mappings/m9/bootloader"] = BOARD_OK;
+  CALLS.length = 0; NOTES.length = 0; AJAX.length = 0; TRIG.length = 0;
+  f = mform(DATA);
+  put(f, "board.options.prompt", "U-Boot> ");
+  var only = Fm.only = {sent: submit(f, 200, "m9")};
+  await settle();
+  only.calls = ours(); only.closed = !f.panel.firstChild; only.notes = NOTES.slice();
+  only.ajax = AJAX.length; only.trig = TRIG.slice(); only.dirty = f.form.getAttribute("data-dirty");
+  // ... but "Apply and save as default", a changed mapping field, a form the server showed
+  // again and a new mapping send the mapping
+  var asDefault = new El("button");
+  asDefault.setAttribute("name", "save_default");
+  Fm.sent = [];
+  [[false, asDefault, DATA], [true, null, DATA], ["reshown", null, DATA],
+   [false, null, Object.assign({}, DATA, {mapping: ""})]].forEach(function (c) {
+    f = mform(c[2], c[0] === "reshown");
+    put(f, "board.options.prompt", "U-Boot> ");
+    if (c[0] === true) touch(f);
+    Fm.sent.push(submit(f, 400, null, c[1]));
+  });
+  await settle();
+  // refused: said, and the reason at its field, the form open; changed meanwhile: its
+  // revision is taken, so saving again replaces that change
+  CALLS.length = 0; NOTES.length = 0; AJAX.length = 0;
+  ROUTES["PUT /api/mappings/m9/bootloader"] = [400, {error: "validation", path: "board.options.prompt",
+    message: "is longer than 64 characters", detail: "board.options.prompt: is longer than 64 characters"}];
+  f = mform(DATA);
+  put(f, "board.options.prompt", "x");
+  var inPlace = Fm.in_place = {sent: submit(f, 200, "m9")};
+  await settle();
+  inPlace.open = f.panel.contains(f.form); inPlace.ajax = AJAX.length; inPlace.notes = NOTES.slice();
+  inPlace.at = errorsAt(f, "board.options.prompt");
+  ROUTES["PUT /api/mappings/m9/bootloader"] = [409, {error: "changed", rev: "r2",
+    detail: "The bootloader settings of this mapping were changed meanwhile"}];
+  submit(f, 200, "m9");
+  await settle();
+  inPlace.changed = [f.panel.contains(f.form), errorsAt(f, "board.options.prompt")];
+  ROUTES["PUT /api/mappings/m9/bootloader"] = BOARD_OK;
+  CALLS.length = 0;
+  submit(f, 200, "m9");
+  await settle();
+  inPlace.again = {calls: ours().map(function (c) { return [c[0], c[1], c[2].rev]; }),
+                   closed: !f.panel.firstChild, errors: f.box.querySelectorAll("[data-be-err]").length};
+  // another type: a default environment of the other type goes (DELETE) unless a profile
+  // of the new type is chosen; back to its type, it is the default again
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.type", "custom");
+  var note = function () { var n = f.box.querySelector("[data-be-default-note]"); return n.hidden ? "" : n.textContent; };
+  var retype = Fm.retype = {profile: at(f, "default.profile").value, note: note(),
+    offered: at(f, "default.profile").children.map(function (o) { return o.value; })};
+  submit(f, 200, "m9");
+  await settle();
+  retype.calls = ours().map(function (c) { return c[0] + " " + c[1]; });
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.type", "custom");
+  put(f, "board.type", "uboot");
+  Fm.retype_back = {profile: at(f, "default.profile").value, note: note()};
+  submit(f, 200, "m9");
+  await settle();
+  Fm.retype_back.calls = ours().length;
+  // profiles that can't be used: listed, not offered (said why); one whose parameters
+  // are no list shows none; a default stored for the other type is said
+  var odd = JSON.parse(JSON.stringify(DATA));
+  odd.profiles.push({name: "weird", type: "uboot", params: "x", ram_addr: "", problem: ""},
+                    {name: "bad2", type: "custom", params: [{name: 3}], ram_addr: "", problem: "unknown fields: x"});
+  f = mform(odd);
+  Fm.listed = at(f, "default.profile").children.map(function (o) { return [o.value, !!o.disabled, o.textContent]; });
+  put(f, "default.profile", "weird");
+  Fm.weird = shownIn(f).filter(function (p) { return p.indexOf("default.values.") === 0; });
+  odd.board.type = "custom";
+  f = mform(odd);
+  Fm.mismatch = {listed: at(f, "default.profile").children.map(function (o) { return o.textContent; }),
+                 note: note()};
+
+  console.log(JSON.stringify(R));
+})().catch(function (e) { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+
+def test_bootenv_dom():
+    """(3.8.0) static/bootenv.js on a stand-in for the browser's DOM, run with node where it
+    is: the mapping form's Bootloader part (no secret's value in it, whether one is set and
+    a way to remove it; the fields of the type, profile, autoboot stop and reset chosen;
+    after the mapping's save, only what changed — the board with PUT .../bootloader first,
+    with the revision the form was opened at, then the default environment with PUT or
+    DELETE —, under a new mapping's id; a refusal said, the form again with what was typed
+    and the reason at its field; a form the server showed again keeps what was typed; only
+    the Bootloader part changed: the mapping is not sent, the part is saved, a refusal shown
+    in place, a 409's revision taken; another bootloader type drops a default of the other
+    type unless one of its own is chosen; profiles that can't be used are listed, not
+    offered); a console that can't type (opened at once,
+    its stored data only); Settings → Bootloader profiles for an operator (read only: view, apply to several
+    boards; the reset queue disabled) and an admin (edit, delete, save; the queue's save and
+    the power alarm's acknowledgement); the profile editor shows no board settings (prompt,
+    pacing, autoboot, reset, Linux login, a custom dialect, secrets), only a 3.7 profile's
+    note, and sends a 3.7 profile's board settings back unchanged; the console's pane lists
+    the board's snapshots (an admin saves one as a profile or deletes it), compares one with
+    another of the board's, another board's latest or chosen one (never a board of type
+    none; only the last answer fills a board's list) or the default environment (only
+    where the mapping has one; in merge mode, without the protected variables), and lists
+    the board's or every board's jobs (details, transcript, stop). Each run checks only the
+    calls it made."""
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: node not found: the bootloader pages' DOM cases not run")
+        return
+    env = make_templates().env
+    out = env.get_template("_console.html").render(mid="a", mapping_name="a", interactive=True,
+                                                   commands=True, cmd_admin=True, cmd_account=True,
+                                                   bootloader=True)
+    texts = html.unescape(re.search(r'data-bootenv-i18n="([^"]*)"', out).group(1))
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
+               encoding="utf-8").read()
+    script = BOOTENV_DOM_JS.replace("//@TEXTS@", json.dumps(texts)).replace("//@SOURCE@", src)
+    with tempfile.TemporaryDirectory() as tmp:   # (a file: a command line is too short)
+        path = os.path.join(tmp, "bootenv_dom.js")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        run = subprocess.run([node, path], capture_output=True, text=True, timeout=120,
+                             encoding="utf-8")
+    assert run.returncode == 0, run.stderr[-3000:]
+    got = json.loads(run.stdout)
+    own = {"method", "ram_addr", "protected", "volatile", "save", "reboot_verify"}
+    board_words = ("Secrets", "webhook", "Autoboot stop", "Linux login", "Templates of a custom")
+    for who in ("op", "admin"):
+        r, admin = got[who], who == "admin"
+        acts = ["Edit", "Several boards…", "Delete"] if admin else ["View", "Several boards…"]
+        assert r["rows"] == [acts, acts], r["rows"]
+        assert all(d is not admin for d in r["queue"]["disabled"]) and "ALARM" in r["queue"]["text"]
+        assert ("Save" in r["queue"]["buttons"]) is admin, r["queue"]
+        ed = r["editor"]
+        assert not ed["hidden"] and ed["passwords"] == 0 and ed["fields"] == 6, ed
+        assert "connection settings from 3.7" in ed["text"], ed["text"]
+        assert not any(w in ed["text"] for w in board_words), ed["text"]
+        assert set(ed["options"]) == own, ed["options"]
+        assert ed["disabled"] is not admin and ed["buttons"] == (["Save", "Close"] if admin else ["Close"])
+        bulk = r["bulk"]
+        assert not bulk["hidden"] and bulk["title"] == "Apply to several boards: lab", bulk
+        assert bulk["selects"] == ["profile", "lab", "merge"] and bulk["modes"] == (3 if admin else 1)
+        assert [b.strip() for b in bulk["boards"]] == ["Board-1 (lab)", "Board-2"], bulk   # (no type none)
+    r = got["admin"]
+    put = r["put"]   # (no secret, no template: a 3.7 profile's board settings go back as they are)
+    assert set(put) == {"type", "description", "vars", "params", "options"}, put
+    assert put["options"]["reset"] == {"method": "webhook", "webhook_mode": "single"}
+    assert put["options"]["prompt"] == "=> " and put["options"]["method"] == "B", put["options"]
+    assert r["put_custom"]["custom"] == {"set": "set {name} {value}"}, r["put_custom"]
+    assert "connection settings from 3.7" not in r["new_text"]
+    assert r["post"] == {"name": "fresh", "type": "uboot", "description": "", "vars": {},
+                         "params": [], "options": {}}, r["post"]
+    for who in ("op", "admin"):
+        r, admin = got["pane_" + who], who == "admin"
+        assert not r["hidden"] and {"Snapshots", "Jobs", "Several boards…"} <= set(r["buttons"])
+        assert '{"ip":"10.0.0.5"}' in r["info"], r["info"]   # (the default's values)
+        assert r["snap_rows"] == 3, r
+        assert r["snap_buttons"] == (["View", "Save as a profile…", "Delete"] if admin else ["View"])
+        # (a default environment only where the mapping has one: the operator's run)
+        kinds = ["this", "other"] + ([] if admin else ["default"])
+        assert r["cmp"] == {"a": "aaaaaaaaaaa1", "kinds": kinds, "b": "aaaaaaaaaaa0",
+                            "boards": ["m2", "m4"], "theirs": ["", "bbbbbbbbbbb0"],
+                            "hidden": [False, False, False, True, True]}, r["cmp"]
+        mine = {"snapshot": "aaaaaaaaaaa1"}
+        assert r["diff_this"] == {"a": mine, "b": {"snapshot": "aaaaaaaaaaa0"}}, r["diff_this"]
+        assert r["diff_latest"] == {"a": mine, "b": {"latest": "m2"}}, r["diff_latest"]
+        assert r["heads"][1].startswith("Board-1 · ") and r["heads"][1].endswith(" · after")
+        assert r["heads"][2] == "Board-2 · its latest snapshot", r["heads"]
+        assert r["diff_theirs"] == {"a": mine, "b": {"snapshot": "bbbbbbbbbbb0"}}
+        assert r["heads_theirs"][2].startswith("Board-2 · ") and r["heads_theirs"][2].endswith(" · read")
+        assert r["stale"] == {"asked": 3, "theirs": ["", "bbbbbbbbbbb0"]}, r["stale"]   # (once)
+        if not admin:
+            assert r["default_hidden"] == [False, False, True, True, True], r["default_hidden"]
+            assert r["default_profile"], "the profile's protected variables were read"
+            assert r["diff_default"] == {"a": {"snapshot": "aaaaaaaaaaa0"}, "b": {"default": "m1"},
+                                         "only_b": True}, r["diff_default"]
+            assert r["default_rows"] == ["ipaddr (changed)"], r["default_rows"]   # (protected out)
+            assert r["heads_default"][1].endswith(" · read"), r["heads_default"]
+            assert r["heads_default"][2] == "Default environment “lab”", r["heads_default"]
+        else:
+            assert "diff_default" not in r
+        if admin:
+            assert r["save_as"] == {"name": "from-snap", "from_snapshot": "aaaaaaaaaaa1"}
+        assert [b for _t, b in r["jobs"]] == [["Details", "Stop"], ["Details"]], r["jobs"]
+        assert r["transcript"][1:] == ["/api/bootenv/jobs/j1/transcript",
+                                       "/api/bootenv/jobs/j0/transcript"], r["transcript"]
+        assert r["stopped"] and r["details"] and r["all"], r
+    # (3.8.0) a console that can't type: opened at once (the row's button), what is stored
+    # only — no job, not even an admin's power-on request sent again from here
+    for who in ("op", "admin"):
+        r = got["stored_" + who]
+        assert not r["hidden"], r
+        assert r["buttons"] == ["Close", "Compare with the default", "Snapshots", "Jobs"], r
+        assert "can’t type to the device" in r["text"] and "power-on request" in r["text"], r
+    # (3.8.0) the mapping form's Bootloader part
+    f = got["form"]
+    # secrets: never a value in the page, whether one is set, a way to remove a set one
+    assert f["secret_values"] == [["", ""], ["", "•••••• (unchanged)"], ["", ""], ["", ""],
+                                  ["", "•••••• (unchanged)"], ["", ""]], f["secret_values"]
+    assert dict(f["secrets"])["webhook_url"] == "Reset webhook URL set", f["secrets"]
+    assert dict(f["secrets"])["stop_string"].endswith(" not set"), f["secrets"]
+    assert f["clear_boxes"] == ["webhook_url", "webhook_header"], f["clear_boxes"]
+    # the profiles of the board's type that can be used (and the one assigned); the fields
+    # shown for a single webhook reset, the stop string only for a stop by text
+    assert f["profiles"] == ["", "lab", "lab2", "broken"] and not f["body_hidden"], f
+    assert (f["ram"], f["ram2"]) == ("${loadaddr}", "0x82000000"), (f["ram"], f["ram2"])
+    assert f["clean"] is None, "a form nobody touched is no unsaved one"
+    shown = f["shown"]
+    for path in ("board.type", "default.profile", "default.values.ip", "default.expect.serial#",
+                 "board.options.prompt", "board.options.autoboot.key",
+                 "board.credentials.webhook_url", "board.credentials.webhook_header",
+                 "board.options.linux.user", "board.options.max_args"):
+        assert path in shown, path
+    for path in ("board.credentials.stop_string", "board.options.reset.command",
+                 "board.options.reset.pulse_ms", "board.credentials.webhook_off_url",
+                 "board.custom.set"):
+        assert path not in shown, path
+    assert f["shown_stop"] and f["shown_dtr"] == [
+        "board.options.reset.method", "board.options.reset.pulse_ms",
+        "board.options.reset.active", "board.options.reset.settle_s"], f["shown_dtr"]
+    assert "board.credentials.webhook_off_url" in f["shown_two"] \
+        and "board.credentials.webhook_url" not in f["shown_two"], f["shown_two"]
+    assert f["shown_nodefault"] == ["default.profile"], f["shown_nodefault"]
+    assert f["custom"] == {"profiles": ["", "cli", "broken"], "shown": 8}, f["custom"]
+    # saved after the mapping: only what changed; the board first, then the default
+    assert f["unchanged"] == [], f["unchanged"]
+    (method, url, body), = f["board_only"]
+    assert (method, url) == ("PUT", "/api/mappings/m9/bootloader"), f["board_only"]
+    assert body["options"]["prompt"] == "U-Boot> " and body["options"]["char_delay_ms"] == 5
+    assert body["options"]["autoboot"]["key"] == "text" and body["type"] == "uboot"
+    assert body["rev"] == "r1", body   # (the revision the form was opened at)
+    assert body["credentials"] == {"stop_string": "st0p", "login_password": "********",
+                                   "webhook_url": "********", "webhook_off_url": "********",
+                                   "webhook_on_url": "********", "webhook_header": ""}, body
+    assert f["notes_ok"] == [["ok", "Bootloader settings of “Board-9” saved."]]
+    assert f["trig"] == ["refreshMappings"], f["trig"]
+    assert f["default_only"] == [["PUT", "/api/mappings/m9/bootenv/default", {
+        "profile": "lab", "mode": "merge", "values": {"ip": "10.0.0.7"},
+        "expect": {"board": "som", "ethaddr": "02:00:00:00:00:09", "serial#": "S1"}}]]
+    assert f["params2"] == ["default.values.ip", "default.values.pick"], f["params2"]
+    assert f["default_other"] == [["PUT", "/api/mappings/m9/bootenv/default", {
+        "profile": "lab2", "mode": "exact", "values": {"ip": "10.0.0.5", "pick": "b"},
+        "expect": {"board": "som", "serial#": "S1"}}]], f["default_other"]
+    assert f["deleted"] == [["DELETE", "/api/mappings/m9/bootenv/default", None]], f["deleted"]
+    # type none: the board's settings kept with it, the default environment left alone
+    assert f["none_hidden"] and [c[:2] for c in f["none"]] == [
+        ["PUT", "/api/mappings/m9/bootloader"]] and f["none"][0][2]["type"] == "none", f["none"]
+    assert f["none"][0][2]["options"]["reset"]["method"] == "webhook"
+    # a new mapping: under the id its save named
+    assert f["fresh_hidden"] and [c[:2] for c in f["fresh"]] == [
+        ["PUT", "/api/mappings/new1/bootloader"]], f["fresh"]
+    assert f["fresh"][0][2]["options"]["reset"]["method"] == "dtr"
+    assert "rev" not in f["fresh"][0][2], f["fresh"]
+    # refused: said, the form again (the board refused: no default sent), the reason at its
+    # field, what was typed kept; then the default refused after the board was saved
+    ref = f["refused"]
+    assert [c[:2] for c in ref["calls"]] == [["PUT", "/api/mappings/m9/bootloader"]], ref["calls"]
+    assert ref["notes"] == [["warn", "“Board-9” was applied, but its bootloader settings were not "
+                             "saved: board.credentials.webhook_off_url: is needed for this "
+                             "webhook reset"]], ref["notes"]
+    assert ref["ajax"] == [["GET", "/api/mappings/m9/form", "#form-panel"]], ref["ajax"]
+    assert f["again"] == {"mode": "two_step", "ip": "10.0.0.8", "invalid": "true",
+                          "at": ["is needed for this webhook reset"],
+                          "msg": [False, "Not saved: credentials.webhook_off_url: is needed for "
+                                         "this webhook reset"], "dirty": "1"}, f["again"]
+    assert f["default_refused"] == {"calls": ["PUT /api/mappings/m9/bootloader",
+                                              "PUT /api/mappings/m9/bootenv/default"],
+                                    "ajax": 1}, f["default_refused"]
+    assert f["default_again"] == {"at": ["must be an IPv4 address"], "ip": "10.0.0.8"}
+    # the mapping refused (400, the form shown again): nothing sent, what was typed kept
+    assert f["reshown"] == {"prompt": "=>> ", "msg": True, "calls": 0, "dirty": "1"}, f["reshown"]
+    # only the Bootloader part changed: the mapping is not sent (no restart), the part is
+    # saved, the form closes; "Apply and save as default", a changed field of the mapping,
+    # a form the server showed again and a new mapping send the mapping
+    only = f["only"]
+    assert only["sent"] == "skipped" and [c[:2] for c in only["calls"]] == [
+        ["PUT", "/api/mappings/m9/bootloader"]], only
+    assert only["calls"][0][2]["options"]["prompt"] == "U-Boot> " and only["calls"][0][2]["rev"] == "r1"
+    assert only["closed"] and only["dirty"] is None and only["ajax"] == 0, only
+    assert only["notes"] == [["ok", "Bootloader settings of “Board-9” saved."]], only["notes"]
+    assert only["trig"] == ["refreshMappings"], only["trig"]
+    assert f["sent"] == ["sent"] * 4, f["sent"]
+    # ... refused: in place, the reason at its field; changed meanwhile (409): the current
+    # revision is taken, and saving again sends it
+    ip = f["in_place"]
+    assert ip["sent"] == "skipped" and ip["open"] and ip["ajax"] == 0, ip
+    assert ip["notes"] == [["warn", "The bootloader settings of “Board-9” were not saved: "
+                            "board.options.prompt: is longer than 64 characters"]], ip["notes"]
+    assert ip["at"] == ["is longer than 64 characters"] and ip["changed"] == [True, []], ip
+    assert ip["again"] == {"calls": [["PUT", "/api/mappings/m9/bootloader", "r2"]],
+                           "closed": True, "errors": 0}, ip["again"]
+    # another type: the default of the other type is not offered, goes (DELETE) when
+    # saved unless one of this type is chosen, and comes back with its type
+    rt = f["retype"]
+    assert rt["profile"] == "" and rt["offered"] == ["", "cli", "broken"], rt
+    assert rt["note"].startswith("The default environment “lab” is a profile for the other"), rt
+    assert rt["calls"] == ["PUT /api/mappings/m9/bootloader",
+                           "DELETE /api/mappings/m9/bootenv/default"], rt["calls"]
+    assert f["retype_back"] == {"profile": "lab", "note": "", "calls": 0}, f["retype_back"]
+    # profiles that can't be used: listed, not offered, with why; parameters that are no
+    # list: none shown; a default stored for the other type: said
+    assert f["listed"] == [["", False, "none"], ["lab", False, "lab"], ["lab2", False, "lab2"],
+                           ["broken", True, "broken (can’t be used: bad)"],
+                           ["weird", False, "weird"],
+                           ["bad2", True, "bad2 (can’t be used: unknown fields: x)"]], f["listed"]
+    assert f["weird"] == [], f["weird"]
+    assert f["mismatch"]["listed"][1] == "lab (can’t be used: a profile for the other bootloader type)"
+    assert f["mismatch"]["note"].startswith("The default environment “lab” can’t be used"), f["mismatch"]
+    print("bootloader pages on a DOM stand-in: Settings → Bootloader profiles by role, the "
+          "editor without the board's settings, a 3.7 profile kept, the pane's snapshots, "
+          "comparisons and jobs; a console's stored data only; the mapping form's Bootloader "
+          "part (secrets never shown, what changed saved after the mapping, board first, "
+          "refusals at their field, what was typed kept; the part alone when only it "
+          "changed; the revision; another type's default; profiles that can't be used)  OK")
 
 
 def main():
@@ -1679,6 +2773,7 @@ def main():
     test_actions_hold_a_second_click()
     test_polled_controls_keep_their_ids()
     test_panel_openers_scroll_it_into_view()
+    test_history_panel_tabs()
     test_keyboard_and_screen_readers()
     test_console_says_why()
     test_unsaved_form_is_guarded()
@@ -1696,6 +2791,7 @@ def main():
     test_can_js_inserts_no_server_html()
     test_console_commands_panel()
     test_bootenv_pane()
+    test_bootenv_dom()
     print("\nPASS: UI markup contract")
 
 

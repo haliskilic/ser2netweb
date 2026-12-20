@@ -430,7 +430,7 @@ def _all(srv: Server) -> None:
 
     # ---------------------------------------------------------------- info, health, metrics
     st, info = viewer.get("/api/v1/info")
-    assert "can" in info["features"] and info["api"] == "1.10.0", info
+    assert "can" in info["features"] and info["api"] == "1.11.0", info
     st, health = Api(base).get("/api/v1/health")
     assert health == {"status": "ok", "mappings": 0, "can_buses": 4}, health
     st, metrics = viewer.get("/api/v1/metrics")

@@ -94,6 +94,8 @@ def test_request_log_modes():
     cases = [  # (method, path, status): logged by all, changes, off
         ("GET", "/settings", 200, (True, False, False)),
         ("GET", "/api/status", 200, (False, False, False)),     # an automatic refresh
+        ("GET", "/api/mappings/x/log", 200, (False, False, False)),   # a log's, every 5 s
+        ("GET", "/api/can/buses/x/log", 200, (False, False, False)),  # a CAN bus's log (3.8.0)
         ("GET", "/static/app.css", 200, (False, False, False)),
         ("POST", "/settings/access", 200, (True, True, False)),
         ("POST", "/api/mappings/x/start", 303, (True, True, False)),

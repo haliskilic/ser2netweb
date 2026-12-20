@@ -121,11 +121,11 @@ table.ports { min-width: 40rem; }
 /* a preview row's warnings: a full-width line under it */
 table.grid tr.has-notes td { border-bottom: 0; }
 table.grid tr.notes-row td { padding-top: 0; }
-/* row buttons come in two groups (run controls | log, monitor, copy, delete): one
+/* row buttons come in two groups (run controls | console, history, copy, delete): one
    line when the row has room, otherwise group under group — never a lone button */
 .row-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
 .btn-group { display: flex; gap: 5px; }
-/* header button groups (log / console / form) */
+/* header button groups (history / console / form) */
 .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px; margin-left: auto; }
 
 /* state badges */
@@ -291,8 +291,11 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .cmds-maps { display: flex; flex-wrap: wrap; margin-bottom: 8px; }
 .cmds-json { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
 .cmds-bulk input { margin-top: 0; }
-/* the bootloader environment (static/bootenv.js): the console's pane, the Bootloader page */
+/* the bootloader environment (static/bootenv.js): the console's pane, Settings → Bootloader
+   profiles */
 .bootenv-pane .cmds-head { margin-bottom: 8px; }
+/* (its title names the mapping: a long name without spaces wraps on a phone) */
+.bootenv-pane .cmds-head h4 { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .be-info p, .be-result p { margin: 4px 0; overflow-wrap: anywhere; }
 .be-diff td { overflow-wrap: anywhere; max-width: 28rem; }
 .be-diff .be-added td:first-child { color: var(--ok); }
@@ -305,6 +308,8 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .be-params label { flex: 1 1 12rem; min-width: 0; }
 .be-acts { white-space: normal; }
 .be-acts .btn { margin: 0 4px 4px 0; }
+.be-acts a { margin: 0 6px 4px 0; }
+.be-compare { margin-top: 10px; }
 .be-section { margin-top: 14px; min-width: 0; }
 .be-section h3 { margin: 0 0 6px; }
 .be-editor { background: var(--panel2); border: 1px solid var(--border); border-radius: 9px;
@@ -313,8 +318,21 @@ legend { color: var(--muted); font-size: 11px; text-transform: uppercase; letter
 .be-editor textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
                       font-size: 12px; }
 .be-warn { margin: 4px 0; padding-left: 1.4em; }
-.bootenv-pane .warn, #bootenv-page .warn { color: var(--warn); }
-.bootenv-pane .err, #bootenv-page .err { color: var(--err); }
+.bootenv-pane .warn, [data-bootenv-settings] .warn { color: var(--warn); }
+.bootenv-pane .err, [data-bootenv-settings] .err { color: var(--err); }
+/* (3.8.0) the mapping form's Bootloader part: its groups, a refusal at its field; a row's
+   bootloader line (its type, its status against the default environment) */
+.be-form .be-group { margin: 2px 0 8px; min-width: 0; }
+.be-form .be-group-title { margin: 6px 0 8px; font-weight: 600; font-size: 12.5px; color: var(--text);
+                           overflow-wrap: anywhere; }
+.be-form .be-group-title .muted { font-weight: 400; }
+.be-form details.be-group > summary { margin-bottom: 8px; font-size: 12.5px; color: var(--text); }
+.be-form label .tag { margin-left: 2px; }
+.be-form .be-secret > label:first-child { margin-bottom: 6px; }   /* (its remove box below) */
+.be-form label .sub { display: block; }
+.be-form .be-err { display: block; margin-top: 4px; font-size: 12px; overflow-wrap: anywhere; }
+.be-form [aria-invalid="true"] { border-color: var(--err); }
+.be-row { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
 @media (max-width: 1100px) {
   .console-wrap.with-cmds { grid-template-columns: minmax(0, 1fr); }
   .console-cmds { max-height: none; }
@@ -429,6 +447,11 @@ pre.licence-text { white-space: pre-wrap; overflow-wrap: anywhere; font-family: 
 .tab:hover { color: var(--text); }
 .tab[aria-selected="true"] { background: var(--panel2); border-color: var(--border); color: var(--text); font-weight: 600; }
 .tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* a tab's own line of buttons (a mapping's History panel: its log, its trace files; a CAN
+   bus's log): the note takes the room, the buttons keep to the right */
+.tab-tools { justify-content: space-between; }
+.tab-tools > p { margin: 0; flex: 1 1 20rem; min-width: 0; }
+.tab-actions { margin-bottom: 8px; }
 /* the trace: rows of one height, only those in view drawn (can-trace.js); the data and the
    flags are cut with … (a row shows it all in the box under the list when clicked) */
 .trace { border: 1px solid var(--border); border-radius: 7px; background: var(--bg); overflow: hidden; }
@@ -622,6 +645,11 @@ table.history-events tr.h-mark td { background: var(--panel2); }
 table.history-events tr.h-gap td { color: var(--warn); background: rgba(210,153,34,.10); }
 table.history-events tr.h-session_open td, table.history-events tr.h-session_close td { color: var(--info); }
 table.history-events td.h-dir { text-align: center; }
+/* the sessions' nine columns (three times that don't wrap) fit a half-screen window: a
+   little less room between them than other tables (narrower: cards, table.stackable) */
+@media (min-width: 941px) {
+  table.history-sessions th, table.history-sessions td { padding-left: 7px; padding-right: 7px; }
+}
 table.history-sessions tr.history-session { cursor: pointer; }
 table.history-sessions tr.history-session:focus-visible td { outline: 2px solid var(--accent); outline-offset: -2px; }
 .history-privacy { margin-top: 10px; font-size: 12px; }
@@ -634,7 +662,7 @@ table.history-lines td .sub, table.history-deleted td .sub { color: var(--muted)
 table.history-lines form.inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 table.history-lines form.inline input.narrow { width: 6.5rem; }
 /* a row's buttons wrap where its cell (or, on a phone, its card) is narrower than they are:
-   a window just wide enough for the table, a mapping's eight buttons */
+   a window just wide enough for the table, a mapping's seven buttons */
 .row-actions .btn-group { flex-wrap: wrap; }
 @media (max-width: 940px) {
   table.history-events td.h-content { min-width: 0; }

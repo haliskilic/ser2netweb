@@ -7,7 +7,8 @@
                         finding), the live trace (the stream of can_stream.py), identifiers,
                         signals, transmission, the rest-bus simulation, the tools (jobs),
                         the diagnosis and health report, bit timing, live settings, clients
-                        (polled: .../clients), lending
+                        (polled: .../clients), the traffic history, the log (polled:
+                        .../log), lending
   /can/{bid}/edit       the form of a bus (admins)
 
 The pages call the bus's JSON calls (routes/can.py, /api/can/...) from static/can.js and
@@ -238,6 +239,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                  st=_status(state, bus), **roles(request))
         return unchanged_or(request, resp)
 
+    async def log(request: Request) -> Response:
+        """The bus's Log tab: its log (logs/can/<id>.log), the last lines newest first, as a
+        mapping's Log tab shows its own (state.read_can_log: at most the last 1000 lines,
+        read from the file's last 512 KB). Polled every 5 s while the tab is shown."""
+        bus = bus_of(request)
+        if bus is None:
+            return gone_fragment()
+        lines = await asyncio.to_thread(state.read_can_log, bus.id)
+        resp = await ctx.arender(request, "_can_log.html", bus=bus, lines=lines)
+        return unchanged_or(request, resp)
+
     def gone_fragment() -> Response:
         return PlainTextResponse(_("No such CAN bus (it may have been deleted)."),
                                  status_code=404)
@@ -288,6 +300,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/api/can/table", can_table),
         Route("/api/can/buses/{bid}/header", header),
         Route("/api/can/buses/{bid}/clients", clients),
+        Route("/api/can/buses/{bid}/log", log),
         Route("/api/can/buses/{bid}/export", export),
         *lend_routes(ctx),
     ]

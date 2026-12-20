@@ -316,6 +316,7 @@ ROUTES = {
     ("DELETE", "/api/v1/bootenv/snapshots/{sid}"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/bootenv/diff"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/bootenv/defaults"): (TOKEN_OPERATOR, NONE),
+    ("GET", "/api/v1/bootenv/rows"): (TOKEN_OPERATOR, NONE),
     ("GET", "/api/v1/bootenv/settings"): (TOKEN_OPERATOR, NONE),
     ("PUT", "/api/v1/bootenv/settings"): (TOKEN_ADMIN, NONE),
     ("DELETE", "/api/v1/bootenv/power-on/unreadable"): (TOKEN_ADMIN, NONE),
@@ -333,6 +334,8 @@ ROUTES = {
     ("GET", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_OPERATOR, NONE),
     ("PUT", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_ADMIN, NONE),
     ("DELETE", "/api/v1/mappings/{mid}/bootenv/default"): (TOKEN_ADMIN, NONE),
+    ("GET", "/api/v1/mappings/{mid}/bootloader"): (TOKEN_OPERATOR, NONE),
+    ("PUT", "/api/v1/mappings/{mid}/bootloader"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/apply"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/factory"): (TOKEN_ADMIN, NONE),
     ("POST", "/api/v1/mappings/{mid}/bootenv/vars/{name}/read"): (TOKEN_WRITE, NONE),
@@ -533,6 +536,7 @@ ROUTES = {
     ("GET", "/api/can/table"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/header"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/clients"): (VIEWER, NONE),
+    ("GET", "/api/can/buses/{bid}/log"): (VIEWER, NONE),  # its Log tab, as a mapping's log
     ("GET", "/api/can/buses/{bid}/export"): (VIEWER, NONE),  # the ring buffer as a log file
     # ---- routes/mappings.py ----
     ("GET", "/"): (VIEWER, NONE),
@@ -543,7 +547,7 @@ ROUTES = {
     ("GET", "/api/mappings/form"): (OPERATOR, NONE),  # the form renders stored secrets
     ("GET", "/api/mappings/{mid}/form"): (OPERATOR, NONE),
     ("POST", "/api/mappings/{mid}/modbus-read"): (OPERATOR, HEADER),  # a test read on the bus
-    ("GET", "/api/mappings/{mid}/log"): (VIEWER, NONE),
+    ("GET", "/api/mappings/{mid}/log"): (VIEWER, NONE),  # (?in=history: History's Log tab)
     ("GET", "/api/mappings/{mid}/console-view"): (VIEWER, NONE),
     ("GET", "/api/mappings/{mid}/traces"): (OPERATOR, NONE),  # traces hold what is sent to the device
     ("GET", "/api/mappings/{mid}/traces/{name}"): (OPERATOR, NONE),
@@ -580,8 +584,10 @@ ROUTES = {
     ("POST", "/api/console/transfers"): (OPERATOR, HEADER),
     ("GET", "/api/console/transfers/{jid}"): (OPERATOR, NONE),
     ("POST", "/api/console/transfers/{jid}/cancel"): (OPERATOR, HEADER),
-    # ---- routes/bootenv.py: the Bootloader page and its calls (as the REST calls) ----
-    ("GET", "/bootenv"): (OPERATOR, NONE),
+    # ---- routes/bootenv.py: the Bootloader page's old address and its calls (as the REST
+    # calls); 3.8.0: /bootenv leads to Settings → Bootloader profiles (only operators and
+    # admins get that section) ----
+    ("GET", "/bootenv"): (VIEWER, NONE),
     ("GET", "/api/bootenv/profiles"): (OPERATOR, NONE),
     ("POST", "/api/bootenv/profiles"): (ADMIN, HEADER),
     ("GET", "/api/bootenv/profiles/{name}"): (OPERATOR, NONE),
@@ -593,6 +599,7 @@ ROUTES = {
     ("DELETE", "/api/bootenv/snapshots/{sid}"): (ADMIN, HEADER),
     ("POST", "/api/bootenv/diff"): (OPERATOR, HEADER),
     ("GET", "/api/bootenv/defaults"): (OPERATOR, NONE),
+    ("GET", "/api/bootenv/rows"): (OPERATOR, NONE),
     ("GET", "/api/bootenv/settings"): (OPERATOR, NONE),
     ("PUT", "/api/bootenv/settings"): (ADMIN, HEADER),
     ("DELETE", "/api/bootenv/power-on/unreadable"): (ADMIN, HEADER),
@@ -610,6 +617,8 @@ ROUTES = {
     ("GET", "/api/mappings/{mid}/bootenv/default"): (OPERATOR, NONE),
     ("PUT", "/api/mappings/{mid}/bootenv/default"): (ADMIN, HEADER),
     ("DELETE", "/api/mappings/{mid}/bootenv/default"): (ADMIN, HEADER),
+    ("GET", "/api/mappings/{mid}/bootloader"): (OPERATOR, NONE),
+    ("PUT", "/api/mappings/{mid}/bootloader"): (ADMIN, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/apply"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/factory"): (ADMIN, HEADER),
     ("POST", "/api/mappings/{mid}/bootenv/vars/{name}/read"): (OPERATOR, HEADER),

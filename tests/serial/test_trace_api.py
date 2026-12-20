@@ -3,10 +3,11 @@
 Checks:
   * GET /api/v1/mappings/{id}/traces lists a mapping's trace files (name, size, time) and
     GET .../traces/{name} downloads one for an operator or admin token only (a viewer
-    token: 403, as a viewer gets no Trace panel), only a name of the mapping's own list,
+    token: 403, as a viewer gets no Trace files tab), only a name of the mapping's own list,
     the download audited as api_trace_download; DELETE .../traces/{name} and DELETE .../traces delete one or all
     (viewer token 403), audited as api_trace_delete; the OpenAPI document has them all;
-  * a timed capture, by the REST API and in the Trace panel: the mapping is traced to
+  * a timed capture, by the REST API and in the Trace files tab of a mapping's History
+    (as the panel of its own it was before 3.8.0, too): the mapping is traced to
     traces/<id>-capture.log without a restart of its runner, the end time is stored in
     config.json (options.trace_until), a mapping that is traced already is refused, and
     stopping it closes the file; viewers may not start one; all of it audited;
@@ -270,16 +271,27 @@ def test_capture_live():
         print("REST: a capture begins without a restart, is stored, replaced, stopped; a "
               "traced mapping is refused; viewer tokens 403; audited  OK")
 
-        # ---- the Trace panel ----
+        # ---- the Trace files tab of History (and the panel of its own, as before) ----
         view_b = Browser(srv.base)
         view_b.login("view", PW)
         st, _, body = view_b.post(f"/api/mappings/{B}/capture", {"minutes": "15"}, htmx=True)
         assert st == 403 and "requires the operator role" in body, (st, body[:200])
         assert view_b.post(f"/api/mappings/{B}/capture", method="DELETE", htmx=True)[0] == 403
-        st, _, body = op.get("/api/status")
-        assert f'hx-get="/api/mappings/{B}/traces"' in body, "Trace is offered without files"
-        st, _, body = view_b.get("/api/status")
-        assert f"/api/mappings/{B}/traces" not in body, "not to viewers"
+        st, _, body = op.get(f"/api/mappings/{B}/history")
+        assert f'hx-get="/api/mappings/{B}/traces?in=history"' in body, \
+            "the Trace files tab is offered without files"
+        st, _, body = view_b.get(f"/api/mappings/{B}/history")
+        assert st == 200 and f"/api/mappings/{B}/traces" not in body, "not to viewers"
+        assert view_b.get(f"/api/mappings/{B}/traces?in=history")[0] == 403
+        # in the tab: a capture started and stopped there answers into the tab
+        st, _, page = op.post(f"/api/mappings/{B}/capture?in=history", {"minutes": "15"},
+                              htmx=True)
+        assert st == 200 and 'id="capture-stop"' in page and 'hx-target="#mh-traces"' in page
+        assert f'hx-delete="/api/mappings/{B}/capture?in=history"' in page, page[:800]
+        st, _, page = op.post(f"/api/mappings/{B}/capture?in=history", method="DELETE",
+                              htmx=True)
+        assert st == 200 and "Recording stopped." in page and 'id="panel-title"' not in page
+        assert stored(srv, B)["trace_until"] == 0
         st, _, page = op.get(f"/api/mappings/{B}/traces")
         assert st == 200 and 'id="capture-form"' in page and 'id="capture-stop"' not in page
         assert all(f'<option value="{n}">' in page for n in capture.CHOICES_MIN), page
@@ -297,33 +309,46 @@ def test_capture_live():
         st, _, page = op.post(f"/api/mappings/{B}/capture", method="DELETE", htmx=True)
         assert st == 200 and "Recording stopped." in page and 'id="capture-stop"' not in page
         assert stored(srv, B)["trace_until"] == 0
-        assert [(r[3][:17], r[4]) for r in audit(srv, "trace_capture_start")] == [
-            ("B2: 1 h, until 20", "op")], audit(srv, "trace_capture_start")
-        assert [(r[3], r[4]) for r in audit(srv, "trace_capture_stop")] == [("B2", "op")]
-        print("Trace panel: operators start (15 min / 1 h / 24 h) and stop a capture; "
+        assert [(r[3].split(", until ")[0], r[4]) for r in audit(srv, "trace_capture_start")] \
+            == [("B2: 15 min", "op"), ("B2: 1 h", "op")], audit(srv, "trace_capture_start")
+        assert [(r[3], r[4]) for r in audit(srv, "trace_capture_stop")] == [("B2", "op")] * 2
+        print("Trace files tab: operators start (15 min / 1 h / 24 h) and stop a capture; "
               "viewers 403; audited  OK")
+
+
+# seconds the stored captures of test_capture_survives_restart have left when the server
+# starts: more than a start takes on a busy runner (a capture whose time passed before the
+# mappings start is never traced again: then there would be nothing to check)
+CAPTURE_LEFT_S = 10
 
 
 def test_capture_survives_restart():
     now = time.time()
+    left = CAPTURE_LEFT_S
     srv = Server({"users": USERS, "api_tokens": TOKENS, "mappings": [
-        mapping(A, "permanent", trace_both="a.log", trace_until=now + 4),
-        mapping(B, "running", trace_until=now + 4),
+        mapping(A, "permanent", trace_both="a.log", trace_until=now + left),
+        mapping(B, "running", trace_until=now + left),
         mapping(C, "overdue", trace_until=now - 60)]})
     traces = os.path.join(srv.data, "traces")
     a_file, b_file, c_file = (os.path.join(traces, f"{m}-{n}") for m, n in (
         (A, "a.log"), (B, "capture.log"), (C, "capture.log")))
     with srv:
+        started = time.time() - now
         assert stored(srv, C)["trace_until"] == 0, "ended before the mappings started"
         assert not os.path.exists(c_file), "an overdue capture is never traced again"
         assert "timed capture ended: its time passed while ser2netweb was not running" in \
             srv.output()
-        if time.time() < now + 3:  # (a slow start: the capture may have ended already)
+        assert srv.output().count("its time passed while ser2netweb was not running") == 1, (
+            f"the server took {started:.1f} s to start, the captures had {left} s: they "
+            "ended before it started (CAPTURE_LEFT_S)", srv.output()[-2000:])
+        if time.time() < now + left - 1:  # (a slow start: the capture may have ended already)
             assert os.path.isfile(b_file), "a stored capture goes on after a restart"
             view = json.loads(api(srv, "GET", f"/mappings/{B}/traces")[2])
-            assert view["tracing"] is True and now + 3 < view["capture_until"] < now + 5, view
-        wait(lambda: stored(srv, B)["trace_until"] == 0, "the capture ends by itself")
-        assert time.time() >= now + 3.5, "not before its time"
+            assert view["tracing"] is True and \
+                now + left - 1 < view["capture_until"] < now + left + 1, view
+        wait(lambda: stored(srv, B)["trace_until"] == 0, "the capture ends by itself",
+             timeout=left + 15)
+        assert time.time() >= now + left - 0.5, "not before its time"
         wait(lambda: stored(srv, A)["trace_until"] == 0, "the other one too")
         # (an end is audited once its trace is closed, after config.json keeps it)
         wait(lambda: len(audit(srv, "trace_capture_end")) == 3, "each end audited")

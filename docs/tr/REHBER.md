@@ -48,8 +48,8 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
 - [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
-- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Geçmişe genel
-  bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)
+- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Tüm
+  geçmiş](#diğer-düğümler-ve-tüm-geçmiş)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
 - [Servis olarak çalıştırma](#servis-olarak-çalıştırma):
@@ -1308,8 +1308,13 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   **Uygula ve varsayılan olarak kaydet** onu bir sonraki başlatmanın çalıştıracağı varsayılan
   da yapar; eşlemenin canlı değişikliği varsa form varsayılandan farklarını ve
   **Varsayılana dön**'ü gösterir.
-- **Log:** eşlemenin geçmiş logu (en yeni üstte, restart sonrası kalıcı).
-- **İzle:** tarayıcıda canlı seri terminal (xterm.js); salt okunur olmayan ağ
+- **Satırın düğmeleri** (3.8.0): her rol için **Konsol** ve **Geçmiş**; operator ve
+  admin'ler için **Başlat** / **Durdur** / **Yeniden başlat**, **Düzenle**, **Kopyala** ve
+  **Sil**. Eşlemenin günlüğü ve trace dosyaları **Geçmiş**'in sekmeleridir (3.8.0 öncesinde
+  satırdaki **Log** ve **Trace** düğmeleriydi; **Konsol** da **İzle**'ydi). Önyükleyicisi
+  olan bir eşleme, operator ve admin'lere türünü, durumunu ve bir **Önyükleyici** düğmesini
+  de gösterir: bkz. [Önyükleyici ortamı](#önyükleyici-ortamı).
+- **Konsol:** tarayıcıda canlı seri terminal (xterm.js); salt okunur olmayan ağ
   eşlemelerinde operator'ler cihaza yazabilir (Modbus gateway konsolu yalnızca hattı izler
   ve hex görünümünde açılır); konsoldaki **BREAK gönder** düğmesi, telnet istemcisinin
   BREAK'i gibi seri hattı 0,25 sn break durumunda tutar (denetim kaydına `mapping_break`
@@ -1324,9 +1329,16 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   komutları ve dizileri tutar, onları sunucuda çalıştırır (birden çok eşlemede birden de)
   ve XMODEM / YMODEM ile dosya gönderir: bkz.
   [Konsol komutları ve diziler](#konsol-komutları-ve-diziler).
-- **Trace** (operator): eşlemenin trace dosyaları; listelenir, indirilir ve silinir (tek
-  dosya ya da tümü, denetim kaydına yazılır). **Süreli kayıt:** trace'i kapalı bir eşlemede
-  *Kaydet*, trafiği 15 dakika, 1 saat ya da 24 saat boyunca kaydeder ve sonra trace'i
+- **Geçmiş:** üç sekmeli bir panel. **Trafik geçmişi**: eşlemenin oturumları ve olayları,
+  oldukları anda kaydedilir ([Geçmiş sekmesi](#geçmiş-sekmesi)). **Günlük**: eşlemenin
+  günlüğü, ser2netweb'in onunla yaptıkları — başlatma ve durdurmalar, bağlanan ve ayrılan
+  istemciler, hatalar ve uyarılar (en yeni üstte, sekme gösterilirken 5 saniyede bir
+  yenilenir, yeniden başlatmadan sonra da kalır; `logs/<id>.log`). **Dosyaya kayıt**
+  (operator'ler: trace'ler cihaza gönderileni de içerir): aşağıya bakın. Günlük ve Dosyaya
+  kayıt sekmeleri ilk gösterildiklerinde yüklenir; sekmeler arasında ok tuşlarıyla geçilir.
+- **Geçmiş → Dosyaya kayıt** (operator): eşlemenin trace dosyaları; listelenir, indirilir ve
+  silinir (tek dosya ya da tümü, denetim kaydına yazılır). **Süreli kayıt:** trace'i kapalı
+  bir eşlemede *Kaydet*, trafiği 15 dakika, 1 saat ya da 24 saat boyunca kaydeder ve sonra trace'i
   kendiliğinden kapatır — diski dolduran bir trace'i açık bırakmadan bir arızayı yakalamak
   için. İstemciler bağlı kalır (eşleme yeniden başlatılmaz), trafik
   `traces/<id>-capture.log` dosyasına yazılır, *Şimdi durdur* kaydı erken bitirir ve bitiş
@@ -1642,7 +1654,7 @@ paylaşır.
 
 ## Konsol komutları ve diziler
 
-Bir eşlemenin konsolunun (**İzle**) yanındaki **Komutlar** paneli, tarayıcıda değil
+Bir eşlemenin konsolunun (**Konsol**) yanındaki **Komutlar** paneli, tarayıcıda değil
 **sunucuda** çalışan komutları ve dizileri tutar: sayfayı kapatmak bir diziyi durdurmaz, REST
 API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yazan bir konsolda
 (salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
@@ -2044,24 +2056,112 @@ geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi), hat olayları). CAN hatl
 > saveenv yanıtları, Linux ve `fw_setenv`, özel profiller, meşgul kartlar, yer değiştirmiş
 > adaptörler). **Henüz sınanmayanlar:** gerçek kartlar ve üretici U-Boot'ları (başka
 > ortamlar, başka istemler ve yanıtlar). **Otomatik sıfırlama kapalıdır:** bir yönetici
-> ayarlayana kadar profilin sıfırlaması *yok*tur. Gördüklerinizi bildirin — işin dökümü
-> (Önyükleyici sayfasında *İşler*; gizli değerler `******` görünür), kart ve U-Boot sürümü —
+> ayarlayana kadar (eşleme → **Düzenle** → **Önyükleyici**) eşlemenin sıfırlaması *yok*tur.
+> Gördüklerinizi bildirin — işin dökümü
+> (kartın önyükleyici bölmesinde *İşler*; gizli değerler `******` görünür), kart ve U-Boot
+> sürümü —
 > bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
 > `bootloader-env` özelliği `preview` altında da listelenir.
 
-![Önyükleyici sayfası (Önizleme): profiller, varsayılan ortamlar, karşılaştırılan anlık görüntüler, işler](../screenshots/tr/12-bootloader.png)
+![Bir eşleme konsolunun önyükleyici bölmesi (Önizleme): kartın anlık görüntüleri, ikisi karşılaştırılmış](../screenshots/tr/12-bootloader.png)
 
 Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
 CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
 ya da REST API'den. [Konsol dizilerinin](#konsol-komutları-ve-diziler) üzerine kuruludur: her
 işlem, çalışırken portu tek başına tutan, denetim kaydına geçen ve dökümü saklanan bir iştir.
 
-**Nerede:** bir eşlemenin konsolunda **Önyükleyici…** düğmesi (operatörler ve yöneticiler,
-cihaza yazan bir konsol) bir bölme açar: **Karttan oku**, **Varsayılanla karşılaştır**,
-**Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…** ve **Birkaç kart…**.
-**Önyükleyici** sayfası (üst çubuk) profilleri, kartlardan okunan anlık görüntüleri
-(görüntüle, ikisini karşılaştır, profil olarak kaydet), eşlemelerin varsayılan ortamlarını
-ve son işleri tutar.
+**Nerede:** önyükleyicisini bir yöneticinin ayarladığı bir eşlemenin (3.8.0: eşleme →
+**Düzenle** → **Önyükleyici**, aşağıda; *yok* olarak ayarlanmış bir eşleme hiçbir yerde
+bundan bir şey göstermez) eşleme tablosunda, operatörler ve yöneticiler için adının altında
+bir satırı vardır — türü (**U-Boot** ya da **diğer**) ve durumu: *varsayılanla aynı* ya da
+*varsayılandan farklı* (en yeni anlık görüntüsünün varsayılan ortamıyla karşılaştırması,
+*Varsayılanla karşılaştır*'ın söylediği gibi), *henüz okunmadı* (anlık görüntü yok),
+*varsayılan yok*, *sorun* (varsayılan ortamı kullanılamıyor: profili yok, okunamıyor ya da
+diğer önyükleyici türü için) ve bir iş kartın RAM'deki
+ortamını değiştirip kaydetmeden bıraktığı sürece *kalıcı değil* — ve konsolunu önyükleyici
+bölmesiyle açan bir **Önyükleyici** düğmesi. İzleyiciler bunların hiçbirini görmez.
+Konsoldaki **Önyükleyici…** düğmesi aynı bölmeyi açar: **Karttan oku**, **Varsayılanla
+karşılaştır**, **Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…**, **Birkaç
+kart…**, **Anlık görüntüler** ve **İşler**. Cihaza yazamayan bir konsolda — salt okunur bir
+eşleme, bir Modbus gateway, bir seri↔seri köprü — iş çalışmaz ve bölme kayıtlı olanı
+gösterir: **Varsayılanla karşılaştır**, **Anlık görüntüler** ve **İşler**.
+
+- **Anlık görüntüler** bu karttan okunanları — okumaları, bir yazmanın sakladığı yedekleri
+  ve yazmadan sonraki ortamı — en yenisi önde listeler: birini **görüntüle** ya da birini bu
+  kartın başka bir anlık görüntüsüyle, **başka bir kartın** son ya da seçilen anlık
+  görüntüsüyle (kartı, sonra *son anlık görüntüsü*nü ya da kendi görüntülerinden birini
+  seç) veya eşlemenin **varsayılan ortamıyla** (varsa; *Varsayılanla karşılaştır*'ın son
+  görüntü için yaptığı gibi: birleştir kipinde yalnızca varsayılanın değişkenleri,
+  korunan değişkenler hiçbir zaman) **karşılaştır**. Yöneticiler birini **profil olarak
+  kaydeder** ya da siler.
+- **İşler** bu kartın işlerini (ya da *Göster: tüm kartlar* ile her kartın işlerini;
+  saklandıkları sürece silinmiş bir eşlemeninkileri de) listeler: durumları, **Ayrıntılar**
+  (çalıştığındaki gibi sonucu), **Döküm** ve çalışan bir iş için **Durdur**.
+
+**Ayarlar → Önyükleyici profilleri** (operatörler okur, yöneticiler düzenler; izleyiciler
+görmez) **profilleri** — görüntüle, ekle, düzenle, sil ve her birinde onu birçok eşlemeye
+birden uygulamak için **Birkaç kart…** — ve hâlâ bekleyen güç açma istekleriyle güç açma
+deposunun alarmını gösteren **sıfırlama kuyruğunu** tutar. 3.7'ye kadar bunlar, anlık
+görüntüler ve işlerle birlikte üst çubuktaki bir **Önyükleyici** sayfasındaydı; adresi,
+`/bootenv`, artık Ayarlar → Önyükleyici profilleri'ne götürür.
+
+![Ayarlar → Önyükleyici profilleri: profiller ve sıfırlama kuyruğu](../screenshots/tr/12-bootloader-profiles.png)
+
+**Bir eşlemenin önyükleyicisi** (3.8.0; eşleme → **Düzenle** → **Önyükleyici**, yalnızca
+yöneticiler — operatörler formun bu bölümünü görmez; ayarları gizli alanlar olmadan REST
+API'den okuyabilirler). **Önyükleyici**: *yok* (varsayılan:
+eşlemede hiçbir iş çalışmaz ve onun için önyükleyiciden hiçbir şey gösterilmez),
+**U-Boot** ya da **diğer** (başka bir önyükleyici ya da bir cihazın kendi komutlarıyla
+sürülen komut satırı). U-Boot ve diğer için şunları gösterir:
+
+- **Varsayılan ortam:** kartın türünde bir profil (ya da *yok*; okunamayan bir profil
+  sorunuyla listelenir, seçilemez), ona dönüşün kullandığı kip (birleştir ya da tam), yöntem
+  A için RAM adresi, profilin parametrelerinin bu karttaki değerleri (boş olan saklanmaz: bir
+  iş parametrenin o andaki profilde yazan varsayılanını alır; varsayılanı olmayan bir
+  parametreye bir değer gerekir) ve kartın bildirmesi gereken kimlik (beklenen `serial#` ve
+  `ethaddr`). Başka bir önyükleyici türü, diğer türün profilindeki bir varsayılan ortamı form
+  kaydedilince kaldırır (DELETE); yeni türde bir profil seçilirse kalmaz.
+- **Bağlantı:** önyükleyicinin komut istemi (boşsa karttan öğrenilir), bir komutun yanıtının
+  ne kadar sürebileceği, otomatik açılış metni (bir düzenli ifade; yerleşik olanı U-Boot'un
+  bilinen metinlerini tanır) ve otomatik açılışın nasıl durdurulacağı — bir tuş (Space,
+  Enter, Ctrl-C) ya da `AUTOBOOT_KEYED`'in **durdurma metni** (gizli bir alan).
+- **Sıfırlama:** *yok — hiçbir iş kartı sıfırlamaz* (varsayılan), kendi sıfırlama komutu,
+  bir DTR ya da RTS darbesi (süresi ve kutupluluğu) ya da tek istek ya da iki istek (gücü
+  kapat, bekle, gücü aç) olarak bir **webhook** — açılıp kapatılabilen bir priz —;
+  webhook'ların URL'leri ve ek bir başlık satırı gizli alanlardır; sıfırlamadan sonraki
+  bekleme.
+- **Hız ve satır sınırları** (kapalı): karakter ve satır başına beklemeler, yansıma (echo)
+  denetimi, `setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16).
+- **Linux oturumu** (kapalı; yöntem C): kullanıcı, parola (gizli bir alan), kabuk istemi,
+  `sudo`, `fw_printenv` / `fw_setenv` komutları ve geçici dosyalar için bir klasör.
+- **Diğer önyükleyicinin komutları** (yalnızca *diğer* türünde): bir değişkenin nasıl
+  atanacağı, silineceği, kalıcı kaydedileceği ve listeleneceği, listeden tek bir değişkeni
+  okuyan düzenli ifade, fabrika ayarları, değerlerin tırnaklanması ve cihazın hata metinleri.
+
+![Bir eşlemenin formu: Önyükleyici bölümü (U-Boot, bir varsayılan ortam, iki adımlı bir webhook sıfırlaması)](../screenshots/tr/12-bootloader-form.png)
+
+**Gizli alanlar** asla gösterilmez: form birinin **belirlendi**ğini söyler, boş bırakılan alan
+onu korur, **Kayıtlı değeri sil** onu siler. Bu ayarlar eşleme uygulandığında — **Uygula**
+ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede de — **hemen kaydedilir** ve
+**eşlemenin canlı ve varsayılan ayarlarının parçası değildir**
+([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)): *Varsayılana dön* ve yeniden
+başlatma onları korur. Yalnızca Önyükleyici bölümü değiştiyse yalnızca o kaydedilir: eşleme
+yeniden uygulanmaz, böylece istemcileri ve karttaki bir iş sürer; bir ret alanında gösterilir,
+form açık kalır. Bir eşlemenin **Kopyala**'sı onları (gizli alanlar dahil; sunucuda
+kalırlar) — sıfırlama webhook'unun URL'leri ve başlık satırı hariç: bir yönetici ona kendi
+prizini verene kadar kopyanın webhook sıfırlaması *yok*tur, böylece asıl kartın gücünü asla
+açıp kapatmaz — ve varsayılan ortamının profilini, kipini ve RAM adresini alır; öteki kartın
+olan değerlerini ve kimliğini almaz. Eşleme kaydedildiği hâlde önyükleyici ayarları
+reddedilirse bir bildirim bunu söyler ve form, yazılanlarla ve nedeni kendi alanında olarak
+yeniden açılır; form, onlar kaydedilene kadar kaydedilmemiş sayılır. Bu ayarlar başka yerde
+(başka bir yönetici, bir sekme, REST API) değiştirilmeden önce açılmış bir form reddedilir ve
+bunu söyler; yeniden kaydetmek o değişikliğin yerine yazar. Bu sürümün okuyamadığı ayarlar
+(elle yapılmış bir düzenleme, başka bir sürümün bir alanı) okunabilenlerle açılır: kaydetmek
+onların yerine yazar. Bir eşlemeyi *yok* yapmak diğer
+ayarlarını (ve varsayılan ortamını) yeniden açıldığı zaman için korur. İşler yalnızca salt
+okunur olmayan ve Modbus gateway olmayan bir ağ eşlemesinde, o çalışırken çalışır; diğerlerinde
+bölme yalnızca kayıtlı verileri gösterir. REST API çağrıları `GET` / `PUT
+/api/v1/mappings/<id>/bootloader`'dır (bkz. REST bölümü).
 
 **Profiller**, `{ipaddr}` ya da `{serial}` gibi parametreler içerebilen (türleri ve
 denetimleri dizilerdeki gibi) adlandırılmış değişken listeleridir (`ad=değer`; `ad=`
@@ -2072,9 +2172,11 @@ değişkeni siler). `${loadaddr}` U-Boot'un kendi değişken başvurusudur ve ol
 ikincisi export biçimini ister) ya da bir anlık görüntüden veya
 bir metinden kaydedilir — o zaman değerleri tam olarak yazdıklarını anlatır (süslü
 parantezleri `{{…}}` olarak yazılır); olduğu gibi uygulanan bir metnin ya da dosyanın
-parametresi yoktur. Seçenekleri karta nasıl
-ulaşılacağını ve nasıl yazılacağını söyler: yöntem, yöntem A için RAM adresi (varsayılan
-`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, komut
+parametresi yoktur. Seçenekleri nasıl yazılacağını
+söyler: yöntem, yöntem A için RAM adresi (varsayılan
+`${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, saveenv ve
+sıfırlamadan sonraki denetim. **Karta nasıl ulaşılacağı eşlemenindir** (3.8.0, eşleme →
+**Düzenle** → **Önyükleyici**, yukarıda; 3.7'ye kadar profilindi): komut
 istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
 `setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16), sıfırlama
 (**yok — varsayılan: hiçbir iş kartı sıfırlamaz**; ya da bir yöneticinin ayarladığı kartın
@@ -2082,9 +2184,12 @@ sıfırlama komutu, kutupluluğu ve süresiyle bir **DTR ya da RTS darbesi**, ya
 **webhook** — açılıp kapatılabilen bir priz; *Önce kartı sıfırla*, `reset: true` ve
 sıfırlamadan sonraki denetim bunlardan birini ister), otomatik açılış metni ve nasıl durdurulacağı
 (bir tuş ya da `AUTOBOOT_KEYED`'in durdurma metni) ve Linux çalıştıran bir kart için oturum
-açma ile `fw_printenv` / `fw_setenv` komutları. **Gizli alanlar** — otomatik açılışı durduran
+açma ile `fw_printenv` / `fw_setenv` komutları. Her iş, hangi profili uygularsa uygulasın
+bunları kullanır. 3.7'den kalan bir profil kendi ayarlarını `config.json`'da hâlâ taşır,
+kullanılmaz (düzenleyicisi bunu söyler; eski sürüme dönüş için saklanırlar). **Gizli
+alanlar** — otomatik açılışı durduran
 metin, Linux parolası, webhook'ların URL'leri ve başlık satırı — diğer parolalar gibi
-`config.json`'da (`bootenv.profiles.<ad>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
+`config.json`'da (`bootenv.boards.<eşleme kimliği>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
 REST API'de ve değişiklik geçmişinde REDACTED; boş bırakılan alan kayıtlı olanı korur).
 Webhook'un gövdesi gizli bir alan değildir ve operatörler onu görür: bir prizin API anahtarını
 başlık satırına ya da URL'ye koyun. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
@@ -2101,9 +2206,9 @@ sıfırlaması (`options.reset.method` `"webhook"`) ya **tek bir istektir** (`we
 `webhook_method`, `webhook_body`) ya da **iki istek** (`"two_step"`: bir güç kapatma isteği
 — *Güç kapatma webhook URL'si*, `off_method`, `off_body` —, ardından `off_s` saniye güçsüz
 (0–300, varsayılan 5), ardından bir güç açma isteği — *Güç açma webhook URL'si*,
-`on_method`, `on_body`); iki adım da profilin başlık satırını ve yukarıdaki parametre
-kurallarını kullanır; URL'leri olmayan bir webhook sıfırlaması profil kaydedilirken
-reddedilir. `off_s`, PDU'nun kendi eklediği her gecikmeden ("gecikmeli kapatma" ya da
+`on_method`, `on_body`); iki adım da başlık satırını ve yukarıdaki parametre
+kurallarını kullanır; URL'leri olmayan bir webhook sıfırlaması eşlemenin önyükleyici
+ayarları kaydedilirken reddedilir. `off_s`, PDU'nun kendi eklediği her gecikmeden ("gecikmeli kapatma" ya da
 sıralama ayarı) uzun olmalıdır, yoksa güç açma isteği önce gelebilir.
 
 Her istek hedefinin (şema, ana bilgisayar ve port, yazıldığı gibi: adıyla ve adresiyle ya da
@@ -2111,20 +2216,19 @@ http ve https üzerinden aynı PDU iki hedeftir) **sıfırlama kuyruğundan** ge
 aynı anda bir istek ve önceki istekten (başlangıcından ve bitişinden) en az bir saniye
 sonra, gelen önce; böylece aynı anda sıfırlanan on kart bir PDU'ya on isteği birlikte
 göndermez; farklı PDU'lara giden istekler yan yana gider. Bir yönetici ikisini de
-Önyükleyici sayfasında ayarlar (*Sıfırlama kuyruğu*, `PUT /api/v1/bootenv/settings`,
-`config.json`'ın `bootenv.reset_queue` alanında saklanır; canlı bir ayar değildir; bir
-değişiklik bekleyen isteklere de ulaşır), bir isteğin ne kadar bekleyebileceğini de
+Ayarlar → Önyükleyici profilleri'nde ayarlar (*Sıfırlama kuyruğu*,
+`PUT /api/v1/bootenv/settings`, `config.json`'ın `bootenv.reset_queue` alanında saklanır;
+canlı bir ayar değildir; bir değişiklik bekleyen isteklere de ulaşır), bir isteğin ne kadar bekleyebileceğini de
 (varsayılan 300 sn): daha uzun bekleyen istek sıfırlama adımını başarısız kılar ("…
 sıfırlama kuyruğunda … bekledi ve gönderilmedi"). İşin ilerlemesi kuyruktaki yerini
 gösterir. İki adımlı bir sıfırlama güç kapatma ve güç açma isteklerini ayrı ayrı kuyruğa
 koyar — kartın beklemesi kuyruğun dışındadır, böylece arada başka kartların istekleri
 gider. Sıfırlamaları aynı prizi açıp kapatan (çözülmüş URL'leri aynı: iki konsollu tek bir
-kart) iki eşleme birbirine karışmaz: profili — ya da varsayılan ortamının profili — webhook
-ile sıfırlayan bir eşlemedeki iş o prizi **tüm çalışması boyunca** tutar; böylece öteki
+kart) iki eşleme birbirine karışmaz: önyükleyici ayarları onu webhook ile sıfırlayan bir
+eşlemedeki iş o prizi **tüm çalışması boyunca** tutar; böylece öteki
 eşlemedeki iş o bitene kadar bekler ("aynı prizi açıp kapatan bir eşlemedeki başka bir iş
-çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez. (Profilleri hiç webhook ile
-sıfırlamayan bir konsol hiçbir şey tutmaz: iki konsolun eşlemesine de PDU'lu profili verin, en
-azından varsayılan ortamları olarak.)
+çalışıyor") ve ilki yazarken ya da kaydederken gücü kesemez. (Sıfırlaması webhook olmayan
+bir eşleme hiçbir şey tutmaz: iki konsolun eşlemesine de aynı webhook sıfırlamasını verin.)
 
 **Bir kart asla güçsüz bırakılmaz.** Güç kapatma isteği gitmeden önce veri klasörüne bir
 kayıt yazılır (`bootenv/power-on.json`, atomik olarak, olay döngüsünün dışında, yalnızca
@@ -2133,17 +2237,19 @@ birbirinin kaydını kaybettirmez ve bir okuyucu asla bir disk yazımını bekle
 Eşlemeyi, işin uyguladığı profili ve parametre değerlerini, ayrıca güç açma isteğini
 çözüldüğü gibi **sabitlenmiş** olarak tutar — yöntem, URL, gövde ve başlık satırı
 (`config.json`'daki gizli bilgilerle aynı güven) —; böylece gücü kapatılan priz açılır. Her
-deneme onu profilin şimdi çözüldüğü istekle karşılaştırır: yalnızca başlık satırının değeri
+deneme onu eşlemenin önyükleyici ayarlarının şimdi çözüldüğü istekle karşılaştırır:
+yalnızca başlık satırının değeri
 farklıysa (yenilenmiş bir token) yenisi kendiliğinden kullanılır; başka her fark — başka bir
 URL, gövde ya da yöntem, başka bir başlık adı ya da isteği başka yere yönlendirebilecek bir
-başlık (`Host`, `Forwarded`, `X-Forwarded-*`), silinmiş ya da artık iki adımlı olmayan bir
-profil — sabitlenmiş isteği tutar ve bunu bölmede ve sayfada söyler (PDU'nun adresi yalnızca
+başlık (`Host`, `Forwarded`, `X-Forwarded-*`), silinmiş, önyükleyicisi kaldırılmış ya da
+artık iki adımda sıfırlanmayan bir eşleme — sabitlenmiş isteği tutar ve bunu bölmede ve
+Ayarlar → Önyükleyici profilleri'nde söyler (PDU'nun adresi yalnızca
 yöneticilere; karşılaştırma bir sayfa her açıldığında yeniden yapılır, böylece son denemeden
-beri düzenlenmiş bir profil hemen görülür); bir yönetici açıkça **profilin şimdiki isteğini
-kullanabilir**: pencere iki isteği gösterir — yöntem, PDU (şema, ana makine ve port), URL'nin
-parmak izi (`#…`, aynı URL için aynı; profil sayfalarında olduğu gibi bir webhook URL'sinin
-yolu ve sorgusu asla gösterilmez: anahtarlar oralarda da durur, Home Assistant'ın
-`/api/webhook/<id>`'si gibi) ve gövde —, yönetici onaylar ve kayıt ya da profil sayfa onları
+beri düzenlenmiş ayarlar hemen görülür); bir yönetici açıkça **önyükleyici ayarlarının
+şimdiki isteğini kullanabilir**: pencere iki isteği gösterir — yöntem, PDU (şema, ana makine
+ve port), URL'nin parmak izi (`#…`, aynı URL için aynı; ayarlarda olduğu gibi bir webhook
+URL'sinin yolu ve sorgusu asla gösterilmez: anahtarlar oralarda da durur, Home Assistant'ın
+`/api/webhook/<id>`'si gibi) ve gövde —, yönetici onaylar ve kayıt ya da ayarlar sayfa onları
 gösterdiğinden beri değiştiyse sunucu reddeder (409, "yeniden bakın", kaydın şimdiki
 hâliyle; böylece yeniden onaylamak başarılı olabilir) (`{"use_current": true, "token": …,
 "expect": …}` ile — bir yöneticinin `GET`'inin verdiği gibi; istekler ve özet yalnızca bir
@@ -2157,13 +2263,15 @@ olasılıkla kapatılmadığı anlamına gelir — bu söylenir —, ama açma y
 beklerken durduruldu ya da başarısız oldu (o zaman hemen, kuyruğun aralığından sonra) ya da
 ser2netweb duruyor. Güç açma istekleri kuyrukta diğerlerinin **önüne** geçer ve orada
 **asla zaman aşımına uğramaz**. Sıfırlamanın işi beklemesindeyken kayıt **onun işinindir**:
-bölme ve sayfa "iki adımlı bir sıfırlama sürüyor" der ve bir yönetici onu ne yeniden
+bölme ve Ayarlar → Önyükleyici profilleri "iki adımlı bir sıfırlama sürüyor" der ve bir
+yönetici onu ne yeniden
 gönderebilir ne iptal edebilir (işi durdurmak da onu gönderir). Başarısız olan bir deneme —
 2xx dışında her yanıt, hiç yanıt olmaması ya da HTTP olmayan her şey (SSH'a ulaşan yanlış
 yazılmış bir port, bir TLS hatası) — **arka planda yeniden denenir**: 5 sn sonra, sonra 10,
 20 … 5 dakikada bire kadar, sonsuza dek, yanıtlanana ya da bir yönetici iptal edene kadar;
 yeniden deneme döngüsü izlenir ve bir hatayla biterse yeniden başlatılır. Her başarısızlık
-günlüğe yazılır, eşlemenin önyükleyici bölmesinde ve Önyükleyici sayfasında gösterilir ve
+günlüğe yazılır, eşlemenin önyükleyici bölmesinde ve Ayarlar → Önyükleyici profilleri'nde
+gösterilir ve
 *Kartın gücü kapalı olabilir* (`board_power_off`: PDU başına bir tane, kartlarını adlarıyla
 verir; varsayılan olarak açık, *Seri cihaz kayboldu* işaretli olan yerlere de gönderilir)
 bildirimi olarak gönderilir; orada bir yönetici onu hemen **yeniden gönderebilir** ya da kartın
@@ -2176,8 +2284,8 @@ bir sıfırlamadan sonraki gibi yakalar; işin reddi nedenini, kaydın kimin old
 prizdeki başka bir eşlemenin) ve nasıl temizleneceğini söyler. Bir arka plan denemesi, çalışan
 bir işin tuttuğu bir prizi en fazla bir dakika bekler (sonra başarısız bir denemedir, yeniden
 denenir).
-Silinmiş bir eşlemenin kaydı bir yönetici iptal edene kadar kalır (Önyükleyici sayfasında
-listelenir, yeniden denenir).
+Silinmiş bir eşlemenin kaydı bir yönetici iptal edene kadar kalır (Ayarlar → Önyükleyici
+profilleri'nde listelenir, yeniden denenir).
 
 Bir **sunucu durdurmasında** güç açma istekleri önce gider: `off_s` beklemesindeki bir
 sıfırlama onu hemen bitirir ve güç açma isteğini gönderir (güçsüz kalınan sürenin kısalması,
@@ -2206,9 +2314,9 @@ gönderilir.
 (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
 içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için geri yazılır (her biri kartı
 denetledikten sonra gönderilir ya da iptal edilir — yeniden başlatmalarda kalırlar, işlenmiş
-olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Önyükleyici
-sayfası, `DELETE /api/v1/bootenv/power-on/unreadable`; bozuk kopya saklanır, başlık satırları
-boşaltılır) bir kartı webhook ile sıfırlayabilecek işler reddedilir — yeniden başlatmadan
+olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Ayarlar →
+Önyükleyici profilleri, `DELETE /api/v1/bootenv/power-on/unreadable`; bozuk kopya saklanır,
+başlık satırları boşaltılır) bir kartı webhook ile sıfırlayabilecek işler reddedilir — yeniden başlatmadan
 sonra da. **Okunamayan** biri (izinleri, bir G/Ç hatası)
 asla taşınmaz ve üzerine yazılmaz: alarm bunu söyler ve 30 sn'de bir yeniden okunur. Her
 webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım, hedef, HTTP durumu
@@ -2226,10 +2334,10 @@ bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
    kesildikten sonra (bir geri alma bir şey yazmadan önce). **Yanıt vermeyen bir kart
    sıfırlanmaz:** birinin komutunu çalıştırıyor olabilir (`sf erase`, `mmc write` yalnızca
    Ctrl-C'yi yoklar), bu yüzden iş durur ("kart yanıt vermiyor"); ancak sıfırlaması istenmişse
-   (`reset: true`), profilin bir sıfırlaması varsa, kimse bağlı değilse ve 60 saniyedir —
+   (`reset: true`), eşlemenin önyükleyici ayarlarında bir sıfırlama varsa, kimse bağlı değilse ve 60 saniyedir —
    bitmiş bir oturumdan da, eşleme yeniden başlatılmadan önce de — karta kimse bir şey
    göndermemişse sıfırlar ve bunu sıfırlamadan önce söyler. İstemi yanıt veren
-   ama yöntem A ya da B seçildiği hâlde Linux çalıştıran bir kart profilin yoluyla sıfırlanır
+   ama yöntem A ya da B seçildiği hâlde Linux çalıştıran bir kart önyükleyici ayarlarının dediği gibi sıfırlanır
    (bir okuma yalnızca istenirse; bir uygulama, kartı başka biri kullanmıyorsa ya da son 60
    saniyede ona bir şey göndermemişse, `reset: false` değilse); sonra otomatik açılış metni
    yakalanır, durdurma tuşu ya da metni gönderilir ve açılış metni okunur: "bad CRC, using
@@ -2298,7 +2406,7 @@ kartın serial# ve ethaddr'ını tutar, böylece başka bir bağlantı noktasın
 başka sırayla geri gelen USB adaptörleri — yine tanınır, işaretli eşlemedeki başka bir kart
 da engellenmez); işaret, `saveenv` onları kaydettiğinde ya da iş onları geri aldığında
 gider. Okunamayan bir işaret dosyası da işaret sayılır. Bir iş ilk değişikliğinden sonra
-başarısız olursa ya da durdurulursa kart sıfırlanır (profilin bir yolu varsa ve iş buna
+başarısız olursa ya da durdurulursa kart sıfırlanır (eşlemenin önyükleyici ayarlarında bir yolu varsa ve iş buna
 izinliyse) ya da değişenler yedekten geri konur (bir değişken yalnızca yedek onun olmadığını
 kanıtlıyorsa silinir) ve denetlenir. Bu yapılamazsa — ya da ser2netweb arada durur, çöker
 ya da elektriği kesilirse — işaret kalır, yeniden başlatmadan sonra da: kart sıfırlanana
@@ -2332,8 +2440,9 @@ oluşur (`setenv`'in bayrak, `env import`'un yorum diye okuyacağı `-` ya da `#
 ve her komut satırında tırnak içinde yazılır; tek bir değişken bütün `printenv`'den okunur,
 asla bir komutta adlandırılmaz; değerler hiçbir denetim karakteri (Ctrl-C, Esc, satır sonu)
 içermez; ters eğik çizgi ya da tek tırnak içeren bir değeri yalnızca yöntem A (env import)
-yazar — U-Boot'un ayrıştırıcıları ters eğik çizgiyi tek tırnak içinde de okur —; özel bir
-profilin tırnaklaması, şablonlarının sürdüğü komut satırı içindir — `single` (tek tırnak ya
+yazar — U-Boot'un ayrıştırıcıları ters eğik çizgiyi tek tırnak içinde de okur —; başka bir
+önyükleyicinin tırnaklaması (komutları eşlemenin önyükleyici ayarlarında), o komutların
+sürdüğü komut satırı içindir — `single` (tek tırnak ya
 da ters eğik çizgi yok), `double` (`\ " $` ve ters tırnak kaçışlanır, `!` yok),
 `backslash`, `none` (yalnızca düz değerler) — ve değerleri asla `-` ile başlamaz (şablonun
 komutuna bir seçenek olurdu), bir `none` değerinin hiçbir sözcüğü de `-` ile başlamaz;
@@ -2349,11 +2458,12 @@ değer yazılmaz (bir uyarı bunu söyler), bir yönetici işi **zorlamadıkça*
 sıfırlamasını da `env default -f -a` yapar. Değişkeni olmayan bir kart onu alır (yeni bir
 kartın `{mac}` ile MAC adresi gibi).
 
-**Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye bir profil, o kartın
-parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam), RAM adresini ve
-beklenen `serial#`'ı atar (Önyükleyici sayfası → *Varsayılan ortamlar*). **Varsayılan ortama
-dön** onu uygular; operatörler bunu yöneticinin seçtiği kiple çalıştırabilir.
-*Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını gösterir.
+**Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye önyükleyicisinin türünde bir
+profil, o kartın parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam),
+RAM adresini ve beklenen `serial#` ile `ethaddr`'ı atar (eşleme → **Düzenle** →
+**Önyükleyici**). **Varsayılan ortama dön** onu uygular; operatörler bunu yöneticinin seçtiği
+kiple çalıştırabilir. *Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını
+gösterir; eşleme tablosu da sonucu satırın durumu olarak gösterir.
 
 **Birkaç kart:** tek bir profil (ya da her kartın varsayılan ortamı) birçok eşlemede birden;
 kart başına değerler bir tablodan ya da satırları **eşlemeye** (kimlik ya da ad) veya kartın
@@ -2371,20 +2481,42 @@ aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
 | Kayıtlı bir profili birleştir kipinde, tek değişkeni, varsayılan ortamı uygulamak | – | evet | evet |
 | Tam ya da fabrika kipi, zorlama, RAM adresi, kayıtlı profil olmayan bir ortam | – | – | evet |
 | Profiller, varsayılan ortamlar, anlık görüntü silmek | – | – | evet |
+| Bir eşlemenin önyükleyici ayarlarını okumak (gizli alanlar olmadan; REST API) | – | evet | evet |
+| Bir eşlemenin önyükleyici ayarları (tür, sıfırlama, otomatik açılış, oturum, gizli alanlar) | – | – | evet |
 
 **Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
 yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her kipte bir yöneticinin yaptığı
-gibi uygular — hazırlık (provisioning) betikleri için; profilleri ya da varsayılanları
-düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan ortama verdiği kimliğe eklenir,
-onun yerine geçmez; bir operatör yalnızca eşlemenin varsayılan ortamının bağlantı
-ayarlarını (sıfırlama, webhook, oturum açma) kullanır.
+gibi uygular — hazırlık (provisioning) betikleri için; profilleri, varsayılanları ya da bir
+eşlemenin önyükleyici ayarlarını düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan
+ortama verdiği kimliğe eklenir, onun yerine geçmez. Her iş, kim çalıştırırsa çalıştırsın ve
+hangi profili uygularsa uygulasın, eşlemenin kendi önyükleyici ayarlarını (sıfırlama,
+webhook, oturum açma) kullanır.
 
-**Saklanan:** profiller ve varsayılan ortamlar `config.json`'ın `bootenv` bölümünde (hemen
+**Saklanan:** profiller, varsayılan ortamlar ve (3.8.0) eşlemelerin önyükleyici ayarları
+(`boards`) `config.json`'ın `bootenv` bölümünde (hemen
 yazılır, canlı bir ayar değildir; 3.6.0'dan eski bir sürüm onu ilk kaydında düşürür), anlık
 görüntüler veri klasörünün `bootenv/<eşleme>/` klasöründe (eşleme başına son 100), işler
 konsolunkilerle birlikte (`jobs/`). Denetim kayıtları: her iş için `bootenv_job` /
 `bootenv_job_end`, `bootenv_profile_add` / `_update` / `_delete`, `bootenv_default_set` /
-`_clear`, `bootenv_snapshot_delete`, `bootenv_bulk` (REST API'den `api_` ile).
+`_clear`, `bootenv_board_set`, `bootenv_board_migrated`, `bootenv_snapshot_delete`,
+`bootenv_bulk` (REST API'den `api_` ile).
+
+**3.8.0'a yükseltmek:** 3.8.0'ın ilk açılışı (eski bir sürümün yazdığı bir `config.json`'da)
+her eşlemeye önyükleyici ayarlarını bir kez verir ve kaydeder (her kayıtta olduğu gibi bir
+yedekle): varsayılan ortamı olan bir eşleme o profilin bağlantı ayarlarını — sıfırlamasını,
+otomatik açılışını, komut istemini, hızını, Linux oturumunu ve gizli alanlarını — ve türünü
+alır; olmayan ama önyükleyicisi daha önce kullanılmış olan (veri klasöründe anlık
+görüntüler, bir işaret, bir güç açma isteği ya da bir önyükleyici işi) bir eşleme, okumalarının
+kullandığı gibi yerleşik ayarlarla U-Boot alır; diğer her eşleme *yok* alır ve önyükleyiciden
+hiçbir şey göstermez. Açılış günlüğü ayar alan her eşlemeyi (ve hangi profilden aldığını)
+yazar, denetim kaydında sayılarla tek bir `bootenv_board_migrated` kaydı vardır. Onları
+eşleme → **Düzenle** → **Önyükleyici**'den denetleyin: birkaç eşlemenin paylaştığı bir profil
+her birine bir kopya verdi. Profiller eski bağlantı ayarlarını `config.json`'da kullanılmadan
+tutar. **3.7.2'ye dönmek** çalışmaya devam eder, ama 3.8.0'da ayarlananları kaybeder: 3.7.2
+eskisi gibi profillerin bağlantı ayarlarıyla çalışır (bir eşlemenin 3.8.0'da değiştirilen
+önyükleyici ayarları orada yoktur) ve eşlemelerin ayarlarını ilk kaydında atar — 3.8.0'ın bir
+sonraki açılışı onları profillerden yeniden oluşturur. 3.8.0'da kaldırılan bir varsayılan
+ortam 3.7.2'de de yoktur.
 
 **Denendiği yerler:** tuhaf durumlar için bir U-Boot benzetimi (env import yok, basit
 ayrıştırıcı, crc32 yok, saveenv yok, bir kez yazılabilen değişkenler, anahtarlı otomatik
@@ -2403,8 +2535,9 @@ bilgisayarın CAN sağlık raporuyla birlikte sade bir dille teşhis, bit zamanl
 hesaplayıcısı, sürücü test araçları, rest-bus simülasyonuyla DBC sinyalleri, alarmlar,
 MQTT / Sparkplug B, kayıtlar (bir çerçeve, hata, hat durumu, sinyal ya da seri konsoldaki
 bir metinle, öncesindeki saniyelerle başlayan yakalamalar; son çerçeveler bir kayıt dosyası
-olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma ve CAN hatlarıyla seri
-konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi. Bir admin hat
+olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma, CAN hatlarıyla seri
+konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi, hattın trafik
+geçmişi ve günlüğü (**Günlük** sekmesi, 3.8.0). Bir admin hat
 eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
@@ -2500,8 +2633,10 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
 
 ### Geçmiş sekmesi
 
-Panodaki bir eşleme satırında **Geçmiş** (panel; *Kendi sayfasında aç* `/history/<hat>`
-sayfasını verir) ve bir CAN hattı sayfasının **Geçmiş** sekmesi:
+Panodaki bir eşleme satırında **Geçmiş** (panelin **Trafik geçmişi** sekmesi; eşlemenin
+**Günlük** ve **Dosyaya kayıt** sekmelerinin yanında; *Kendi sayfasında aç* `/history/<hat>`
+sayfasını verir, oradaki **← Tüm geçmiş** her hattın geçmişine döner) ve bir CAN hattı
+sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** sekmesindedir):
 
 ![Bir Modbus ağ geçidinin Geçmiş sekmesi: Modbus alanları çözülmüş olaylar ve sanal cihaz olarak yeniden oynatma](../screenshots/tr/08-history.png)
 
@@ -2856,12 +2991,12 @@ kalır.
   durumlarını bir admin token'ıyla okuma; bir hedefi değiştirmek, sınamak ya da çalıştırmak
   yalnızca bir adminin web oturumuyla olur, hiçbir token yapamaz. Bkz. [REST API](#rest-api).
 
-### Diğer düğümler ve Geçmişe genel bakış
+### Diğer düğümler ve Tüm geçmiş
 
 Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
 okuyarak gösterir:
 
-![Geçmişe genel bakış: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
+![Tüm geçmiş: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
 
 - **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
   **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):
@@ -2879,7 +3014,7 @@ okuyarak gösterir:
   orada Geçmiş: okuma kapsamı varsa** okunur (token'ı düğüm üretirken ekleme penceresinde
   işaretleyin ya da sonra o düğümde token'a yerinde ekleyin: *Ayarlar → REST API token'ı →
   Kapsamlar…*). Kapsamı olmayan bir token — 3.5'in *Filo güncellemeleri* için yapıştırılmış bir
-  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: genel bakış token'ın
+  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: Tüm geçmiş token'ın
   geçmişi okuyamadığını söyler (ona orada kapsamı verin ya da düğümü yeniden kaydedin). Her
   istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
   o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
@@ -2905,11 +3040,12 @@ okuyarak gösterir:
   dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
   3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
   (buradaki `history_export` düğümü adlandırır).
-- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve genel bakış
+- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve Tüm geçmiş
   *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
 
-Üst çubuktaki **Geçmiş** (`/history`) **Geçmişe genel bakış**'tır: her düğümün — bu düğüm,
-cluster'ınkiler ve uzak düğümler — her hattı; düğümü, türü, sınırından kullanılan boyutu,
+Üst çubuktaki **Tüm geçmiş** (`/history`; 3.8.0 öncesinde *Geçmiş* bağlantısı ve *Geçmişe
+genel bakış* sayfası) her düğümün — bu düğüm,
+cluster'ınkiler ve uzak düğümler — her hattını gösterir: düğümü, türü, sınırından kullanılan boyutu,
 kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
 yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
 adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
@@ -3112,10 +3248,10 @@ yapılandırmayı `backups/` içinde tutar.
 (`name`, bayt olarak `size`, son yazılma zamanı Unix zamanı olarak `time`; ayrıca `tracing`,
 şu an yazılan `file` ve `capture_until`). Listelemek ve bir dosyayı indirmek
 (`GET .../traces/{name}`, denetim kaydına yazılır) **operator ya da admin token'ı** ister —
-trace'ler cihaza gönderileni de içerir, viewer web arayüzünde de Trace panelini görmez
+trace'ler cihaza gönderileni de içerir, viewer web arayüzünde de Dosyaya kayıt sekmesini görmez
 (viewer token'ına `403`). `DELETE .../traces/{name}` tek dosyayı, `DELETE .../traces` hepsini
 siler (açık bir trace yeni bir dosyada sürer). `{"minutes": n}` (1 - 1440) gövdeli
-`POST /mappings/{id}/capture`, Trace panelindeki gibi süreli bir kayıt başlatır; kayıt
+`POST /mappings/{id}/capture`, Dosyaya kayıt sekmesindeki gibi süreli bir kayıt başlatır; kayıt
 sürerken yeniden gönderilirse yeni bitiş zamanı geçerli olur, `DELETE .../capture` kaydı
 bitirir; `trace_both` ile zaten kaydedilen bir eşleme `409` yanıtı verir.
 `options.trace_until` (kaydın bitiş zamanı) salt okunurdur: `PUT`, `PATCH` ya da
@@ -3305,8 +3441,8 @@ kaç tanesi, ve `status`);
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
 
-**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Geçmişe genel
-bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)): `GET /history/overview` her düğümü listeler
+**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Tüm
+geçmiş](#diğer-düğümler-ve-tüm-geçmiş)): `GET /history/overview` her düğümü listeler
 (`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
 düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
 `unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
@@ -3383,21 +3519,34 @@ olmayan ad 400 alır; sayfalar `POST .../vars/<ad>/read` ile okur) tek bir deği
 merge | exact | factory, "method": auto | A | B | C, "verify": "reboot", "save": false,
 "reset": true | false, "reset_first": true, "ack_unsaved": true, "new_board": true
 (yöneticiler), "force": true, "ram_addr", "expect": {"serial#": ...}}`; bir sıfırlama
-profilde ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra `ack_unsaved`
-olmadan yapılmaz), bir metin —
+eşlemenin kart ayarlarında ayarlanmış birini ister ve bilinmeyen bir `saveenv`'den sonra
+`ack_unsaved` olmadan yapılmaz), bir metin —
 `file` ve aynı alanlarla multipart bir form, alanları sorguda olan bir `text/plain` gövde
-ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda bağlantı ayarları
-kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
+ya da JSON'da `"text"` — parametresiz, tam olarak olduğu gibi yazılır (`"profile"` bu durumda yalnızca profile ait
+seçenekleri — yöntem, korunan değişkenler, … — kullanılan profili adlandırır, `"save_as_profile"` onu saklar) — ya da ikisi de yoksa
 eşlemenin varsayılan ortamı; `POST .../bootenv/factory` bir fabrika sıfırlaması.
 `GET/PUT/DELETE /mappings/<id>/bootenv/default` varsayılan ortam (`GET`'te son anlık
 görüntüyle farkı, `dirty` ve `power_on_pending` — iki adımlı bir sıfırlamanın henüz
-yanıtlanmamış güç açma isteği); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
+yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings/<id>/bootloader`
+(API 1.11.0, özellik `bootloader-board`) eşlemenin kartı — önyükleyicisinin türü (`type`: `none`,
+`uboot` ya da `custom`) ve üzerindeki her işin kullandığı bağlantı ayarları: `options`
+(komut istemi, duraklamalar, `autoboot`, `reset`, `linux`, …), `custom` şablonları ve
+`credentials` (REDACTED; REDACTED göndermek korur, `""` siler); `PUT` bir yöneticinin, verilmeyen
+bir anahtar varsayılanını alır; `GET` onun `rev`'ini verir ve onu geri gönderen bir `PUT`
+(isteğe bağlı), kart o zamandan beri değiştiyse 409 `changed` ile (güncel `rev`'le) reddedilir.
+Türü `none` olan bir eşlemedeki her iş 409 `no_bootloader`
+alır; kartın türünden başka türde bir profil 400 (yol `profile`). `GET /bootenv/rows` her eşlemenin `{"type", "status",
+"dirty"}` bilgisini bir kerede verir (`status`: `same` ya da `differs` — en yeni anlık
+görüntünün varsayılan ortamla karşılaştırması —, `unread`, `no_default`, `problem` —
+varsayılan kullanılamıyor, anlık görüntüden önce de —, türü `none` olana `""`); `GET /bootenv/mappings` ve `/bootenv/defaults` eşleme başına
+`"bootloader": {"type", "status"}` içerir; bir profilin `legacy_board` alanı onun 3.7'nin kart
+ayarlarını hâlâ taşıdığını söyler (saklanır, kullanılmaz); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
 (`{"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}`; `PUT` bir yöneticinin; `GET`
 saklanan güç açma isteklerini — PDU'nun adresi yalnızca yöneticilere —,
 `power_store_unreadable` alanını ve yöneticiler için hedef başına süren istekleri de verir);
 `POST` / `DELETE /mappings/<id>/bootenv/power-on` (bir yönetici; silinmiş bir eşlemenin
 kimliği de) saklanan bir güç açma isteğini hemen yeniden gönderir (sabitlenmiş istek;
-`{"use_current": true}`: onun yerine profilin şimdiki isteği) ya da kartın gücünü
+`{"use_current": true}`: onun yerine kart ayarlarının şimdiki isteği) ya da kartın gücünü
 denetledikten sonra iptal eder (`?token=` gösterildiği gibi) — sıfırlamanın kendi işi onu
 hâlâ gönderirken 409; `DELETE /bootenv/power-on/unreadable` (bir yönetici) ayrıştırılamayan
 güç açma kaydını onaylar; `DELETE /mappings/<id>/bootenv/dirty` (bir yönetici) kart
@@ -4780,7 +4929,7 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
     sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
     kutuların istediği kapsamlarla bir token oluşturur (*Güncelleme kurabilir* ile *Filo:
     izleme ve güncelleme*, yoksa *Filo: izleme*, işaretlenmişse **Geçmiş: okuma** — bu düğüm
-    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-geçmişe-genel-bakış) de gösterir;
+    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-tüm-geçmiş) de gösterir;
     tek token, birden çok kapsam; adı `fleet-<bu düğümün adı>-<6 onaltılık basamak>`; 3.6.0
     öncesi bir düğüm yalnızca filo kapsamını üretir ve sayfa orada geçmiş için 3.6 gerektiğini
     söyler),
@@ -5022,8 +5171,9 @@ klasörünü verin:
   çıktıdaki kopyasını onu toplayan tutar: Docker'da `docker-compose.yml`'deki `logging:`
   seçenekleri (ya da `local` sürücüsü), systemd günlüğünde `/etc/systemd/journald.conf`
   içindeki `MaxRetentionSec=` / `SystemMaxUse=` bunu sınırlar.
-- `logs/<id>.log` — eşleme başına geçmiş (saatlik bakım: 15 günden eski satırlar silinir,
-  ama Log panelinin gösterdiği son 1000 satır hiçbir zaman; böylece ileri atlayan bir saat
+- `logs/<id>.log` — eşleme başına günlük, Geçmiş panelinin **Günlük** sekmesi (saatlik
+  bakım: 15 günden eski satırlar silinir, ama Günlük sekmesinin gösterdiği son 1000 satır
+  hiçbir zaman; böylece ileri atlayan bir saat
   ya da düzeltilen bir tarih log'u boşaltmaz. Ayarlar → *Saklama süresi*'nde daha kısa bir
   süre belirlenmişse, kaç satır kalırsa kalsın bundan eskisi tutulmaz. 100 MB'ı aşan log
   90 MB'a kısaltılır).
@@ -5031,7 +5181,7 @@ klasörünü verin:
   tutulur; boyut sınırına gelince döner (varsayılan 10 MB × 3 eski dosya). v2.7'deki tam
   yollar dosya adına indirgenir ve açılışta log'a yazılır. Yazılamayan bir trace (klasör
   silinmiş, disk dolu, dosya tanıtıcısı kalmamış) durmak yerine bekler: panodaki satır ve
-  Trace paneli nedenini gösterir, ser2netweb birkaç saniyede bir yeniden dener (klasörü de
+  Dosyaya kayıt sekmesi nedenini gösterir, ser2netweb birkaç saniyede bir yeniden dener (klasörü de
   yeniden oluşturur) ve trace sonra kaç baytın eksik olduğunu yazar. Trace, disk dolmadan
   önce de bekler: veri klasörünün diskinde 256 MB'tan az boş yer kaldığında (daha büyük bir
   diskte diskin %5'i, en fazla 1 GB; her yeni dosyada ve her 8 MB yazıldığında bakılır).
@@ -5039,7 +5189,7 @@ klasörünü verin:
   sayısı* düşürülünce fazladan kalan döndürülmüş dosyalar trace başlarken silinir.
   Trace'ler iki yöndeki ham trafiği, kişisel veriler ve cihaza yazılan parolalar dahil,
   olduğu gibi tutar: artık
-  gerekmediklerinde Trace panelinden silin (yazılmakta olan dosya bir sonraki trafikle
+  gerekmediklerinde Geçmiş → Dosyaya kayıt sekmesinden silin (yazılmakta olan dosya bir sonraki trafikle
   yeniden başlar) ya da Ayarlar → *Saklama süresi* ile belli bir gün sayısı boyunca
   yazılmayanların silinmesini sağlayın (varsayılan olarak kapalı; her saat kontrol edilir;
   aynı panel diskteki boş yeri ve trace'lerin ne zaman beklediğini gösterir, `/metrics`'te
@@ -5050,7 +5200,8 @@ klasörünü verin:
   eşlemelerinkiler sonraki açılışa kadar kalır (geri alınan bir geri yükleme onları bulur),
   açılış onları siler ve kaç dosya olduğunu log'a yazar.
 - `can/<hat kimliği>/`, `logs/can/<hat kimliği>.log`, `traces/can/` — bir CAN hattının kendi
-  dosyaları, log'u (bir eşlemeninki gibi kırpılır) ve trace'leri. Yalnızca bir CAN hattı
+  dosyaları, günlüğü (bir eşlemeninki gibi kırpılır; hat sayfasının **Günlük** sekmesi son
+  1000 satırını gösterir) ve trace'leri. Yalnızca bir CAN hattı
   kurulunca oluşurlar; artık olmayan bir hattınkileri sonraki açılış siler ve log'a yazar.
 - `tls/` — self-signed üretilirse sertifika/anahtar ve tarayıcıdan yüklenen TLS dosyaları
   (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`; göreli `tls/uploaded-…` yollarıyla
@@ -5220,7 +5371,10 @@ da bu sürümün bilmediği ayarları içeren bir `config.json`, açılışta ve
 (`scoped_api_tokens`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır; bu
 token'lar orada çalışmaz olur. 3.6'dan 3.5'e ya da daha eskiye: konsolun kayıtlı komutları ve
 dizileri (`console_library`) bilinmeyen olarak bildirilir ve ilk kayıtta dışarıda bırakılır
-(yedek onları tutar). Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+(yedek onları tutar). 3.8'den 3.7'ye: eşlemelerin önyükleyici ayarları (`bootenv.boards`) ilk
+kayıtta dışarıda bırakılır ve 3.7 eskisi gibi profillerin kendi ayarlarıyla çalışır — 3.8'de
+değiştirilenler orada yoktur ([Önyükleyici ortamı](#önyükleyici-ortamı) içinde *3.8.0'a
+yükseltmek*). Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 

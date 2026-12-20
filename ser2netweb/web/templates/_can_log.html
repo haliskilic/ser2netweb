@@ -1,0 +1,12 @@
+{#- A CAN bus's Log tab (can_bus.html; routes/can_pages.py log): logs/can/<id>.log, newest
+    first, the last lines of it as a mapping's Log tab shows them (_mapping_log.html) #}
+<div class="toolbar tab-tools">
+  <p class="muted">{{ _("Newest first · auto-refreshes every 5s · persists across restarts.") }} {{ _("Times are the server’s local time (now %(zone)s).", zone=server_zone()) }}</p>
+  <button class="btn sm" type="button" id="can-log-refresh" hx-get="{{ base }}/api/can/buses/{{ bus.id }}/log" hx-target="#can-log" hx-swap="innerHTML">{{ _("↻ Refresh") }}</button>
+</div>
+{% if lines %}
+<pre class="logbox">{% for line in lines %}{{ line }}
+{% endfor %}</pre>
+{% else %}
+<p class="muted">{{ _("No log entries yet for this CAN bus.") }}</p>
+{% endif %}

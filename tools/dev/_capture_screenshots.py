@@ -16,8 +16,10 @@ read at README size and keep the repository small. --pages history takes the tra
 history: a Modbus gateway's History tab (its events, decoded) from a history written
 before the node starts (made-up traffic of a made-up master), Settings → Traffic history,
 its archive destinations (a folder under /var/tmp and an SFTP server that is never
-contacted) and the History overview of both nodes. --pages bootenv: the Bootloader page
-after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
+contacted) and the History overview of both nodes. --pages bootenv: a console's
+bootloader pane with the board's snapshots compared (opened with the row's Bootloader
+button), the Bootloader part of the board's mapping form, and Settings → Bootloader
+profiles, after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
 profile; --pages console: that board's console with its Commands panel and a sequence
 run; --pages changes: the change history after two accounts saved a change each. The
 default is every page. --as-version shows that version in
@@ -103,7 +105,7 @@ def demo_mappings(gps_device: str, mapping_port: int, board_device: str = "",
         {"name": "Lab-bridge", "enabled": False, "kind": "serialbridge",
          "serial": {"port": "COM6", "baudrate": 115200},
          "serial_b": {"port": "COM7", "baudrate": 115200}},
-        # the simulated U-Boot board (start_board): the console's commands, the Bootloader page
+        # the simulated U-Boot board (start_board): the console's commands, its bootloader pane
         {"id": BOARD, "name": "Board-07", "enabled": bool(board_device),
          "serial": {"port": board_device or "/dev/ttyUSB4", "baudrate": 115200},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
@@ -293,7 +295,8 @@ BOARD_ENV = {"bootdelay": "2", "baudrate": "115200", "board": "demo-som",
 
 
 def demo_bootenv() -> dict:
-    """Two profiles and Board-07's default environment."""
+    """Two profiles, Board-07's default environment and (3.8.0) its bootloader settings: a
+    two-step webhook reset of a made-up PDU (its URLs are secrets: never shown)."""
     return {"profiles": {
         "lab-net": {"type": "uboot", "description": "Bench network: a static address, the "
                                                     "kernel over TFTP",
@@ -306,7 +309,14 @@ def demo_bootenv() -> dict:
                          "vars": {"bootdelay": "3", "bootcmd": "run distro_bootcmd",
                                   "netboot": "", "bootfile": ""}}},
         "mappings": {BOARD: {"profile": "lab-net", "values": {"ip": "10.99.0.57"},
-                             "mode": "merge", "expect": {"serial#": "DEMO-0057"}}}}
+                             "mode": "merge", "expect": {"serial#": "DEMO-0057"}}},
+        "boards": {BOARD: {"type": "uboot", "options": {
+            "prompt": "=> ", "reset": {"method": "webhook", "webhook_mode": "two_step",
+                                       "off_body": '{"state": "off"}', "on_body": '{"state": "on"}',
+                                       "off_s": 5, "settle_s": 1}},
+            "credentials": {"webhook_off_url": "https://pdu-bench.example.net/outlet/7/off",
+                            "webhook_on_url": "https://pdu-bench.example.net/outlet/7/on",
+                            "webhook_header": "Authorization: Bearer demo-token"}}}}
 
 
 def _item(n: int, kind: str, name: str, **rest) -> dict:
@@ -603,20 +613,43 @@ def setup_bootenv(page) -> None:
 
 
 def capture_bootenv(page, base: str, shot) -> None:
-    """The Bootloader page (Preview): the profiles, the default environments, the
-    snapshots with the read and the after-apply compared, the jobs."""
-    page.goto(f"{base}/bootenv")
-    page.wait_for_selector("[data-be=snapshots] table")
-    page.wait_for_selector("[data-be=jobs] table")
-    page.wait_for_selector("[data-be=profiles] table")
-    rows = page.locator("[data-be=snapshots] tr", has=page.locator("input[type=checkbox]"))
-    if rows.count() >= 2:   # (newest first: the environment after the apply, the read)
-        rows.nth(0).locator("input[type=checkbox]").check()
-        rows.nth(rows.count() - 1).locator("input[type=checkbox]").check()
-        page.locator("[data-be=snapshots] .cmds-row button").first.click()
-        page.wait_for_timeout(800)
+    """The bootloader environment (Preview): Board-07's console with its bootloader pane
+    (the row's Bootloader button), the board's snapshots with the environment after the
+    apply compared with the first read; the Bootloader part of Board-07's form; Settings →
+    Bootloader profiles (the profiles and the reset queue)."""
+    page.goto(f"{base}/")
+    page.wait_for_selector("table.grid")
+    page.add_style_tag(content=".term { height: 200px !important; }")
+    page.click(f"#m-{BOARD}-bootloader")
+    page.wait_for_selector("#term .xterm")
+    pane = page.locator("#bootenv-pane")
+    pane.locator("[data-be-act=snapshots]").wait_for()
+    pane.locator("[data-be-act=snapshots]").click()
+    form = pane.locator(".be-compare")
+    form.wait_for()
+    # (newest first: the environment after the apply, its backup, the read)
+    picks = form.locator("select")
+    picks.nth(1).select_option("this")
+    picks.nth(2).select_option(index=picks.nth(2).locator("option").count() - 1)
+    form.locator("[data-be-act=compare]").click()
+    pane.locator("table.be-diff").wait_for()
     page.wait_for_timeout(500)
-    shot("12-bootloader.png", "#bootenv-page")
+    shot("12-bootloader.png", "#bootenv-pane")
+    page.click("#console-close")
+    page.wait_for_timeout(300)
+    # the board's form: its Bootloader part (the default environment, the connection, the
+    # two-step webhook reset; the folded groups stay folded)
+    page.click(f"#m-{BOARD}-edit")
+    page.wait_for_selector("#bootloader-form [data-be-path='board.credentials.webhook_on_url']")
+    page.wait_for_timeout(300)
+    shot("12-bootloader-form.png", "#bootloader-form")
+    page.click("#form-cancel")
+    page.wait_for_timeout(300)
+    page.goto(f"{base}/settings#bootloader-profiles")
+    page.wait_for_selector("[data-be=profiles] table")
+    page.wait_for_selector("[data-be=settings] input")
+    page.wait_for_timeout(300)
+    shot("12-bootloader-profiles.png", "#bootloader-profiles")
 
 
 def capture_console(page, base: str, shot) -> None:
@@ -799,7 +832,9 @@ PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settin
          "can": "the CAN pages",
          "history": "a History tab, Settings → Traffic history, its archive destinations and "
                     "the History overview",
-         "bootenv": "the Bootloader page (a simulated U-Boot board read and written first)",
+         "bootenv": "a console's bootloader pane, a mapping form's Bootloader part and "
+                    "Settings → Bootloader profiles (a simulated U-Boot board read and "
+                    "written first)",
          "console": "a console's Commands panel (the simulated board)",
          "changes": "the change history (versions written by two accounts first)"}
 

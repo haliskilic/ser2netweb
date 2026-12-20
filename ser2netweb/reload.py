@@ -31,7 +31,7 @@ import json
 from typing import Any, Optional
 
 from . import changes, live, sdnotify, tlsreload
-from .config import AppConfig, ConfigError, fill_missing_ids, mqtt_clashes
+from .config import AppConfig, ConfigError, fill_missing_ids, migrate_boards, mqtt_clashes
 from .engine.access import server_ssl
 
 
@@ -292,6 +292,8 @@ async def _reload(state, author: dict[str, Any], user: str = "") -> tuple[bool, 
             # reading of it does: the change history reads the version kept below alike)
             fill_missing_ids(raw)
             new = AppConfig.from_dict(raw)
+            # (a config.json of a release before 3.8.0: the mappings' bootloader settings)
+            migrate_boards(new, raw.get("written_by"), state.data_dir)
             keep_env_address(new.admin_ui)
         except FileNotFoundError:
             return False, f"{state.store.path} is missing"
@@ -344,6 +346,13 @@ async def _reload(state, author: dict[str, Any], user: str = "") -> tuple[bool, 
         # the defaults it set are a version of the configuration: kept in backups/ as a
         # save keeps what it writes, so the change history (changes.py) has it, at this time
         await asyncio.to_thread(state.store.backup_current, author, text)
+        if cur.bootenv_migrated:   # (a file of a release before 3.8.0: saved at once, as
+            try:                   # the start does; the save audits it — or the next one)
+                await state.write_config(validate=False)
+            except OSError as e:
+                state.log(f"WARNING: the mappings' bootloader settings moved from the "
+                          f"profiles could not be saved ({e}): they are saved with the next "
+                          "change")
     events.emit()
     done = await apply_changes(state, before, renew_tls=True)
     await live.delete_dropped(state, dropped)  # (deleted live, and now in neither layer)

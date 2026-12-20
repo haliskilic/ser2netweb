@@ -1,6 +1,8 @@
 """A board's bootloader environment (ser2netweb/bootenv/) in the web layer: the REST API
 under /api/v1/bootenv and /api/v1/mappings/{mid}/bootenv..., the same calls for the pages
-under /api/bootenv and /api/mappings/{mid}/bootenv..., and the Bootloader page (/bootenv).
+under /api/bootenv and /api/mappings/{mid}/bootenv..., and /bootenv, the Bootloader page
+until 3.8.0: it leads to Settings → Bootloader profiles now (settings.html; a board's
+snapshots and jobs are on its console's bootloader pane).
 
 Each call is written once (a handler of the request and the Who) and offered twice, as
 the console's are (routes/console_seq.py): the REST API with a bearer token (English),
@@ -8,16 +10,27 @@ the pages with the session cookie and the X-CSRF-Token header (the page's langua
 
 Who may do what (BOOTENV_SPEC, decision 7a):
   viewers                    nothing (they can't write to a port, so they see none of it);
-  operators                  profiles and snapshots (no secrets), pull, diff, apply a saved
-                             profile in merge mode, single variables, the mapping's default
-                             environment in the mode the admin chose, bulk of those;
+  operators                  profiles, snapshots and the mappings' board settings (no
+                             secrets), pull, diff, apply a saved profile in merge mode,
+                             single variables, the mapping's default environment in the
+                             mode the admin chose, bulk of those;
   admins                     also exact and factory modes, force, an environment that is no
-                             saved profile (a file, a text), the RAM address, profiles and
-                             the mappings' default environments, deleting snapshots;
+                             saved profile (a file, a text), the RAM address, profiles, the
+                             mappings' default environments and board settings (an admin
+                             account or token: "config"), deleting snapshots;
   token scope bootenv-apply  ("Bootloader: apply", made by an admin): reaches only these
                              endpoints (web/auth.py SCOPE_PATTERNS) and acts there as an
-                             admin applies, in every mode; it doesn't edit profiles or
-                             defaults, delete snapshots or save a file as a profile.
+                             admin applies, in every mode; it doesn't edit profiles,
+                             defaults or board settings, delete snapshots or save a file as
+                             a profile.
+
+A mapping's board (3.8.0, bootenv/board.py: its bootloader's type and connection
+settings) is GET / PUT /mappings/{mid}/bootloader (outside .../bootenv/: there a name is a
+variable's, the REST API's .../bootenv/board too); every job on a mapping whose board
+is of type none is refused (409 no_bootloader). GET /bootenv/rows gives every mapping's
+type, status against its default environment and unsaved-changes mark at once (the
+dashboard: BootEnv.rows keeps the statuses, a snapshot is read again only when a newer
+one came).
 """
 from __future__ import annotations
 
@@ -29,13 +42,17 @@ from typing import TYPE_CHECKING, Any, Optional
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 
+from ...bootenv import board as boardmod
 from ...bootenv import envtext
 from ...bootenv import power as powermod
 from ...bootenv import section as sect
-from ...bootenv.profile import (DEFAULT_VOLATILE, METHODS, MODES, NAME, PROFILES_MAX,
-                                literal, parse_profile, parse_vars, resolve_values,
-                                resolved_vars, view)
-from ...bootenv.service import KIND, Source, Target, bool_field, parse_rows_csv, probe_profile
+from ...bootenv.escape import QUOTES
+from ...bootenv.profile import (BOARD_OPTIONS, DEFAULT_VOLATILE, METHODS, MODES, NAME,
+                                PROFILES_MAX, RESETS, STOP_KEYS, WEBHOOK_METHODS,
+                                WEBHOOK_MODES, literal, parse_profile, parse_vars,
+                                resolve_values, resolved_vars, view)
+from ...bootenv.service import (KIND, NO_BOOTLOADER, Source, Target, bool_field,
+                                parse_rows_csv, probe_board, probe_profile)
 from ...config import ROLE_RANK, ConfigError
 from ...i18n import _
 from ...sequences.jobs import WAIT_MAX_S, JobRefused, Who
@@ -89,6 +106,62 @@ def _status_url(who: Who, jid: str) -> str:
     return f"{API if who.rest else UI}/bootenv/jobs/{jid}"
 
 
+def _param_view(x: Any) -> Optional[dict[str, Any]]:
+    """A profile's parameter as the form shows it (None: not one it can show)."""
+    if not isinstance(x, dict) or not isinstance(x.get("name"), str) or not x["name"]:
+        return None
+    out: dict[str, Any] = {"name": x["name"]}
+    for key in ("label", "kind", "default"):
+        if isinstance(x.get(key), str):
+            out[key] = x[key]
+    if isinstance(x.get("choices"), list):
+        out["choices"] = [c for c in x["choices"] if isinstance(c, str)]
+    return out
+
+
+def _profile_choice(name: str, item: Any) -> dict[str, Any]:
+    """A stored profile as the form's choice of a default environment: its type,
+    parameters and RAM address, and why it can't be chosen ("problem": one that can't be
+    read is listed, not offered)."""
+    why = sect.problem(item) if isinstance(item, dict) else "not a JSON object"
+    norm: dict[str, Any] = (item if why else sect.normalized(item)) \
+        if isinstance(item, dict) else {}
+    options: dict[str, Any] = norm["options"] if isinstance(norm.get("options"), dict) else {}
+    params: list[Any] = norm["params"] if isinstance(norm.get("params"), list) else []
+    ram = options.get("ram_addr")
+    return {"name": name, "type": norm.get("type") if norm.get("type") in ("uboot", "custom")
+            else "uboot", "params": [v for v in map(_param_view, params) if v is not None],
+            "ram_addr": ram if isinstance(ram, str) else "", "problem": why}
+
+
+def form_view(state: AppState, mid: str = "") -> dict[str, Any]:
+    """What the mapping form's Bootloader part starts from (3.8.0, #251: an admin's;
+    _mapping_form.html, static/bootenv.js): the mapping's board as GET .../bootloader
+    shows it (secrets REDACTED: never one in the page) — one this version can't read with
+    the settings it can (board.readable: a save replaces it) — its revision, its default
+    environment, the profiles it may name (their type, parameters and RAM address; one
+    that can't be read with its problem) and the choices of the board's fields. `mid` "":
+    a new mapping (type none, the built-in settings). The form saves them through PUT
+    .../bootloader and .../bootenv/default after the mapping."""
+    section = state.config.bootenv
+    raw = boardmod.of(section, mid) if mid else boardmod.default_board("none")
+    profiles = [_profile_choice(str(name), item)
+                for name, item in (section.get("profiles") or {}).items()]
+    return {"mapping": mid, "board": boardmod.view(boardmod.readable(raw)),
+            "problem": boardmod.problem(raw),
+            "rev": boardmod.revision(state.config.secret_key, raw) if mid else "",
+            "default": state.bootenv.default_of(mid) if mid else None,
+            "profiles": profiles,
+            "choices": {"reset": list(RESETS), "key": list(STOP_KEYS),
+                        "webhook_mode": list(WEBHOOK_MODES),
+                        "webhook_method": list(WEBHOOK_METHODS), "quote": list(QUOTES),
+                        "mode": list(sect.DEFAULT_MODES)}}
+
+
+class _Changed(Exception):
+    """A board PUT's revision is not the stored board's (board_put)."""
+
+
 class BootenvCalls:
     """The handlers for both route sets (built without reading `state`: the route
     builders are called with a stand-in by tests/test_route_access.py)."""
@@ -100,12 +173,14 @@ class BootenvCalls:
     def _forbidden(self, who: Who, what: str = "") -> JSONResponse:
         if who.rest:
             text = {"admin": "an admin token (or the scope bootenv-apply) is needed for this",
-                    "config": "profiles and default environments are edited with an admin's "
-                              "token"}.get(what, "an operator or admin token is needed")
+                    "config": "profiles, default environments and board settings are edited "
+                              "with an admin's token"}.get(what,
+                                                           "an operator or admin token is needed")
         else:
             text = {"admin": _("Only admins may do this (exact or factory mode, forcing, an "
                                "environment that is no saved profile, the RAM address)."),
-                    "config": _("Only admins edit profiles and default environments.")}.get(
+                    "config": _("Only admins edit profiles, default environments and the "
+                                "mappings' bootloader settings.")}.get(
                 what, _("Forbidden: requires the {0} role.").format("operator"))
         return _error(403, "forbidden", text)
 
@@ -119,8 +194,8 @@ class BootenvCalls:
               "profile": _("No such profile (it may have been deleted)."),
               "snapshot": _("No such snapshot (it may have been deleted)."),
               "job": _("No such job (finished jobs are kept for a while)."),
-              "default": _("This mapping has no default environment: an admin assigns one on "
-                           "the Bootloader page."),
+              "default": _("This mapping has no default environment: an admin assigns one at "
+                           "mapping → Edit → Bootloader."),
               "power-on request": _("This mapping has no power-on request waiting (it may "
                                     "have been answered meanwhile)."),
               "alarm": _("There is nothing to acknowledge: the power-on store was read.")}
@@ -128,13 +203,15 @@ class BootenvCalls:
 
     def _refused(self, who: Who, e: JobRefused) -> JSONResponse:
         status = {"not_found": 404, "unsupported": 409, "busy": 409, "invalid": 400,
-                  "limit": 429}.get(e.code, 409)
+                  "limit": 429, "no_bootloader": 409}.get(e.code, 409)
         text = str(e)
         if not who.rest:
             text = {"not_found": _("No such mapping (it may have been deleted)."),
                     "busy": _("Another job holds the serial port: {0}").format(e),
                     "limit": _("Too many jobs are running; try again when some have ended."),
-                    "unsupported": _("Jobs can’t run on this mapping now: {0}").format(e)}.get(
+                    "unsupported": _("Jobs can’t run on this mapping now: {0}").format(e),
+                    "no_bootloader": _("This mapping has no bootloader configured: an admin "
+                                       "sets one (mapping → Edit → Bootloader).")}.get(
                 e.code, text)
         extra: dict[str, Any] = {}
         if e.why:
@@ -154,6 +231,13 @@ class BootenvCalls:
     def _mapping(self, request: Request) -> Optional[Any]:
         return self.state.config.get_mapping(request.path_params["mid"])
 
+    def _no_bootloader(self, who: Who, mid: str) -> Optional[Response]:
+        """409 no_bootloader before anything else of a call that talks to the board, when
+        the mapping's board is of type none."""
+        if self.state.bootenv.board_kind(mid) != "none":
+            return None
+        return self._refused(who, JobRefused("no_bootloader", NO_BOOTLOADER))
+
     async def _job_answer(self, request: Request, who: Who, job: Any) -> Response:
         wait = _wait_s(request)
         if isinstance(wait, Response):
@@ -169,6 +253,8 @@ class BootenvCalls:
         problem = sect.problem(item)
         if problem:
             out["problem"] = problem
+        # (board settings of 3.7 the profile still carries: kept for a downgrade, not used)
+        out["legacy_board"] = boardmod.legacy_board(item)
         out["used_by"] = sect.users_of(self._section(), name)
         # (their names, for the page; a mapping that is gone keeps its id)
         out["used_by_names"] = [m.name if (m := self.state.config.get_mapping(mid)) else mid
@@ -196,6 +282,9 @@ class BootenvCalls:
         body.pop("problem", None)
         body.pop("used_by", None)
         body.pop("used_by_names", None)
+        body.pop("legacy_board", None)
+        if old is not None:
+            self._keep_legacy(body, old)
         sid = body.pop("from_snapshot", None)
         if sid is not None:
             snap = await self._snapshot(str(sid))
@@ -216,6 +305,24 @@ class BootenvCalls:
         except SequenceError as e:
             return None, [], _invalid(e)
         return item, warnings, None
+
+    @staticmethod
+    def _keep_legacy(body: dict[str, Any], old: dict[str, Any]) -> None:
+        """A profile's change keeps the (legacy) board settings the body leaves out: 3.8.0
+        uses none of them, and a release before reads them after a downgrade. (Its
+        credentials: profile.parse_credentials keeps what is left out. A stored profile
+        that can't be read is replaced as it was before 3.8.0.)"""
+        if sect.problem(old):
+            return
+        stored = sect.normalized(old)
+        options = body.get("options")
+        if options is None or isinstance(options, dict):
+            kept = {k: v for k, v in (stored.get("options") or {}).items()
+                    if k in BOARD_OPTIONS}
+            body["options"] = {**kept, **(options or {})}
+        if "custom" not in body and stored.get("custom") \
+                and (body.get("type") or "uboot") == "custom":
+            body["custom"] = stored["custom"]
 
     async def profile_add(self, request: Request, who: Who) -> Response:
         body_name = ""
@@ -385,19 +492,20 @@ class BootenvCalls:
                              "diff": envtext.diff(a, b, names=only, ignore=ignore)})
 
     # ---------------- default environments
+    async def _bootloader(self, mid: str, dumps: dict[str, str]) -> dict[str, str]:
+        """{"type", "status"} of a mapping's bootloader (BootEnv.status_of)."""
+        return {"type": self.state.bootenv.board_kind(mid),
+                "status": await self.state.bootenv.status_of(mid, dumps)}
+
     async def defaults_list(self, request: Request, who: Who) -> Response:
         out = []
-        for m in self.state.config.mappings:
+        dumps: dict[str, str] = {}
+        for m in list(self.state.config.mappings):
             d = self.state.bootenv.default_of(m.id)
             out.append({"mapping": m.id, "name": m.name, "default": d,
-                        "problem": self._default_problem(d) if d else ""})
+                        "problem": self.state.bootenv.default_problem(m.id),
+                        "bootloader": await self._bootloader(m.id, dumps)})
         return JSONResponse({"mappings": out, "may_edit": _real_admin(who)})
-
-    def _default_problem(self, d: dict[str, Any]) -> str:
-        item = sect.profile(self._section(), d.get("profile", ""))
-        if item is None:
-            return f"no profile is named {d.get('profile')!r}"
-        return sect.problem(item)
 
     async def default_get(self, request: Request, who: Who) -> Response:
         """The mapping's default environment, its latest snapshot and their difference."""
@@ -408,27 +516,22 @@ class BootenvCalls:
         store = self.state.bootenv.snapshots
         latest = await asyncio.to_thread(store.latest, m.id) if store is not None else None
         out: dict[str, Any] = {"mapping": m.id, "name": m.name, "default": d, "latest": None,
-                               "diff": None, "problem": self._default_problem(d) if d else "",
+                               "diff": None,
+                               "problem": self.state.bootenv.default_problem(m.id),
                                "dirty": self.state.bootenv.dirty_of(m.id),
                                "power_on_pending": self.state.bootenv.power_pending(
                                    m.id, _real_admin(who))}
         if latest is not None:
             out["latest"] = {k: v for k, v in latest.items() if k != "vars"}
         if d is not None and latest is not None and not out["problem"]:
-            try:
-                item, vals, wanted, _x = self.state.bootenv.resolve(m.id, Source("default"),
-                                                                    None, partial=True)
-                board = latest.get("vars") or {}
-                names = list(wanted) if d.get("mode") != "exact" else None
-                protected = item.get("options", {}).get("protected") or []
-                out["diff"] = [x for x in envtext.diff(board, wanted, names=names,
-                                                       ignore=DEFAULT_VOLATILE)
-                               if not envtext.matches(x["name"], protected)]
-            except (SequenceError, LookupError) as e:
-                out["problem"] = str(e)
+            diff, why = self.state.bootenv.default_diff(m.id, latest.get("vars") or {})
+            out["diff"] = diff
+            out["problem"] = why
         return JSONResponse(out)
 
     async def default_put(self, request: Request, who: Who) -> Response:
+        """An admin assigns the mapping's default environment (its board stays: section
+        "boards")."""
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
@@ -437,6 +540,10 @@ class BootenvCalls:
             return bad
         try:
             d = sect.parse_default(body, self._section())
+            why = self.state.bootenv.type_problem(
+                m.id, sect.profile(self._section(), d["profile"]) or {})
+            if why:
+                raise SequenceError("profile", why)
         except SequenceError as e:
             return _invalid(e)
         try:
@@ -457,6 +564,7 @@ class BootenvCalls:
         return JSONResponse({"mapping": m.id, "dirty": None, "cleared": done})
 
     async def default_delete(self, request: Request, who: Who) -> Response:
+        """The mapping's default environment goes (its board stays: section "boards")."""
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
@@ -470,11 +578,87 @@ class BootenvCalls:
         self._audit(who, "bootenv_default_clear", m.name)
         return JSONResponse({"mapping": m.id, "default": None})
 
+    # ---------------- the mapping's board (bootenv/board.py)
+    def _board_view(self, who: Who, m: Any) -> dict[str, Any]:
+        raw = boardmod.of(self._section(), m.id)
+        problem = boardmod.problem(raw)
+        board = raw if problem else boardmod.parse_board(raw, raw)
+        return {"mapping": m.id, "name": m.name, "board": boardmod.view(board),
+                "problem": problem, "may_edit": _real_admin(who),
+                # (what a PUT may bring back: refused when the board changed since)
+                "rev": boardmod.revision(self.state.config.secret_key, raw)}
+
+    async def board_get(self, request: Request, who: Who) -> Response:
+        """The mapping's board: its bootloader's type and connection settings (secrets
+        REDACTED)."""
+        m = self._mapping(request)
+        if m is None:
+            return self._no(who, "mapping")
+        return JSONResponse(self._board_view(who, m))
+
+    async def board_put(self, request: Request, who: Who) -> Response:
+        """An admin sets the mapping's board (a key left out: its default; a secret sent
+        as REDACTED or left out: kept, "": cleared). Written at once; type none is kept as
+        the admin's choice (section.to_raw). "rev" (optional: the GET's): refused (409
+        changed) when the board changed since."""
+        m = self._mapping(request)
+        if m is None:
+            return self._no(who, "mapping")
+        body, bad = await _json(request)
+        if bad is not None:
+            return bad
+        rev = body.pop("rev", None)
+        if rev is not None and not isinstance(rev, str):
+            return _invalid(SequenceError("board.rev", _("must be text")))
+
+        def merged(stored: Any) -> dict[str, Any]:
+            return boardmod.parse_board(body, stored if isinstance(stored, dict) else None)
+        try:   # (checked, its regexes tried: before the lock)
+            board = merged((self._section().get("boards") or {}).get(m.id))
+            await probe_board(board)
+        except SequenceError as e:
+            return _invalid(e)
+        try:
+            async with self.state.edit_config():
+                # (the secrets kept are the stored ones now: another change may have come
+                # meanwhile)
+                boards = self._section().setdefault("boards", {})
+                key = self.state.config.secret_key
+                if rev and rev != boardmod.revision(key, boardmod.of(self._section(), m.id)):
+                    raise _Changed
+                board = boards[m.id] = merged(boards.get(m.id))
+        except _Changed:
+            text = ("the board settings changed since that revision: GET them again" if who.rest
+                    else _("The bootloader settings of this mapping were changed meanwhile "
+                           "(another admin, tab or REST client): saving again replaces "
+                           "those changes."))
+            return _error(409, "changed", text, rev=boardmod.revision(
+                self.state.config.secret_key, boardmod.of(self._section(), m.id)))
+        except SequenceError as e:
+            return _invalid(e)
+        except ConfigError as e:
+            return _not_saved(e)
+        o = board["options"]
+        secrets_set = [k for k, v in board["credentials"].items() if v]
+        self._audit(who, "bootenv_board_set",
+                    f"{m.name}: {board['type']}, reset {o['reset']['method']}"
+                    + (f" ({o['reset']['webhook_mode']})" if o["reset"]["method"] == "webhook"
+                       else "")
+                    + f", autoboot stop {o['autoboot']['key']}"
+                    + (f", secrets set: {', '.join(secrets_set)}" if secrets_set else ""))
+        return JSONResponse(self._board_view(who, m))
+
+    async def rows(self, request: Request, who: Who) -> Response:
+        """Every mapping's {type, status, dirty} (the dashboard, once per refresh)."""
+        return JSONResponse(await self.state.bootenv.rows())
+
     # ---------------- jobs on a board
     async def pull(self, request: Request, who: Who) -> Response:
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
+        if (none := self._no_bootloader(who, m.id)) is not None:
+            return none
         # (?wait= checked before the job starts, as every other job's call does: a request
         # refused for it starts nothing)
         wait = _wait_s(request)
@@ -497,9 +681,9 @@ class BootenvCalls:
         return await self._job_answer(request, who, job)
 
     def _profile_param(self, who: Who, mid: str, name: str) -> Optional[Response]:
-        """?profile= (whose connection settings a read or a single variable uses): an
-        admin names any profile, an operator only the mapping's default environment's (its
-        reset, webhook and login are the admin's choice for this board)."""
+        """?profile= (whose profile-only options — method, protected variables, ... — a
+        read or a single variable uses; the connection settings are the mapping's board's):
+        an admin names any profile, an operator only the mapping's default environment's."""
         if not name or _admin(who):
             return None
         d = self.state.bootenv.default_of(mid)
@@ -630,6 +814,8 @@ class BootenvCalls:
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
+        if (none := self._no_bootloader(who, m.id)) is not None:
+            return none
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
@@ -642,6 +828,8 @@ class BootenvCalls:
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
+        if (none := self._no_bootloader(who, m.id)) is not None:
+            return none
         wait = _wait_s(request)
         if isinstance(wait, Response):
             return wait
@@ -673,7 +861,7 @@ class BootenvCalls:
         if save_as:
             if not _real_admin(who):
                 return self._forbidden(who, "config")
-            bad2 = await self._save_as(who, str(save_as), src)
+            bad2 = await self._save_as(who, str(save_as), src, m.id)
             if bad2 is not None:
                 return bad2
         return await self._run_apply(request, who, m, src, fields, opts)
@@ -695,11 +883,20 @@ class BootenvCalls:
             return self._refused(who, e)
         return await self._job_answer(request, who, job)
 
-    async def _save_as(self, who: Who, name: str, src: Source) -> Optional[Response]:
+    async def _save_as(self, who: Who, name: str, src: Source, mid: str
+                       ) -> Optional[Response]:
+        """A text kept as a profile (an admin's save_as_profile): of the mapping's board's
+        type, the profile-only options of the profile named (or the default
+        environment's, or the built-in ones: BootEnv.profile_part)."""
         if not NAME.fullmatch(name):
             return _error(400, "validation", "save_as_profile: 1-64 letters, digits, '.', "
                           "'_' or '-'", path="save_as_profile")
-        base = self.state.bootenv.connection_profile("", src.base)
+        try:
+            base, _n = self.state.bootenv.profile_part(mid, src.base)
+        except LookupError as e:
+            return _error(404, "not_found", str(e))
+        except SequenceError as e:   # (one that can't be read, or of the other type)
+            return _invalid(e)
         try:
             # (the text's values exactly: a brace is no parameter in it)
             item, _w = parse_profile({**view(base, name), "params": [],
@@ -735,6 +932,8 @@ class BootenvCalls:
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
+        if (none := self._no_bootloader(who, m.id)) is not None:
+            return none
         name = request.path_params["name"]
         wait = _wait_s(request)
         if isinstance(wait, Response):
@@ -905,16 +1104,18 @@ class BootenvCalls:
         return JSONResponse(group.status())
 
     async def mappings(self, request: Request, who: Who) -> Response:
-        """The mappings, whether a job can run on each now and its default environment
-        (the bulk dialog, the page)."""
+        """The mappings, whether a job can run on each now, its default environment and
+        its bootloader's type and status (the bulk dialog, the page)."""
         from ...sequences.port import unsupported_code
         out = []
-        for m in self.state.config.mappings:
+        dumps: dict[str, str] = {}
+        for m in list(self.state.config.mappings):
             code, _t = unsupported_code(m, self.state.supervisor.get_runner(m.id))
             d = self.state.bootenv.default_of(m.id)
             out.append({"id": m.id, "name": m.name, "supported": not code, "reason": code,
                         "default": d.get("profile") if d else None,
-                        "default_mode": d.get("mode") if d else None})
+                        "default_mode": d.get("mode") if d else None,
+                        "bootloader": await self._bootloader(m.id, dumps)})
         return JSONResponse({"mappings": out})
 
     async def settings_get(self, request: Request, who: Who) -> Response:
@@ -1084,6 +1285,7 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("DELETE", "/bootenv/snapshots/{sid}", "config", "snapshot_delete", 0),
     ("POST", "/bootenv/diff", "operator", "diff", JSON_MAX),
     ("GET", "/bootenv/defaults", "operator", "defaults_list", 0),
+    ("GET", "/bootenv/rows", "operator", "rows", 0),
     ("GET", "/bootenv/settings", "operator", "settings_get", 0),
     ("PUT", "/bootenv/settings", "config", "settings_put", JSON_MAX),
     ("DELETE", "/bootenv/power-on/unreadable", "config", "power_unreadable_ack", 0),
@@ -1099,6 +1301,8 @@ CALLS: tuple[tuple[str, str, str, str, int], ...] = (
     ("GET", "/mappings/{mid}/bootenv/default", "operator", "default_get", 0),
     ("PUT", "/mappings/{mid}/bootenv/default", "config", "default_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/default", "config", "default_delete", 0),
+    ("GET", "/mappings/{mid}/bootloader", "operator", "board_get", 0),
+    ("PUT", "/mappings/{mid}/bootloader", "config", "board_put", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/dirty", "config", "dirty_clear", 0),
     ("POST", "/mappings/{mid}/bootenv/power-on", "config", "power_on_retry", JSON_MAX),
     ("DELETE", "/mappings/{mid}/bootenv/power-on", "config", "power_on_cancel", 0),
@@ -1171,19 +1375,19 @@ def api_routes(state: AppState) -> list[Route]:
 
 
 def routes(ctx: Ctx) -> list[Route]:
-    """The pages' calls (/api/...) and the Bootloader page."""
+    """The pages' calls (/api/...) and /bootenv, the Bootloader page's old address."""
     from starlette.routing import Route as PlainRoute
+
+    from .. import proxy
     calls = BootenvCalls(ctx.state)
 
     def wrap(h: Handler, need: str) -> Callable[..., Any]:
         return _ui_endpoint(ctx, h, need)
 
     async def page(request: Request) -> Response:
-        if deny := ctx.require_role(request, "operator"):
-            return deny
-        who = who_of_session(request)
-        return ctx.render(request, "bootenv.html", is_admin=bool(who and who.role == "admin"),
-                          wait_max=WAIT_MAX_S, reserved=RESERVED)
+        """3.8.0: the Bootloader page is gone; a bookmark of it leads to its profiles and
+        reset queue in Settings (whose section only operators and admins get)."""
+        return proxy.redirect(request, "/settings#bootloader-profiles")
 
     return [*(_route(UI, calls, row, wrap) for row in CALLS),
             PlainRoute("/bootenv", page, methods=["GET"])]
@@ -1197,31 +1401,68 @@ def openapi_schemas() -> dict[str, Any]:
                   {"type": "boolean"})
     return {
         "BootenvProfile": obj(
-            "A bootloader environment profile: `vars` (name: value; \"\" deletes; {param} "
-            "filled in, ${var} is U-Boot's), `params` (as a console sequence's), `options` "
-            "(method auto|A|B|C, ram_addr, protected, volatile, prompt, char_delay_ms, "
-            "line_delay_ms, echo, line_max, max_args, timeout_s, save, reboot_verify, autoboot "
-            "{regex, key: space|enter|ctrl-c|text, timeout_s}, reset {method: none|command|"
-            "dtr|rts|webhook, command, active, pulse_ms, webhook_method, webhook_body, "
-            "settle_s}, linux {user, shell_prompt, sudo, fw_printenv, fw_setenv, tmp_dir}), "
-            "`custom` (type custom: set, delete, save, read, read_regex, factory, quote, "
-            "errors), `credentials` (stop_string, login_password, webhook_url, "
-            "webhook_off_url, webhook_on_url, webhook_header: REDACTED when set; sending "
-            "REDACTED keeps one, \"\" clears it). A webhook reset (options.reset: method "
-            "webhook) is one request (webhook_mode single: webhook_url, webhook_method, "
-            "webhook_body) or two (two_step: webhook_off_url, off_method, off_body, then "
-            "off_s seconds — 0–300, default 5 —, then webhook_on_url, on_method, on_body), "
-            "each through the reset queue per PDU (GET /bootenv/settings); the power-on "
-            "request is sent once the board's own power-off request has ended, ahead in the "
-            "queue and never timed out there, whatever happens after the off went out, made "
-            "from the profile as it is then, and retried in the background until it is "
-            "answered or an admin cancels it (POST / DELETE .../bootenv/power-on). "
+            "A bootloader environment profile: what an apply writes. `type` (uboot | custom: "
+            "it runs only on a mapping whose board is of that type), `vars` (name: value; "
+            "\"\" deletes; {param} filled in, ${var} is U-Boot's), `params` (as a console "
+            "sequence's), `options`: method auto|A|B|C, ram_addr, protected, volatile, save, "
+            "reboot_verify. Since 3.8.0 the connection settings are each mapping's "
+            "(BootenvBoard: GET / PUT /mappings/{mid}/bootloader): a profile may still "
+            "be given and keeps the options prompt, char_delay_ms, line_delay_ms, echo, "
+            "line_max, max_args, timeout_s, autoboot, reset and linux, `custom` and "
+            "`credentials` (REDACTED when set; sending REDACTED keeps one, \"\" clears "
+            "it) — as 3.7 had them, kept for a downgrade but not used; a PUT that leaves "
+            "them out keeps the stored ones. "
             "On POST also `text` (an environment's text instead of vars) or `from_snapshot`. "
             "Read only: `problem`, `used_by` (the ids of the mappings whose default "
-            "environment it is) and `used_by_names` (their names, in the same order).",
+            "environment it is), `used_by_names` (their names, in the same order) and "
+            "`legacy_board` (true: it carries such 3.7 settings other than the built-in "
+            "ones).",
             name=s, type={"type": "string", "enum": ["uboot", "custom"]}, description=s,
             vars=o, params=a, options=o, custom=o, credentials=o, problem=s, used_by=a,
-            used_by_names=a),
+            used_by_names=a, legacy_board=b),
+        "BootenvBoard": obj(
+            "A mapping's board: its bootloader's `type` (none: no bootloader — every job on "
+            "the mapping is refused, 409 no_bootloader; uboot; custom: another bootloader or "
+            "a device CLI) and how it is reached and talks. `options`: prompt, "
+            "char_delay_ms, line_delay_ms, echo, line_max, max_args, timeout_s, autoboot "
+            "{regex, key: space|enter|ctrl-c|text, timeout_s}, reset {method: none|command|"
+            "dtr|rts|webhook, command, active, pulse_ms, webhook_mode, webhook_method, "
+            "webhook_body, off_method, off_body, on_method, on_body, off_s, settle_s}, linux "
+            "{user, shell_prompt, sudo, fw_printenv, fw_setenv, tmp_dir}; `custom` (the "
+            "templates of type custom: set, delete, save, read, read_regex, factory, quote, "
+            "errors; kept for every type); `credentials` (stop_string, login_password, "
+            "webhook_url, webhook_off_url, webhook_on_url, webhook_header: REDACTED when "
+            "set). A webhook reset is one request (webhook_mode single: webhook_url, "
+            "webhook_method, webhook_body) or two (two_step: webhook_off_url, off_method, "
+            "off_body, then off_s seconds — 0–300, default 5 —, then webhook_on_url, "
+            "on_method, on_body), with the default environment's values as parameters, "
+            "each through the reset queue per PDU (GET /bootenv/settings); the power-on "
+            "request is sent once the board's own power-off request has ended, ahead in "
+            "the queue and never timed out there, whatever happens after the off went out, "
+            "and retried in the background until it is answered or an admin cancels it "
+            "(POST / DELETE .../bootenv/power-on). PUT: a key left out takes its default; a "
+            "secret sent as REDACTED (or left out) keeps the stored one, \"\" clears it.",
+            type={"type": "string", "enum": ["none", "uboot", "custom"]}, options=o,
+            custom=o, credentials=o),
+        "BootenvBoardView": obj(
+            "A mapping's board as shown: `board` (BootenvBoard, secrets REDACTED), "
+            "`problem` (settings this version can't read: kept, and no job runs), "
+            "`may_edit` (an admin account or token)",
+            mapping=s, name=s, board={"$ref": "#/components/schemas/BootenvBoard"},
+            problem=s, may_edit=b,
+            rev={"type": "string", "description": "the board's revision (API 1.11.0): a "
+                 "PUT that sends it back is refused (409 changed) when the board changed "
+                 "since"}),
+        "BootenvRows": {
+            "type": "object", "description": (
+                "Every mapping's bootloader by its id: {type: none|uboot|custom, status, "
+                "dirty}. status: \"\" (type none), no_default, unread (a default "
+                "environment, no snapshot yet), same / differs (the newest snapshot against "
+                "the default environment, as GET .../bootenv/default's diff), problem (the "
+                "default environment can't be used: its profile is gone, unreadable or of "
+                "the other type); dirty: the mapping has an unsaved-changes mark."),
+            "additionalProperties": obj("A mapping's bootloader", type=s, status=s,
+                                        dirty=b)},
         "BootenvProfiles": obj("The profiles", profiles={"type": "array", "items": {
             "$ref": "#/components/schemas/BootenvProfile"}}, may_edit=b, admin=b),
         "BootenvSnapshot": obj(
@@ -1275,17 +1516,20 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                              "job to end: 200 when it did, 202 while it runs"}
     profile_q = {"name": "profile", "in": "query", "required": False,
                  "schema": {"type": "string"},
-                 "description": "the profile whose connection settings (prompt, reset, "
-                                "autoboot, login) are used; default: the mapping's default "
-                                "environment's"}
+                 "description": "the profile whose profile-only options (method, protected "
+                                "variables, ...) are used, of the board's type; default: "
+                                "the mapping's default environment's. The connection "
+                                "settings (prompt, reset, autoboot, login) are the "
+                                "mapping's board's"}
     started = ("202", "BootenvJobStarted", "{job, status_url, status} (200 with ?wait= when "
                                           "it ended)")
     apply_text = (
         "Apply to the board. JSON {\"profile\": name, \"values\": {param: value}, \"mode\": "
         "merge|exact|factory, \"method\": auto|A|B|C, \"verify\": \"reboot\" (also reset and "
-        "read it again; needs a reset in the profile), \"save\": false (no saveenv), "
-        "\"reset\": true | false (a reset is made only with the reset an admin set in the "
-        "profile — none by default; absent: only a board whose prompt answers but is not "
+        "read it again; needs a reset in the mapping's board settings), \"save\": false (no "
+        "saveenv), \"reset\": true | false (a reset is made only with the reset an admin "
+        "set in the mapping's board settings — none by default; absent: only a board whose "
+        "prompt answers but is not "
         "the bootloader's, when nobody is connected and nobody used the console for 60 s; "
         "true: also a board that does not answer, on the same conditions), \"reset_first\": "
         "true (reset before anything: clears an unsaved-changes mark of this board), "
@@ -1298,12 +1542,14 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "query parameters): name=value lines as fw_printenv prints them, or as U-Boot's "
         "printenv and `env export -t` do (format=export), written exactly as they are (a "
         "text has no parameters: values are refused); "
-        "\"profile\" then names the profile whose connection settings are used, "
+        "\"profile\" then names the profile whose profile-only options are used, "
         "\"save_as_profile\" (an admin) keeps it as a profile. With no profile and no text "
         "the mapping's default environment is applied in the mode an admin chose (an "
-        "operator may run it). Operators: saved profiles in merge mode; exact, factory, "
-        "force, ram_addr and a text need an admin or the scope bootenv-apply. 404 no such "
-        "mapping / profile / default environment; 409 busy or unsupported mapping." + who)
+        "operator may run it). A profile of the other type than the mapping's board is "
+        "refused (400, path profile). Operators: saved profiles in merge mode; exact, "
+        "factory, force, ram_addr and a text need an admin or the scope bootenv-apply. 404 "
+        "no such mapping / profile / default environment; 409 busy, unsupported mapping or "
+        "no_bootloader (the mapping's board is of type none)." + who)
     return {
         "/bootenv/profiles": {
             "get": op("Bootloader environment profiles (credentials REDACTED)",
@@ -1372,12 +1618,23 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
         "/bootenv/defaults": {
             "get": op("The mappings' default environments", ("200", "BootenvDiff",
                                                             "{mappings: [{mapping, name, "
-                                                            "default, problem}]}"),
-                      operator=True, description=who.strip())},
+                                                            "default, problem, bootloader}]}"),
+                      operator=True, description="bootloader: {type, status} as in GET "
+                                                 "/bootenv/rows." + who)},
+        "/bootenv/rows": {
+            "get": op("Every mapping's bootloader type, status and unsaved-changes mark",
+                      ("200", "BootenvRows", "{mapping id: {type, status, dirty}}"),
+                      operator=True,
+                      description="Cheap to ask often (the dashboard, once per refresh): "
+                                  "a snapshot is read again only when a newer one came or "
+                                  "the default environment, its profile or the board's type "
+                                  "changed." + who)},
         "/bootenv/mappings": {
             "get": op("The mappings, whether a job can run on each and its default",
                       ("200", "ConsoleMappings", "{mappings: [{id, name, supported, reason, "
-                       "default, default_mode}]}"), operator=True, description=who.strip())},
+                       "default, default_mode, bootloader}]}"), operator=True,
+                      description="bootloader: {type, status} as in GET /bootenv/rows." +
+                                  who)},
         "/bootenv/apply-bulk": {
             "post": op("Apply to many boards", ("202", "ConsoleRun", "{bulk, status_url}"),
                        "BadRequest", write=True, body=json_body, parameters=[wait_q],
@@ -1449,11 +1706,32 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                                                    "{mapping, default}"),
                       "BadRequest", "NotFound", write=True, parameters=[p("mid")],
                       body=json_body, description="Body BootenvDefault (mode merge or "
-                                                  "exact)." + cfg),
+                                                  "exact); a profile of the other type than "
+                                                  "the mapping's board is refused (400, path "
+                                                  "profile). The board stays." + cfg),
             "delete": op("Remove the mapping's default environment", ("200", "BootenvDefault",
                                                                       "{mapping, default}"),
                          "NotFound", write=True, parameters=[p("mid")],
-                         description=cfg.strip())},
+                         description="The board stays." + cfg)},
+        "/mappings/{mid}/bootloader": {
+            "get": op("The mapping's board: its bootloader's type and connection settings",
+                      ("200", "BootenvBoardView", "{mapping, name, board, problem, "
+                                                  "may_edit}"),
+                      "NotFound", operator=True, parameters=[p("mid")],
+                      description="Secrets REDACTED. A mapping without board settings is "
+                                  "of type none." + who),
+            "put": op("Set the mapping's board", ("200", "BootenvBoardView",
+                                                  "{mapping, name, board, problem, "
+                                                  "may_edit}"),
+                      "BadRequest", "NotFound", "Conflict", write=True,
+                      parameters=[p("mid")], body=json_body,
+                      description="Body BootenvBoard, and optionally `rev` (the GET's: a "
+                                  "board changed since is refused, 409 changed, with the "
+                                  "current `rev`): a key left out takes its default (also "
+                                  "the type: none); REDACTED or a secret left out keeps the "
+                                  "stored one, \"\" clears it; an unknown field or type is "
+                                  "refused (400). Written at once (no live / default layer); "
+                                  "type none keeps the other settings for later." + cfg)},
         "/mappings/{mid}/bootenv/power-on": {
             "post": op("Send a kept power-on request again now",
                        ("200", "BootenvSettings", "{mapping, sent, status | error, "

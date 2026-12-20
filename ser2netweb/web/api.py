@@ -53,15 +53,15 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.10.0"
+API_VERSION = "1.11.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
                 "history-fleet", "console-sequences", "change-history", "content-alerts",
-                "bootloader-env")
+                "bootloader-env", "bootloader-board")
 # (features that are a preview: they work and are tested, and may still change)
-API_PREVIEW = ("bootloader-env",)
+API_PREVIEW = ("bootloader-env", "bootloader-board")
 
 def _caller(request: Request) -> str:
     """Who calls, for the audit log: the token's name (api-token:<name>), 'api-token' for
@@ -1551,7 +1551,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "`bootloader-env` (1.10.0): a board's bootloader "
                                             "environment under /bootenv/... and "
                                             "/mappings/{id}/bootenv..., the token scope "
-                                            "bootenv-apply).")},
+                                            "bootenv-apply, "
+                                            "`bootloader-board` (1.11.0): each mapping's "
+                                            "board settings, GET / PUT /mappings/{id}/"
+                                            "bootloader, GET /bootenv/rows, `bootloader` "
+                                            "in /bootenv/mappings and /bootenv/defaults, "
+                                            "`legacy_board` in a profile).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1648,7 +1653,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                           ("200", "TraceList", "its trace files, newest first, and whether "
                                                "it is traced now"), "NotFound",
                           operator=True, description="A viewer token gets 403, as a viewer "
-                                                     "gets no Trace panel in the web UI."),
+                                                     "gets no Trace files tab in the web UI."),
                 "delete": op("Delete all trace files of a mapping",
                              ("200", "TracesDeleted", "what was deleted, and what could not "
                                                       "be"), "NotFound", write=True,

@@ -36,7 +36,8 @@ from ...config import (
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
     NotificationSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
     backup_time,
-    clean_login_notice, data_path, fill_missing_ids, host_port, update_source_from_line,
+    clean_login_notice, data_path, fill_missing_ids, host_port, migrate_boards,
+    update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
     node_name as configured_name, node_name_from_env, node_name_problem, normalize_public_url,
     normalize_scopes,
@@ -1532,8 +1533,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             gone = await state.run_trace_maintenance()
             parts.append(_("Saved: trace files not written for {0} days are deleted (checked "
                            "every hour).").format(days) if days else
-                         _("Saved: trace files are kept until they are deleted in a mapping’s "
-                           "Trace panel."))
+                         _("Saved: trace files are kept until they are deleted under a "
+                           "mapping’s History → Trace files."))
             if gone:
                 parts.append(ngettext("Deleted now: {0} trace file.", "Deleted now: {0} trace files.",
                                       gone).format(gone))
@@ -2261,6 +2262,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
             fill_missing_ids(doc)   # (as the start and the change history name them)
             restored = AppConfig.from_dict(doc)
+            # (a backup of a release before 3.8.0: the mappings' bootloader settings)
+            migrate_boards(restored, doc.get("written_by"), state.data_dir)
         except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         if with_accounts and not restored.users:
@@ -2276,6 +2279,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # only for what it changes or adds (AppConfig.validate_for_save), and what start-up
         # found in config.json (Settings says so); and unless asked, the accounts and
         # credentials
+        # (bootenv_migrated comes with the backup: the restore's save audits it)
         keep = {"secret_key", "instance_id", "load_notes", "ids_created", "tolerated",
                 "unknown_keys", "newer_writer"}
         if not with_accounts:
@@ -2344,6 +2348,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                         "need their sign-in method on)"))
         except ConfigError as e:  # nothing restored
             return await _failed(request, "backups", _("Restore rejected: {0}").format(e))
+        if not edit.saved:   # (nothing written: what it moved to the boards is on disk
+            cur.bootenv_migrated = {}   # already — and was audited when it got there)
         events.emit()
         if with_accounts:
             state.revoked_sessions.clear()  # signed with the old key: dead anyway

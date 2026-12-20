@@ -19,6 +19,7 @@ from .. import tlsupload
 from ..starlette_compat import Route as LimitedRoute
 
 from ... import capture, clock, live
+from ...bootenv import section as bootenv_section
 from ...config import (ConfigError, ConfigWriteError, MappingConfig, ModbusPoll, console_charset,
                        console_encoding, content_rule_warnings, mapping_revision)
 from ...engine import netinfo, portlist
@@ -27,6 +28,7 @@ from ...notify import no_data_for
 from ...history.capture import Session, line_of
 from ...history.manager import mapping_key
 from ...sequences import library as console_library
+from . import bootenv as bootenv_routes
 from . import history, ops, updates
 from .common import (
     TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
@@ -146,6 +148,13 @@ def snapshot_response(fh: BinaryIO, filename: str, media_type: str, head: bool =
         "Content-Length": str(size), "Content-Disposition": disposition})
 
 
+def in_history(request: Request) -> bool:
+    """A mapping's log or trace files asked for by a tab of its History panel (?in=history,
+    _history_panel.html): shown without a heading of their own, and they refresh into
+    that tab instead of #form-panel."""
+    return request.query_params.get("in") == "history"
+
+
 def _bulk_refused(refused: list[ActionResult], total: int) -> str:
     """Why some mappings of a bulk start / restart were not changed (the others were)."""
     reasons = list(dict.fromkeys(str(r.error) for r in refused))  # once each, in order
@@ -157,6 +166,11 @@ def _bulk_refused(refused: list[ActionResult], total: int) -> str:
 def routes(ctx: Ctx) -> list[BaseRoute]:
     state, render = ctx.state, ctx.render
     current_user, require_role, can_edit = ctx.current_user, ctx.require_role, ctx.can_edit
+
+    def bootloader_form(request: Request, mid: str) -> dict | None:
+        """The form's Bootloader part (3.8.0): an admin's only (routes/bootenv.form_view)."""
+        return bootenv_routes.form_view(state, mid) if has_role(current_user(request),
+                                                                "admin") else None
 
     async def dashboard(request: Request) -> Response:
         me = current_user(request)
@@ -197,6 +211,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     too_large = console_library.copy_problem(lib, m.id)
                     if not too_large:
                         console_library.copy_list(lib, m.id, dup.id)
+                    # its bootloader settings and default environment's profile (written
+                    # at once too; not its values and identity, the other board's)
+                    bootenv_section.copy_entry(state.config.bootenv, m.id, dup.id)
         except ConfigError as e:  # not saved, so not copied (config.json unwritable too)
             return PlainTextResponse(_("Duplicate failed: {0}").format(e), status_code=400)
         if dup is None:
@@ -224,17 +241,24 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # the CAN buses' count only (few: here)
         bus_changes, buses_removed = ops.can_bus_changes(state)
         live_view: dict = {"bus_count": len(bus_changes) + len(buses_removed)}
+        # the bootloaders (3.8.0: operators and admins; viewers have no bootloader access):
+        # every mapping's type and status at once, as GET /api/bootenv/rows gives them
+        # (BootEnv.rows: kept in memory, a snapshot read again only when a newer one came),
+        # once per refresh; a row of type none shows nothing of it
+        boot = {mid: r for mid, r in (await state.bootenv.rows()).items()
+                if r["type"] != "none"} if edit else {}
 
         def snapshot() -> tuple[object, dict[str, str]]:
             live_view["changes"], live_view["removed"] = ops.mapping_changes(mappings, saved)
             return ((edit, [_row_shape(m, statuses.get(m.id)) for m in mappings],
                      sorted(live_view["changes"].items()), live_view["removed"],
-                     live_view["bus_count"]),
+                     live_view["bus_count"],
+                     sorted((k, v["type"], v["status"], v["dirty"]) for k, v in boot.items())),
                     {f"m-{m.id}-bytes": _in_out(statuses.get(m.id)) for m in mappings})
         # the server's clock: the browser counts the clients' connection times on from it
         return await table.answer(request, snapshot, headers={"X-Server-Time": f"{time.time():.3f}"},
                                   mappings=mappings, statuses=statuses, can_edit=edit,
-                                  live=live_view)
+                                  live=live_view, boot=boot)
 
     async def mapping_bulk(request: Request) -> Response:
         """Start / stop / restart several mappings at once (the dashboard's selection)."""
@@ -286,7 +310,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return deny
         return render(request, "_mapping_form.html", **form_context(
             MappingConfig(name=""), await state.ports.current(), netinfo.list_ip_candidates(),
-            is_new=True, live_settings=True))
+            is_new=True, live_settings=True), bootloader=bootloader_form(request, ""))
 
     async def mapping_form_edit(request: Request) -> Response:
         if deny := require_role(request, "operator"):
@@ -300,7 +324,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             rev=mapping_revision(state.config.secret_key, m),
             links=portlist.links(portlist.visible(ports), (m.serial.port, m.serial_b.port)),
             mqtt_stored=m.mqtt.password, live_settings=True,
-            live=ops.mapping_live_box(state, m.id)))
+            live=ops.mapping_live_box(state, m.id)), bootloader=bootloader_form(request, m.id))
 
     async def mapping_tls_upload(request: Request) -> Response:
         """TLS files uploaded in the mapping form (admins; tlsupload.py): a certificate
@@ -379,21 +403,26 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                             for p, v, e in rows])
 
     async def mapping_log(request: Request) -> Response:
+        """A mapping's log, newest first: the Log tab of its History panel (?in=history:
+        it refreshes into that tab, _history_panel.html), else a panel of its own in
+        #form-panel (as before 3.8.0)."""
         mid = request.path_params["mid"]
+        in_tab = in_history(request)
         m = state.config.get_mapping(mid)
         if not m:
             # deleted meanwhile: 286 makes htmx stop the panel's 5-second refresh, and the
             # panel says why (a 404 would be polled - and reported - every 5 seconds)
-            return render(request, "_mapping_log.html", status_code=286, gone=True)
-        lines = await asyncio.to_thread(state.read_mapping_log, mid, 1000)
+            return render(request, "_mapping_log.html", status_code=286, gone=True,
+                          in_tab=in_tab)
+        lines = await asyncio.to_thread(state.read_mapping_log, mid)  # (the last 1000)
         # refreshed every 5 s: 204 while the browser shows these lines already (the hash
         # goes into the panel, which each refresh replaces)
-        digest = hashlib.sha256(json.dumps([getattr(request.state, "lang", ""), m.name, lines])
-                                .encode()).hexdigest()[:16]
+        digest = hashlib.sha256(json.dumps([getattr(request.state, "lang", ""), m.name, lines,
+                                            in_tab]).encode()).hexdigest()[:16]
         if request.headers.get("x-content-hash") == digest:
             return Response(status_code=204)
         return await ctx.arender(request, "_mapping_log.html", mid=mid, mapping_name=m.name,
-                                 lines=lines, content_hash=digest)
+                                 lines=lines, content_hash=digest, in_tab=in_tab)
 
     def _trace_files(mid: str) -> list[dict]:
         return [{**f, "size_text": bytesize(f["size"]), "time": clock.stamp(f["mtime"])}
@@ -406,7 +435,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         st = state.supervisor.status(m.id) or {}
         until = state.captures.until(m)
         return render(request, "_mapping_traces.html", status_code=400 if error else 200,
-                      mid=m.id, mapping_name=m.name, files=files,
+                      mid=m.id, mapping_name=m.name, files=files, in_tab=in_history(request),
                       tracing=bool(o.trace_file), current=f"{m.id}-{o.trace_file}",
                       max_mb="%g" % o.trace_max_mb, keep=o.trace_keep, hexdump=o.trace_hexdump,
                       trace_error=st.get("trace_error", ""), ok=ok, error=error,
@@ -527,6 +556,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       interactive=interactive, to_device=sees_to_device(me, m),
                       # the commands panel (routes/console_seq.py): whoever types here
                       commands=interactive, cmd_admin=has_role(me, "admin"),
+                      # the bootloader pane (3.8.0: a mapping that has one, operators and
+                      # admins; on a console that can't type, its stored data only); the
+                      # row's Bootloader button opens it at once (?bootloader=1)
+                      bootloader=(has_role(me, "operator")
+                                  and state.bootenv.board_kind(m.id) != "none"),
+                      bootloader_open=request.query_params.get("bootloader") == "1",
                       cmd_account=me is not None and me.source != "anonymous",
                       bridge=m.kind == "serialbridge",
                       # a Modbus gateway's text view is binary noise: its frames in hex
@@ -569,7 +604,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             note = notice(done + " " + warnings, "warn", focus=focus)
         else:
             note = notice(done, focus=focus)
-        return Response("", headers={**TRIGGER, **note})
+        # (the mapping's id: the form's Bootloader part is saved after it, a new one's too)
+        return Response("", headers={**TRIGGER, **note, "X-Mapping-Id": saved.id})
 
     async def save_as_default(request: Request, mids: list[str]) -> str:
         """live.save_default of these mappings after the form applied them: "" when done,

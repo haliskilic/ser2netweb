@@ -114,8 +114,10 @@ def test_spec():
                                         or rel in ("/fleet/nodes", "/fleet/actions",
                                                    "/scoped-tokens")
                                         or rel.startswith("/history/archive")
-                                        # (the bootloader environment's GETs: operators)
-                                        or "/bootenv" in rel),\
+                                        # (the bootloader environment's GETs and a
+                                        # mapping's bootloader settings: operators)
+                                        or "/bootenv" in rel
+                                        or rel == "/mappings/{mid}/bootloader"),\
                 (method, rel)
             for code, r in o["responses"].items():
                 if code[0] in "45" and code != "413":

@@ -101,6 +101,8 @@ PORTABLE = [
     "bootenv/test_bootenv_stores.py",  # ... snapshots and power-on.json on disk, queue details
     "bootenv/test_bootenv_console.py",  # ... the console driver on the simulator (no port)
     "bootenv/test_bootenv_service.py",  # ... the service's bookkeeping; jobs' work on the simulator
+    "bootenv/test_bootenv_board.py",  # ... a mapping's board settings (3.8.0): model, migration, REST
+    "bootenv/test_bootenv_ui.py",     # ... the form's Bootloader part, the rows, the console (3.8.0)
     "can/test_can_sim.py",        # the simulated CAN bus: arbitration, acks, error states, timing
     "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
@@ -177,6 +179,7 @@ PORTABLE = [
     "config/test_upgrade_from_3_3.py",  # a 3.3.1 config.json with the updates section
     "config/test_upgrade_from_3_4.py",  # a 3.4.0 config.json; 3.5.0's rings and fleet sections
     "config/test_upgrade_from_3_5.py",  # a v3.5.0 config.json: update ring, scoped tokens, a remote node; 3.6.0 scopes
+    "config/test_upgrade_from_3_7.py",  # a v3.7.2 config.json: board settings moved to the mappings, and back
     "packaging/test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root

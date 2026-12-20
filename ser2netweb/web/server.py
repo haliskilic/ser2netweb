@@ -94,13 +94,14 @@ QUIET_PATHS = {"/api/status", "/api/cluster/status", "/api/cluster/local",
                "/api/cluster/rollout",
                # the Fleet updates page's table, an action's results, a scan's progress
                "/api/fleet/table", "/api/fleet/results", "/api/fleet/scan"}
-# ... and an open log panel's, every 5 s; the CAN pages' (the buses, a bus's status,
-# header, clients, lending and identifier table, its frames, and what its tabs of tools
-# poll: the diagnosis, the signals and a plot's history, the simulation, the jobs, the
-# recordings' files, captures and replays; the timelines and the one shown)
+# ... and an open log's (a mapping's History panel, a CAN bus's Log tab), every 5 s; the
+# CAN pages' (the buses, a bus's status, header, clients, lending and identifier table, its
+# frames, and what its tabs of tools poll: the diagnosis, the signals and a plot's history,
+# the simulation, the jobs, the recordings' files, captures and replays; the timelines and
+# the one shown)
 QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
                            r"|/api/can/buses(?:/[^/]+/(?:status|ids|frames|periodic|header"
-                           r"|clients|lend|diagnosis|signals(?:/history)?|restbus"
+                           r"|clients|log|lend|diagnosis|signals(?:/history)?|restbus"
                            r"|jobs(?:/[^/]+)?|databases|recordings|captures(?:/[^/]+)?"
                            r"|replays(?:/[^/]+)?))?"
                            r"|/api/can/timelines(?:/[^/]+(?:/items)?)?")

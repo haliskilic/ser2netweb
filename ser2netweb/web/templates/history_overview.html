@@ -1,11 +1,12 @@
 {% extends "_shell.html" %}
-{#- The History overview (/history, routes/history_nodes.py): every line of this node, of
+{#- All history (/history, routes/history_nodes.py; "History overview" before 3.8.0, the top
+    bar's "All history" since): every line of this node, of
     the LAN cluster's nodes and of the remote nodes of Fleet updates (used, limit,
     coverage, chain, the last archive upload, deleted lines marked), and a search of their
     sessions (metadata only). static/history_overview.js fills it from
     /api/history/overview and /api/history/search. `anonymous`: an open-access visitor
     (this node only). #}
-{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("History overview") }} — ser2netweb{% endblock %}
+{% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("All history") }} — ser2netweb{% endblock %}
 {% block head %}
   <script src="{{ base }}/static/history_overview.js?v={{ asset_version }}" defer></script>
 {% endblock %}
@@ -43,7 +44,7 @@
      }|tojson|forceescape }}">
 <section class="panel" id="history-overview">
   <div class="panel-head">
-    <h2>{{ _("History overview") }}</h2>
+    <h2>{{ _("All history") }}</h2>
     <div class="actions"><button type="button" class="btn sm" data-ho-refresh id="history-overview-refresh">{{ _("Refresh") }}</button></div>
   </div>
   <p class="muted">{% if anonymous %}{{ _("The traffic history of every mapping and CAN bus of this node. Sign in to see the other nodes’ too.") }}{% else %}{{ _("The traffic history of every mapping and CAN bus of this node, of the LAN cluster’s nodes and of the remote nodes of Fleet updates (with a token that may read it there). A line of another node opens its History tab through this node; what you see of it goes by your role here.") }}{% endif %}</p>

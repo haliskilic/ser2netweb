@@ -32,7 +32,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._uboot_sim import UBootSim
-from tests.bootenv.test_bootenv_sim import FAST, WHO, Rig
+from tests.bootenv.test_bootenv_sim import WHO, Rig
 from tests.bootenv.test_bootenv_sim2 import Term
 
 from ser2netweb.bootenv.service import UNSAVED
@@ -74,9 +74,16 @@ def test_final_check():
             "df": UBootSim(env=dict(ENV0))}
     with Rig(sims) as r:
         bootenv = r.state.bootenv
-        reset = {**FAST, "reset": {"method": "command"}}
-        r.add_profile("p4", {"vars": {"bootdelay": "4"}, "options": reset})
-        r.add_profile("p5", {"vars": {"bootdelay": "5"}, "options": reset})
+        # (the boards reset by their reset command — all but df, the preview's defaults;
+        # ma also logs in to Linux: a board that runs it is moved onto its port below)
+        reset = {"reset": {"method": "command"}}
+        for mid in sims:
+            if mid != "df":
+                r.board(mid, options=reset)
+        r.board("ty", options={**reset, "char_delay_ms": 60})
+        r.board("ma", options=reset, credentials={"login_password": "secret"})
+        r.add_profile("p4", {"vars": {"bootdelay": "4"}})
+        r.add_profile("p5", {"vars": {"bootdelay": "5"}})
         # ---- F1: a failed saveenv leaves the only good copy in RAM
         res = r.failed(r.apply("un", "p4"), "save")
         b = res["bootenv"]
@@ -119,7 +126,7 @@ def test_final_check():
         assert res["bootenv"]["storage"] == "unknown" and \
             "printed a failure" in res["detail"], res
         # ---- F2: a reset first / a pull of another board never clears the moved board's mark
-        r.add_profile("half", {"vars": {"bootcmd": "HALF"}, "options": reset})
+        r.add_profile("half", {"vars": {"bootcmd": "HALF"}})
         job_a = r.apply("ma", "half", save=False)
         r.ok(job_a)
         assert bootenv.dirty_of("ma")["identity"]["serial#"] == "A1"
@@ -144,8 +151,7 @@ def test_final_check():
         # ... a board that runs Linux on the mapping that holds board A's mark: its pull
         # clears none of it
         sims["lx"].state = "login"
-        r.add_profile("lxp", {"vars": {}, "options": FAST,
-                              "credentials": {"login_password": "secret"}})
+        r.add_profile("lxp", {"vars": {}})
         r.run(ports(ma=pl, lx=pb))
         r.ok(r.start(bootenv.start_pull, "ma", OP, profile="lxp"), 60)
         assert board_a_marked(), bootenv._dirty
@@ -155,8 +161,7 @@ def test_final_check():
         assert board_a_marked() and bootenv.dirty_of("ma")["state"] == "default_env"
         r.run(ports(ma=pa, mb=pb, lx=pl))
         # ---- F4: a stop while the saveenv line is typed: cleared, rolled back, no wait
-        r.add_profile("slow", {"vars": {"x": "1"}, "options": {**reset, "method": "B",
-                                                               "char_delay_ms": 60}})
+        r.add_profile("slow", {"vars": {"x": "1"}, "options": {"method": "B"}})
         job = r.apply("ty", "slow", reset=False)
 
         async def typing():
@@ -174,7 +179,7 @@ def test_final_check():
         assert sims["ty"].state == "prompt" and sims["ty"].line == "", sims["ty"].line
         assert not bootenv.dirty_of("ty")
         # ---- F5: who wrote last outlives a restart of the mapping
-        r.add_profile("rc", {"vars": {"x": "1"}, "options": reset})
+        r.add_profile("rc", {"vars": {"x": "1"}})
         Term(r, "rs").send(b"sleep 8\r")
         r.run(r.state.supervisor.restart_mapping(r.state.config.get_mapping("rs")))
         r.run(asyncio.sleep(1.0))
@@ -196,8 +201,7 @@ def test_final_check():
         assert any("a new board" in w for w in out["warnings"]), out
         assert not bootenv.dirty_of("nb")
         # ---- the preview's defaults: no reset unless an admin set one
-        r.add_profile("nores", {"vars": {"bootdelay": "6"},
-                                "options": {**FAST, "reboot_verify": True}})
+        r.add_profile("nores", {"vars": {"bootdelay": "6"}, "options": {"reboot_verify": True}})
         out = r.ok(r.apply("df", "nores", reset=True))
         assert "reboot" not in out and "reset" not in sims["df"].commands_run, out
         res = r.failed(r.apply("df", "nores", reset=True, reset_first=True), "precheck")

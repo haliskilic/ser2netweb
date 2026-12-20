@@ -57,7 +57,7 @@
       <label class="chk"><input type="checkbox" checked disabled id="fleet-add-scope-monitor"> {{ _("Fleet: monitor") }}</label>
       <label class="chk"><input type="checkbox" disabled id="fleet-add-scope-update"{% if may_install %} checked{% endif %}> {{ _("Fleet: monitor and update") }} <span class="muted">({{ _("by “May install updates” in the first step") }})</span></label>
       <label class="chk"><input type="checkbox" name="history" value="1" id="fleet-add-scope-history"{% if history %} checked{% endif %}{{ off }}> {{ _("History: read") }}</label>
-      <p class="muted">{{ _("History: read lets this node show that node’s traffic history (the History overview, its lines’ History tabs); what each user here sees of it still goes by their role here. That node needs 3.6.0 or later for it.") }}</p>
+      <p class="muted">{{ _("History: read lets this node show that node’s traffic history (All history, its lines’ History tabs); what each user here sees of it still goes by their role here. That node needs 3.6.0 or later for it.") }}</p>
     </fieldset>
   </fieldset>
   <p class="muted">{{ _("A pasted token reads the traffic history there only when it has the scope History: read (a token without scopes, whatever its role, does not); its scopes can be changed there later (Settings → REST API token), without a new token.") }}</p>

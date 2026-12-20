@@ -2,11 +2,12 @@
 
 Long mapping names, /dev/serial/by-id/... paths, remote host names and error
 messages used to make the mappings and cluster tables wider than their panel: the
-row buttons (Start/Stop/Restart/Edit/Log/Monitor/Copy/Delete) ended up outside it
+row buttons (then Start/Stop/Restart/Edit/Log/Monitor/Copy/Delete) ended up outside it
 and the whole page scrolled sideways. This drives a real browser (Playwright +
 Chromium) against two real nodes — A shows B through a manual cluster peer — whose
 mappings use such values, at desktop, half-screen, tablet and phone widths, and
-checks the dashboard, the log / console / edit / trace views, a Modbus gateway's points
+checks the dashboard, the console / edit views and a mapping's History panel with each
+of its tabs (the traffic history, the log, the trace files), a Modbus gateway's points
 editor (fields per point, a test read's answer), the settings page (users with row buttons,
 a backup's restore preview, a classic ser2net file's import preview) — in English and again
 in Turkish, whose texts are longer:
@@ -48,6 +49,12 @@ in Turkish, whose texts are longer:
   * Settings → Single sign-on: when the request reached the server with another address
     than the browser's (a reverse proxy's X-Forwarded-Host), the redirect URI for the
     browser's address is shown too, and not otherwise;
+  * (3.8.0) the mapping form's Bootloader part (bootloader_checks): a change in it counts
+    as unsaved; when only it changed, only it is saved (the mapping is not sent), and a
+    refusal is said with the reason at its field, the form open; the row then shows the board's type
+    and a Bootloader button that opens the console with its pane (the layout at every
+    width: the rows' bootloader line and button, the form's every group, a read-only
+    mapping's pane with its stored data);
   * the mapping form's Device field: "Other device path…" gives the select's name to the
     text box (the typed path is posted as serial_port), ↻ lists the ports again and keeps
     the typed path; the ports panel's Refresh keeps "show all ports";
@@ -57,7 +64,10 @@ in Turkish, whose texts are longer:
   * the mapping form of every kitchen-sink mapping (tests/_form_cases.py), on this node
     and on the peer, posts what tests/_formsubmit.py says a browser posts, and saving
     it unchanged keeps every setting of the mapping;
-  * the Trace panel starts and stops a timed recording, and TLS files uploaded from the
+  * a mapping's History panel (feedback_checks): its tabs by the keyboard (arrow keys, Home,
+    End), the log loaded only when its tab is first shown and not refreshed while it is
+    hidden;
+  * History's Trace files tab starts and stops a timed recording, and TLS files uploaded from the
     mapping form are checked, their paths put into the form's fields (now unsaved);
   * the CAN pages (the buses, a bus's page with each of its tabs and "connect from your PC",
     its form, a new bus's form) at every width / at a tablet's and a phone's, in both
@@ -65,7 +75,8 @@ in Turkish, whose texts are longer:
   * the CAN bus page against two buses on one simulated bus (can_checks): the trace shows
     the frames as they come, newest at the bottom, and follows them unless scrolled up; a
     burst of 4000 frames keeps the page's rows bounded (only those in view are drawn) and
-    the page responsive; pause, the identifier filter, the time columns, saving what is
+    the page responsive; the History tab's own tabs (Sessions / Events) keep the bus's
+    History tab shown, and showing the Log tab again asks for the log once; pause, the identifier filter, the time columns, saving what is
     shown and downloading the ring; a frame sent from the Transmit tab says "sent" and
     shows in the trace as sent by this adapter, a frame too long for a classic bus is not
     sent; a byte that changed is marked in the identifiers; a lock shows in the header; the
@@ -115,7 +126,8 @@ LONG_WORDS = "Packaging line 2 weighing scale near the north loading dock (Mettl
 BY_ID = "/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_A50285BI-if00-port0"
 LONG_HOST = "very-long-hostname-for-the-remote-serial-server.factory-floor.example-industries.internal"
 USER = "operations.supervisor.building-b.east-wing"   # long account name in the top bar
-TRACE_ID = "uilayout0001"  # the long-named mapping traces: the Trace panel's file rows
+TRACE_ID = "uilayout0001"  # the long-named mapping traces: History's Trace files tab's file rows
+SHORT_ID = "uilayoutshrt"  # "short" (its bootloader: demo_bootenv)
 TRACE_NAME = "production-line-3-plc-siemens-s7-1500-main-controller-building-b-east.trace"
 PASSWORD = "layout-pass-123"
 
@@ -223,7 +235,7 @@ def demo_mappings(prefix, raw_port):
         {"name": prefix + "bridge_" + LONG_NAME.lower(), "enabled": False, "kind": "serialbridge",
          "serial": {"port": BY_ID, "baudrate": 115200},
          "serial_b": {"port": BY_ID.replace("A50285BI", "B71234CD"), "baudrate": 115200}},
-        {"name": prefix + "short", "enabled": True, "serial": {"port": "/dev/ttyUSB0"},
+        {"id": SHORT_ID, "name": prefix + "short", "enabled": True, "serial": {"port": "/dev/ttyUSB0"},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
                      "port": raw_port, "max_connections": 4}},
         # Turkish names for the search and the sort (feedback_checks)
@@ -232,6 +244,27 @@ def demo_mappings(prefix, raw_port):
         {"name": prefix + "istanbul hat 2", "enabled": False, "serial": {"port": "/dev/ttyUSB2"},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1", "port": free_port()}},
     ]
+
+
+def demo_bootenv():
+    """(3.8.0) The bootloaders of node A: the long-named mapping (read-only: its console's
+    pane shows the stored data only) is a U-Boot board with a default environment and a
+    two-step webhook reset with its secrets (its form shows nearly every field, and long
+    values); "short" another bootloader without a default environment."""
+    return {"profiles": {"lab": {"vars": {"ipaddr": "{ip}"}, "params": [
+                {"name": "ip", "kind": "ipv4",
+                 "label": "IP address of the board on the bench network " + LONG_WORDS}]}},
+            "mappings": {TRACE_ID: {"profile": "lab", "values": {"ip": "10.0.0.5"},
+                                    "mode": "merge", "expect": {"serial#": "SN-" + LONG_NAME}}},
+            "boards": {TRACE_ID: {"type": "uboot", "options": {
+                           "prompt": "=> ", "autoboot": {"key": "text"},
+                           "reset": {"method": "webhook", "webhook_mode": "two_step",
+                                     "off_body": '{"outlet": "3", "state": "off"}'}},
+                           "credentials": {"stop_string": "st0p",
+                                           "webhook_off_url": f"https://{LONG_HOST}/outlet/3/off",
+                                           "webhook_on_url": f"https://{LONG_HOST}/outlet/3/on",
+                                           "webhook_header": "Authorization: Bearer x"}},
+                       SHORT_ID: {"type": "custom"}}}
 
 
 CAN_LONG = "PRODUCTION_LINE_3_CAN_ENGINE_CONTROL_UNIT_TEST_BENCH_EAST_WING"  # (64 at most)
@@ -406,16 +439,16 @@ def stacks_of(proc, tmp):
 
 
 def live_checks(page, bad, active, row_button, press):
-    """How the mappings table and the log panel refresh (app.js 1d): only the counters
-    when only they changed; not under a pressed pointer or a text selection; the log not
-    while it is scrolled down."""
+    """How the mappings table and the log refresh (app.js 1d): only the counters when only
+    they changed; not under a pressed pointer or a text selection; the log (History's Log
+    tab) not while it is scrolled down."""
     table = "document.querySelector('#mappings table')"
     mark = f"window.__table = {table}"
     same = f"{table} === window.__table"
     forget = "document.getElementById('mappings').removeAttribute('data-hash')"
 
     # only the counters changed: htmx swaps their spans in, the rows (and the focus) stay
-    log_id = row_button("short", "log")
+    log_id = row_button("short", "history")
     span = page.evaluate("document.querySelector('#mappings [id$=\"-bytes\"]').id")
     page.focus(f"#{log_id}")
     page.evaluate(mark)
@@ -451,12 +484,14 @@ def live_checks(page, bad, active, row_button, press):
         if page.evaluate(same):
             bad(f"the table was not refreshed after {what} ended")
 
-    # the log panel keeps its lines while scrolled down to older ones
-    press(row_button("short", "log"))
-    page.wait_for_selector("#form-panel .logbox")
-    box = "document.querySelector('#form-panel .logbox')"
+    # the log (History's Log tab) keeps its lines while scrolled down to older ones
+    press(row_button("short", "history"))
+    page.wait_for_selector("#form-panel #mh-tab-log")
+    page.click("#mh-tab-log")
+    page.wait_for_selector("#form-panel #mh-log .logbox")
+    box = "document.querySelector('#form-panel #mh-log .logbox')"
     page.evaluate(f"(() => {{ const b = {box}; b.style.maxHeight = '30px'; b.scrollTop = 20;"
-                  f" window.__log = b; document.querySelector('#form-panel [data-hash]')"
+                  f" window.__log = b; document.querySelector('#mh-log [data-hash]')"
                   f".setAttribute('data-hash', 'old'); }})()")
     page.wait_for_timeout(5600)
     if page.evaluate(f"{box} !== window.__log"):
@@ -465,7 +500,135 @@ def live_checks(page, bad, active, row_button, press):
     page.wait_for_timeout(5600)
     if page.evaluate(f"{box} === window.__log"):
         bad("the log panel was not refreshed once scrolled back to the newest lines")
-    page.click("#log-close")
+    page.click("#history-close")
+
+
+def history_tab_checks(page, bad, active, row_button, press):
+    """A mapping's History panel (_history_panel.html, history.js): its tabs by the keyboard
+    (WAI-ARIA tabs: the arrow keys round the ends, Home, End; only the chosen tab takes the
+    Tab key's focus); the log is asked for only when its tab is first shown; a first load
+    that fails says so in the tab, and choosing the tab again loads it; the log is not
+    refreshed while another tab is shown and is refreshed at once when shown again; "Open on
+    a page of its own" goes with the traffic history."""
+    asked = []
+    log_call = re.compile(r"/log\?in=history")
+
+    def on_request(r):
+        if "/log?in=history" in r.url:
+            asked.append(r.url)
+    page.on("request", on_request)
+    press(row_button("short", "history"))
+    page.wait_for_selector("#form-panel [data-mh-tabs]")
+    page.wait_for_timeout(600)
+    if asked:
+        bad(f"History: the log was asked for before its tab was shown: {asked}")
+    # a first load that fails (the server answers 503 here): the tab says so instead of
+    # "Loading…", and choosing it again tries once more
+    page.route(log_call, lambda r: r.fulfill(status=503, body="busy"))
+    page.click("#mh-tab-log")
+    try:
+        page.wait_for_selector("#form-panel #mh-log [data-mh-failed]", timeout=8000)
+    except Exception:
+        bad("History: a failed first load left the Log tab as it was: "
+            f"{page.inner_text('#mh-log')!r}")
+    page.unroute(log_call)
+    page.click("#mh-tab-traffic")
+    page.click("#mh-tab-log")
+    try:
+        page.wait_for_selector("#form-panel #mh-log .tab-tools", timeout=8000)
+    except Exception:
+        bad("History: choosing the Log tab again after a failed load did not load it: "
+            f"{page.inner_text('#mh-log')!r}")
+    page.evaluate("document.querySelectorAll('#ui-alert .dismiss').forEach(b => b.click())")
+    page.click("#mh-tab-traffic")
+    chosen = ("() => [...document.querySelectorAll('[data-mh-tabs] [role=tab]')]"
+              ".filter(t => t.getAttribute('aria-selected') === 'true')"
+              ".map(t => t.dataset.mhTab + (t.tabIndex === 0 ? '' : ' (not tabbable)'))")
+    shown = ("() => [...document.querySelectorAll('[data-mh-panel]')].filter(p => !p.hidden)"
+             ".map(p => p.dataset.mhPanel)")
+    page.focus("#mh-tab-traffic")
+    for key, want in (("ArrowRight", "log"), ("ArrowRight", "traces"), ("ArrowRight", "traffic"),
+                      ("ArrowLeft", "traces"), ("Home", "traffic"), ("End", "traces"),
+                      ("ArrowLeft", "log")):
+        page.keyboard.press(key)
+        got = [page.evaluate(chosen), page.evaluate(shown), active()]
+        if got != [[want], [want], f"mh-tab-{want}"]:
+            bad(f"History tabs: {key} gave {got}, not {want}")
+    try:   # (the Trace files tab is hidden now: loaded, not shown)
+        page.wait_for_selector("#form-panel #mh-log .tab-tools", timeout=8000)
+        page.wait_for_selector("#form-panel #mh-traces #traces-refresh", state="attached",
+                               timeout=8000)
+    except Exception:
+        bad("History: the Log or the Trace files tab did not load when shown")
+    if page.is_visible("#history-page-link"):
+        bad("History: 'Open on a page of its own' is shown with the Log tab")
+    page.click("#mh-tab-traffic")
+    if not page.is_visible("#history-page-link"):
+        bad("History: 'Open on a page of its own' is not shown with the traffic history")
+    n = len(asked)
+    page.wait_for_timeout(6000)
+    if len(asked) != n:
+        bad(f"History: the hidden Log tab was refreshed: {asked[n:]}")
+    page.click("#mh-tab-log")
+    page.wait_for_timeout(600)
+    if len(asked) <= n:   # (its 5-second refresh may come in this time too)
+        bad("History: showing the Log tab again did not refresh it at once")
+    page.click("#history-close")
+    page.remove_listener("request", on_request)
+
+
+def bootloader_checks(page, bad, row_button, press, until):
+    """(3.8.0) The mapping form's Bootloader part in a browser: a change in it counts as
+    unsaved; when only it changed, only it is saved (the mapping is not sent, so it is not
+    applied again); a refusal is said, with the reason at its field, the form open; once
+    saved, the row shows the type and a Bootloader button that opens the console with its
+    pane (jobs there: "short" types)."""
+    part = "#form-panel #bootloader-form"
+    sent = []
+
+    def on_request(r):
+        if r.method == "POST" and r.url.endswith("/api/mappings/save"):
+            sent.append(r.url)
+    page.on("request", on_request)
+
+    def field(path):
+        return f'{part} [data-be-path="{path}"]'
+    dirty = "() => document.querySelector('#form-panel form.mform').getAttribute('data-dirty')"
+    press(row_button("short", "edit"))
+    page.wait_for_selector(field("board.options.reset.method"))
+    page.select_option(field("board.type"), "uboot")
+    if page.evaluate(dirty) != "1":
+        bad("bootloader: a change in the form's Bootloader part does not count as unsaved")
+    if not page.is_visible(field("board.options.prompt")) or page.is_visible(field("board.custom.set")):
+        bad("bootloader: U-Boot shows no connection fields, or another bootloader's commands")
+    page.select_option(field("board.options.reset.method"), "webhook")
+    page.click("#form-panel button[type=submit]")
+    if not until("() => document.getElementById('ui-alert').textContent"
+                 ".includes('“short” were not saved')"):
+        bad("bootloader: a refused board was not said")
+    if not until(f"() => document.querySelector('{part} "
+                 "[data-be-err=\"board.credentials.webhook_url\"]')"):
+        bad("bootloader: the reason is not at the webhook URL, or the form closed")
+    elif page.input_value(field("board.options.reset.method")) != "webhook" \
+            or page.evaluate(dirty) != "1":
+        bad("bootloader: the form shown again lost what was typed or is not unsaved")
+    page.fill(field("board.credentials.webhook_url"), "https://pdu.example/outlet/1")
+    page.click("#form-panel button[type=submit]")
+    if not until("() => document.getElementById('ui-status').textContent"
+                 ".includes('Bootloader settings of “short” saved.')"):
+        bad("bootloader: a saved board was not confirmed")
+    if not until("() => { const r = document.getElementById('m-uilayoutshrt-boot');"
+                 " return r && r.textContent.includes('U-Boot'); }"):
+        bad("bootloader: the row does not show the board's new type")
+    if sent:
+        bad(f"bootloader: saving only the Bootloader part sent the mapping too: {sent}")
+    page.remove_listener("request", on_request)
+    press(row_button("short", "bootloader"))
+    if not until("() => { const p = document.getElementById('bootenv-pane');"
+                 " return p && !p.hidden && p.textContent.includes('Read from the board'); }"):
+        bad("bootloader: the row's Bootloader button did not open the console's pane")
+    page.click("#console-close")
+    page.evaluate("document.querySelectorAll('#ui-alert .dismiss').forEach(b => b.click())")
 
 
 def feedback_checks(browser, base, problems):
@@ -541,14 +704,14 @@ def feedback_checks(browser, base, problems):
     page.unroute("**/api/status*")
 
     # the focus survives a refresh of the table (one that changed: its hash forgotten)
-    log_id = row_button("short", "log")
+    log_id = row_button("short", "history")
     page.focus(f"#{log_id}")
     page.evaluate("window.__swaps = 0; document.getElementById('mappings').removeAttribute('data-hash')")
     page.wait_for_timeout(2600)
     if page.evaluate("window.__swaps") < 1:
         bad("the table was not refreshed after its hash was forgotten")
     if active() != log_id:
-        bad(f"a table refresh took the focus from the row's Log button: {active()!r}")
+        bad(f"a table refresh took the focus from the row's History button: {active()!r}")
 
     live_checks(page, bad, active, row_button, press)
 
@@ -565,10 +728,10 @@ def feedback_checks(browser, base, problems):
         bad(f"the opened panel did not take the focus: {active()!r}")
     # unsaved changes: another panel or Cancel asks first
     page.fill("#form-panel input[name=name]", "changed")
-    press(row_button(LONG_NAME, "log"))
+    press(row_button(LONG_NAME, "history"))
     page.wait_for_timeout(400)
     if dialogs != ["confirm"] or not page.query_selector("#form-panel form"):
-        bad(f"opening the log over a changed form did not ask, or replaced it: {dialogs}")
+        bad(f"opening History over a changed form did not ask, or replaced it: {dialogs}")
     answer["accept"] = True
     page.click("#form-cancel")
     page.wait_for_timeout(300)
@@ -577,8 +740,10 @@ def feedback_checks(browser, base, problems):
     if active() != edit_id:
         bad(f"Cancel did not give the focus back to Edit: {active()!r}")
 
+    history_tab_checks(page, bad, active, row_button, press)
+
     # Shift+Tab leaves an operator's console (Tab goes to the device)
-    press(row_button("short", "monitor"))
+    press(row_button("short", "console"))
     page.wait_for_selector("#term .xterm")
     page.wait_for_timeout(500)
     if active() != "xterm-helper-textarea":
@@ -602,7 +767,7 @@ def feedback_checks(browser, base, problems):
     screen = ("() => { const b = document.getElementById('term')._term.buffer.active; "
               "let s = ''; for (let i = 0; i < b.length; i++) "
               "s += b.getLine(i).translateToString(true) + '\\n'; return s; }")
-    press(row_button(LONG_NAME, "monitor"))
+    press(row_button(LONG_NAME, "console"))
     page.wait_for_selector("#term .xterm")
     page.wait_for_timeout(500)
     press(row_button(LONG_NAME, "restart"))
@@ -628,6 +793,8 @@ def feedback_checks(browser, base, problems):
     page.wait_for_timeout(300)
     if active() != short_edit:
         bad(f"after a save the focus is not on the row's Edit: {active()!r}")
+
+    bootloader_checks(page, bad, row_button, press, until)
 
     # a failed action is shown (a copy can't run while its original holds the serial port)
     press(row_button("short", "copy"))
@@ -790,7 +957,7 @@ def console_checks(browser, base, problems):
         page.wait_for_url(f"{base}/")
         page.wait_for_selector("#mappings table")
         row = page.locator("#mappings tr", has_text="short").first
-        button = row.locator("button[id$='-monitor']").first.get_attribute("id")
+        button = row.locator("button[id$='-console']").first.get_attribute("id")
         page.wait_for_function(
             "id => { const b = document.getElementById(id);"
             " if (!b || b.closest('.htmx-added, .htmx-settling')) return false;"
@@ -1174,6 +1341,34 @@ def can_checks(browser, base, problems, config_path):
     if "7A5#C0FFEE" not in open(dl.value.path(), encoding="utf-8").read():
         bad("the flight recorder's download has no frame 7A5")
 
+    # the History tab's own tabs (Sessions / Events) keep the bus's History tab shown, and
+    # the Log tab loads the bus's log when it is shown
+    page.goto(f"{base}/can/{lab}#history")
+    page.wait_for_selector("#panel-history [data-h-sessions]")
+    page.click("#panel-history [data-h-tab=events]")
+    page.wait_for_timeout(300)
+    state = page.evaluate("() => [document.getElementById('panel-history').hidden,"
+                          " document.querySelector('#panel-history [data-h-view=events]').hidden,"
+                          " document.getElementById('tab-history').getAttribute('aria-selected')]")
+    if state != [False, False, "true"]:
+        bad(f"Events in the History tab: panel hidden, events hidden, tab chosen = {state}")
+    page.click("#tab-log")
+    if not until("() => document.querySelector('#can-log .tab-tools')", 8000):
+        bad("the Log tab did not load the bus's log")
+    # shown again: the log is asked for once (refreshTab reaches its loader only, not a
+    # second time through the Refresh button inside it); its 5-second refreshes don't count
+    page.evaluate("() => { window.__canLog = []; document.addEventListener('htmx:beforeRequest',"
+                  " e => { const c = e.detail.requestConfig;"
+                  " if (e.detail.elt.closest && e.detail.elt.closest('#can-log'))"
+                  " window.__canLog.push(c && c.triggeringEvent ? c.triggeringEvent.type"
+                  " : 'every 5s'); }); }")
+    page.click("#tab-clients")
+    page.click("#tab-log")
+    page.wait_for_timeout(1500)
+    asked = page.evaluate("() => window.__canLog.filter(t => t !== 'every 5s')")
+    if asked != ["refreshTab"]:
+        bad(f"showing the Log tab again asked for the bus's log as {asked}, not once")
+
     # a stopped bus: the trace waits (no refused connection), a send says why
     page.goto(f"{base}/can/{CAN_IDS[3]}#transmit")
     page.wait_for_selector("#send-id")
@@ -1282,8 +1477,9 @@ def import_round_trip(browser, base, problems, config_path):
 
 
 def ops_checks(browser, base, problems, config_path):
-    """A timed recording started and stopped in the Trace panel, and TLS files uploaded
-    from the mapping form: their paths go into the form's fields, which is then unsaved."""
+    """A timed recording started and stopped in History's Trace files tab, and TLS files
+    uploaded from the mapping form: their paths go into the form's fields, which is then
+    unsaved."""
     from ser2netweb.web import selfsigned
 
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
@@ -1304,8 +1500,9 @@ def ops_checks(browser, base, problems, config_path):
             m = next(m for m in json.load(fh)["mappings"] if m["name"] == LONG_WORDS)
         return m["options"].get("trace_until", 0)
 
-    row.get_by_role("button", name="Trace", exact=True).click()
-    page.wait_for_selector("#form-panel #capture-form")
+    row.get_by_role("button", name="History", exact=True).click()
+    page.get_by_role("tab", name="Trace files", exact=True).click()
+    page.wait_for_selector("#form-panel #mh-traces #capture-form")
     page.select_option("#capture-minutes", "60")
     page.click("#capture-start")
     page.wait_for_selector("#form-panel #capture-stop")
@@ -1315,6 +1512,9 @@ def ops_checks(browser, base, problems, config_path):
         problems.append("timed recording: the panel doesn't name the capture file")
     page.click("#capture-stop")
     page.wait_for_selector("#form-panel #capture-stop", state="detached")
+    if page.locator("#form-panel #mh-traces").is_hidden() or \
+            not page.query_selector("#form-panel #mh-tab-traces[aria-selected=true]"):
+        problems.append("timed recording: Stop now did not answer into the Trace files tab")
     if until():
         problems.append(f"timed recording: trace_until is {until()!r} after Stop now")
 
@@ -1505,6 +1705,7 @@ def main():
               "cluster": {"enabled": True, "key": key, "discovery_port": free_port(),
                           "peers": [f"127.0.0.1:{ui_b}"]},
               "mappings": demo_mappings("", raw_a) + kitchen_sinks() + [modbus_mapping(free_port())],
+              "bootenv": demo_bootenv(),
               "can_buses": demo_can_buses(),
               # an archive destination with a long name and folder that can't be reached
               # (its status line too): Settings -> Traffic history -> Archive destinations
@@ -1620,7 +1821,8 @@ def main():
                          "history": "() => { const b = document.querySelector('#panel-history"
                                     " [data-h-sessions]'); return b && (b.querySelector("
                                     "'tr.history-session') || b.textContent"
-                                    " && !b.textContent.includes('…')); }"}[tab]
+                                    " && !b.textContent.includes('…')); }",
+                         "log": "() => document.querySelector('#can-log .tab-tools')"}[tab]
                 page.wait_for_function(ready, timeout=20000)
                 if tab == "signals":   # a plot of a signal's recent values
                     page.locator("[data-sig-body] tr input[type=checkbox]").first.check()
@@ -1673,7 +1875,8 @@ def main():
                     for tab, bid in (("signals", CAN_IDS[0]), ("simulation", CAN_IDS[1]),
                                      ("tools", CAN_IDS[0]), ("diagnosis", CAN_IDS[0]),
                                      ("bittiming", CAN_IDS[0]), ("recording", CAN_IDS[0]),
-                                     ("history", CAN_IDS[0]), ("replay", CAN_IDS[0])):
+                                     ("history", CAN_IDS[0]), ("log", CAN_IDS[0]),
+                                     ("replay", CAN_IDS[0])):
                         # (Replay last: its "Replay from the history…" opens the dialog next)
                         can_bus(bid, tab)
                         check(f"{lang} CAN bus {tab} @{w}")
@@ -1694,9 +1897,15 @@ def main():
                     check(f"{lang} archive destinations @{w}")
                 for w in (1024, 390):
                     page.set_viewport_size({"width": w, "height": 900})
-                    for view in ("Log", "Monitor", "Edit", "Trace", "History"):
+                    for view in ("Console", "Edit", "History", "Bootloader"):
                         dashboard()
                         open_view(TR[view] if lang == "tr" else view)
+                        if view == "Edit":   # (3.8.0) every group of its Bootloader part
+                            page.wait_for_selector("#bootloader-form [data-be-path]")
+                            page.evaluate("document.querySelectorAll('#bootloader-form "
+                                          "details').forEach(d => { d.open = true; })")
+                        if view == "Bootloader":   # the console's pane, open (stored data)
+                            page.wait_for_selector("#bootenv-pane:not([hidden]) [data-be-act]")
                         if view == "History":  # its sessions, then its events (a row may
                             # say "Replay…": the serial Replay box is in the tab's slot)
                             page.wait_for_function(
@@ -1708,7 +1917,17 @@ def main():
                                 "() => { const b = document.querySelector('#form-panel"
                                 " [data-h-events]'); return b && (b.querySelector('tr.h-ev')"
                                 " || !b.textContent.includes('…')); }")
-                        if view == "Monitor":  # xterm.js opened the console and FitAddon sized it
+                            check(f"{lang} history view @{w}")
+                            # its other tabs: the log, the trace files (the long-named
+                            # mapping's: rotated files with long names)
+                            for tab, ready in (("log", "#mh-log .tab-tools"),
+                                               ("traces", "#mh-traces #traces-refresh")):
+                                page.click(f"#mh-tab-{tab}")
+                                page.wait_for_selector(f"#form-panel {ready}")
+                                page.wait_for_timeout(300)
+                                check(f"{lang} history {tab} tab @{w}")
+                            continue
+                        if view == "Console":  # xterm.js opened the console and FitAddon sized it
                             page.wait_for_selector("#term .xterm-screen")
                             cols = page.evaluate("() => document.getElementById('term')._term.cols")
                             if not cols or cols < 20:

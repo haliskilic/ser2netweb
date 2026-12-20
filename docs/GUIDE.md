@@ -45,8 +45,8 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 - [Content alerts](#content-alerts)
 - [Bootloader environment](#bootloader-environment)
 - [CAN buses](#can-buses)
-- [Traffic history](#traffic-history): [other nodes and the History
-  overview](#other-nodes-and-the-history-overview)
+- [Traffic history](#traffic-history): [other nodes and All
+  history](#other-nodes-and-all-history)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
 - [Run as a service](#run-as-a-service): [upgrading from 2.9.x](#upgrading-from-29x) ·
@@ -1269,8 +1269,13 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   new mapping. **Apply** changes the mapping live; **Apply and save as default** also makes
   it the default the next start runs; when the mapping has a live change, the form shows
   its differences from the default and **Back to default**.
-- **Log:** the mapping's history (newest first, persists across restarts).
-- **Monitor:** live serial terminal in the browser (xterm.js); operators type to the
+- **The row's buttons** (3.8.0): **Console** and **History** for every role; **Start** /
+  **Stop** / **Restart**, **Edit**, **Copy** and **Delete** for operators and admins. The
+  mapping's log and its trace files are tabs of **History** (they were the row's **Log** and
+  **Trace** buttons before 3.8.0, and **Console** was **Monitor**). A mapping with a
+  bootloader also shows operators and admins its type, its status and a **Bootloader**
+  button: see [Bootloader environment](#bootloader-environment).
+- **Console:** live serial terminal in the browser (xterm.js); operators type to the
   device on network mappings that aren't read-only (a Modbus gateway's console only
   watches its bus, and opens in the hex view); their console's **Send BREAK** puts the
   serial line in the break condition for 0.25 s, as a telnet client's BREAK does (audited
@@ -1285,9 +1290,16 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   commands and sequences, runs them on the server (on several mappings at once too) and
   sends files with XMODEM / YMODEM: see
   [Console commands and sequences](#console-commands-and-sequences).
-- **Trace** (operators): the mapping's trace files, to list, download and delete (one
-  file or all, audited). **Timed recording:** for a mapping whose trace is off, *Record*
-  traces it for 15 minutes, 1 hour or 24 hours and then turns the trace off by itself —
+- **History:** a panel with three tabs. **Traffic history**: the mapping's sessions and
+  events, recorded as they happen ([The History tab](#the-history-tab)). **Log**: the
+  mapping's log, what ser2netweb did with it — starts and stops, clients connecting and
+  leaving, errors and warnings (newest first, refreshed every 5 s while the tab is shown,
+  persists across restarts; `logs/<id>.log`). **Trace files** (operators: traces hold what
+  is sent to the device): see below. The Log and Trace files tabs are loaded the first time
+  they are shown; the arrow keys move between the tabs.
+- **History → Trace files** (operators): the mapping's trace files, to list, download and
+  delete (one file or all, audited). **Timed recording:** for a mapping whose trace is off,
+  *Record* traces it for 15 minutes, 1 hour or 24 hours and then turns the trace off by itself —
   for catching a fault without leaving a trace on that fills the disk. Clients stay
   connected (the mapping is not restarted), the traffic goes to
   `traces/<id>-capture.log`, *Stop now* ends it early, and the end time is stored
@@ -1586,7 +1598,7 @@ once, and their indexes and what they keep in memory share 64 MB.
 
 ## Console commands and sequences
 
-Next to a mapping's console (**Monitor**), the **Commands** panel keeps commands and
+Next to a mapping's console (**Console**), the **Commands** panel keeps commands and
 sequences that run **on the server**, not in the browser: closing the page doesn't stop a
 sequence, and the REST API runs the same ones. Operators and admins see it on a console
 that types to the device (a network mapping that is not read-only and not a Modbus gateway);
@@ -1984,13 +1996,14 @@ and network lines](#traffic-history-of-serial-and-network-lines)). CAN buses hav
 > simulator (hush and the simple parser, saveenv's answers per medium and version, Linux and
 > `fw_setenv`, custom profiles, busy boards, swapped adapters). **Not tested yet:** real
 > boards and vendor U-Boots (other media, other prompts and answers). **Automatic resets are
-> off:** a profile's reset is *none* until an admin sets one. Please report what you see —
-> the job's transcript (*Jobs* on the Bootloader page; secrets are shown as `******`), the
-> board and its U-Boot version — as an
+> off:** a mapping's reset is *none* until an admin sets one (mapping → **Edit** →
+> **Bootloader**). Please report what you see —
+> the job's transcript (*Jobs* on the board's bootloader pane; secrets are shown as
+> `******`), the board and its U-Boot version — as an
 > [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
 > `bootloader-env` is also listed under `preview`.
 
-![The Bootloader page (Preview): profiles, default environments, snapshots compared, jobs](screenshots/12-bootloader.png)
+![A mapping console's bootloader pane (Preview): the board's snapshots, two of them compared](screenshots/12-bootloader.png)
 
 A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
 custom profile) is read, compared and written through its serial console, from the browser
@@ -1998,12 +2011,97 @@ or the REST API. It builds on the [console sequences](#console-commands-and-sequ
 operation is a job that holds the port alone while it runs, is audited and keeps a
 transcript.
 
-**Where:** on a mapping's console, the **Bootloader…** button (operators and admins, a
-console that types to the device) opens a pane with **Read from the board**, **Compare with
-the default**, **Return to default environment**, **Apply a profile…**, **One variable…**
-and **Several boards…**. The **Bootloader** page (top bar) keeps the profiles, the
-snapshots read from the boards (view, compare two, save as a profile), the mappings'
-default environments and the recent jobs.
+**Where:** a mapping whose bootloader an admin set (3.8.0: mapping → **Edit** →
+**Bootloader**, below; a mapping set to *none* shows nothing of it anywhere) has, for
+operators and admins, a line under its name in the mappings table — its type (**U-Boot** or
+**other**) and its status: *same as default* or *differs from default* (its newest snapshot
+against its default environment, as *Compare with the default* tells), *not read yet* (no
+snapshot), *no default*, *problem* (its default environment can't be used: its profile is
+gone, can't be read or is for the other bootloader type), and *not
+stored* while a job left the board's RAM environment changed and unsaved — and a
+**Bootloader** button, which opens its console with the bootloader pane. Viewers see none of
+it. On the console, the **Bootloader…** button opens the same pane with **Read from the
+board**, **Compare with the default**, **Return to default environment**, **Apply a
+profile…**, **One variable…**, **Several boards…**, **Snapshots** and **Jobs**. On a console
+that can't type to the device — a read-only mapping, a Modbus gateway, a serial↔serial
+bridge — no job runs, and the pane shows what is stored: **Compare with the default**,
+**Snapshots** and **Jobs**.
+
+- **Snapshots** lists what was read from this board — the reads, the backups a write keeps
+  and the environment after a write — newest first: **View** one, or **compare** one with
+  another of this board's, with **another board's** latest or chosen snapshot (pick the
+  board, then *its latest snapshot* or one of its own) or with the mapping's **default
+  environment** (when it has one; as *Compare with the default* does for the latest one:
+  in merge mode only the default's variables, never the protected ones). Admins also
+  **save one as a profile** or delete it.
+- **Jobs** lists this board's jobs (or every board's, *Show: every board*: also a deleted
+  mapping's, while they are kept): their state, **Details** (the result, as when it ran),
+  the **Transcript** and **Stop** for a running one.
+
+**Settings → Bootloader profiles** (operators read, admins edit; viewers don't see it)
+keeps the **profiles** — view, add, edit, delete, and **Several boards…** on each to apply it
+to many mappings at once — and the **reset queue** with the power-on requests still waiting
+and the power-on store's alarm. Up to 3.7 these were on a **Bootloader** page in the top bar,
+with the snapshots and the jobs; its address, `/bootenv`, leads to Settings → Bootloader
+profiles now.
+
+![Settings → Bootloader profiles: the profiles and the reset queue](screenshots/12-bootloader-profiles.png)
+
+**A mapping's bootloader** (3.8.0; mapping → **Edit** → **Bootloader**, admins only —
+operators don't see this part of the form; they can read the settings, without the secret
+fields, through the REST API). **Bootloader**: *none* (the default: no job
+runs on the mapping, and nothing of the bootloader is shown for it), **U-Boot**, or
+**other** (another bootloader or a device's command line, driven by commands of its own).
+For U-Boot and other it shows:
+
+- **Default environment:** a profile of the board's type (or *none*; one that can't be read
+  is listed with its problem, not offered), the mode a return to it uses (merge or exact),
+  the RAM address for method A, the values of the profile's parameters for this board (an
+  empty one is not stored: a job takes the parameter's default as the profile has it then,
+  and a parameter without a default needs a value) and the identity the board must report
+  (its expected `serial#` and `ethaddr`). Another bootloader type drops a default
+  environment of the other type when the form is saved (DELETE), unless a profile of the
+  new type is chosen.
+- **Connection:** the bootloader's prompt (learnt from the board when empty), how long a
+  command's answer may take, the autoboot text (a regular expression; the built-in one
+  knows U-Boot's usual texts) and how the autoboot is stopped — a key (Space, Enter,
+  Ctrl-C) or the **stop string** of `AUTOBOOT_KEYED` (a secret field).
+- **Reset:** *none — no job resets the board* (the default), its reset command, a DTR or RTS
+  pulse (its length and polarity) or a **webhook** — a switchable power outlet — as one
+  request or two (power off, a wait, power on), with the webhooks' URLs and an extra header
+  line as secret fields; the wait after a reset.
+- **Pacing and line limits** (folded): pauses per character and line, the echo check, the
+  console's line limit (256) and word limit (16) for `setenv` lines.
+- **Linux login** (folded; method C): the user, the password (a secret field), the shell
+  prompt, `sudo`, the `fw_printenv` / `fw_setenv` commands and a folder for temporary
+  files.
+- **Commands of the other bootloader** (type *other* only): how a variable is set, deleted,
+  stored and listed, the regular expression that reads one variable from the list, the
+  factory reset, the quoting of values and the device's error texts.
+
+![A mapping's form: its Bootloader part (U-Boot, a default environment, a two-step webhook reset)](screenshots/12-bootloader-form.png)
+
+**Secret fields** are never shown: the form says whether one is **set**, a blank field keeps
+it, **Remove the stored value** clears it. These settings are **saved at once** when the
+mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
+are **no part of the mapping's live and default settings** ([Live and default
+settings](#live-and-default-settings)): *Back to default* and a restart keep them. When
+only the Bootloader part changed, only it is saved: the mapping itself is not applied
+again, so its clients and a job on the board go on; a refusal is shown at its field, the
+form stays open. A mapping's **Copy** gets them (secrets included; they stay on the server)
+— not the reset webhook's URLs and header line: a copy's webhook reset is *none* until an
+admin gives it its own outlet, so it never switches the original board's power — and its
+default environment's profile, mode and RAM address, not its values and identity, which are
+the other board's. When the mapping was saved but its bootloader settings were refused, a
+notice says so and the form opens again with what was typed and the reason at its field;
+the form counts as unsaved until they are saved. A form opened before these settings were
+changed elsewhere (another admin, a tab, the REST API) is refused and says so; saving it
+again replaces that change. Settings this version can't read (a hand edit, a field of
+another version) open with what can be read: saving replaces them. Setting a mapping to *none* keeps the rest
+of its settings (and its default environment) for when it is set back. Jobs run only on a
+network mapping that is not read-only and no Modbus gateway, while it runs; on any other the
+pane shows the stored data only. The REST API's calls are `GET` / `PUT
+/api/v1/mappings/<id>/bootloader` (see the REST section).
 
 **Profiles** are named lists of variables (`name=value`; `name=` deletes it) with
 parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`
@@ -2011,18 +2109,22 @@ is U-Boot's own variable reference and stays as it is; `{{name}}` is the text `{
 profile is written by hand, imported from a text (`fw_printenv` output as it is; U-Boot's
 `printenv` — recognised by its last line, "Environment size" — and `env export -t` escape a
 backslash as `\\`: the latter needs the export format) or saved from a snapshot or a text — then its values mean exactly what they say
-(their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how the board is reached and written: the method, the RAM address
+(their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how it is written: the method, the RAM address
 for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
-protected variables, the prompt (learnt when empty), pauses per character and line, the echo
+protected variables, saveenv and the check after a reset. **How the board is reached is the
+mapping's** (3.8.0, mapping → **Edit** → **Bootloader**, above; up to 3.7 a profile's):
+the prompt (learnt when empty), pauses per character and line, the echo
 check, the console's line limit (256) and word limit (16) for `setenv` lines, the reset
 (**none — the default: no job resets the board**; or, set by an admin, the board's reset
 command, a **DTR or RTS pulse** with its polarity and length, or a **webhook** — a
 switchable power outlet; *Reset the board first*, `reset: true` and the check after a reset
 need one), the autoboot text and how it is stopped (a key,
 or the keyed stop string of `AUTOBOOT_KEYED`), and for a board that runs Linux the login and
-the `fw_printenv` / `fw_setenv` commands. **Secret fields** — the autoboot stop string, the
+the `fw_printenv` / `fw_setenv` commands. Every job uses them, whatever profile it applies.
+A profile from 3.7 still carries its own in `config.json`, unused (its editor says so; they
+are kept for a downgrade). **Secret fields** — the autoboot stop string, the
 Linux password, the webhooks' URLs and header line — are kept like the other passwords in
-`config.json` (`bootenv.profiles.<name>.credentials`), never shown (REDACTED in the pages,
+`config.json` (`bootenv.boards.<mapping id>.credentials`), never shown (REDACTED in the pages,
 the REST API and the change history; an empty field keeps the stored one). A webhook's
 body is no secret field and operators see it: put an outlet's API key in the header line
 or the URL. Parameters in a webhook's URL (its path and query only: never its scheme or
@@ -2039,28 +2141,28 @@ the default: a PDU's power-cycle call — *Reset webhook URL*, `webhook_method`,
 `webhook_body`) or **two** (`"two_step"`: a power-off request — *Power-off webhook URL*,
 `off_method`, `off_body` —, then `off_s` seconds without power (0–300, default 5), then a
 power-on request — *Power-on webhook URL*, `on_method`, `on_body`); both steps take the
-profile's header line and the parameter rules above; a webhook reset without its URLs is
-refused when the profile is saved. `off_s` must be longer than any delay the PDU adds by
+header line and the parameter rules above; a webhook reset without its URLs is
+refused when the mapping's bootloader settings are saved. `off_s` must be longer than any delay the PDU adds by
 itself (a "delayed off" or sequencing setting), or the power-on request may come first.
 
 Every request goes through the **reset queue** of its target (scheme, host and port, as
 written: one PDU by name and by address, or over http and https, is two targets): one
 request at a time per PDU and at least one second after the request before it (its start
 and its end), first come first served, so ten boards reset at once never send ten requests
-to one PDU together; requests to different PDUs go side by side. An admin sets both on the
-Bootloader page (*Reset queue*, `PUT /api/v1/bootenv/settings`, kept in `config.json`'s
-`bootenv.reset_queue`; not a live setting; a change reaches the requests already waiting),
+to one PDU together; requests to different PDUs go side by side. An admin sets both in
+Settings → Bootloader profiles (*Reset queue*, `PUT /api/v1/bootenv/settings`, kept in
+`config.json`'s `bootenv.reset_queue`; not a live setting; a change reaches the requests
+already waiting),
 and how long a request may wait (default 300 s): one that waits longer fails the reset step
 ("… waited … in the reset queue … and was not sent"). The job's progress shows its place in
 the queue. A two-step reset queues its power-off and power-on requests separately — its
 board's wait is outside the queue, so other boards' requests go out meanwhile. Two mappings
 whose resets switch the same outlet (the same resolved URLs: one board with two consoles)
-never get in each other's way: a job on a mapping whose profile — or default environment's
-profile — resets by webhook holds that outlet for its **whole run**, so a job on the other
+never get in each other's way: a job on a mapping whose bootloader settings reset it by
+webhook holds that outlet for its **whole run**, so a job on the other
 mapping waits until it ended ("another job on a mapping that switches the same outlet is
-running") and can't cut the power while the first one writes or saves. (A console whose
-profiles never reset by webhook holds nothing: give both consoles' mappings the profile
-with the PDU, or at least as their default environment.)
+running") and can't cut the power while the first one writes or saves. (A mapping whose
+reset is no webhook holds nothing: give both consoles' mappings the same webhook reset.)
 
 **A board is never left powered off.** Before the power-off request goes out, a record is
 written to the data folder (`bootenv/power-on.json`, atomically, off the event loop, in a
@@ -2069,19 +2171,21 @@ lose each other's records, and a reader never waits for a disk write). It
 holds the mapping, the profile the job applied and its parameter values, and the power-on
 request **pinned** as it was resolved — method, URL, body and the header line (the same
 trust as `config.json`'s credentials) —, so the outlet that was switched off is the one
-switched on. Each try compares it with what the profile resolves to now: when only the
+switched on. Each try compares it with what the mapping's bootloader settings resolve to
+now: when only the
 header line's value differs (a rotated token) the new one is used by itself; any other
 difference — another URL, body or method, another header name, or a header that can route
-the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a profile deleted or no longer
-two-step — keeps the pinned request and says so on the pane and the page (the PDU's address
-for admins only; the comparison is made again whenever a page is opened, so a profile
-edited since the last try is seen at once), and an admin may explicitly **use the profile's
-current request** instead: the dialog shows both requests — the method, the PDU (scheme,
-host and port), a fingerprint of the URL (`#…`, the same for the same URL; a webhook URL's
-path and query are never shown, as on the profile pages: keys sit there too, like Home
+the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a mapping deleted, set to no
+bootloader or no longer resetting in two steps — keeps the pinned request and says so on
+the pane and in Settings → Bootloader profiles (the PDU's address
+for admins only; the comparison is made again whenever a page is opened, so settings
+edited since the last try are seen at once), and an admin may explicitly **use the current
+request of the bootloader settings** instead: the dialog shows both requests — the method,
+the PDU (scheme, host and port), a fingerprint of the URL (`#…`, the same for the same URL;
+a webhook URL's path and query are never shown, as in the settings: keys sit there too, like Home
 Assistant's `/api/webhook/<id>`) and the body —, the admin confirms, and the server refuses
 (409, "look again", with the record as it is now, so confirming again can succeed) when the
-record or the profile changed since the page showed them (`POST
+record or the settings changed since the page showed them (`POST
 /api/v1/mappings/<id>/bootenv/power-on` with `{"use_current": true, "token": …, "expect": …}`
 as an admin's `GET` gave them — the requests and the digest only while a re-target is
 offered; audited with both targets). A try of the older request still under way then never
@@ -2094,13 +2198,15 @@ means the board was most likely not switched off — said so —, but the on goe
 same), the job was stopped or failed during the wait (then at once, after the queue's gap),
 or ser2netweb is stopping. Power-on requests go **ahead** of the others in the queue and
 are **never timed out** there. While the reset's job is still in its wait the record is
-**its job's**: the pane and the page say "a two-step reset is in progress", and an admin
+**its job's**: the pane and Settings → Bootloader profiles say "a two-step reset is in
+progress", and an admin
 can neither send it again nor cancel it (stopping the job sends it too). A try that fails —
 any answer but 2xx, no answer at all, or anything that is not HTTP (a mistyped port that
 reaches SSH, a TLS error) — is **retried in the background**, 5 s later, then 10, 20 … up
 to every 5 minutes, without end, until it is answered or an admin cancels it; the retry
 loop is watched and restarted should it ever end by an error. Each failure is logged, shown
-on the mapping's bootloader pane and the Bootloader page, and sent as the notification
+on the mapping's bootloader pane and in Settings → Bootloader profiles, and sent as the
+notification
 *Board may be powered off* (`board_power_off`: one per PDU, naming its boards; on by
 default, and also sent where *Serial device lost* is ticked), where an admin can **send it
 again** now or **cancel** it after checking the board's power (`POST` / `DELETE
@@ -2111,7 +2217,8 @@ wait, not the request — and once it restored power the job catches the board's
 after a reset; the job's refusal says why, whose record it is (another mapping's on the
 same outlet, maybe) and how to clear it. A background try waits at most a minute for an
 outlet a running job holds (then it is a failed try, retried). The record of a mapping that
-was deleted stays (listed on the Bootloader page, retried) until an admin cancels it.
+was deleted stays (listed in Settings → Bootloader profiles, retried) until an admin
+cancels it.
 
 At a **server stop** the power-on requests go first: a reset still in its `off_s` wait ends
 it at once and sends its power-on (a shorter time without power beats a board left off),
@@ -2137,7 +2244,8 @@ is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritte
 and notified; the records that can still be read from it are written back for an admin's
 review (send or cancel each, after checking the board — they survive restarts, and one that
 was handled does not come back); jobs that can reset a board by webhook are refused until an
-admin has checked the boards' power and acknowledged it (the Bootloader page, `DELETE
+admin has checked the boards' power and acknowledged it (Settings → Bootloader profiles,
+`DELETE
 /api/v1/bootenv/power-on/unreadable`; the bad copy is kept, its header lines blanked) —
 also after a restart. One that can't be **read**
 (its permissions, an I/O error) is never moved or written over: the alarm says so and it is
@@ -2156,11 +2264,11 @@ and the URL are secrets).
    is dropped, not run) and after the job's own line was cut off (before a rollback types
    anything). **A board that does not answer is not reset:** it may be running someone's
    command (`sf erase`, `mmc write` poll only for Ctrl-C), so the job stops ("the board
-   does not answer"), unless it was asked to reset (`reset: true`), the profile has a
-   reset, nobody is connected and nobody sent the board anything for 60 seconds — also
+   does not answer"), unless it was asked to reset (`reset: true`), the mapping's
+   bootloader settings have a reset, nobody is connected and nobody sent the board anything for 60 seconds — also
    through a session that has ended, or before the mapping was restarted — and then it says
    so before it resets. A board whose prompt answers but runs
-   Linux while method A or B was chosen is reset the profile's way (a read only when asked
+   Linux while method A or B was chosen is reset as its bootloader settings say (a read only when asked
    to; an apply unless someone else uses the board or sent it something in the last 60
    seconds, or `reset` is false); then the autoboot text is caught, the stop key or string
    sent, and the boot text read: "bad CRC, using default environment" means the stored
@@ -2226,7 +2334,7 @@ ethaddr, so a board that moved to another port — USB adapters that came back i
 order — is still known, and a different board on the marked mapping is not held back); the
 mark goes when `saveenv` stored them or the job rolled them back. A mark file that can't be
 read counts as a mark. When a job fails or is stopped after its first change, the board is
-reset (when the profile has a way to and the job may) or what changed is put back from the
+reset (when the mapping's bootloader settings have a way to and the job may) or what changed is put back from the
 backup (a variable is deleted only when the backup proves it was not there), and checked.
 When that can't be done — or ser2netweb stops, crashes or loses power in the middle — the
 mark stays, also across a restart: no job runs `saveenv` there — it would store those
@@ -2258,8 +2366,9 @@ U-Boot's default environment (a warning says so).
 comment) and quoted on every command line; a single variable is read from the whole
 `printenv`, never named in a command; values never hold a control character (Ctrl-C, Esc,
 a line break); a value with a backslash or a single quote is written by method A (env
-import) only — U-Boot's parsers read a backslash even inside single quotes; a custom
-profile's quoting is for the command line its templates drive — `single` (no single quote
+import) only — U-Boot's parsers read a backslash even inside single quotes; another
+bootloader's quoting (its commands in the mapping's bootloader settings) is for the command
+line those commands drive — `single` (no single quote
 or backslash), `double` (`\ " $` and backticks escaped, no `!`), `backslash`, `none` (plain
 values only) — and its values never start with `-` (an option to the template's command);
 a `none` value has no word starting with `-` either; the reset command is a fixed command
@@ -2275,11 +2384,12 @@ has is not written (a warning says so) unless an admin **forces** the job, which
 the factory reset `env default -f -a`. A board without the variable gets it (a new board's
 MAC address from `{mac}`).
 
-**A mapping's default environment:** an admin assigns a mapping a profile, that board's
-parameter values, the mode it returns to it with (merge, or exact), the RAM address and the
-expected `serial#` (Bootloader page → *Default environments*). **Return to default
-environment** applies it; operators may run it in the mode the admin chose. *Compare with
-the default* shows how the board's last snapshot differs from it.
+**A mapping's default environment:** an admin assigns a mapping a profile of its
+bootloader's type, that board's parameter values, the mode it returns to it with (merge, or
+exact), the RAM address and the expected `serial#` and `ethaddr` (mapping → **Edit** →
+**Bootloader**). **Return to default environment** applies it; operators may run it in the
+mode the admin chose. *Compare with the default* shows how the board's last snapshot
+differs from it, and the mappings table shows the outcome as the row's status.
 
 **Several boards:** one profile (or each board's default environment) on many mappings at
 once; the values per board from a table or a CSV whose rows are keyed by **mapping** (id or
@@ -2297,19 +2407,41 @@ waited for), and two boards that report the same one both stop (cloned environme
 | Apply a saved profile in merge mode, one variable, the default environment | – | yes | yes |
 | Exact or factory mode, force, a RAM address, an environment that is no saved profile | – | – | yes |
 | Profiles, default environments, deleting snapshots | – | – | yes |
+| Read a mapping's bootloader settings (no secret fields; the REST API) | – | yes | yes |
+| A mapping's bootloader settings (type, reset, autoboot, login, secret fields) | – | – | yes |
 
 A REST API token with the scope **Bootloader: apply** (Settings → API tokens, made by an
 admin) reaches only these calls and applies there as an admin does, in every mode — for
-provisioning scripts; it doesn't edit profiles or defaults. An operator's `expect` adds to
-the identity an admin gave a default environment, never replaces it; an operator uses the
-connection settings (reset, webhook, login) of the mapping's default environment only.
+provisioning scripts; it doesn't edit profiles, defaults or a mapping's bootloader
+settings. An operator's `expect` adds to the identity an admin gave a default environment,
+never replaces it. Every job uses the mapping's own bootloader settings (its reset, webhook
+and login), whoever runs it and whatever profile it applies.
 
-**Stored:** the profiles and default environments in `config.json`'s `bootenv` section
+**Stored:** the profiles, the default environments and (3.8.0) the mappings' bootloader
+settings (`boards`) in `config.json`'s `bootenv` section
 (written at once, not a live setting; a release before 3.6.0 drops it at its first save),
 the snapshots under the data folder's `bootenv/<mapping>/` (the last 100 per mapping), the
 jobs with the console's (`jobs/`). Audit records: `bootenv_job` / `bootenv_job_end` for
 every job, `bootenv_profile_add` / `_update` / `_delete`, `bootenv_default_set` /
-`_clear`, `bootenv_snapshot_delete`, `bootenv_bulk` (`api_` from the REST API).
+`_clear`, `bootenv_board_set`, `bootenv_board_migrated`, `bootenv_snapshot_delete`,
+`bootenv_bulk` (`api_` from the REST API).
+
+**Upgrading to 3.8.0:** the first start of 3.8.0 (on a `config.json` an older release wrote)
+gives each mapping its bootloader settings once, and saves them (with a backup, as every
+save): a mapping with a default environment gets the connection settings of that profile —
+its reset, autoboot, prompt, pacing, Linux login and secret fields — and its type; one
+without, whose bootloader was used before (snapshots, a mark, a power-on request or a
+bootloader job in the data folder), gets U-Boot with the built-in settings, as its reads
+had; every other mapping gets *none* and shows nothing of the bootloader. The start-up log
+names each mapping that got settings (and from which profile), the audit log has one
+`bootenv_board_migrated` record with the counts. Check them at mapping → **Edit** →
+**Bootloader**: a profile that several mappings shared gave each of them a copy. The
+profiles keep their old connection settings in `config.json`, unused. **Going back to
+3.7.2** keeps working, but loses what was set in 3.8.0: 3.7.2 runs from the profiles'
+connection settings as before (a change of a mapping's bootloader settings made in 3.8.0
+is not there) and drops the mappings' settings at its first save — the next start of 3.8.0
+makes them again from the profiles. A default environment removed in 3.8.0 is gone in 3.7.2
+too.
 
 **Tested against** a U-Boot simulator for the odd cases (no env import, the simple parser,
 no crc32, no saveenv, write-once variables, keyed autoboot, overflow, lost characters) and,
@@ -2327,8 +2459,8 @@ plain words with this computer's CAN health report, a bit-timing calculator, dri
 tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B, recordings
 (captures started by a frame, an error, a bus state, a signal or a serial console's text,
 with the seconds before it; the recent frames as a log file; a continuous trace), replaying
-a log file into the bus, and a timeline of CAN buses and serial consoles together with
-cross triggers. Nothing runs
+a log file into the bus, a timeline of CAN buses and serial consoles together with
+cross triggers, its traffic history and its log (the **Log** tab, 3.8.0). Nothing runs
 until an admin adds a bus; sending and the network services are off until switched on. The
 form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
 **takes part in the bus**: on a bench with one target, that decides whether the target's
@@ -2418,8 +2550,10 @@ timed captures and CAN recordings, which stay as they are.
 
 ### The History tab
 
-**History** on a mapping's row in the dashboard (the panel; *Open on a page of its own*
-gives `/history/<line>`) and the **History** tab of a CAN bus's page:
+**History** on a mapping's row in the dashboard (the panel's **Traffic history** tab, next
+to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
+`/history/<line>`, whose **← All history** goes back to every line's history) and the
+**History** tab of a CAN bus's page (its log is the page's **Log** tab):
 
 ![A Modbus gateway's History tab: its events with the Modbus fields decoded, and the replay as a virtual device](screenshots/08-history.png)
 
@@ -2766,11 +2900,11 @@ configuration backup is restored.
   destinations and their status with an admin token; changing, testing or running one is an
   admin's web session's only, no token does it. See [REST API](#rest-api).
 
-### Other nodes and the History overview
+### Other nodes and All history
 
 Each node keeps its own lines' history; any node shows the others' too, read through it:
 
-![The History overview: the lines of this node and of a LAN cluster node](screenshots/10-history-overview.png)
+![All history: the lines of this node and of a LAN cluster node](screenshots/10-history-overview.png)
 
 - **LAN cluster** (while the cluster is on): **History** on a cluster node's mapping in the
   cluster panel opens that line's History tab (`/history/nodes/<node ID>/<line>`), with its
@@ -2787,7 +2921,7 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   the scope History: read** there (tick it in the add dialog when the node makes the token,
   or add it to the token on that node later, in place: *Settings → REST API token →
   Scopes…*). A token without scopes — a viewer, operator or admin token pasted for 3.5's
-  *Fleet updates* — reads none of it: the overview says the token can't read the history
+  *Fleet updates* — reads none of it: All history says the token can't read the history
   (give it the scope there, or re-enrol the node). Each request names the user acting here
   (`X-Ser2net-Acting-User: <this node>/<user>`): that node writes it into its audit log with
   a download, marked as a claim (`claimed by the calling node: "…"`; the token is what it
@@ -2812,10 +2946,11 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   it failed), never as a complete file. At most 8 run through a node at a time, 3 of them for
   one user or token (then `429`). Both nodes' audit logs have it (`history_export` here names
   the node).
-- **A node before 3.6.0** has no history to read: its line's page and the overview say
+- **A node before 3.6.0** has no history to read: its line's page and All history say
   *History needs 3.6 on <node>* (REST: `501 old_node`).
 
-**History** in the top bar (`/history`) is the **History overview**: every line of every node
+**All history** in the top bar (`/history`; the *History* link and the *History overview*
+page before 3.8.0) is every line of every node
 — this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
 coverage, hash chain state and its **last archive** (the last upload to an [archive
 destination](#traffic-history), where there is one; blank otherwise); deleted lines are
@@ -3011,9 +3146,9 @@ configuration in `backups/`.
 in bytes, `time` last written as Unix time; also `tracing`, the `file` written now and
 `capture_until`). Listing them and downloading one (`GET .../traces/{name}`, recorded in
 the audit log) need an **operator or admin token** — traces hold what is sent to the device
-too, and a viewer gets no Trace panel in the web UI either (`403` for a viewer token). `DELETE .../traces/{name}` deletes one file, `DELETE .../traces` all of them (a trace
+too, and a viewer gets no Trace files tab in the web UI either (`403` for a viewer token). `DELETE .../traces/{name}` deletes one file, `DELETE .../traces` all of them (a trace
 that is on goes on in a new file). `POST /mappings/{id}/capture` with `{"minutes": n}`
-(1 to 1440) starts a timed recording as the Trace panel does, again while one runs sets a
+(1 to 1440) starts a timed recording as the Trace files tab does, again while one runs sets a
 new end, `DELETE .../capture` ends it; a mapping that is traced by its `trace_both` answers
 `409`. `options.trace_until` (when the capture ends) is read-only: a `PUT`, `PATCH` or
 `POST /mappings` ignores what its body has there (a `PUT` without it keeps the capture),
@@ -3192,8 +3327,8 @@ sent (`acknowledged`: how many, and the `status`); `PUT /history/archive/passphr
 (`null` removes it), which is never answered. A failing line's own back-off is in its status
 as `line_next_try`, records of a block that can't be read as `damaged`.
 
-**Other nodes' history** (feature `history-fleet`; [Other nodes and the History
-overview](#other-nodes-and-the-history-overview)): `GET /history/overview` lists every node
+**Other nodes' history** (feature `history-fleet`; [Other nodes and All
+history](#other-nodes-and-all-history)): `GET /history/overview` lists every node
 (`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
 updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
 `forbidden` / `busy` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
@@ -3268,21 +3403,36 @@ variable,
 `POST /mappings/<id>/bootenv/apply` a profile (`{"profile", "values", "mode": merge | exact |
 factory, "method": auto | A | B | C, "verify": "reboot", "save": false, "reset": true |
 false, "reset_first": true, "ack_unsaved": true, "new_board": true (admins), "force": true,
-"ram_addr", "expect": {"serial#": ...}}`; a reset needs one set in the profile, and none
-is made after an unknown `saveenv` without `ack_unsaved`), a
+"ram_addr", "expect": {"serial#": ...}}`; a reset needs one set in the mapping's board
+settings, and none is made after an unknown `saveenv` without `ack_unsaved`), a
 text — a multipart form with
 `file` and the same fields, a `text/plain` body with them in the query, or `"text"` in
-JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose connection settings are used,
+JSON — written exactly as it is, without parameters (`"profile"` then names the profile whose profile-only options — method, protected variables, … — are used,
 `"save_as_profile"` keeps it) — or, with neither, the mapping's default environment;
 `POST .../bootenv/factory` a factory reset. `GET/PUT/DELETE /mappings/<id>/bootenv/default`
 the default environment (its difference with the last snapshot, `dirty` and
-`power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`);
+`power_on_pending` — a two-step reset's power-on request not answered yet — in `GET`; the
+board stays); `GET/PUT /mappings/<id>/bootloader` (API 1.11.0, feature `bootloader-board`)
+the mapping's board — its bootloader's `type` (`none`, `uboot` or `custom`) and the
+connection settings every job on it uses: `options` (prompt, pacing, `autoboot`, `reset`,
+`linux`, …), the `custom` templates and the `credentials` (REDACTED; sending REDACTED keeps
+one, `""` clears it); `PUT` an admin's, a key left out takes its default; `GET` gives its
+`rev`, and a `PUT` that sends it back (optional) is refused, 409 `changed` with the current
+`rev`, when the board changed since. Every job on a
+mapping of type `none` answers 409 `no_bootloader`; a profile of the other type than the
+board, 400 (path `profile`).
+`GET /bootenv/rows` gives every mapping's `{"type", "status", "dirty"}` at once (`status`:
+`same` or `differs` — its newest snapshot against its default environment —, `unread`,
+`no_default`, `problem` — the default can't be used, also before a snapshot —, `""` for
+type `none`); `GET /bootenv/mappings` and
+`/bootenv/defaults` have `"bootloader": {"type", "status"}` per mapping, and a profile's
+`legacy_board` says it still carries 3.7's board settings (kept, not used);
 `GET/PUT /bootenv/settings` the reset queue per PDU (`{"reset_queue": {"in_flight",
 "gap_s", "wait_max_s"}}`; `PUT` an admin's; `GET` also lists the kept power-on requests —
 the PDU's address for admins only —, `power_store_unreadable` and, for admins, the requests
 under way per target); `POST` / `DELETE /mappings/<id>/bootenv/power-on` (an admin; a
 deleted mapping's id too) sends a kept power-on request again now (the pinned request;
-`{"use_current": true}`: the profile's current one instead) or cancels it after checking
+`{"use_current": true}`: the board settings' current one instead) or cancels it after checking
 the board's power (`?token=` as shown) — 409 while the reset's own job still sends it;
 `DELETE /bootenv/power-on/unreadable` (an admin) acknowledges a power-on store that could
 not be parsed;
@@ -4629,7 +4779,7 @@ are asked through their REST API with the token this node keeps for them.
     that node makes a
     token with the scopes the boxes ask for (*Fleet: monitor and update* with *May install
     updates*, else *Fleet: monitor*, and **History: read** when ticked — this node then
-    shows that node's [traffic history](#other-nodes-and-the-history-overview) too; one
+    shows that node's [traffic history](#other-nodes-and-all-history) too; one
     token, several scopes; named `fleet-<this node's name>-<6 hex digits>`; a node before
     3.6.0 makes the fleet scope alone, and the page says history needs 3.6 there), applies
     its sign-in limits and records it in its audit log (`api_token_enroll`). A directory
@@ -4862,8 +5012,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   log line on the standard output is kept by whatever collects it: Docker caps it with the
   `logging:` options of `docker-compose.yml` (or the `local` driver), systemd's journal with
   `MaxRetentionSec=` / `SystemMaxUse=` in `/etc/systemd/journald.conf`.
-- `logs/<id>.log` — per-mapping history (hourly maintenance: lines older than 15 days are
-  dropped, but never the last 1000 the Log panel shows, so a clock that jumps ahead or a
+- `logs/<id>.log` — per-mapping log, its History panel's **Log** tab (hourly maintenance:
+  lines older than 15 days are dropped, but never the last 1000 the Log tab shows, so a
+  clock that jumps ahead or a
   corrected date doesn't empty it; with a shorter period set under Settings → *Retention*,
   nothing older than that stays, however few lines are left; a log over 100 MB is cut to
   90 MB).
@@ -4871,14 +5022,14 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   rotate at their size limit (default 10 MB × 3 old files). Full paths from v2.7 configs
   are reduced to the file name, which is logged at start-up. A trace that can't be written
   (folder removed, disk full, no file handle left) pauses instead of stopping: the
-  dashboard row and the Trace panel say why, ser2netweb tries again every few seconds (making
+  dashboard row and the Trace files tab say why, ser2netweb tries again every few seconds (making
   the folder again) and the trace then notes how many bytes are missing. A trace also
   pauses before the disk fills up: while the data folder's disk has less than 256 MB free
   (5% of a larger disk, at most 1 GB), checked at each new file and every 8 MB written; it
   goes on by itself once there is 10% more. Rotated files past a lowered *Rotated trace
   files kept* are deleted when the trace starts. Traces hold the raw traffic in both
   directions, personal data and passwords typed to a device included:
-  delete them in the Trace panel once they are no longer needed (the file being written
+  delete them in History → Trace files once they are no longer needed (the file being written
   begins again with the next traffic), or have them deleted after a number of days without
   writes under Settings → *Retention* (off by default; checked every hour; the same panel
   shows the disk's free space and when traces are paused, `/metrics` has
@@ -4888,7 +5039,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   mapping deletes its traces; those of mappings a replace import or a restore removed stay until
   the next start (an undone restore finds them), which deletes them and logs how many.
 - `can/<bus id>/`, `logs/can/<bus id>.log`, `traces/can/` — a CAN bus's own files, its log
-  (trimmed like a mapping's) and its traces. They exist only once a CAN bus is set up; those
+  (trimmed like a mapping's; the bus page's **Log** tab shows its last 1000 lines) and its
+  traces. They exist only once a CAN bus is set up; those
   of a bus that is gone are deleted at the next start, which logs it.
 - `tls/` — certificate/key if self-signed is generated, and the TLS files uploaded in the
   browser (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`, set as the relative paths
@@ -5049,7 +5201,10 @@ that page. From 3.5 to 3.4 or older: the update ring's settings (`updates.ring`,
 scope (`scoped_api_tokens`) are reported as unknown and left out at the first save, so
 those tokens stop working there. From 3.6 to 3.5 or older: the console's saved commands and
 sequences (`console_library`) are reported as unknown and left out at the first save (the
-backup keeps them). With this release's systemd units, a release before 2.9.0 ends on
+backup keeps them). From 3.8 to 3.7: the mappings' bootloader settings (`bootenv.boards`)
+are left out at the first save, and 3.7 runs from the profiles' own as before — what was
+changed in 3.8 is not there (*Upgrading to 3.8.0* in [Bootloader
+environment](#bootloader-environment)). With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.

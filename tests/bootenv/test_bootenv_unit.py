@@ -586,7 +586,13 @@ def test_preview_defaults():
         assert e.reason == "reset" and "an admin sets one" in e.detail, e.detail
     else:
         raise AssertionError("reset_board ran without a reset in the profile")
-    assert set(API_PREVIEW) == {"bootloader-env"} and set(API_PREVIEW) <= set(API_FEATURES)
+    # (3.8.0: the reset is the mapping's board's — none by default there too)
+    from ser2netweb.bootenv import board
+    for kind in board.TYPES:
+        assert board.default_board(kind)["options"]["reset"]["method"] == "none"
+    assert board.parse_board({"type": "uboot"})["options"]["reset"]["method"] == "none"
+    assert set(API_PREVIEW) == {"bootloader-env", "bootloader-board"} \
+        and set(API_PREVIEW) <= set(API_FEATURES)
     # (a mark is the same board's only by serial# / ethaddr; nothing to compare: unknown)
     assert same_board({"serial#": "A"}, {"serial#": "A", "ethaddr": "x"}) is True
     assert same_board({"serial#": "A"}, {"serial#": "B"}) is False

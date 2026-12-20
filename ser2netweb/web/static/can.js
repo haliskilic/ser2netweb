@@ -614,7 +614,10 @@ var CAN = (function () {
 
   // ------------------------------------------------------------ the bus's page: tabs
   function initTabs(page) {
-    var tabs = Array.prototype.slice.call(page.querySelectorAll('[role="tab"]'));
+    // the bus's own tab list only: the History tab has one of its own inside its panel
+    // (Sessions / Events, history.js), which choosing a tab here must not touch
+    var list = page.querySelector("[data-bus-tabs]");
+    var tabs = list ? Array.prototype.slice.call(list.querySelectorAll('[role="tab"]')) : [];
     if (!tabs.length) return;
     function show(tab, focus) {
       tabs.forEach(function (x) {
@@ -627,7 +630,12 @@ var CAN = (function () {
       var key = tab.getAttribute("data-tab");
       try { history.replaceState(history.state, "", "#" + key); } catch (e) {}
       var p = document.getElementById(tab.getAttribute("aria-controls"));
-      if (p && window.htmx) Array.prototype.forEach.call(p.querySelectorAll("[hx-get]"), function (x) { htmx.trigger(x, "refreshTab"); });
+      // what refreshes itself in the panel (the clients, the log: hx-trigger "refreshTab")
+      // is refreshed at once; the event does not bubble, so a loader is asked once, not again
+      // through an hx-get button inside it (the log's Refresh)
+      if (p && window.htmx) Array.prototype.forEach.call(p.querySelectorAll('[hx-trigger*="refreshTab"]'), function (x) {
+        x.dispatchEvent(new CustomEvent("refreshTab", {bubbles: false}));
+      });
       document.dispatchEvent(new CustomEvent("can:tab", {detail: key}));
     }
     tabs.forEach(function (tab, i) {

@@ -23,14 +23,26 @@
   'mqtt_down': _('the mapping’s connection to its MQTT broker; it keeps trying (see the mapping’s log)'),
   'mqtt_off': _('MQTT publishing could not start (see the mapping’s log)'),
   'safe_values': _('the broker (or the Sparkplug primary host) was away for longer than these points’ safe_after_s: they were written to their safe value and keep it until a command changes it'),
-  'stop': _('Stop'), 'restart': _('Restart'), 'start': _('Start'), 'edit': _('Edit'), 'log': _('Log'),
-  'monitor': _('Monitor'), 'trace': _('Trace'), 'duplicate': _('Copy'), 'delete': _('Delete'),
-  'history': _('History'),
+  'stop': _('Stop'), 'restart': _('Restart'), 'start': _('Start'), 'edit': _('Edit'),
+  'console': _('Console'), 'history': _('History'), 'duplicate': _('Copy'), 'delete': _('Delete'),
   'live_changed': _('Live change'), 'live_added': _('Added live'), 'live_removed': _('Deleted live'),
   'live_changed_title': _('its live settings differ from the default (config.json): a restart of ser2netweb goes back to the default unless they are saved as default'),
   'live_added_title': _('it exists live only: a restart of ser2netweb deletes it unless it is saved as default'),
   'save_default': _('Save as default'), 'revert': _('Back to default'),
+  'bootloader': _('Bootloader'), 'boot_other': _('other'),
+  'boot_uboot_title': _('its bootloader: U-Boot'),
+  'boot_other_title': _('its bootloader: another bootloader or a device’s command line'),
+  'boot_status_title': _('the board’s newest snapshot against the mapping’s default environment'),
+  'boot_same': _('same as default'), 'boot_differs': _('differs from default'),
+  'boot_unread': _('not read yet'), 'boot_no_default': _('no default'), 'boot_problem': _('problem'),
+  'boot_dirty': _('not stored'),
+  'boot_dirty_title': _('a job left the board’s RAM environment changed and not stored: no job saves it until the board is reset'),
 } %}
+{#- the mappings' bootloaders (3.8.0; routes/mappings.py api_status, operators and admins: the
+    rows of GET /api/bootenv/rows whose type isn't none): a tag, the status chip, a button
+    that opens the console with its bootloader pane #}
+{% set boot = boot or {} %}
+{% set boot_class = {'same': ' tag-ok', 'differs': ' tag-warn', 'problem': ' tag-danger'} %}
 {#- the live changes of the mappings (ser2netweb/live.py; routes/mappings.py api_status):
     `live.changes` {id: changed | added}, `live.removed` [{id, name}] (deleted live),
     `live.bus_count` (the CAN buses', shown on their page) #}
@@ -74,7 +86,12 @@
          refresh; every row button is described by the mapping's name (screen readers) #}
       {% set rid = 'm-' ~ m.id %}
       <td class="col-name">{% if can_edit %}<input type="checkbox" class="row-select" id="{{ rid }}-select" value="{{ m.id }}" aria-label="{{ _('select %(name)s', name=m.name) }}"> {% endif %}<span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
-        {%- set lc = live.changes.get(m.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}</td>
+        {%- set lc = live.changes.get(m.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}
+        {%- set be = boot.get(m.id) %}{% if be %}
+        <div class="sub be-row" id="{{ rid }}-boot"><span class="tag" title="{{ t.boot_uboot_title if be.type == 'uboot' else t.boot_other_title }}">{{ 'U-Boot' if be.type == 'uboot' else t.boot_other }}</span>
+          {%- if be.status %} <span class="tag{{ boot_class.get(be.status, '') }}" data-be-status="{{ be.status }}" title="{{ t.boot_status_title }}">{{ t['boot_' ~ be.status] }}</span>{% endif %}
+          {%- if be.dirty %} <span class="tag tag-warn" data-be-dirty title="{{ t.boot_dirty_title }}">{{ t.boot_dirty }}</span>{% endif %}</div>
+        {%- endif %}</td>
       <td data-label="{{ t.serial }}">
         <div class="mono">{{ m.serial.port|softbreak }}{% if m.serial.identity %} <span class="tag" title="{{ _('found by its USB identity %(id)s', id=identity_text(m.serial.match)) }}">USB-ID</span>{% endif %}</div>
         {% if st and st.device and st.device != m.serial.port %}<div class="sub mono" title="{{ t.opened_now }}">→ {{ st.device|softbreak }}</div>{% endif %}
@@ -165,11 +182,14 @@
           </div>
           {% endif %}
           <div class="btn-group">
-            <button class="btn sm" id="{{ rid }}-log" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/log" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.log }}</button>
-            <button class="btn sm" id="{{ rid }}-monitor" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.monitor }}</button>
-            {#- the traffic history (#191): sessions and line events for everybody, the traffic for operators #}
+            {#- the console (the live view; operators type to the device where they may) #}
+            <button class="btn sm" id="{{ rid }}-console" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.console }}</button>
+            {#- History (3.8.0: the Log and Trace buttons are its tabs): the traffic history
+                (#191: sessions and line events for everybody, the traffic for operators), the
+                log, and the trace files for operators (_history_panel.html) #}
             <button class="btn sm" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/history" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.history }}</button>
-            {% if can_edit %}<button class="btn sm" id="{{ rid }}-trace" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/traces" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.trace }}</button>{% endif %}
+            {#- (3.8.0) its bootloader: the console with the bootloader pane open #}
+            {% if be %}<button class="btn sm" id="{{ rid }}-bootloader" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view?bootloader=1" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.bootloader }}</button>{% endif %}
             {% if can_edit %}
             <button class="btn sm" id="{{ rid }}-copy" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/duplicate" hx-swap="none" hx-disabled-elt="this">{{ t.duplicate }}</button>
             <button class="btn sm danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" hx-delete="{{ base }}/api/mappings/{{ m.id }}"

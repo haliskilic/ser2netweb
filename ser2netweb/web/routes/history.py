@@ -66,7 +66,7 @@ from ...history.reader import PAGE_MAX, SCAN_BUDGET_S, _Scan
 from ...history.segment import read_manifest
 from ...i18n import _
 from ... import storage
-from .common import Ctx, client_ip, current_user, plain_text
+from .common import Ctx, client_ip, current_user, has_role, plain_text
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -1207,15 +1207,17 @@ def ui_routes(ctx: Ctx) -> list[BaseRoute]:
                           history=history_context(state, request, key, line["label"]))
 
     async def mapping_panel(request: Request) -> Response:
-        """GET /api/mappings/<mid>/history: the History tab of a mapping, for the
-        dashboard's panel."""
+        """GET /api/mappings/<mid>/history: the History panel of a mapping, for the
+        dashboard: its traffic history, its log and (operators: traces hold what is sent
+        to the device) its trace files, as tabs."""
         if deny := ctx.require_role(request, "viewer"):
             return deny
         m = state.config.get_mapping(str(request.path_params["mid"]))
         if m is None:
             return HTMLResponse(_("Mapping not found"), status_code=404)
         key = mapping_key(m.id)
-        return await ctx.arender(request, "_history_panel.html", mapping_name=m.name,
+        return await ctx.arender(request, "_history_panel.html", mapping_name=m.name, mid=m.id,
+                                 traces=has_role(current_user(request), "operator"),
                                  history=history_context(state, request, key, m.name))
 
     return [

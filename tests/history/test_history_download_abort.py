@@ -31,16 +31,23 @@ from ser2netweb.web import auth
 TOKEN = "s2n_history_download_abort_token"
 KEY = "m-a000000000aa"   # a line that is gone (its folder only: no store writes it)
 SEGMENTS = 8
+# The raw archive's segments for its broken-off download. Its export reads ahead of what it
+# sends: up to 16 pieces in its queue (3 a segment: about 5 segments of 1 MB), the one in
+# its hand, the one the server is sending, and what the server's socket buffers take (some
+# MB on Linux): 8 to 12 segments, measured with this client and a 3 s pause before the
+# delete. With SEGMENTS, a moment's pause let it read the newest segment before it was
+# gone, and the archive came whole (ubuntu py3.11, CI).
+RAW_SEGMENTS = 24
 
 
-def write_history(data_dir: str) -> None:
-    """About 8 MB of traffic that doesn't compress, in SEGMENTS segments."""
+def write_history(data_dir: str, count: int = SEGMENTS) -> None:
+    """About `count` MB of traffic that doesn't compress, in `count` segments."""
     folder = os.path.join(data_dir, "history", KEY)
     st = HistoryStore(folder, KEY, limit=200 * 1024 * 1024, label="gone-line", kind="mapping",
                       segment_bytes=1024 * 1024)
     sid = st.open_session("raw", "10.0.0.1:1000", "op", "operator")
     rng = random.Random(3)
-    for _ in range(SEGMENTS * 260):
+    for _ in range(count * 260):
         st.from_device(rng.randbytes(4000))
     st.close_session(sid, "client-closed")
     st.close()
@@ -117,15 +124,15 @@ def test_broken_off(srv) -> None:
         print(f"{fmt}: a segment deleted on the way: the client sees {type(broken).__name__}, "
               "all.log says broken off  OK")
         if fmt == "text":   # (the raw archive takes a line with all its segments again)
-            write_again(srv.data)
+            write_again(srv.data, RAW_SEGMENTS)
 
 
-def write_again(data_dir: str) -> None:
+def write_again(data_dir: str, count: int = SEGMENTS) -> None:
     folder = os.path.join(data_dir, "history", KEY)
     for name in os.listdir(folder):
         os.remove(os.path.join(folder, name))
     os.rmdir(folder)
-    write_history(data_dir)
+    write_history(data_dir, count)
 
 
 def test_other_answers(srv) -> None:

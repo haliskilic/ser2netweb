@@ -50,7 +50,10 @@ password and MQTT client key password, the TLS key passwords (a mapping's, the a
 the cluster key (and, during a planned key change, the previous one), the
 session key (`secret_key`) that signs sign-ins, the two-factor sign-in key of each
 account that uses it, and the traffic history's archive destinations' credentials
-(passwords, SSH private keys and their passphrases, S3 secret keys: `history.archive`). Of
+(passwords, SSH private keys and their passphrases, S3 secret keys: `history.archive`), and
+the bootloader settings' secrets — a board's autoboot stop string, its Linux login password,
+its reset webhook URLs and header line (`bootenv.boards.<id>.credentials`; a 3.7 profile's
+own, `bootenv.profiles.<name>.credentials`, stay there unused). Of
 the backup passphrase only the public key it gives is kept: nothing on the node decrypts the
 encrypted configuration backups the destinations receive. The authentication key the
 passphrase gives is kept there too (`history.archive.backup_secret.auth`): it seals each
@@ -63,7 +66,8 @@ the copies: a copied data folder or Docker volume, a disk or VM image, a downloa
 an export. Keep them like a password vault. If one leaked:
 - change the third-party credentials where they are issued — the LDAP service account's
   password, the OIDC client secret, the SMTP password, the webhook URL (a new one from the
-  chat service), the MQTT broker accounts, the archive destinations' accounts and keys — and
+  chat service), the MQTT broker accounts, the archive destinations' accounts and keys, the PDU's
+  webhook URLs and tokens and the boards' Linux passwords — and
   enter the new ones in ser2netweb;
 - set a new cluster key on every node (Settings → LAN cluster → *Generate a new key and
   save*, with "keep accepting the current one for 7 days" unticked);

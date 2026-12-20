@@ -92,9 +92,9 @@
        + ([('transmit', _('Transmit')), ('replay', _('Replay')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
        + [('diagnosis', _('Diagnosis')), ('bittiming', _('Bit timing'))]
        + ([('settings', _('Settings'))] if may_configure else [])
-       + [('clients', _('Clients')), ('history', _('History'))]
+       + [('clients', _('Clients')), ('history', _('History')), ('log', _('Log'))]
        + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []) %}
-  <div class="tabs" role="tablist" aria-label="{{ _('What to show of the bus') }}">
+  <div class="tabs" role="tablist" aria-label="{{ _('What to show of the bus') }}" data-bus-tabs>
     {% for key, label in tabs %}
     <button type="button" role="tab" class="tab" id="tab-{{ key }}" aria-controls="panel-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-tab="{{ key }}">{{ label }}</button>
     {% endfor %}
@@ -449,6 +449,15 @@
   {# ------------------------------------------------------------ History (#191) #}
   <div class="tab-panel" role="tabpanel" id="panel-history" aria-labelledby="tab-history" data-tab-panel="history" hidden>
     {% include "_history.html" %}
+  </div>
+
+  {# ------------------------------------------------------------ Log (3.8.0) #}
+  {#- the bus's log (logs/can/<id>.log, routes/can_pages.py log), newest first: asked for
+      when the tab is shown, then every 5 s while it is (204 while unchanged) #}
+  <div class="tab-panel" role="tabpanel" id="panel-log" aria-labelledby="tab-log" data-tab-panel="log" hidden>
+    <div id="can-log" hx-get="{{ base }}/api/can/buses/{{ bus.id }}/log" hx-trigger="every 5s, refreshTab" hx-swap="innerHTML">
+      <p class="muted">{{ _("Loading…") }}</p>
+    </div>
   </div>
 
   {# ------------------------------------------------------------ Lending #}

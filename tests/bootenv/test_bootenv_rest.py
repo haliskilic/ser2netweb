@@ -16,10 +16,13 @@ simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS
     ?wait= over 60 refused, save_as_profile;
   * the default environment: assigned, its difference with the board, POST .../apply with
     no profile applies it (an operator, in exact mode as chosen), 404 without one;
-  * single variables (GET / PUT / DELETE, also serial# and .../vars/{name});
-  * a reset by DTR pulse on a board that booted past its bootloader;
+  * single variables (GET / PUT / DELETE, also serial#, board — still the variable, the
+    board's settings are .../bootloader — and .../vars/{name});
+  * a reset by DTR pulse on a board that booted past its bootloader (the mapping's board
+    settings, set by an admin: 3.8.0);
   * bulk with targets; jobs, transcript, stop; the audit records;
-  * the Bootloader page and the console's button;
+  * the Bootloader page's old address (to Settings), Settings → Bootloader profiles per
+    role and the console's button;
   * the review's regressions: a name with ; $ never makes a job (400); an operator's
     `expect` can't replace the admin's identity keys, and only identity keys are taken;
     an operator names only the mapping's default profile (?profile=); the pages read a
@@ -39,6 +42,7 @@ from unittest import mock
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, cookies
+from tests._bootenv_boards import boards
 from tests._device import _fast_pause
 from tests._uboot_sim import UBootSim, device_sim
 
@@ -81,7 +85,9 @@ def config(ports):
     maps = [{"id": mid, "name": mid[4:], "serial": {"port": f"/dev/{mid}"},
              "network": {"bind_ip": "127.0.0.1", "port": port}}
             for mid, port in zip((A, B, C), ports, strict=True)]
+    # (3.8.0: each mapping a U-Boot board with short timeouts — its own settings)
     return {"users": users, "mappings": maps,
+            "bootenv": {"boards": boards((A, B, C), options=QUICK)},
             "api_tokens": [token("00000000000000b1", "monitor", VIEW_T, "viewer"),
                            token("00000000000000b2", "robot", OP_T, "operator")],
             "personal_tokens": [{"id": "00000000000000b3", "name": "root",
@@ -138,6 +144,9 @@ def audit(a):
         return ""
 
 
+QUICK = {"timeout_s": 5, "autoboot": {"timeout_s": 10}}
+# (with board settings as 3.7 profiles had them: accepted and kept, secrets REDACTED, not
+# used — a mapping's board's are)
 PROFILE = {"name": "base", "type": "uboot",
            "vars": {"bootdelay": "5", "ipaddr": "{ip}", "serverip": "10.0.0.1"},
            "params": [{"name": "ip", "kind": "ipv4"}],
@@ -256,14 +265,17 @@ def _checks(a, sims):
     # ---- /info, OpenAPI
     st, h, text = a.call("GET", "/api/v1/info", headers=op.headers)
     info = json.loads(text)
-    # (a preview in 3.6.0: the feature flag stays, /info's "preview" names it)
-    assert "bootloader-env" in info["features"] and info["preview"] == ["bootloader-env"]
+    # (a preview in 3.6.0: the feature flag stays, /info's "preview" names it; 3.8.0's
+    # board settings too)
+    assert "bootloader-env" in info["features"] and info["preview"] == ["bootloader-env",
+                                                                        "bootloader-board"]
     assert set(info["preview"]) <= set(info["features"])
     st, h, text = a.call("GET", "/api/v1/openapi.json", headers=op.headers)
     assert "preview" in json.loads(text)["components"]["schemas"]["Info"]["properties"]
     paths = json.loads(text)["paths"]
     for p in ("/bootenv/profiles", "/bootenv/settings", "/mappings/{mid}/bootenv",
-              "/mappings/{mid}/bootenv/apply",
+              "/mappings/{mid}/bootenv/apply", "/mappings/{mid}/bootloader",
+              "/bootenv/rows",
               "/mappings/{mid}/bootenv/{name}", "/bootenv/apply-bulk", "/bootenv/jobs/{jid}"):
         assert p in paths, p
 
@@ -281,6 +293,7 @@ def _checks(a, sims):
     assert st == 403, (st, out)
     st, out = admin.call("POST", "/bootenv/profiles", PROFILE)
     assert st == 201 and out["credentials"]["stop_string"] == REDACTED, (st, out)
+    assert out["legacy_board"] is True, out
     with open(a.state.store.path, encoding="utf-8") as fh:
         saved = json.load(fh)
     assert saved["bootenv"]["profiles"]["base"]["credentials"]["stop_string"] == "hunter2"
@@ -410,7 +423,23 @@ def _checks(a, sims):
     assert st == 200 and out["reset_queue"]["in_flight"] == 1
     with open(os.path.join(a.tmp, "config.json"), encoding="utf-8") as fh:
         assert "reset_queue" not in json.load(fh).get("bootenv", {})   # (the defaults)
-    # the two-step webhooks' URLs are secrets: REDACTED, kept when sent back
+    # the two-step webhooks' URLs are secrets: REDACTED, kept when sent back — a board's
+    # (the mapping's, 3.8.0) and a 3.7 profile's (kept, not used)
+    two = {"type": "uboot", "options": {**QUICK, "reset": {"method": "webhook",
+                                                            "webhook_mode": "two_step"}},
+           "credentials": {"webhook_off_url": "http://pdu.lan/off?key=sekret",
+                           "webhook_on_url": "http://pdu.lan/on?key=sekret"}}
+    for c in (op, scoped):
+        st, out = c.call("PUT", f"/mappings/{B}/bootloader", two)
+        assert st == 403, (st, out)
+    st, out = admin.call("PUT", f"/mappings/{B}/bootloader", two)
+    assert st == 200 and out["board"]["credentials"]["webhook_off_url"] == REDACTED, out
+    for c in (op, scoped):
+        st, out = c.call("GET", f"/mappings/{B}/bootloader")
+        assert st == 200 and out["may_edit"] is False and "sekret" not in json.dumps(out), out
+    st, out = admin.call("PUT", f"/mappings/{B}/bootloader", out["board"])
+    assert st == 200 and a.state.config.bootenv["boards"][B]["credentials"][
+        "webhook_on_url"].endswith("sekret"), out
     st, out = admin.call("POST", "/bootenv/profiles", {
         "name": "pdu2", "vars": {"x": "1"},
         "options": {"reset": {"method": "webhook", "webhook_mode": "two_step"}},
@@ -485,24 +514,28 @@ def _checks(a, sims):
     # (#222's verification V-2: a key in the URL's path never reaches a view; the requests
     # are shown — the PDU and a URL fingerprint — only when a re-target is offered; N-b: a
     # stale confirmation's 409 carries what is there now)
-    a.state.bootenv.power.store.arm("pk", {**resetq.record_of(
-        mapping="pk", mapping_name="pk", profile="pdu2", values={}, outlet="o",
+    # (the record's request against the mapping's board settings: B's two-step webhook)
+    a.state.bootenv.power.store.arm(B, {**resetq.record_of(
+        mapping=B, mapping_name="b", profile="pdu2", values={}, outlet="o",
         on=resetq.HookRequest(step="on", url="http://pdu.lan/api/webhook/OLD-pathkey",
                               method="POST", body=""), job="j", by="admin"),
         "state": "pending"})
     st, out = admin.call("GET", "/bootenv/settings")
-    seen = out["power_on_pending"]["pk"]
+    seen = out["power_on_pending"][B]
     assert seen["current_digest"] and seen["request_shown"]["url"] == "http://pdu.lan:80/…" \
         == seen["current_shown"]["url"], seen
     assert "pathkey" not in json.dumps(out) and "sekret" not in json.dumps(out), out
-    st, out = admin.call("POST", "/mappings/pk/bootenv/power-on",
+    st, out = admin.call("POST", f"/mappings/{B}/bootenv/power-on",
                          {"use_current": True, "token": seen["token"], "expect": "x"})
     assert st == 409 and out["error"] == "changed", out
     assert out["power_on_pending"]["current_digest"] == seen["current_digest"], out
     assert "pathkey" not in json.dumps(out), out
-    st, out = admin.call("DELETE", f"/mappings/pk/bootenv/power-on?token={seen['token']}")
+    st, out = admin.call("DELETE", f"/mappings/{B}/bootenv/power-on?token={seen['token']}")
     assert st == 200 and out["cancelled"], out
     admin.call("DELETE", "/bootenv/profiles/pdu2")
+    st, out = admin.call("PUT", f"/mappings/{B}/bootloader", {"type": "uboot",
+                                                                 "options": QUICK})
+    assert st == 200 and out["board"]["options"]["reset"]["method"] == "none", out
     # an unreadable power-on store: an alarm an admin acknowledges (audited)
     st, out = admin.call("DELETE", "/bootenv/power-on/unreadable")
     assert st == 404, out
@@ -554,6 +587,17 @@ def _checks(a, sims):
     assert done(st, out)["value"] == "run a; bootm ${loadaddr}"
     st, out = op.call("GET", f"/mappings/{A}/bootenv/serial#?wait=60")
     assert done(st, out)["value"] == "SA"
+    # (3.8.0 regression: .../bootenv/board is the variable named board, as in 3.7.2 — the
+    # mapping's bootloader settings are /mappings/{id}/bootloader)
+    st, out = op.call("PUT", f"/mappings/{A}/bootenv/board?wait=60", {"value": "lab-7"})
+    assert done(st, out)["persistent"] and sims[A].stored["board"] == "lab-7", sims[A].stored
+    st, out = op.call("GET", f"/mappings/{A}/bootenv/board?wait=60")
+    assert done(st, out)["value"] == "lab-7", out
+    st, out = op.call("DELETE", f"/mappings/{A}/bootenv/board?wait=60")
+    done(st, out)
+    assert "board" not in sims[A].stored and "board" not in sims[A].env, sims[A].stored
+    st, out = op.call("GET", f"/mappings/{A}/bootenv/board?wait=60")
+    assert done(st, out)["value"] is None, out
     st, out = op.call("PUT", f"/mappings/{A}/bootenv/vars/default?wait=60", {"value": "1"})
     done(st, out)
     assert sims[A].stored["default"] == "1"
@@ -584,13 +628,21 @@ def _checks(a, sims):
     st, out = admin.call("GET", f"/mappings/{A}/bootenv?profile=nope")
     assert st == 400, (st, out)
 
-    # ---- a reset by DTR pulse (the board booted past its bootloader)
+    # ---- a reset by DTR pulse (the board booted past its bootloader): the mapping's board
+    # settings (a profile's own reset, as 3.7 had it, is no longer used)
     sims[C].state = "kernel"
+    dtr = {"timeout_s": 5, "reset": {"method": "dtr", "pulse_ms": 50},
+           "autoboot": {"timeout_s": 10}}
     st, out = admin.call("POST", "/bootenv/profiles", {"name": "dtr", "vars": {"k": "v"},
-                                                        "options": {"timeout_s": 5, "reset": {
-                                                            "method": "dtr", "pulse_ms": 50},
-                                                            "autoboot": {"timeout_s": 10}}})
-    assert st == 201, out
+                                                        "options": dtr})
+    assert st == 201 and out["legacy_board"] is True, out
+    st, out = op.call("POST", f"/mappings/{C}/bootenv/apply?wait=60",
+                      {"profile": "dtr", "reset": True})
+    assert out["status"]["result"]["reason"] == "no_answer", out
+    assert "have no reset" in out["status"]["result"]["detail"], out
+    st, out = admin.call("PUT", f"/mappings/{C}/bootloader", {"type": "uboot",
+                                                                 "options": dtr})
+    assert st == 200, out
     boots = sims[C].boots
     st, out = op.call("POST", f"/mappings/{C}/bootenv/apply?wait=60", {"profile": "dtr"})
     assert out["status"]["result"]["reason"] == "no_answer" and sims[C].boots == boots, out
@@ -638,26 +690,34 @@ def _checks(a, sims):
                    "api_bootenv_default_set", "bootenv_bulk"):
         assert action in log, action
 
-    # ---- the page and the console's button
-    st, h, page = a.call("GET", "/bootenv", headers=ui_op.headers)
-    assert st == 200 and 'id="bootenv-page"' in page and "data-bootenv-i18n" in page
-    assert 'href="/bootenv"' in page
+    # ---- the Bootloader page's old address, Settings → Bootloader profiles (3.8.0) and the
+    # console's button
+    for c in (ui_op, ui_view, ui_admin):   # (a bookmark: to Settings, whatever the role)
+        st, h, page = a.call("GET", "/bootenv", headers=c.headers)
+        assert st == 303 and dict(h)["location"] == "/settings#bootloader-profiles", (st, h)
+    st, h, page = a.call("GET", "/settings", headers=ui_op.headers)
+    assert st == 200 and 'id="bootloader-profiles"' in page and "data-bootenv-i18n" in page
+    assert "/static/bootenv.js?v=" in page and 'href="/bootenv"' not in page
+    assert 'data-bootenv-settings data-admin="0"' in page and "data-be-new" not in page
     # (a preview: the badge, the note and the guide's section, in the page's language)
     assert "data-be-preview" in page and ">Preview<" in page, page[:2000]
     assert "validated on U-Boot in QEMU; real boards pending" in page
     assert "/blob/main/docs/GUIDE.md#bootloader-environment" in page
-    st, h, page = a.call("GET", "/bootenv", headers={
+    st, h, page = a.call("GET", "/settings", headers={
         **ui_op.headers, "Cookie": ui_op.headers["Cookie"].replace("ser2net_lang=en",
                                                                     "ser2net_lang=tr")})
     assert ">Önizleme<" in page and "tr/REHBER.md#önyükleyici-ortamı" in page, page[:2000]
-    st, h, page = a.call("GET", "/bootenv", headers=ui_view.headers)
-    assert st == 403
+    assert "Önyükleyici profilleri" in page
+    st, h, page = a.call("GET", "/settings", headers=ui_view.headers)
+    assert st == 200 and "bootloader-profiles" not in page and "bootenv.js" not in page
+    assert "data-bootenv" not in page and "Bootloader" not in page
     st, h, page = a.call("GET", f"/api/mappings/{A}/console-view", headers=ui_op.headers)
     assert "data-bootenv-open" in page and 'id="bootenv-pane"' in page, page[:500]
     st, h, page = a.call("GET", "/settings", headers=ui_admin.headers)
     assert 'value="bootenv-apply"' in page
+    assert 'data-bootenv-settings data-admin="1"' in page and "data-be-new" in page
     print("REST and pages: permissions, scope, profiles, pull, apply (file, default), "
-          "variables, DTR reset, bulk, jobs, audit, page  OK")
+          "variables, DTR reset, bulk, jobs, audit, the old page's address, Settings  OK")
 
 
 if __name__ == "__main__":

@@ -385,7 +385,7 @@ def test_api_docs_metrics_events(a):
         assert method.lower() in paths["/history/archive" + path], (method, path)
     assert "ArchiveDestination" in spec["components"]["schemas"]
     st, info, _ = api(a, "GET", "/api/v1/info", TOKENS["viewer"])
-    assert "history-archive" in info["features"] and info["api"] == "1.10.0", info
+    assert "history-archive" in info["features"] and info["api"] == "1.11.0", info
     a.loop.run_until_complete(a.state.archive.save_destination(
         {"name": "m", "protocol": "folder", "folder": os.path.join(a.tmp, "m")}))
     st, text, _ = api(a, "GET", "/api/v1/metrics", TOKENS["admin"])
