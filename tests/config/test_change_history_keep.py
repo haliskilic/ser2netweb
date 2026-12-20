@@ -16,7 +16,9 @@
     and the file stays as it is, logged once; a backups folder that can't be listed for a
     moment changes neither kept.json nor authors.json and deletes nothing; Keep racing
     saves that prune (threads) never reports a backup kept that then goes; age pruning
-    through AppState.run_retention leaves the kept one;
+    through AppState.run_retention leaves the kept one; the warning reaches a log set after
+    a start-up save; a time out of range in kept.json or authors.json reads as unknown (no
+    500); who kept a version is offered for removal only when it is an account's name;
   * a downgrade: v3.8.0's and v3.7.2's own ConfigStore (`git archive`, in a child process)
     saves next to kept.json without a complaint, leaves the file as it is and prunes the
     kept backup as any other (the guide's downgrade note); the store here then drops its
@@ -33,7 +35,10 @@
     backups: the mark, no Delete for a kept one (a POST is refused), Delete all leaves it,
     the retention text; a deleted account removed from the backups keeps the mark, and a
     name only kept.json still holds is offered and taken out (audited); an unreadable
-    kept.json is told to admins on both pages; Turkish texts.
+    kept.json is told to admins on both pages (REST: kept_unreadable); Edit note… of a
+    version released meanwhile is refused; an account removal whose kept.json part fails
+    is done for the backups, logged, audited and told; "(no login)" is no account; a
+    backup nested too deep can't be restored and says so; Turkish texts.
 No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
 
 Run: python3 tests/config/test_change_history_keep.py
@@ -823,16 +828,179 @@ def test_pages() -> None:
         at(None)
 
 
+def test_store_odd_notes() -> None:
+    """A log set after a start-up save still gets the warning; times out of range; who kept
+    a version that is no account."""
+    d, store = _store()
+    try:
+        cfg = AppConfig()
+        _saves(store, cfg, 1, 4)
+        path = os.path.join(store.backup_dir, C.KEPT_FILE)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("{")
+        quiet = ConfigStore(store.path)   # (a new start: no log set yet)
+        cfg = quiet.load()
+        cfg.trace_max_age_days = 50
+        quiet.save(cfg)                   # (the start-up save: before AppState sets the log)
+        mine: list[str] = []
+        quiet.log = mine.append
+        cfg.trace_max_age_days = 51
+        quiet.save(cfg)
+        assert len([m for m in mine if "kept.json can't be read" in m]) == 1, mine
+        print("store: an unreadable kept.json is logged once the log is set, also after a "
+              "start-up save  OK")
+
+        names = store.backup_names()
+        with open(path, "w", encoding="utf-8") as fh:   # (json reads Infinity as inf)
+            fh.write(f'{{"{names[0]}": {{"note": "a", "time": 1e20}}, '
+                     f'"{names[1]}": {{"note": "b", "time": Infinity}}, '
+                     f'"{names[2]}": {{"note": "c", "time": "soon"}}}}')
+        assert len(store.kept()) == 3 and \
+            all(e["time"] is None for e in store.kept().values()), store.kept()
+        for value in (1e20, float("inf"), -1, "x", True, None):
+            assert C.epoch_or_none(value) is None, value
+        assert C.epoch_or_none(T0) == T0
+        assert kept.view({"note": "", "by": "", "time": float("inf")}, "admin")["time"] is None
+        with open(os.path.join(store.backup_dir, C.AUTHORS_FILE), "w", encoding="utf-8") as fh:
+            json.dump({names[0]: {"user": "ann", "via": "web", "time": 1e20}}, fh)
+        assert store.authors()[names[0]]["time"] is None
+        assert changes.author_view({"user": "a", "time": 1e300}, "admin")["time"] is None
+        print("store: a time out of range in kept.json or authors.json reads as unknown  OK")
+
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({n: {"note": "", "by": by, "time": T0} for n, by in zip(names, (
+                "(no login)", "cluster-peer:n1/api-token:ci", "carol (token:x)"))}, fh)
+        assert store.keepers() == {"carol"}, store.keepers()
+        print("store: who kept a version is offered for removal only when it is an account's "
+              "name  OK")
+    finally:
+        at(None)
+        shutil.rmtree(d, ignore_errors=True)
+
+
+def test_rereview_pages() -> None:
+    """The page and REST answers around a released, unreadable or odd kept.json; an account
+    removal whose kept.json part fails; a backup nested too deep."""
+    try:
+        with App(config()) as a:
+            names = _backups(a, 3)
+            admin, adm = Client(a, user="admin"), Client(a, ADMIN_T)
+            store = a.state.store
+            # Edit note… of a version released meanwhile: refused, not kept again
+            store.keep(names[1], "first", "admin")
+            store.release(names[1])
+            st, page, _h = admin.call("POST", "/changes/keep", fields={
+                "_csrf": CSRF, "version": names[1], "note": "edited", "edit": "1"})
+            assert st == 400 and "is no longer kept: Keep… keeps it again." in page
+            assert store.kept() == {}
+            print("page: Edit note… of a version no longer kept is refused  OK")
+
+            # REST: kept_unreadable; a time out of range is no 500
+            st, out, _h = adm.call("GET", "/api/v1/config/versions")
+            assert st == 200 and out["kept_unreadable"] is False
+            path = os.path.join(store.backup_dir, C.KEPT_FILE)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("{")
+            st, out, _h = adm.call("GET", "/api/v1/config/versions")
+            assert st == 200 and out["kept_unreadable"] is True and \
+                all(v["kept"] is None for v in out["versions"]), out
+            schema = openapi_spec(None)["components"]["schemas"]["ConfigVersions"]
+            assert "kept_unreadable" in schema["properties"]
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump({names[0]: {"note": "n", "by": "x", "time": 1e20}}, fh)
+            with open(os.path.join(store.backup_dir, C.AUTHORS_FILE), "w",
+                      encoding="utf-8") as fh:
+                json.dump({names[0]: {"user": "x", "via": "web", "time": 1e20}}, fh)
+            st, out, _h = adm.call("GET", "/api/v1/config/versions")
+            assert st == 200 and out["versions"][2]["kept"] == {
+                "note": "n", "by": "x", "time": None} and \
+                out["versions"][2]["author"]["time"] is None, out["versions"][2]
+            st, page, _h = admin.call("GET", "/changes")
+            assert st == 200 and "kept by x, — UTC" in page
+            os.remove(path)
+            print("REST: kept_unreadable says kept.json can't be read; a time out of range "
+                  "is shown as unknown, no 500  OK")
+
+            # an account removal whose kept.json part fails: the backups part is done,
+            # logged, audited and said; the rest is told
+            async def bob(add: bool) -> None:
+                async with a.state.edit_config():
+                    if add:
+                        a.state.config.users.append(C.User(
+                            username="bob", password_hash=hash_password(PW), role="admin",
+                            pwd_version=1))
+                    else:
+                        a.state.config.users = [u for u in a.state.config.users
+                                                if u.username != "bob"]
+            run(a, bob(True))
+            store.keep(names[1], "bob's", "bob")
+            run(a, bob(False))
+            real = C._replace_file
+
+            def failing(directory: str, target: str, text: str) -> None:
+                if target.endswith(C.KEPT_FILE):
+                    raise PermissionError(13, "in use", target)
+                real(directory, target, text)
+            C._replace_file = failing
+            try:
+                st, _out, _h = admin.call("POST", "/settings/backups/remove-account", fields={
+                    "_csrf": CSRF, "username": "bob"})
+                assert st == 303, st
+                st, page, _h = admin.call("GET", "/settings")
+                text = html.unescape(page)
+                assert "'bob' was removed from 1 configuration backup." in text and \
+                    "Who kept a version could not be changed: [Errno 13] in use" in text, \
+                    text[:2000]
+                assert "\tconfig_backup_account_remove\tbob: 1 backups; kept.json not " \
+                       "changed: [Errno 13] in use" in audit(a), audit(a)[-500:]
+                assert any("kept.json not changed" in m for m in a.lines)
+                # only kept.json holds the name now, and its write fails: refused, told
+                st, page, _h = admin.call("POST", "/settings/backups/remove-account", fields={
+                    "_csrf": CSRF, "username": "bob"})
+                assert st == 400 and "Who kept a version could not be changed" in page
+            finally:
+                C._replace_file = real
+            assert store.kept()[names[1]]["by"] == "bob"
+            # "(no login)" is nobody's account: not taken out of anything
+            store.keep(names[2], "", "(no login)")
+            st, page, _h = admin.call("GET", "/settings")
+            assert '<option value="(no login)">' not in page
+            st, page, _h = admin.call("POST", "/settings/backups/remove-account", fields={
+                "_csrf": CSRF, "username": "(no login)"})
+            assert st == 400 and "is no account name" in html.unescape(page)
+            assert store.kept()[names[2]]["by"] == "(no login)"
+            print("settings: an account removal whose kept.json part fails is done for the "
+                  "backups, logged, audited and told; '(no login)' is no account  OK")
+
+            # a backup nested too deep: the restore preview and the restore say it can't be
+            # read (no 500)
+            deep = "config-20200101T000000Z.json"
+            with open(os.path.join(store.backup_dir, deep), "w", encoding="utf-8") as fh:
+                fh.write("[" * 100000 + "]" * 100000)
+            st, page, _h = admin.call("GET", f"/settings?restore={deep}")
+            assert st == 200 and "Could not read the backup" in page
+            st, page, _h = admin.call("POST", "/settings/backups/restore", fields={
+                "_csrf": CSRF, "name": deep})
+            assert st == 400 and "Could not read the backup" in page
+            st, page, _h = admin.call("GET", "/settings")
+            assert st == 200
+            print("settings: a backup nested too deep can't be restored, said so (no 500)  OK")
+    finally:
+        at(None)
+
+
 def main() -> None:
     test_store()
     test_store_rewrites()
     test_store_unreadable()
     test_listing_failure()
     test_keep_races_pruning()
+    test_store_odd_notes()
     test_downgrade()
     test_retention()
     test_rest()
     test_pages()
+    test_rereview_pages()
     assert kept.KEEP_ACTION == "config_version_keep"
     print("\nPASS: keep a version: never pruned, at most 10, REST, page, Settings, downgrade")
 
