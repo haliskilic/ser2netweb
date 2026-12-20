@@ -2045,7 +2045,8 @@ geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi), hat olayları). CAN hatl
 > adaptörler). **Henüz sınanmayanlar:** gerçek kartlar ve üretici U-Boot'ları (başka
 > ortamlar, başka istemler ve yanıtlar). **Otomatik sıfırlama kapalıdır:** bir yönetici
 > ayarlayana kadar profilin sıfırlaması *yok*tur. Gördüklerinizi bildirin — işin dökümü
-> (Önyükleyici sayfasında *İşler*; gizli değerler `******` görünür), kart ve U-Boot sürümü —
+> (kartın önyükleyici bölmesinde *İşler*; gizli değerler `******` görünür), kart ve U-Boot
+> sürümü —
 > bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
 > `bootloader-env` özelliği `preview` altında da listelenir.
 
@@ -2058,10 +2059,27 @@ işlem, çalışırken portu tek başına tutan, denetim kaydına geçen ve dök
 
 **Nerede:** bir eşlemenin konsolunda **Önyükleyici…** düğmesi (operatörler ve yöneticiler,
 cihaza yazan bir konsol) bir bölme açar: **Karttan oku**, **Varsayılanla karşılaştır**,
-**Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…** ve **Birkaç kart…**.
-**Önyükleyici** sayfası (üst çubuk) profilleri, kartlardan okunan anlık görüntüleri
-(görüntüle, ikisini karşılaştır, profil olarak kaydet), eşlemelerin varsayılan ortamlarını
-ve son işleri tutar.
+**Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…**, **Birkaç kart…**,
+**Anlık görüntüler** ve **İşler**:
+
+- **Anlık görüntüler** bu karttan okunanları — okumaları, bir yazmanın sakladığı yedekleri
+  ve yazmadan sonraki ortamı — en yenisi önde listeler: birini **görüntüle** ya da birini bu
+  kartın başka bir anlık görüntüsüyle veya **başka bir kartın** son ya da seçilen anlık
+  görüntüsüyle **karşılaştır** (kartı, sonra *son anlık görüntüsü*nü ya da kendi
+  görüntülerinden birini seç). Yöneticiler birini **profil olarak kaydeder** ya da siler.
+- **İşler** bu kartın işlerini (ya da *Göster: tüm kartlar* ile her kartın işlerini;
+  saklandıkları sürece silinmiş bir eşlemeninkileri de) listeler: durumları, **Ayrıntılar**
+  (çalıştığındaki gibi sonucu), **Döküm** ve çalışan bir iş için **Durdur**.
+
+**Ayarlar → Önyükleyici profilleri** (operatörler okur, yöneticiler düzenler; izleyiciler
+görmez) **profilleri** — görüntüle, ekle, düzenle, sil ve her birinde onu birçok eşlemeye
+birden uygulamak için **Birkaç kart…** — ve hâlâ bekleyen güç açma istekleriyle güç açma
+deposunun alarmını gösteren **sıfırlama kuyruğunu** tutar. 3.7'ye kadar bunlar, anlık
+görüntüler ve işlerle birlikte üst çubuktaki bir **Önyükleyici** sayfasındaydı; adresi,
+`/bootenv`, artık Ayarlar → Önyükleyici profilleri'ne götürür.
+
+<!-- 3.8.0: bir eşlemenin kendi önyükleyici ayarları (eşleme → Düzenle → Önyükleyici: yok /
+U-Boot / başka, karta nasıl ulaşıldığı, sıfırlaması ve varsayılan ortamı) burada anlatılır. -->
 
 **Profiller**, `{ipaddr}` ya da `{serial}` gibi parametreler içerebilen (türleri ve
 denetimleri dizilerdeki gibi) adlandırılmış değişken listeleridir (`ad=değer`; `ad=`
@@ -2111,9 +2129,9 @@ http ve https üzerinden aynı PDU iki hedeftir) **sıfırlama kuyruğundan** ge
 aynı anda bir istek ve önceki istekten (başlangıcından ve bitişinden) en az bir saniye
 sonra, gelen önce; böylece aynı anda sıfırlanan on kart bir PDU'ya on isteği birlikte
 göndermez; farklı PDU'lara giden istekler yan yana gider. Bir yönetici ikisini de
-Önyükleyici sayfasında ayarlar (*Sıfırlama kuyruğu*, `PUT /api/v1/bootenv/settings`,
-`config.json`'ın `bootenv.reset_queue` alanında saklanır; canlı bir ayar değildir; bir
-değişiklik bekleyen isteklere de ulaşır), bir isteğin ne kadar bekleyebileceğini de
+Ayarlar → Önyükleyici profilleri'nde ayarlar (*Sıfırlama kuyruğu*,
+`PUT /api/v1/bootenv/settings`, `config.json`'ın `bootenv.reset_queue` alanında saklanır;
+canlı bir ayar değildir; bir değişiklik bekleyen isteklere de ulaşır), bir isteğin ne kadar bekleyebileceğini de
 (varsayılan 300 sn): daha uzun bekleyen istek sıfırlama adımını başarısız kılar ("…
 sıfırlama kuyruğunda … bekledi ve gönderilmedi"). İşin ilerlemesi kuyruktaki yerini
 gösterir. İki adımlı bir sıfırlama güç kapatma ve güç açma isteklerini ayrı ayrı kuyruğa
@@ -2137,7 +2155,8 @@ deneme onu profilin şimdi çözüldüğü istekle karşılaştırır: yalnızca
 farklıysa (yenilenmiş bir token) yenisi kendiliğinden kullanılır; başka her fark — başka bir
 URL, gövde ya da yöntem, başka bir başlık adı ya da isteği başka yere yönlendirebilecek bir
 başlık (`Host`, `Forwarded`, `X-Forwarded-*`), silinmiş ya da artık iki adımlı olmayan bir
-profil — sabitlenmiş isteği tutar ve bunu bölmede ve sayfada söyler (PDU'nun adresi yalnızca
+profil — sabitlenmiş isteği tutar ve bunu bölmede ve Ayarlar → Önyükleyici profilleri'nde
+söyler (PDU'nun adresi yalnızca
 yöneticilere; karşılaştırma bir sayfa her açıldığında yeniden yapılır, böylece son denemeden
 beri düzenlenmiş bir profil hemen görülür); bir yönetici açıkça **profilin şimdiki isteğini
 kullanabilir**: pencere iki isteği gösterir — yöntem, PDU (şema, ana makine ve port), URL'nin
@@ -2157,13 +2176,15 @@ olasılıkla kapatılmadığı anlamına gelir — bu söylenir —, ama açma y
 beklerken durduruldu ya da başarısız oldu (o zaman hemen, kuyruğun aralığından sonra) ya da
 ser2netweb duruyor. Güç açma istekleri kuyrukta diğerlerinin **önüne** geçer ve orada
 **asla zaman aşımına uğramaz**. Sıfırlamanın işi beklemesindeyken kayıt **onun işinindir**:
-bölme ve sayfa "iki adımlı bir sıfırlama sürüyor" der ve bir yönetici onu ne yeniden
+bölme ve Ayarlar → Önyükleyici profilleri "iki adımlı bir sıfırlama sürüyor" der ve bir
+yönetici onu ne yeniden
 gönderebilir ne iptal edebilir (işi durdurmak da onu gönderir). Başarısız olan bir deneme —
 2xx dışında her yanıt, hiç yanıt olmaması ya da HTTP olmayan her şey (SSH'a ulaşan yanlış
 yazılmış bir port, bir TLS hatası) — **arka planda yeniden denenir**: 5 sn sonra, sonra 10,
 20 … 5 dakikada bire kadar, sonsuza dek, yanıtlanana ya da bir yönetici iptal edene kadar;
 yeniden deneme döngüsü izlenir ve bir hatayla biterse yeniden başlatılır. Her başarısızlık
-günlüğe yazılır, eşlemenin önyükleyici bölmesinde ve Önyükleyici sayfasında gösterilir ve
+günlüğe yazılır, eşlemenin önyükleyici bölmesinde ve Ayarlar → Önyükleyici profilleri'nde
+gösterilir ve
 *Kartın gücü kapalı olabilir* (`board_power_off`: PDU başına bir tane, kartlarını adlarıyla
 verir; varsayılan olarak açık, *Seri cihaz kayboldu* işaretli olan yerlere de gönderilir)
 bildirimi olarak gönderilir; orada bir yönetici onu hemen **yeniden gönderebilir** ya da kartın
@@ -2176,8 +2197,8 @@ bir sıfırlamadan sonraki gibi yakalar; işin reddi nedenini, kaydın kimin old
 prizdeki başka bir eşlemenin) ve nasıl temizleneceğini söyler. Bir arka plan denemesi, çalışan
 bir işin tuttuğu bir prizi en fazla bir dakika bekler (sonra başarısız bir denemedir, yeniden
 denenir).
-Silinmiş bir eşlemenin kaydı bir yönetici iptal edene kadar kalır (Önyükleyici sayfasında
-listelenir, yeniden denenir).
+Silinmiş bir eşlemenin kaydı bir yönetici iptal edene kadar kalır (Ayarlar → Önyükleyici
+profilleri'nde listelenir, yeniden denenir).
 
 Bir **sunucu durdurmasında** güç açma istekleri önce gider: `off_s` beklemesindeki bir
 sıfırlama onu hemen bitirir ve güç açma isteğini gönderir (güçsüz kalınan sürenin kısalması,
@@ -2206,9 +2227,9 @@ gönderilir.
 (`power-on.json.bad-<zaman>`, asla üzerine yazılmaz), günlüğe yazılır ve bildirilir;
 içinden hâlâ okunabilen kayıtlar bir yöneticinin incelemesi için geri yazılır (her biri kartı
 denetledikten sonra gönderilir ya da iptal edilir — yeniden başlatmalarda kalırlar, işlenmiş
-olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Önyükleyici
-sayfası, `DELETE /api/v1/bootenv/power-on/unreadable`; bozuk kopya saklanır, başlık satırları
-boşaltılır) bir kartı webhook ile sıfırlayabilecek işler reddedilir — yeniden başlatmadan
+olan geri gelmez); bir yönetici kartların gücünü denetleyip onaylayana kadar (Ayarlar →
+Önyükleyici profilleri, `DELETE /api/v1/bootenv/power-on/unreadable`; bozuk kopya saklanır,
+başlık satırları boşaltılır) bir kartı webhook ile sıfırlayabilecek işler reddedilir — yeniden başlatmadan
 sonra da. **Okunamayan** biri (izinleri, bir G/Ç hatası)
 asla taşınmaz ve üzerine yazılmaz: alarm bunu söyler ve 30 sn'de bir yeniden okunur. Her
 webhook isteği denetim kaydındadır (`bootenv_reset_request`: eşleme, adım, hedef, HTTP durumu
@@ -2351,7 +2372,7 @@ kartın `{mac}` ile MAC adresi gibi).
 
 **Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye bir profil, o kartın
 parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam), RAM adresini ve
-beklenen `serial#`'ı atar (Önyükleyici sayfası → *Varsayılan ortamlar*). **Varsayılan ortama
+beklenen `serial#`'ı atar (eşleme → **Düzenle** → **Önyükleyici**). **Varsayılan ortama
 dön** onu uygular; operatörler bunu yöneticinin seçtiği kiple çalıştırabilir.
 *Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını gösterir.
 
