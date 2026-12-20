@@ -17,8 +17,11 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   shown in the page, only whether one is set; they can be replaced or removed. These settings
   are saved at once when the mapping is applied (a new one too), not as part of its live and
   default settings; a refusal opens the form again with the reason at its field. Operators
-  and the *Bootloader: apply* token scope read them without secrets. REST:
-  `GET`/`PUT /api/v1/mappings/{id}/bootloader` (feature `bootloader-board`).
+  and the *Bootloader: apply* token scope read them without secrets. Changing the type drops
+  a default environment of the other type unless one of the new type is chosen; settings this
+  version can't read open with what it can, and saving repairs them. REST:
+  `GET`/`PUT /api/v1/mappings/{id}/bootloader` (feature `bootloader-board`; a PUT that sends
+  an older `rev` gets 409 `changed`, so a change made elsewhere isn't silently overwritten).
 - **The mappings table shows each mapping's bootloader** to operators and admins (#252): its
   type, its board's state against the default environment (*same as default*, *differs from
   default*, *not read yet*, *no default*, *problem*; *not stored* while a job left the board's
@@ -32,9 +35,14 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   last 1000 lines, refreshed every 5 s while the tab is shown; for every role that sees the
   bus page.
 - **Copying a mapping copies its bootloader settings** and its default environment's profile,
-  mode and RAM address (not its values and the board's identity).
+  mode and RAM address — not its values and the board's identity, and not its reset webhook:
+  the copy's webhook URLs and header line are left out and its webhook reset is *none* until
+  an admin gives it its own outlet, so a copy never switches the original board's power.
 
 ### Changed
+- **Applying a mapping's form with unchanged settings no longer restarts it**: a running
+  mapping keeps its clients (and a bootloader job on it); a stopped or failed one is started
+  again. When only the form's Bootloader part changed, only that part is saved.
 - **Bootloader jobs take the connection settings from the mapping, not from the applied
   profile** (#251): applying a profile no longer resets a board with that profile's reset. A
   profile says what to write (its variables and parameters, method, RAM address, protected and
