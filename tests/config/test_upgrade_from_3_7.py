@@ -68,6 +68,17 @@ SNAPSHOT = {"id": "0123456789ab", "mapping": TELNET, "mapping_name": "Telnet con
             "notes": []}
 
 
+def tail(text: str, what: str = "Traceback", n: int = 600) -> str:
+    """Where `what` first is in `text` (else its end), at most n characters: an assertion's
+    message stays short, its key fact first (run_all keeps only a failing file's tail)."""
+    at = text.find(what)
+    return (text[at:] if at >= 0 else text[-n:])[:n]
+
+
+def kinds(boards: dict) -> dict:
+    return {mid: b.get("type") for mid, b in boards.items()}
+
+
 def original() -> dict:
     with open(FIXTURE, encoding="utf-8") as fh:
         return json.load(fh)
@@ -85,7 +96,7 @@ def data_folder(data: str) -> None:
 def test_roundtrip(orig: dict) -> None:
     cfg = AppConfig.from_dict(copy.deepcopy(orig))
     cfg.validate()
-    assert cfg.load_notes == expected_notes(orig), cfg.load_notes
+    assert cfg.load_notes == expected_notes(orig), f"loading 3.7.2's file noted: {cfg.load_notes}"
     saved = json.loads(json.dumps(cfg.to_dict()))
     diffs = {p: n for p, _o, n in walk(orig, saved)}
     assert diffs == expected_changes(orig), f"unexpected changes: {diffs}"
@@ -244,14 +255,14 @@ def test_server(orig: dict) -> None:
         data_folder(srv.data)
         with srv:
             log = srv.output()
-            assert "Traceback" not in log, log[-3000:]
+            assert "Traceback" not in log, f"a traceback in the server's log: {tail(log)}"
             assert "bootloader: mapping 'PLC-1 raw': board settings taken from profile " \
-                "'lab-uboot'" in log, log[-3000:]
+                "'lab-uboot'" in log, f"no load note for PLC-1 raw; the log ends: {log[-500:]}"
             saved = srv.saved_config()
             assert saved["written_by"] == __version__
             boards = saved["bootenv"]["boards"]
-            assert {mid: b["type"] for mid, b in boards.items()} == {
-                PLC: "uboot", TELNET: "uboot", BRIDGE: "custom"}, boards
+            assert kinds(boards) == {PLC: "uboot", TELNET: "uboot", BRIDGE: "custom"}, \
+                f"the boards saved at start: {kinds(boards)}"
             assert saved["bootenv"]["mappings"] == boot["bootenv"]["mappings"]
             diffs = {p for p, _o, _n in walk(boot, saved)}
             assert all(p[:2] == ("bootenv", "boards") or p in (("written_by",),
@@ -267,7 +278,8 @@ def test_server(orig: dict) -> None:
                 "4 without a bootloader"), lines
             # no secret in a view: the boards and the profiles REDACTED (an operator's token)
             st, doc = call(srv.base, "GET", f"/api/v1/mappings/{PLC}/bootloader", TOKEN)
-            assert st == 200 and doc["board"]["credentials"]["stop_string"] == REDACTED, doc
+            assert st == 200 and doc["board"]["credentials"]["stop_string"] == REDACTED, \
+                f"GET bootloader: {st} {str(doc)[:300]}"
             st, profiles = call(srv.base, "GET", "/api/v1/bootenv/profiles", TOKEN)
             st2, rows = call(srv.base, "GET", "/api/v1/bootenv/rows", TOKEN)
             assert st == st2 == 200 and rows[TELNET] == {"type": "uboot",
@@ -275,8 +287,10 @@ def test_server(orig: dict) -> None:
                                                         "dirty": False}, rows
             assert rows[PLC]["status"] == "unread" and rows["aaaa00000003"]["type"] == "none"
             for text in (json.dumps(doc), json.dumps(profiles)):
-                assert not any(s in text for s in SECRETS), text[:2000]
-            assert all(p["legacy_board"] for p in profiles["profiles"]), profiles
+                assert not any(s in text for s in SECRETS), \
+                    f"a secret in a view: {[s for s in SECRETS if s in text]}"
+            assert all(p["legacy_board"] for p in profiles["profiles"]), \
+                f"legacy_board: {[(p['name'], p['legacy_board']) for p in profiles['profiles']]}"
             # an admin's change through the pages: the board set to none (kept as such: a
             # later start's migration — this build may still say 3.7 — leaves it alone)
             admin = Browser(srv.base)
@@ -286,7 +300,8 @@ def test_server(orig: dict) -> None:
                 data=json.dumps({"type": "none"}).encode(),
                 headers={"X-CSRF-Token": admin.csrf(), "Content-Type": "application/json"})
             st, _h, body = admin._open(req)
-            assert st == 200 and json.loads(body)["board"]["type"] == "none", (st, body)
+            assert st == 200 and json.loads(body)["board"]["type"] == "none", \
+                f"PUT bootloader: {st} {body[:300]!r}"
             assert srv.saved_config()["bootenv"]["boards"][TELNET] == {"type": "none"}
             assert TELNET not in srv.saved_config()["bootenv"]["mappings"]
             print("boot: the moved settings saved once (the 3.7.2 file in backups/), audited "
@@ -297,11 +312,14 @@ def test_server(orig: dict) -> None:
             st, _h, page = admin.post("/settings/backups/restore", {"name": name})
             assert st == 200, page[:400]   # (the page in Turkish: the fixture's language)
             restored = srv.saved_config()
-            assert {mid: b["type"] for mid, b in restored["bootenv"]["boards"].items()} == {
-                PLC: "uboot", TELNET: "uboot", BRIDGE: "custom"}, restored["bootenv"]
+            assert kinds(restored["bootenv"].get("boards", {})) == {
+                PLC: "uboot", TELNET: "uboot", BRIDGE: "custom"}, \
+                f"the boards after the restore: {kinds(restored['bootenv'].get('boards', {}))}"
             assert len(audit_lines(srv.data)) == 2, audit_lines(srv.data)
-            assert "configuration restored from backup" in srv.output() and srv.output().count(
-                "board settings taken from profile 'lab-uboot'") >= 2
+            out_now = srv.output()
+            assert "configuration restored from backup" in out_now and out_now.count(
+                "board settings taken from profile 'lab-uboot'") >= 2, \
+                f"the restore's notes are not in the log; it ends: {out_now[-500:]}"
             print("restore of the 3.7.2 backup: the boards made again from its profiles, "
                   "noted, audited by the restore's save  OK")
             saved = srv.saved_config()
@@ -309,9 +327,11 @@ def test_server(orig: dict) -> None:
             srv.start()
             assert srv.saved_config() == saved, "a restart changed config.json"
             assert len(audit_lines(srv.data)) == 2, audit_lines(srv.data)
-            assert "board settings taken from" not in srv.output().split(
-                "ser2netweb starting")[-1], srv.output()[-2000:]
-            assert "Traceback" not in srv.output(), srv.output()[-3000:]
+            since = srv.output().split("ser2netweb starting")[-1]
+            assert "board settings taken from" not in since, \
+                f"the restart moved boards again: {tail(since, 'board settings taken from')}"
+            assert "Traceback" not in srv.output(), \
+                f"a traceback in the server's log: {tail(srv.output())}"
             print("after a restart: nothing moved again, nothing audited  OK")
     finally:
         shutil.rmtree(root, ignore_errors=True)
@@ -324,8 +344,11 @@ import asyncio, contextlib, json, os, sys
 root, path, out = sys.argv[1:4]
 sys.path.insert(0, root)
 import ser2netweb
-assert os.path.dirname(ser2netweb.__file__).startswith(root), ser2netweb.__file__
-assert ser2netweb.__version__ == "3.7.2", ser2netweb.__version__
+def same(p):   # (Windows: case, short 8.3 names, separators)
+    return os.path.normcase(os.path.realpath(p))
+here = same(os.path.dirname(ser2netweb.__file__))
+assert here == same(os.path.join(root, "ser2netweb")), f"not 3.7.2's copy: {here}"
+assert ser2netweb.__version__ == "3.7.2", f"version {ser2netweb.__version__}"
 from ser2netweb.config import AppConfig, ConfigStore
 from ser2netweb.bootenv.service import BootEnv, Source
 from ser2netweb.sequences.jobs import Who
@@ -468,31 +491,46 @@ def test_downgrade(written: dict) -> None:
         res = subprocess.run([sys.executable, "-c", CHILD, code, path, out], cwd=tmp,
                              capture_output=True, text=True, encoding="utf-8", timeout=120,
                              env=child_env())
-        assert res.returncode == 0, res.stderr[-3000:]
+        lines = res.stderr.strip().splitlines() or ["(no stderr)"]
+        assert res.returncode == 0, f"the 3.7.2 child failed: {lines[-1][:300]} — stderr: " \
+                                    f"{tail(res.stderr, 'Traceback', 1200)}"
         seen = json.loads(res.stdout.strip().splitlines()[-1])
-        # 3.7.2 sees no board at all: none noted, none in its section or its answers
-        assert seen["notes"] == [] and seen["unknown"] == [], seen
-        assert seen["keys"] == ["mappings", "profiles", "reset_queue"], seen
+        # 3.7.2 sees no board at all: notes nothing of them (what it notes of the fixture
+        # itself — on Windows its Linux update folder — is not this test's concern), none
+        # in its section or its answers
+        noted = [n for n in seen["notes"]
+                 if any(w in n.lower() for w in ("bootloader", "bootenv", "boards"))]
+        assert not noted and not seen["unknown"], \
+            f"3.7.2 noted the boards: {noted[:3]}; unknown keys: {seen['unknown'][:5]}"
+        assert seen["keys"] == ["mappings", "profiles", "reset_queue"], \
+            f"3.7.2's bootenv section has {seen['keys']}"
         assert seen["entries"] == {PLC: ["expect", "mode", "profile", "values"],
-                                   BRIDGE: ["mode", "profile", "values"]}, seen
+                                   BRIDGE: ["mode", "profile", "values"]}, \
+            f"3.7.2's default environments: {seen['entries']}"
         assert written["bootenv"]["boards"][PLC]["credentials"]["stop_string"] == SECRETS[0]
-        for view in seen["views"]:
-            assert '"board"' not in view and not any(s in view for s in SECRETS), view[:500]
+        leaks = [v for v in seen["views"] if '"board"' in v or any(s in v for s in SECRETS)]
+        assert not leaks, f"3.7.2 showed a board or a secret in {len(leaks)} answer(s): " \
+                          f"{[s for s in SECRETS if s in leaks[0]]} {leaks[0][:200]}"
         # ... runs from the profiles' own settings, as before; edits its defaults as before
-        assert seen["plc_reset"] == "webhook/two_step" and seen["plc_prompt"] == "=> ", seen
-        assert seen["telnet_reset"] == "none", seen
-        assert seen["put"] == [200, {"ip": "10.0.0.32", "outlet": "3"}], seen
-        assert seen["delete"] == [200, False], seen
+        assert (seen["plc_reset"], seen["plc_prompt"]) == ("webhook/two_step", "=> "), \
+            f"PLC-1 raw under 3.7.2: reset {seen['plc_reset']}, prompt {seen['plc_prompt']!r}"
+        assert seen["telnet_reset"] == "none", \
+            f"Telnet console under 3.7.2: reset {seen['telnet_reset']}"
+        assert seen["put"] == [200, {"ip": "10.0.0.32", "outlet": "3"}], \
+            f"3.7.2's PUT default: {seen['put']}"
+        assert seen["delete"] == [200, False], f"3.7.2's DELETE default: {seen['delete']}"
         # its save drops the boards; the next 3.8.0 start makes them again from the profiles
         with open(out, encoding="utf-8") as fh:
             back = json.load(fh)
-        assert back["written_by"] == "3.7.2" and "boards" not in back["bootenv"], back["bootenv"]
+        assert back["written_by"] == "3.7.2" and "boards" not in back["bootenv"], \
+            f"3.7.2 saved: written_by {back['written_by']}, bootenv keys {sorted(back['bootenv'])}"
         data_folder(data)
         cfg = ConfigStore(out).load()
         assert cfg.bootenv_migrated == {"from_profile": 1, "used": 1, "none": 5}, \
-            cfg.bootenv_migrated
+            f"moved again after 3.7.2's save: {cfg.bootenv_migrated}"
         assert cfg.bootenv["boards"] == {PLC: written["bootenv"]["boards"][PLC],
-                                         TELNET: boardmod.default_board("uboot")}
+                                         TELNET: boardmod.default_board("uboot")}, \
+            f"the boards made again: {kinds(cfg.bootenv['boards'])}"
         print("downgrade: 3.7.2 reads the file 3.8.0 wrote without a note and sees no board "
               "(none in its default-environment answers, no secret); it runs PLC-1 raw from "
               "its profile's settings and edits defaults as before; after its save the next "
