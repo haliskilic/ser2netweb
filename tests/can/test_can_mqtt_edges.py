@@ -378,10 +378,17 @@ async def sparkplug_edges(broker, tmp):
         assert await until(lambda: sig.last_data("Slow") is not None and dbc.decode_message(
             db.message("Slow"), sig.last_data("Slow"))["Flag"] == 0, 3)
         n = len(_metrics(broker, "DDATA", "Slow"))
+
+        def value_back():
+            # (the DDATA of the boolean above, {"Flag": False}, may still arrive after n
+            # was taken: only a report naming Value answers the refused command)
+            return [{m.name: m.value for m in p.metrics}
+                    for p in _metrics(broker, "DDATA", "Slow")[n:]
+                    if any(m.name == "Value" for m in p.metrics)]
         broker.publish(node_topic("DCMD", "Slow"), _command(sparkplug.Metric(
             name="Value", datatype=sparkplug.DataType.Int64, value=5000)))
-        assert await until(lambda: len(_metrics(broker, "DDATA", "Slow")) > n, 3)
-        back = {m.name: m.value for m in _metrics(broker, "DDATA", "Slow")[-1].metrics}
+        assert await until(lambda: value_back(), 3)
+        back = value_back()[-1]
         assert back == {"Value": -5}, back
         assert len(sent(0x102)) == 2, "nothing sent"
         assert any("DCMD for Slow refused" in m for m in records.lines())
