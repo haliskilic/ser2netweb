@@ -2348,6 +2348,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                         "need their sign-in method on)"))
         except ConfigError as e:  # nothing restored
             return await _failed(request, "backups", _("Restore rejected: {0}").format(e))
+        if not edit.saved:   # (nothing written: what it moved to the boards is on disk
+            cur.bootenv_migrated = {}   # already — and was audited when it got there)
         events.emit()
         if with_accounts:
             state.revoked_sessions.clear()  # signed with the old key: dead anyway

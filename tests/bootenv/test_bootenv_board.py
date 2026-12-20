@@ -41,8 +41,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
 from tests._bootenv_boards import board, board_of, split
-from tests.bootenv.test_bootenv_routes import (A, ADMIN_T, B, C, Client, audit, check, clients,
-                                               config, failing_write, saved)
+from tests.bootenv.test_bootenv_routes import (A, ADMIN_T, B, C, CSRF, Client, audit, check,
+                                               clients, config, failing_write, saved)
 
 from ser2netweb.bootenv import board as boardmod
 from ser2netweb.bootenv import section as sect
@@ -820,8 +820,58 @@ def test_persisting_paths():
         assert a.state.config.bootenv_migrated["from_profile"] == 2   # (A and B again)
         a.loop.run_until_complete(a.state.write_config())
         assert len(audit(a, "bootenv_board_migrated")) == 3
+        # a restore of the pre-3.8.0 file that writes nothing (what it moves is on disk
+        # already, audited then): nothing left pending for the next save
+        store = a.state.store
+        backups = {n: json.loads(store.read_backup(n)) for n in store.backup_names()}
+        pre = next(n for n, d in backups.items() if "boards" not in d["bootenv"]
+                   and d["bootenv"]["mappings"].keys() == {A, B})
+        ui_admin = Client(a, user="admin")
+        ui_admin.call("GET", "/bootenv/rows")   # (signs in)
+        st, _h, _page = a.call("POST", "/settings/backups/restore", headers=ui_admin.headers,
+                               fields={"name": pre, "_csrf": CSRF})
+        assert st in (200, 303) and audit(a, "config_backup_restore"), (st, audit(a)[-2:])
+        assert a.state.config.bootenv_migrated == {}
+        st, out = Client(a, ADMIN_T).call("PUT", f"/mappings/{C}/bootloader", {"type": "uboot"})
+        assert st == 200 and len(audit(a, "bootenv_board_migrated")) == 3, audit(a)
     print("persisting a migration: a reload saves and audits it at once (a failed save: "
-          "said, the next save audits it); a pending one audited by the next save, once  OK")
+          "said, the next save audits it); a pending one audited by the next save, once; a "
+          "restore that writes nothing leaves none pending  OK")
+
+
+def test_put_merges_under_the_lock():
+    """A board's PUT keeps the secrets stored when it saves, not those of before its checks
+    (a change that came meanwhile is not undone)."""
+    from ser2netweb.web.routes import bootenv as routes
+    with App(config(bootenv={"boards": {A: board(credentials={"stop_string": "old"})}})) as a:
+        admin = Client(a, ADMIN_T)
+        real = routes.probe_board
+
+        async def meanwhile(brd, path="board"):
+            a.state.config.bootenv["boards"][A] = board(credentials={"stop_string": "newer"})
+            await real(brd, path)
+        with mock.patch.object(routes, "probe_board", meanwhile):
+            st, out = admin.call("PUT", f"/mappings/{A}/bootloader",
+                                 {"type": "uboot", "credentials": {"stop_string": REDACTED},
+                                  "options": {"prompt": "# "}})
+        assert st == 200, out
+        stored = a.state.config.bootenv["boards"][A]
+        assert stored["credentials"]["stop_string"] == "newer" and \
+            stored["options"]["prompt"] == "# ", stored
+        # ... and a change meanwhile that makes the body wrong is refused, nothing saved
+        async def gone(brd, path="board"):
+            a.state.config.bootenv["boards"][A] = board()   # (its webhook URLs cleared)
+            await real(brd, path)
+        a.state.config.bootenv["boards"][A] = board(
+            options={"reset": {"method": "webhook"}},
+            credentials={"webhook_url": "https://pdu.lan/x"})
+        with mock.patch.object(routes, "probe_board", gone):
+            st, out = admin.call("PUT", f"/mappings/{A}/bootloader",
+                                 {"type": "uboot", "options": {"reset": {"method": "webhook"}}})
+        check(st, out, 400, "validation", path="board.credentials.webhook_url")
+        assert a.state.config.bootenv["boards"][A] == board()
+    print("PUT board: the secrets kept are those stored when it saves (a change meanwhile "
+          "kept; one that makes it wrong refuses it)  OK")
 
 
 def main():
@@ -835,6 +885,7 @@ def main():
     test_rest()
     test_duplicate()
     test_persisting_paths()
+    test_put_merges_under_the_lock()
 
 
 if __name__ == "__main__":

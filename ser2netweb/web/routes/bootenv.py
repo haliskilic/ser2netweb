@@ -546,15 +546,21 @@ class BootenvCalls:
         body, bad = await _json(request)
         if bad is not None:
             return bad
-        old = (self._section().get("boards") or {}).get(m.id)
-        try:
-            board = boardmod.parse_board(body, old if isinstance(old, dict) else None)
+        def merged(stored: Any) -> dict[str, Any]:
+            return boardmod.parse_board(body, stored if isinstance(stored, dict) else None)
+        try:   # (checked, its regexes tried: before the lock)
+            board = merged((self._section().get("boards") or {}).get(m.id))
             await probe_board(board)
         except SequenceError as e:
             return _invalid(e)
         try:
             async with self.state.edit_config():
-                self._section().setdefault("boards", {})[m.id] = board
+                # (the secrets kept are the stored ones now: another change may have come
+                # meanwhile)
+                boards = self._section().setdefault("boards", {})
+                board = boards[m.id] = merged(boards.get(m.id))
+        except SequenceError as e:
+            return _invalid(e)
         except ConfigError as e:
             return _not_saved(e)
         o = board["options"]

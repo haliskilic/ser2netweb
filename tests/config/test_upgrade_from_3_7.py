@@ -381,22 +381,71 @@ print(json.dumps(seen))
 """
 
 
+FETCH_S = 60   # (well below run_all's limit per file)
+
+
+def _git(*args: str, timeout: float = 30) -> subprocess.CompletedProcess:
+    """git in the clone, never asking for a password (GIT_TERMINAL_PROMPT=0)."""
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True,
+                          timeout=timeout, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+
+
 def downgrade_code() -> str:
     """git's tree of the v3.7.2 package; the tag fetched when the clone lacks it (CI's
-    shallow checkout). "" when it can't be had outside CI; under CI that fails."""
-    def have() -> bool:
-        return subprocess.run(["git", "cat-file", "-e", f"{TAG}:ser2netweb"], cwd=ROOT,
-                              capture_output=True).returncode == 0
-    if have():
-        return TAG
-    got = subprocess.run(["git", "fetch", "--depth=1", "origin", "tag", TAG], cwd=ROOT,
-                         capture_output=True, text=True, timeout=300)
-    if got.returncode == 0 and have():
-        return TAG
+    shallow checkout: --depth=1 only for a shallow clone, which a full one must not
+    become). "" when it can't be had outside CI; under CI that fails, saying why."""
+    why = ""
+    try:
+        if _git("cat-file", "-e", f"{TAG}:ser2netweb").returncode == 0:
+            return TAG
+        shallow = _git("rev-parse", "--is-shallow-repository").stdout.strip() == "true"
+        got = _git("fetch", *(["--depth=1"] if shallow else []), "origin", "tag", TAG,
+                   timeout=FETCH_S)
+        if got.returncode == 0 and _git("cat-file", "-e", f"{TAG}:ser2netweb").returncode == 0:
+            return TAG
+        why = got.stderr.strip()[-500:] or f"git fetch answered {got.returncode}"
+    except FileNotFoundError:
+        why = "git is not installed"
+    except subprocess.TimeoutExpired:
+        why = f"git fetch took more than {FETCH_S} s"
     if os.environ.get("CI"):
-        raise AssertionError(f"CI: the tag {TAG} could not be fetched for the downgrade "
-                             f"check: {got.stderr.strip()[-500:]}")
+        raise AssertionError(f"CI: the tag {TAG} could not be had for the downgrade check "
+                             f"(it needs v3.7.2's code): {why}")
     return ""
+
+
+def unpack(archive: bytes, folder: str) -> None:
+    """`git archive`'s tar into `folder` (Python's tarfile: Windows' own tar reads a tape
+    by default), never outside it — the "data" filter where tarfile has it, else every
+    member checked: no absolute path, no "..", no link."""
+    import io
+    import tarfile
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        if hasattr(tarfile, "data_filter"):
+            tar.extractall(folder, filter="data")
+            return
+        for member in tar.getmembers():
+            parts = member.name.replace("\\", "/").split("/")
+            if member.name.startswith(("/", "\\")) or ".." in parts or ":" in parts[0] \
+                    or not (member.isfile() or member.isdir()):
+                raise AssertionError(f"git archive gave an unsafe member: {member.name!r}")
+        tar.extractall(folder)   # (every member checked just above)
+
+
+def child_env() -> dict:
+    """The 3.7.2 child's environment: measured by no coverage run (tests/coverage_run.py:
+    its copy of the package is deleted before the report) — COVERAGE_PROCESS_START empty
+    (the .pth hook only sets it when unset), no SER2NETWEB_COV_DATA, no hook folder (its
+    sitecustomize) on PYTHONPATH."""
+    env = dict(os.environ, COVERAGE_PROCESS_START="")
+    env.pop("SER2NETWEB_COV_DATA", None)
+    paths = [p for p in env.get("PYTHONPATH", "").split(os.pathsep)
+             if p and not os.path.isfile(os.path.join(p, "sitecustomize.py"))]
+    if paths:
+        env["PYTHONPATH"] = os.pathsep.join(paths)
+    else:
+        env.pop("PYTHONPATH", None)
+    return env
 
 
 def test_downgrade(written: dict) -> None:
@@ -410,14 +459,15 @@ def test_downgrade(written: dict) -> None:
                                  check=True, capture_output=True).stdout
         code = os.path.join(tmp, "code")
         os.makedirs(code)
-        subprocess.run(["tar", "-x", "-C", code], input=archive, check=True)
+        unpack(archive, code)
         path = os.path.join(tmp, "written.json")
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(written, fh)
         data = os.path.join(tmp, "data")
         out = os.path.join(data, "config.json")
         res = subprocess.run([sys.executable, "-c", CHILD, code, path, out], cwd=tmp,
-                             capture_output=True, text=True, encoding="utf-8", timeout=120)
+                             capture_output=True, text=True, encoding="utf-8", timeout=120,
+                             env=child_env())
         assert res.returncode == 0, res.stderr[-3000:]
         seen = json.loads(res.stdout.strip().splitlines()[-1])
         # 3.7.2 sees no board at all: none noted, none in its section or its answers
