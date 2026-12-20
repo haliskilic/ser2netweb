@@ -1488,7 +1488,8 @@ kaydedilir; `config.json`'un biçimi değişmez.
   *Otomatik* mod yine de kurar ve log satırı kaç tanesini düşürdüğünü söyler.
 - **İçe aktarma:** bir içe aktarma (Ayarlar, `POST /api/v1/import`, bir yedeğin yalnızca
   eşlemeleri) de canlıdır: yeniden başlatmadan sonra da kalması için varsayılan olarak
-  kaydedin. Getirdiği port havuzları kaydedilir.
+  kaydedin. Getirdiği port havuzları kaydedilir, eşlemelerinin önyükleyici ayarları da
+  (3.9.0: bir yöneticinin içe aktarması).
 - **REST API ve küme:** `GET /api/v1/live-changes`, `.../save-default`, `.../revert`
   ([REST API](#rest-api)); filo görünümü bir eşin canlı değişikliklerini aynı düğmelerle
   gösterir (3.4.0 ya da sonrasını çalıştıran bir eş: [LAN cluster](#rest-api-ve-lan-cluster)).
@@ -2195,7 +2196,11 @@ form açık kalır. Bir eşlemenin **Kopyala**'sı onları (gizli alanlar dahil;
 kalırlar) — sıfırlama webhook'unun URL'leri ve başlık satırı hariç: bir yönetici ona kendi
 prizini verene kadar kopyanın webhook sıfırlaması *yok*tur, böylece asıl kartın gücünü asla
 açıp kapatmaz — ve varsayılan ortamının profilini, kipini ve RAM adresini alır; öteki kartın
-olan değerlerini ve kimliğini almaz. Eşleme kaydedildiği hâlde önyükleyici ayarları
+olan değerlerini ve kimliğini almaz. **Ayarlar → Eşlemeleri dışa / içe aktar** (3.9.0) da
+onları eşlemeyle birlikte taşır — gizli alanları asla — varsayılan ortamıyla ve adını verdiği
+profille birlikte; onları yalnızca bir yöneticinin içe aktarması alır ([Yapılandırma & durum
+dosyaları](#yapılandırma--durum-dosyaları) içinde *Önyükleyiciler eşlemeleriyle birlikte
+taşınır*). Eşleme kaydedildiği hâlde önyükleyici ayarları
 reddedilirse bir bildirim bunu söyler ve form, yazılanlarla ve nedeni kendi alanında olarak
 yeniden açılır; form, onlar kaydedilene kadar kaydedilmemiş sayılır. Bu ayarlar başka yerde
 (başka bir yönetici, bir sekme, REST API) değiştirilmeden önce açılmış bir form reddedilir ve
@@ -3367,7 +3372,15 @@ değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan
 iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya
 da `config.json`'un CAN hatları (`can_buses`) aynı şekilde, yalnızca yönetici token'ıyla içe
 aktarılır (başka bir token'ın içe aktarması onları bir uyarıyla dışarıda bırakır); onları
-içermeyen bir gövde CAN hatlarını olduğu gibi bırakır. `?dry_run=true` hiçbir
+içermeyen bir gövde CAN hatlarını olduğu gibi bırakır. Gövdedeki eşlemelerin önyükleyicileri
+de öyle (3.9.0, özellik `import-bootloader`: bir dışa aktarmanın ya da `config.json`'un
+`bootenv`'i, içe aktarma formunun aldığı gibi alınır — bkz. [Yapılandırma & durum
+dosyaları](#yapılandırma--durum-dosyaları) içinde *Önyükleyiciler eşlemeleriyle birlikte
+taşınır*): başka bir token'ın içe aktarması onları bırakır (bir uyarı;
+`bootloaders_left_out`) ve her eşlemenin satırında içe aktarmadan sonraki `bootloader`'ı
+(`type`, `profile`, `from`: `file`, `kept`, `left` ya da `none`, `left_out`: gövdenin
+kullanılamayan parçaları, `changed`, `secrets_missing`: doldurulacak gizli alanlar) ve `notes`
+bulunur. `?dry_run=true` hiçbir
 şeyi değiştirmeden ne olacağını döndürür: her eşleme eklenecek mi, güncellenecek mi, aynı mı
 kalacak, kaldırılacak mı; sonuç reddedilecekse de nedeni:
 ```bash
@@ -5178,7 +5191,7 @@ klasörünü verin:
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
   kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları ve
   bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
-  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
+  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
@@ -5466,6 +5479,44 @@ gelen POST) JSON dosyasıyla yine bütün eşlemeleri değiştirir; klasik ser2n
 yalnızca önizlemeyle alınır.
 **Dışa aktarma** eşlemeleri UTF-8 bir JSON dosyası olarak verir (Türkçe adlar ve topic'ler
 kaçışsız, `config.json` gibi); içe aktarma onu (ve eski sürümlerin kaçışlı dosyalarını) okur.
+**Önyükleyiciler eşlemeleriyle birlikte taşınır** (3.9.0): dışa aktarma, dışa aktarılan her
+eşlemenin önyükleyici ayarlarını (eşleme → **Düzenle** → **Önyükleyici**) ve varsayılan
+ortamını, bunların adını verdiği profillerle birlikte de içerir; bunlar `config.json`'dakiyle
+aynı biçimde bir `bootenv` anahtarındadır (`boards`, `mappings`, `profiles`; bir profil
+yalnızca bir uygulamanın yazdıklarıyla: değişkenleri, parametreleri, yazma yöntemi, RAM
+adresi, korunan ve geçici değişkenleri, saveenv, yeniden başlatma denetimi). Önyükleyicinin
+gizli alanlarını — otomatik açılışı durduran metin, Linux oturum parolası, sıfırlama
+webhook'larının URL'leri ve başlık satırı — asla içermez: bir kartın `credentials`'ı yalnızca
+belirlenmiş olanlar için `********` der, fazlasını değil. Hiç önyükleyicisi olmayan bir düğüm
+3.8'in verdiğini verir. Bir yöneticinin içe aktarması — böyle bir dışa aktarmanın, bir
+`config.json`'un ya da bir yedeğin *Yalnızca eşlemeleri*'nin — onları içe aktarmanın her
+eşlemeye verdiği id ile getirir (ada göre birleştirme mevcut id'yi korur). **Önyükleyicilerden
+söz eden** bir dosya — `bootenv` bölümü olan bir dışa aktarma, 3.8.0 ya da sonrasının yazdığı
+bir `config.json` ya da yedek — olduğu gibi alınır: eşlemelerinin her biri dosyanın onun için
+içerdiği kartı ve varsayılan ortamı alır, içermediği yerde *yok* olur; [değişiklik
+geçmişindeki](#değişiklik-geçmişi) *O hâline geri yükle* de böyle yapar. Önyükleyicilerden
+**hiç söz etmeyen** bir dosya — eski bir sürümün ya da önyükleyicisi olmayan eşlemelerin dışa
+aktarması — her eşlemenin kendisininkini bırakır; 3.8.0'dan önce yazılmış bir `config.json`,
+3.8.0'a yükseltmenin ondan yapacağı kartları getirir (yükseltmenin kart yapmadığı bir
+eşlemede eşlemenin kendisininki kalır). Önizlemenin satırları hangisinin geçerli olduğunu
+söyler. **Gizli alanlar asla dosyadan gelmez:** yerinde güncellenen bir eşleme kendi gizli
+alanlarını korur, yeni bir eşlemede hiç yoktur — önizleme doldurulacakların adını verir ve
+URL'leri olmayan bir webhook sıfırlaması, bir Kopya'nınki gibi *yok* olur. Dosyanın burada
+kullanılamayan bir parçası (başka bir sürümün alanını taşıyan bir kart, o zaman adını verdiği
+profile uymayan — onun parametresi olmayan bir değer, eşlemenin sonunda sahip olacağı kartın
+öteki önyükleyici türü — ya da profili ikisinde de olmayan bir varsayılan ortam) nedeniyle
+birlikte dışarıda bırakılır ve eşlemenin o parçası olduğu gibi kalır; gerisi gelir. Dosyanın
+getirdiği bir profil, o adda bir profil yoksa ve içe aktarılan bir varsayılan ortam onun adını
+veriyorsa eklenir (tutulabilecek 200 profile kadar); o adda bir profil, içeriği farklı olsa da
+olduğu gibi kalır (satır bunu söyler) ve varsayılan ortamlar onu kullanır. Bu ayarlar hemen,
+içe aktarmanın kendi kaydında kaydedilir (canlı ayar değildirler); bir operatörün içe
+aktarması onları olduğu gibi bırakır ve önizlemesi bunu söyler. Önizleme her eşlemenin içe
+aktarmadan sonraki önyükleyicisini (türünü ve varsayılan ortamının profilini) ve güncellediği
+bir eşlemede neyin değiştiğini gösterir — yalnızca önyükleyicisi farklı olan bir eşleme
+güncellenmiş sayılır; bu sürümün kabul etmediği bir kart düzenli ifadesi önizlemeye (ve bir
+REST deneme çalıştırmasına) içe aktarmanın uygulanamayacağını söyletir. 3.9.0'dan önceki
+sürümler de böyle bir dosyayı içe aktarır: `bootenv` anahtarını yok sayar, eşlemelerini ve
+CAN hatlarını eskisi gibi alır.
 
 ---
 

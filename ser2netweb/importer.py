@@ -14,6 +14,13 @@ same way, by an admin only: a merge updates the bus with the same id, else the s
 and adds the others; a replace makes the file's buses all there are. A file without
 can_buses leaves the CAN buses as they are in either mode.
 
+A mapping's bootloader (3.9.0: its board and default environment, bootenv/transfer.py)
+comes with it from an export, a config.json or a configuration backup, by the id the import
+gives the mapping, applied by an admin only (an operator's import leaves it as it is, and
+the preview says so); its secrets never come from a file. A file that speaks about
+bootloaders (an export with a "bootenv" part, a config.json) is taken as it is — a mapping
+it has none for gets none —; one that says nothing about them leaves each mapping's own.
+
 A mapping from a ser2netweb export or config.json replaces the one it updates. One from a
 classic ser2net file says only part of what a mapping has here, so a merge takes only
 that part from it and keeps the rest (_overlay): TLS, the bind IP or the allowed clients
@@ -33,10 +40,13 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from . import i18n
+from .bootenv import board as boardmod
+from .bootenv import section as bootsect
+from .bootenv import transfer
 from .can.config import CAN_BUSES_MAX, SERVICE_PORTS, CanBusConfig
 from .config import (
     AppConfig, ConfigError, MappingConfig, ModbusPoint, PortPool, _new_id, check_mqtt_clashes, host_port,
-    normalize_cidr,
+    migrate_boards, normalize_cidr,
 )
 from .i18n import _
 from .ser2net_import import Note, looks_yaml, parse_ser2net
@@ -71,6 +81,10 @@ class ImportPlan:
     # the CAN buses of the file (apply_can_import); None: it has none (can_buses absent),
     # so the CAN buses stay as they are
     can_buses: Optional[list[CanBusConfig]] = None
+    # the bootloaders of its mappings (bootenv/transfer.py); None: it has none, so each
+    # mapping keeps its own. `bootloader_left_out`: an operator's import leaves them out
+    bootloader: Optional[transfer.FilePart] = None
+    bootloader_left_out: bool = False
 
     def split_warnings(self) -> tuple[list[str], list[list[str]]]:
         """The warnings about the file as a whole, and those about each mapping (by its
@@ -84,15 +98,15 @@ class ImportPlan:
         return general, per
 
 
-def parse_for_preview(raw: bytes, filename: str = "") -> ImportPlan:
+def parse_for_preview(raw: bytes, filename: str = "", data_dir: str = "") -> ImportPlan:
     """parse_mappings_file, with the source and the warnings in English as well (log_*):
     applying the import logs them, and the log and the audit log stay English whatever
     the language of the page."""
-    plan = parse_mappings_file(raw, filename)
+    plan = parse_mappings_file(raw, filename, data_dir)
     if i18n.current() == i18n.DEFAULT:
         plan.log_source, plan.log_warnings = plan.source, list(plan.warnings)
     else:
-        english = contextvars.copy_context().run(_in_english, raw, filename)
+        english = contextvars.copy_context().run(_in_english, raw, filename, data_dir)
         plan.log_source, plan.log_warnings = english.source, english.warnings
     return plan
 
@@ -113,15 +127,17 @@ def _deeper_than(doc, limit: int) -> bool:
     return False
 
 
-def _in_english(raw: bytes, filename: str) -> ImportPlan:
+def _in_english(raw: bytes, filename: str, data_dir: str) -> ImportPlan:
     i18n.set_language(i18n.DEFAULT)  # (in a copy of the context: for this call only)
-    return parse_mappings_file(raw, filename)
+    return parse_mappings_file(raw, filename, data_dir)
 
 
-def parse_mappings_file(raw: bytes, filename: str = "") -> ImportPlan:
+def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "") -> ImportPlan:
     """A ser2netweb mappings export ({"mappings": [...]}), a whole config.json, or a
     classic ser2net configuration (ser2net.yaml of ser2net 4.x / ser2net.conf of 3.x).
-    Raises ConfigError with a user-facing message."""
+    `data_dir`: this node's data folder, where a config.json written before 3.8.0 tells
+    which mappings' bootloader was used (_bootloader). Raises ConfigError with a
+    user-facing message."""
     if len(raw) > MAX_FILE_BYTES:
         raise ConfigError(_("The file is larger than {0} MB.").format(MAX_FILE_BYTES // 2**20))
     try:
@@ -186,6 +202,7 @@ def parse_mappings_file(raw: bytes, filename: str = "") -> ImportPlan:
         mappings.append(m)
     buses = _can_buses(doc, warnings)
     whole_config = "users" in doc or "admin_ui" in doc
+    boot = _bootloader(doc, mappings, whole_config, data_dir, warnings)
     source = _("ser2netweb config.json") if whole_config else _("ser2netweb export")
     if whole_config and buses:
         warnings.append(_("Only the mappings and the CAN buses are imported from a "
@@ -194,7 +211,53 @@ def parse_mappings_file(raw: bytes, filename: str = "") -> ImportPlan:
         warnings.append(_("Only the mappings are imported from a config.json; users, "
                           "passwords and settings stay as they are."))
     return ImportPlan(source=source, mappings=mappings, warnings=warnings, absent=absent,
-                      can_buses=buses)
+                      can_buses=buses, bootloader=boot)
+
+
+def _bootloader(doc: dict, mappings: list[MappingConfig], whole_config: bool, data_dir: str,
+                warnings: list[str]) -> Optional[transfer.FilePart]:
+    """The bootloaders of a file's mappings (bootenv/transfer.py: read), from its
+    "bootenv", when the file speaks about them: a config.json written by 3.8.0 or later
+    (its section says how each mapping is: none when it has nothing for one), an export
+    with a "bootenv" part about its mappings (3.9.0). A config.json written before 3.8.0
+    (its boards still in its profiles) is read as such a start reads it
+    (config.migrate_boards, with this node's data folder for the mappings whose bootloader
+    was used): it speaks about the mappings that got a board or have a default environment.
+    None: the file says nothing about bootloaders."""
+    raw = doc.get("bootenv")
+    ids, names = [m.id for m in mappings], [m.name for m in mappings]
+    if whole_config and boardmod.due(doc.get("written_by")):
+        notes: list[str] = []
+        old = AppConfig(mappings=mappings, bootenv=bootsect.normalize(raw, notes))
+        if migrate_boards(old, doc.get("written_by"), data_dir):
+            warnings.append(_("The file was written before 3.8.0: its mappings’ bootloader "
+                              "settings are taken from their default environments’ profiles, "
+                              "as the upgrade to 3.8.0 does."))
+        says = {mid for mid in ids if mid in (old.bootenv.get("boards") or {})
+                or mid in (old.bootenv.get("mappings") or {})}
+        return transfer.read(old.bootenv, ids, names, warnings, says) if says else None
+    if whole_config:
+        return transfer.read({} if raw is None else raw, ids, names, warnings)
+    if raw is None or (isinstance(raw, dict) and "boards" not in raw
+                       and "mappings" not in raw):
+        return None   # (an export of an older release, or of mappings without one)
+    return transfer.read(raw, ids, names, warnings)
+
+
+def without_bootloader(plan: ImportPlan) -> None:
+    """Leave the bootloaders of the file's mappings out of the import (only an admin
+    imports them), with a warning that says so; nothing when it has none."""
+    if plan.bootloader is None or plan.bootloader_left_out:
+        return
+    plan.bootloader_left_out = True
+    if not plan.bootloader.count():
+        return   # (none of its mappings has one: nothing to say)
+    plan.warnings.append(_("The file’s bootloader settings are left out: only an admin can "
+                           "import them. Its mappings keep their own."))
+    if plan.log_source:
+        with i18n.english():
+            plan.log_warnings.append(_("The file’s bootloader settings are left out: only an "
+                                       "admin can import them. Its mappings keep their own."))
 
 
 def _can_buses(doc: dict, warnings: list[str]) -> Optional[list[CanBusConfig]]:
@@ -426,15 +489,19 @@ def _merged(target: MappingConfig, m: MappingConfig, classic: bool,
 
 def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
                  mode: str, classic: bool = False, absent: list[list[str]] | None = None,
+                 resolved: Optional[list[str]] = None,
                  ) -> tuple[list[MappingConfig], list[MappingConfig]]:
     """(new mapping list, mappings that were added or changed). Pure: the inputs
     are not modified. An update in merge mode keeps what the file doesn't say: `classic`
     (a classic ser2net file) what such a file can't say (_overlay); else `absent`, per
     incoming mapping the settings its file didn't have (ImportPlan.absent), keep their
     current values (_keep_absent). A timed capture's end (options.trace_until) is no
-    setting a file brings: a mapping keeps its own, a new one has none."""
+    setting a file brings: a mapping keeps its own, a new one has none. `resolved` (a
+    list): gets the id each incoming mapping has after the import, in their order (an
+    update's is the existing one's; a bootloader follows it: bootenv/transfer.py)."""
     if mode not in MODES:
         raise ConfigError(_("Import mode must be one of {0}.").format(", ".join(MODES)))
+    ids: list[str] = []
     capturing = {m.id: m.options.trace_until for m in current}
     if mode == "replace":
         seen: set[str] = set()
@@ -446,6 +513,9 @@ def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
             seen.add(m.id)
             m.options.trace_until = capturing.get(m.id, 0.0)
             out.append(m)
+            ids.append(m.id)
+        if resolved is not None:
+            resolved[:] = ids
         return out, list(out)
     result = [MappingConfig.from_dict(m.to_dict()) for m in current]
     touched = []
@@ -456,6 +526,7 @@ def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
         if target is not None:
             m = _merged(target, m, classic, absent[i] if absent and i < len(absent) else [])
             m.options.trace_until = target.options.trace_until
+            ids.append(m.id)
             if m.to_dict() == target.to_dict():
                 continue  # identical: nothing to restart
             result[result.index(target)] = m
@@ -463,7 +534,10 @@ def apply_import(current: list[MappingConfig], incoming: list[MappingConfig],
             if any(e.id == m.id for e in result):
                 m.id = _new_id()
             result.append(m)
+            ids.append(m.id)
         touched.append(m)
+    if resolved is not None:
+        resolved[:] = ids
     return result, touched
 
 
@@ -575,6 +649,33 @@ def can_rows(current: list[CanBusConfig], incoming: Optional[list[CanBusConfig]]
     return rows
 
 
+def bootloader_plan(section: dict, plan: ImportPlan, resolved: list[str],
+                    current: list[MappingConfig]) -> transfer.Plan:
+    """What the import of `plan` does to the bootloaders (bootenv/transfer.py: plan) of the
+    section as it is, its mappings getting the ids `resolved` (apply_import) among the
+    `current` ones."""
+    return transfer.plan(section, plan.bootloader, resolved, {m.id for m in current},
+                         left_out=plan.bootloader_left_out)
+
+
+def bootloaders_changed(rows: list[dict]) -> int:
+    """How many of an applied import's mappings got another bootloader (bootloader_rows)."""
+    return sum(1 for r in rows if (r.get("bootloader") or {}).get("changed"))
+
+
+def bootloader_rows(rows: list[dict], planned: transfer.Plan) -> None:
+    """Preview rows (plan_rows: the file's mappings first, in its order) with each
+    mapping's bootloader after the import (`bootloader`: type, profile, from, the secrets
+    to fill in), the notes about it, and what it changes of an existing mapping's: an
+    update then, also where the mapping itself stays as it is."""
+    for row, out in zip(rows, planned.outcomes, strict=False):
+        row["bootloader"] = out.view()
+        row["notes"] = row["notes"] + [{"text": n, "security": False} for n in out.notes]
+        if out.changes and row["action"] in ("update", "same"):
+            row["changes"] = row["changes"] + out.changes
+            row["action"] = "update"
+
+
 def mqtt_clash(mappings: list[MappingConfig], touched: list[MappingConfig]) -> Optional[str]:
     """Why an import that leaves ``mappings`` (adding or changing ``touched``) can't be
     applied over MQTT (see config.check_mqtt_clashes): a mapping it brings shares its MQTT
@@ -645,14 +746,18 @@ def log_lines(plan: ImportPlan) -> list[str]:
             for w in warnings]
 
 
-def audit_detail(plan: ImportPlan, most: int = 500) -> str:
-    """The audit record of an import: how many mappings from what, and its warnings (in
-    English), cut to `most` characters."""
+def audit_detail(plan: ImportPlan, most: int = 500, bootloaders: int = 0) -> str:
+    """The audit record of an import: how many mappings from what (`bootloaders`: how many
+    of them got another bootloader, bootloaders_changed), and its warnings (in English),
+    cut to `most` characters."""
     source, warnings = ((plan.log_source, plan.log_warnings) if plan.log_source else
                         (plan.source, plan.warnings))
-    text = f"{len(plan.mappings)} mappings ({source})"
+    counts = [f"{len(plan.mappings)} mappings"]
     if plan.can_buses:
-        text = f"{len(plan.mappings)} mappings, {len(plan.can_buses)} CAN buses ({source})"
+        counts.append(f"{len(plan.can_buses)} CAN buses")
+    if bootloaders:
+        counts.append(f"{bootloaders} bootloaders")
+    text = f"{', '.join(counts)} ({source})"
     if warnings:
         text += f"; {len(warnings)} warnings: " + "; ".join(warnings)
     return text if len(text) <= most else text[:most - 1] + "…"

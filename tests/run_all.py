@@ -180,6 +180,7 @@ PORTABLE = [
     "config/test_upgrade_from_3_4.py",  # a 3.4.0 config.json; 3.5.0's rings and fleet sections
     "config/test_upgrade_from_3_5.py",  # a v3.5.0 config.json: update ring, scoped tokens, a remote node; 3.6.0 scopes
     "config/test_upgrade_from_3_7.py",  # a v3.7.2 config.json: board settings moved to the mappings, and back
+    "config/test_import_bootloader.py",  # export / import carry each mapping's bootloader; 3.7.2 / 3.8.0 importers take it
     "packaging/test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify
     "packaging/test_install_script.py",   # systemd/ser2netweb-install.sh, staged under a scratch root
@@ -527,7 +528,7 @@ DURATIONS = {
     "modbus/test_modbus_point_reads.py": 18, "web/test_first_run_setup.py": 17,
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
     "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
-    "can/test_can_api.py": 15,
+    "can/test_can_api.py": 15, "config/test_import_bootloader.py": 26,
 }
 
 # -j when none is given: one file at a time, as before. Many tests here assert times (time
