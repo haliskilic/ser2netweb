@@ -1113,6 +1113,14 @@ def test_history_panel_tabs():
         i18n.reset(tok)
     names = re.findall(r'data-mh-tab="\w+">([^<]*)<', out)
     assert names == ["Trafik geçmişi", "Günlük", "Dosyaya kayıt"], names
+    # a failed load says so in the tab (history.js puts data-failed there), in Turkish too
+    failed = re.search(r'data-failed="([^"]*)"', tpl.render(
+        mapping_name="t", mid="t1", traces=False, history=history)).group(1)
+    assert failed == "This tab could not be loaded. Choose it again to try once more.", failed
+    assert "yeniden seç" in re.search(r'data-failed="([^"]*)"', out).group(1)
+    # (what the scripts do with these - the arrow keys, the load when a tab is first shown and
+    # again after a failed one, no refresh while hidden - is driven in a browser:
+    # test_ui_layout.py history_tab_checks; here only that the hooks are there)
     js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "history.js"),
               encoding="utf-8").read()
     assert "[data-mh-tabs]" in js and '"ArrowRight"' in js and '"mhLoad"' in js

@@ -197,11 +197,12 @@ def _pages(srv: Server, pcap_port: int) -> None:
     for who, b in (("view", view), ("op", op), ("admin", admin)):
         st, _h, body = b.get(f"/api/can/buses/{LAB}/log")
         assert st == 200 and '<pre class="logbox">' in body, (who, st, body[:300])
-        box = body.split('<pre class="logbox">')[1].split("</pre>")[0]
-        shown = re.findall(r"log-tab line (\d{4})", box)
-        assert shown[0] == "1199" and shown == sorted(shown, reverse=True), shown[:3]
-        assert len(box.splitlines()) <= 1000 and "0000" not in shown, "the last 1000 lines"
-        assert "&lt;b&gt;x&lt;/b&gt;" in box and "<b>x" not in box, "escaped"
+        lines = body.split('<pre class="logbox">')[1].split("</pre>")[0].splitlines()
+        # exactly the last 1000 lines of the file (1200 written last), the newest first
+        assert len(lines) == 1000, len(lines)
+        assert [re.search(r"log-tab line (\d{4})", ln).group(1) for ln in lines] == \
+            [f"{i:04d}" for i in range(1199, 199, -1)], (lines[:2], lines[-2:])
+        assert all(ln.endswith(" &lt;b&gt;x&lt;/b&gt;") for ln in lines), "escaped"
         assert 'hx-target="#can-log"' in body and "persists across restarts" in body
     assert view.get("/api/can/buses/nosuchbus/log")[0] == 404
     st, _h, page = view.get(f"/can/{LAB}")

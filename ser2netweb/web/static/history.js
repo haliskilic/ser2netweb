@@ -696,13 +696,31 @@
   // ------------------------------------------------------------ a mapping's History panel
   // (_history_panel.html, in the dashboard's #form-panel): its tabs, the traffic history
   // (the History above), the log and the trace files. A tab's panel with an hx-get (the
-  // log's, the trace files') is loaded the first time it is shown; when it is shown again
+  // log's, the trace files') is loaded when it is shown until a load has worked: a load
+  // that failed (the mapping deleted meanwhile, a server error, no connection: htmx swaps
+  // nothing then) says so in the tab instead of "Loading…", and choosing the tab again
+  // tries once more (app.js says why in its alert). When a loaded tab is shown again,
   // what it shows that refreshes itself (the log: "mhShow") is refreshed at once - not
   // while it is hidden (app.js 1d). What belongs to one tab only (data-mh-only: "Open on
   // a page of its own" is the traffic history's) is shown with that tab.
   function mappingTabs(list) {
     var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
     var scope = list.parentNode;
+    tabs.forEach(function (tab) {
+      var panel = document.getElementById(tab.getAttribute("aria-controls"));
+      if (!panel || !panel.hasAttribute("hx-get")) return;
+      // (its own load only: the log's refreshes inside it bubble up to it too)
+      panel.addEventListener("htmx:afterRequest", function (e) {
+        if (e.target !== panel) return;
+        var d = e.detail || {}, xhr = d.xhr;
+        var ok = d.successful !== undefined ? d.successful
+                                            : !!xhr && xhr.status >= 200 && xhr.status < 400;
+        if (ok) { panel.setAttribute("data-mh-loaded", ""); return; }
+        panel.textContent = "";
+        panel.appendChild(el("p", "banner error", list.getAttribute("data-failed") || ""))
+             .setAttribute("data-mh-failed", "");
+      });
+    });
     function choose(tab) {
       var key = tab.getAttribute("data-mh-tab");
       tabs.forEach(function (x) {
@@ -717,8 +735,7 @@
       var panel = document.getElementById(tab.getAttribute("aria-controls"));
       if (!panel || !window.htmx) return;
       if (panel.hasAttribute("hx-get") && !panel.hasAttribute("data-mh-loaded")) {
-        panel.setAttribute("data-mh-loaded", "");
-        window.htmx.trigger(panel, "mhLoad");
+        window.htmx.trigger(panel, "mhLoad");   // (loaded: its htmx:afterRequest above)
       } else {
         Array.prototype.forEach.call(panel.querySelectorAll('[hx-trigger*="mhShow"]'), function (x) {
           window.htmx.trigger(x, "mhShow");

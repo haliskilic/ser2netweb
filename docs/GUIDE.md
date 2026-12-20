@@ -45,8 +45,8 @@ go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.m
 - [Content alerts](#content-alerts)
 - [Bootloader environment](#bootloader-environment)
 - [CAN buses](#can-buses)
-- [Traffic history](#traffic-history): [other nodes and the History
-  overview](#other-nodes-and-the-history-overview)
+- [Traffic history](#traffic-history): [other nodes and All
+  history](#other-nodes-and-all-history)
 - [REST API](#rest-api)
 - [Security](#security): [LAN cluster](#lan-cluster) · [upgrading a cluster](#upgrading-a-cluster)
 - [Run as a service](#run-as-a-service): [upgrading from 2.9.x](#upgrading-from-29x) ·
@@ -2430,7 +2430,7 @@ timed captures and CAN recordings, which stay as they are.
 
 **History** on a mapping's row in the dashboard (the panel's **Traffic history** tab, next
 to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
-`/history/<line>`, whose **← All history** goes back to the History overview) and the
+`/history/<line>`, whose **← All history** goes back to every line's history) and the
 **History** tab of a CAN bus's page (its log is the page's **Log** tab):
 
 ![A Modbus gateway's History tab: its events with the Modbus fields decoded, and the replay as a virtual device](screenshots/08-history.png)
@@ -2778,11 +2778,11 @@ configuration backup is restored.
   destinations and their status with an admin token; changing, testing or running one is an
   admin's web session's only, no token does it. See [REST API](#rest-api).
 
-### Other nodes and the History overview
+### Other nodes and All history
 
 Each node keeps its own lines' history; any node shows the others' too, read through it:
 
-![The History overview: the lines of this node and of a LAN cluster node](screenshots/10-history-overview.png)
+![All history: the lines of this node and of a LAN cluster node](screenshots/10-history-overview.png)
 
 - **LAN cluster** (while the cluster is on): **History** on a cluster node's mapping in the
   cluster panel opens that line's History tab (`/history/nodes/<node ID>/<line>`), with its
@@ -2799,7 +2799,7 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   the scope History: read** there (tick it in the add dialog when the node makes the token,
   or add it to the token on that node later, in place: *Settings → REST API token →
   Scopes…*). A token without scopes — a viewer, operator or admin token pasted for 3.5's
-  *Fleet updates* — reads none of it: the overview says the token can't read the history
+  *Fleet updates* — reads none of it: All history says the token can't read the history
   (give it the scope there, or re-enrol the node). Each request names the user acting here
   (`X-Ser2net-Acting-User: <this node>/<user>`): that node writes it into its audit log with
   a download, marked as a claim (`claimed by the calling node: "…"`; the token is what it
@@ -2824,11 +2824,11 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   it failed), never as a complete file. At most 8 run through a node at a time, 3 of them for
   one user or token (then `429`). Both nodes' audit logs have it (`history_export` here names
   the node).
-- **A node before 3.6.0** has no history to read: its line's page and the overview say
+- **A node before 3.6.0** has no history to read: its line's page and All history say
   *History needs 3.6 on <node>* (REST: `501 old_node`).
 
-**All history** in the top bar (`/history`; **History** before 3.8.0) is the **History
-overview**: every line of every node
+**All history** in the top bar (`/history`; the *History* link and the *History overview*
+page before 3.8.0) is every line of every node
 — this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
 coverage, hash chain state and its **last archive** (the last upload to an [archive
 destination](#traffic-history), where there is one; blank otherwise); deleted lines are
@@ -3205,8 +3205,8 @@ sent (`acknowledged`: how many, and the `status`); `PUT /history/archive/passphr
 (`null` removes it), which is never answered. A failing line's own back-off is in its status
 as `line_next_try`, records of a block that can't be read as `damaged`.
 
-**Other nodes' history** (feature `history-fleet`; [Other nodes and the History
-overview](#other-nodes-and-the-history-overview)): `GET /history/overview` lists every node
+**Other nodes' history** (feature `history-fleet`; [Other nodes and All
+history](#other-nodes-and-all-history)): `GET /history/overview` lists every node
 (`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
 updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
 `forbidden` / `busy` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
@@ -4642,7 +4642,7 @@ are asked through their REST API with the token this node keeps for them.
     that node makes a
     token with the scopes the boxes ask for (*Fleet: monitor and update* with *May install
     updates*, else *Fleet: monitor*, and **History: read** when ticked — this node then
-    shows that node's [traffic history](#other-nodes-and-the-history-overview) too; one
+    shows that node's [traffic history](#other-nodes-and-all-history) too; one
     token, several scopes; named `fleet-<this node's name>-<6 hex digits>`; a node before
     3.6.0 makes the fleet scope alone, and the page says history needs 3.6 there), applies
     its sign-in limits and records it in its audit log (`api_token_enroll`). A directory

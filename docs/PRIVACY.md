@@ -173,7 +173,7 @@ itself.
   the traffic itself, passwords typed to a device included. Another node of the LAN cluster,
   and a node that added this one to its *Fleet updates* with a token that has the scope
   *History: read* here (only that: a token without scopes reads none of it, whatever its
-  role), read it too, for its signed-in users (3.6.0: the History overview, a line's History
+  role), read it too, for its signed-in users (3.6.0: its All history page, a line's History
   tab there): the cluster request names that node's user and role, this node applies its
   rules to them and records a download as `cluster-peer:<node>/<user>`; the fleet request
   names that node's user (`X-Ser2net-Acting-User`), recorded with a download as its claim; a
@@ -449,7 +449,7 @@ başka hiçbiri varsayılan olarak açık değildir.
   bir cihaza yazılan parolalar dahil. LAN cluster'ın başka bir düğümü ve bu düğümü, burada
   *Geçmiş: okuma* kapsamı olan bir token'la *Filo güncellemeleri*'ne eklemiş bir düğüm (yalnızca
   bu: kapsamı olmayan bir token, rolü ne olursa olsun, ondan hiçbir şey okuyamaz) de onu kendi
-  oturum açmış kullanıcıları için okur (3.6.0: oradaki Geçmişe genel bakış, bir hattın Geçmiş
+  oturum açmış kullanıcıları için okur (3.6.0: oradaki Tüm geçmiş sayfası, bir hattın Geçmiş
   sekmesi): cluster isteği o düğümün kullanıcısını ve rolünü bildirir, bu düğüm onlara kendi
   kurallarını uygular ve bir indirmeyi `cluster-peer:<düğüm>/<kullanıcı>` olarak kaydeder;
   filo isteği o düğümün kullanıcısını bildirir (`X-Ser2net-Acting-User`), bir indirmeyle onun

@@ -70,7 +70,7 @@ in Turkish, whose texts are longer:
     the frames as they come, newest at the bottom, and follows them unless scrolled up; a
     burst of 4000 frames keeps the page's rows bounded (only those in view are drawn) and
     the page responsive; the History tab's own tabs (Sessions / Events) keep the bus's
-    History tab shown; pause, the identifier filter, the time columns, saving what is
+    History tab shown, and showing the Log tab again asks for the log once; pause, the identifier filter, the time columns, saving what is
     shown and downloading the ring; a frame sent from the Transmit tab says "sent" and
     shows in the trace as sent by this adapter, a frame too long for a classic bus is not
     sent; a byte that changed is marked in the identifiers; a lock shows in the header; the
@@ -478,10 +478,12 @@ def live_checks(page, bad, active, row_button, press):
 def history_tab_checks(page, bad, active, row_button, press):
     """A mapping's History panel (_history_panel.html, history.js): its tabs by the keyboard
     (WAI-ARIA tabs: the arrow keys round the ends, Home, End; only the chosen tab takes the
-    Tab key's focus); the log is asked for only when its tab is first shown, is not
+    Tab key's focus); the log is asked for only when its tab is first shown; a first load
+    that fails says so in the tab, and choosing the tab again loads it; the log is not
     refreshed while another tab is shown and is refreshed at once when shown again; "Open on
     a page of its own" goes with the traffic history."""
     asked = []
+    log_call = re.compile(r"/log\?in=history")
 
     def on_request(r):
         if "/log?in=history" in r.url:
@@ -492,6 +494,25 @@ def history_tab_checks(page, bad, active, row_button, press):
     page.wait_for_timeout(600)
     if asked:
         bad(f"History: the log was asked for before its tab was shown: {asked}")
+    # a first load that fails (the server answers 503 here): the tab says so instead of
+    # "Loading…", and choosing it again tries once more
+    page.route(log_call, lambda r: r.fulfill(status=503, body="busy"))
+    page.click("#mh-tab-log")
+    try:
+        page.wait_for_selector("#form-panel #mh-log [data-mh-failed]", timeout=8000)
+    except Exception:
+        bad("History: a failed first load left the Log tab as it was: "
+            f"{page.inner_text('#mh-log')!r}")
+    page.unroute(log_call)
+    page.click("#mh-tab-traffic")
+    page.click("#mh-tab-log")
+    try:
+        page.wait_for_selector("#form-panel #mh-log .tab-tools", timeout=8000)
+    except Exception:
+        bad("History: choosing the Log tab again after a failed load did not load it: "
+            f"{page.inner_text('#mh-log')!r}")
+    page.evaluate("document.querySelectorAll('#ui-alert .dismiss').forEach(b => b.click())")
+    page.click("#mh-tab-traffic")
     chosen = ("() => [...document.querySelectorAll('[data-mh-tabs] [role=tab]')]"
               ".filter(t => t.getAttribute('aria-selected') === 'true')"
               ".map(t => t.dataset.mhTab + (t.tabIndex === 0 ? '' : ' (not tabbable)'))")
@@ -1250,6 +1271,19 @@ def can_checks(browser, base, problems, config_path):
     page.click("#tab-log")
     if not until("() => document.querySelector('#can-log .tab-tools')", 8000):
         bad("the Log tab did not load the bus's log")
+    # shown again: the log is asked for once (refreshTab reaches its loader only, not a
+    # second time through the Refresh button inside it); its 5-second refreshes don't count
+    page.evaluate("() => { window.__canLog = []; document.addEventListener('htmx:beforeRequest',"
+                  " e => { const c = e.detail.requestConfig;"
+                  " if (e.detail.elt.closest && e.detail.elt.closest('#can-log'))"
+                  " window.__canLog.push(c && c.triggeringEvent ? c.triggeringEvent.type"
+                  " : 'every 5s'); }); }")
+    page.click("#tab-clients")
+    page.click("#tab-log")
+    page.wait_for_timeout(1500)
+    asked = page.evaluate("() => window.__canLog.filter(t => t !== 'every 5s')")
+    if asked != ["refreshTab"]:
+        bad(f"showing the Log tab again asked for the bus's log as {asked}, not once")
 
     # a stopped bus: the trace waits (no refused connection), a send says why
     page.goto(f"{base}/can/{CAN_IDS[3]}#transmit")

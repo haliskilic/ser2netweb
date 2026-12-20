@@ -48,8 +48,8 @@ rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](..
 - [Trafik içeriği uyarıları](#trafik-içeriği-uyarıları)
 - [Önyükleyici ortamı](#önyükleyici-ortamı)
 - [CAN hatları](#can-hatları)
-- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Geçmişe genel
-  bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)
+- [Trafik geçmişi](#trafik-geçmişi): [diğer düğümler ve Tüm
+  geçmiş](#diğer-düğümler-ve-tüm-geçmiş)
 - [REST API](#rest-api)
 - [Güvenlik](#güvenlik): [LAN cluster](#lan-cluster) · [kümeyi yükseltme](#kümeyi-yükseltme)
 - [Servis olarak çalıştırma](#servis-olarak-çalıştırma):
@@ -2513,7 +2513,7 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
 
 Panodaki bir eşleme satırında **Geçmiş** (panelin **Trafik geçmişi** sekmesi; eşlemenin
 **Günlük** ve **Dosyaya kayıt** sekmelerinin yanında; *Kendi sayfasında aç* `/history/<hat>`
-sayfasını verir, oradaki **← Tüm geçmiş** Geçmişe genel bakış'a döner) ve bir CAN hattı
+sayfasını verir, oradaki **← Tüm geçmiş** her hattın geçmişine döner) ve bir CAN hattı
 sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** sekmesindedir):
 
 ![Bir Modbus ağ geçidinin Geçmiş sekmesi: Modbus alanları çözülmüş olaylar ve sanal cihaz olarak yeniden oynatma](../screenshots/tr/08-history.png)
@@ -2869,12 +2869,12 @@ kalır.
   durumlarını bir admin token'ıyla okuma; bir hedefi değiştirmek, sınamak ya da çalıştırmak
   yalnızca bir adminin web oturumuyla olur, hiçbir token yapamaz. Bkz. [REST API](#rest-api).
 
-### Diğer düğümler ve Geçmişe genel bakış
+### Diğer düğümler ve Tüm geçmiş
 
 Her düğüm kendi hatlarının geçmişini tutar; her düğüm diğerlerininkini de kendi üzerinden
 okuyarak gösterir:
 
-![Geçmişe genel bakış: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
+![Tüm geçmiş: bu düğümün ve bir LAN cluster düğümünün hatları](../screenshots/tr/10-history-overview.png)
 
 - **LAN cluster** (cluster açıkken): cluster panelinde bir cluster düğümünün eşlemesindeki
   **Geçmiş**, o hattın Geçmiş sekmesini açar (`/history/nodes/<düğüm kimliği>/<hat>`):
@@ -2892,7 +2892,7 @@ okuyarak gösterir:
   orada Geçmiş: okuma kapsamı varsa** okunur (token'ı düğüm üretirken ekleme penceresinde
   işaretleyin ya da sonra o düğümde token'a yerinde ekleyin: *Ayarlar → REST API token'ı →
   Kapsamlar…*). Kapsamı olmayan bir token — 3.5'in *Filo güncellemeleri* için yapıştırılmış bir
-  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: genel bakış token'ın
+  viewer, operator ya da admin token'ı — ondan hiçbir şey okuyamaz: Tüm geçmiş token'ın
   geçmişi okuyamadığını söyler (ona orada kapsamı verin ya da düğümü yeniden kaydedin). Her
   istek burada işlem yapan kullanıcıyı bildirir (`X-Ser2net-Acting-User: <bu düğüm>/<kullanıcı>`):
   o düğüm bunu bir indirmeyle birlikte denetim kaydına bir beyan olarak işaretleyerek yazar
@@ -2918,12 +2918,12 @@ okuyarak gösterir:
   dosya olarak değil. Bir düğüm üzerinden aynı anda en çok 8 indirme geçer, bunların en çok
   3'ü bir kullanıcının ya da token'ın (sonra `429`). İki düğümün denetim kaydında da yer alır
   (buradaki `history_export` düğümü adlandırır).
-- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve genel bakış
+- **3.6.0 öncesi bir düğümün** okunacak geçmişi yoktur: hattının sayfası ve Tüm geçmiş
   *Geçmiş için <düğüm> üzerinde 3.6 gerekir* der (REST: `501 old_node`).
 
-Üst çubuktaki **Tüm geçmiş** (`/history`; 3.8.0 öncesinde **Geçmiş**) **Geçmişe genel
-bakış**'tır: her düğümün — bu düğüm,
-cluster'ınkiler ve uzak düğümler — her hattı; düğümü, türü, sınırından kullanılan boyutu,
+Üst çubuktaki **Tüm geçmiş** (`/history`; 3.8.0 öncesinde *Geçmiş* bağlantısı ve *Geçmişe
+genel bakış* sayfası) her düğümün — bu düğüm,
+cluster'ınkiler ve uzak düğümler — her hattını gösterir: düğümü, türü, sınırından kullanılan boyutu,
 kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
 yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
 adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
@@ -3319,8 +3319,8 @@ kaç tanesi, ve `status`);
 kaldırır), parola hiçbir zaman yanıtlanmaz. Başarısız bir hattın kendi bekleme süresi
 durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` olarak bulunur.
 
-**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Geçmişe genel
-bakış](#diğer-düğümler-ve-geçmişe-genel-bakış)): `GET /history/overview` her düğümü listeler
+**Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Tüm
+geçmiş](#diğer-düğümler-ve-tüm-geçmiş)): `GET /history/overview` her düğümü listeler
 (`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
 düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
 `unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
@@ -4794,7 +4794,7 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
     sertifikasının koruduğu bağlantı üzerinden gider ve hiçbir yerde saklanmaz; o düğüm
     kutuların istediği kapsamlarla bir token oluşturur (*Güncelleme kurabilir* ile *Filo:
     izleme ve güncelleme*, yoksa *Filo: izleme*, işaretlenmişse **Geçmiş: okuma** — bu düğüm
-    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-geçmişe-genel-bakış) de gösterir;
+    o zaman o düğümün [trafik geçmişini](#diğer-düğümler-ve-tüm-geçmiş) de gösterir;
     tek token, birden çok kapsam; adı `fleet-<bu düğümün adı>-<6 onaltılık basamak>`; 3.6.0
     öncesi bir düğüm yalnızca filo kapsamını üretir ve sayfa orada geçmiş için 3.6 gerektiğini
     söyler),

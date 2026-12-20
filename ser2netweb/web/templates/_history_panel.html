@@ -3,7 +3,8 @@
     static/history.js, which the dashboard loads), the log (every role) and the trace files
     (operators: `traces`). The log and the trace files are loaded the first time their tab
     is shown (history.js), from the calls the row's Log and Trace buttons made before 3.8.0
-    with ?in=history: they then refresh into their tab. "Open on a page of its own" is the
+    with ?in=history: they then refresh into their tab. A load that fails says so in the
+    tab (data-failed), and choosing the tab again tries once more. "Open on a page of its own" is the
     traffic history's: shown with its tab only. #}
 <div class="form-head">
   <h3 id="panel-title" tabindex="-1">{{ _("History — %(name)s", name=mapping_name|softbreak) }}</h3>
@@ -14,7 +15,8 @@
 </div>
 {% set tabs = [('traffic', _('Traffic history'), ''), ('log', _('Log'), base ~ '/api/mappings/' ~ mid ~ '/log?in=history')]
      + ([('traces', _('Trace files'), base ~ '/api/mappings/' ~ mid ~ '/traces?in=history')] if traces else []) %}
-<div class="tabs" role="tablist" aria-label="{{ _('What to show of the mapping') }}" data-mh-tabs>
+<div class="tabs" role="tablist" aria-label="{{ _('What to show of the mapping') }}" data-mh-tabs
+     data-failed="{{ _('This tab could not be loaded. Choose it again to try once more.') }}">
   {% for key, label, src in tabs %}
   <button type="button" role="tab" class="tab" id="mh-tab-{{ key }}" aria-controls="mh-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-mh-tab="{{ key }}">{{ label }}</button>
   {% endfor %}
