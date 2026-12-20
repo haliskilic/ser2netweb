@@ -346,15 +346,7 @@ class BootEnv:
     def type_problem(self, mid: str, item: dict[str, Any]) -> str:
         """Why the profile `item` can't run on the mapping's board ("" when it can): a
         profile of the other type (a custom one on a U-Boot board)."""
-        kind = self.board_kind(mid)
-        have = item.get("type") or "uboot"
-        if kind == "none" or have == kind:
-            return ""
-        profiles = {"uboot": _("a U-Boot profile"),
-                    "custom": _("a profile for another bootloader")}
-        boards = {"uboot": "U-Boot", "custom": _("another bootloader")}
-        return _("this is {0}, and the bootloader of this mapping is {1}: use a profile of "
-                 "its type").format(profiles.get(have, have), boards.get(kind, kind))
+        return sect.type_problem(self.board_kind(mid), item)
 
     # ---------------- a board's RAM environment changed and not stored (dirty)
     # A mark belongs to a board on a mapping: it keeps the board's identity (serial#,

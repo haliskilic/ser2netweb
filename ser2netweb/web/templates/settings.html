@@ -1134,7 +1134,7 @@
   <div class="panel-head"><h2>{{ _("Mappings export / import") }}</h2></div>
   {{ feedback('import') }}
   <p><a class="btn" href="{{ base }}/settings/config/export">{{ _("⤓ Export mappings (JSON)") }}</a></p>
-  <p class="muted mb-sm">{{ _("The export holds each mapping’s MQTT broker password in plain text: keep the file as safe as a password.") }}</p>
+  <p class="muted mb-sm">{{ _("The export holds each mapping’s MQTT broker password in plain text: keep the file as safe as a password.") }} {{ _("It also holds each mapping’s bootloader settings and default environment, with the profiles those use, never the bootloader’s secret fields; only an admin’s import takes them.") }}</p>
   {% if import_preview %}
   {% set p = import_preview %}
   <h3>{{ _("Import preview") }} <span class="muted">— {{ ngettext("%(num)s mapping from a %(source)s, mode: %(mode)s", "%(num)s mappings from a %(source)s, mode: %(mode)s", p.count, source=p.source, mode=_("merge") if p.mode == 'merge' else _("replace")) }}</span></h3>
@@ -1154,6 +1154,9 @@
             {%- if a.tls %} <span class="tag">TLS</span>{% endif %}
             {%- if a.read_only %} <span class="tag" title="{{ _('read-only') }}">RO</span>{% endif %}
             {%- if a.clients is not none %} <span class="tag{% if a.open %} tag-warn{% endif %}">{% if a.clients %}{{ ngettext("%(num)s allowed address", "%(num)s allowed addresses", a.clients) }}{% else %}{{ _("any client") }}{% endif %}</span>{% endif %}
+            {#- its bootloader after the import (3.9.0; none: nothing shown, as in the mappings table) #}
+            {%- set b = r.bootloader %}
+            {%- if b and (b.type != 'none' or b.profile) %} <span class="tag" title="{{ _('Bootloader') }}{% if b.from == 'file' %} — {{ _('from the file') }}{% elif b.from == 'left' %} — {{ _('the file’s is left out') }}{% endif %}">{% if b.type == 'uboot' %}U-Boot{% elif b.type == 'custom' %}{{ _("other") }}{% else %}{{ _("Bootloader") }}: {{ _("none") }}{% endif %}{% if b.profile %} · {{ b.profile }}{% endif %}</span>{% endif %}
           {%- endif %}
         </td>
         <td data-label="{{ _('Change') }}">

@@ -45,6 +45,7 @@ from ...config import (
     pools_from_text, pools_text, proxy_entry_problem, public_url_problem, split_proxy_entries,
     tls_file_message,
 )
+from ...bootenv import transfer
 from ...engine import tls
 from ...engine.cluster import KEY_OVERLAP_S, key_bytes
 from ...explain import explain
@@ -1679,14 +1680,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := require_role(request, "operator"):
             return deny
         mappings, buses = state.config.mappings, state.config.can_buses
+        # 3.9.0: their bootloaders (boards without their secrets, default environments and
+        # the profiles those name: bootenv/transfer.py), only when one has any
+        boot = transfer.export_part(state.config.bootenv, [m.id for m in mappings])
         # non-ASCII text as it is (mapping and point names, topics), like config.json; the
         # CAN buses only when there are any (an import of an older version wants mappings)
         data = {"version": 1, "mappings": [m.to_dict() for m in mappings],
-                **({"can_buses": [b.to_dict() for b in buses]} if buses else {})}
+                **({"can_buses": [b.to_dict() for b in buses]} if buses else {}),
+                **({"bootenv": boot} if boot else {})}
         secrets_in = sum(1 for m in mappings if m.mqtt.password or m.mqtt.client_key_password
                          or m.network.tls_key_password)
+        with_boot = len({*(boot or {}).get("boards", {}), *(boot or {}).get("mappings", {})})
         ctx.audit(request, "config_export", f"{len(mappings)} mappings"
                   + (f", {len(buses)} CAN buses" if buses else "")
+                  + (f", {with_boot} with a bootloader (without its secrets)"
+                     if with_boot else "")
                   + (f", {secrets_in} with a stored password (MQTT, MQTT or TLS key)"
                      if secrets_in else ""))
         return Response(
@@ -1732,7 +1740,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                    else str(upload or "").encode())
             # parsing is bounded, but a big file still takes a moment: not on the event loop
             plan = await asyncio.to_thread(importer.parse_for_preview, raw,
-                                           getattr(upload, "filename", "") or "")
+                                           getattr(upload, "filename", "") or "",
+                                           state.data_dir)
         except ConfigError as e:
             error = _("Import failed: {0}").format(e)
             if legacy:   # answered as before
@@ -1740,6 +1749,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _failed(request, "import", error)
         if not has_role(current_user(request), "admin"):  # (as creating a CAN bus)
             importer.without_can_buses(plan)
+            # (as a mapping's bootloader settings: an admin's)
+            importer.without_bootloader(plan)
         mode = form.get("mode", "merge")
         if not legacy:
             if mode not in importer.MODES:
@@ -1816,6 +1827,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 count["add"], count["update"], count["same"])
         if edit.live:  # (its mappings and CAN buses: live.py)
             ok += " " + _("The import is live: save it as default to keep it after a restart.")
+        boot = sum(1 for r in rows if (r.get("bootloader") or {}).get("from") == "file")
+        if boot:  # (no live setting: written at once)
+            ok += " " + ngettext("The bootloader settings of {0} mapping were saved at once.",
+                                 "The bootloader settings of {0} mappings were saved at once.",
+                                 boot).format(boot)
         if edit.saved:  # (port pools it brings)
             ok += " " + (_("The previous configuration was kept as a backup.")
                          if edit.backed_up else
@@ -2488,7 +2504,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         name = form.get("name", "")
         try:
             raw = await asyncio.to_thread(state.store.read_backup, name)
-            plan = await asyncio.to_thread(importer.parse_for_preview, raw.encode("utf-8"), name)
+            plan = await asyncio.to_thread(importer.parse_for_preview, raw.encode("utf-8"), name,
+                                           state.data_dir)
         except (ConfigError, OSError) as e:
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         plan.source = _("configuration backup ({0} UTC)").format(backup_time(name))

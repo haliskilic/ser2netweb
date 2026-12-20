@@ -59,7 +59,7 @@ API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
                 "history-fleet", "console-sequences", "change-history", "content-alerts",
-                "bootloader-env", "bootloader-board")
+                "bootloader-env", "bootloader-board", "import-bootloader")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env", "bootloader-board")
 
@@ -692,15 +692,20 @@ def build_api_routes(state: AppState) -> list[Route]:
         raw = await request.body()  # over the route's size limit: 413
         try:
             # parsing is bounded, but a big file takes a moment: not on the event loop
-            plan = await asyncio.to_thread(importer.parse_mappings_file, raw, "")
+            plan = await asyncio.to_thread(importer.parse_mappings_file, raw, "",
+                                           state.data_dir)
         except ConfigError as e:
             return JSONResponse({"error": "invalid_import", "detail": str(e)}, status_code=400)
         if _token_role(request, state) != "admin":  # (as creating a CAN bus)
             importer.without_can_buses(plan)
+            importer.without_bootloader(plan)  # (as a mapping's bootloader settings)
         answer = {"mode": mode, "dry_run": _BOOLEANS[dry], "source": plan.source,
                   "count": len(plan.mappings), "warnings": plan.warnings}
         if plan.can_buses is not None:
             answer["can_buses"] = len(plan.can_buses)
+        if plan.bootloader is not None:
+            answer["bootloaders"] = plan.bootloader.count()
+            answer["bootloaders_left_out"] = plan.bootloader_left_out
         if plan.pools:  # a classic ser2net file's rotators (added unless the name exists)
             answer["pools"] = [dataclasses.asdict(p) for p in plan.pools]
         if _BOOLEANS[dry]:
@@ -1353,6 +1358,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "count": {"type": "integer", "description": "mappings in the body"},
             "can_buses": {"type": "integer", "description": "CAN buses in the body (only "
                           "when it has can_buses; an admin token's import only)"},
+            "bootloaders": {"type": "integer", "description": "(1.12.0) mappings of the body "
+                            "with a bootloader — a board or a default environment in its "
+                            "`bootenv` (only when it has any)"},
+            "bootloaders_left_out": {"type": "boolean", "description": "(1.12.0) the body's "
+                                     "bootloaders are left out: only an admin token imports "
+                                     "them (then a warning says so)"},
             "warnings": {"type": "array", "items": {"type": "string"}},
             "pools": {"type": "array", "items": {"$ref": "#/components/schemas/PortPool"},
                       "description": "the port pools a classic ser2net file's rotators "
@@ -1362,7 +1373,25 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                 "name": {"type": "string"}, "kind": {"type": "string"},
                 "action": {"type": "string", "enum": ["add", "update", "same", "remove"]},
                 "target": {"type": "string", "description": "the mapping it updates"},
-                "can": {"type": "boolean", "description": "the row is a CAN bus's"}}}},
+                "can": {"type": "boolean", "description": "the row is a CAN bus's"},
+                "bootloader": {"type": "object", "description": (
+                    "(1.12.0) a mapping of the body: its bootloader after the import (not "
+                    "in a removed mapping's or a CAN bus's row)"), "properties": {
+                    "type": {"type": "string", "enum": ["none", "uboot", "custom"]},
+                    "profile": {"type": "string",
+                                "description": "its default environment's profile, \"\" "
+                                               "for none"},
+                    "from": {"type": "string", "enum": ["file", "kept", "left", "none"],
+                             "description": "file: the body's (board and default "
+                                            "environment); kept: the one stored for the "
+                                            "mapping stays (the body has none for it); "
+                                            "left: the body's is left out (not an admin "
+                                            "token); none: a new mapping, without one"},
+                    "secrets_missing": {"type": "array", "items": {"type": "string"},
+                                        "description": "the board's secret fields "
+                                                       "(credentials) the body's had set "
+                                                       "and that stay empty: secrets are "
+                                                       "never imported"}}}}}},
             "summary": {"type": "object", "additionalProperties": {"type": "integer"}},
             "valid": {"type": "boolean", "description": "the result can be saved"},
             "problem": {"type": "string", "nullable": True,
@@ -1556,7 +1585,11 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "board settings, GET / PUT /mappings/{id}/"
                                             "bootloader, GET /bootenv/rows, `bootloader` "
                                             "in /bootenv/mappings and /bootenv/defaults, "
-                                            "`legacy_board` in a profile).")},
+                                            "`legacy_board` in a profile, "
+                                            "`import-bootloader` (1.12.0): POST /import "
+                                            "takes the mappings' bootloaders of the body "
+                                            "(`bootenv`) with an admin token, rows' "
+                                            "`bootloader`).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {
@@ -1593,7 +1626,14 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                             "settings the body doesn't have. The body's can_buses (an export "
                             "or a config.json that has CAN buses) are imported with an admin "
                             "token only, else left out with a warning; a body without them "
-                            "leaves the CAN buses as they are.",
+                            "leaves the CAN buses as they are. (1.12.0) So are the mappings' "
+                            "bootloaders of the body (its `bootenv`: an export's or a "
+                            "config.json's): a mapping it has a board or a default "
+                            "environment for gets them, by the id the import gives it, with "
+                            "the secret fields stored for that id (never the body's); the "
+                            "profiles those name are added unless one of that name is there "
+                            "(it is kept); each row's `bootloader` and `notes` say what "
+                            "happens.",
                 body={"required": True, "content": {
                     "application/json": {"schema": {"type": "object"}},
                     "text/plain": {"schema": {"type": "string"}}}},
