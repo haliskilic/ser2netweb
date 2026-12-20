@@ -113,11 +113,15 @@ class Snapshots:
             self._latest.pop(mid, None)   # type: ignore[union-attr]
 
     def index(self) -> None:
-        """Build the index of each mapping's newest snapshot (at the start)."""
+        """Build the index of each mapping's newest snapshot (at the start; a reader sees
+        the old index or the whole new one)."""
         with self._lock:
-            self._latest = {}
+            latest = {}
             for mid in self._mappings():
-                self._index_one(mid)
+                files = self._files(mid)
+                if files:
+                    latest[mid] = files[-1]
+            self._latest = latest
 
     def latest_of(self, mid: str) -> Optional[tuple[str, str]]:
         """(id, path) of the mapping's newest snapshot, from the index (built now when it
