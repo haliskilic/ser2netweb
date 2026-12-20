@@ -1864,9 +1864,10 @@ restart runs):
   keeping and releasing are audited (`config_version_keep`, `config_version_release`; the
   REST API's with `api_` in front). A `kept.json` that can't be read (edited by hand and
   broken, its permissions) is never taken for "nothing kept": until it is fixed or removed,
-  no backup is pruned or deleted, keeping, releasing and *Remove it from the backups* are
-  refused, `all.log` has a WARNING and the Change history page and Settings → *Configuration
-  backups* tell admins.
+  no backup is pruned or deleted — `backups/` grows with every change until then —,
+  keeping, releasing and *Remove it from the backups* are refused, `all.log` has a WARNING
+  and the Change history page and Settings → *Configuration backups* tell admins (the REST
+  API: `"kept_unreadable": true` in `GET /config/versions`).
   A release before 3.9.0 ignores the marks: it prunes and deletes a kept version as any
   other (*Going back to an older version* in [Configuration & state
   files](#configuration--state-files)).
@@ -3132,7 +3133,9 @@ note; `DELETE` the same stops keeping it. Both answer `{"version", "kept", "chan
 "kept_count", "kept_max"}` (`changed`: `false` when it was kept with that note already, or
 was not kept); `400` for a note that is not one line of text of at most 200 characters,
 `404` for an id that is no backup (`live`, `default` included), `409` `kept_limit` when 10
-are kept already, `409` `kept_unreadable` while `backups/kept.json` can't be read.
+are kept already, `409` `kept_unreadable` while `backups/kept.json` can't be read (then
+`GET /config/versions` answers `"kept_unreadable": true` and shows no `kept`; nothing is
+pruned, so the backups grow until the file is fixed or removed).
 A mapping's bootloader (API 1.12.0, feature `change-history-bootloader`): for operator and
 admin tokens a mapping's board settings and default environment are its fields in
 `/config/diff` (paths `bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,

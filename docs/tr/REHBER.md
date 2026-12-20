@@ -1928,10 +1928,11 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
   `config_version_release`; REST API'ninkiler başında `api_` ile). Okunamayan bir
   `kept.json` (elle düzenlenip bozulmuş, izinleri yüzünden) asla "hiçbiri korunmuyor"
-  sayılmaz: düzeltilene ya da kaldırılana kadar hiçbir yedek budanmaz ya da silinmez;
-  korumak, korumayı kaldırmak ve *Yedeklerden çıkar* reddedilir, `all.log`'a bir WARNING
-  yazılır, Değişiklik geçmişi sayfası ve Ayarlar → *Yapılandırma yedekleri* adminlere
-  bildirir. 3.9.0'dan önceki bir
+  sayılmaz: düzeltilene ya da kaldırılana kadar hiçbir yedek budanmaz ya da silinmez —
+  `backups/` o zamana kadar her değişiklikle büyür —; korumak, korumayı kaldırmak ve
+  *Yedeklerden çıkar* reddedilir, `all.log`'a bir WARNING yazılır, Değişiklik geçmişi
+  sayfası ve Ayarlar → *Yapılandırma yedekleri* adminlere bildirir (REST API:
+  `GET /config/versions` içinde `"kept_unreadable": true`). 3.9.0'dan önceki bir
   sürüm işaretleri yok sayar: korunan bir sürümü de diğerleri gibi budar ve siler
   ([Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
   dönmek*).
@@ -3236,7 +3237,9 @@ token'ı, diğerlerine `403`) bir sürümü korur, korunan birinin notunu deği�
 "kept_max"}` döner (`changed`: o notla zaten korunuyorsa ya da korunmuyorsa `false`); tek
 satırlık, en fazla 200 karakterlik bir metin olmayan not için `400`, yedek olmayan bir
 kimlik için (`live` ve `default` da) `404`, zaten 10 sürüm korunuyorsa `409` `kept_limit`,
-`backups/kept.json` okunamadığı sürece `409` `kept_unreadable`.
+`backups/kept.json` okunamadığı sürece `409` `kept_unreadable` (o zaman
+`GET /config/versions` `"kept_unreadable": true` döner ve hiçbir `kept` göstermez; hiçbir
+şey budanmadığı için yedekler, dosya düzeltilene ya da kaldırılana kadar büyür).
 Bir eşlemenin önyükleyicisi (API 1.12.0, `change-history-bootloader` özelliği): operatör ve
 admin token'ları için bir eşlemenin kart ayarları ve varsayılan ortamı `/config/diff`'te onun
 alanlarıdır (`bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,

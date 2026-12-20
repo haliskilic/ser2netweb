@@ -32,7 +32,7 @@ import asyncio
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-from .config import ROLE_RANK
+from .config import ROLE_RANK, epoch_or_none
 
 if TYPE_CHECKING:
     from .state import AppState
@@ -47,10 +47,10 @@ def view(entry: Optional[dict[str, Any]], role: str) -> Optional[dict[str, Any]]
         return None
     out: dict[str, Any] = {"note": str(entry.get("note") or "")}
     if ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"]:
-        when = entry.get("time")
+        when = epoch_or_none(entry.get("time"))
         out["by"] = str(entry.get("by") or "")
         out["time"] = (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
-                       if isinstance(when, (int, float)) and when > 0 else None)
+                       if when is not None else None)
     return out
 
 
@@ -59,12 +59,14 @@ def _detail(name: str, note: str = "") -> str:
 
 
 async def keep(state: AppState, name: str, note: str, *, ip: str, user: str,
-               api: bool = False) -> tuple[dict[str, Any], bool]:
-    """Keep backup `name` with `note` (ConfigStore.keep), under the configuration's lock (no
-    save prunes meanwhile); audited when it changed something. Returns (its entry, whether
-    it changed); raises what ConfigStore.keep raises."""
+               api: bool = False, edit: bool = False) -> tuple[dict[str, Any], bool]:
+    """Keep backup `name` with `note` (ConfigStore.keep; `edit`: only a kept one's note),
+    under the configuration's lock (no save prunes meanwhile); audited when it changed
+    something. Returns (its entry, whether it changed); raises what ConfigStore.keep
+    raises."""
     async with state.config_lock:
-        entry, changed = await asyncio.to_thread(state.store.keep, name, note, user)
+        entry, changed = await asyncio.to_thread(
+            lambda: state.store.keep(name, note, user, edit=edit))
     if changed:
         state.audit(ip, ("api_" if api else "") + KEEP_ACTION,
                     _detail(name, str(entry.get("note") or "")), user=user)
