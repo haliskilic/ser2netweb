@@ -24,11 +24,13 @@ ser2netweb/changes.py, web/routes/changes.py).
     admin's would (same, left); a save that fails changes and audits nothing; the page
     says each before and after; only the autoboot stop key is no secret;
   * a version written before 3.8.0 is read with the boards its upgrade makes
-    (config.migrate_boards; whose bootloader had been used, as the upgrade's own start-up
-    save says - changes.upgrade_links: its own after a downgrade and another upgrade -,
-    the data folder only without one; also in the summaries' own process, never kept
-    from a read that failed): no phantom board additions, also once the traces are gone,
-    and a restore from it brings them;
+    (config.migrate_boards; whose bootloader had been used: what its F - the first
+    version after it of 3.8.0 or later, its own after a downgrade and another upgrade -
+    gives the built-in U-Boot board when F is the start-up save, and the traces dated
+    before F; the data folder as 3.8.0 reads it without any F: changes.upgrade_links;
+    also in the summaries' own process, never kept from a read that failed): no phantom
+    board additions, also once the traces are gone; the first change after an upgrade
+    that saved nothing shows; a restore from it brings them;
   * the REST API: feature change-history-bootloader, openapi.json's fields.
 No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
 
@@ -43,6 +45,7 @@ import shutil
 import sys
 import tempfile
 import time
+from typing import Optional
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
@@ -767,12 +770,22 @@ def _write(folder: str, name: str, doc: dict) -> str:
 RFC = "aaaa00000003"
 
 
+START_UP = {"user": "", "via": "system", "ip": "", "what": "start-up", "time": 0}
+
+
+def _notes(folder: str, starts: list[str]) -> None:
+    """authors.json noting these backups as start-up saves (runtime.prepare_config's)."""
+    _write(folder, "authors.json", {n: START_UP for n in starts})
+
+
 def test_upgrade_links() -> None:
-    """A version written before 3.8.0 is read against its own upgrade's start-up save:
-    the first backup after it written by 3.8.0 or later (after a downgrade and another
-    upgrade: that one's); what can't be read now is never kept."""
+    """A version written before 3.8.0 is read against its F, the first backup after it
+    written by 3.8.0 or later (after a downgrade and another upgrade: that one's): what F
+    gives the built-in U-Boot board when F is the upgrade's start-up save, and what was
+    used before F; what can't be read now is never kept."""
     orig = _fixture()
-    folder = tempfile.mkdtemp(prefix="s2n_chlink_")
+    root = tempfile.mkdtemp(prefix="s2n_chlink_")
+    folder = os.path.join(root, "backups")   # (in the data folder, as ConfigStore's)
     try:
         files = [("config-20261201T100000Z.json", orig),
                  ("config-20261202T100000Z.json", dict(orig, admin_ui={"node_name": "x"})),
@@ -784,19 +797,25 @@ def test_upgrade_links() -> None:
             _write(folder, name, doc)
         names = [n for n, _d in reversed(files)]
         v0, v1, u1, v2, u2, _w = (n for n, _d in files)
+        _notes(folder, [u1, u2])
         links = changes.upgrade_links(folder, names)
-        assert links == {v2: u2, v1: u1, v0: u1}, links
+        assert links == {v2: {"name": u2, "start": True}, v1: {"name": u1, "start": True},
+                         v0: {"name": u1, "start": True}}, links
         assert changes._read_uboot(os.path.join(folder, u1)) == {TELNET}
         assert changes._read_uboot(os.path.join(folder, u2)) == {TELNET, RFC}
 
-        def read(name: str) -> dict:
-            used = changes._used_by_upgrade(folder, links.get(name))
+        def read(name: str, links_: Optional[dict] = None) -> dict:
+            used = changes._used_by_upgrade(folder, (links_ or links).get(name))
             with open(os.path.join(folder, name), encoding="utf-8") as fh:
                 return changes.normalized(json.load(fh), used=used)
         assert changes.diff(read(v0), read(u1)).same and changes.diff(read(v2), read(u2)).same
         assert changes.diff(read(v1), read(u1)).mappings == []   # (its node name differs)
-        got, status = changes._read_file(os.path.join(folder, v0), links)   # (the pass's)
+        got, status = changes._read_file(os.path.join(folder, v0),
+                                         {v0: sorted(changes._used_by_upgrade(
+                                             folder, links[v0]) or [])})   # (the pass's)
         assert status == changes._OK and changes.diff(got, read(u1)).same
+        assert changes._read_file(os.path.join(folder, v0), {})[1] == changes._AGAIN, \
+            "one the server could not tell: tried again"
         kept = changes.FACTS_KEPT
         changes.FACTS_KEPT = 1
         changes._FACTS.clear()
@@ -807,8 +826,32 @@ def test_upgrade_links() -> None:
             changes.FACTS_KEPT = kept
         d = changes.diff(read(u1), read(v2))   # (RFC's bootloader used under 3.7.2 again)
         assert changes.Summary.of(d).bootloader_only == [RFC], d.to_json()
-        print("upgrade links: each version before 3.8.0 against its own upgrade's save (a "
-              "downgrade and another upgrade too); no phantom on either side  OK")
+        print("upgrade links: each version before 3.8.0 against its own upgrade's start-up "
+              "save (a downgrade and another upgrade too); no phantom on either side  OK")
+
+        # no start-up save (the upgrade had nothing to save, or it was deleted): F is a
+        # change after the upgrade - what it gives the built-in U-Boot board is no answer,
+        # the traces from before it are
+        _notes(folder, [u2])
+        links2 = changes.upgrade_links(folder, names)
+        assert links2[v1] == {"name": u1, "start": False}
+        assert changes.diff(read(v1, links2), read(u1, links2)).to_json()["mappings"][0][
+            "id"] == TELNET, "an admin's built-in U-Boot board shows as the change it is"
+        snaps = os.path.join(root, "bootenv", TELNET)
+        _write(snaps, "1765400000000-0123456789ab.json", {"id": "0123456789ab"})
+        assert changes._used_by_upgrade(folder, links2[v1]) == {TELNET}, \
+            "a trace from before F"
+        assert changes.diff(read(v0, links2), read(u1, links2)).same
+        shutil.rmtree(os.path.join(root, "bootenv"))
+        print("upgrade links: without the start-up save, the traces from before F decide; "
+              "a change F makes is shown  OK")
+
+        # an option the save's writer didn't have: read as a load reads it (built-in)
+        doc = _upgraded(orig, {TELNET})
+        del doc["bootenv"]["boards"][TELNET]["options"]["timeout_s"]
+        path = _write(folder, "y.json", doc)
+        assert changes._read_uboot(path) == {TELNET}
+        print("upgrade links: a save without an option its writer lacked still counts  OK")
 
         # written_by past the first bytes (a file edited by hand); what can't be read
         big = _write(folder, "x.json", {"version": 1, "admin_ui": {"pad": "x" * 5000},
@@ -819,7 +862,9 @@ def test_upgrade_links() -> None:
                 fh.write(content)
             assert changes._read_writer(big) is out and (
                 changes._read_uboot(big) == frozenset() if content.startswith('{"')
-                else changes._read_uboot(big) is None), content
+                else changes._read_uboot(big) is None) and \
+                changes._read_authors(big) == ({"a": 1} if content.startswith('{"') else {}), \
+                content
         try:
             changes._fact("writer", os.path.join(folder, "gone.json"), changes._read_writer)
         except changes._NotNow:
@@ -827,14 +872,16 @@ def test_upgrade_links() -> None:
         else:
             raise AssertionError("a file that is gone: not now")
         try:
-            changes._used_by_upgrade(folder, False)
-        except changes._NotNow:
-            pass
+            changes._used_by_upgrade(folder, {"unread": u1})
+        except changes._NotNow as e:
+            assert str(e) == u1
         else:
             raise AssertionError("a link that can't be told now")
         assert changes._used_by_upgrade(folder, None) is None
 
-        # u1 can't be read now: its versions can't be told now - and nothing of it is kept
+        # u1 can't be read now: the older versions can't be told now (it may be their F),
+        # u1 itself is not one of them - and nothing of it is kept
+        _notes(folder, [u1, u2])
         changes._FACTS.clear()
         real = changes._read_writer
 
@@ -844,30 +891,45 @@ def test_upgrade_links() -> None:
             return real(path)
         changes._read_writer = flaky
         try:
-            assert changes.upgrade_links(folder, names) == {v2: u2, u1: False, v1: False,
-                                                            v0: False}
+            assert changes.upgrade_links(folder, names) == {
+                v2: {"name": u2, "start": True}, v1: {"unread": u1}, v0: {"unread": u1}}
             assert changes._read_file(os.path.join(folder, v1), {v1: False}) == (
                 None, changes._AGAIN)
         finally:
             changes._read_writer = real
         assert changes.upgrade_links(folder, names) == links
-        print("upgrade links: written_by past the first bytes; what can't be read now is "
-              "told so (tried again), never kept  OK")
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        # authors.json can't be read now: the same, by its name
+        real_authors = changes._read_authors
+        changes._FACTS.clear()
 
-    # the pass's process: the links an object of names, else refused
+        def no_authors(path: str):
+            raise OSError("in use (test)")
+        changes._read_authors = no_authors
+        try:
+            assert changes.upgrade_links(folder, names)[v1] == {"unread": "authors.json"}
+        finally:
+            changes._read_authors = real_authors
+        assert changes.upgrade_links(folder, names) == links
+        os.remove(os.path.join(folder, "authors.json"))
+        assert changes.upgrade_links(folder, names)[v1] == {"name": u1, "start": False}
+        print("upgrade links: written_by past the first bytes; what can't be read now is "
+              "told so by its name (tried again), never kept  OK")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+    # the pass's process: what each version is read with, by its name; else refused
     import subprocess
     entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
              f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
     root = os.path.dirname(HERE)
-    for links_, code in (("x", 2), ({"a": 3}, 2), ({"a": True}, 2), (None, 0),
-                         ({"a": None, "b": False, "c": "config-20261203T100000Z.json"}, 0)):
+    for used_, code in (("x", 2), ({"a": 3}, 2), ({"a": True}, 2), ({"a": [1]}, 2),
+                        (None, 0), ({"a": None, "b": False, "c": [TELNET]}, 0)):
         done = subprocess.run(entry, input=json.dumps({"folder": HERE, "jobs": [],
-                                                       "links": links_}),
+                                                       "used": used_}),
                               capture_output=True, text=True, cwd=root, timeout=60)
-        assert done.returncode == code, (links_, done.returncode, done.stderr[-500:])
-    print("the summaries' process: the links an object of names, else refused  OK")
+        assert done.returncode == code, (used_, done.returncode, done.stderr[-500:])
+    print("the summaries' process: what each version is read with, by its name; else "
+          "refused  OK")
 
 
 def _upgrade_app(a: App, used_then: set, t0: float) -> tuple[str, str]:
@@ -882,7 +944,11 @@ def _upgrade_app(a: App, used_then: set, t0: float) -> tuple[str, str]:
     _write(a.state.store.backup_dir, v37, _fixture())
     migrate_boards(a.state.config, "3.7.2", data)
     h.at(t0 - 3600)
-    h.run(a, a.state.write_config())
+    token = changes.set_author("", changes.VIA_SYSTEM, "", "start-up")   # (as runtime's)
+    try:
+        h.run(a, a.state.write_config())
+    finally:
+        changes.reset_author(token)
     h.at(None)
     return v37, a.state.store.backup_names()[0]
 
@@ -975,6 +1041,7 @@ def test_downgrade_and_again() -> None:
         for name, doc in files:
             _write(folder, name, doc)
         v1, u1, v2, u2 = (n for n, _d in files)
+        _notes(folder, [u1, u2])
         changes._SUMMARIES.clear()
         vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
         assert not any("worked out in a thread" in line for line in a.lines)
@@ -987,6 +1054,86 @@ def test_downgrade_and_again() -> None:
             h.run(a, changes.compare(a.state, v2, u2)).same
         print("a downgrade and another upgrade: each 3.7 version against its own upgrade's "
               "save (no phantom at either)  OK")
+
+
+def test_first_change_after_the_upgrade() -> None:
+    """An install whose bootloaders were never used: the upgrade has nothing to save, so
+    the first backup of 3.8.0 or later is an admin giving RFC U-Boot with the built-in
+    settings. That is a change, not the upgrade's answer: it shows, and a restore of RFC
+    from the 3.7 version brings none."""
+    orig = _fixture()
+    orig["bootenv"] = {"profiles": orig["bootenv"].get("profiles", {})}   # (no defaults)
+    try:
+        with App(copy.deepcopy(orig)) as a:
+            assert migrate_boards(a.state.config, "3.7.2", a.state.data_dir) == {}
+            v37 = "config-20261201T120000Z.json"
+            _write(a.state.store.backup_dir, v37, orig)
+
+            async def set_board() -> None:
+                async with a.state.edit_config():
+                    a.state.config.bootenv.setdefault("boards", {})[RFC] = \
+                        boardmod.parse_board({"type": "uboot"})
+            h.at(time.time() - 60)
+            h.run(a, set_board())
+            h.at(None)
+            first = a.state.store.backup_names()[0]
+            d = h.run(a, changes.compare(a.state, v37, first))
+            assert [(m.id, [f.path for f in m.fields]) for m in d.mappings] == [
+                (RFC, ["bootloader.type"])], d.to_json()
+            changes._SUMMARIES.clear()
+            vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
+            assert vs[first].changes is not None and \
+                vs[first].changes.bootloader_only == [RFC], vs[first].changes
+            out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, RFC, role="admin"))
+            assert out.bootloader is not None and out.bootloader.status == "restored" and \
+                a.state.bootenv.board_kind(RFC) == "none", out.bootloader
+            print("an upgrade that saved nothing: the first change after it (built-in U-Boot) "
+                  "shows, and a restore from the 3.7 version undoes it  OK")
+    finally:
+        h.at(None)
+
+
+def test_start_up_save_deleted() -> None:
+    """The upgrade's start-up save U deleted by hand; a later save U' (an admin's: Telnet
+    console another prompt, RFC the built-in U-Boot) is F now: what it gives is no answer,
+    the traces from before it are (Telnet console's, then) - no phantom from U'."""
+    orig = _fixture()
+
+    def admin_edit(cfg: AppConfig) -> None:
+        cfg.bootenv["boards"][TELNET] = boardmod.parse_board(
+            {"type": "uboot", "options": {"prompt": "tel> "}})
+        cfg.bootenv["boards"][RFC] = boardmod.parse_board({"type": "uboot"})
+    edited = AppConfig.from_dict(copy.deepcopy(orig))
+    migrate_boards(edited, "3.7.2", "", used={TELNET})
+    admin_edit(edited)
+    root = tempfile.mkdtemp(prefix="s2n_chdel_")
+    folder = os.path.join(root, "backups")
+    try:
+        v37, u, u2 = ("config-20261201T100000Z.json", "config-20261202T100000Z.json",
+                      "config-20261203T100000Z.json")
+        _write(folder, v37, orig)
+        _write(folder, u, _upgraded(orig, {TELNET}))
+        _write(folder, u2, dict(edited.to_dict(), written_by="3.8.0"))
+        _notes(folder, [u])
+        _write(os.path.join(root, "bootenv", TELNET), "1765400000000-0123456789ab.json",
+               {"id": "0123456789ab"})
+
+        def read(name: str, names: list[str]) -> dict:
+            links = changes.upgrade_links(folder, names)
+            used = changes._used_by_upgrade(folder, links.get(name))
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                return changes.normalized(json.load(fh), used=used)
+        names = [u2, u, v37]
+        assert changes.diff(read(v37, names), read(u, names)).same
+        os.remove(os.path.join(folder, u))
+        names = [u2, v37]
+        d = changes.diff(read(v37, names), read(u2, names))
+        assert {m.id: sorted(f.path for f in m.fields) for m in d.mappings} == {
+            TELNET: ["bootloader.options.prompt"], RFC: ["bootloader.type"]}, d.to_json()
+        print("the start-up save deleted: the traces from before the next save decide; what "
+              "that save changed shows (no phantom)  OK")
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_upgrade_save_unreadable_or_gone() -> None:
@@ -1002,7 +1149,7 @@ def test_upgrade_save_unreadable_or_gone() -> None:
             _write(a.state.store.backup_dir, v36,
                    dict(_fixture(), admin_ui={"node_name": "older"}))
             _write(os.path.join(a.state.data_dir, "bootenv", RFC),
-                   "1765400000000-0123456789ab.json", {"id": "0123456789ab"})
+                   f"{int(time.time() * 1000)}-0123456789ab.json", {"id": "0123456789ab"})
             changes._FACTS.clear()
             changes._PARSED.clear()
             real = changes._read_uboot
@@ -1017,16 +1164,56 @@ def test_upgrade_save_unreadable_or_gone() -> None:
                     try:
                         h.run(a, call)
                     except changes.UnreadableVersion as e:
-                        assert "can’t be read now (" in str(e) and "try again" in str(e), e
+                        assert str(e) == f"{upgrade} can’t be read now, and it may tell how " \
+                            "the upgrade to 3.8 set up the bootloaders of this version: try " \
+                            "again", e
                     else:
                         raise AssertionError("read with what it rests on unread")
                 path = os.path.join(a.state.store.backup_dir, v37)
                 links = changes.upgrade_links(a.state.store.backup_dir,
                                               a.state.store.backup_names())
-                assert changes._read_file(path, links) == (None, changes._AGAIN)
+                try:   # (what _summaries hands the pass for it: false, can't be told now)
+                    changes._used_by_upgrade(a.state.store.backup_dir, links[v37])
+                except changes._NotNow as e:
+                    assert str(e) == upgrade, e
+                else:
+                    raise AssertionError("told with what it rests on unread")
+                assert changes._read_file(path, {v37: False}) == (None, changes._AGAIN)
             finally:
                 changes._read_uboot = real
             assert not changes._PARSED and h.run(a, changes.compare(a.state, v37, upgrade)).same
+            # the save itself can't be read: its own error for it, "can't be read now" for
+            # the older ones it may be the F of
+            changes._FACTS.clear()
+            changes._PARSED.clear()
+            real_writer, real_backup = changes._read_writer, a.state.store.read_backup
+
+            def no_writer(path: str):
+                if path.endswith(upgrade):
+                    raise OSError("in use (test)")
+                return real_writer(path)
+
+            def no_backup(name: str):
+                if name == upgrade:
+                    raise PermissionError("denied (test)")
+                return real_backup(name)
+            changes._read_writer, a.state.store.read_backup = no_writer, no_backup
+            try:
+                for name, text in ((upgrade, "denied (test)"),
+                                   (v37, f"{upgrade} can’t be read now, and it may tell")):
+                    try:
+                        h.run(a, changes.load(a.state, name))
+                    except changes.UnreadableVersion as e:
+                        assert str(e).startswith(text), (name, e)
+                    else:
+                        raise AssertionError(name)
+                links = changes.upgrade_links(a.state.store.backup_dir,
+                                              a.state.store.backup_names())
+                assert upgrade not in links and links[v37] == {"unread": upgrade}, links
+            finally:
+                changes._read_writer, a.state.store.read_backup = real_writer, real_backup
+            print("a backup that can't be read itself: its own error; the older ones it may "
+                  "be the F of: can't be told now  OK")
             print("the upgrade's save unreadable now: the 3.7 version not told now (try "
                   "again), nothing kept; read again once it can be  OK")
 
@@ -1168,6 +1355,8 @@ def main() -> None:
     test_traces_gone_after_the_upgrade()
     test_used_after_the_upgrade()
     test_downgrade_and_again()
+    test_first_change_after_the_upgrade()
+    test_start_up_save_deleted()
     test_upgrade_save_unreadable_or_gone()
     test_version_before_3_8()
     test_openapi()

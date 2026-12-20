@@ -4376,7 +4376,7 @@
   "Its bootloader (board settings and default environment) is back as it was too; that is saved at once, as every bootloader change.": "Önyükleyicisi de (kart ayarları ve varsayılan ortam) o hâline döndü; her önyükleyici değişikliği gibi bu da hemen kaydedildi.",
   "Restored, its bootloader stays as it is: only admins restore it.": "Geri yüklenirse önyükleyicisi olduğu gibi kalır: onu yalnızca yöneticiler geri yükler.",
   "Its bootloader was left as it is: only admins restore it.": "Önyükleyicisi olduğu gibi bırakıldı: onu yalnızca yöneticiler geri yükler.",
-  "a version written after it by 3.8.0 or later, which tells how its upgrade set up the bootloaders, can’t be read now ({0}): try again": "ondan sonra 3.8.0 ya da daha yeni bir sürümün yazdığı ve yükseltmesinin önyükleyicileri nasıl ayarladığını gösteren sürüm şu an okunamıyor ({0}): yeniden deneyin",
+  "{0} can’t be read now, and it may tell how the upgrade to 3.8 set up the bootloaders of this version: try again": "{0} şu an okunamıyor; bu sürümün önyükleyicilerinin 3.8'e yükseltmede nasıl ayarlandığını o söylüyor olabilir: yeniden deneyin",
   "Restored, its default environment comes back as it was too, saved at once.": "Geri yüklenirse varsayılan ortamı da o hâline döner ve hemen kaydedilir.",
   "Its default environment is back as it was too, saved at once.": "Varsayılan ortamı da o hâline döndü ve hemen kaydedildi.",
   "Restored, its board settings come back as they were too, saved at once.": "Geri yüklenirse kart ayarları da o hâline döner ve hemen kaydedilir.",
