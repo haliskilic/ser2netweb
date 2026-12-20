@@ -1,11 +1,11 @@
 {% extends "_shell.html" %}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Mappings") }} — ser2netweb{% endblock %}
-{# the Monitor console (_console.html) opens only here, in #form-panel #}
+{# a mapping's console (_console.html, the row's Console button) opens only here, in #form-panel #}
 {% block head %}
   <link rel="stylesheet" href="{{ base }}/static/xterm.css?v={{ asset_version }}">
   <script src="{{ base }}/static/xterm.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/xterm-addon-fit.js?v={{ asset_version }}" defer></script>
-  {#- a mapping's History tab opens in #form-panel too (static/history.js) #}
+  {#- a mapping's History panel (its traffic history, log and trace files) opens in #form-panel too (static/history.js) #}
   <script src="{{ base }}/static/history.js?v={{ asset_version }}" defer></script>
   {#- the console's commands panel (_console_commands.html) #}
   <script src="{{ base }}/static/console-commands.js?v={{ asset_version }}" defer></script>

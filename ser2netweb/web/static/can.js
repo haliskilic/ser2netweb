@@ -614,7 +614,10 @@ var CAN = (function () {
 
   // ------------------------------------------------------------ the bus's page: tabs
   function initTabs(page) {
-    var tabs = Array.prototype.slice.call(page.querySelectorAll('[role="tab"]'));
+    // the bus's own tab list only: the History tab has one of its own inside its panel
+    // (Sessions / Events, history.js), which choosing a tab here must not touch
+    var list = page.querySelector("[data-bus-tabs]");
+    var tabs = list ? Array.prototype.slice.call(list.querySelectorAll('[role="tab"]')) : [];
     if (!tabs.length) return;
     function show(tab, focus) {
       tabs.forEach(function (x) {

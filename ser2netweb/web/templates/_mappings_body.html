@@ -23,9 +23,8 @@
   'mqtt_down': _('the mapping’s connection to its MQTT broker; it keeps trying (see the mapping’s log)'),
   'mqtt_off': _('MQTT publishing could not start (see the mapping’s log)'),
   'safe_values': _('the broker (or the Sparkplug primary host) was away for longer than these points’ safe_after_s: they were written to their safe value and keep it until a command changes it'),
-  'stop': _('Stop'), 'restart': _('Restart'), 'start': _('Start'), 'edit': _('Edit'), 'log': _('Log'),
-  'monitor': _('Monitor'), 'trace': _('Trace'), 'duplicate': _('Copy'), 'delete': _('Delete'),
-  'history': _('History'),
+  'stop': _('Stop'), 'restart': _('Restart'), 'start': _('Start'), 'edit': _('Edit'),
+  'console': _('Console'), 'history': _('History'), 'duplicate': _('Copy'), 'delete': _('Delete'),
   'live_changed': _('Live change'), 'live_added': _('Added live'), 'live_removed': _('Deleted live'),
   'live_changed_title': _('its live settings differ from the default (config.json): a restart of ser2netweb goes back to the default unless they are saved as default'),
   'live_added_title': _('it exists live only: a restart of ser2netweb deletes it unless it is saved as default'),
@@ -165,11 +164,12 @@
           </div>
           {% endif %}
           <div class="btn-group">
-            <button class="btn sm" id="{{ rid }}-log" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/log" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.log }}</button>
-            <button class="btn sm" id="{{ rid }}-monitor" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.monitor }}</button>
-            {#- the traffic history (#191): sessions and line events for everybody, the traffic for operators #}
+            {#- the console (the live view; operators type to the device where they may) #}
+            <button class="btn sm" id="{{ rid }}-console" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.console }}</button>
+            {#- History (3.8.0: the Log and Trace buttons are its tabs): the traffic history
+                (#191: sessions and line events for everybody, the traffic for operators), the
+                log, and the trace files for operators (_history_panel.html) #}
             <button class="btn sm" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/history" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.history }}</button>
-            {% if can_edit %}<button class="btn sm" id="{{ rid }}-trace" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/traces" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.trace }}</button>{% endif %}
             {% if can_edit %}
             <button class="btn sm" id="{{ rid }}-copy" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/duplicate" hx-swap="none" hx-disabled-elt="this">{{ t.duplicate }}</button>
             <button class="btn sm danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" hx-delete="{{ base }}/api/mappings/{{ m.id }}"

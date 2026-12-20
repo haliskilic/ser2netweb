@@ -1,10 +1,30 @@
-{#- A mapping's History tab in the dashboard's panel (#form-panel): routes/history.py
-    mapping_panel(); static/history.js (loaded by the dashboard) fills it in #}
+{#- A mapping's History panel in the dashboard (#form-panel; routes/history.py mapping_panel()),
+    the row's History button. Its tabs: the traffic history (_history.html, filled in by
+    static/history.js, which the dashboard loads), the log (every role) and the trace files
+    (operators: `traces`). The log and the trace files are loaded the first time their tab
+    is shown (history.js), from the calls the row's Log and Trace buttons made before 3.8.0
+    with ?in=history: they then refresh into their tab. "Open on a page of its own" is the
+    traffic history's: shown with its tab only. #}
 <div class="form-head">
   <h3 id="panel-title" tabindex="-1">{{ _("History — %(name)s", name=mapping_name|softbreak) }}</h3>
   <div class="actions">
-    <a class="btn sm" id="history-page-link" href="{{ base }}/history/{{ history.key }}">{{ _("Open on a page of its own") }}</a>
+    <a class="btn sm" id="history-page-link" href="{{ base }}/history/{{ history.key }}" data-mh-only="traffic">{{ _("Open on a page of its own") }}</a>
     <button type="button" class="btn sm" id="history-close" data-cancel>{{ _("Close") }}</button>
   </div>
 </div>
-{% include "_history.html" %}
+{% set tabs = [('traffic', _('Traffic history'), ''), ('log', _('Log'), base ~ '/api/mappings/' ~ mid ~ '/log?in=history')]
+     + ([('traces', _('Trace files'), base ~ '/api/mappings/' ~ mid ~ '/traces?in=history')] if traces else []) %}
+<div class="tabs" role="tablist" aria-label="{{ _('What to show of the mapping') }}" data-mh-tabs>
+  {% for key, label, src in tabs %}
+  <button type="button" role="tab" class="tab" id="mh-tab-{{ key }}" aria-controls="mh-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-mh-tab="{{ key }}">{{ label }}</button>
+  {% endfor %}
+</div>
+{% for key, label, src in tabs %}
+<div role="tabpanel" id="mh-{{ key }}" aria-labelledby="mh-tab-{{ key }}" data-mh-panel="{{ key }}"{% if src %} hx-get="{{ src }}" hx-trigger="mhLoad" hx-swap="innerHTML"{% endif %}{% if not loop.first %} hidden{% endif %}>
+  {%- if key == 'traffic' %}
+  {% include "_history.html" %}
+  {%- else %}
+  <p class="muted">{{ _("Loading…") }}</p>
+  {%- endif %}
+</div>
+{% endfor %}

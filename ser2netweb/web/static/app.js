@@ -124,12 +124,14 @@ document.addEventListener("htmx:afterRequest", function (e) {
 });
 
 // 1d) A panel that refreshes itself does not refresh in a background tab (it catches up
-//     as soon as the tab is shown again), and keeps what it shows while a pointer is
-//     pressed in it or text in it is selected: a click whose press and release straddled
-//     a refresh was lost, and so was the selection. The log panel also keeps its lines
-//     while it is scrolled down to older ones (the newest are at the top). A refresh an
-//     action asks for (refreshMappings) is shown all the same. A refresh not shown keeps
-//     the panel's old hash, so the next one brings the news.
+//     as soon as the tab is shown again) nor in a page's tab that is hidden (a mapping's
+//     History panel: its Log tab; history.js refreshes it when it is shown), and keeps
+//     what it shows while a pointer is pressed in it or text in it is selected: a click
+//     whose press and release straddled a refresh was lost, and so was the selection. A
+//     log (a mapping's, a CAN bus's) also keeps its lines while it is scrolled down to
+//     older ones (the newest are at the top). A refresh an action asks for
+//     (refreshMappings) is shown all the same. A refresh not shown keeps the panel's old
+//     hash, so the next one brings the news.
 //     (For 15 seconds at most: a selection left behind, or a release the page never saw,
 //     must not keep a panel out of date.)
 var pressed = null, heldAt = 0;
@@ -145,7 +147,9 @@ function busyIn(el) {
             el.contains(sel.getRangeAt(0).commonAncestorContainer));
 }
 document.addEventListener("htmx:beforeRequest", function (e) {
-  if (document.hidden && polls(e.detail.elt)) e.preventDefault();
+  var el = e.detail.elt;
+  if (polls(el) && (document.hidden || (el.closest && el.closest('[role="tabpanel"][hidden]'))))
+    e.preventDefault();
 });
 document.addEventListener("visibilitychange", function () {
   if (document.hidden || !window.htmx) return;
@@ -159,7 +163,7 @@ document.addEventListener("htmx:beforeSwap", function (e) {
   var d = e.detail, el = d.askedBy, panel = d.target, xhr = d.xhr;
   var asked = d.requestConfig && d.requestConfig.triggeringEvent;   // none: its own timer
   if (!xhr || xhr.status !== 200 || !panel || !polls(el) || asked) return;
-  var log = panel.id === "form-panel" ? panel.querySelector(".logbox") : null;
+  var log = panel.querySelector ? panel.querySelector(".logbox") : null;
   if (busyIn(panel) || (log && log.scrollTop > 0)) {
     d.shouldSwap = false;
     xhr.keptOld = true;
@@ -397,8 +401,8 @@ document.addEventListener("DOMContentLoaded", function () {
 // 3) Unsaved changes in the mapping form. The form is "dirty" once a field was changed
 //    (an input / change event, nothing else: a form nobody touched never asks) or when it
 //    came back from a failed save (data-dirty="1": the values shown are not saved).
-//    Cancel and anything else that would replace the panel — a row's Edit / Log /
-//    Monitor / Trace, + Add mapping, a peer's Edit — ask before they throw the changes
+//    Cancel and anything else that would replace the panel — a row's Edit / Console /
+//    History, + Add mapping, a peer's Edit — ask before they throw the changes
 //    away; leaving or reloading the page gets the browser's own question.
 function dirtyForm() {
   var f = document.querySelector("#form-panel form.mform");
@@ -1131,7 +1135,7 @@ document.addEventListener("click", function (e) {
   else check();
 })();
 
-// 8) The form panel (#form-panel: a mapping's form, log, console or traces) sits above
+// 8) The form panel (#form-panel: a mapping's form, console or History) sits above
 //    the table. The buttons that open it scroll it into view (hx-swap "show:top"), then
 //    it takes the keyboard focus: its error banner when it has one; an operator's
 //    console when it is in view (what is typed there goes to the device); else its

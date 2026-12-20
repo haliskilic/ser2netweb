@@ -3,10 +3,11 @@
 Checks:
   * GET /api/v1/mappings/{id}/traces lists a mapping's trace files (name, size, time) and
     GET .../traces/{name} downloads one for an operator or admin token only (a viewer
-    token: 403, as a viewer gets no Trace panel), only a name of the mapping's own list,
+    token: 403, as a viewer gets no Trace files tab), only a name of the mapping's own list,
     the download audited as api_trace_download; DELETE .../traces/{name} and DELETE .../traces delete one or all
     (viewer token 403), audited as api_trace_delete; the OpenAPI document has them all;
-  * a timed capture, by the REST API and in the Trace panel: the mapping is traced to
+  * a timed capture, by the REST API and in the Trace files tab of a mapping's History
+    (as the panel of its own it was before 3.8.0, too): the mapping is traced to
     traces/<id>-capture.log without a restart of its runner, the end time is stored in
     config.json (options.trace_until), a mapping that is traced already is refused, and
     stopping it closes the file; viewers may not start one; all of it audited;
@@ -270,16 +271,27 @@ def test_capture_live():
         print("REST: a capture begins without a restart, is stored, replaced, stopped; a "
               "traced mapping is refused; viewer tokens 403; audited  OK")
 
-        # ---- the Trace panel ----
+        # ---- the Trace files tab of History (and the panel of its own, as before) ----
         view_b = Browser(srv.base)
         view_b.login("view", PW)
         st, _, body = view_b.post(f"/api/mappings/{B}/capture", {"minutes": "15"}, htmx=True)
         assert st == 403 and "requires the operator role" in body, (st, body[:200])
         assert view_b.post(f"/api/mappings/{B}/capture", method="DELETE", htmx=True)[0] == 403
-        st, _, body = op.get("/api/status")
-        assert f'hx-get="/api/mappings/{B}/traces"' in body, "Trace is offered without files"
-        st, _, body = view_b.get("/api/status")
-        assert f"/api/mappings/{B}/traces" not in body, "not to viewers"
+        st, _, body = op.get(f"/api/mappings/{B}/history")
+        assert f'hx-get="/api/mappings/{B}/traces?in=history"' in body, \
+            "the Trace files tab is offered without files"
+        st, _, body = view_b.get(f"/api/mappings/{B}/history")
+        assert st == 200 and f"/api/mappings/{B}/traces" not in body, "not to viewers"
+        assert view_b.get(f"/api/mappings/{B}/traces?in=history")[0] == 403
+        # in the tab: a capture started and stopped there answers into the tab
+        st, _, page = op.post(f"/api/mappings/{B}/capture?in=history", {"minutes": "15"},
+                              htmx=True)
+        assert st == 200 and 'id="capture-stop"' in page and 'hx-target="#mh-traces"' in page
+        assert f'hx-delete="/api/mappings/{B}/capture?in=history"' in page, page[:800]
+        st, _, page = op.post(f"/api/mappings/{B}/capture?in=history", method="DELETE",
+                              htmx=True)
+        assert st == 200 and "Recording stopped." in page and 'id="panel-title"' not in page
+        assert stored(srv, B)["trace_until"] == 0
         st, _, page = op.get(f"/api/mappings/{B}/traces")
         assert st == 200 and 'id="capture-form"' in page and 'id="capture-stop"' not in page
         assert all(f'<option value="{n}">' in page for n in capture.CHOICES_MIN), page
@@ -297,10 +309,10 @@ def test_capture_live():
         st, _, page = op.post(f"/api/mappings/{B}/capture", method="DELETE", htmx=True)
         assert st == 200 and "Recording stopped." in page and 'id="capture-stop"' not in page
         assert stored(srv, B)["trace_until"] == 0
-        assert [(r[3][:17], r[4]) for r in audit(srv, "trace_capture_start")] == [
-            ("B2: 1 h, until 20", "op")], audit(srv, "trace_capture_start")
-        assert [(r[3], r[4]) for r in audit(srv, "trace_capture_stop")] == [("B2", "op")]
-        print("Trace panel: operators start (15 min / 1 h / 24 h) and stop a capture; "
+        assert [(r[3].split(", until ")[0], r[4]) for r in audit(srv, "trace_capture_start")] \
+            == [("B2: 15 min", "op"), ("B2: 1 h", "op")], audit(srv, "trace_capture_start")
+        assert [(r[3], r[4]) for r in audit(srv, "trace_capture_stop")] == [("B2", "op")] * 2
+        print("Trace files tab: operators start (15 min / 1 h / 24 h) and stop a capture; "
               "viewers 403; audited  OK")
 
 

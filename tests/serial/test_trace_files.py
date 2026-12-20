@@ -4,8 +4,8 @@ Checks:
   * operators delete one trace file or all of a mapping's from the trace panel (viewers
     403, CSRF header required, only names of the mapping's own list, audited as
     trace_delete); the file being written is closed by the trace writer, not left open
-    deleted, and tracing goes on; a mapping whose files are all gone still offers Trace
-    (a timed capture is started there);
+    deleted, and tracing goes on; a mapping whose files are all gone still offers the
+    Trace files tab in its History (a timed capture is started there);
   * Settings -> Retention (admin): trace files not written for N days are deleted at once
     and then every hour (0, the default, keeps them); a value out of range is refused;
     log and audit records and backups older than N days likewise (0, the default: their
@@ -130,13 +130,14 @@ def delete_traces():
         assert "Recording to" in page and f"{A}-a.log.1" in page
         print("delete the file being written: closed by the trace writer, tracing goes on  OK")
 
-        st, _, body = op.get("/api/status")
-        assert f'hx-get="/api/mappings/{B}/traces"' in body, "B has files: Trace offered"
+        st, _, body = op.get(f"/api/mappings/{B}/history")
+        assert f'hx-get="/api/mappings/{B}/traces?in=history"' in body, "B has files: tab"
         st, _, page = op.post(f"/api/mappings/{B}/traces", method="DELETE", htmx=True)
         assert st == 200 and "Deleted 2 trace files." in page and "No trace files yet." in page
         assert not [n for n in os.listdir(traces) if n.startswith(f"{B}-")], os.listdir(traces)
-        st, _, body = op.get("/api/status")
-        assert f'hx-get="/api/mappings/{B}/traces"' in body, "Trace stays: a capture starts there"
+        st, _, body = op.get(f"/api/mappings/{B}/history")
+        assert f'hx-get="/api/mappings/{B}/traces?in=history"' in body, \
+            "the Trace files tab stays: a capture starts there"
         st, _, page = op.post(f"/api/mappings/{B}/traces", method="DELETE", htmx=True)
         assert st == 200 and "No trace files to delete." in page
         assert op.post("/api/mappings/nosuchmapping/traces", method="DELETE", htmx=True)[0] == 404

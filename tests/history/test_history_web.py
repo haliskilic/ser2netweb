@@ -21,8 +21,10 @@ Checked:
     on request; the page's sessions;
   * downloads stream with a file name, are audited (history_export / api_history_export)
     and a raw archive verifies; verify answers the chain's state;
-  * the pages: a mapping's panel, the CAN bus page's History tab, /history/<key> for a
-    line that is gone; the dashboard's notice for admins once (then read);
+  * the pages: a mapping's panel (3.8.0: tabs - the traffic history, the log, the trace
+    files for operators), the CAN bus page's History tab, /history/<key> for a line that
+    is gone, with its link back to every line's history (/history, the top bar's "All
+    history"); the dashboard's notice for admins once (then read);
   * a search is one per user at a time (a newer one ends the older);
   * the metrics (ser2net_history_*), the notifications history_paused / history_gap /
     history_broken (off for a target whose event list does not name them);
@@ -33,6 +35,7 @@ Run: python3 tests/test_history_web.py
 import asyncio
 import json
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -396,8 +399,16 @@ def test_pages_and_notice(a, sessions):
     st, page, _ = ui(a, view, "GET", f"/api/mappings/{data.MAPPING_ID}/history")
     assert st == 200 and "data-history" in page and 'data-content="0"' in page, st
     assert 'name="q"' not in page, "a viewer gets no search in the traffic"
+    # the panel's tabs by role: the log for everybody, the trace files for operators
+    tabs = re.findall(r'data-mh-tab="(\w+)"', page)
+    assert tabs == ["traffic", "log"], tabs
+    assert f'hx-get="/api/mappings/{data.MAPPING_ID}/log?in=history"' in page
+    st, log, _ = ui(a, view, "GET", f"/api/mappings/{data.MAPPING_ID}/log?in=history")
+    assert st == 200 and 'hx-target="#mh-log"' in log and 'id="panel-title"' not in log
     st, page, _ = ui(a, sessions["op"], "GET", f"/api/mappings/{data.MAPPING_ID}/history")
     assert 'data-content="1"' in page and 'name="q"' in page and "data-h-delete" not in page
+    assert re.findall(r'data-mh-tab="(\w+)"', page) == ["traffic", "log", "traces"]
+    assert f'hx-get="/api/mappings/{data.MAPPING_ID}/traces?in=history"' in page
     st, page, _ = ui(a, admin, "GET", f"/api/mappings/{data.GATEWAY_ID}/history")
     assert 'data-modbus="always"' in page and "data-h-delete" in page
     assert 'data-history-slot="replay"' in page and "data-h-replay-range" in page
@@ -409,6 +420,9 @@ def test_pages_and_notice(a, sessions):
     assert "history.js" in page
     st, page, _ = ui(a, view, "GET", f"/history/{data.MAPPING_KEY}")
     assert st == 200 and "data-history" in page, st
+    assert '<a class="btn sm" id="history-all" href="/history">← All history</a>' in page
+    assert '<a href="/history" title="The traffic history of every line of every node">' \
+        'All history</a>' in page, "the top bar's link"
     st, page, _ = ui(a, view, "GET", "/history/m-nosuchline")
     assert st == 404, st
     st, page, _ = ui(a, admin, "GET", "/")

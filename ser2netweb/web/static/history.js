@@ -1,7 +1,8 @@
 // ser2netweb History tab (the traffic history, #191): a line's sessions, its events
 // (filtered, a page at a time, followed live), the header (size, coverage, hash chain,
 // recording) and the downloads. One script for every place the tab is (_history.html:
-// the dashboard's mapping panel, the CAN bus page's History tab, /history/<key>). It calls
+// the dashboard's mapping panel - whose tabs, with the log and the trace files, are
+// here too -, the CAN bus page's History tab, /history/<key>). It calls
 // /api/history/<key>/... (ser2netweb/web/routes/history.py: the session cookie and, for a
 // change, the X-CSRF-Token header); a line of another node, read through this one, its
 // data-api path (/api/history/nodes/<node>/<key>: routes/history_nodes.py). Vanilla JS, no
@@ -28,6 +29,22 @@
     return e;
   }
   function pad(n, w) { n = String(n); while (n.length < (w || 2)) n = "0" + n; return n; }
+  // the keyboard in a tab list (WAI-ARIA tabs, as on the CAN bus page): only the chosen tab
+  // takes the Tab key's focus; Left / Right go to the tab before / after it (round the
+  // ends), Home / End to the first / last, and show it
+  function arrowKeys(tabs, choose) {
+    tabs.forEach(function (tab, i) {
+      tab.addEventListener("keydown", function (e) {
+        var j = e.key === "ArrowRight" ? i + 1 : e.key === "ArrowLeft" ? i - 1 :
+                e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : -2;
+        if (j === -2) return;
+        e.preventDefault();
+        var next = tabs[(j + tabs.length) % tabs.length];
+        choose(next);
+        next.focus();
+      });
+    });
+  }
   // a row's cells get their column's heading as data-label (the cards a narrow window
   // shows the table as: app.css table.stackable), all but the first, which heads the card
   function headings(body) {
@@ -176,9 +193,11 @@
   // ------------------------------------------------------------ the controls
   History.prototype.bind = function () {
     var self = this;
-    Array.prototype.forEach.call(this.root.querySelectorAll("[data-h-tab]"), function (tab) {
+    var tabs = Array.prototype.slice.call(this.root.querySelectorAll("[data-h-tab]"));
+    tabs.forEach(function (tab) {
       tab.addEventListener("click", function () { self.show(tab.getAttribute("data-h-tab")); });
     });
+    arrowKeys(tabs, function (tab) { self.show(tab.getAttribute("data-h-tab")); });
     var verify = this.q("[data-h-verify]");
     if (verify) verify.addEventListener("click", function () { self.verify(); });
     var more = this.q("[data-h-sessions-more]");
@@ -674,6 +693,44 @@
     });
   };
 
+  // ------------------------------------------------------------ a mapping's History panel
+  // (_history_panel.html, in the dashboard's #form-panel): its tabs, the traffic history
+  // (the History above), the log and the trace files. A tab's panel with an hx-get (the
+  // log's, the trace files') is loaded the first time it is shown; when it is shown again
+  // what it shows that refreshes itself (the log: "mhShow") is refreshed at once - not
+  // while it is hidden (app.js 1d). What belongs to one tab only (data-mh-only: "Open on
+  // a page of its own" is the traffic history's) is shown with that tab.
+  function mappingTabs(list) {
+    var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
+    var scope = list.parentNode;
+    function choose(tab) {
+      var key = tab.getAttribute("data-mh-tab");
+      tabs.forEach(function (x) {
+        var on = x === tab, p = document.getElementById(x.getAttribute("aria-controls"));
+        x.setAttribute("aria-selected", on ? "true" : "false");
+        x.tabIndex = on ? 0 : -1;
+        if (p) p.hidden = !on;
+      });
+      Array.prototype.forEach.call(scope.querySelectorAll("[data-mh-only]"), function (n) {
+        n.hidden = n.getAttribute("data-mh-only") !== key;
+      });
+      var panel = document.getElementById(tab.getAttribute("aria-controls"));
+      if (!panel || !window.htmx) return;
+      if (panel.hasAttribute("hx-get") && !panel.hasAttribute("data-mh-loaded")) {
+        panel.setAttribute("data-mh-loaded", "");
+        window.htmx.trigger(panel, "mhLoad");
+      } else {
+        Array.prototype.forEach.call(panel.querySelectorAll('[hx-trigger*="mhShow"]'), function (x) {
+          window.htmx.trigger(x, "mhShow");
+        });
+      }
+    }
+    tabs.forEach(function (tab) {
+      tab.addEventListener("click", function () { choose(tab); });
+    });
+    arrowKeys(tabs, choose);
+  }
+
   // ------------------------------------------------------------ start
   function scan(scope) {
     scope = scope || document;
@@ -683,6 +740,13 @@
       if (root.dataset.historyBound) return;
       root.dataset.historyBound = "1";
       new History(root);
+    });
+    var lists = Array.prototype.slice.call(scope.querySelectorAll ? scope.querySelectorAll("[data-mh-tabs]") : []);
+    if (scope.matches && scope.matches("[data-mh-tabs]")) lists.unshift(scope);
+    lists.forEach(function (list) {
+      if (list.dataset.mhBound) return;
+      list.dataset.mhBound = "1";
+      mappingTabs(list);
     });
   }
   document.addEventListener("DOMContentLoaded", function () {

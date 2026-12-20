@@ -161,9 +161,18 @@ def test_mappings_table():
         assert "<img" not in out and "&lt;img" in out, "mapping name/path must be escaped"
         assert "by-<wbr>id/" in out, "device paths should get soft line breaks"
         n_btn = sum(1 for n in root.walk() if n.tag == "button")
-        # (with Trace for every mapping: a timed capture is started there; History for every
-        # mapping and every role: its traffic history)
-        assert n_btn == (8 + 7 + 8 + 3 if can_edit else 3 * 3), f"unexpected button count {n_btn}"
+        # (3.8.0: Console and History for every mapping and every role - the log and the
+        # trace files are tabs of History -; Stop/Restart or Start, Edit, Copy, Delete for
+        # operators: m2 is disabled)
+        assert n_btn == (7 + 6 + 7 if can_edit else 2 * 3), f"unexpected button count {n_btn}"
+        for mid, run in (("m1", ["run", "restart"]), ("m2", ["run"]), ("m3", ["run", "restart"])):
+            ids = [n.attrs["id"][len(f"m-{mid}-"):] for n in root.walk()
+                   if n.tag == "button" and n.attrs.get("id", "").startswith(f"m-{mid}-")]
+            want = [*run, "edit", "console", "history", "copy", "delete"] if can_edit else \
+                ["console", "history"]
+            assert ids == want, (can_edit, mid, ids)
+        assert ">Console</button>" in out and ">Monitor<" not in out and ">Trace<" not in out
+        assert "/log\"" not in out and "/traces\"" not in out, "Log and Trace are History's tabs"
         err = next(n for n in root.walk() if "err-small" in n.classes())
         assert err.attrs.get("title", "").endswith(BY_ID), "full error belongs in the tooltip"
         # the counters say what they count; dropped data is flagged in the same cell
@@ -985,9 +994,11 @@ def test_polled_controls_keep_their_ids():
 
 def test_panel_openers_scroll_it_into_view():
     """The form panel sits above the table: every button that opens it (Add, a row's Edit /
-    Log / Monitor / Trace / History, a peer's Edit) and the form itself (an error re-render) scroll
-    it into view (show:top); the log's and the traces' own refreshes don't (no jumping).
-    Each panel has a heading app.js can focus, and the form's error banner is an alert."""
+    Console / History, a peer's Edit) and the form itself (an error re-render) scroll it into
+    view (show:top); the log's and the traces' own refreshes don't (no jumping). Each panel
+    has a heading app.js can focus, and the form's error banner is an alert. The log and the
+    trace files as History's tabs (?in=history) have no heading of their own, and every call
+    of theirs answers into their tab, never #form-panel."""
     env = make_templates().env
     rows = parse(env.get_template("_mappings_body.html").render(
         mappings=[MappingConfig.from_dict({"id": "t1", "name": "t", "serial": {"port": "COM3"},
@@ -1000,8 +1011,8 @@ def test_panel_openers_scroll_it_into_view():
                                "mappings": [{"id": "x1", "name": "a", "enabled": True}]}]))
     openers = [n for root in (rows, cluster, parse(dashboard())) for n in root.walk()
                if n.attrs.get("hx-target") == "#form-panel"]
-    # Edit Log Monitor Trace History / Edit / Add
-    assert len(openers) == 5 + 1 + 1, [o.attrs for o in openers]
+    # Edit Console History / Edit / Add
+    assert len(openers) == 3 + 1 + 1, [o.attrs for o in openers]
     for o in openers:
         assert o.attrs.get("hx-swap") == "innerHTML show:top", o.attrs
     form = parse(env.get_template("_mapping_form.html").render(
@@ -1025,8 +1036,91 @@ def test_panel_openers_scroll_it_into_view():
         for n in root.walk():
             if "hx-get" in n.attrs:
                 assert n.attrs.get("hx-swap") == "innerHTML", n.attrs
+    # the tabs of the History panel (_history_panel.html)
+    files = [{"name": "t1-a.log", "size_text": "1 B", "time": "now"}]
+    tab_log = parse(env.get_template("_mapping_log.html").render(
+        mid="t1", mapping_name="t", lines=["x"], content_hash="0", in_tab=True))
+    tab_traces = parse(env.get_template("_mapping_traces.html").render(
+        mid="t1", mapping_name="t", files=files, capture_choices=[15], capture_until="now",
+        in_tab=True))
+    tab_gone = parse(env.get_template("_mapping_log.html").render(gone=True, in_tab=True))
+    for root, target in ((tab_log, "#mh-log"), (tab_traces, "#mh-traces"), (tab_gone, "")):
+        assert not [n for n in root.walk() if n.attrs.get("id") == "panel-title"
+                    or "data-cancel" in n.attrs], "History's heading and Close are the panel's"
+        calls = [n for n in root.walk() if {"hx-get", "hx-post", "hx-delete"} & set(n.attrs)]
+        assert calls or not target
+        for n in calls:
+            url = n.attrs.get("hx-get") or n.attrs.get("hx-post") or n.attrs.get("hx-delete")
+            assert url.endswith("?in=history") and n.attrs.get("hx-target") == target, n.attrs
+            assert n.attrs.get("hx-swap") == "innerHTML", n.attrs
+    poll = next(n for n in tab_log.walk() if "every 5s" in n.attrs.get("hx-trigger", ""))
+    assert poll.attrs["hx-trigger"] == "every 5s, mhShow", poll.attrs
     print("panel openers and the form scroll the panel into view, its own refreshes don't; "
-          "each panel has a focusable heading  OK")
+          "each panel has a focusable heading; History's Log and Trace files tabs answer "
+          "into their tab  OK")
+
+
+def test_history_panel_tabs():
+    """A mapping's History panel (the row's History button) is a tablist: Traffic history,
+    Log for every role, Trace files for operators (traces hold what is sent to the device).
+    Each tab names its panel, which names it back; the first is chosen, the others' panels
+    are hidden and load from the calls the row's Log and Trace buttons made (with
+    ?in=history) only when they are first shown. The traffic history's own tablist
+    (Sessions / Events) is inside its panel; "Open on a page of its own" goes with it. In
+    Turkish the tabs are Trafik geçmişi / Günlük / Dosyaya kayıt."""
+    from ser2netweb import i18n
+    env = make_templates().env
+    history = {"key": "m-t1", "label": "t", "kind": "mapping", "content": False,
+               "is_admin": False, "modbus": "", "encoding": "", "formats": [],
+               "default_mb": 64, "max_mb": 1024, "page": 200}
+    tpl = env.get_template("_history_panel.html")
+    for traces, want in ((False, ["traffic", "log"]), (True, ["traffic", "log", "traces"])):
+        out = tpl.render(mapping_name="t", mid="t1", traces=traces,
+                         history=dict(history, content=traces))
+        root = parse(out)
+        lists = [n for n in root.walk() if n.attrs.get("role") == "tablist"]
+        assert len(lists) == 2 and "data-mh-tabs" in lists[0].attrs, [n.attrs for n in lists]
+        assert lists[0].attrs.get("aria-label"), "the tab list has a name"
+        tabs = [n for n in lists[0].children if n.attrs.get("role") == "tab"]
+        assert [t.attrs["data-mh-tab"] for t in tabs] == want, tabs
+        assert [t.attrs.get("tabindex") for t in tabs] == ["0"] + ["-1"] * (len(tabs) - 1)
+        panels = {n.attrs["id"]: n for n in root.walk()
+                  if n.attrs.get("role") == "tabpanel" and "data-mh-panel" in n.attrs}
+        assert len(panels) == len(tabs), panels
+        for i, t in enumerate(tabs):
+            assert t.tag == "button" and t.attrs.get("type") == "button", t.attrs
+            p = panels[t.attrs["aria-controls"]]
+            assert p.attrs.get("aria-labelledby") == t.attrs["id"], p.attrs
+            assert t.attrs["aria-selected"] == ("true" if i == 0 else "false")
+            assert ("hidden" in p.attrs) == (i > 0), (t.attrs["id"], p.attrs)
+        traffic = panels["mh-traffic"]
+        assert any("data-history" in n.attrs for n in traffic.walk()), "the traffic history"
+        assert any(n.attrs.get("role") == "tablist" for n in traffic.walk()), "Sessions / Events"
+        assert panels["mh-log"].attrs["hx-get"] == "/api/mappings/t1/log?in=history"
+        for p in list(panels.values())[1:]:
+            assert p.attrs.get("hx-trigger") == "mhLoad", "loaded when first shown"
+        assert ("/api/mappings/t1/traces" in out) == traces, "trace files: operators only"
+        if traces:
+            assert panels["mh-traces"].attrs["hx-get"] == "/api/mappings/t1/traces?in=history"
+        link = next(n for n in root.walk() if n.attrs.get("id") == "history-page-link")
+        assert link.attrs.get("data-mh-only") == "traffic", link.attrs
+        ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
+        assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    tok = i18n.set_language("tr")
+    try:
+        out = tpl.render(mapping_name="t", mid="t1", traces=True, history=history)
+    finally:
+        i18n.reset(tok)
+    names = re.findall(r'data-mh-tab="\w+">([^<]*)<', out)
+    assert names == ["Trafik geçmişi", "Günlük", "Dosyaya kayıt"], names
+    js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "history.js"),
+              encoding="utf-8").read()
+    assert "[data-mh-tabs]" in js and '"ArrowRight"' in js and '"mhLoad"' in js
+    app = open(os.path.join(ROOT, "ser2netweb", "web", "static", "app.js"),
+               encoding="utf-8").read()
+    assert '[role="tabpanel"][hidden]' in app, "no polling in a hidden tab"
+    print("History panel: a tablist (traffic history, log, trace files for operators), "
+          "each loaded when first shown  OK")
 
 
 def test_keyboard_and_screen_readers():
@@ -1369,14 +1463,19 @@ def test_can_bus_page():
     operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
                 "tools", "diagnosis", "bittiming"]
     for bus, args, want in (
-            (can_buses()[0], (False, False, False), viewer + ["clients", "history"]),
-            (can_buses()[0], (True, False, False), operator + ["clients", "history"]),
-            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history"]),
-            (lends, (True, True, True), operator + ["settings", "clients", "history",
+            (can_buses()[0], (False, False, False), viewer + ["clients", "history", "log"]),
+            (can_buses()[0], (True, False, False), operator + ["clients", "history", "log"]),
+            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history",
+                                                              "log"]),
+            (lends, (True, True, True), operator + ["settings", "clients", "history", "log",
                                                      "lending"])):
         root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
-        # (the page's tabs; the History tab has a tablist of its own inside its panel)
+        # (the page's tabs; the History tab has a tablist of its own inside its panel, which
+        # can.js leaves alone: it takes the tabs of [data-bus-tabs] only)
+        lists = [n for n in root.walk() if n.attrs.get("role") == "tablist"]
+        assert len(lists) == 2 and "data-bus-tabs" in lists[0].attrs, [n.attrs for n in lists]
         tabs = [n for n in root.walk() if n.attrs.get("role") == "tab" and "data-tab" in n.attrs]
+        assert tabs == [n for n in lists[0].walk() if n.attrs.get("role") == "tab"]
         assert [t.attrs["data-tab"] for t in tabs] == want, [t.attrs["data-tab"] for t in tabs]
         panels = {n.attrs["id"]: n for n in root.walk()
                   if n.attrs.get("role") == "tabpanel" and "data-tab-panel" in n.attrs}
@@ -1398,6 +1497,11 @@ def test_can_bus_page():
             assert f"/static/{name}?v={version}" in srcs, name
         ids = [n.attrs["id"] for n in root.walk() if n.attrs.get("id")]
         assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
+    can_js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "can.js"),
+                  encoding="utf-8").read()
+    init = can_js[can_js.index("function initTabs(page)"):][:600]
+    assert 'page.querySelector("[data-bus-tabs]")' in init and \
+        "page.querySelectorAll('[role=\"tab\"]')" not in init, init
     texts: dict = {}   # (can.js merges every [data-can-i18n] element of the page)
     for n in root.walk():
         if "data-can-i18n" in n.attrs:
@@ -1679,6 +1783,7 @@ def main():
     test_actions_hold_a_second_click()
     test_polled_controls_keep_their_ids()
     test_panel_openers_scroll_it_into_view()
+    test_history_panel_tabs()
     test_keyboard_and_screen_readers()
     test_console_says_why()
     test_unsaved_form_is_guarded()

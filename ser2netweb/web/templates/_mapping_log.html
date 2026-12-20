@@ -1,15 +1,30 @@
+{#- A mapping's log (routes/mappings.py mapping_log): the Log tab of its History panel
+    (in_tab: ?in=history, _history_panel.html; no heading of its own, it refreshes into
+    #mh-log), or a panel of its own in #form-panel (the same call without ?in=history) #}
+{% set q = '?in=history' if in_tab else '' %}
+{% set target = '#mh-log' if in_tab else '#form-panel' %}
 {% if gone %}
+{% if not in_tab %}
 <div class="form-head">
   <h3 id="panel-title" tabindex="-1">{{ _("Log") }}</h3>
   <div class="actions">
     <button type="button" class="btn sm" id="log-close" data-cancel>{{ _("Close") }}</button>
   </div>
 </div>
+{% endif %}
 <p class="muted">{{ _("This mapping no longer exists: it was deleted.") }}</p>
 {% else %}
 {# data-hash: the 5-second refresh answers 204 while the log is unchanged (no swap: the
-   scroll position and a text selection stay); the button ids keep the keyboard focus #}
-<div hx-get="{{ base }}/api/mappings/{{ mid }}/log" hx-trigger="every 5s" hx-target="#form-panel" hx-swap="innerHTML" data-hash="{{ content_hash }}">
+   scroll position and a text selection stay); the button ids keep the keyboard focus.
+   In the History panel it is also refreshed when its tab is shown again (mhShow:
+   history.js), and not while the tab is hidden (app.js 1d) #}
+<div hx-get="{{ base }}/api/mappings/{{ mid }}/log{{ q }}" hx-trigger="every 5s{{ ', mhShow' if in_tab else '' }}" hx-target="{{ target }}" hx-swap="innerHTML" data-hash="{{ content_hash }}">
+  {% if in_tab %}
+  <div class="toolbar tab-tools">
+    <p class="muted">{{ _("Newest first · auto-refreshes every 5s · persists across restarts.") }} {{ _("Times are the server’s local time (now %(zone)s).", zone=server_zone()) }}</p>
+    <button class="btn sm" id="log-refresh" hx-get="{{ base }}/api/mappings/{{ mid }}/log{{ q }}" hx-target="{{ target }}" hx-swap="innerHTML">{{ _("↻ Refresh") }}</button>
+  </div>
+  {% else %}
   <div class="form-head">
     <h3 id="panel-title" tabindex="-1">{{ _("Log — %(name)s", name=mapping_name|softbreak) }}</h3>
     <div class="actions">
@@ -18,6 +33,7 @@
     </div>
   </div>
   <p class="muted mb-sm">{{ _("Newest first · auto-refreshes every 5s · persists across restarts.") }} {{ _("Times are the server’s local time (now %(zone)s).", zone=server_zone()) }}</p>
+  {% endif %}
   {% if lines %}
   <pre class="logbox">{% for line in lines %}{{ line }}
 {% endfor %}</pre>

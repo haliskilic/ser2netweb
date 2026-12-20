@@ -72,7 +72,8 @@ from .web.auth import LoginRateLimiter, RevokedSessions, SlowWork
 LOG_MAX_BYTES = 100 * 1024 * 1024     # cap each mapping log at 100 MB
 LOG_TRIM_TO = 0.9                      # ... cut to 90% of it then, so the next passes leave it
 LOG_MAX_AGE_DAYS = 15                  # drop entries older than 15 days ...
-LOG_VIEW_LINES = 1000                  # ... but never one of the last lines the Log panel shows
+LOG_VIEW_LINES = 1000                  # ... but never one of the last lines the Log tab shows
+LOG_VIEW_TAIL = 512 * 1024             # the Log tab reads this much of the file's end at most
 LOG_MAINTENANCE_INTERVAL = 3600       # run maintenance hourly (and once at startup)
 CONFIG_CHECK_S = 5.0                   # how often config.json is looked at for outside edits
 # Global log rotation (all.log via RetainingFileHandler; audit.log rotated manually).
@@ -496,6 +497,27 @@ def _parse_log_ts(line: str) -> float | None:
     """The epoch time a log line starts with: 'YYYY-MM-DD HH:MM:SS' with its UTC offset,
     or without one (a line written before 2.9) - clock.parse_stamp."""
     return clock.parse_stamp(line)
+
+
+def read_log_tail(path: str, limit: int = LOG_VIEW_LINES,
+                  tail_bytes: int = LOG_VIEW_TAIL) -> list[str]:
+    """The last `limit` lines of a log file (a mapping's, a CAN bus's), newest first, read
+    from its last `tail_bytes` only; [] when it can't be read. Blocking."""
+    try:
+        size = os.path.getsize(path)
+        with open(path, "rb") as fh:
+            if size > tail_bytes:
+                fh.seek(size - tail_bytes)
+                fh.readline()  # drop the partial first line after the seek
+            data = fh.read()
+    except OSError:
+        return []
+    # only a line feed (or CRLF) ends a line: splitlines() would also cut one at a
+    # CR, NEL or U+2028 inside a message (an older version wrote them as they were)
+    lines = data.decode("utf-8", errors="replace").replace("\r\n", "\n").split("\n")
+    if not lines[-1]:
+        lines.pop()
+    return lines[-limit:][::-1]
 
 
 def _line_start(fh, offset: int) -> int:
@@ -1009,7 +1031,7 @@ class AppState:
         return log
 
     def read_mapping_log(self, mapping_id: str, limit: int = LOG_VIEW_LINES,
-                         tail_bytes: int = 512 * 1024) -> list[str]:
+                         tail_bytes: int = LOG_VIEW_TAIL) -> list[str]:
         """Return the mapping's log lines, newest first (most recent at index 0).
 
         Reads only the last ``tail_bytes`` of the file instead of the whole thing —
@@ -1018,20 +1040,19 @@ class AppState:
         from async handlers (the read still does blocking file I/O)."""
         try:
             path = self.mapping_log_path(mapping_id)
-            size = os.path.getsize(path)
-            with open(path, "rb") as fh:
-                if size > tail_bytes:
-                    fh.seek(size - tail_bytes)
-                    fh.readline()  # drop the partial first line after the seek
-                data = fh.read()
-        except (OSError, ValueError):
+        except ValueError:
             return []
-        # only a line feed (or CRLF) ends a line: splitlines() would also cut one at a
-        # CR, NEL or U+2028 inside a message (an older version wrote them as they were)
-        lines = data.decode("utf-8", errors="replace").replace("\r\n", "\n").split("\n")
-        if not lines[-1]:
-            lines.pop()
-        return lines[-limit:][::-1]
+        return read_log_tail(path, limit, tail_bytes)
+
+    def read_can_log(self, bus_id: str, limit: int = LOG_VIEW_LINES,
+                     tail_bytes: int = LOG_VIEW_TAIL) -> list[str]:
+        """A CAN bus's log lines (logs/can/<id>.log), newest first, read as a mapping's
+        (read_mapping_log). Blocking."""
+        try:
+            path = self.can.log_path(bus_id)
+        except ValueError:
+            return []
+        return read_log_tail(path, limit, tail_bytes)
 
     def _forget_mapping_logger(self, mapping_id: str) -> None:
         """Close the mapping's log file and forget its cached logger."""
@@ -1214,7 +1235,7 @@ class AppState:
         than LOG_MAX_AGE_DAYS (or the shorter log_max_age_days), and cap each file at
         LOG_MAX_BYTES (keeping the most recent portion), in a worker thread
         (_trim_log_file). With the default 15 days the age trim keeps the last
-        LOG_VIEW_LINES (what its Log panel shows: a clock that jumps ahead, or a date
+        LOG_VIEW_LINES (what its Log tab shows: a clock that jumps ahead, or a date
         corrected after lines were stamped with a wrong one, must not empty it); a retention
         period set in Settings keeps nothing older. Ages are measured from storage.now().
         The log handler stays attached: what it writes meanwhile is kept."""

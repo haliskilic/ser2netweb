@@ -2,7 +2,9 @@
 
 Per-mapping logs can reach 100 MB; loading the entire file just to show the last
 1000 lines wasted memory and blocked the event loop. This verifies the reader
-returns the most recent lines (newest first) while only touching the tail.
+returns the most recent lines (newest first) while only touching the tail. A CAN bus's
+log (logs/can/<id>.log, its Log tab since 3.8.0) is read the same way, with the same
+limits (the last 1000 lines of the last 512 KB).
 
 Run: python3 tests/test_log_read.py
 """
@@ -73,9 +75,41 @@ def test_only_line_feeds_end_a_line():
         shutil.rmtree(d, ignore_errors=True)
 
 
+def test_can_bus_log():
+    """A CAN bus's log: newest first, at most LOG_VIEW_LINES lines from the file's last
+    LOG_VIEW_TAIL bytes, as a mapping's; an invalid id or a missing file reads nothing."""
+    from ser2netweb.state import LOG_VIEW_LINES, LOG_VIEW_TAIL
+    assert (LOG_VIEW_LINES, LOG_VIEW_TAIL) == (1000, 512 * 1024)
+    d = tempfile.mkdtemp(prefix="s2n_logread_")
+    try:
+        state = AppState(ConfigStore(os.path.join(d, "config.json")), AppConfig())
+        path = state.can.log_path("bus000000001")
+        assert path == os.path.join(state.logs_dir, "can", "bus000000001.log"), path
+        assert state.read_can_log("bus000000001") == [], "no file yet"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            for i in range(1500):
+                fh.write(f"2026-12-20 00:00:00 bus line {i}\n")
+        lines = state.read_can_log("bus000000001")
+        assert len(lines) == 1000 and lines[0].endswith("bus line 1499"), lines[:2]
+        assert lines[-1].endswith("bus line 500"), lines[-1]
+        with open(path, "a", encoding="utf-8") as fh:   # long lines: the tail limits them
+            for i in range(2000):
+                fh.write(f"2026-12-20 00:00:01 long {i} " + "x" * 1000 + "\n")
+        lines = state.read_can_log("bus000000001")
+        assert 500 <= len(lines) <= 512 and lines[0].startswith("2026-12-20 00:00:01 long 1999 ")
+        assert all(" long " in ln for ln in lines), "only lines of the file's last 512 KB"
+        assert state.read_can_log("../config") == [] and state.read_can_log("") == []
+        print("read_can_log: a CAN bus's log read as a mapping's (1000 lines, 512 KB)  OK")
+    finally:
+        _close_loggers()
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     test_tail_read_returns_recent_lines()
     test_only_line_feeds_end_a_line()
+    test_can_bus_log()
     print("\nPASS: mapping log tail read (M6)")
 
 
