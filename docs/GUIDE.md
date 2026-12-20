@@ -1268,7 +1268,9 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   it again replaces the changes. A form whose mapping was deleted meanwhile comes back as a
   new mapping. **Apply** changes the mapping live; **Apply and save as default** also makes
   it the default the next start runs; when the mapping has a live change, the form shows
-  its differences from the default and **Back to default**.
+  its differences from the default and **Back to default**. Applied with its settings
+  unchanged (3.8.0), a running mapping keeps running as it is: its clients stay connected
+  (a stopped or failed one is started again).
 - **The row's buttons** (3.8.0): **Console** and **History** for every role; **Start** /
   **Stop** / **Restart**, **Edit**, **Copy** and **Delete** for operators and admins. The
   mapping's log and its trace files are tabs of **History** (they were the row's **Log** and
@@ -2016,7 +2018,8 @@ transcript.
 operators and admins, a line under its name in the mappings table — its type (**U-Boot** or
 **other**) and its status: *same as default* or *differs from default* (its newest snapshot
 against its default environment, as *Compare with the default* tells), *not read yet* (no
-snapshot), *no default*, *problem* (its default environment can't be used here), and *not
+snapshot), *no default*, *problem* (its default environment can't be used: its profile is
+gone, can't be read or is for the other bootloader type), and *not
 stored* while a job left the board's RAM environment changed and unsaved — and a
 **Bootloader** button, which opens its console with the bootloader pane. Viewers see none of
 it. On the console, the **Bootloader…** button opens the same pane with **Read from the
@@ -2047,15 +2050,20 @@ profiles now.
 ![Settings → Bootloader profiles: the profiles and the reset queue](screenshots/12-bootloader-profiles.png)
 
 **A mapping's bootloader** (3.8.0; mapping → **Edit** → **Bootloader**, admins only —
-operators don't see this part of the form). **Bootloader**: *none* (the default: no job
+operators don't see this part of the form; they can read the settings, without the secret
+fields, through the REST API). **Bootloader**: *none* (the default: no job
 runs on the mapping, and nothing of the bootloader is shown for it), **U-Boot**, or
 **other** (another bootloader or a device's command line, driven by commands of its own).
 For U-Boot and other it shows:
 
-- **Default environment:** a profile of the board's type (or *none*), the mode a return to
-  it uses (merge or exact), the RAM address for method A, the values of the profile's
-  parameters for this board (an empty one takes the parameter's default) and the identity
-  the board must report (its expected `serial#` and `ethaddr`).
+- **Default environment:** a profile of the board's type (or *none*; one that can't be read
+  is listed with its problem, not offered), the mode a return to it uses (merge or exact),
+  the RAM address for method A, the values of the profile's parameters for this board (an
+  empty one is not stored: a job takes the parameter's default as the profile has it then,
+  and a parameter without a default needs a value) and the identity the board must report
+  (its expected `serial#` and `ethaddr`). Another bootloader type drops a default
+  environment of the other type when the form is saved (DELETE), unless a profile of the
+  new type is chosen.
 - **Connection:** the bootloader's prompt (learnt from the board when empty), how long a
   command's answer may take, the autoboot text (a regular expression; the built-in one
   knows U-Boot's usual texts) and how the autoboot is stopped — a key (Space, Enter,
@@ -2079,12 +2087,19 @@ For U-Boot and other it shows:
 it, **Remove the stored value** clears it. These settings are **saved at once** when the
 mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
 are **no part of the mapping's live and default settings** ([Live and default
-settings](#live-and-default-settings)): *Back to default* and a restart keep them. A
-mapping's **Copy** gets them (secrets included; they stay on the server) and its default
-environment's profile, mode and RAM address, not its values and identity, which are the
-other board's. When the mapping was saved but its bootloader settings were refused, a
+settings](#live-and-default-settings)): *Back to default* and a restart keep them. When
+only the Bootloader part changed, only it is saved: the mapping itself is not applied
+again, so its clients and a job on the board go on; a refusal is shown at its field, the
+form stays open. A mapping's **Copy** gets them (secrets included; they stay on the server)
+— not the reset webhook's URLs and header line: a copy's webhook reset is *none* until an
+admin gives it its own outlet, so it never switches the original board's power — and its
+default environment's profile, mode and RAM address, not its values and identity, which are
+the other board's. When the mapping was saved but its bootloader settings were refused, a
 notice says so and the form opens again with what was typed and the reason at its field;
-the form counts as unsaved until they are saved. Setting a mapping to *none* keeps the rest
+the form counts as unsaved until they are saved. A form opened before these settings were
+changed elsewhere (another admin, a tab, the REST API) is refused and says so; saving it
+again replaces that change. Settings this version can't read (a hand edit, a field of
+another version) open with what can be read: saving replaces them. Setting a mapping to *none* keeps the rest
 of its settings (and its default environment) for when it is set back. Jobs run only on a
 network mapping that is not read-only and no Modbus gateway, while it runs; on any other the
 pane shows the stored data only. The REST API's calls are `GET` / `PUT
@@ -2394,6 +2409,7 @@ waited for), and two boards that report the same one both stop (cloned environme
 | Apply a saved profile in merge mode, one variable, the default environment | – | yes | yes |
 | Exact or factory mode, force, a RAM address, an environment that is no saved profile | – | – | yes |
 | Profiles, default environments, deleting snapshots | – | – | yes |
+| Read a mapping's bootloader settings (no secret fields; the REST API) | – | yes | yes |
 | A mapping's bootloader settings (type, reset, autoboot, login, secret fields) | – | – | yes |
 
 A REST API token with the scope **Bootloader: apply** (Settings → API tokens, made by an
@@ -3402,12 +3418,15 @@ board stays); `GET/PUT /mappings/<id>/bootloader` (API 1.11.0, feature `bootload
 the mapping's board — its bootloader's `type` (`none`, `uboot` or `custom`) and the
 connection settings every job on it uses: `options` (prompt, pacing, `autoboot`, `reset`,
 `linux`, …), the `custom` templates and the `credentials` (REDACTED; sending REDACTED keeps
-one, `""` clears it); `PUT` an admin's, a key left out takes its default. Every job on a
+one, `""` clears it); `PUT` an admin's, a key left out takes its default; `GET` gives its
+`rev`, and a `PUT` that sends it back (optional) is refused, 409 `changed` with the current
+`rev`, when the board changed since. Every job on a
 mapping of type `none` answers 409 `no_bootloader`; a profile of the other type than the
 board, 400 (path `profile`).
 `GET /bootenv/rows` gives every mapping's `{"type", "status", "dirty"}` at once (`status`:
 `same` or `differs` — its newest snapshot against its default environment —, `unread`,
-`no_default`, `problem`, `""` for type `none`); `GET /bootenv/mappings` and
+`no_default`, `problem` — the default can't be used, also before a snapshot —, `""` for
+type `none`); `GET /bootenv/mappings` and
 `/bootenv/defaults` have `"bootloader": {"type", "status"}` per mapping, and a profile's
 `legacy_board` says it still carries 3.7's board settings (kept, not used);
 `GET/PUT /bootenv/settings` the reset queue per PDU (`{"reset_queue": {"in_flight",

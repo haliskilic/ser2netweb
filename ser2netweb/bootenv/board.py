@@ -45,6 +45,8 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -56,6 +58,8 @@ from .profile import (BOARD_OPTIONS, CREDENTIALS, CUSTOM, PROFILE_ONLY, REDACTED
                       parse_custom, parse_options, parse_profile)
 
 TYPES = ("none", "uboot", "custom")
+# the secrets that name a reset webhook's outlet (section.copy_entry leaves them out)
+OUTLET_SECRETS = ("webhook_url", "webhook_off_url", "webhook_on_url", "webhook_header")
 FIELDS = ("type", "options", "custom", "credentials")
 MIGRATE_BEFORE = (3, 8, 0)   # config.json written by an older release (or not saying)
 SNAP_DIR = "bootenv"         # (service.SNAP_DIR, snapshots.py: data/bootenv/<mapping id>/)
@@ -140,6 +144,77 @@ def view(board: dict[str, Any]) -> dict[str, Any]:
     out["credentials"] = {k: (REDACTED if v else "")
                           for k, v in (creds if isinstance(creds, dict) else {}).items()}
     return out
+
+
+def revision(secret_key: str, raw: Any) -> str:
+    """An opaque revision of a mapping's stored board (never stored): what a form or a
+    REST client saw, so a PUT that brings it back is refused when the board changed since
+    (another admin, tab or client). An HMAC with this node's secret key: it tells nothing
+    about the secrets in it (config.mapping_revision does the same for a mapping)."""
+    key = hmac.new(secret_key.encode(), b"ser2net board revision", hashlib.sha256).digest()
+    body = json.dumps(raw, sort_keys=True, separators=(",", ":"), default=str)
+    return hmac.new(key, body.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def readable(raw: Any) -> dict[str, Any]:
+    """A stored board this version can't use as it is (problem(): a hand edit, a field of
+    another version) as a form shows it: its type, every known setting whose stored value
+    can be read, the built-in one for the others (an unknown field left out) and its
+    secrets as stored; saving it replaces the stored board. A board that can be read: as
+    parse_board reads it."""
+    raw = raw if isinstance(raw, dict) else {}
+    if not problem(raw):
+        return parse_board(raw, raw)
+    out = default_board(kind_of(raw))
+    stored = raw.get("credentials") if isinstance(raw.get("credentials"), dict) else {}
+    secrets = {k: v if isinstance(v := stored.get(k, ""), str) else "" for k in CREDENTIALS}
+    # (the checks see only the secrets that can be read: a webhook reset keeps its method
+    # where its URLs are there)
+    usable = {}
+    for k in CREDENTIALS:
+        try:
+            parse_credentials({**{c: "" for c in CREDENTIALS}, k: secrets[k]}, None)
+            usable[k] = secrets[k]
+        except SequenceError:
+            usable[k] = ""
+
+    def fits(candidate: dict[str, Any]) -> bool:
+        try:
+            parse_board({**candidate, "credentials": usable}, None)
+        except SequenceError:
+            return False
+        return True
+    def place(board: dict[str, Any], where: tuple[str, ...]) -> dict[str, Any]:
+        for key in where:
+            board = board[key]
+        return board
+
+    def taken(where: tuple[str, ...], given: dict[str, Any]) -> None:
+        """`given`'s known keys into out at `where`: all at once when they fit, else each
+        that fits (twice over: one may fit once another is in)."""
+        nonlocal out
+        known = {k: v for k, v in given.items() if k in place(out, where)}
+        trial = copy.deepcopy(out)
+        place(trial, where).update(copy.deepcopy(known))
+        if fits(trial):
+            out = trial
+            return
+        for _round in range(2):
+            for k, v in known.items():
+                trial = copy.deepcopy(out)
+                place(trial, where)[k] = copy.deepcopy(v)
+                if fits(trial):
+                    out = trial
+    options = raw.get("options") if isinstance(raw.get("options"), dict) else {}
+    taken(("options",), {k: v for k, v in options.items()
+                         if k in BOARD_OPTIONS and not isinstance(out["options"][k], dict)})
+    for key in BOARD_OPTIONS:
+        if isinstance(out["options"][key], dict) and isinstance(options.get(key), dict):
+            taken(("options", key), options[key])
+    taken(("custom",), raw.get("custom") if isinstance(raw.get("custom"), dict) else {})
+    board = parse_board({**out, "credentials": usable}, None)
+    board["credentials"] = secrets   # (as stored: a page sees only whether one is set)
+    return board
 
 
 def is_plain(board: Any) -> bool:

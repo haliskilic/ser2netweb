@@ -579,10 +579,16 @@ def history_tab_checks(page, bad, active, row_button, press):
 
 def bootloader_checks(page, bad, row_button, press, until):
     """(3.8.0) The mapping form's Bootloader part in a browser: a change in it counts as
-    unsaved; it is saved after the mapping; a refusal is said and the form opens again with
-    what was typed and the reason at its field; once saved, the row shows the type and a
+    unsaved; when only it changed, only it is saved (the mapping is not applied again: its
+    clients stay, as they did through the unchanged save before); a refusal is said, with
+    the reason at its field, the form open; once saved, the row shows the type and a
     Bootloader button that opens the console with its pane (jobs there: "short" types)."""
     part = "#form-panel #bootloader-form"
+    clients = f"() => document.querySelector('#mappings tr[data-mid=\"{SHORT_ID}\"]')" \
+              ".getAttribute('data-clients')"
+    before = page.evaluate(clients)
+    if before in (None, "0"):
+        bad(f"bootloader: an unchanged save of “short” dropped its clients ({before})")
 
     def field(path):
         return f'{part} [data-be-path="{path}"]'
@@ -597,11 +603,11 @@ def bootloader_checks(page, bad, row_button, press, until):
     page.select_option(field("board.options.reset.method"), "webhook")
     page.click("#form-panel button[type=submit]")
     if not until("() => document.getElementById('ui-alert').textContent"
-                 ".includes('bootloader settings were not saved')"):
+                 ".includes('“short” were not saved')"):
         bad("bootloader: a refused board was not said")
     if not until(f"() => document.querySelector('{part} "
                  "[data-be-err=\"board.credentials.webhook_url\"]')"):
-        bad("bootloader: the form did not open again with the reason at the webhook URL")
+        bad("bootloader: the reason is not at the webhook URL, or the form closed")
     elif page.input_value(field("board.options.reset.method")) != "webhook" \
             or page.evaluate(dirty) != "1":
         bad("bootloader: the form shown again lost what was typed or is not unsaved")
@@ -613,6 +619,9 @@ def bootloader_checks(page, bad, row_button, press, until):
     if not until("() => { const r = document.getElementById('m-uilayoutshrt-boot');"
                  " return r && r.textContent.includes('U-Boot'); }"):
         bad("bootloader: the row does not show the board's new type")
+    if page.evaluate(clients) != before:
+        bad(f"bootloader: saving the Bootloader part dropped the clients ({before} → "
+            f"{page.evaluate(clients)})")
     press(row_button("short", "bootloader"))
     if not until("() => { const p = document.getElementById('bootenv-pane');"
                  " return p && !p.hidden && p.textContent.includes('Read from the board'); }"):

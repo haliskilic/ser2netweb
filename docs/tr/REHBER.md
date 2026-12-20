@@ -1307,7 +1307,9 @@ Adımlar, farklar ve seçenek tablosu (İngilizce):
   silinmiş bir form yeni bir eşleme olarak geri gelir. **Uygula** eşlemeyi canlı değiştirir;
   **Uygula ve varsayılan olarak kaydet** onu bir sonraki başlatmanın çalıştıracağı varsayılan
   da yapar; eşlemenin canlı değişikliği varsa form varsayılandan farklarını ve
-  **Varsayılana dön**'ü gösterir.
+  **Varsayılana dön**'ü gösterir. Ayarları değişmeden uygulanan (3.8.0) çalışan bir eşleme
+  olduğu gibi çalışmayı sürdürür: istemcileri bağlı kalır (durmuş ya da hata vermiş biri
+  yeniden başlatılır).
 - **Satırın düğmeleri** (3.8.0): her rol için **Konsol** ve **Geçmiş**; operator ve
   admin'ler için **Başlat** / **Durdur** / **Yeniden başlat**, **Düzenle**, **Kopyala** ve
   **Sil**. Eşlemenin günlüğü ve trace dosyaları **Geçmiş**'in sekmeleridir (3.8.0 öncesinde
@@ -2076,7 +2078,8 @@ bundan bir şey göstermez) eşleme tablosunda, operatörler ve yöneticiler iç
 bir satırı vardır — türü (**U-Boot** ya da **diğer**) ve durumu: *varsayılanla aynı* ya da
 *varsayılandan farklı* (en yeni anlık görüntüsünün varsayılan ortamıyla karşılaştırması,
 *Varsayılanla karşılaştır*'ın söylediği gibi), *henüz okunmadı* (anlık görüntü yok),
-*varsayılan yok*, *sorun* (varsayılan ortamı burada kullanılamıyor) ve bir iş kartın RAM'deki
+*varsayılan yok*, *sorun* (varsayılan ortamı kullanılamıyor: profili yok, okunamıyor ya da
+diğer önyükleyici türü için) ve bir iş kartın RAM'deki
 ortamını değiştirip kaydetmeden bıraktığı sürece *kalıcı değil* — ve konsolunu önyükleyici
 bölmesiyle açan bir **Önyükleyici** düğmesi. İzleyiciler bunların hiçbirini görmez.
 Konsoldaki **Önyükleyici…** düğmesi aynı bölmeyi açar: **Karttan oku**, **Varsayılanla
@@ -2107,15 +2110,19 @@ görüntüler ve işlerle birlikte üst çubuktaki bir **Önyükleyici** sayfas�
 ![Ayarlar → Önyükleyici profilleri: profiller ve sıfırlama kuyruğu](../screenshots/tr/12-bootloader-profiles.png)
 
 **Bir eşlemenin önyükleyicisi** (3.8.0; eşleme → **Düzenle** → **Önyükleyici**, yalnızca
-yöneticiler — operatörler formun bu bölümünü görmez). **Önyükleyici**: *yok* (varsayılan:
+yöneticiler — operatörler formun bu bölümünü görmez; ayarları gizli alanlar olmadan REST
+API'den okuyabilirler). **Önyükleyici**: *yok* (varsayılan:
 eşlemede hiçbir iş çalışmaz ve onun için önyükleyiciden hiçbir şey gösterilmez),
 **U-Boot** ya da **diğer** (başka bir önyükleyici ya da bir cihazın kendi komutlarıyla
 sürülen komut satırı). U-Boot ve diğer için şunları gösterir:
 
-- **Varsayılan ortam:** kartın türünde bir profil (ya da *yok*), ona dönüşün kullandığı kip
-  (birleştir ya da tam), yöntem A için RAM adresi, profilin parametrelerinin bu karttaki
-  değerleri (boş olan parametrenin varsayılanını alır) ve kartın bildirmesi gereken kimlik
-  (beklenen `serial#` ve `ethaddr`).
+- **Varsayılan ortam:** kartın türünde bir profil (ya da *yok*; okunamayan bir profil
+  sorunuyla listelenir, seçilemez), ona dönüşün kullandığı kip (birleştir ya da tam), yöntem
+  A için RAM adresi, profilin parametrelerinin bu karttaki değerleri (boş olan saklanmaz: bir
+  iş parametrenin o andaki profilde yazan varsayılanını alır; varsayılanı olmayan bir
+  parametreye bir değer gerekir) ve kartın bildirmesi gereken kimlik (beklenen `serial#` ve
+  `ethaddr`). Başka bir önyükleyici türü, diğer türün profilindeki bir varsayılan ortamı form
+  kaydedilince kaldırır (DELETE); yeni türde bir profil seçilirse kalmaz.
 - **Bağlantı:** önyükleyicinin komut istemi (boşsa karttan öğrenilir), bir komutun yanıtının
   ne kadar sürebileceği, otomatik açılış metni (bir düzenli ifade; yerleşik olanı U-Boot'un
   bilinen metinlerini tanır) ve otomatik açılışın nasıl durdurulacağı — bir tuş (Space,
@@ -2140,11 +2147,19 @@ onu korur, **Kayıtlı değeri sil** onu siler. Bu ayarlar eşleme uygulandığ�
 ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede de — **hemen kaydedilir** ve
 **eşlemenin canlı ve varsayılan ayarlarının parçası değildir**
 ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)): *Varsayılana dön* ve yeniden
-başlatma onları korur. Bir eşlemenin **Kopyala**'sı onları (gizli alanlar dahil; sunucuda
-kalırlar) ve varsayılan ortamının profilini, kipini ve RAM adresini alır; öteki kartın olan
-değerlerini ve kimliğini almaz. Eşleme kaydedildiği hâlde önyükleyici ayarları reddedilirse
-bir bildirim bunu söyler ve form, yazılanlarla ve nedeni kendi alanında olarak yeniden açılır;
-form, onlar kaydedilene kadar kaydedilmemiş sayılır. Bir eşlemeyi *yok* yapmak diğer
+başlatma onları korur. Yalnızca Önyükleyici bölümü değiştiyse yalnızca o kaydedilir: eşleme
+yeniden uygulanmaz, böylece istemcileri ve karttaki bir iş sürer; bir ret alanında gösterilir,
+form açık kalır. Bir eşlemenin **Kopyala**'sı onları (gizli alanlar dahil; sunucuda
+kalırlar) — sıfırlama webhook'unun URL'leri ve başlık satırı hariç: bir yönetici ona kendi
+prizini verene kadar kopyanın webhook sıfırlaması *yok*tur, böylece asıl kartın gücünü asla
+açıp kapatmaz — ve varsayılan ortamının profilini, kipini ve RAM adresini alır; öteki kartın
+olan değerlerini ve kimliğini almaz. Eşleme kaydedildiği hâlde önyükleyici ayarları
+reddedilirse bir bildirim bunu söyler ve form, yazılanlarla ve nedeni kendi alanında olarak
+yeniden açılır; form, onlar kaydedilene kadar kaydedilmemiş sayılır. Bu ayarlar başka yerde
+(başka bir yönetici, bir sekme, REST API) değiştirilmeden önce açılmış bir form reddedilir ve
+bunu söyler; yeniden kaydetmek o değişikliğin yerine yazar. Bu sürümün okuyamadığı ayarlar
+(elle yapılmış bir düzenleme, başka bir sürümün bir alanı) okunabilenlerle açılır: kaydetmek
+onların yerine yazar. Bir eşlemeyi *yok* yapmak diğer
 ayarlarını (ve varsayılan ortamını) yeniden açıldığı zaman için korur. İşler yalnızca salt
 okunur olmayan ve Modbus gateway olmayan bir ağ eşlemesinde, o çalışırken çalışır; diğerlerinde
 bölme yalnızca kayıtlı verileri gösterir. REST API çağrıları `GET` / `PUT
@@ -2468,6 +2483,7 @@ aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
 | Kayıtlı bir profili birleştir kipinde, tek değişkeni, varsayılan ortamı uygulamak | – | evet | evet |
 | Tam ya da fabrika kipi, zorlama, RAM adresi, kayıtlı profil olmayan bir ortam | – | – | evet |
 | Profiller, varsayılan ortamlar, anlık görüntü silmek | – | – | evet |
+| Bir eşlemenin önyükleyici ayarlarını okumak (gizli alanlar olmadan; REST API) | – | evet | evet |
 | Bir eşlemenin önyükleyici ayarları (tür, sıfırlama, otomatik açılış, oturum, gizli alanlar) | – | – | evet |
 
 **Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
@@ -3518,11 +3534,13 @@ yanıtlanmamış güç açma isteği; kart ayarları kalır); `GET/PUT /mappings
 `uboot` ya da `custom`) ve üzerindeki her işin kullandığı bağlantı ayarları: `options`
 (komut istemi, duraklamalar, `autoboot`, `reset`, `linux`, …), `custom` şablonları ve
 `credentials` (REDACTED; REDACTED göndermek korur, `""` siler); `PUT` bir yöneticinin, verilmeyen
-bir anahtar varsayılanını alır. Türü `none` olan bir eşlemedeki her iş 409 `no_bootloader`
+bir anahtar varsayılanını alır; `GET` onun `rev`'ini verir ve onu geri gönderen bir `PUT`
+(isteğe bağlı), kart o zamandan beri değiştiyse 409 `changed` ile (güncel `rev`'le) reddedilir.
+Türü `none` olan bir eşlemedeki her iş 409 `no_bootloader`
 alır; kartın türünden başka türde bir profil 400 (yol `profile`). `GET /bootenv/rows` her eşlemenin `{"type", "status",
 "dirty"}` bilgisini bir kerede verir (`status`: `same` ya da `differs` — en yeni anlık
-görüntünün varsayılan ortamla karşılaştırması —, `unread`, `no_default`, `problem`, türü
-`none` olana `""`); `GET /bootenv/mappings` ve `/bootenv/defaults` eşleme başına
+görüntünün varsayılan ortamla karşılaştırması —, `unread`, `no_default`, `problem` —
+varsayılan kullanılamıyor, anlık görüntüden önce de —, türü `none` olana `""`); `GET /bootenv/mappings` ve `/bootenv/defaults` eşleme başına
 `"bootloader": {"type", "status"}` içerir; bir profilin `legacy_board` alanı onun 3.7'nin kart
 ayarlarını hâlâ taşıdığını söyler (saklanır, kullanılmaz); `GET/PUT /bootenv/settings` PDU başına sıfırlama kuyruğu
 (`{"reset_queue": {"in_flight", "gap_s", "wait_max_s"}}`; `PUT` bir yöneticinin; `GET`

@@ -607,12 +607,13 @@ class BootEnv:
                 if not envtext.matches(x["name"], protected)], ""
 
     async def status_of(self, mid: str, dumps: Optional[dict[str, str]] = None) -> str:
-        """The mapping's bootloader status: "" (type none), no_default, unread (no
-        snapshot yet), same or differs (its newest snapshot against its default
-        environment, as default_diff tells), problem (the default can't be used). Kept
-        with what it was worked out from: a snapshot is read again only when a newer one
-        came or the default, its profile or the board's type changed. `dumps`: the
-        profiles' JSON, kept across the calls of one listing."""
+        """The mapping's bootloader status: "" (type none), no_default, problem (the
+        default can't be used: its profile is gone, can't be read or is of the other type
+        than the board — also before any snapshot), unread (no snapshot yet), same or
+        differs (its newest snapshot against its default environment, as default_diff
+        tells). Kept with what it was worked out from: a profile is checked and a snapshot
+        read again only when a newer one came or the default, its profile or the board's
+        type changed. `dumps`: the profiles' JSON, kept across the calls of one listing."""
         kind = self.board_kind(mid)
         if kind == "none":
             return ""
@@ -620,21 +621,25 @@ class BootEnv:
         if d is None:
             return "no_default"
         found = self.snapshots.latest_of(mid) if self.snapshots is not None else None
-        if found is None:
-            return "unread"
         dumps = {} if dumps is None else dumps
         name = d.get("profile", "")
         if name not in dumps:
             dumps[name] = json.dumps(self.profile(name), sort_keys=True, default=str)
-        key = (found[0], json.dumps(d, sort_keys=True, default=str), dumps[name], kind)
+        key = (found[0] if found is not None else None,
+               json.dumps(d, sort_keys=True, default=str), dumps[name], kind)
         cached = self._status.get(mid)
         if cached is not None and cached[0] == key:
             return cached[1]
-        snap = await asyncio.to_thread(self.snapshots.read, found[1])   # type: ignore[union-attr]
-        if snap is None:
-            return "unread"
-        diff, why = self.default_diff(mid, snap.get("vars") or {})
-        status = "problem" if why else ("differs" if diff else "same")
+        if self.default_problem(mid):
+            status = "problem"
+        elif found is None:
+            status = "unread"
+        else:
+            snap = await asyncio.to_thread(self.snapshots.read, found[1])   # type: ignore[union-attr]
+            if snap is None:
+                return "unread"
+            diff, why = self.default_diff(mid, snap.get("vars") or {})
+            status = "problem" if why else ("differs" if diff else "same")
         self._status[mid] = (key, status)
         return status
 

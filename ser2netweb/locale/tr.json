@@ -4776,7 +4776,7 @@
   "Shell prompt (empty: learnt)": "Kabuk istemi (boş: öğrenilir)",
   "Stop the autoboot with": "Otomatik açılışı durdurma",
   "Store the variables": "Değişkenleri kalıcı kaydetme",
-  "The board on this port: how its bootloader is reached and its default environment (its console’s “Bootloader…” reads, compares and writes the environment). Only admins see and change these settings. They are saved at once when the mapping is applied, and are not part of the mapping’s live and default settings: “Back to default” and a restart keep them.": "Bu porttaki kart: önyükleyicisine nasıl ulaşılacağı ve varsayılan ortamı (konsolundaki “Önyükleyici…” ortamı okur, karşılaştırır ve yazar). Bu ayarları yalnızca yöneticiler görür ve değiştirir. Eşleme uygulandığında hemen kaydedilirler ve eşlemenin canlı ve varsayılan ayarlarının parçası değildirler: “Varsayılana dön” ve yeniden başlatma onları korur.",
+  "The board on this port: how its bootloader is reached and its default environment (its console’s “Bootloader…” reads, compares and writes the environment). Only admins change these settings (operators can read them, without the secret fields, through the REST API). They are saved at once when the mapping is applied, and are not part of the mapping’s live and default settings: “Back to default” and a restart keep them.": "Bu porttaki kart: önyükleyicisine nasıl ulaşılacağı ve varsayılan ortamı (konsolundaki “Önyükleyici…” ortamı okur, karşılaştırır ve yazar). Bu ayarları yalnızca yöneticiler değiştirir (operatörler onları gizli alanlar olmadan REST API'den okuyabilir). Eşleme uygulandığında hemen kaydedilirler ve eşlemenin canlı ve varsayılan ayarlarının parçası değildirler: “Varsayılana dön” ve yeniden başlatma onları korur.",
   "The board’s stored bootloader snapshots and jobs": "Kartın kayıtlı önyükleyici anlık görüntüleri ve işleri",
   "The stored bootloader settings can’t be used here ({0}): saving replaces them.": "Kayıtlı önyükleyici ayarları burada kullanılamıyor ({0}): kaydetmek onların yerine yenilerini yazar.",
   "This mapping’s console can’t type to the device (read-only, a Modbus gateway or a serial↔serial bridge): no job runs on it, only what is stored is here.": "Bu eşlemenin konsolu cihaza yazamaz (salt okunur, Modbus ağ geçidi ya da seri↔seri köprü): üzerinde iş çalışmaz, burada yalnızca kayıtlı olanlar var.",
@@ -4812,5 +4812,11 @@
   "the stop string (AUTOBOOT_KEYED)": "durdurma metni (AUTOBOOT_KEYED)",
   "two requests: power off, a wait, power on": "iki istek: gücü kapat, bekle, gücü aç",
   "what “Return to default environment” writes, and what the mappings table compares the board with": "“Varsayılan ortama dön”ün yazdığı ve eşleme tablosunun kartı karşılaştırdığı ortam",
-  "“{0}” was applied, but its bootloader settings were not saved: {1}": "“{0}” uygulandı, ama önyükleyici ayarları kaydedilmedi: {1}"
+  "“{0}” was applied, but its bootloader settings were not saved: {1}": "“{0}” uygulandı, ama önyükleyici ayarları kaydedilmedi: {1}",
+  "The bootloader settings of this mapping were changed meanwhile (another admin, tab or REST client): saving again replaces those changes.": "Bu eşlemenin önyükleyici ayarları bu arada değiştirildi (başka bir yönetici, sekme ya da REST istemcisi): yeniden kaydetmek o değişikliklerin yerine yazar.",
+  "The bootloader settings of “{0}” were not saved: {1}": "“{0}” eşlemesinin önyükleyici ayarları kaydedilmedi: {1}",
+  "The default environment “{0}” can’t be used: {1}. Choose a profile of this bootloader’s type, or none.": "Varsayılan ortam “{0}” kullanılamıyor: {1}. Bu önyükleyicinin türünde bir profil ya da “yok” seçin.",
+  "The default environment “{0}” is a profile for the other bootloader type: it is removed when this is saved, unless a profile of this type is chosen.": "Varsayılan ortam “{0}” diğer önyükleyici türü için bir profil: bu türde bir profil seçilmezse bu kaydedilince kaldırılır.",
+  "a profile for the other bootloader type": "diğer önyükleyici türü için bir profil",
+  "{0} (can’t be used: {1})": "{0} (kullanılamaz: {1})"
 }
