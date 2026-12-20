@@ -1995,12 +1995,12 @@ and network lines](#traffic-history-of-serial-and-network-lines)). CAN buses hav
 > `fw_setenv`, custom profiles, busy boards, swapped adapters). **Not tested yet:** real
 > boards and vendor U-Boots (other media, other prompts and answers). **Automatic resets are
 > off:** a profile's reset is *none* until an admin sets one. Please report what you see —
-> the job's transcript (*Jobs* on the Bootloader page; secrets are shown as `******`), the
-> board and its U-Boot version — as an
+> the job's transcript (*Jobs* on the board's bootloader pane; secrets are shown as
+> `******`), the board and its U-Boot version — as an
 > [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
 > `bootloader-env` is also listed under `preview`.
 
-![The Bootloader page (Preview): profiles, default environments, snapshots compared, jobs](screenshots/12-bootloader.png)
+![A mapping console's bootloader pane (Preview): the board's snapshots, two of them compared](screenshots/12-bootloader.png)
 
 A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
 custom profile) is read, compared and written through its serial console, from the browser
@@ -2010,10 +2010,30 @@ transcript.
 
 **Where:** on a mapping's console, the **Bootloader…** button (operators and admins, a
 console that types to the device) opens a pane with **Read from the board**, **Compare with
-the default**, **Return to default environment**, **Apply a profile…**, **One variable…**
-and **Several boards…**. The **Bootloader** page (top bar) keeps the profiles, the
-snapshots read from the boards (view, compare two, save as a profile), the mappings'
-default environments and the recent jobs.
+the default**, **Return to default environment**, **Apply a profile…**, **One variable…**,
+**Several boards…**, **Snapshots** and **Jobs**:
+
+- **Snapshots** lists what was read from this board — the reads, the backups a write keeps
+  and the environment after a write — newest first: **View** one, or **compare** one with
+  another of this board's, with **another board's** latest or chosen snapshot (pick the
+  board, then *its latest snapshot* or one of its own) or with the mapping's **default
+  environment** (when it has one; as *Compare with the default* does for the latest one:
+  in merge mode only the default's variables, never the protected ones). Admins also
+  **save one as a profile** or delete it.
+- **Jobs** lists this board's jobs (or every board's, *Show: every board*: also a deleted
+  mapping's, while they are kept): their state, **Details** (the result, as when it ran),
+  the **Transcript** and **Stop** for a running one.
+
+**Settings → Bootloader profiles** (operators read, admins edit; viewers don't see it)
+keeps the **profiles** — view, add, edit, delete, and **Several boards…** on each to apply it
+to many mappings at once — and the **reset queue** with the power-on requests still waiting
+and the power-on store's alarm. Up to 3.7 these were on a **Bootloader** page in the top bar,
+with the snapshots and the jobs; its address, `/bootenv`, leads to Settings → Bootloader
+profiles now.
+
+<!-- 3.8.0: a mapping's own bootloader settings (mapping → Edit → Bootloader: none / U-Boot /
+other, how the board is reached, its reset and its default environment) are described
+here. -->
 
 **Profiles** are named lists of variables (`name=value`; `name=` deletes it) with
 parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`
@@ -2057,9 +2077,10 @@ Every request goes through the **reset queue** of its target (scheme, host and p
 written: one PDU by name and by address, or over http and https, is two targets): one
 request at a time per PDU and at least one second after the request before it (its start
 and its end), first come first served, so ten boards reset at once never send ten requests
-to one PDU together; requests to different PDUs go side by side. An admin sets both on the
-Bootloader page (*Reset queue*, `PUT /api/v1/bootenv/settings`, kept in `config.json`'s
-`bootenv.reset_queue`; not a live setting; a change reaches the requests already waiting),
+to one PDU together; requests to different PDUs go side by side. An admin sets both in
+Settings → Bootloader profiles (*Reset queue*, `PUT /api/v1/bootenv/settings`, kept in
+`config.json`'s `bootenv.reset_queue`; not a live setting; a change reaches the requests
+already waiting),
 and how long a request may wait (default 300 s): one that waits longer fails the reset step
 ("… waited … in the reset queue … and was not sent"). The job's progress shows its place in
 the queue. A two-step reset queues its power-off and power-on requests separately — its
@@ -2083,7 +2104,8 @@ switched on. Each try compares it with what the profile resolves to now: when on
 header line's value differs (a rotated token) the new one is used by itself; any other
 difference — another URL, body or method, another header name, or a header that can route
 the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a profile deleted or no longer
-two-step — keeps the pinned request and says so on the pane and the page (the PDU's address
+two-step — keeps the pinned request and says so on the pane and in Settings → Bootloader
+profiles (the PDU's address
 for admins only; the comparison is made again whenever a page is opened, so a profile
 edited since the last try is seen at once), and an admin may explicitly **use the profile's
 current request** instead: the dialog shows both requests — the method, the PDU (scheme,
@@ -2104,13 +2126,15 @@ means the board was most likely not switched off — said so —, but the on goe
 same), the job was stopped or failed during the wait (then at once, after the queue's gap),
 or ser2netweb is stopping. Power-on requests go **ahead** of the others in the queue and
 are **never timed out** there. While the reset's job is still in its wait the record is
-**its job's**: the pane and the page say "a two-step reset is in progress", and an admin
+**its job's**: the pane and Settings → Bootloader profiles say "a two-step reset is in
+progress", and an admin
 can neither send it again nor cancel it (stopping the job sends it too). A try that fails —
 any answer but 2xx, no answer at all, or anything that is not HTTP (a mistyped port that
 reaches SSH, a TLS error) — is **retried in the background**, 5 s later, then 10, 20 … up
 to every 5 minutes, without end, until it is answered or an admin cancels it; the retry
 loop is watched and restarted should it ever end by an error. Each failure is logged, shown
-on the mapping's bootloader pane and the Bootloader page, and sent as the notification
+on the mapping's bootloader pane and in Settings → Bootloader profiles, and sent as the
+notification
 *Board may be powered off* (`board_power_off`: one per PDU, naming its boards; on by
 default, and also sent where *Serial device lost* is ticked), where an admin can **send it
 again** now or **cancel** it after checking the board's power (`POST` / `DELETE
@@ -2121,7 +2145,8 @@ wait, not the request — and once it restored power the job catches the board's
 after a reset; the job's refusal says why, whose record it is (another mapping's on the
 same outlet, maybe) and how to clear it. A background try waits at most a minute for an
 outlet a running job holds (then it is a failed try, retried). The record of a mapping that
-was deleted stays (listed on the Bootloader page, retried) until an admin cancels it.
+was deleted stays (listed in Settings → Bootloader profiles, retried) until an admin
+cancels it.
 
 At a **server stop** the power-on requests go first: a reset still in its `off_s` wait ends
 it at once and sends its power-on (a shorter time without power beats a board left off),
@@ -2147,7 +2172,8 @@ is an **alarm**: it is moved aside (`power-on.json.bad-<time>`, never overwritte
 and notified; the records that can still be read from it are written back for an admin's
 review (send or cancel each, after checking the board — they survive restarts, and one that
 was handled does not come back); jobs that can reset a board by webhook are refused until an
-admin has checked the boards' power and acknowledged it (the Bootloader page, `DELETE
+admin has checked the boards' power and acknowledged it (Settings → Bootloader profiles,
+`DELETE
 /api/v1/bootenv/power-on/unreadable`; the bad copy is kept, its header lines blanked) —
 also after a restart. One that can't be **read**
 (its permissions, an I/O error) is never moved or written over: the alarm says so and it is
@@ -2287,7 +2313,7 @@ MAC address from `{mac}`).
 
 **A mapping's default environment:** an admin assigns a mapping a profile, that board's
 parameter values, the mode it returns to it with (merge, or exact), the RAM address and the
-expected `serial#` (Bootloader page → *Default environments*). **Return to default
+expected `serial#` (mapping → **Edit** → **Bootloader**). **Return to default
 environment** applies it; operators may run it in the mode the admin chose. *Compare with
 the default* shows how the board's last snapshot differs from it.
 

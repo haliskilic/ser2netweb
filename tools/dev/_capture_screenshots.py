@@ -16,7 +16,8 @@ read at README size and keep the repository small. --pages history takes the tra
 history: a Modbus gateway's History tab (its events, decoded) from a history written
 before the node starts (made-up traffic of a made-up master), Settings → Traffic history,
 its archive destinations (a folder under /var/tmp and an SFTP server that is never
-contacted) and the History overview of both nodes. --pages bootenv: the Bootloader page
+contacted) and the History overview of both nodes. --pages bootenv: a console's
+bootloader pane with the board's snapshots compared, and Settings → Bootloader profiles,
 after a simulated U-Boot board (tests/_uboot_sim.py on a PTY) was read and given a
 profile; --pages console: that board's console with its Commands panel and a sequence
 run; --pages changes: the change history after two accounts saved a change each. The
@@ -103,7 +104,7 @@ def demo_mappings(gps_device: str, mapping_port: int, board_device: str = "",
         {"name": "Lab-bridge", "enabled": False, "kind": "serialbridge",
          "serial": {"port": "COM6", "baudrate": 115200},
          "serial_b": {"port": "COM7", "baudrate": 115200}},
-        # the simulated U-Boot board (start_board): the console's commands, the Bootloader page
+        # the simulated U-Boot board (start_board): the console's commands, its bootloader pane
         {"id": BOARD, "name": "Board-07", "enabled": bool(board_device),
          "serial": {"port": board_device or "/dev/ttyUSB4", "baudrate": 115200},
          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
@@ -603,20 +604,34 @@ def setup_bootenv(page) -> None:
 
 
 def capture_bootenv(page, base: str, shot) -> None:
-    """The Bootloader page (Preview): the profiles, the default environments, the
-    snapshots with the read and the after-apply compared, the jobs."""
-    page.goto(f"{base}/bootenv")
-    page.wait_for_selector("[data-be=snapshots] table")
-    page.wait_for_selector("[data-be=jobs] table")
-    page.wait_for_selector("[data-be=profiles] table")
-    rows = page.locator("[data-be=snapshots] tr", has=page.locator("input[type=checkbox]"))
-    if rows.count() >= 2:   # (newest first: the environment after the apply, the read)
-        rows.nth(0).locator("input[type=checkbox]").check()
-        rows.nth(rows.count() - 1).locator("input[type=checkbox]").check()
-        page.locator("[data-be=snapshots] .cmds-row button").first.click()
-        page.wait_for_timeout(800)
+    """The bootloader environment (Preview): Board-07's console with its bootloader pane,
+    the board's snapshots with the environment after the apply compared with the first
+    read; Settings → Bootloader profiles (the profiles and the reset queue)."""
+    page.goto(f"{base}/")
+    page.wait_for_selector("table.grid")
+    page.add_style_tag(content=".term { height: 200px !important; }")
+    page.locator("tr", has_text="Board-07").locator("button[hx-get$='/console-view']").click()
+    page.wait_for_selector("#term .xterm")
+    page.click("[data-bootenv-open]")
+    pane = page.locator("#bootenv-pane")
+    pane.locator("[data-be-act=snapshots]").click()
+    form = pane.locator(".be-compare")
+    form.wait_for()
+    # (newest first: the environment after the apply, its backup, the read)
+    picks = form.locator("select")
+    picks.nth(1).select_option("this")
+    picks.nth(2).select_option(index=picks.nth(2).locator("option").count() - 1)
+    form.locator("[data-be-act=compare]").click()
+    pane.locator("table.be-diff").wait_for()
     page.wait_for_timeout(500)
-    shot("12-bootloader.png", "#bootenv-page")
+    shot("12-bootloader.png", "#bootenv-pane")
+    page.click("#console-close")
+    page.wait_for_timeout(300)
+    page.goto(f"{base}/settings#bootloader-profiles")
+    page.wait_for_selector("[data-be=profiles] table")
+    page.wait_for_selector("[data-be=settings] input")
+    page.wait_for_timeout(300)
+    shot("12-bootloader-profiles.png", "#bootloader-profiles")
 
 
 def capture_console(page, base: str, shot) -> None:
@@ -799,7 +814,8 @@ PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settin
          "can": "the CAN pages",
          "history": "a History tab, Settings → Traffic history, its archive destinations and "
                     "the History overview",
-         "bootenv": "the Bootloader page (a simulated U-Boot board read and written first)",
+         "bootenv": "a console's bootloader pane and Settings → Bootloader profiles (a "
+                    "simulated U-Boot board read and written first)",
          "console": "a console's Commands panel (the simulated board)",
          "changes": "the change history (versions written by two accounts first)"}
 

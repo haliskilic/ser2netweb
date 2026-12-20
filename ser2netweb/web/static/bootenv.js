@@ -2,8 +2,9 @@
 //
 // Two places use it: the console's bootloader pane (_console.html: read the board, compare
 // with its default environment, return to it, apply a profile, one variable, several
-// boards) and the Bootloader page (bootenv.html: profiles, snapshots and their
-// differences, the mappings' default environments, the jobs). Everything goes through
+// boards, the board's snapshots — compared with each other or with another board's — and
+// its jobs) and Settings → Bootloader profiles (settings.html, operators and admins: the
+// profiles, applying one to several boards, the reset queue). Everything goes through
 // /api/bootenv and /api/mappings/{mid}/bootenv (routes/bootenv.py); the jobs run on the
 // server. Server texts go into the page as text only (textContent).
 (function () {
@@ -71,6 +72,11 @@
     if (onclick) b.addEventListener("click", onclick);
     return b;
   }
+  // a button a script finds in any language (the screenshots: tools/dev)
+  function named(b, name) {
+    b.setAttribute("data-be-act", name);
+    return b;
+  }
   function input(type, value, attrs) {
     var i = el(type === "textarea" ? "textarea" : "input");
     if (type !== "textarea") i.type = type;
@@ -114,10 +120,11 @@
   function enc(s) { return encodeURIComponent(s); }
 
   // ------------------------------------------------------------ shared views
-  function diffTable(diff) {
+  // a difference: the board → what is wanted, or (`headA`, `headB`) two snapshots
+  function diffTable(diff, headA, headB) {
     var table = el("table", "grid be-diff");
     var head = el("tr");
-    [t("variable"), t("board"), t("wanted")].forEach(function (h) { head.appendChild(el("th", "", h)); });
+    [t("variable"), headA || t("board"), headB || t("wanted")].forEach(function (h) { head.appendChild(el("th", "", h)); });
     var thead = el("thead");
     thead.appendChild(head);
     table.appendChild(thead);
@@ -269,7 +276,12 @@
     pane.appendChild(note);
     pane.appendChild(row(btn(t("pull"), "primary", pull), btn(t("compare_default"), "", compareDefault),
                          btn(t("to_default"), "", toDefault), btn(t("apply"), "", applyForm),
-                         btn(t("one_var"), "", varForm), btn(t("bulk"), "", bulkForm)));
+                         btn(t("one_var"), "", varForm),
+                         btn(t("bulk"), "", function () {
+                           bulkForm(view(t("bulk_title")), {admin: P.admin, mid: P.mid});
+                         }),
+                         named(btn(t("snapshots"), "", snapshotsView), "snapshots"),
+                         named(btn(t("jobs"), "", jobsView), "jobs")));
     P.info = el("div", "be-info");
     P.body = el("div", "be-body");
     pane.appendChild(P.info);
@@ -282,6 +294,8 @@
       P.info.innerHTML = "";
       if (!r.ok) { P.info.appendChild(el("p", "err", why(r))); return; }
       var d = r.data;
+      // (3.8.0: an entry with the profile "" keeps only the board's settings: no default)
+      if (d.default && !d.default.profile) d.default = null;
       P.def = d.default;
       if (d.power_on_pending) {   // (a two-step reset's power-on request not answered)
         P.info.appendChild(powerLine(d.power_on_pending, P.mid, P.admin, function () { showDefault(withDiff); }));
@@ -295,6 +309,9 @@
       }
       if (!d.default) { P.info.appendChild(el("p", "muted", t("default_none"))); return; }
       P.info.appendChild(el("p", "", t("default_is", "", d.default.profile, d.default.mode)));
+      // (this board's parameter values: the removed Bootloader page listed them)
+      var vals = d.default.values || {};
+      if (Object.keys(vals).length) P.info.appendChild(el("p", "mono muted", JSON.stringify(vals)));
       if (d.problem) P.info.appendChild(el("p", "err", d.problem));
       if (!withDiff) return;
       if (!d.latest) P.info.appendChild(el("p", "muted", t("default_nosnap")));
@@ -310,6 +327,14 @@
     if (title) P.body.appendChild(el("h4", "", title));
     return P.body;
   }
+  // a view of its own in the pane: what an answer that comes after another view was opened
+  // (or the pane closed) would write goes nowhere (alive)
+  function view(title) {
+    var box = el("div");
+    fresh(title).appendChild(box);
+    return box;
+  }
+  function alive(box) { return document.body.contains(box); }
   function pull() {
     var box = fresh(t("pull"));
     api("POST", "/mappings/" + enc(P.mid) + "/bootenv/pull").then(function (r) {
@@ -396,21 +421,25 @@
                         P.admin ? force.label : null));
     box.appendChild(res);
   }
-  function bulkForm() {
-    var box = fresh(t("bulk_title"));
+  // one profile (or each board's default environment) on several mappings: in the pane
+  // (ctx.mid ticked) and on a profile of Settings → Bootloader profiles (ctx.profile)
+  function bulkForm(box, ctx) {
     Promise.all([api("GET", "/bootenv/profiles"), api("GET", "/bootenv/mappings")]).then(function (rs) {
+      if (!alive(box)) return;
       if (!rs[0].ok || !rs[1].ok) { box.appendChild(el("p", "err", why(rs[0].ok ? rs[1] : rs[0]))); return; }
       var profiles = rs[0].data.profiles.filter(function (p) { return !p.problem; });
-      var src = select([["default", t("src_default")], ["profile", t("src_profile")]], "default");
-      var pick = select(profiles.map(function (p) { return [p.name, p.name]; }), profiles.length ? profiles[0].name : "");
+      var src = select([["default", t("src_default")], ["profile", t("src_profile")]],
+                       ctx.profile ? "profile" : "default");
+      var pick = select(profiles.map(function (p) { return [p.name, p.name]; }),
+                        ctx.profile || (profiles.length ? profiles[0].name : ""));
       var modes = [["merge", t("mode_merge")]];
-      if (P.admin) modes.push(["exact", t("mode_exact")], ["factory", t("mode_factory")]);
+      if (ctx.admin) modes.push(["exact", t("mode_exact")], ["factory", t("mode_factory")]);
       var mode = select(modes, "merge");
       box.appendChild(row(field(t("source"), src), field(t("profile"), pick), field(t("mode"), mode)));
       var list = el("div", "be-maps");
       var boxes = {};
-      rs[1].data.mappings.forEach(function (m) {
-        var c = check(m.name + (m.default ? " (" + m.default + ")" : ""), m.id === P.mid);
+      bootMappings(rs[1].data.mappings).forEach(function (m) {
+        var c = check(m.name + (m.default ? " (" + m.default + ")" : ""), m.id === ctx.mid);
         c.box.disabled = !m.supported;
         boxes[m.id] = c.box;
         list.appendChild(c.label);
@@ -438,6 +467,11 @@
       box.appendChild(row(go));
       box.appendChild(res);
     });
+  }
+  // the mappings that have a bootloader (3.8.0: GET /bootenv/mappings says each one's
+  // type; one of type none shows no bootloader UI)
+  function bootMappings(list) {
+    return (list || []).filter(function (m) { return !(m.bootloader && m.bootloader.type === "none"); });
   }
   function bulkView(box, bid) {
     var table = el("table", "grid");
@@ -467,17 +501,231 @@
     tick();
   }
 
-  // ------------------------------------------------------------ the Bootloader page
+  // this board's snapshots (what was read from it, the backups and the environments after
+  // a write): view one; compare one with another of this board's or with another board's
+  // latest or chosen one; an admin saves one as a profile or deletes it
+  function snapshotsView() {
+    var box = view(t("snapshots"));
+    var mid = P.mid, name = P.name, admin = P.admin;
+    Promise.all([api("GET", "/bootenv/snapshots?mapping=" + enc(mid)), api("GET", "/bootenv/mappings")]).then(function (rs) {
+      if (!alive(box)) return;
+      if (!rs[0].ok) { box.appendChild(el("p", "err", why(rs[0]))); return; }
+      var snaps = rs[0].data.snapshots;
+      if (!snaps.length) { box.appendChild(el("p", "muted", t("default_nosnap"))); return; }
+      var out = el("div");
+      var table = el("table", "grid");
+      var head = el("tr");
+      [t("taken"), t("kind"), "serial#", ""].forEach(function (h) { head.appendChild(el("th", "", h)); });
+      table.appendChild(head);
+      snaps.slice(0, 200).forEach(function (s) {
+        var tr = el("tr");
+        tr.appendChild(el("td", "", when(s.taken)));
+        tr.appendChild(el("td", "", t("k_" + s.kind, s.kind) + " · " + t("count_vars", "", s.count)));
+        tr.appendChild(el("td", "mono", (s.identity || {})["serial#"] || ""));
+        var acts = el("td", "be-acts");
+        acts.appendChild(btn(t("view"), "", function () {
+          api("GET", "/bootenv/snapshots/" + enc(s.id)).then(function (r2) {
+            out.innerHTML = "";
+            if (!r2.ok) { out.appendChild(el("p", "err", why(r2))); return; }
+            out.appendChild(el("h4", "", t("snapshot") + " " + s.id + " — " + when(s.taken)));
+            out.appendChild(varsTable(r2.data.vars));
+          });
+        }));
+        if (admin) {
+          acts.appendChild(btn(t("save_as"), "", function () {
+            var pname = window.prompt(t("q_profile_name"), (name || "board") + "-" + s.id.slice(0, 4));
+            if (!pname) return;
+            api("POST", "/bootenv/profiles", {name: pname, from_snapshot: s.id}).then(function (r2) {
+              out.innerHTML = "";
+              out.appendChild(el("p", r2.ok ? "" : "err", r2.ok ? t("saved_profile", "", pname) : why(r2)));
+            });
+          }));
+          acts.appendChild(btn(t("delete"), "danger", function () {
+            if (!window.confirm(t("q_delete", "", s.id))) return;
+            api("DELETE", "/bootenv/snapshots/" + enc(s.id)).then(function (r2) {
+              if (!r2.ok) { out.innerHTML = ""; out.appendChild(el("p", "err", why(r2))); return; }
+              if (P && alive(box)) snapshotsView();
+            });
+          }));
+        }
+        tr.appendChild(acts);
+        table.appendChild(tr);
+      });
+      var wrap = el("div", "table-scroll");
+      wrap.appendChild(table);
+      box.appendChild(wrap);
+      var maps = rs[1].ok ? rs[1].data.mappings : [];
+      var others = bootMappings(maps).filter(function (m) { return m.id !== mid; });
+      var me = maps.filter(function (m) { return m.id === mid; })[0];
+      var def = me && me["default"] ? {profile: me["default"], mode: me.default_mode} : null;
+      box.appendChild(compareForm(name, mid, snaps, others, def, out));
+      box.appendChild(out);
+    });
+  }
+  function snapLabel(s) { return when(s.taken) + " · " + t("k_" + s.kind, s.kind); }
+  // does `name` match one of the patterns (as the server's fnmatch: *, ?, [...], [!...])
+  function matches(name, patterns) {
+    return (patterns || []).some(function (p) {
+      var re = "^" + String(p).replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*")
+        .replace(/\?/g, ".").replace(/\[!/g, "[^") + "$";
+      try { return new RegExp(re).test(name); } catch (e) { return false; }
+    });
+  }
+  // a snapshot of this board (a) with another of this board's, another board's or (`def`:
+  // the mapping has one) its default environment (b)
+  function compareForm(name, mid, snaps, others, def, out) {
+    var form = el("div", "be-compare");
+    form.appendChild(el("h4", "", t("compare")));
+    var mine = snaps.slice(0, 200).map(function (s) { return [s.id, snapLabel(s)]; });
+    var a = select(mine, mine[0][0]);
+    var kinds = [];
+    if (mine.length > 1) kinds.push(["this", t("cmp_this")]);
+    if (others.length) kinds.push(["other", t("cmp_other")]);
+    if (def) kinds.push(["default", t("cmp_default")]);
+    if (!kinds.length) { form.appendChild(el("p", "muted", t("cmp_nothing"))); return form; }
+    var kind = select(kinds, kinds[0][0]);
+    var b = select(mine, mine.length > 1 ? mine[1][0] : mine[0][0]);
+    var board = select(others.map(function (m) { return [m.id, m.name]; }), others.length ? others[0].id : "");
+    var theirs = select([["", t("latest")]], "");
+    var bField = field(t("snapshot"), b), boardField = field(t("board"), board), theirsField = field(t("snapshot"), theirs);
+    var theirSnaps = {}, asked = 0;
+    function loadTheirs() {
+      var want = board.value, mine = ++asked;   // (only the last answer counts)
+      theirs.innerHTML = "";
+      theirSnaps = {};
+      var latest = el("option", "", t("latest"));
+      latest.value = "";
+      theirs.appendChild(latest);
+      if (!want) return;
+      api("GET", "/bootenv/snapshots?mapping=" + enc(want)).then(function (r) {
+        if (!r.ok || mine !== asked) return;
+        r.data.snapshots.slice(0, 200).forEach(function (s) {
+          theirSnaps[s.id] = s;
+          var o = el("option", "", snapLabel(s));
+          o.value = s.id;
+          theirs.appendChild(o);
+        });
+      });
+    }
+    function shown() {
+      bField.hidden = kind.value !== "this";
+      boardField.hidden = theirsField.hidden = kind.value !== "other";
+    }
+    kind.addEventListener("change", shown);
+    board.addEventListener("change", loadTheirs);
+    form.appendChild(row(field(t("cmp_this_board"), a), field(t("cmp_with"), kind), bField, boardField, theirsField));
+    shown();
+    if (others.length) loadTheirs();
+    form.appendChild(row(named(btn(t("compare_go"), "", function () {
+      var byId = {};
+      snaps.forEach(function (s) { byId[s.id] = s; });
+      var sideB, labelB;
+      var labelA = name + " · " + snapLabel(byId[a.value] || {});
+      if (kind.value === "default") { compareDefaultWith(a.value, labelA); return; }
+      if (kind.value === "this") {
+        sideB = {snapshot: b.value};
+        labelB = snapLabel(byId[b.value] || {});
+      } else {
+        var other = others.filter(function (m) { return m.id === board.value; })[0];
+        if (!other) return;
+        sideB = theirs.value ? {snapshot: theirs.value} : {latest: other.id};
+        labelB = other.name + " · " + (theirs.value && theirSnaps[theirs.value] ? snapLabel(theirSnaps[theirs.value]) : t("latest"));
+      }
+      if (kind.value === "this") labelB = name + " · " + labelB;
+      api("POST", "/bootenv/diff", {a: {snapshot: a.value}, b: sideB}).then(function (r) {
+        showDiff(r, labelA, labelB);
+      });
+    }), "compare")));
+    // a chosen snapshot with the default environment, as "Compare with the default" does
+    // the latest one: in merge mode only the default's variables count, and the profile's
+    // protected ones never do (they are written back in every mode)
+    function compareDefaultWith(sid, labelA) {
+      var labelB = t("cmp_default_head", "", def.profile);
+      api("GET", "/bootenv/profiles/" + enc(def.profile)).then(function (r) {
+        if (!r.ok) { out.innerHTML = ""; out.appendChild(el("p", "err", why(r))); return; }
+        var keep = (r.data.options || {}).protected || [];
+        api("POST", "/bootenv/diff", {a: {snapshot: sid}, b: {"default": mid},
+                                       only_b: def.mode !== "exact"}).then(function (r2) {
+          if (r2.ok) r2.data.diff = r2.data.diff.filter(function (d) { return !matches(d.name, keep); });
+          showDiff(r2, labelA, labelB);
+        });
+      });
+    }
+    function showDiff(r, labelA, labelB) {
+      out.innerHTML = "";
+      if (!r.ok) { out.appendChild(el("p", "err", why(r))); return; }
+      out.appendChild(el("h4", "", labelA + " → " + labelB));
+      out.appendChild(r.data.diff.length ? diffTable(r.data.diff, labelA, labelB) : el("p", "", t("no_diff")));
+    }
+    return form;
+  }
+  // this board's jobs (or every board's): their state, the transcript, a running one
+  // stopped, one's details
+  function jobsView() {
+    var box = view(t("jobs"));
+    var mid = P.mid;
+    var scope = select([["one", t("this_board")], ["all", t("all_boards")]], "one");
+    var list = el("div"), details = el("div");
+    box.appendChild(row(field(t("show"), scope)));
+    box.appendChild(list);
+    box.appendChild(details);
+    var timer = null;
+    function load() {
+      clearTimeout(timer);
+      if (!alive(box)) return;
+      var all = scope.value === "all";
+      api("GET", "/bootenv/jobs" + (all ? "" : "?mapping=" + enc(mid))).then(function (r) {
+        if (!alive(box) || all !== (scope.value === "all")) return;
+        list.innerHTML = "";
+        if (!r.ok) { list.appendChild(el("p", "err", why(r))); return; }
+        var jobs = r.data.jobs.slice(0, 50);
+        if (!jobs.length) { list.appendChild(el("p", "muted", t("none"))); return; }
+        var table = el("table", "grid");
+        jobs.forEach(function (j) {
+          var tr = el("tr");
+          var running = j.state === "running" || j.state === "queued";
+          tr.appendChild(el("td", "", when(j.started)));
+          if (all) tr.appendChild(el("td", "", j.mapping_name || j.mapping || ""));
+          tr.appendChild(el("td", "", j.title));
+          var res = j.result || {};
+          tr.appendChild(el("td", j.state === "failed" ? "err" : "", t("state_" + j.state, j.state) + (res.detail ? " — " + res.detail : "")));
+          var acts = el("td", "be-acts");
+          acts.appendChild(btn(t("details"), "", function () {
+            details.innerHTML = "";
+            details.appendChild(el("h4", "", (j.mapping_name || "") + " — " + j.title));
+            var inner = el("div");
+            details.appendChild(inner);
+            follow(inner, j.id, load);
+          }));
+          var a = el("a", "", t("transcript"));
+          a.href = meta("ser2net-base") + "/api/bootenv/jobs/" + enc(j.id) + "/transcript";
+          acts.appendChild(a);
+          if (running) acts.appendChild(btn(t("stop"), "danger", function () {
+            api("POST", "/bootenv/jobs/" + enc(j.id) + "/stop").then(load);
+          }));
+          tr.appendChild(acts);
+          table.appendChild(tr);
+        });
+        var wrap = el("div", "table-scroll");
+        wrap.appendChild(table);
+        list.appendChild(wrap);
+        if (r.data.jobs.some(function (j) { return j.state === "running" || j.state === "queued"; })) timer = setTimeout(load, 3000);
+      });
+    }
+    scope.addEventListener("change", load);
+    load();
+  }
+
+  // ------------------------------------------------------------ Settings → Bootloader profiles
+  // (operators read, admins edit: data-admin; viewers never get the section)
   var G = null;
-  function initPage(root) {
+  function initSettings(root) {
     G = {root: root, admin: root.getAttribute("data-admin") === "1"};
     G.msg = root.querySelector("[data-be-msg]");
-    root.querySelector("[data-be-new]") && root.querySelector("[data-be-new]").addEventListener("click", function () { editor(null); });
+    var add = root.querySelector("[data-be-new]");
+    if (add) add.addEventListener("click", function () { editor(null); });
     loadProfiles();
-    loadSnapshots();
-    loadDefaults();
     loadSettings();
-    loadJobs();
   }
   // a kept power-on request: what failed, when it is tried again; an admin sends it again
   // or cancels it (after checking the board's power)
@@ -595,6 +843,8 @@
                           + (p.used_by && p.used_by.length ? " · " + t("used_by", "", (p.used_by_names || p.used_by).join(", ")) : "")));
         var acts = el("td", "be-acts");
         acts.appendChild(btn(G.admin ? t("edit") : t("view"), "", function () { editor(p); }));
+        // (apply it to several boards: operators in merge mode, admins in every mode)
+        if (!p.problem) acts.appendChild(btn(t("bulk"), "", function () { bulkPanel(p); }));
         if (G.admin) acts.appendChild(btn(t("delete"), "danger", function () {
           if (!window.confirm(t("q_delete", "", p.name))) return;
           api("DELETE", "/bootenv/profiles/" + enc(p.name)).then(function (r2) {
@@ -610,6 +860,21 @@
       box.appendChild(wrap);
     });
   }
+  function closer(box) {
+    return btn(t("close"), "", function () { box.hidden = true; box.innerHTML = ""; });
+  }
+  // "Apply to several boards" on a profile: the console pane's form with the profile chosen
+  function bulkPanel(p) {
+    var box = section("bulk");
+    box.hidden = false;
+    box.innerHTML = "";
+    box.appendChild(el("h3", "", t("bulk_title") + ": " + p.name));
+    var inner = el("div");
+    box.appendChild(inner);
+    bulkForm(inner, {admin: G.admin, profile: p.name});
+    box.appendChild(row(closer(box)));
+    box.scrollIntoView({block: "nearest"});
+  }
   function varsToText(vars) {
     return Object.keys(vars || {}).map(function (k) { return k + "=" + vars[k]; }).join("\n");
   }
@@ -622,58 +887,48 @@
     });
     return out;
   }
+  // a profile's own options (how it is written); the board's connection settings (prompt,
+  // pacing, autoboot, reset, Linux login, a custom dialect, secrets) are the mapping's since
+  // 3.8.0 (mapping → Edit → Bootloader): a profile from 3.7 keeps its own in config.json,
+  // unused (legacy_board), and an edit here sends them back as they are
+  var PROFILE_OPTIONS = ["method", "ram_addr", "protected", "volatile", "save", "reboot_verify"];
+  function pick(obj, keys, keep) {
+    var out = {};
+    Object.keys(obj || {}).forEach(function (k) { if ((keys.indexOf(k) >= 0) === keep) out[k] = obj[k]; });
+    return out;
+  }
   function editor(p) {
     var box = section("editor");
     box.hidden = false;
     box.innerHTML = "";
     var ro = !G.admin;
     box.appendChild(el("h3", "", p ? p.name : t("new")));
+    if (p && p.legacy_board) box.appendChild(el("p", "warn", t("legacy_board")));
     var name = input("text", p ? p.name : "", {maxlength: "64", autocapitalize: "none", spellcheck: "false"});
     name.disabled = !!p || ro;
     var type = select([["uboot", "U-Boot"], ["custom", "custom"]], p ? p.type : "uboot");
     var desc = input("text", p ? p.description : "", {maxlength: "500"});
     var vars = input("textarea", p ? varsToText(p.vars) : "", {rows: "10", spellcheck: "false", "class": "mono"});
     var params = input("textarea", JSON.stringify(p ? p.params : [], null, 1), {rows: "3", spellcheck: "false", "class": "mono"});
-    var options = input("textarea", JSON.stringify(p ? p.options : {}, null, 1), {rows: "8", spellcheck: "false", "class": "mono"});
-    var custom = input("textarea", JSON.stringify(p && p.custom ? p.custom : {}, null, 1), {rows: "5", spellcheck: "false", "class": "mono"});
-    [type, desc, vars, params, options, custom].forEach(function (c) { c.disabled = ro; });
+    var options = input("textarea", JSON.stringify(p ? pick(p.options, PROFILE_OPTIONS, true) : {}, null, 1),
+                        {rows: "6", spellcheck: "false", "class": "mono"});
+    [type, desc, vars, params, options].forEach(function (c) { c.disabled = ro; });
     box.appendChild(row(field(t("name"), name), field(t("type"), type)));
     box.appendChild(field(t("description"), desc));
     box.appendChild(field(t("vars_text"), vars));
     box.appendChild(field(t("params_json"), params));
     box.appendChild(field(t("options_json"), options));
-    box.appendChild(el("p", "muted", t("reset_hint")));
-    var customField = field(t("custom_json"), custom);
-    box.appendChild(customField);
-    function shown() { customField.hidden = type.value !== "custom"; }
-    type.addEventListener("change", shown);
-    shown();
-    var secrets = {};
-    if (G.admin) {
-      box.appendChild(el("h4", "", t("credentials")));
-      ["stop_string", "login_password", "webhook_url", "webhook_off_url", "webhook_on_url",
-       "webhook_header"].forEach(function (k) {
-        var set = p && p.credentials && p.credentials[k];
-        var i = input(k.indexOf("webhook_") === 0 ? "text" : "password", "",
-                      {placeholder: set ? t("is_set") : "", autocomplete: "off"});
-        secrets[k] = i;
-        box.appendChild(field(t("cred_" + k), i));
-      });
-    }
-    var clear = check(t("clear_secrets"));
-    if (G.admin && p) box.appendChild(clear.label);
     var res = el("p", "");
     if (G.admin) box.appendChild(row(btn(t("save"), "primary", function () {
       var body;
       try {
         body = {type: type.value, description: desc.value, vars: textToVars(vars.value),
-                params: JSON.parse(params.value || "[]"), options: JSON.parse(options.value || "{}")};
-        if (type.value === "custom") body.custom = JSON.parse(custom.value || "{}");
+                params: JSON.parse(params.value || "[]"),
+                // (what a 3.7 profile carries for the board goes back unchanged)
+                options: Object.assign(pick(p && p.options, PROFILE_OPTIONS, false),
+                                        JSON.parse(options.value || "{}"))};
       } catch (e) { res.textContent = t("bad_json"); res.className = "err"; return; }
-      body.credentials = {};
-      Object.keys(secrets).forEach(function (k) {
-        body.credentials[k] = secrets[k].value !== "" ? secrets[k].value : (clear.box.checked ? "" : "********");
-      });
+      if (p && p.custom && type.value === "custom") body.custom = p.custom;
       var req = p ? api("PUT", "/bootenv/profiles/" + enc(p.name), body)
                   : api("POST", "/bootenv/profiles", Object.assign({name: name.value}, body));
       req.then(function (r) {
@@ -681,164 +936,10 @@
         res.textContent = r.ok ? t("saved") + ((r.data.warnings || []).length ? " " + r.data.warnings.join("; ") : "") : why(r);
         if (r.ok) loadProfiles();
       });
-    }), btn(t("close"), "", function () { box.hidden = true; box.innerHTML = ""; })));
-    else box.appendChild(row(btn(t("close"), "", function () { box.hidden = true; box.innerHTML = ""; })));
+    }), closer(box)));
+    else box.appendChild(row(closer(box)));
     box.appendChild(res);
     box.scrollIntoView({block: "nearest"});
-  }
-  function loadSnapshots() {
-    var box = section("snapshots");
-    api("GET", "/bootenv/snapshots").then(function (r) {
-      box.innerHTML = "";
-      if (!r.ok) { box.appendChild(el("p", "err", why(r))); return; }
-      var snaps = r.data.snapshots;
-      if (!snaps.length) { box.appendChild(el("p", "muted", t("none"))); return; }
-      var ticked = [];
-      var out = el("div");
-      var table = el("table", "grid");
-      var head = el("tr");
-      ["", t("taken"), t("mapping"), t("kind"), "serial#", ""].forEach(function (h) { head.appendChild(el("th", "", h)); });
-      table.appendChild(head);
-      snaps.slice(0, 200).forEach(function (s) {
-        var tr = el("tr");
-        var c = input("checkbox");
-        c.addEventListener("change", function () {
-          if (c.checked) ticked.push(s.id); else ticked = ticked.filter(function (x) { return x !== s.id; });
-        });
-        var td = el("td");
-        td.appendChild(c);
-        tr.appendChild(td);
-        tr.appendChild(el("td", "", when(s.taken)));
-        tr.appendChild(el("td", "", s.mapping_name));
-        tr.appendChild(el("td", "", t("k_" + s.kind, s.kind) + " · " + t("count_vars", "", s.count)));
-        tr.appendChild(el("td", "mono", (s.identity || {})["serial#"] || ""));
-        var acts = el("td", "be-acts");
-        acts.appendChild(btn(t("view"), "", function () {
-          api("GET", "/bootenv/snapshots/" + s.id).then(function (r2) {
-            out.innerHTML = "";
-            if (!r2.ok) { out.appendChild(el("p", "err", why(r2))); return; }
-            out.appendChild(el("h4", "", t("snapshot") + " " + s.id + " — " + s.mapping_name));
-            out.appendChild(varsTable(r2.data.vars));
-          });
-        }));
-        if (G.admin) {
-          acts.appendChild(btn(t("save_as"), "", function () {
-            var name = window.prompt(t("q_profile_name"), (s.mapping_name || "board") + "-" + s.id.slice(0, 4));
-            if (!name) return;
-            api("POST", "/bootenv/profiles", {name: name, from_snapshot: s.id}).then(function (r2) {
-              say(r2.ok ? t("saved") : why(r2), !r2.ok);
-              if (r2.ok) loadProfiles();
-            });
-          }));
-          acts.appendChild(btn(t("delete"), "danger", function () {
-            if (!window.confirm(t("q_delete", "", s.id))) return;
-            api("DELETE", "/bootenv/snapshots/" + s.id).then(function () { loadSnapshots(); });
-          }));
-        }
-        tr.appendChild(acts);
-        table.appendChild(tr);
-      });
-      var wrap = el("div", "table-scroll");
-      wrap.appendChild(table);
-      box.appendChild(row(btn(t("compare"), "", function () {
-        if (ticked.length !== 2) { out.textContent = t("compare_need"); return; }
-        api("POST", "/bootenv/diff", {a: {snapshot: ticked[0]}, b: {snapshot: ticked[1]}}).then(function (r2) {
-          out.innerHTML = "";
-          if (!r2.ok) { out.appendChild(el("p", "err", why(r2))); return; }
-          out.appendChild(el("h4", "", r2.data.a + " → " + r2.data.b));
-          out.appendChild(r2.data.diff.length ? diffTable(r2.data.diff) : el("p", "", t("default_same")));
-        });
-      })));
-      box.appendChild(wrap);
-      box.appendChild(out);
-    });
-  }
-  function loadDefaults() {
-    var box = section("defaults");
-    api("GET", "/bootenv/defaults").then(function (r) {
-      box.innerHTML = "";
-      if (!r.ok) { box.appendChild(el("p", "err", why(r))); return; }
-      var table = el("table", "grid");
-      var form = el("div", "be-form");
-      r.data.mappings.forEach(function (m) {
-        var tr = el("tr");
-        tr.appendChild(el("td", "", m.name));
-        var d = m.default;
-        var cell = el("td", d ? "mono" : "muted", d ? d.profile + " · " + d.mode
-                      + (d.values && Object.keys(d.values).length ? " · " + JSON.stringify(d.values) : "") : t("none"));
-        if (m.problem) cell.appendChild(el("span", "err", " — " + m.problem));
-        tr.appendChild(cell);
-        var acts = el("td", "be-acts");
-        if (r.data.may_edit) {
-          acts.appendChild(btn(t("assign"), "", function () { defaultForm(form, m); }));
-          if (d) acts.appendChild(btn(t("remove"), "danger", function () {
-            api("DELETE", "/mappings/" + enc(m.mapping) + "/bootenv/default").then(function () { loadDefaults(); });
-          }));
-        }
-        tr.appendChild(acts);
-        table.appendChild(tr);
-      });
-      var wrap = el("div", "table-scroll");
-      wrap.appendChild(table);
-      box.appendChild(wrap);
-      box.appendChild(form);
-    });
-  }
-  function defaultForm(box, m) {
-    box.innerHTML = "";
-    var d = m.default || {};
-    var profiles = (G.profiles || []).filter(function (p) { return !p.problem; });
-    var pick = select(profiles.map(function (p) { return [p.name, p.name]; }), d.profile || (profiles[0] || {}).name);
-    var mode = select([["merge", t("mode_merge")], ["exact", t("mode_exact")]], d.mode || "merge");
-    var values = input("textarea", JSON.stringify(d.values || {}), {rows: "2", "class": "mono", spellcheck: "false"});
-    var ram = input("text", d.ram_addr || "", {placeholder: "${loadaddr}"});
-    var serial = input("text", (d.expect || {})["serial#"] || "");
-    box.appendChild(el("h4", "", m.name));
-    box.appendChild(row(field(t("profile"), pick), field(t("mode"), mode)));
-    box.appendChild(field(t("values_json"), values));
-    box.appendChild(row(field(t("ram_addr"), ram), field(t("expect_serial"), serial)));
-    var res = el("p");
-    box.appendChild(row(btn(t("save"), "primary", function () {
-      var body;
-      try { body = {profile: pick.value, mode: mode.value, values: JSON.parse(values.value || "{}")}; }
-      catch (e) { res.textContent = t("bad_json"); res.className = "err"; return; }
-      if (ram.value) body.ram_addr = ram.value;
-      if (serial.value) body.expect = {"serial#": serial.value};
-      api("PUT", "/mappings/" + enc(m.mapping) + "/bootenv/default", body).then(function (r) {
-        res.className = r.ok ? "" : "err";
-        res.textContent = r.ok ? t("saved") : why(r);
-        if (r.ok) loadDefaults();
-      });
-    }), btn(t("close"), "", function () { box.innerHTML = ""; })));
-    box.appendChild(res);
-  }
-  function loadJobs() {
-    var box = section("jobs");
-    api("GET", "/bootenv/jobs").then(function (r) {
-      box.innerHTML = "";
-      if (!r.ok) { box.appendChild(el("p", "err", why(r))); return; }
-      var jobs = r.data.jobs.slice(0, 50);
-      if (!jobs.length) { box.appendChild(el("p", "muted", t("none"))); return; }
-      var table = el("table", "grid");
-      jobs.forEach(function (j) {
-        var tr = el("tr");
-        tr.appendChild(el("td", "", when(j.started)));
-        tr.appendChild(el("td", "", j.mapping_name));
-        tr.appendChild(el("td", "", j.title));
-        var res = j.result || {};
-        tr.appendChild(el("td", j.state === "failed" ? "err" : "", t("state_" + j.state, j.state) + (res.detail ? " — " + res.detail : "")));
-        var td = el("td");
-        var a = el("a", "", t("transcript"));
-        a.href = meta("ser2net-base") + "/api/bootenv/jobs/" + j.id + "/transcript";
-        td.appendChild(a);
-        tr.appendChild(td);
-        table.appendChild(tr);
-      });
-      var wrap = el("div", "table-scroll");
-      wrap.appendChild(table);
-      box.appendChild(wrap);
-      if (r.data.jobs.some(function (j) { return j.state === "running" || j.state === "queued"; })) setTimeout(loadJobs, 3000);
-    });
   }
 
   // ------------------------------------------------------------ start
@@ -852,8 +953,8 @@
       });
     }
     if (P && !document.body.contains(P.pane)) P = null;
-    var page = document.getElementById("bootenv-page");
-    if (page && !page._be) { page._be = true; initPage(page); }
+    var settings = document.querySelector("[data-bootenv-settings]");
+    if (settings && !settings._be) { settings._be = true; initSettings(settings); }
   }
   document.addEventListener("htmx:afterSettle", scan);
   if (document.readyState !== "loading") scan();

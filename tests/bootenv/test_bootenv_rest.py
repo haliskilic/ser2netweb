@@ -19,7 +19,8 @@ simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS
   * single variables (GET / PUT / DELETE, also serial# and .../vars/{name});
   * a reset by DTR pulse on a board that booted past its bootloader;
   * bulk with targets; jobs, transcript, stop; the audit records;
-  * the Bootloader page and the console's button;
+  * the Bootloader page's old address (to Settings), Settings → Bootloader profiles per
+    role and the console's button;
   * the review's regressions: a name with ; $ never makes a job (400); an operator's
     `expect` can't replace the admin's identity keys, and only identity keys are taken;
     an operator names only the mapping's default profile (?profile=); the pages read a
@@ -638,26 +639,34 @@ def _checks(a, sims):
                    "api_bootenv_default_set", "bootenv_bulk"):
         assert action in log, action
 
-    # ---- the page and the console's button
-    st, h, page = a.call("GET", "/bootenv", headers=ui_op.headers)
-    assert st == 200 and 'id="bootenv-page"' in page and "data-bootenv-i18n" in page
-    assert 'href="/bootenv"' in page
+    # ---- the Bootloader page's old address, Settings → Bootloader profiles (3.8.0) and the
+    # console's button
+    for c in (ui_op, ui_view, ui_admin):   # (a bookmark: to Settings, whatever the role)
+        st, h, page = a.call("GET", "/bootenv", headers=c.headers)
+        assert st == 303 and dict(h)["location"] == "/settings#bootloader-profiles", (st, h)
+    st, h, page = a.call("GET", "/settings", headers=ui_op.headers)
+    assert st == 200 and 'id="bootloader-profiles"' in page and "data-bootenv-i18n" in page
+    assert "/static/bootenv.js?v=" in page and 'href="/bootenv"' not in page
+    assert 'data-bootenv-settings data-admin="0"' in page and "data-be-new" not in page
     # (a preview: the badge, the note and the guide's section, in the page's language)
     assert "data-be-preview" in page and ">Preview<" in page, page[:2000]
     assert "validated on U-Boot in QEMU; real boards pending" in page
     assert "/blob/main/docs/GUIDE.md#bootloader-environment" in page
-    st, h, page = a.call("GET", "/bootenv", headers={
+    st, h, page = a.call("GET", "/settings", headers={
         **ui_op.headers, "Cookie": ui_op.headers["Cookie"].replace("ser2net_lang=en",
                                                                     "ser2net_lang=tr")})
     assert ">Önizleme<" in page and "tr/REHBER.md#önyükleyici-ortamı" in page, page[:2000]
-    st, h, page = a.call("GET", "/bootenv", headers=ui_view.headers)
-    assert st == 403
+    assert "Önyükleyici profilleri" in page
+    st, h, page = a.call("GET", "/settings", headers=ui_view.headers)
+    assert st == 200 and "bootloader-profiles" not in page and "bootenv.js" not in page
+    assert "data-bootenv" not in page and "Bootloader" not in page
     st, h, page = a.call("GET", f"/api/mappings/{A}/console-view", headers=ui_op.headers)
     assert "data-bootenv-open" in page and 'id="bootenv-pane"' in page, page[:500]
     st, h, page = a.call("GET", "/settings", headers=ui_admin.headers)
     assert 'value="bootenv-apply"' in page
+    assert 'data-bootenv-settings data-admin="1"' in page and "data-be-new" in page
     print("REST and pages: permissions, scope, profiles, pull, apply (file, default), "
-          "variables, DTR reset, bulk, jobs, audit, page  OK")
+          "variables, DTR reset, bulk, jobs, audit, the old page's address, Settings  OK")
 
 
 if __name__ == "__main__":
