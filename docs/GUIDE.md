@@ -1272,7 +1272,9 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
 - **The row's buttons** (3.8.0): **Console** and **History** for every role; **Start** /
   **Stop** / **Restart**, **Edit**, **Copy** and **Delete** for operators and admins. The
   mapping's log and its trace files are tabs of **History** (they were the row's **Log** and
-  **Trace** buttons before 3.8.0, and **Console** was **Monitor**).
+  **Trace** buttons before 3.8.0, and **Console** was **Monitor**). A mapping with a
+  bootloader also shows operators and admins its type, its status and a **Bootloader**
+  button: see [Bootloader environment](#bootloader-environment).
 - **Console:** live serial terminal in the browser (xterm.js); operators type to the
   device on network mappings that aren't read-only (a Modbus gateway's console only
   watches its bus, and opens in the hex view); their console's **Send BREAK** puts the
@@ -1994,7 +1996,8 @@ and network lines](#traffic-history-of-serial-and-network-lines)). CAN buses hav
 > simulator (hush and the simple parser, saveenv's answers per medium and version, Linux and
 > `fw_setenv`, custom profiles, busy boards, swapped adapters). **Not tested yet:** real
 > boards and vendor U-Boots (other media, other prompts and answers). **Automatic resets are
-> off:** a profile's reset is *none* until an admin sets one. Please report what you see —
+> off:** a mapping's reset is *none* until an admin sets one (mapping → **Edit** →
+> **Bootloader**). Please report what you see —
 > the job's transcript (*Jobs* on the board's bootloader pane; secrets are shown as
 > `******`), the board and its U-Boot version — as an
 > [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
@@ -2008,10 +2011,20 @@ or the REST API. It builds on the [console sequences](#console-commands-and-sequ
 operation is a job that holds the port alone while it runs, is audited and keeps a
 transcript.
 
-**Where:** on a mapping's console, the **Bootloader…** button (operators and admins, a
-console that types to the device) opens a pane with **Read from the board**, **Compare with
-the default**, **Return to default environment**, **Apply a profile…**, **One variable…**,
-**Several boards…**, **Snapshots** and **Jobs**:
+**Where:** a mapping whose bootloader an admin set (3.8.0: mapping → **Edit** →
+**Bootloader**, below; a mapping set to *none* shows nothing of it anywhere) has, for
+operators and admins, a line under its name in the mappings table — its type (**U-Boot** or
+**other**) and its status: *same as default* or *differs from default* (its newest snapshot
+against its default environment, as *Compare with the default* tells), *not read yet* (no
+snapshot), *no default*, *problem* (its default environment can't be used here), and *not
+stored* while a job left the board's RAM environment changed and unsaved — and a
+**Bootloader** button, which opens its console with the bootloader pane. Viewers see none of
+it. On the console, the **Bootloader…** button opens the same pane with **Read from the
+board**, **Compare with the default**, **Return to default environment**, **Apply a
+profile…**, **One variable…**, **Several boards…**, **Snapshots** and **Jobs**. On a console
+that can't type to the device — a read-only mapping, a Modbus gateway, a serial↔serial
+bridge — no job runs, and the pane shows what is stored: **Compare with the default**,
+**Snapshots** and **Jobs**.
 
 - **Snapshots** lists what was read from this board — the reads, the backups a write keeps
   and the environment after a write — newest first: **View** one, or **compare** one with
@@ -2031,9 +2044,51 @@ and the power-on store's alarm. Up to 3.7 these were on a **Bootloader** page in
 with the snapshots and the jobs; its address, `/bootenv`, leads to Settings → Bootloader
 profiles now.
 
-<!-- 3.8.0: a mapping's own bootloader settings (mapping → Edit → Bootloader: none / U-Boot /
-other, how the board is reached, its reset and its default environment) are described
-here. -->
+![Settings → Bootloader profiles: the profiles and the reset queue](screenshots/12-bootloader-profiles.png)
+
+**A mapping's bootloader** (3.8.0; mapping → **Edit** → **Bootloader**, admins only —
+operators don't see this part of the form). **Bootloader**: *none* (the default: no job
+runs on the mapping, and nothing of the bootloader is shown for it), **U-Boot**, or
+**other** (another bootloader or a device's command line, driven by commands of its own).
+For U-Boot and other it shows:
+
+- **Default environment:** a profile of the board's type (or *none*), the mode a return to
+  it uses (merge or exact), the RAM address for method A, the values of the profile's
+  parameters for this board (an empty one takes the parameter's default) and the identity
+  the board must report (its expected `serial#` and `ethaddr`).
+- **Connection:** the bootloader's prompt (learnt from the board when empty), how long a
+  command's answer may take, the autoboot text (a regular expression; the built-in one
+  knows U-Boot's usual texts) and how the autoboot is stopped — a key (Space, Enter,
+  Ctrl-C) or the **stop string** of `AUTOBOOT_KEYED` (a secret field).
+- **Reset:** *none — no job resets the board* (the default), its reset command, a DTR or RTS
+  pulse (its length and polarity) or a **webhook** — a switchable power outlet — as one
+  request or two (power off, a wait, power on), with the webhooks' URLs and an extra header
+  line as secret fields; the wait after a reset.
+- **Pacing and line limits** (folded): pauses per character and line, the echo check, the
+  console's line limit (256) and word limit (16) for `setenv` lines.
+- **Linux login** (folded; method C): the user, the password (a secret field), the shell
+  prompt, `sudo`, the `fw_printenv` / `fw_setenv` commands and a folder for temporary
+  files.
+- **Commands of the other bootloader** (type *other* only): how a variable is set, deleted,
+  stored and listed, the regular expression that reads one variable from the list, the
+  factory reset, the quoting of values and the device's error texts.
+
+![A mapping's form: its Bootloader part (U-Boot, a default environment, a two-step webhook reset)](screenshots/12-bootloader-form.png)
+
+**Secret fields** are never shown: the form says whether one is **set**, a blank field keeps
+it, **Remove the stored value** clears it. These settings are **saved at once** when the
+mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
+are **no part of the mapping's live and default settings** ([Live and default
+settings](#live-and-default-settings)): *Back to default* and a restart keep them. A
+mapping's **Copy** gets them (secrets included; they stay on the server) and its default
+environment's profile, mode and RAM address, not its values and identity, which are the
+other board's. When the mapping was saved but its bootloader settings were refused, a
+notice says so and the form opens again with what was typed and the reason at its field;
+the form counts as unsaved until they are saved. Setting a mapping to *none* keeps the rest
+of its settings (and its default environment) for when it is set back. Jobs run only on a
+network mapping that is not read-only and no Modbus gateway, while it runs; on any other the
+pane shows the stored data only. The REST API's calls are `GET` / `PUT
+/api/v1/mappings/<id>/bootloader` (see the REST section).
 
 **Profiles** are named lists of variables (`name=value`; `name=` deletes it) with
 parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`
@@ -2041,18 +2096,22 @@ is U-Boot's own variable reference and stays as it is; `{{name}}` is the text `{
 profile is written by hand, imported from a text (`fw_printenv` output as it is; U-Boot's
 `printenv` — recognised by its last line, "Environment size" — and `env export -t` escape a
 backslash as `\\`: the latter needs the export format) or saved from a snapshot or a text — then its values mean exactly what they say
-(their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how the board is reached and written: the method, the RAM address
+(their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how it is written: the method, the RAM address
 for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
-protected variables, the prompt (learnt when empty), pauses per character and line, the echo
+protected variables, saveenv and the check after a reset. **How the board is reached is the
+mapping's** (3.8.0, mapping → **Edit** → **Bootloader**, above; up to 3.7 a profile's):
+the prompt (learnt when empty), pauses per character and line, the echo
 check, the console's line limit (256) and word limit (16) for `setenv` lines, the reset
 (**none — the default: no job resets the board**; or, set by an admin, the board's reset
 command, a **DTR or RTS pulse** with its polarity and length, or a **webhook** — a
 switchable power outlet; *Reset the board first*, `reset: true` and the check after a reset
 need one), the autoboot text and how it is stopped (a key,
 or the keyed stop string of `AUTOBOOT_KEYED`), and for a board that runs Linux the login and
-the `fw_printenv` / `fw_setenv` commands. **Secret fields** — the autoboot stop string, the
+the `fw_printenv` / `fw_setenv` commands. Every job uses them, whatever profile it applies.
+A profile from 3.7 still carries its own in `config.json`, unused (its editor says so; they
+are kept for a downgrade). **Secret fields** — the autoboot stop string, the
 Linux password, the webhooks' URLs and header line — are kept like the other passwords in
-`config.json` (`bootenv.profiles.<name>.credentials`), never shown (REDACTED in the pages,
+`config.json` (`bootenv.boards.<mapping id>.credentials`), never shown (REDACTED in the pages,
 the REST API and the change history; an empty field keeps the stored one). A webhook's
 body is no secret field and operators see it: put an outlet's API key in the header line
 or the URL. Parameters in a webhook's URL (its path and query only: never its scheme or
@@ -2069,8 +2128,8 @@ the default: a PDU's power-cycle call — *Reset webhook URL*, `webhook_method`,
 `webhook_body`) or **two** (`"two_step"`: a power-off request — *Power-off webhook URL*,
 `off_method`, `off_body` —, then `off_s` seconds without power (0–300, default 5), then a
 power-on request — *Power-on webhook URL*, `on_method`, `on_body`); both steps take the
-profile's header line and the parameter rules above; a webhook reset without its URLs is
-refused when the profile is saved. `off_s` must be longer than any delay the PDU adds by
+header line and the parameter rules above; a webhook reset without its URLs is
+refused when the mapping's bootloader settings are saved. `off_s` must be longer than any delay the PDU adds by
 itself (a "delayed off" or sequencing setting), or the power-on request may come first.
 
 Every request goes through the **reset queue** of its target (scheme, host and port, as
@@ -2086,12 +2145,11 @@ and how long a request may wait (default 300 s): one that waits longer fails the
 the queue. A two-step reset queues its power-off and power-on requests separately — its
 board's wait is outside the queue, so other boards' requests go out meanwhile. Two mappings
 whose resets switch the same outlet (the same resolved URLs: one board with two consoles)
-never get in each other's way: a job on a mapping whose profile — or default environment's
-profile — resets by webhook holds that outlet for its **whole run**, so a job on the other
+never get in each other's way: a job on a mapping whose bootloader settings reset it by
+webhook holds that outlet for its **whole run**, so a job on the other
 mapping waits until it ended ("another job on a mapping that switches the same outlet is
-running") and can't cut the power while the first one writes or saves. (A console whose
-profiles never reset by webhook holds nothing: give both consoles' mappings the profile
-with the PDU, or at least as their default environment.)
+running") and can't cut the power while the first one writes or saves. (A mapping whose
+reset is no webhook holds nothing: give both consoles' mappings the same webhook reset.)
 
 **A board is never left powered off.** Before the power-off request goes out, a record is
 written to the data folder (`bootenv/power-on.json`, atomically, off the event loop, in a
@@ -2100,20 +2158,21 @@ lose each other's records, and a reader never waits for a disk write). It
 holds the mapping, the profile the job applied and its parameter values, and the power-on
 request **pinned** as it was resolved — method, URL, body and the header line (the same
 trust as `config.json`'s credentials) —, so the outlet that was switched off is the one
-switched on. Each try compares it with what the profile resolves to now: when only the
+switched on. Each try compares it with what the mapping's bootloader settings resolve to
+now: when only the
 header line's value differs (a rotated token) the new one is used by itself; any other
 difference — another URL, body or method, another header name, or a header that can route
-the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a profile deleted or no longer
-two-step — keeps the pinned request and says so on the pane and in Settings → Bootloader
-profiles (the PDU's address
-for admins only; the comparison is made again whenever a page is opened, so a profile
-edited since the last try is seen at once), and an admin may explicitly **use the profile's
-current request** instead: the dialog shows both requests — the method, the PDU (scheme,
-host and port), a fingerprint of the URL (`#…`, the same for the same URL; a webhook URL's
-path and query are never shown, as on the profile pages: keys sit there too, like Home
+the request elsewhere (`Host`, `Forwarded`, `X-Forwarded-*`), a mapping deleted, set to no
+bootloader or no longer resetting in two steps — keeps the pinned request and says so on
+the pane and in Settings → Bootloader profiles (the PDU's address
+for admins only; the comparison is made again whenever a page is opened, so settings
+edited since the last try are seen at once), and an admin may explicitly **use the current
+request of the bootloader settings** instead: the dialog shows both requests — the method,
+the PDU (scheme, host and port), a fingerprint of the URL (`#…`, the same for the same URL;
+a webhook URL's path and query are never shown, as in the settings: keys sit there too, like Home
 Assistant's `/api/webhook/<id>`) and the body —, the admin confirms, and the server refuses
 (409, "look again", with the record as it is now, so confirming again can succeed) when the
-record or the profile changed since the page showed them (`POST
+record or the settings changed since the page showed them (`POST
 /api/v1/mappings/<id>/bootenv/power-on` with `{"use_current": true, "token": …, "expect": …}`
 as an admin's `GET` gave them — the requests and the digest only while a re-target is
 offered; audited with both targets). A try of the older request still under way then never
@@ -2192,11 +2251,11 @@ and the URL are secrets).
    is dropped, not run) and after the job's own line was cut off (before a rollback types
    anything). **A board that does not answer is not reset:** it may be running someone's
    command (`sf erase`, `mmc write` poll only for Ctrl-C), so the job stops ("the board
-   does not answer"), unless it was asked to reset (`reset: true`), the profile has a
-   reset, nobody is connected and nobody sent the board anything for 60 seconds — also
+   does not answer"), unless it was asked to reset (`reset: true`), the mapping's
+   bootloader settings have a reset, nobody is connected and nobody sent the board anything for 60 seconds — also
    through a session that has ended, or before the mapping was restarted — and then it says
    so before it resets. A board whose prompt answers but runs
-   Linux while method A or B was chosen is reset the profile's way (a read only when asked
+   Linux while method A or B was chosen is reset as its bootloader settings say (a read only when asked
    to; an apply unless someone else uses the board or sent it something in the last 60
    seconds, or `reset` is false); then the autoboot text is caught, the stop key or string
    sent, and the boot text read: "bad CRC, using default environment" means the stored
@@ -2262,7 +2321,7 @@ ethaddr, so a board that moved to another port — USB adapters that came back i
 order — is still known, and a different board on the marked mapping is not held back); the
 mark goes when `saveenv` stored them or the job rolled them back. A mark file that can't be
 read counts as a mark. When a job fails or is stopped after its first change, the board is
-reset (when the profile has a way to and the job may) or what changed is put back from the
+reset (when the mapping's bootloader settings have a way to and the job may) or what changed is put back from the
 backup (a variable is deleted only when the backup proves it was not there), and checked.
 When that can't be done — or ser2netweb stops, crashes or loses power in the middle — the
 mark stays, also across a restart: no job runs `saveenv` there — it would store those
@@ -2294,8 +2353,9 @@ U-Boot's default environment (a warning says so).
 comment) and quoted on every command line; a single variable is read from the whole
 `printenv`, never named in a command; values never hold a control character (Ctrl-C, Esc,
 a line break); a value with a backslash or a single quote is written by method A (env
-import) only — U-Boot's parsers read a backslash even inside single quotes; a custom
-profile's quoting is for the command line its templates drive — `single` (no single quote
+import) only — U-Boot's parsers read a backslash even inside single quotes; another
+bootloader's quoting (its commands in the mapping's bootloader settings) is for the command
+line those commands drive — `single` (no single quote
 or backslash), `double` (`\ " $` and backticks escaped, no `!`), `backslash`, `none` (plain
 values only) — and its values never start with `-` (an option to the template's command);
 a `none` value has no word starting with `-` either; the reset command is a fixed command
@@ -2311,11 +2371,12 @@ has is not written (a warning says so) unless an admin **forces** the job, which
 the factory reset `env default -f -a`. A board without the variable gets it (a new board's
 MAC address from `{mac}`).
 
-**A mapping's default environment:** an admin assigns a mapping a profile, that board's
-parameter values, the mode it returns to it with (merge, or exact), the RAM address and the
-expected `serial#` (mapping → **Edit** → **Bootloader**). **Return to default
-environment** applies it; operators may run it in the mode the admin chose. *Compare with
-the default* shows how the board's last snapshot differs from it.
+**A mapping's default environment:** an admin assigns a mapping a profile of its
+bootloader's type, that board's parameter values, the mode it returns to it with (merge, or
+exact), the RAM address and the expected `serial#` and `ethaddr` (mapping → **Edit** →
+**Bootloader**). **Return to default environment** applies it; operators may run it in the
+mode the admin chose. *Compare with the default* shows how the board's last snapshot
+differs from it, and the mappings table shows the outcome as the row's status.
 
 **Several boards:** one profile (or each board's default environment) on many mappings at
 once; the values per board from a table or a CSV whose rows are keyed by **mapping** (id or
@@ -2333,19 +2394,40 @@ waited for), and two boards that report the same one both stop (cloned environme
 | Apply a saved profile in merge mode, one variable, the default environment | – | yes | yes |
 | Exact or factory mode, force, a RAM address, an environment that is no saved profile | – | – | yes |
 | Profiles, default environments, deleting snapshots | – | – | yes |
+| A mapping's bootloader settings (type, reset, autoboot, login, secret fields) | – | – | yes |
 
 A REST API token with the scope **Bootloader: apply** (Settings → API tokens, made by an
 admin) reaches only these calls and applies there as an admin does, in every mode — for
-provisioning scripts; it doesn't edit profiles or defaults. An operator's `expect` adds to
-the identity an admin gave a default environment, never replaces it; an operator uses the
-connection settings (reset, webhook, login) of the mapping's default environment only.
+provisioning scripts; it doesn't edit profiles, defaults or a mapping's bootloader
+settings. An operator's `expect` adds to the identity an admin gave a default environment,
+never replaces it. Every job uses the mapping's own bootloader settings (its reset, webhook
+and login), whoever runs it and whatever profile it applies.
 
-**Stored:** the profiles and default environments in `config.json`'s `bootenv` section
+**Stored:** the profiles, the default environments and (3.8.0) the mappings' bootloader
+settings (`boards`) in `config.json`'s `bootenv` section
 (written at once, not a live setting; a release before 3.6.0 drops it at its first save),
 the snapshots under the data folder's `bootenv/<mapping>/` (the last 100 per mapping), the
 jobs with the console's (`jobs/`). Audit records: `bootenv_job` / `bootenv_job_end` for
 every job, `bootenv_profile_add` / `_update` / `_delete`, `bootenv_default_set` /
-`_clear`, `bootenv_snapshot_delete`, `bootenv_bulk` (`api_` from the REST API).
+`_clear`, `bootenv_board_set`, `bootenv_board_migrated`, `bootenv_snapshot_delete`,
+`bootenv_bulk` (`api_` from the REST API).
+
+**Upgrading to 3.8.0:** the first start of 3.8.0 (on a `config.json` an older release wrote)
+gives each mapping its bootloader settings once, and saves them (with a backup, as every
+save): a mapping with a default environment gets the connection settings of that profile —
+its reset, autoboot, prompt, pacing, Linux login and secret fields — and its type; one
+without, whose bootloader was used before (snapshots, a mark, a power-on request or a
+bootloader job in the data folder), gets U-Boot with the built-in settings, as its reads
+had; every other mapping gets *none* and shows nothing of the bootloader. The start-up log
+names each mapping that got settings (and from which profile), the audit log has one
+`bootenv_board_migrated` record with the counts. Check them at mapping → **Edit** →
+**Bootloader**: a profile that several mappings shared gave each of them a copy. The
+profiles keep their old connection settings in `config.json`, unused. **Going back to
+3.7.2** keeps working, but loses what was set in 3.8.0: 3.7.2 runs from the profiles'
+connection settings as before (a change of a mapping's bootloader settings made in 3.8.0
+is not there) and drops the mappings' settings at its first save — the next start of 3.8.0
+makes them again from the profiles. A default environment removed in 3.8.0 is gone in 3.7.2
+too.
 
 **Tested against** a U-Boot simulator for the odd cases (no env import, the simple parser,
 no crc32, no saveenv, write-once variables, keyed autoboot, overflow, lost characters) and,
@@ -5102,7 +5184,10 @@ that page. From 3.5 to 3.4 or older: the update ring's settings (`updates.ring`,
 scope (`scoped_api_tokens`) are reported as unknown and left out at the first save, so
 those tokens stop working there. From 3.6 to 3.5 or older: the console's saved commands and
 sequences (`console_library`) are reported as unknown and left out at the first save (the
-backup keeps them). With this release's systemd units, a release before 2.9.0 ends on
+backup keeps them). From 3.8 to 3.7: the mappings' bootloader settings (`bootenv.boards`)
+are left out at the first save, and 3.7 runs from the profiles' own as before — what was
+changed in 3.8 is not there (*Upgrading to 3.8.0* in [Bootloader
+environment](#bootloader-environment)). With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.
