@@ -1953,8 +1953,10 @@ def test_upgrade():
         store.save(cfg)
         again = store.load()
         # (a Linux fixture's update folder is another system's folder on Windows: kept, not
-        # used, and noted — not this test's concern)
-        notes = [n for n in again.load_notes if "a folder of another system" not in n]
+        # used, and noted; a file saved by a build before 3.8.0 moves the bootloader
+        # settings to the mappings at its load, noted — neither is this test's concern)
+        notes = [n for n in again.load_notes if "a folder of another system" not in n
+                 and not n.startswith("bootloader: mapping ")]
         assert notes == [], again.load_notes
         assert again.mappings[0].options.content_rules == cfg.mappings[0].options.content_rules
         on_disk = json.load(open(store.path, encoding="utf-8"))

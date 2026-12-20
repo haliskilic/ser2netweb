@@ -33,6 +33,7 @@ import copy
 import json
 import os
 import tempfile
+import time
 from unittest import mock
 
 import sys
@@ -334,6 +335,7 @@ def test_latest_index():
         assert store.latest_of("m1") is None   # (built now: nothing)
         first = store.save("m1", "M1", "pull", {"a": "1"})
         assert store.latest_of("m1")[0] == first["id"]
+        time.sleep(0.01)   # (the files are named by the millisecond they were taken)
         second = store.save("m1", "M1", "after", {"a": "2"})
         sid, path = store.latest_of("m1")
         assert sid == second["id"] and store.read(path)["vars"] == {"a": "2"}
@@ -451,6 +453,7 @@ def test_service():
             assert loop.run_until_complete(env.status_of(A)) == "differs" and len(reads) == 2
             a.state.config.bootenv["profiles"]["base"]["vars"]["ip"] = "10.0.0.5"
             assert loop.run_until_complete(env.status_of(A)) == "same" and len(reads) == 3
+            time.sleep(0.01)   # (a newer millisecond: the newer file)
             env.snapshots.save(A, "a", "after", {"bootdelay": "1", "ip": "10.0.0.5"})
             assert loop.run_until_complete(env.status_of(A)) == "differs" and len(reads) == 4
             a.state.config.bootenv["mappings"][A]["profile"] = "gone"
