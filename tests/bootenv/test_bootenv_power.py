@@ -418,13 +418,17 @@ def test_unreadable_store_read_again():
                 assert env.power._reread is not None
                 await asyncio.sleep(0.2)
                 assert store.transient   # (still a folder)
-                os.rmdir(store.path)
-                # (whole at once, as the store writes it: a reread between the open and the
-                # write saw an empty file - no records - and ended there; Windows py3.10)
-                with open(store.path + ".new", "w", encoding="utf-8") as fh:
-                    import json
-                    json.dump({"m1": record("m1")}, fh)
-                os.replace(store.path + ".new", store.path)
+                # The folder becomes the file under the store's lock, which a read holds
+                # from its open to its end: a reread (in a thread, beside this) reads the
+                # folder before or the whole file after, never the moment between, when
+                # there is no file - a store with no records, read fine, and the reread
+                # ends there (Windows py3.10: the file's records were then never read).
+                import json
+                with store._write_lock:
+                    os.rmdir(store.path)
+                    with open(store.path + ".new", "w", encoding="utf-8") as fh:
+                        json.dump({"m1": record("m1")}, fh)
+                    os.replace(store.path + ".new", store.path)
                 await until(lambda: env.power._reread is None, what="the store's reread")
             assert not store.transient and store.unreadable == ""
             assert any("power-on.json could be read again" in line for line in env.logs)
