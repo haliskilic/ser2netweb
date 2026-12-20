@@ -13,7 +13,7 @@ One module per area; each exposes ``routes(ctx)``:
   mappings   dashboard, mapping table/form/actions, log and console panels
   console    the console and hex-view WebSockets, the console's serial BREAK
   console_seq the console's command library, sequences, jobs, file transfers (and REST)
-  bootenv    a board's bootloader environment: the Bootloader page, its calls (and REST)
+  bootenv    a board's bootloader environment: its calls (and REST); /bootenv leads to Settings
   cluster    LAN cluster view, remote control and remote edit
   fleet      the Fleet updates page: the updates of this node, the cluster's and remote ones
   system     /healthz, /metrics, serial port list
@@ -93,8 +93,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *history.routes(ctx),
         # the console's commands panel: library, runs, jobs, file transfers (/api/console)
         *console_seq.routes(ctx),
-        # a board's bootloader environment: the Bootloader page and its calls (/api/bootenv,
-        # /api/mappings/{mid}/bootenv/...)
+        # a board's bootloader environment: its calls (/api/bootenv,
+        # /api/mappings/{mid}/bootenv/...) and /bootenv, the old page's address
         *bootenv.routes(ctx),
         *mappings.routes(ctx),
         # the CAN buses' calls for the pages (/api/can) and their stream

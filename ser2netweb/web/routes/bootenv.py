@@ -1,6 +1,8 @@
 """A board's bootloader environment (ser2netweb/bootenv/) in the web layer: the REST API
 under /api/v1/bootenv and /api/v1/mappings/{mid}/bootenv..., the same calls for the pages
-under /api/bootenv and /api/mappings/{mid}/bootenv..., and the Bootloader page (/bootenv).
+under /api/bootenv and /api/mappings/{mid}/bootenv..., and /bootenv, the Bootloader page
+until 3.8.0: it leads to Settings → Bootloader profiles now (settings.html; a board's
+snapshots and jobs are on its console's bootloader pane).
 
 Each call is written once (a handler of the request and the Who) and offered twice, as
 the console's are (routes/console_seq.py): the REST API with a bearer token (English),
@@ -119,8 +121,8 @@ class BootenvCalls:
               "profile": _("No such profile (it may have been deleted)."),
               "snapshot": _("No such snapshot (it may have been deleted)."),
               "job": _("No such job (finished jobs are kept for a while)."),
-              "default": _("This mapping has no default environment: an admin assigns one on "
-                           "the Bootloader page."),
+              "default": _("This mapping has no default environment: an admin assigns one at "
+                           "mapping → Edit → Bootloader."),
               "power-on request": _("This mapping has no power-on request waiting (it may "
                                     "have been answered meanwhile)."),
               "alarm": _("There is nothing to acknowledge: the power-on store was read.")}
@@ -1171,19 +1173,19 @@ def api_routes(state: AppState) -> list[Route]:
 
 
 def routes(ctx: Ctx) -> list[Route]:
-    """The pages' calls (/api/...) and the Bootloader page."""
+    """The pages' calls (/api/...) and /bootenv, the Bootloader page's old address."""
     from starlette.routing import Route as PlainRoute
+
+    from .. import proxy
     calls = BootenvCalls(ctx.state)
 
     def wrap(h: Handler, need: str) -> Callable[..., Any]:
         return _ui_endpoint(ctx, h, need)
 
     async def page(request: Request) -> Response:
-        if deny := ctx.require_role(request, "operator"):
-            return deny
-        who = who_of_session(request)
-        return ctx.render(request, "bootenv.html", is_admin=bool(who and who.role == "admin"),
-                          wait_max=WAIT_MAX_S, reserved=RESERVED)
+        """3.8.0: the Bootloader page is gone; a bookmark of it leads to its profiles and
+        reset queue in Settings (whose section only operators and admins get)."""
+        return proxy.redirect(request, "/settings#bootloader-profiles")
 
     return [*(_route(UI, calls, row, wrap) for row in CALLS),
             PlainRoute("/bootenv", page, methods=["GET"])]

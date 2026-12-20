@@ -445,7 +445,7 @@ def _defaults(a, c):
     st, out = admin.call("DELETE", f"/mappings/{A}/bootenv/default")
     check(st, out, 404, "not_found", "this mapping has no default environment")
     st, out = ui_admin.call("DELETE", f"/mappings/{A}/bootenv/default")
-    check(st, out, 404, "not_found", "an admin assigns one on the Bootloader page")
+    check(st, out, 404, "not_found", "an admin assigns one at mapping → Edit → Bootloader")
     st, out = admin.call("DELETE", "/mappings/nope/bootenv/default")
     check(st, out, 404, "not_found")
     st, out = op.call("GET", "/mappings/nope/bootenv/default")

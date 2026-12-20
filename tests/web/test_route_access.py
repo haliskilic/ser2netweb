@@ -580,8 +580,10 @@ ROUTES = {
     ("POST", "/api/console/transfers"): (OPERATOR, HEADER),
     ("GET", "/api/console/transfers/{jid}"): (OPERATOR, NONE),
     ("POST", "/api/console/transfers/{jid}/cancel"): (OPERATOR, HEADER),
-    # ---- routes/bootenv.py: the Bootloader page and its calls (as the REST calls) ----
-    ("GET", "/bootenv"): (OPERATOR, NONE),
+    # ---- routes/bootenv.py: the Bootloader page's old address and its calls (as the REST
+    # calls); 3.8.0: /bootenv leads to Settings → Bootloader profiles (only operators and
+    # admins get that section) ----
+    ("GET", "/bootenv"): (VIEWER, NONE),
     ("GET", "/api/bootenv/profiles"): (OPERATOR, NONE),
     ("POST", "/api/bootenv/profiles"): (ADMIN, HEADER),
     ("GET", "/api/bootenv/profiles/{name}"): (OPERATOR, NONE),

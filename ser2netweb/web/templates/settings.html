@@ -1,5 +1,9 @@
 {% extends "_shell.html" %}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("Settings") }} — ser2netweb{% endblock %}
+{#- Bootloader profiles (operators and admins) is filled by static/bootenv.js #}
+{% block head %}{% if me and me.role in ['operator', 'admin'] %}
+  <script src="{{ base }}/static/bootenv.js?v={{ asset_version }}" defer></script>
+{% endif %}{% endblock %}
 {% block main %}
 {% set is_admin = me and me.role == 'admin' %}
 {% set is_operator = me and me.role in ['operator', 'admin'] %}
@@ -1189,6 +1193,28 @@
   <p class="muted">{{ _('Moving from the classic ser2net (stop its service first; ports below 1024; what works differently): <span class="mono">docs/MIGRATING-FROM-SER2NET.md</span>.') }}</p>
   {% endif %}
 </section>
+
+{#- the bootloader environment's profiles and reset queue (3.8.0: they were on the Bootloader
+    page, /bootenv, which now leads here): operators read them and apply a profile to several
+    boards, admins edit them; a board's snapshots and jobs are on its console's bootloader
+    pane. static/bootenv.js fills it through /api/bootenv (routes/bootenv.py). #}
+<section class="panel panel-narrow" id="bootloader-profiles" data-bootenv-settings data-admin="{{ '1' if is_admin else '0' }}">
+  {%- set be_guide = source_url ~ "/blob/main/docs/" ~ ("tr/REHBER.md#önyükleyici-ortamı" if request.state.lang == "tr" else "GUIDE.md#bootloader-environment") %}
+  <div class="panel-head">
+    <h2>{{ _("Bootloader profiles") }} <span class="tag tag-warn be-preview" data-be-preview>{{ _("Preview") }}</span></h2>
+    {% if is_admin %}<div class="actions"><button type="button" class="btn sm primary" data-be-new>{{ _("New profile…") }}</button></div>{% endif %}
+  </div>
+  <p class="muted mb-sm">{{ _("Profiles are named lists of U-Boot (or other bootloader) variables with parameters such as {ipaddr}. On a mapping’s console, “Bootloader…” reads the board’s environment, compares it with the mapping’s default, and applies a profile: it reaches the prompt (a reset and the autoboot stop if needed), keeps a backup, checks everything first, writes with loady + env import, setenv lines or fw_setenv, reads it back and only then saves. Nothing is stored before saveenv.") }}</p>
+  <p class="muted mb-sm">{{ _("A board’s snapshots and jobs are on its console’s bootloader pane (“Bootloader…”). How the board is reached (reset, autoboot, prompt, Linux login) and its default environment are set at mapping → Edit → Bootloader.") }}</p>
+  <p class="muted mb-sm be-preview-note"><a href="{{ be_guide }}" target="_blank" rel="noopener">{{ _("validated on U-Boot in QEMU; real boards pending") }}</a></p>
+  <p class="cmds-msg muted" data-be-msg role="status"></p>
+  <div data-be="profiles"><p class="muted">{{ _("Loading…") }}</p></div>
+  <div class="be-section be-editor" data-be="editor" hidden></div>
+  <div class="be-section be-editor" data-be="bulk" hidden></div>
+  <h3 class="mt-sm">{{ _("Reset queue") }}</h3>
+  <div data-be="settings"><p class="muted">{{ _("Loading…") }}</p></div>
+</section>
+{% include "_bootenv_texts.html" %}
 {% endif %}
 
 <section class="panel panel-narrow" id="change-history">

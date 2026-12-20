@@ -21,7 +21,10 @@ portable test guards the template side of the contract on every platform:
     each role's buttons; the bus header names locks, a stuck transmit path and settings
     that differ; the bus page's tabs are an ARIA tablist by role; its scripts' texts are on
     the page; the bus form is sent by can.js with a required listen-only / take-part
-    choice; the CAN scripts put no server HTML into the page.
+    choice; the CAN scripts put no server HTML into the page;
+  * the bootloader environment (3.8.0): Settings → Bootloader profiles only for operators
+    and admins, the profile editor without the board's settings, the console pane's
+    snapshots, comparisons and jobs — static/bootenv.js run on a DOM stand-in with node.
 
 Run: python3 tests/test_ui_markup.py
 """
@@ -34,6 +37,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import types
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -1593,8 +1597,9 @@ def test_console_commands_panel():
 
 def test_bootenv_pane():
     """The bootloader environment (issue #201): static/bootenv.js loads on the dashboard and
-    the Bootloader page, puts server texts in as text (no HTML sinks); the console's button
-    and pane come with the commands panel only; the page has its texts."""
+    (3.8.0) on Settings for operators and admins, puts server texts in as text (no HTML
+    sinks); the console's button and pane come with the commands panel only; Settings →
+    Bootloader profiles has what the script fills, and every text the script names."""
     src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
                encoding="utf-8").read()
     writes = re.findall(r"\.innerHTML\s*=(?!=)\s*([^;]*);", src)
@@ -1614,16 +1619,44 @@ def test_bootenv_pane():
     assert texts and json.loads(html.unescape(texts.group(1)))["pull"] == "Read from the board"
     for flags in ({"interactive": False, "commands": False}, {"interactive": True}):
         assert "bootenv-pane" not in console.render(mid="a", mapping_name="a", **flags)
-    page = env.get_template("bootenv.html")
-    head = "".join(page.blocks["head"](page.new_context({"request": None})))
-    assert "/static/bootenv.js?v=" in head
-    # a preview (3.6.0): the page and the pane carry the badge and the note to the guide
+    # (3.8.0) the Bootloader page is gone: Settings loads the script for operators and
+    # admins only, and its section has the parts the script fills
+    assert "bootenv.html" not in env.list_templates()
+    assert "/bootenv" not in env.loader.get_source(env, "_shell.html")[0]
+    settings = env.get_template("settings.html")
+    for role, loads in (("viewer", False), ("operator", True), ("admin", True)):
+        ctx = settings.new_context({"request": None, "me": types.SimpleNamespace(role=role)})
+        head = "".join(settings.blocks["head"](ctx))
+        assert ("/static/bootenv.js?v=" in head) == loads, (role, head)
+    source = env.loader.get_source(env, "settings.html")[0]
+    section = source[source.index('id="bootloader-profiles"'):]
+    section = section[:section.index("</section>")]
+    for part in ('data-bootenv-settings', 'data-be-msg', 'data-be="profiles"', 'data-be="editor"',
+                 'data-be="bulk"', 'data-be="settings"', 'data-be-preview', 'be-preview-note',
+                 "{% if is_admin %}"):
+        assert part in section, part
+    # (inside {% if is_operator %}: a viewer's Settings has no trace of it)
+    from jinja2 import nodes
+    gates = [n for n in env.parse(source).find_all(nodes.If)
+             if isinstance(n.test, nodes.Name) and n.test.name == "is_operator"
+             and any('id="bootloader-profiles"' in d.data
+                     for b in n.body for d in b.find_all(nodes.TemplateData))]
+    assert len(gates) == 1 and any("_bootenv_texts.html" in str(getattr(b, "template", ""))
+                                   for b in gates[0].find_all(nodes.Include)), gates
+    assert '{% include "_bootenv_texts.html" %}' in source
+    # a preview (3.6.0): Settings and the pane carry the badge and the note to the guide
     texts = json.loads(html.unescape(texts.group(1)))
     assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
         "/docs/GUIDE.md#bootloader-environment"), texts
     assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
-    assert "data-be-preview" in env.loader.get_source(env, "bootenv.html")[0]
     assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
+    # every text the script names is on the page (t("key"); "state_" + … and the like are
+    # the keys with that start)
+    starts = set(re.findall(r'\bt\("(\w+_)" \+', src))
+    for key in set(re.findall(r'\bt\("(\w+)"', src)) - starts:
+        assert key in texts, key
+    for start in starts:
+        assert any(k.startswith(start) for k in texts), start
     tr = json.load(open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8"))
     assert tr["Preview"] == "Önizleme"
     # the guide link (3.6.1): a web page as the URL parser reads it, never another kind of
@@ -1648,9 +1681,385 @@ def test_bootenv_pane():
             assert bool(out) == ok and (not ok or out.startswith(("http://", "https://"))), \
                 (value, out)
         assert got[3] == "https://node.example/docs/GUIDE.md", got[3]
-    print("bootloader environment: its script on the dashboard and its page, no HTML sinks, "
+    print("bootloader environment: its script on the dashboard and on Settings (operators, "
+          "admins), what its section there needs, every text it names, no HTML sinks, "
           "the console's button and pane with the commands panel only, the guide link a web "
           f"page only{'' if node else ' (node not here: its cases not run)'}  OK")
+
+
+# a stand-in for the browser's DOM (only what static/bootenv.js uses) and the scenes of
+# test_bootenv_dom, run with node; prints what it found as JSON
+BOOTENV_DOM_JS = r"""
+function El(tag) {
+  this.tagName = String(tag).toUpperCase(); this.children = []; this.attrs = {};
+  this.parentNode = null; this.className = ""; this._text = ""; this.hidden = false;
+  this.disabled = false; this.checked = false; this.selected = false; this.value = "";
+  this.type = ""; this.href = ""; this._ls = {}; this._opts = 0;
+  var self = this;
+  this.classList = {toggle: function (c, on) {
+    var k = self.className.split(" ").filter(function (x) { return x && x !== c; });
+    if (on) k.push(c);
+    self.className = k.join(" ");
+  }};
+}
+El.prototype.appendChild = function (c) {
+  if (c.parentNode) c.parentNode.removeChild(c);
+  c.parentNode = this;
+  this.children.push(c);
+  if (this.tagName === "SELECT" && c.tagName === "OPTION") {
+    if (c.selected || !this._opts) this.value = c.value;
+    this._opts++;
+  }
+  return c;
+};
+El.prototype.removeChild = function (c) {
+  this.children.splice(this.children.indexOf(c), 1);
+  c.parentNode = null;
+  return c;
+};
+Object.defineProperty(El.prototype, "textContent", {
+  get: function () { return this._text + this.children.map(function (c) { return c.textContent; }).join(""); },
+  set: function (v) {
+    this.children.forEach(function (c) { c.parentNode = null; });
+    this.children = []; this._text = String(v); this._opts = 0;
+    if (this.tagName === "SELECT") this.value = "";
+  }});
+Object.defineProperty(El.prototype, "innerHTML", {
+  get: function () { return this.textContent; },
+  set: function (v) { if (v !== "") throw new Error("markup put in: " + v); this.textContent = ""; }});
+Object.defineProperty(El.prototype, "firstChild", {get: function () { return this.children[0] || null; }});
+El.prototype.setAttribute = function (k, v) {
+  this.attrs[k] = String(v);
+  if (k === "class") this.className = String(v);
+};
+El.prototype.getAttribute = function (k) { return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.addEventListener = function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); };
+El.prototype.fire = function (t) { (this._ls[t] || []).forEach(function (f) { f({target: this}); }, this); };
+El.prototype.click = function () { if (!this.disabled) this.fire("click"); };
+El.prototype.contains = function (x) { for (; x; x = x.parentNode) if (x === this) return true; return false; };
+El.prototype.scrollIntoView = function () {};
+El.prototype.matches = function (sel) {
+  var m = /^(\w+)?(?:#([\w-]+))?(?:\[([\w-]+)(?:="([^"]*)")?\])?$/.exec(sel);
+  if (!m) throw new Error("selector " + sel);
+  return (!m[1] || this.tagName === m[1].toUpperCase()) && (!m[2] || this.attrs.id === m[2]) &&
+    (!m[3] || (m[3] in this.attrs && (m[4] === undefined || this.attrs[m[3]] === m[4])));
+};
+El.prototype.querySelectorAll = function (sel) {
+  var out = [];
+  (function walk(n) { n.children.forEach(function (c) { if (c.matches(sel)) out.push(c); walk(c); }); })(this);
+  return out;
+};
+El.prototype.querySelector = function (sel) { return this.querySelectorAll(sel)[0] || null; };
+function make(tag, attrs, parent) {
+  var e = new El(tag);
+  Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+  if (attrs && attrs.hidden) e.hidden = true;
+  if (parent) parent.appendChild(e);
+  return e;
+}
+var document = {
+  readyState: "complete", _ls: {},
+  createElement: function (t) { return new El(t); },
+  createTextNode: function (s) { var n = new El("#text"); n._text = String(s); return n; },
+  querySelector: function (s) { return this.body.querySelector(s); },
+  getElementById: function (id) { return this.body.querySelector("#" + id); },
+  addEventListener: function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); },
+  settle: function () { (this._ls["htmx:afterSettle"] || []).forEach(function (f) { f(); }); }
+};
+var window = {location: {href: "https://node.example/s2n/"}, confirm: function () { return true; },
+              prompt: function () { return "from-snap"; }};
+var setTimeout = function () { return 0; }, clearTimeout = function () {};
+var ROUTES = {}, CALLS = [];
+function fetch(url, opts) {
+  var key = opts.method + " " + url, body = opts.body ? JSON.parse(opts.body) : undefined;
+  CALLS.push([opts.method, url, body]);
+  var r = typeof ROUTES[key] === "function" ? ROUTES[key](body) : ROUTES[key];
+  if (r === undefined) r = [404, {error: "not_found", detail: "no route: " + key}];
+  if (!Array.isArray(r)) r = [200, r];
+  return Promise.resolve({ok: r[0] < 300, status: r[0], headers: {get: function () { return null; }},
+                          text: function () { return Promise.resolve(JSON.stringify(r[1])); }});
+}
+var TEXTS = //@TEXTS@;
+document.body = make("body");
+make("div", {"data-bootenv-i18n": TEXTS}, document.body);
+
+//@SOURCE@
+
+function settle() {
+  var n = 0;
+  return new Promise(function (done) { (function next() { if (++n > 30) done(); else setImmediate(next); })(); });
+}
+function texts(nodes) { return nodes.map(function (n) { return n.textContent; }); }
+function byText(root, tag, text) {
+  var hit = root.querySelectorAll(tag).filter(function (n) { return n.textContent === text; });
+  if (!hit.length) throw new Error("no " + tag + " " + JSON.stringify(text));
+  return hit[0];
+}
+function last(method, url) {
+  var hit = CALLS.filter(function (c) { return c[0] === method && c[1] === url; });
+  return hit.length ? hit[hit.length - 1] : null;
+}
+function page(admin) {
+  var body = make("body");
+  make("div", {"data-bootenv-i18n": TEXTS}, body);
+  var sec = make("section", {id: "bootloader-profiles", "data-bootenv-settings": "", "data-admin": admin ? "1" : "0"}, body);
+  if (admin) make("button", {"data-be-new": ""}, sec);
+  make("p", {"data-be-msg": ""}, sec);
+  ["profiles", "editor", "bulk", "settings"].forEach(function (k) {
+    make("div", {"data-be": k, hidden: k === "editor" || k === "bulk"}, sec);
+  });
+  document.body = body;
+  document.settle();
+  return sec;
+}
+function console_(admin) {
+  var body = make("body");
+  make("div", {"data-bootenv-i18n": TEXTS}, body);
+  make("aside", {id: "console-cmds", "data-mapping": "m1", "data-mapping-name": "Board-1",
+                 "data-admin": admin ? "1" : "0"}, body);
+  var open = make("button", {"data-bootenv-open": ""}, body);
+  var pane = make("section", {id: "bootenv-pane", hidden: true}, body);
+  document.body = body;
+  document.settle();
+  open.click();
+  return pane;
+}
+var LEGACY = {name: "lab", type: "uboot", description: "lab", vars: {ipaddr: "{ip}"},
+  params: [{name: "ip"}], used_by: ["m1"], used_by_names: ["Board-1"], legacy_board: true,
+  options: {method: "B", ram_addr: "${loadaddr}", protected: ["ethaddr"], volatile: ["ver"],
+            save: true, reboot_verify: false, prompt: "=> ", char_delay_ms: 5, line_delay_ms: 0,
+            echo: true, line_max: 256, max_args: 16, timeout_s: 10,
+            autoboot: {regex: "x", key: "space", timeout_s: 30},
+            reset: {method: "webhook", webhook_mode: "single"}, linux: {user: "root"}},
+  credentials: {stop_string: "", login_password: "********", webhook_url: "********"}};
+var CUSTOM = {name: "cli", type: "custom", description: "", vars: {}, params: [],
+  options: {method: "B"}, custom: {set: "set {name} {value}"}, credentials: {}};
+var MAPPINGS = {mappings: [
+  {id: "m1", name: "Board-1", supported: true, default: "lab", bootloader: {type: "uboot"}},
+  {id: "m2", name: "Board-2", supported: true, default: null},
+  {id: "m3", name: "Plain", supported: true, default: null, bootloader: {type: "none"}}]};
+function row(tr) {   // a table row: its buttons
+  return texts(tr.querySelectorAll("button"));
+}
+
+(async function () {
+  var R = {};
+  // ---- Settings → Bootloader profiles: an operator reads, an admin edits
+  ROUTES = {
+    "GET /api/bootenv/profiles": {profiles: [LEGACY, CUSTOM]},
+    "GET /api/bootenv/settings": {reset_queue: {in_flight: 1, gap_s: 1, wait_max_s: 300},
+                                  power_on_pending: {}, power_store_unreadable: "power-on.json is damaged"},
+    "GET /api/bootenv/mappings": MAPPINGS,
+    "PUT /api/bootenv/profiles/lab": function (b) { return [200, Object.assign({}, LEGACY, {warnings: []})]; },
+    "PUT /api/bootenv/profiles/cli": function (b) { return [200, Object.assign({}, CUSTOM, {warnings: []})]; },
+    "POST /api/bootenv/profiles": function (b) { return [201, Object.assign({}, b, {warnings: []})]; }};
+  for (var admin of [false, true]) {
+    var sec = page(admin);
+    await settle();
+    var who = admin ? "admin" : "op", out = R[who] = {};
+    var profiles = sec.querySelector('[data-be="profiles"]'), queue = sec.querySelector('[data-be="settings"]');
+    out.rows = sec.querySelector('[data-be="profiles"]').querySelectorAll("tr").map(row);
+    out.queue = {buttons: texts(queue.querySelectorAll("button")),
+                 disabled: queue.querySelectorAll("input").map(function (i) { return i.disabled; }),
+                 text: queue.textContent};
+    byText(profiles.querySelectorAll("tr")[0], "button", admin ? "Edit" : "View").click();
+    await settle();
+    var ed = sec.querySelector('[data-be="editor"]');
+    var areas = ed.querySelectorAll("textarea");
+    out.editor = {hidden: ed.hidden, text: ed.textContent,
+                  passwords: ed.querySelectorAll("input").filter(function (i) { return i.type === "password"; }).length,
+                  fields: ed.querySelectorAll("input").length + areas.length + ed.querySelectorAll("select").length,
+                  disabled: ed.querySelectorAll("textarea").concat(ed.querySelectorAll("select")).every(function (c) { return c.disabled; }),
+                  buttons: texts(ed.querySelectorAll("button")),
+                  options: JSON.parse(areas[areas.length - 1].value)};
+    if (admin) {
+      byText(ed, "button", "Save").click();
+      await settle();
+      out.put = last("PUT", "/api/bootenv/profiles/lab")[2];
+      byText(profiles.querySelectorAll("tr")[1], "button", "Edit").click();
+      await settle();
+      byText(sec.querySelector('[data-be="editor"]'), "button", "Save").click();
+      await settle();
+      out.put_custom = last("PUT", "/api/bootenv/profiles/cli")[2];
+      sec.querySelector("[data-be-new]").click();
+      await settle();
+      ed = sec.querySelector('[data-be="editor"]');
+      out.new_text = ed.textContent;
+      ed.querySelectorAll("input")[0].value = "fresh";
+      byText(ed, "button", "Save").click();
+      await settle();
+      out.post = last("POST", "/api/bootenv/profiles")[2];
+    }
+    byText(profiles.querySelectorAll("tr")[0], "button", "Several boards…").click();
+    await settle();
+    var bulk = sec.querySelector('[data-be="bulk"]');
+    out.bulk = {hidden: bulk.hidden, title: bulk.querySelector("h3").textContent,
+                selects: bulk.querySelectorAll("select").map(function (s) { return s.value; }),
+                modes: bulk.querySelectorAll("select")[2].children.length,
+                boards: texts(bulk.querySelectorAll("label")).filter(function (t) { return /Board|Plain/.test(t); })};
+  }
+  // ---- the console's pane: snapshots, compare, jobs
+  ROUTES = {
+    "GET /api/mappings/m1/bootenv/default": {mapping: "m1", default: {profile: "lab", mode: "merge",
+      values: {ip: "10.0.0.5"}}, latest: null, diff: null, problem: "", dirty: null, power_on_pending: null},
+    "GET /api/bootenv/snapshots?mapping=m1": {snapshots: [
+      {id: "aaaaaaaaaaa1", taken: 1700000100, kind: "after", count: 30, identity: {"serial#": "S1"}},
+      {id: "aaaaaaaaaaa0", taken: 1700000000, kind: "pull", count: 29, identity: {}}]},
+    "GET /api/bootenv/snapshots?mapping=m2": {snapshots: [
+      {id: "bbbbbbbbbbb0", taken: 1700000050, kind: "pull", count: 28, identity: {}}]},
+    "GET /api/bootenv/mappings": MAPPINGS,
+    "POST /api/bootenv/diff": {a: "snapshot x", b: "snapshot y", diff: [
+      {name: "ipaddr", change: "changed", a: "10.0.0.5", b: "10.0.0.6"}]},
+    "POST /api/bootenv/profiles": [201, {name: "from-snap"}],
+    "GET /api/bootenv/jobs?mapping=m1": {jobs: [
+      {id: "j1", state: "running", title: "Read the board", started: 1700000200, mapping_name: "Board-1"},
+      {id: "j0", state: "done", title: "Apply lab", started: 1700000100, mapping_name: "Board-1", result: {detail: "ok"}}]},
+    "GET /api/bootenv/jobs": {jobs: [
+      {id: "j1", state: "running", title: "Read the board", started: 1700000200, mapping_name: "Board-1"},
+      {id: "j9", state: "failed", title: "Read the board", started: 1, mapping_name: "Old board"}]},
+    "POST /api/bootenv/jobs/j1/stop": {},
+    "GET /api/bootenv/jobs/j0?transcript=0": {id: "j0", state: "done", result: {detail: "ok",
+      bootenv: {op: "pull", vars: {a: "1"}}}}};
+  for (var admin of [false, true]) {
+    var pane = console_(admin);
+    await settle();
+    var who = admin ? "admin" : "op", out = R["pane_" + who] = {};
+    out.hidden = pane.hidden;
+    out.buttons = texts(pane.querySelectorAll("button"));
+    out.info = pane.textContent;
+    byText(pane, "button", "Snapshots").click();
+    await settle();
+    var trs = pane.querySelectorAll("tr");
+    out.snap_rows = trs.length;
+    out.snap_buttons = row(trs[1]);
+    var form = pane.querySelectorAll("div").filter(function (d) { return d.className === "be-compare"; })[0];
+    var sel = form.querySelectorAll("select");   // this board's, with, its other, board, theirs
+    out.cmp = {a: sel[0].value, kinds: sel[1].children.map(function (o) { return o.value; }),
+               b: sel[2].value, boards: sel[3].children.map(function (o) { return o.value; }),
+               theirs: sel[4].children.map(function (o) { return o.value; }),
+               hidden: form.querySelectorAll("label").map(function (l) { return l.hidden; })};
+    byText(form, "button", "Show the differences").click();
+    await settle();
+    out.diff_this = last("POST", "/api/bootenv/diff")[2];
+    sel[1].value = "other";
+    sel[1].fire("change");
+    byText(form, "button", "Show the differences").click();
+    await settle();
+    out.diff_latest = last("POST", "/api/bootenv/diff")[2];
+    out.heads = texts(pane.querySelectorAll("th")).slice(-3);
+    sel[4].value = "bbbbbbbbbbb0";
+    byText(form, "button", "Show the differences").click();
+    await settle();
+    out.diff_theirs = last("POST", "/api/bootenv/diff")[2];
+    out.heads_theirs = texts(pane.querySelectorAll("th")).slice(-3);
+    if (admin) {
+      byText(pane.querySelectorAll("tr")[1], "button", "Save as a profile…").click();
+      await settle();
+      out.save_as = last("POST", "/api/bootenv/profiles")[2];
+    }
+    byText(pane, "button", "Jobs").click();
+    await settle();
+    trs = pane.querySelectorAll("tr");
+    out.jobs = trs.map(function (tr) { return [tr.textContent, row(tr)]; });
+    out.transcript = pane.querySelectorAll("a").map(function (a) { return a.href; });
+    byText(trs[0], "button", "Stop").click();
+    await settle();
+    out.stopped = !!last("POST", "/api/bootenv/jobs/j1/stop");
+    byText(trs[1], "button", "Details").click();
+    await settle();
+    out.details = !!last("GET", "/api/bootenv/jobs/j0?transcript=0");
+    var scope = pane.querySelectorAll("select")[0];
+    scope.value = "all";
+    scope.fire("change");
+    await settle();
+    out.all = !!last("GET", "/api/bootenv/jobs") && pane.textContent.indexOf("Old board") >= 0;
+  }
+  console.log(JSON.stringify(R));
+})().catch(function (e) { console.error(e && e.stack || e); process.exit(1); });
+"""
+
+
+def test_bootenv_dom():
+    """(3.8.0) static/bootenv.js on a stand-in for the browser's DOM, run with node where it
+    is: Settings → Bootloader profiles for an operator (read only: view, apply to several
+    boards; the reset queue disabled) and an admin (edit, delete, save; the queue's save and
+    the power alarm's acknowledgement); the profile editor shows no board settings (prompt,
+    pacing, autoboot, reset, Linux login, a custom dialect, secrets), only a 3.7 profile's
+    note, and sends a 3.7 profile's board settings back unchanged; the console's pane lists
+    the board's snapshots (an admin saves one as a profile or deletes it), compares one with
+    another of the board's or another board's latest or chosen one (never a board of type
+    none), and lists the board's or every board's jobs (details, transcript, stop)."""
+    node = shutil.which("node")
+    if not node:
+        print("SKIP: node not found: the bootloader pages' DOM cases not run")
+        return
+    env = make_templates().env
+    out = env.get_template("_console.html").render(mid="a", mapping_name="a", interactive=True,
+                                                   commands=True, cmd_admin=True, cmd_account=True)
+    texts = html.unescape(re.search(r'data-bootenv-i18n="([^"]*)"', out).group(1))
+    src = open(os.path.join(ROOT, "ser2netweb", "web", "static", "bootenv.js"),
+               encoding="utf-8").read()
+    script = BOOTENV_DOM_JS.replace("//@TEXTS@", json.dumps(texts)).replace("//@SOURCE@", src)
+    with tempfile.TemporaryDirectory() as tmp:   # (a file: a command line is too short)
+        path = os.path.join(tmp, "bootenv_dom.js")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        run = subprocess.run([node, path], capture_output=True, text=True, timeout=120,
+                             encoding="utf-8")
+    assert run.returncode == 0, run.stderr[-3000:]
+    got = json.loads(run.stdout)
+    own = {"method", "ram_addr", "protected", "volatile", "save", "reboot_verify"}
+    board_words = ("Secrets", "webhook", "Autoboot stop", "Linux login", "Templates of a custom")
+    for who in ("op", "admin"):
+        r, admin = got[who], who == "admin"
+        acts = ["Edit", "Several boards…", "Delete"] if admin else ["View", "Several boards…"]
+        assert r["rows"] == [acts, acts], r["rows"]
+        assert all(d is not admin for d in r["queue"]["disabled"]) and "ALARM" in r["queue"]["text"]
+        assert ("Save" in r["queue"]["buttons"]) is admin, r["queue"]
+        ed = r["editor"]
+        assert not ed["hidden"] and ed["passwords"] == 0 and ed["fields"] == 6, ed
+        assert "connection settings from 3.7" in ed["text"], ed["text"]
+        assert not any(w in ed["text"] for w in board_words), ed["text"]
+        assert set(ed["options"]) == own, ed["options"]
+        assert ed["disabled"] is not admin and ed["buttons"] == (["Save", "Close"] if admin else ["Close"])
+        bulk = r["bulk"]
+        assert not bulk["hidden"] and bulk["title"] == "Apply to several boards: lab", bulk
+        assert bulk["selects"] == ["profile", "lab", "merge"] and bulk["modes"] == (3 if admin else 1)
+        assert [b.strip() for b in bulk["boards"]] == ["Board-1 (lab)", "Board-2"], bulk   # (no type none)
+    r = got["admin"]
+    put = r["put"]   # (no secret, no template: a 3.7 profile's board settings go back as they are)
+    assert set(put) == {"type", "description", "vars", "params", "options"}, put
+    assert put["options"]["reset"] == {"method": "webhook", "webhook_mode": "single"}
+    assert put["options"]["prompt"] == "=> " and put["options"]["method"] == "B", put["options"]
+    assert r["put_custom"]["custom"] == {"set": "set {name} {value}"}, r["put_custom"]
+    assert "connection settings from 3.7" not in r["new_text"]
+    assert r["post"] == {"name": "fresh", "type": "uboot", "description": "", "vars": {},
+                         "params": [], "options": {}}, r["post"]
+    for who in ("op", "admin"):
+        r, admin = got["pane_" + who], who == "admin"
+        assert not r["hidden"] and {"Snapshots", "Jobs", "Several boards…"} <= set(r["buttons"])
+        assert '{"ip":"10.0.0.5"}' in r["info"], r["info"]   # (the default's values)
+        assert r["snap_rows"] == 3, r
+        assert r["snap_buttons"] == (["View", "Save as a profile…", "Delete"] if admin else ["View"])
+        assert r["cmp"] == {"a": "aaaaaaaaaaa1", "kinds": ["this", "other"], "b": "aaaaaaaaaaa0",
+                            "boards": ["m2"], "theirs": ["", "bbbbbbbbbbb0"],
+                            "hidden": [False, False, False, True, True]}, r["cmp"]
+        mine = {"snapshot": "aaaaaaaaaaa1"}
+        assert r["diff_this"] == {"a": mine, "b": {"snapshot": "aaaaaaaaaaa0"}}, r["diff_this"]
+        assert r["diff_latest"] == {"a": mine, "b": {"latest": "m2"}}, r["diff_latest"]
+        assert r["heads"][1].startswith("Board-1 · ") and r["heads"][1].endswith(" · after")
+        assert r["heads"][2] == "Board-2 · its latest snapshot", r["heads"]
+        assert r["diff_theirs"] == {"a": mine, "b": {"snapshot": "bbbbbbbbbbb0"}}
+        assert r["heads_theirs"][2].startswith("Board-2 · ") and r["heads_theirs"][2].endswith(" · read")
+        if admin:
+            assert r["save_as"] == {"name": "from-snap", "from_snapshot": "aaaaaaaaaaa1"}
+        assert [b for _t, b in r["jobs"]] == [["Details", "Stop"], ["Details"]], r["jobs"]
+        assert r["transcript"][1:] == ["/api/bootenv/jobs/j1/transcript",
+                                       "/api/bootenv/jobs/j0/transcript"], r["transcript"]
+        assert r["stopped"] and r["details"] and r["all"], r
+    print("bootloader pages on a DOM stand-in: Settings → Bootloader profiles by role, the "
+          "editor without the board's settings, a 3.7 profile kept, the pane's snapshots, "
+          "comparisons and jobs  OK")
 
 
 def main():
@@ -1696,6 +2105,7 @@ def main():
     test_can_js_inserts_no_server_html()
     test_console_commands_panel()
     test_bootenv_pane()
+    test_bootenv_dom()
     print("\nPASS: UI markup contract")
 
 
