@@ -24,7 +24,8 @@ environment back as the version has them (type none and no default included). Th
 secrets are never the version's: the current board's stay as they are, and the ones the
 version had set that are empty now are named (Plan.secrets_missing); a webhook reset whose
 URLs are not set now comes back as none (Plan.reset_none: it could not run, as
-section.copy_entry leaves a copy's). Each part on its own: the version's board settings
+section.copy_entry leaves a copy's) - both only of board settings that come back or are
+the same already. Each part on its own: the version's board settings
 that can't be used here (board.problem: a newer release's, a hand edit; their regular
 expressions refused) stay as they are now (Plan.problem); its default environment is
 checked as its PUT checks it (section.parse_default, its profile's type against the
@@ -222,8 +223,9 @@ def _admin_plan(v_board: dict[str, Any], v_default: Optional[dict[str, Any]], no
                 board = boardmod.parse_board(body, None, PATH)
             except SequenceError as e:
                 why = str(e)
-        if why or board is None:
+        if why or board is None:   # (left: what it would lack is no matter now)
             out.problem = why
+            out.secrets_missing, out.reset_none = [], False
         else:
             out.board, kind = _stored(board), board["type"]
     if v_default != c_default:

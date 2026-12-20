@@ -717,7 +717,8 @@ def openapi_schemas() -> dict[str, Any]:
                 "description": "the bootloader's secrets the version has set that are empty "
                                "now (credentials.stop_string, credentials.login_password, "
                                "credentials.webhook_url, ...): they are never taken from a "
-                               "version, the current ones stay; left out when none"},
+                               "version, the current ones stay; told when its board settings "
+                               "come back or are so already; left out when none"},
             "bootloader_reset_none": {"type": "boolean",
                                       "description": "present (true) when the version's "
                                                      "webhook reset came back as none: its "
@@ -807,6 +808,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "same change (500 save_failed: nothing changed), audited with it, "
                         "never with the version's secrets (bootloader_secrets_missing); an "
                         "operator token's leaves it (bootloader: left, "
-                        "bootloader_left_reason: admin_only). "
+                        "bootloader_left_reason: admin_only) when an admin's would change "
+                        "it, else it answers what an admin's would (same; left, invalid). "
                         "404 for an unknown version or an id the version doesn't have.")},
     }

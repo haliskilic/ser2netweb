@@ -60,7 +60,9 @@ or removed: what differs from none); the settings section "bootenv" keeps the pr
 and the reset queue. Operators and admins see it (as its settings); a viewer nothing of it:
 not its fields, and not a mapping as changed when only its bootloader changed
 (Summary.bootloader_only). A version written before 3.8.0 is read with the boards its
-upgrade made (read_config: config.migrate_boards), so they are no difference.
+upgrade made (read_config: config.migrate_boards; which mappings had used their
+bootloader, as the upgrade's own start-up save says: upgrade_links), so they are no
+difference.
 
 **Restore.** ``await restore(state, version, kind, item_id, ip=, user=, api=)`` puts one
 mapping or CAN bus back as a backup has it. It is an edit like any other: live (the next
@@ -336,108 +338,172 @@ def full(cfg: AppConfig) -> dict[str, Any]:
     return d
 
 
-# the mappings whose bootloader was used before a time, by (data folder, time): worked out
-# once each (used_before), so a version reads the same however often it is read
-_USED: OrderedDict[tuple[str, Optional[float]], frozenset[str]] = OrderedDict()
-_USED_LOCK = threading.Lock()
-USED_KEPT = 4
+# ------------------------------------------------------------------ versions before 3.8.0
+# A version written before 3.8.0 is read with the boards its upgrade gave it
+# (config.migrate_boards): a mapping with a default environment, its profile's; one
+# without, U-Boot with the built-in settings where its bootloader had been used, else none.
+# Whether it had been used, the upgrade's own result says: its start-up save, the first
+# backup written by 3.8.0 or later after the version (upgrade_links), gives such a mapping
+# the built-in U-Boot board (_read_uboot). Traces in the data folder don't last (snapshots
+# and jobs are pruned, marks rewritten); only without such a backup (deleted by hand) does
+# what the bootloader left there tell, as 3.8.0 reads it (board.used_on_disk).
+
+class _NotNow(Exception):
+    """A backup that reading another one needs can't be read for now (in use, a
+    permission): tried again next time, nothing of it kept."""
 
 
-def used_before(data_dir: str, cutoff: Optional[float]) -> frozenset[str]:
-    """The mappings whose bootloader was used before `cutoff` (upgrade_cutoff; None:
-    whenever), by what it left in `data_dir` (bootenv/board.used_before), worked out once
-    per data folder and time in this process: a snapshot or job made later changes nothing
-    of it. Blocking."""
-    key = (os.path.abspath(data_dir), cutoff)
-    with _USED_LOCK:
-        if key in _USED:
-            _USED.move_to_end(key)
-            return _USED[key]
-    found = frozenset(boardmod.used_before(data_dir, cutoff))
-    with _USED_LOCK:
-        _USED[key] = found
-        while len(_USED) > USED_KEPT:
-            _USED.popitem(last=False)
-    return found
+# what was read of a backup file, by (what, path, size and mtime): its written_by, the
+# mappings it gives the built-in U-Boot board; never what failed to read
+_FACTS: OrderedDict[tuple, Any] = OrderedDict()
+_FACTS_LOCK = threading.Lock()
+FACTS_KEPT = 512
+_HEAD = 4096
 
 
-# per backups folder: (the backups' names, upgrade_cutoff of them)
-_CUTOFFS: dict[str, tuple[tuple[str, ...], Optional[float]]] = {}
-_WRITTEN_BY_HEAD = 4096
-
-
-def _written_by(path: str) -> Optional[str]:
-    """The release that wrote a backup, from its first bytes (None: it says none)."""
+def _fact(what: str, path: str, work: Callable[[str], Any]) -> Any:
+    """work(path), kept by the file's size and modification time (a backup is written
+    once). Raises _NotNow when the file can't be read now (nothing kept)."""
+    stamp = _stamp(path)
+    if stamp is None:
+        raise _NotNow(path)
+    key = (what, path, stamp)
+    with _FACTS_LOCK:
+        if key in _FACTS:
+            _FACTS.move_to_end(key)
+            return _FACTS[key]
     try:
-        with open(path, "rb") as fh:
-            head = fh.read(_WRITTEN_BY_HEAD)
-    except OSError:
+        value = work(path)
+    except (OSError, MemoryError) as e:
+        raise _NotNow(f"{os.path.basename(path)}: {e}") from None
+    with _FACTS_LOCK:
+        _FACTS[key] = value
+        while len(_FACTS) > FACTS_KEPT:
+            _FACTS.popitem(last=False)
+    return value
+
+
+def _read_writer(path: str) -> Optional[str]:
+    """The release that wrote a backup (its written_by; None: it names none): from its
+    first bytes, where to_dict puts it; else from the whole file (one edited by hand)."""
+    with open(path, "rb") as fh:
+        head = fh.read(_HEAD)
+        m = _WRITTEN_BY.search(head)
+        if m:
+            return m.group(1).decode("utf-8", "replace")
+        data = head + fh.read()
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
         return None
-    m = _WRITTEN_BY.search(head)
-    return m.group(1).decode("utf-8", "replace") if m else None
+    writer = doc.get("written_by") if isinstance(doc, dict) else None
+    return writer if isinstance(writer, str) else None
 
 
-def upgrade_cutoff(store: Any, infos: Optional[list[dict[str, Any]]] = None
-                   ) -> Optional[float]:
-    """When ser2netweb 3.8.0 or later first wrote this configuration: the time the oldest
-    backup it wrote is named for; None when none did (then "now": every trace counts). A
-    version written before 3.8.0 gets its boards as its upgrade gave them: by the use of
-    the bootloader from before then only (read_config), not by snapshots and jobs made, or
-    an admin's use, after it. From the backups' first bytes, oldest first (`infos`:
-    version_infos's, read already), kept while the backups are the same. Blocking."""
-    folder = store.backup_dir
-    if infos is not None:
-        names = tuple(i["name"] for i in infos)
-        written: Optional[dict[str, Any]] = {i["name"]: i.get("written_by") for i in infos}
-    else:
-        names = tuple(store.backup_names())
-        known = _CUTOFFS.get(folder)
-        if known is not None and known[0] == names:
-            return known[1]
-        written = None
-    out = None
-    for name in reversed(names):   # (newest first: the oldest first)
-        writer = written.get(name) if written is not None \
-            else _written_by(os.path.join(folder, name))
+def _read_uboot(path: str) -> Optional[frozenset[str]]:
+    """The mappings a backup gives U-Boot with the built-in settings (what an upgrade gives
+    a mapping whose bootloader had been used: board.migrate); None: it is no
+    configuration."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    section = doc.get("bootenv")
+    boards = section.get("boards") if isinstance(section, dict) else None
+    built_in = boardmod.default_board("uboot")
+    return frozenset(mid for mid, raw in (boards if isinstance(boards, dict) else {}).items()
+                     if isinstance(mid, str) and bootversions.filled(raw) == built_in)
+
+
+def upgrade_links(folder: str, names: list[str]) -> dict[str, Any]:
+    """For each backup in `folder` written before 3.8.0 (`names`: newest first), the first
+    one after it written by 3.8.0 or later - its upgrade's start-up save, with the boards
+    the upgrade gave it (after a downgrade and another upgrade: that one's) -; None when
+    there is none (read by the data folder then); False when that can't be told now (a
+    backup after it can't be read now). Blocking."""
+    out: dict[str, Any] = {}
+    nearest: Any = None
+    for name in names:
+        try:
+            writer = _fact("writer", os.path.join(folder, name), _read_writer)
+        except _NotNow:   # (it may be the one, or one before 3.8.0: can't be told now)
+            nearest = out[name] = False
+            continue
         if isinstance(writer, str) and not boardmod.due(writer):
-            out = backup_epoch(name)
-            break
-    _CUTOFFS[folder] = (names, out)
+            nearest = name
+        else:
+            out[name] = nearest
     return out
 
 
+def _used_by_upgrade(folder: str, link: Any) -> Optional[frozenset[str]]:
+    """The mappings whose bootloader had been used, by the upgrade's start-up save `link`
+    (upgrade_links'); None: no such save (the data folder tells). Raises _NotNow."""
+    if link is False:
+        raise _NotNow("a backup after it")
+    if not isinstance(link, str):
+        return None
+    return _fact("uboot", os.path.join(folder, link), _read_uboot)
+
+
+def _not_now(e: _NotNow) -> UnreadableVersion:
+    return UnreadableVersion(_("a version written after it by 3.8.0 or later, which tells "
+                               "how its upgrade set up the bootloaders, can’t be read now "
+                               "({0}): try again").format(e))
+
+
 def read_config(doc: dict[str, Any], data_dir: str = "",
-                cutoff: Optional[float] = None) -> AppConfig:
+                used: Optional[frozenset[str]] = None) -> AppConfig:
     """A version's configuration as this release reads it (AppConfig.from_dict), its
     mappings' boards too: one written before 3.8.0 gets those config.migrate_boards gives
-    it, as its upgrade did (from the profiles' legacy settings; U-Boot where the mapping's
-    bootloader was used before `cutoff`, the upgrade: used_before, by what it left in
+    it, as its upgrade did (`used`: the mappings whose bootloader had been used, as the
+    upgrade's own save says: _used_by_upgrade; None: by what the bootloader left in
     `data_dir`), so they are no difference. Reads only: no audit, nothing written. Raises
     what from_dict raises."""
     cfg = AppConfig.from_dict(doc)
-    writer = doc.get("written_by")
-    if boardmod.due(writer):
-        used = set(used_before(data_dir, cutoff)) if data_dir else set()
-        migrate_boards(cfg, writer, data_dir, used=used)
+    migrate_boards(cfg, doc.get("written_by"), data_dir,
+                   used=set(used) if used is not None else None)
     return cfg
 
 
 def normalized(doc: Any, text: Optional[str] = None, data_dir: str = "",
-               cutoff: Optional[float] = None) -> dict[str, Any]:
+               used: Optional[frozenset[str]] = None) -> dict[str, Any]:
     """A backup's JSON (`doc`, read from `text`) as this version reads it
     (full(read_config(doc))). A mapping or CAN bus without an id gets the one every
     reading of it gives it (config.fill_missing_ids: derived from itself, as the start and a
-    reload do); the boards of one written before 3.8.0 are what its upgrade made (data_dir:
-    the data folder, cutoff: the upgrade's time, read_config). Raises UnreadableVersion for
-    anything else than a configuration."""
+    reload do); the boards of one written before 3.8.0 are what its upgrade made
+    (read_config: `used`, else `data_dir`). Raises UnreadableVersion for anything else than
+    a configuration."""
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
     fill_missing_ids(doc)
     try:
-        cfg = read_config(doc, data_dir, cutoff)
+        cfg = read_config(doc, data_dir, used)
         return full(cfg)
     except (ConfigError, ValueError, TypeError, AttributeError, RecursionError) as e:
         raise UnreadableVersion(str(e) or type(e).__name__) from None
+
+
+def _upgrade_of(state: AppState, name: str) -> tuple[bool, Optional[frozenset[str]], Any]:
+    """(written before 3.8.0 by its first bytes, the mappings its upgrade's save says had
+    used their bootloader - None: the data folder tells -, what that rests on: the save's
+    name and stamp) of a backup. Raises UnreadableVersion when that save can't be read
+    now. Blocking."""
+    folder = state.store.backup_dir
+    links = upgrade_links(folder, state.store.backup_names())
+    if name not in links:
+        return False, None, None
+    try:
+        used = _used_by_upgrade(folder, links[name])
+    except _NotNow as e:
+        raise _not_now(e) from None
+    link = links[name]
+    return True, used, (link, _stamp(os.path.join(folder, link))) if isinstance(link, str) \
+        else None
 
 
 def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
@@ -463,16 +529,18 @@ _PARSED_LOCK = threading.Lock()
 
 def _load(state: AppState, name: str) -> dict[str, Any]:
     """A backup, normalized (the last PARSED_KEPT are kept, by file: a backup is written
-    once). Blocking."""
+    once; one written before 3.8.0 also by its upgrade's save: _upgrade_of). Blocking."""
     path = os.path.join(state.store.backup_dir, name)
-    cutoff = upgrade_cutoff(state.store)
-    key = (path, _stamp(path), cutoff)
+    early, used, rests_on = _upgrade_of(state, name)
+    key = (path, _stamp(path), rests_on)
     with _PARSED_LOCK:
         if key in _PARSED:
             _PARSED.move_to_end(key)
             return _PARSED[key]
     text, doc = _read_backup(state, name)
-    out = normalized(doc, text, state.data_dir, cutoff)
+    out = normalized(doc, text, state.data_dir, used)
+    if boardmod.due(doc.get("written_by")) and not early:
+        return out   # (its first bytes said otherwise, or failed to: not kept)
     with _PARSED_LOCK:
         _PARSED[key] = out
         while len(_PARSED) > PARSED_KEPT:
@@ -933,9 +1001,14 @@ _SUMMARIES: dict[str, dict[tuple, Optional[Summary]]] = {}
 _FILLERS: dict[str, asyncio.Future] = {}
 # per backups folder: the backups found unreadable ((name, size and mtime)): shown so
 _UNREADABLE: dict[str, set[tuple]] = {}
-# per backups folder: the upgrade_cutoff its summaries were worked out with (another one:
-# they are worked out again)
-_SUMMARY_CUTOFFS: dict[str, Optional[float]] = {}
+# per backups folder: upgrade_links of its backups, for the pass; and what each link of
+# them rests on (the save's name and stamp): another one, and its summaries are worked out
+# again
+_LINKS: dict[str, dict[str, Any]] = {}
+_LINK_STAMPS: dict[str, dict[str, Any]] = {}
+# per backups folder: the backups the last pass was for (another list - one deleted - and a
+# pass runs again, if only to tell what the versions before 3.8.0 rest on now)
+_PASS_NAMES: dict[str, tuple[str, ...]] = {}
 # the states shutting down: their summaries' pass stops at the next version
 _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 
@@ -944,12 +1017,13 @@ _STOPPED: weakref.WeakSet[Any] = weakref.WeakSet()
 _PROCS: dict[str, subprocess.Popen] = {}
 
 
-def _read_file(path: str, cutoff: Optional[float] = None
+def _read_file(path: str, links: Optional[dict[str, Any]] = None
                ) -> tuple[Optional[dict[str, Any]], str]:
     """A backup file read as a configuration for the pass: (its normalized settings, _OK);
     (None, _BAD) when its content is none (the same next time: kept so); (None, _AGAIN)
-    when reading it failed for now - in use, a permission, memory: tried again at the next
-    pass. `cutoff`: upgrade_cutoff's (a version written before 3.8.0)."""
+    when reading it failed for now - in use, a permission, memory, its upgrade's save
+    (`links`: upgrade_links' of its folder; None: the data folder tells) can't be read
+    now: tried again at the next pass."""
     try:
         with open(path, encoding="utf-8") as fh:
             text = fh.read()
@@ -957,10 +1031,16 @@ def _read_file(path: str, cutoff: Optional[float] = None
         return None, _BAD
     except Exception:   # (OSError, MemoryError ...)
         return None, _AGAIN
-    try:   # (the backups' folder is in the data folder: ConfigStore.backup_dir)
-        return normalized(json.loads(text), text,
-                          os.path.dirname(os.path.dirname(os.path.abspath(path))),
-                          cutoff), _OK
+    folder = os.path.dirname(os.path.abspath(path))
+    try:
+        doc = json.loads(text)
+        used = None
+        if links is not None and isinstance(doc, dict) and boardmod.due(doc.get("written_by")):
+            used = _used_by_upgrade(folder, links.get(os.path.basename(path)))
+        # (the backups' folder is in the data folder: ConfigStore.backup_dir)
+        return normalized(doc, text, os.path.dirname(folder), used), _OK
+    except _NotNow:
+        return None, _AGAIN
     except (ValueError, RecursionError):   # (UnreadableVersion is a ValueError)
         return None, _BAD
     except Exception:
@@ -969,21 +1049,21 @@ def _read_file(path: str, cutoff: Optional[float] = None
 
 def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, Any]], None],
           stopped: Callable[[], bool] = lambda: False, delay: float = 0.0,
-          cutoff: Optional[float] = None) -> None:
+          links: Optional[dict[str, Any]] = None) -> None:
     """Work out what changed in each (older, newer) pair of backup files in `folder`, as
     compare() tells it (both read as configurations), handing each result to `emit`:
     {"older", "newer", "summary": Summary.raw() or None, "files": {name: _OK | _BAD |
     _AGAIN}}. Each file is read once for its two pairs (at most two are alive), one
-    written before 3.8.0 with the boards its upgrade gave it (`cutoff`: upgrade_cutoff's;
-    the use of its bootloader worked out once for the pass: used_before). In the pass's own
-    process (worker_main), or in a worker thread when that can't be started."""
+    written before 3.8.0 with the boards its upgrade gave it (`links`: upgrade_links' of
+    the folder). In the pass's own process (worker_main), or in a worker thread when that
+    can't be started."""
     read: dict[str, tuple[Optional[dict[str, Any]], str]] = {}
     for older, newer in jobs:
         if stopped():
             return
         for name in (older, newer):
             if name not in read:
-                read[name] = _read_file(os.path.join(folder, name), cutoff)
+                read[name] = _read_file(os.path.join(folder, name), links)
         (a, sa), (b, sb) = read[older], read[newer]
         summary = None
         if a is not None and b is not None:
@@ -1001,8 +1081,8 @@ def _pass(folder: str, jobs: list[tuple[str, str]], emit: Callable[[dict[str, An
 
 def worker_main() -> int:
     """The summaries' pass's own process: the request from stdin ({"folder", "jobs":
-    [[older, newer], ...], "delay", "cutoff": upgrade_cutoff's or null}), one JSON line
-    per pair to stdout (_pass). Its cyclic GC and its GIL are its own: the server's event
+    [[older, newer], ...], "delay", "links": upgrade_links' or null}), one JSON line per
+    pair to stdout (_pass). Its cyclic GC and its GIL are its own: the server's event
     loop doesn't wait for them."""
     workerproc.ignore_stop_signals()   # (the server stops it: workerproc.py)
     try:
@@ -1010,9 +1090,10 @@ def worker_main() -> int:
         folder = str(req["folder"])
         jobs = [(str(a), str(b)) for a, b in req["jobs"]]
         delay = float(req.get("delay") or 0)
-        cutoff = req.get("cutoff")
-        if cutoff is not None and (isinstance(cutoff, bool)
-                                   or not isinstance(cutoff, (int, float))):
+        links = req.get("links")
+        if links is not None and not (isinstance(links, dict) and all(
+                isinstance(k, str) and (v is None or v is False or isinstance(v, str))
+                for k, v in links.items())):
             return 2
     except (ValueError, KeyError, TypeError):
         return 2
@@ -1024,8 +1105,7 @@ def worker_main() -> int:
     def emit(msg: dict[str, Any]) -> None:
         out.write(json.dumps(msg) + "\n")
         out.flush()
-    _pass(folder, jobs, emit, delay=delay,
-          cutoff=float(cutoff) if cutoff is not None else None)
+    _pass(folder, jobs, emit, delay=delay, links=links)
     return 0
 
 
@@ -1056,8 +1136,8 @@ def _run_pass_process(state: AppState, folder: str, jobs: list[tuple[str, str]],
         try:
             proc.stdin.write(json.dumps({"folder": folder, "jobs": jobs,
                                          "delay": PASS_DELAY_S,
-                                         # (_summaries': upgrade_cutoff's)
-                                         "cutoff": _SUMMARY_CUTOFFS.get(folder)}).encode())
+                                         # (_summaries' upgrade_links)
+                                         "links": _LINKS.get(folder)}).encode())
             proc.stdin.close()
         except OSError:
             pass   # (it is gone already: told below)
@@ -1108,6 +1188,22 @@ def _summaries(state: AppState, names: list[str]) -> None:
     known = _SUMMARIES.setdefault(folder, {})
     keys = {n: (n, _stamp(os.path.join(folder, n))) for n in names}
     pairs = [(keys[names[i]], keys[names[i + 1]]) for i in range(len(names) - 1)]
+    # a version written before 3.8.0 rests on its upgrade's save too: when that is another
+    # one now (deleted, rewritten), its summaries are worked out again; one that can't be
+    # read now changes nothing of what is known
+    links = upgrade_links(folder, names)
+    rests = {v: (u, _stamp(os.path.join(folder, u))) if isinstance(u, str) else u
+             for v, u in links.items()}
+    before = _LINK_STAMPS.get(folder, {})
+    moved = {v for v in set(rests) | set(before)
+             if rests.get(v) is not False and v in before and rests.get(v) != before[v]}
+    if moved:
+        for pair in [p for p in known if p[0][0] in moved or p[1][0] in moved]:
+            del known[pair]
+    _LINK_STAMPS[folder] = {**{v: r for v, r in before.items() if rests.get(v) is False},
+                            **{v: r for v, r in rests.items() if r is not False}}
+    _LINKS[folder] = links
+    _PASS_NAMES[folder] = tuple(names)
     jobs = [(names[i + 1], names[i]) for i, pair in enumerate(pairs) if pair not in known]
     unreadable = _UNREADABLE.setdefault(folder, set())
 
@@ -1127,11 +1223,9 @@ def _summaries(state: AppState, names: list[str]) -> None:
             raw = msg.get("summary")
             known[(keys[msg["newer"]], keys[msg["older"]])] = (
                 Summary.from_raw(raw) if isinstance(raw, dict) else None)
-    cutoff = upgrade_cutoff(store)
-    _SUMMARY_CUTOFFS[folder] = cutoff
     if jobs and state not in _STOPPED and not _run_pass_process(state, folder, jobs, emit):
         _pass(folder, jobs, emit, stopped=lambda: state in _STOPPED, delay=PASS_DELAY_S,
-              cutoff=cutoff)
+              links=links)
     wanted = set(pairs)
     _SUMMARIES[folder] = {k: v for k, v in known.items() if k in wanted}
     there = set(names)
@@ -1188,7 +1282,8 @@ async def _summaries_now(state: AppState, names: list[str]) -> list[tuple[Option
     pairs = _pairs(state, names)
     for _round in range(2):   # (a task started for an older list: once more for the rest)
         known = _SUMMARIES.get(key, {})
-        if all(p in known for p in pairs) or state in _STOPPED:
+        if all(p in known for p in pairs) and _PASS_NAMES.get(key) == tuple(names) \
+                or state in _STOPPED:
             break
         task = _FILLERS.get(key)
         if task is None or task.done():
@@ -1321,12 +1416,6 @@ async def versions(state: AppState, role: str = "admin") -> list[Version]:
     infos = await asyncio.to_thread(version_infos, state.store)
     authors = await asyncio.to_thread(state.store.authors)
     names = [b["name"] for b in infos]
-    # (the upgrade's time, which a version written before 3.8.0 is read by: another one
-    # now - its oldest backup pruned - and the summaries are worked out again)
-    cutoff = upgrade_cutoff(state.store, infos)
-    folder = state.store.backup_dir
-    if folder in _SUMMARY_CUTOFFS and _SUMMARY_CUTOFFS[folder] != cutoff:
-        _SUMMARIES.pop(folder, None)
     summaries = await _summaries_now(state, names)
     unreadable = _UNREADABLE.get(state.store.backup_dir, set())   # (found by the summaries)
     current = bool(infos) and bool(infos[0].get("current"))
@@ -1691,9 +1780,12 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
     if not isinstance(doc, dict):
         raise UnreadableVersion(_("it is not a ser2netweb configuration"))
     fill_missing_ids(doc)   # (the ids the versions list and a reload gave it)
-    try:   # (one written before 3.8.0: the boards its upgrade made)
-        cfg = await asyncio.to_thread(
-            lambda: read_config(doc, state.data_dir, upgrade_cutoff(state.store)))
+    # (one written before 3.8.0: the boards its upgrade made; its save can't be read now:
+    # UnreadableVersion)
+    used = (await asyncio.to_thread(_upgrade_of, state, version))[1] \
+        if boardmod.due(doc.get("written_by")) else None
+    try:
+        cfg = await asyncio.to_thread(read_config, doc, state.data_dir, used)
     except (ConfigError, ValueError, TypeError, AttributeError) as e:
         raise UnreadableVersion(str(e)) from None
     source: list = cfg.mappings if kind == MAPPING else cfg.can_buses
@@ -1730,12 +1822,13 @@ async def restore(state: AppState, version: str, kind: str, item_id: str, *,
 
     admin = may_restore_bootloader(role)
     # a mapping's bootloader: the board's regular expressions tried first, as a PUT of it
-    # does (what is wrong leaves it as it is: bootversions.plan)
+    # does (what is wrong leaves it as it is: bootversions.plan) - for an operator's too,
+    # who is told what an admin's would do when that changes nothing
     probe = ""
     if kind == MAPPING:
-        out.bootloader = bootversions.plan(cfg.bootenv, state.config.bootenv, item_id, admin)
-        board = out.bootloader.board
-        if out.bootloader.status == bootversions.RESTORED and board is not None:
+        first = bootversions.plan(cfg.bootenv, state.config.bootenv, item_id, True)
+        board = first.board
+        if first.status == bootversions.RESTORED and board is not None:
             from .bootenv.service import probe_board
             from .sequences.model import SequenceError
             try:
