@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, Response
 from ... import clock, kept
 from ...config import (
     KEEP_NOTE_MAX, KEPT_MAX, ROLE_RANK, ConfigError, KeptLimit, KeptUnreadable, NoSuchBackup,
-    backup_time,
+    NotKept, backup_time, epoch_or_none,
 )
 from ...i18n import _
 from ..starlette_compat import Route
@@ -42,10 +42,9 @@ def row(entry: Optional[dict[str, Any]], role: str) -> Optional[dict[str, Any]]:
     shown = kept.view(entry, role)
     if shown is None or entry is None:
         return None
-    when = entry.get("time")
+    when = epoch_or_none(entry.get("time"))
     if "by" in shown:
-        shown["time_text"] = (clock.utc_text(when) if isinstance(when, (int, float))
-                              and when > 0 else "")
+        shown["time_text"] = clock.utc_text(when) if when is not None else ""
     return shown
 
 
@@ -62,10 +61,10 @@ async def form_post(state: AppState, form: ImmutableMultiDict[str, str], release
                          "version does (by the limit of 50, by Retention).").format(when), None
             return _("The version of {0} UTC was not kept: nothing changed.").format(when), None
         entry, changed = await kept.keep(state, name, str(form.get("note") or ""),
-                                         ip=ip, user=user)
+                                         ip=ip, user=user, edit=bool(form.get("edit")))
     except NoSuchBackup:
         return None, _("No such version: it may have been deleted meanwhile.")
-    except KeptUnreadable as e:
+    except (KeptUnreadable, NotKept) as e:
         return None, str(e)
     except ConfigError as e:   # (the note, KEPT_MAX)
         return None, _("Not kept: {0}").format(e)

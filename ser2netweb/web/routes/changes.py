@@ -417,7 +417,10 @@ def api_routes(state: AppState) -> list[Route]:
         listed = await changes.versions(state, role)
         if kind is not None and item_id:
             listed = [v for v in listed if changes.touches(v, kind, item_id)]
-        return JSONResponse({"versions": [v.to_json(role) for v in listed]})
+        # (kept.json can't be read: no `kept` is shown, nothing is pruned)
+        unreadable = await asyncio.to_thread(state.store.kept_problem) is not None
+        return JSONResponse({"versions": [v.to_json(role) for v in listed],
+                             "kept_unreadable": unreadable})
 
     async def get_diff(request: Request) -> Response:
         role = _token_role(request, state)
@@ -581,7 +584,12 @@ def openapi_schemas() -> dict[str, Any]:
             "kept": kept_routes.mark_schema()}},
         "ConfigVersions": {"type": "object", "properties": {
             "versions": {"type": "array", "items": {"$ref": "#/components/schemas/"
-                                                            "ConfigVersion"}}}},
+                                                            "ConfigVersion"}},
+            "kept_unreadable": {"type": "boolean",
+                                "description": "backups/kept.json can't be read: no version "
+                                               "shows `kept`, and no backup is pruned or "
+                                               "deleted (the backups grow) until it is fixed "
+                                               "or removed (`config-keep`)"}}},
         "ConfigDiff": {"type": "object", "properties": {
             "from": {"type": "string"}, "to": {"type": "string"},
             "same": {"type": "boolean"},

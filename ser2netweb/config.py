@@ -6486,6 +6486,24 @@ class KeptBackup(ConfigError):
     """A kept backup can't be deleted until it is released."""
 
 
+class NotKept(ConfigError):
+    """The note of a version that is not kept (any more) can't be edited."""
+
+
+# the times a backup's notes (AUTHORS_FILE, KEPT_FILE) may hold: what every platform's gmtime
+# takes (Windows: up to the year 3000)
+EPOCH_MAX = 32503680000.0
+
+
+def epoch_or_none(value: Any) -> Optional[float]:
+    """`value` as a time noted in AUTHORS_FILE or KEPT_FILE (UTC epoch, 0 < t < EPOCH_MAX),
+    None when it is none (edited by hand: 1e20, inf, a string)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) \
+            and math.isfinite(value) and 0 < value < EPOCH_MAX:
+        return float(value)
+    return None
+
+
 class KeptUnreadable(ConfigError):
     """KEPT_FILE is there but can't be read (in use, its permissions, not what ser2netweb
     writes): nothing that could lose a kept backup goes ahead - no pruning, no deleting, no
@@ -6597,6 +6615,7 @@ class ConfigStore:
         # where a backup that fails, or a clock behind the backups, is reported (AppState
         # sets its log; a save itself never fails because of a backup)
         self.log: Any = lambda _msg: None
+        self._quiet_log = self.log   # (until AppState sets its log: nothing logged yet)
         self._clock_noted = False
         self._seen: Optional[_Seen] = None
         # the last edit made outside ser2netweb that a save replaced: {"edited": its mtime,
@@ -6870,7 +6889,8 @@ class ConfigStore:
         name; a backup written before 3.6.0, or by a call that names nobody, has none.
         Blocking."""
         names = set(self.backup_names())
-        return {k: v for k, v in self._read_authors().items() if k in names}
+        return {k: ({**v, "time": epoch_or_none(v["time"])} if "time" in v else v)
+                for k, v in self._read_authors().items() if k in names}
 
     def _note_author(self, name: str, author: dict[str, Any]) -> None:
         """Note who wrote backup `name` in AUTHORS_FILE, which keeps only the backups there
@@ -6975,16 +6995,15 @@ class ConfigStore:
         out: dict[str, dict[str, Any]] = {}
         for name, entry in doc.items():
             entry = entry if isinstance(entry, dict) else {}
-            when = entry.get("time")
             out[name] = {"note": entry["note"] if isinstance(entry.get("note"), str) else "",
                          "by": entry["by"] if isinstance(entry.get("by"), str) else "",
-                         "time": when if isinstance(when, (int, float))
-                         and not isinstance(when, bool) else None}
+                         "time": epoch_or_none(entry.get("time"))}
         return out
 
     def _note_kept_unreadable(self, e: BaseException) -> None:
-        """Log (once, until it can be read again) that KEPT_FILE can't be read."""
-        if not self._kept_unreadable_noted:
+        """Log (once, until it can be read again) that KEPT_FILE can't be read; not "once"
+        before a log is set (a start-up save comes before AppState sets it)."""
+        if not self._kept_unreadable_noted and self.log is not self._quiet_log:
             self._kept_unreadable_noted = True
             self.log(f"WARNING: {self._kept_path()} can't be read ({type(e).__name__}: "
                      f"{str(e)[:200]}): no configuration backup is pruned or deleted, and no "
@@ -7026,8 +7045,9 @@ class ConfigStore:
         return {k: v for k, v in (self._read_kept() or {}).items() if k in names}
 
     def keepers(self) -> set[str]:
-        """The account names that kept a version (an access token's account too; not a REST
-        API token): what Settings offers to remove besides the backups' accounts."""
+        """The account names that kept a version (an access token's account too): what
+        Settings offers to remove besides the backups' accounts. Only names an account can
+        have (external_name_problem): no REST API token, no "(no login)"."""
         out = set()
         for entry in self.kept().values():
             by = entry["by"]
@@ -7035,7 +7055,7 @@ class ConfigStore:
                 by = by.partition("/")[2]
             elif by.endswith(")") and " (token:" in by:
                 by = by.rpartition(" (token:")[0]
-            if by and by != "api-token" and not by.startswith("api-token:"):
+            if external_name_problem(by) is None:
                 out.add(by)
         return out
 
@@ -7057,12 +7077,13 @@ class ConfigStore:
                     remove_when_free(self._kept_path())
             return after
 
-    def keep(self, name: str, note: str = "", by: str = "") -> tuple[dict[str, Any], bool]:
+    def keep(self, name: str, note: str = "", by: str = "", *,
+             edit: bool = False) -> tuple[dict[str, Any], bool]:
         """Keep backup `name` for good, with `note` (keep_note_problem), noted as kept by
-        `by` now; a kept one gets the new note (and who and when). Returns (its entry,
-        whether anything changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept),
-        KeptUnreadable, ConfigError for the note; OSError when KEPT_FILE can't be written.
-        Blocking."""
+        `by` now; a kept one gets the new note (and who and when). `edit`: only a kept one's
+        note (NotKept when it is not kept, or no longer). Returns (its entry, whether
+        anything changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept), KeptUnreadable,
+        ConfigError for the note; OSError when KEPT_FILE can't be written. Blocking."""
         if problem := keep_note_problem(note):
             raise ConfigError(problem)
         note = note.strip()
@@ -7070,6 +7091,9 @@ class ConfigStore:
             self._known_backup(name)
             self._kept_or_refuse()
             kept = self.kept()
+            if edit and name not in kept:
+                raise NotKept(_("The version of {0} UTC is no longer kept: Keep… keeps it "
+                                "again.").format(backup_time(name)))
             if name in kept and kept[name]["note"] == note:
                 return kept[name], False
             if name not in kept and len(kept) >= KEPT_MAX:

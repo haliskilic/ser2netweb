@@ -93,8 +93,8 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from . import clock, kept, live, workerproc
 from .config import (
-    REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, fill_missing_ids,
-    valid_mapping_id,
+    REDACTED, ROLE_RANK, AppConfig, ConfigError, MappingConfig, backup_time, epoch_or_none,
+    fill_missing_ids, valid_mapping_id,
 )
 from .i18n import _
 
@@ -681,11 +681,11 @@ def who_view(record: dict[str, str], role: str) -> dict[str, str]:
 def author_view(author: dict[str, Any], role: str) -> dict[str, Any]:
     """A version's author as `role` sees it: an operator who, how and when; an admin also
     from where and the request."""
-    when = author.get("time")
+    when = epoch_or_none(author.get("time"))   # (authors.json edited by hand: 1e20, inf)
     out: dict[str, Any] = {
         "user": str(author.get("user") or ""), "via": str(author.get("via") or ""),
         "time": (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when))
-                 if isinstance(when, (int, float)) and when > 0 else None)}
+                 if when is not None else None)}
     if ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"]:
         out["ip"] = str(author.get("ip") or "")
         out["what"] = str(author.get("what") or "")
