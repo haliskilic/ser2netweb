@@ -1431,7 +1431,8 @@ before; `config.json`'s format is unchanged.
   goes on with *Install anyway*; the mode *Automatic* installs all the same and its log line
   says how many it dropped.
 - **Import:** an import (Settings, `POST /api/v1/import`, a backup's mappings only) is live
-  too: save it as default to keep it after a restart. The port pools it brings are saved.
+  too: save it as default to keep it after a restart. The port pools it brings are saved, and
+  so are the bootloader settings of its mappings (3.9.0: an admin's import).
 - **REST API and cluster:** `GET /api/v1/live-changes`, `.../save-default`, `.../revert`
   ([REST API](#rest-api)); the fleet view shows a peer's live changes with the same buttons
   (a peer running 3.4.0 or later: [LAN cluster](#rest-api-and-lan-cluster)).
@@ -2092,9 +2093,12 @@ form stays open. A mapping's **Copy** gets them (secrets included; they stay on 
 — not the reset webhook's URLs and header line: a copy's webhook reset is *none* until an
 admin gives it its own outlet, so it never switches the original board's power — and its
 default environment's profile, mode and RAM address, not its values and identity, which are
-the other board's. When the mapping was saved but its bootloader settings were refused, a
-notice says so and the form opens again with what was typed and the reason at its field;
-the form counts as unsaved until they are saved. A form opened before these settings were
+the other board's. **Settings → Mappings export / import** (3.9.0) carries them with the
+mapping too — never the secret fields — with its default environment and the profile it
+names; only an admin's import takes them (*Bootloaders travel with their mappings* in
+[Configuration & state files](#configuration--state-files)). When the mapping was saved
+but its bootloader settings were refused, a notice says so and the form opens again with
+what was typed and the reason at its field; the form counts as unsaved until they are saved. A form opened before these settings were
 changed elsewhere (another admin, a tab, the REST API) is refused and says so; saving it
 again replaces that change. Settings this version can't read (a hand edit, a field of
 another version) open with what can be read: saving replaces them. Setting a mapping to *none* keeps the rest
@@ -3195,7 +3199,13 @@ updates keeps the settings the body doesn't have);
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
 (HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
 are imported the same way with an admin token only (another token's import leaves them out,
-with a warning); a body without them leaves the CAN buses as they are. `?dry_run=true`
+with a warning); a body without them leaves the CAN buses as they are. So are the mappings'
+bootloaders of the body (3.9.0, feature `import-bootloader`: the `bootenv` of an export or a
+`config.json`, taken as the import form takes them — see *Bootloaders travel with their
+mappings* in [Configuration & state files](#configuration--state-files)): another token's
+import leaves them (a warning; `bootloaders_left_out`), and each mapping's row has its
+`bootloader` after the import (`type`, `profile`, `from`: `file`, `kept`, `left` or `none`,
+`secrets_missing`: the secret fields to fill in) and `notes`. `?dry_run=true`
 answers what it would do (each mapping added, updated, unchanged or removed, and why it
 would be refused) without changing anything:
 ```bash
@@ -4961,7 +4971,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   and passwords, the REST API tokens (the accounts' own too, and whether they are switched
   on) and the cluster key stay as they are unless you tick the box to restore them too
   (that also signs everyone else out). *Only its mappings*
-  (and its CAN buses) goes through the import preview. A restore is applied like a reload of
+  (and its CAN buses, and its mappings' bootloaders without their secret fields) goes
+  through the import preview. A restore is applied like a reload of
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address
   at the next start. A restore can be undone too; a downloaded backup leaves out the
@@ -5233,6 +5244,31 @@ one-step import of 2.7 scripts (a POST without `step=preview`) still replaces al
 from a JSON file; a classic ser2net file is taken only through the preview.
 **Export** writes the mappings as a UTF-8 JSON file (non-ASCII names and topics as they are,
 like `config.json`); the import reads it (and the escaped files of older versions).
+**Bootloaders travel with their mappings** (3.9.0): the export also holds each exported
+mapping's bootloader settings (mapping → **Edit** → **Bootloader**) and default environment,
+and the profiles those name, under a `bootenv` key shaped as `config.json`'s (`boards`,
+`mappings`, `profiles`; a profile with only what an apply writes — its variables,
+parameters, write method, RAM address, protected and volatile variables, saveenv, the
+reboot check). It never holds the bootloader's secret fields — the autoboot stop string, the
+Linux login password, the reset webhooks' URLs and header line: a board's `credentials` say
+`********` for one that was set, nothing more. A node without any bootloader exports what
+3.8 did. An admin's import — of such an export, of a `config.json`, or a backup's *Only its
+mappings* — brings them by the id the import gives each mapping (a merge by name keeps the
+existing id): a mapping the file has a board or a default environment for gets both as the
+file has them (no board: *none*; no default environment: none), one the file has none for
+keeps its own. **Secret fields never come from a file:** a mapping updated in place keeps
+its own, a new one has none — the preview names those to fill in, and a webhook reset
+without its URLs becomes *none*, as a Copy's does. A profile the file brings is added when
+no profile has its name; one of that name stays as it is, also when its content differs
+(the preview says so), and the default environments name it; a default environment that
+doesn't fit the profile it then names (a value that is no parameter of it, the other
+bootloader type) is left out, with why. A `config.json` written before 3.8.0 brings the
+boards the upgrade to 3.8.0 makes of it. They are saved at once, in the import's own save
+(they are no live settings); an operator's import leaves them as they are, and its preview
+says so. The preview shows each mapping's bootloader after the import (its type and default
+environment's profile) and, for one it updates, what changes — a mapping that is the same
+but for its bootloader counts as updated. Releases before 3.9.0 import such a file as
+well: they ignore its `bootenv` key and take its mappings and CAN buses as before.
 
 ---
 
