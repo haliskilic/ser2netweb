@@ -1870,11 +1870,14 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   canlı olan (eklenmiş, henüz varsayılan olarak kaydedilmemiş) bir eşleme için ayarlanan
   kart, o eşlemenin altında, şimdiki adıyla gösterilir. **Önyükleyici profilleri** ayar
   bölümü (`bootenv`) profilleri ve sıfırlama kuyruğunu tutar (adminler). 3.8.0'dan önce
-  yazılmış bir sürüm, 3.8.0 yükseltmesinin ondan yaptığı kart ayarlarıyla okunur
-  (profillerinin ayarlarından; eşlemenin önyükleyicisi yükseltmeden önce kullanılmışsa
-  U-Boot — yükseltmenin zamanı, 3.8.0 ya da sonrasının yazdığı en eski sürümünkidir; ondan
-  sonra çekilen bir anlık görüntü ya da çalışan bir iş sayılmaz), böylece yükseltme hiçbir
-  kartı eklenmiş göstermez ve ondan geri yükleme bunları getirir.
+  yazılmış bir sürüm, 3.8.0 yükseltmesinin ondan yaptığı kart ayarlarıyla okunur:
+  profillerinin ayarlarından, eşlemenin önyükleyicisi kullanılmışsa da U-Boot — bunu
+  yükseltmenin kendi açılış kaydı söyler (ondan sonra 3.8.0 ya da daha yeni bir sürümün
+  yazdığı ilk sürüm; bir geri dönüş ve yeni bir yükseltmeden sonra o yükseltmeninki),
+  budanan ya da sonradan gelen anlık görüntüler veya işler değil; yalnızca o sürüm yoksa
+  (elle silinmişse) önyükleyicinin veri klasöründe bıraktıkları söyler, 3.8.0'ın okuduğu
+  gibi. Böylece yükseltme hiçbir kartı eklenmiş göstermez ve ondan geri yükleme bunları
+  getirir.
 - **Bir eşlemeyi ya da CAN hattını geri yüklemek:** *O hâline geri yükle* onu soldaki
   sürümdeki hâline döndürür. Bu her düzenleme gibi bir düzenlemedir: **canlıdır**
   (*Varsayılan olarak kaydet* yeniden başlatmadan sonra da korur), bir düzenleme gibi

@@ -6340,7 +6340,7 @@ def migrate_boards(config: AppConfig, writer: Any, data_dir: str,
     "written_by"; also none): each mapping without board settings gets them — its
     default environment's profile's, or U-Boot's built-in ones when its bootloader was
     used (what it left in `data_dir`; `used`: those mappings, worked out by the caller:
-    the change history's, bootenv/board.used_before), else none (bootenv/board.py:
+    the change history's, by the upgrade's own save), else none (bootenv/board.py:
     migrate) —, with a load note each. The counts when any mapping got some, else {}
     (nothing to save); kept in config.bootenv_migrated for whoever saves it, who audits it
     (bootenv_board_migrated: the start, AppState.write_config, an account change from the

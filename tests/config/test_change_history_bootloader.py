@@ -24,9 +24,11 @@ ser2netweb/changes.py, web/routes/changes.py).
     admin's would (same, left); a save that fails changes and audits nothing; the page
     says each before and after; only the autoboot stop key is no secret;
   * a version written before 3.8.0 is read with the boards its upgrade makes
-    (config.migrate_boards, its data folder, only the traces from before the upgrade:
-    bootenv/board.used_before, changes.upgrade_cutoff; also in the summaries' own
-    process): no phantom board additions, and a restore from it brings them;
+    (config.migrate_boards; whose bootloader had been used, as the upgrade's own start-up
+    save says - changes.upgrade_links: its own after a downgrade and another upgrade -,
+    the data folder only without one; also in the summaries' own process, never kept
+    from a read that failed): no phantom board additions, also once the traces are gone,
+    and a restore from it brings them;
   * the REST API: feature change-history-bootloader, openapi.json's fields.
 No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
 
@@ -530,6 +532,13 @@ def test_plan() -> None:
     assert p.status == "left" and p.reason == "invalid" and "webhook_url" in p.problem, p
     p = bootversions.plan(version, current, A, True, "too slow")
     assert (p.status, p.reason, p.problem) == ("left", "invalid", "too slow")
+    # (board settings left: what they would lack - the URL, the reset - is no matter now)
+    p = bootversions.plan(version, {}, A, True, "too slow")
+    assert p.status == "left" and p.secrets_missing == [] and not p.reset_none and \
+        "bootloader_secrets_missing" not in p.to_json(), p
+    p = bootversions.plan(version, {}, A, True)
+    assert p.status == "restored" and p.secrets_missing == ["credentials.webhook_url"] and \
+        p.reset_none, p
     assert bootversions.plan(version, current, A, False).to_json() == {
         "bootloader": "left", "bootloader_left_reason": "admin_only"}
     assert bootversions.plan(None, {}, A, True).to_json() == {"bootloader": "none"}
@@ -566,10 +575,17 @@ def test_plan() -> None:
             assert out.bootloader is not None and out.bootloader.status == "left" and \
                 "too slow" in out.bootloader.problem, out.bootloader
             assert a.state.config.bootenv["boards"][A]["options"]["prompt"] == "# "
+            # (an operator's is told what an admin's would do: left, invalid - not "only
+            # admins")
+            out = h.run(a, changes.restore(a.state, first, changes.MAPPING, A))
+            assert out.bootloader is not None and out.bootloader.status == "left" and \
+                out.bootloader.reason == "invalid" and "too slow" in out.bootloader.problem, \
+                out.bootloader
     finally:
         service.probe_board = real
         h.at(None)
-    print("restore: a board whose regular expression is refused is left as it is  OK")
+    print("restore: a board whose regular expression is refused is left as it is, also told "
+          "to an operator  OK")
 
 
 def test_review_fixes() -> None:
@@ -724,124 +740,203 @@ def test_review_fixes() -> None:
         h.at(None)
 
 
-def test_used_before() -> None:
-    """bootenv/board.used_before: each trace by its own time; changes.used_before keeps
-    what it found per data folder and time; changes.upgrade_cutoff: the oldest backup
-    written by 3.8.0 or later."""
-    root = tempfile.mkdtemp(prefix="s2n_chused_")
-    try:
-        cut = 1_790_000_000.0
-        old_ms, new_ms = int((cut - 60) * 1000), int((cut + 60) * 1000)
-        snaps = os.path.join(root, "bootenv")
-        for mid, name, mtime in (("m1", f"{old_ms}-0123456789ab.json", None),
-                                 ("m9", f"{new_ms}-0123456789ab.json", None),
-                                 ("m2", "dirty.json", cut - 60), ("m3", "dirty.json", cut + 60)):
-            os.makedirs(os.path.join(snaps, mid), exist_ok=True)
-            path = os.path.join(snaps, mid, name)
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write("{}")
-            if mtime is not None:
-                os.utime(path, (mtime, mtime))
-        os.makedirs(os.path.join(snaps, "not-a-mapping"))
-        with open(os.path.join(snaps, "m11"), "w", encoding="utf-8") as fh:   # (no folder)
-            fh.write("x")
-        with open(os.path.join(snaps, "power-on.json"), "w", encoding="utf-8") as fh:
-            json.dump({"m4": {"since": cut - 60}, "m5": {"since": cut + 60}, "m6": "x"}, fh)
-        jobs = os.path.join(root, "jobs")
-        os.makedirs(jobs)
-        for ms, kind, mid in ((old_ms, "bootenv", "m7"), (new_ms, "bootenv", "m8"),
-                              (old_ms + 1, "sequence", "m10")):
-            with open(os.path.join(jobs, f"{ms:013d}-{ms:016x}.json"), "w",
-                      encoding="utf-8") as fh:
-                json.dump({"kind": kind, "mapping": mid}, fh)
-        assert boardmod.used_before(root, cut) == {"m1", "m2", "m4", "m7"}
-        assert boardmod.used_before(root) == {"m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8",
-                                              "m9"}
-        assert boardmod.used_before(os.path.join(root, "nothing"), cut) == set()
-        os.makedirs(os.path.join(root, "odd", "bootenv"))
-        with open(os.path.join(root, "odd", "bootenv", "power-on.json"), "w",
-                  encoding="utf-8") as fh:
-            json.dump(["m4"], fh)
-        assert boardmod.used_before(os.path.join(root, "odd")) == set()
-        found = changes.used_before(root, cut)
-        with open(os.path.join(snaps, "m3", f"{old_ms}-0123456789ab.json"), "w",
-                  encoding="utf-8") as fh:
-            fh.write("{}")
-        assert changes.used_before(root, cut) == found == {"m1", "m2", "m4", "m7"}, \
-            "worked out once per data folder and time"
-        print("used before: snapshots and jobs by their names' time, a dirty mark by its "
-              "file's, a power-on request by its since; kept per folder and time  OK")
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
-
-    class Store:
-        def __init__(self, folder: str, names: list[str]) -> None:
-            self.backup_dir, self.names = folder, names
-
-        def backup_names(self) -> list[str]:
-            return list(self.names)
-    folder = tempfile.mkdtemp(prefix="s2n_chcut_")
-    try:
-        names = ["config-20261210T100000Z.json", "config-20261205T100000Z.json",
-                 "config-20261201T100000Z.json"]
-        for name, writer in zip(names, ("3.9.0", "3.8.0", "3.7.2"), strict=True):
-            with open(os.path.join(folder, name), "w", encoding="utf-8") as fh:
-                json.dump({"written_by": writer, "mappings": []}, fh)
-        store = Store(folder, names)
-        assert changes.upgrade_cutoff(store) == changes.backup_epoch(names[1])
-        assert changes.upgrade_cutoff(Store(folder, names[2:])) is None
-        infos = [{"name": n, "written_by": w} for n, w in
-                 zip(names, ("3.9.0", None, "3.7.2"), strict=True)]
-        assert changes.upgrade_cutoff(store, infos) == changes.backup_epoch(names[0])
-        print("upgrade cutoff: the oldest backup written by 3.8.0 or later, none without one  "
-              "OK")
-    finally:
-        shutil.rmtree(folder, ignore_errors=True)
+def _upgraded(orig: dict, used: set, writer: str = "3.8.0") -> dict:
+    """What an upgrade's start-up save of `orig` (a file 3.7.2 wrote) holds when these
+    mappings' bootloaders had been used."""
+    cfg = AppConfig.from_dict(copy.deepcopy(orig))
+    migrate_boards(cfg, "3.7.2", "", used=set(used))
+    return dict(cfg.to_dict(), written_by=writer)
 
 
-def test_used_after_the_upgrade() -> None:
-    """A mapping's bootloader used after the upgrade (a snapshot pulled later) is no
-    trace of then: the 3.7 version and the upgrade's compare the same - also in the
-    summaries' own process -, and a restore from the 3.7 version brings none; one used
-    before the upgrade (a snapshot of then) gets U-Boot in both."""
+def _fixture(disabled: bool = True) -> dict:
     with open(FIXTURE, encoding="utf-8") as fh:
         orig = json.load(fh)
     for m in orig["mappings"]:
-        m["enabled"] = False
-    rfc = "aaaa00000003"
+        m["enabled"] = not disabled and m["enabled"]
+    return orig
+
+
+def _write(folder: str, name: str, doc: dict) -> str:
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    return path
+
+
+RFC = "aaaa00000003"
+
+
+def test_upgrade_links() -> None:
+    """A version written before 3.8.0 is read against its own upgrade's start-up save:
+    the first backup after it written by 3.8.0 or later (after a downgrade and another
+    upgrade: that one's); what can't be read now is never kept."""
+    orig = _fixture()
+    folder = tempfile.mkdtemp(prefix="s2n_chlink_")
     try:
-        with App(copy.deepcopy(orig)) as a:
-            data = a.state.data_dir
-            os.makedirs(os.path.join(data, "bootenv", TELNET))
-            with open(os.path.join(data, "bootenv", TELNET, "1765400000000-0123456789ab.json"),
-                      "w", encoding="utf-8") as fh:
-                json.dump({"id": "0123456789ab", "mapping": TELNET, "vars": {}}, fh)
-            os.makedirs(a.state.store.backup_dir, exist_ok=True)
-            v37 = "config-20261201T120000Z.json"
-            with open(os.path.join(a.state.store.backup_dir, v37), "w", encoding="utf-8") as fh:
-                json.dump(orig, fh)
-            # the upgrade: Telnet console's bootloader was used (U-Boot), RFC's not (none)
-            counts = migrate_boards(a.state.config, "3.7.2", data)
-            assert counts["used"] == 1 and rfc not in a.state.config.bootenv["boards"], counts
+        files = [("config-20261201T100000Z.json", orig),
+                 ("config-20261202T100000Z.json", dict(orig, admin_ui={"node_name": "x"})),
+                 ("config-20261203T100000Z.json", _upgraded(orig, {TELNET})),
+                 ("config-20261204T100000Z.json", orig),   # (3.7.2 again: a downgrade)
+                 ("config-20261205T100000Z.json", _upgraded(orig, {TELNET, RFC}, "3.9.0")),
+                 ("config-20261206T100000Z.json", _upgraded(orig, {TELNET, RFC}, "3.9.0"))]
+        for name, doc in files:
+            _write(folder, name, doc)
+        names = [n for n, _d in reversed(files)]
+        v0, v1, u1, v2, u2, _w = (n for n, _d in files)
+        links = changes.upgrade_links(folder, names)
+        assert links == {v2: u2, v1: u1, v0: u1}, links
+        assert changes._read_uboot(os.path.join(folder, u1)) == {TELNET}
+        assert changes._read_uboot(os.path.join(folder, u2)) == {TELNET, RFC}
+
+        def read(name: str) -> dict:
+            used = changes._used_by_upgrade(folder, links.get(name))
+            with open(os.path.join(folder, name), encoding="utf-8") as fh:
+                return changes.normalized(json.load(fh), used=used)
+        assert changes.diff(read(v0), read(u1)).same and changes.diff(read(v2), read(u2)).same
+        assert changes.diff(read(v1), read(u1)).mappings == []   # (its node name differs)
+        got, status = changes._read_file(os.path.join(folder, v0), links)   # (the pass's)
+        assert status == changes._OK and changes.diff(got, read(u1)).same
+        kept = changes.FACTS_KEPT
+        changes.FACTS_KEPT = 1
+        changes._FACTS.clear()
+        try:
+            changes.upgrade_links(folder, names)
+            assert len(changes._FACTS) == 1, "at most FACTS_KEPT kept"
+        finally:
+            changes.FACTS_KEPT = kept
+        d = changes.diff(read(u1), read(v2))   # (RFC's bootloader used under 3.7.2 again)
+        assert changes.Summary.of(d).bootloader_only == [RFC], d.to_json()
+        print("upgrade links: each version before 3.8.0 against its own upgrade's save (a "
+              "downgrade and another upgrade too); no phantom on either side  OK")
+
+        # written_by past the first bytes (a file edited by hand); what can't be read
+        big = _write(folder, "x.json", {"version": 1, "admin_ui": {"pad": "x" * 5000},
+                                         "written_by": "3.8.0"})
+        assert changes._read_writer(big) == "3.8.0"
+        for content, out in (("{not json", None), ("[1]", None), ('{"a": 1}', None)):
+            with open(big, "w", encoding="utf-8") as fh:
+                fh.write(content)
+            assert changes._read_writer(big) is out and (
+                changes._read_uboot(big) == frozenset() if content.startswith('{"')
+                else changes._read_uboot(big) is None), content
+        try:
+            changes._fact("writer", os.path.join(folder, "gone.json"), changes._read_writer)
+        except changes._NotNow:
+            pass
+        else:
+            raise AssertionError("a file that is gone: not now")
+        try:
+            changes._used_by_upgrade(folder, False)
+        except changes._NotNow:
+            pass
+        else:
+            raise AssertionError("a link that can't be told now")
+        assert changes._used_by_upgrade(folder, None) is None
+
+        # u1 can't be read now: its versions can't be told now - and nothing of it is kept
+        changes._FACTS.clear()
+        real = changes._read_writer
+
+        def flaky(path: str):
+            if path.endswith(u1):
+                raise OSError("in use (test)")
+            return real(path)
+        changes._read_writer = flaky
+        try:
+            assert changes.upgrade_links(folder, names) == {v2: u2, u1: False, v1: False,
+                                                            v0: False}
+            assert changes._read_file(os.path.join(folder, v1), {v1: False}) == (
+                None, changes._AGAIN)
+        finally:
+            changes._read_writer = real
+        assert changes.upgrade_links(folder, names) == links
+        print("upgrade links: written_by past the first bytes; what can't be read now is "
+              "told so (tried again), never kept  OK")
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    # the pass's process: the links an object of names, else refused
+    import subprocess
+    entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
+             f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
+    root = os.path.dirname(HERE)
+    for links_, code in (("x", 2), ({"a": 3}, 2), ({"a": True}, 2), (None, 0),
+                         ({"a": None, "b": False, "c": "config-20261203T100000Z.json"}, 0)):
+        done = subprocess.run(entry, input=json.dumps({"folder": HERE, "jobs": [],
+                                                       "links": links_}),
+                              capture_output=True, text=True, cwd=root, timeout=60)
+        assert done.returncode == code, (links_, done.returncode, done.stderr[-500:])
+    print("the summaries' process: the links an object of names, else refused  OK")
+
+
+def _upgrade_app(a: App, used_then: set, t0: float) -> tuple[str, str]:
+    """The fixture's 3.7.2 version and its upgrade's start-up save in `a`'s backups (the
+    snapshots of `used_then` there when it ran); (the version, the save)."""
+    data = a.state.data_dir
+    for mid in used_then:
+        os.makedirs(os.path.join(data, "bootenv", mid))
+        _write(os.path.join(data, "bootenv", mid), "1765400000000-0123456789ab.json",
+               {"id": "0123456789ab", "mapping": mid, "vars": {}})
+    v37 = "config-20261201T120000Z.json"
+    _write(a.state.store.backup_dir, v37, _fixture())
+    migrate_boards(a.state.config, "3.7.2", data)
+    h.at(t0 - 3600)
+    h.run(a, a.state.write_config())
+    h.at(None)
+    return v37, a.state.store.backup_names()[0]
+
+
+def test_traces_gone_after_the_upgrade() -> None:
+    """Telnet console's bootloader had been used when the upgrade ran (its snapshot then),
+    so the upgrade gave it U-Boot; its traces go later (pruned, rewritten). The 3.7
+    version still reads it with U-Boot: no phantom at the upgrade's version, and an admin's
+    restore from the 3.7 version keeps U-Boot."""
+    try:
+        with App(_fixture()) as a:
+            v37, upgrade = _upgrade_app(a, {TELNET}, time.time())
+            assert a.state.bootenv.board_kind(TELNET) == "uboot"
+            shutil.rmtree(os.path.join(a.state.data_dir, "bootenv", TELNET))
+            assert not boardmod.used_on_disk(a.state.data_dir, {TELNET})
+            changes._SUMMARIES.clear()
+            changes._PARSED.clear()
+            vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
+            assert not any("worked out in a thread" in line for line in a.lines)
+            assert vs[upgrade].changes is not None and \
+                vs[upgrade].changes.to_json("admin")["mappings"] == [], vs[upgrade].changes
+            assert h.run(a, changes.compare(a.state, v37, upgrade)).same
+            out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, TELNET,
+                                           role="admin"))
+            assert out.bootloader is not None and out.bootloader.status == "same" and \
+                a.state.bootenv.board_kind(TELNET) == "uboot", out.bootloader
+            print("traces gone after the upgrade: the 3.7 version still reads U-Boot by the "
+                  "upgrade's own save (no phantom; a restore keeps U-Boot)  OK")
+    finally:
+        h.at(None)
+
+
+def test_used_after_the_upgrade() -> None:
+    """A mapping's bootloader used after the upgrade (a snapshot pulled later) changes
+    nothing of the 3.7 version: it and the upgrade's compare the same - also in the
+    summaries' own process -, and a restore from the 3.7 version brings none; one used
+    before the upgrade gets U-Boot in both."""
+    try:
+        with App(_fixture()) as a:
             t0 = time.time()
-            h.at(t0 - 3600)
-            h.run(a, a.state.write_config())
-            upgrade = a.state.store.backup_names()[0]
+            v37, upgrade = _upgrade_app(a, {TELNET}, t0)
+            assert RFC not in a.state.config.bootenv["boards"]
             # later: RFC's bootloader is pulled (a snapshot of now) and an admin sets it up
-            os.makedirs(os.path.join(data, "bootenv", rfc))
-            with open(os.path.join(data, "bootenv", rfc,
-                                   f"{int((t0 - 1800) * 1000)}-0123456789ab.json"), "w",
-                      encoding="utf-8") as fh:
-                json.dump({"id": "0123456789ab", "mapping": rfc, "vars": {}}, fh)
+            _write(os.path.join(a.state.data_dir, "bootenv", RFC),
+                   f"{int((t0 - 1800) * 1000)}-0123456789ab.json",
+                   {"id": "0123456789ab", "mapping": RFC, "vars": {}})
 
             async def set_board() -> None:
                 async with a.state.edit_config():
-                    a.state.config.bootenv["boards"][rfc] = boardmod.parse_board(
+                    a.state.config.bootenv["boards"][RFC] = boardmod.parse_board(
                         {"type": "uboot", "options": {"prompt": "rfc> "}})
             h.at(t0 - 1800)
             h.run(a, set_board())
             h.at(None)
-            assert changes.upgrade_cutoff(a.state.store) == changes.backup_epoch(upgrade)
             changes._SUMMARIES.clear()
             changes._PARSED.clear()
             vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
@@ -851,13 +946,13 @@ def test_used_after_the_upgrade() -> None:
                 vs[upgrade].changes
             newest = a.state.store.backup_names()[0]
             assert vs[newest].changes is not None and vs[newest].changes.bootloader_only == \
-                [rfc], vs[newest].changes
+                [RFC], vs[newest].changes
             assert h.run(a, changes.compare(a.state, v37, upgrade)).same
             print("the upgrade's version: no phantom change for a bootloader used after it, "
                   "the 3.7 version read in the summaries' own process  OK")
-            out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, rfc, role="admin"))
+            out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, RFC, role="admin"))
             assert out.bootloader is not None and out.bootloader.status == "restored" and \
-                a.state.bootenv.board_kind(rfc) == "none", out.bootloader
+                a.state.bootenv.board_kind(RFC) == "none", out.bootloader
             out = h.run(a, changes.restore(a.state, v37, changes.MAPPING, TELNET, role="admin"))
             assert out.bootloader is not None and out.bootloader.status == "same", \
                 out.bootloader
@@ -866,17 +961,102 @@ def test_used_after_the_upgrade() -> None:
     finally:
         h.at(None)
 
-    # the pass's process takes the upgrade's time; anything else is refused
-    import subprocess
-    entry = [sys.executable, "-c", "import sys; from ser2netweb import cli; "
-             f"sys.exit(cli.main([{changes.WORKER_ARG!r}]))"]
-    root = os.path.dirname(HERE)
-    for cutoff, code in (("x", 2), (True, 2), (1790000000.5, 0), (None, 0)):
-        done = subprocess.run(entry, input=json.dumps({"folder": HERE, "jobs": [],
-                                                       "cutoff": cutoff}),
-                              capture_output=True, text=True, cwd=root, timeout=60)
-        assert done.returncode == code, (cutoff, done.returncode, done.stderr[-500:])
-    print("the summaries' process: the upgrade's time a number or null, else refused  OK")
+
+def test_downgrade_and_again() -> None:
+    """3.8 (start-up save U1), back to 3.7.2 (V2: the boards gone), 3.9 again (U2): each
+    3.7 version reads against its own upgrade's save, in the summaries' own process."""
+    orig = _fixture()
+    with App(_fixture()) as a:
+        folder = a.state.store.backup_dir
+        files = [("config-20261201T100000Z.json", orig),
+                 ("config-20261202T100000Z.json", _upgraded(orig, {TELNET})),
+                 ("config-20261203T100000Z.json", orig),
+                 ("config-20261204T100000Z.json", _upgraded(orig, {TELNET, RFC}, "3.9.0"))]
+        for name, doc in files:
+            _write(folder, name, doc)
+        v1, u1, v2, u2 = (n for n, _d in files)
+        changes._SUMMARIES.clear()
+        vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
+        assert not any("worked out in a thread" in line for line in a.lines)
+        for name, want in ((u1, []), (u2, [])):
+            assert vs[name].changes is not None and \
+                vs[name].changes.to_json("admin")["mappings"] == want, (name, vs[name].changes)
+        assert vs[v2].changes is not None and vs[v2].changes.bootloader_only == [RFC], \
+            vs[v2].changes
+        assert h.run(a, changes.compare(a.state, v1, u1)).same and \
+            h.run(a, changes.compare(a.state, v2, u2)).same
+        print("a downgrade and another upgrade: each 3.7 version against its own upgrade's "
+              "save (no phantom at either)  OK")
+
+
+def test_upgrade_save_unreadable_or_gone() -> None:
+    """The upgrade's save can't be read now: the 3.7 version can't be told now (a
+    difference, a restore: try again; the pass: tried again), nothing of it kept. Deleted:
+    the data folder tells, as 3.8.0 reads it, and the summaries resting on it are worked
+    out again."""
+    try:
+        with App(_fixture()) as a:
+            v37, upgrade = _upgrade_app(a, set(), time.time())
+            # an older 3.7 version too (another node name), and RFC's traces on disk now
+            v36 = "config-20261130T120000Z.json"
+            _write(a.state.store.backup_dir, v36,
+                   dict(_fixture(), admin_ui={"node_name": "older"}))
+            _write(os.path.join(a.state.data_dir, "bootenv", RFC),
+                   "1765400000000-0123456789ab.json", {"id": "0123456789ab"})
+            changes._FACTS.clear()
+            changes._PARSED.clear()
+            real = changes._read_uboot
+
+            def failing(path: str):
+                raise OSError("in use (test)")
+            changes._read_uboot = failing
+            try:
+                for call in (changes.compare(a.state, v37, upgrade),
+                             changes.restore(a.state, v37, changes.MAPPING, RFC,
+                                             role="admin")):
+                    try:
+                        h.run(a, call)
+                    except changes.UnreadableVersion as e:
+                        assert "can’t be read now (" in str(e) and "try again" in str(e), e
+                    else:
+                        raise AssertionError("read with what it rests on unread")
+                path = os.path.join(a.state.store.backup_dir, v37)
+                links = changes.upgrade_links(a.state.store.backup_dir,
+                                              a.state.store.backup_names())
+                assert changes._read_file(path, links) == (None, changes._AGAIN)
+            finally:
+                changes._read_uboot = real
+            assert not changes._PARSED and h.run(a, changes.compare(a.state, v37, upgrade)).same
+            print("the upgrade's save unreadable now: the 3.7 version not told now (try "
+                  "again), nothing kept; read again once it can be  OK")
+
+            # its summaries; then the save deleted: the data folder tells (RFC: U-Boot now)
+            seen: list = []
+            real_proc = changes._run_pass_process
+
+            def watching(state, folder, jobs, emit):
+                seen.extend(jobs)
+                return real_proc(state, folder, jobs, emit)
+            changes._run_pass_process = watching
+            try:
+                changes._SUMMARIES.clear()
+                h.run(a, changes.versions(a.state, "admin"))
+                assert (v36, v37) in seen, seen
+                seen.clear()
+                h.run(a, changes.versions(a.state, "admin"))
+                assert seen == [], "known: not worked out again"
+                os.remove(os.path.join(a.state.store.backup_dir, upgrade))
+                vs = {v.id: v for v in h.run(a, changes.versions(a.state, "admin"))}
+                assert (v36, v37) in seen, ("worked out again: what it rests on changed", seen)
+            finally:
+                changes._run_pass_process = real_proc
+            boards = h.run(a, changes.load(a.state, v37))["bootenv"].get("boards", {})
+            assert boardmod.kind_of(boards.get(RFC)) == "uboot", boards.get(RFC)
+            assert vs[v37].changes is not None
+            print("the upgrade's save deleted: the data folder tells, as 3.8.0 reads it; the "
+                  "summaries resting on it worked out again  OK")
+    finally:
+        h.at(None)
 
 
 # ---------------------------------------------------------------- before 3.8.0
@@ -984,8 +1164,11 @@ def main() -> None:
     test_restore_edges()
     test_plan()
     test_review_fixes()
-    test_used_before()
+    test_upgrade_links()
+    test_traces_gone_after_the_upgrade()
     test_used_after_the_upgrade()
+    test_downgrade_and_again()
+    test_upgrade_save_unreadable_or_gone()
     test_version_before_3_8()
     test_openapi()
     print("\nPASS: change history: a mapping's bootloader")
