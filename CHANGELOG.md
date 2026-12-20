@@ -19,7 +19,8 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   default settings; a refusal opens the form again with the reason at its field. Operators
   and the *Bootloader: apply* token scope read them without secrets. Changing the type drops
   a default environment of the other type unless one of the new type is chosen; settings this
-  version can't read open with what it can, and saving repairs them. REST:
+  version can't read open with what it can, and saving repairs them (a stored secret that is
+  no text is cleared). REST:
   `GET`/`PUT /api/v1/mappings/{id}/bootloader` (feature `bootloader-board`; a PUT that sends
   an older `rev` gets 409 `changed`, so a change made elsewhere isn't silently overwritten).
 - **The mappings table shows each mapping's bootloader** to operators and admins (#252): its
@@ -40,9 +41,10 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   an admin gives it its own outlet, so a copy never switches the original board's power.
 
 ### Changed
-- **Applying a mapping's form with unchanged settings no longer restarts it**: a running
-  mapping keeps its clients (and a bootloader job on it); a stopped or failed one is started
-  again. When only the form's Bootloader part changed, only that part is saved.
+- **Saving only a mapping's bootloader settings no longer restarts the mapping**: when an edit
+  changes only the form's Bootloader part, Apply saves just those settings, so its clients
+  stay connected and a bootloader job on it goes on. Any other change, and "Apply and save as
+  default", applies the mapping as before (#251).
 - **Bootloader jobs take the connection settings from the mapping, not from the applied
   profile** (#251): applying a profile no longer resets a board with that profile's reset. A
   profile says what to write (its variables and parameters, method, RAM address, protected and
