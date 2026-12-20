@@ -16,7 +16,16 @@ tests/web/test_ui_layout.py in a browser):
   * the console: its Bootloader… button and pane only on a mapping with a bootloader, for
     operators and admins; on a console that can't type (read-only, a Modbus gateway) the
     pane shows the stored data only; the row's button opens it at once;
-  * a mapping's copy shows its board in the row and in its form.
+  * a mapping's copy shows its board in the row and in its form, without the original's
+    reset webhook (its outlet: the copy's reset is none);
+  * a save of a mapping's same settings leaves it running as it is (clients, a bootloader
+    job), a change applies it again;
+  * a profile that can't be read never breaks the form (listed with its problem); a
+    stored board this version can't use opens with what it can read, and a save as the
+    form sends it repairs it; a default environment of the other type or whose profile is
+    gone is "problem" in the rows, also before any snapshot;
+  * the board's revision: a PUT that brings back an older one is refused (409 changed,
+    with the current one), a current one or none is taken.
 
 Run: python3 tests/bootenv/test_bootenv_ui.py
 """
@@ -26,6 +35,7 @@ import html
 import json
 import os
 import re
+import time
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -33,8 +43,10 @@ from tests._asgi import App
 from tests._bootenv_boards import board
 from tests._formsubmit import browser_post
 from tests._server import free_port
-from tests.bootenv.test_bootenv_routes import CSRF, Client, pw_hash
+from tests.bootenv.test_bootenv_routes import ADMIN_T, CSRF, Client, pw_hash
 
+from ser2netweb.web.auth import hash_token
+from ser2netweb.web.routes.bootenv import _profile_choice
 from ser2netweb.web.routes.common import TRIGGER
 
 A, B, C, R, M = "map_a", "map_b", "map_c", "map_r", "map_m"
@@ -53,6 +65,10 @@ def config():
     users = [{"username": u, "password_hash": pw_hash(), "role": r, "pwd_version": 1}
              for u, r in (("admin", "admin"), ("op", "operator"), ("view", "viewer"))]
     return {"users": users,
+            "personal_tokens": [{"id": "00000000000000c3", "name": "root",
+                                 "sha256": hash_token(ADMIN_T), "role": "admin",
+                                 "user": "admin", "source": "local", "created": time.time(),
+                                 "expires": 0}],
             "mappings": [mapping(A), mapping(B), mapping(C), mapping(R, read_only=True),
                          mapping(M, protocol="modbus")],
             "bootenv": {"profiles": {"lab": {"vars": {"ipaddr": "{ip}"},
@@ -261,10 +277,167 @@ def test_copy():
         st, _h, page = admin.get(f"/api/mappings/{copy.id}/form")
         data = form_data(page)
         assert data["board"]["type"] == "uboot" and data["board"]["options"]["prompt"] == "=> "
-        assert data["board"]["credentials"]["webhook_url"] == "********" and SECRET not in page
+        # (not the original's outlet: its webhook URL, and so no webhook reset)
+        assert data["board"]["credentials"]["webhook_url"] == "" and SECRET not in page
+        assert data["board"]["options"]["reset"]["method"] == "none", data["board"]
         assert data["default"] == {"profile": "lab", "values": {}, "mode": "merge"}, data
-    print("a mapping's copy: its board in the row and in its form (the secret stays on the "
-          "server)  OK")
+        st, _h, page = admin.get(f"/api/mappings/{A}/form")
+        assert form_data(page)["board"]["options"]["reset"]["method"] == "webhook"
+    print("a mapping's copy: its board in the row and in its form, without the original's "
+          "reset webhook  OK")
+
+
+def test_unchanged_save_keeps_running():
+    """A save of the same settings (the form's Apply, nothing changed: the script sends
+    the mapping only when its fields changed, but an older page or a peer may) leaves the
+    running mapping as it is: its clients and a bootloader job on it stay. A changed one is
+    applied again."""
+    with App(config()) as a:
+        admin = Page(a, user="admin")
+        sup = a.state.supervisor
+        stops = []
+        real_stop = sup._stop_runner
+
+        async def counted(r):
+            stops.append(r)
+            return await real_stop(r)
+        sup._stop_runner = counted   # type: ignore[method-assign]
+
+        def save(**changes):
+            st, _h, page = admin.get(f"/api/mappings/{A}/form")
+            st, h, _b = admin.post("/api/mappings/save", {**dict(browser_post(page)), **changes})
+            assert st == 200 and h.get("x-mapping-id") == A, (st, h)
+            return sup.get_runner(A)
+        first = save()
+        assert first is not None and first.status.state != "stopped", first.status.state
+        assert save() is first and stops == [], (stops, first.status.state)
+        changed = save(serial_baudrate="57600")
+        assert changed is not first and stops == [first], stops
+        assert a.state.config.get_mapping(A).serial.baudrate == 57600
+    print("mapping save: the same settings leave the running mapping as it is, a change "
+          "applies it again  OK")
+
+
+def test_profiles_that_cant_be_read():
+    """One profile that can't be read (options or params of the wrong kind, no object at
+    all) never breaks the admin's form: it is listed with its problem, not offered; its
+    parameters are shown only as far as they can be."""
+    cfg = config()
+    cfg["bootenv"]["profiles"].update({
+        "handmade": {"vars": {"a": "1"}, "options": "oops", "params": "x"},
+        "junk": "not an object",
+        "odd": {"vars": {"b": "{ok}"}, "params": [{"name": "ok", "choices": ["a", 1]}, {"name": 3},
+                                                 "x"]}})
+    with App(cfg) as a:
+        admin = Page(a, user="admin")
+        for path in (f"/api/mappings/{A}/form", "/api/mappings/form"):
+            st, _h, page = admin.get(path)
+            assert st == 200 and form_data(page) is not None, (path, st, page[:300])
+        st, _h, page = admin.get(f"/api/mappings/{A}/form")
+        fields = dict(browser_post(page))
+        st, _h, page = admin.post("/api/mappings/save", {**fields, "network_port": "0"})
+        assert st == 400 and form_data(page) is not None, st   # (shown again)
+        listed = {p["name"]: p for p in form_data(page)["profiles"]}
+        assert listed["handmade"]["problem"] and listed["handmade"]["params"] == [], listed
+        assert "junk" not in listed   # (dropped at load, with a note)
+        assert _profile_choice("junk", "not an object") == {
+            "name": "junk", "type": "uboot", "params": [], "ram_addr": "",
+            "problem": "not a JSON object"}
+        assert [x["name"] for x in listed["odd"]["params"]] == ["ok"], listed["odd"]
+        assert listed["lab"]["problem"] == "" and listed["lab"]["ram_addr"] == "${loadaddr}"
+        assert all(isinstance(x["name"], str) for p in listed.values() for x in p["params"])
+        st, _h, table = Page(a, user="op").get("/api/status")
+        assert st == 200
+    print("mapping form: a profile that can't be read is listed with its problem, the form "
+          "opens for every mapping  OK")
+
+
+def test_status_says_problem():
+    """A default environment that can't be used is "problem" also before any snapshot: its
+    profile gone, or of the other type than the board (an admin changed the board's type;
+    the board's PUT doesn't refuse it, the default's does)."""
+    with App(config()) as a:
+        ui = Client(a, user="admin")
+        st, cur = ui.call("GET", f"/mappings/{A}/bootloader")
+        st, out = ui.call("PUT", f"/mappings/{A}/bootloader", {**cur["board"], "type": "custom"})
+        assert st == 200, (st, out)
+        st, rows = ui.call("GET", "/bootenv/rows")
+        assert rows[A] == {"type": "custom", "status": "problem", "dirty": False}, rows[A]
+        st, d = ui.call("GET", f"/mappings/{A}/bootenv/default")
+        assert "of its type" in d["problem"], d
+        st, out = ui.call("PUT", f"/mappings/{A}/bootenv/default",
+                          {"profile": "lab", "values": {"ip": "10.0.0.5"}})
+        assert st == 400 and out["path"] == "profile", out
+        st, out = ui.call("PUT", f"/mappings/{A}/bootloader", {**cur["board"], "type": "uboot"})
+        st, rows = ui.call("GET", "/bootenv/rows")
+        assert rows[A]["status"] == "unread", rows[A]
+        del a.state.config.bootenv["profiles"]["lab"]   # (gone: a hand edit)
+        st, rows = ui.call("GET", "/bootenv/rows")
+        assert rows[A]["status"] == "problem", rows[A]
+    print("rows: a default environment of the other type or with its profile gone is "
+          "\"problem\", before any snapshot too  OK")
+
+
+def test_problem_board_repaired():
+    """A stored board this version can't use (a field of another version, a value it can't
+    read) opens in the form with what can be read, without the rest: saved as the form
+    sends it, it replaces the stored one."""
+    cfg = config()
+    cfg["bootenv"]["boards"][B] = {"type": "custom", "options": {
+        "newopt": 1, "prompt": "X> ", "timeout_s": "slow",
+        "reset": {"method": "dtr", "pulse_ms": 50, "zzz": 1}},
+        "custom": {"set": "set {name}={value}", "quote": "nope"}}
+    with App(cfg) as a:
+        admin = Page(a, user="admin")
+        st, _h, page = admin.get(f"/api/mappings/{B}/form")
+        data = form_data(page)
+        assert "newopt" in data["problem"], data["problem"]
+        b = data["board"]
+        assert b["type"] == "custom" and "newopt" not in b["options"], b["options"]
+        assert (b["options"]["prompt"], b["options"]["timeout_s"]) == ("X> ", 10), b["options"]
+        assert b["options"]["reset"]["method"] == "dtr" and b["options"]["reset"]["pulse_ms"] == 50
+        assert "zzz" not in b["options"]["reset"], b["options"]["reset"]
+        assert b["custom"]["set"] == "set {name}={value}" and b["custom"]["quote"] == "single"
+        # (as static/bootenv.js sends it: the board as shown, secrets kept)
+        ui = Client(a, user="admin")
+        body = {**b, "credentials": {k: "********" for k in b["credentials"]}, "rev": data["rev"]}
+        st, out = ui.call("PUT", f"/mappings/{B}/bootloader", body)
+        assert st == 200 and out["problem"] == "", (st, out)
+        stored = a.state.config.bootenv["boards"][B]
+        assert "newopt" not in stored["options"] and stored["options"]["prompt"] == "X> "
+    print("mapping form: a stored board this version can't use opens with what it can read, "
+          "and a save repairs it  OK")
+
+
+def test_revision():
+    """The board's revision (GET, the form): a PUT that brings back an older one is
+    refused (409 changed, with the current one), a current one or none is taken (REST
+    clients before it send none)."""
+    with App(config()) as a:
+        rest = Client(a, ADMIN_T)
+        ui = Client(a, user="admin")
+        admin = Page(a, user="admin")
+        st, cur = rest.call("GET", f"/mappings/{A}/bootloader")
+        rev = cur["rev"]
+        st, _h, page = admin.get(f"/api/mappings/{A}/form")
+        assert form_data(page)["rev"] == rev and len(rev) == 24, (form_data(page)["rev"], rev)
+        body = {**cur["board"], "options": {**cur["board"]["options"], "prompt": "A> "}}
+        st, out = rest.call("PUT", f"/mappings/{A}/bootloader", {**body, "rev": rev})
+        assert st == 200 and out["rev"] != rev, (st, out)
+        newer = out["rev"]
+        for who, text in ((rest, "changed since that revision"), (ui, "changed meanwhile")):
+            st, out = who.call("PUT", f"/mappings/{A}/bootloader", {**body, "rev": rev})
+            assert st == 409 and out["error"] == "changed" and text in out["detail"], out
+            assert out["rev"] == newer, out
+        st, out = rest.call("PUT", f"/mappings/{A}/bootloader", {**body, "rev": 5})
+        assert st == 400 and out["path"] == "board.rev", out
+        st, out = rest.call("PUT", f"/mappings/{A}/bootloader", body)   # (none: taken)
+        assert st == 200, (st, out)
+        st, out = ui.call("PUT", f"/mappings/{A}/bootloader", {**body, "rev": out["rev"]})
+        assert st == 200, (st, out)
+        assert "never-in-the-page" not in json.dumps(out)
+    print("board revision: an older one refused (409, with the current one), a current one "
+          "or none taken  OK")
 
 
 def main():
@@ -273,6 +446,11 @@ def main():
     test_rows()
     test_console()
     test_copy()
+    test_unchanged_save_keeps_running()
+    test_profiles_that_cant_be_read()
+    test_status_says_problem()
+    test_problem_board_repaired()
+    test_revision()
     print("\nPASS: a mapping's bootloader in the pages")
 
 

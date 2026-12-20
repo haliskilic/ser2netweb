@@ -1899,6 +1899,7 @@ El.prototype.setAttribute = function (k, v) {
   if (k === "class") this.className = String(v);
 };
 El.prototype.getAttribute = function (k) { return k in this.attrs ? this.attrs[k] : null; };
+El.prototype.removeAttribute = function (k) { delete this.attrs[k]; };
 El.prototype.addEventListener = function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); };
 El.prototype.fire = function (t) { (this._ls[t] || []).forEach(function (f) { f({target: this}); }, this); };
 El.prototype.click = function () { if (!this.disabled) this.fire("click"); };
@@ -1931,7 +1932,13 @@ var document = {
   getElementById: function (id) { return this.body.querySelector("#" + id); },
   addEventListener: function (t, f) { (this._ls[t] = this._ls[t] || []).push(f); },
   settle: function () { (this._ls["htmx:afterSettle"] || []).forEach(function (f) { f(); }); },
-  fire: function (t, detail) { (this._ls[t] || []).forEach(function (f) { f({detail: detail}); }); }
+  // an event to the document's listeners; whether one prevented its default
+  fire: function (t, detail, extra) {
+    var ev = Object.assign({detail: detail, defaultPrevented: false,
+                            preventDefault: function () { ev.defaultPrevented = true; }}, extra || {});
+    (this._ls[t] || []).forEach(function (f) { f(ev); });
+    return ev;
+  }
 };
 var AJAX = [], TRIG = [], NOTES = [];   // htmx.ajax / htmx.trigger / the feedback area
 var window = {location: {href: "https://node.example/s2n/"}, confirm: function () { return true; },
@@ -2214,7 +2221,7 @@ function row(tr) {   // a table row: its buttons
             on_method: "POST", on_body: "", off_s: 5, settle_s: 0},
     linux: {user: "root", shell_prompt: "", sudo: false, fw_printenv: "fw_printenv",
             fw_setenv: "fw_setenv", tmp_dir: "/tmp"}};
-  var DATA = {mapping: "m9", problem: "",
+  var DATA = {mapping: "m9", problem: "", rev: "r1",
     board: {type: "uboot", options: OPTIONS, custom: {set: "setenv {name} {value}", delete: "setenv {name}",
             save: "saveenv", read: "printenv", read_regex: "^(?P<name>[^=]+)=(?P<value>.*)$",
             factory: "", quote: "single", errors: []},
@@ -2230,11 +2237,14 @@ function row(tr) {   // a table row: its buttons
     choices: {reset: ["none", "command", "dtr", "rts", "webhook"], key: ["space", "enter", "ctrl-c", "text"],
               webhook_mode: ["single", "two_step"], webhook_method: ["POST", "GET", "PUT"],
               quote: ["none", "single", "double", "backslash"], mode: ["merge", "exact"]}};
-  function mform(data) {   // the form as _mapping_form.html renders it, shown (htmx settles it)
+  // the form as _mapping_form.html renders it, shown (htmx settles it); `reshown`: the
+  // server's form after a refused save (data-dirty)
+  function mform(data, reshown) {
     var body = make("body");
     var panel = make("div", {id: "form-panel"}, body);
-    var form = make("form", {"class": "mform"}, panel);
+    var form = make("form", reshown ? {"class": "mform", "data-dirty": "1"} : {"class": "mform"}, panel);
     make("input", {name: "name"}, form).value = "Board-9";
+    make("input", {name: "serial_baudrate"}, form).value = "115200";
     var box = make("fieldset", {"data-bootloader-form": "", "data-bootloader": JSON.stringify(data)}, form);
     var sel = new El("select");
     sel.setAttribute("data-be-type", "");
@@ -2259,12 +2269,24 @@ function row(tr) {   // a table row: its buttons
     if (x.type === "checkbox") { x.checked = value; x.fire("change"); }
     else { x.value = value; x.fire(x.tagName === "SELECT" ? "change" : "input"); }
   }
-  function submit(f, status, id) {   // the mapping's save: its answer, then the swap
+  function touch(f) {   // a field of the mapping itself changed
+    f.form.querySelector('input[name="serial_baudrate"]').value = "57600";
+  }
+  // the mapping's form sent (by `by`, a button): its answer, then the swap — or "skipped"
+  // when the script sent only the Bootloader part
+  function submit(f, status, id, by) {
+    document.fire("submit", null, {submitter: by || null});
     var detail = {elt: f.form};
-    document.fire("htmx:beforeRequest", detail);
+    if (document.fire("htmx:beforeRequest", detail).defaultPrevented) return "skipped";
     detail.xhr = {status: status, getResponseHeader: function (h) { return h === "X-Mapping-Id" ? id : null; }};
     document.fire("htmx:beforeSwap", detail);
     if (status < 300) f.panel.removeChild(f.form);
+    return "sent";
+  }
+  function errorsAt(f, path) {   // the reasons shown at a field
+    return at(f, path).parentNode.querySelectorAll("span").filter(function (x) {
+      return x.getAttribute("data-be-err") !== null;
+    }).map(function (x) { return x.textContent; });
   }
   function ours() {   // the board and default calls of this run
     return CALLS.filter(function (c) { return /bootloader|bootenv\/default/.test(c[1]); });
@@ -2302,6 +2324,7 @@ function row(tr) {   // a table row: its buttons
   put(f, "board.credentials.stop_string", "st0p");
   var clr = f.box.querySelector('[data-be-clear="webhook_header"]'); clr.checked = true; clr.fire("change");
   put(f, "board.options.char_delay_ms", "5");
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.board_only = ours();
@@ -2311,6 +2334,7 @@ function row(tr) {   // a table row: its buttons
   f = mform(DATA);
   put(f, "default.values.ip", "10.0.0.7");
   put(f, "default.expect.ethaddr", "02:00:00:00:00:09");
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.default_only = ours();
@@ -2322,6 +2346,7 @@ function row(tr) {   // a table row: its buttons
     .filter(function (p) { return p.indexOf("default.values.") === 0; });
   put(f, "default.values.pick", "b");
   put(f, "default.mode", "exact");
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.default_other = ours();
@@ -2333,6 +2358,7 @@ function row(tr) {   // a table row: its buttons
   put(f, "board.options.reset.webhook_mode", "two_step");
   Fm.shown_two = shownIn(f).filter(function (p) { return /reset|credentials\.webhook/.test(p); });
   put(f, "default.values.ip", "10.0.0.8");
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.refused = {calls: ours(), notes: NOTES.slice(), ajax: AJAX.slice()};
@@ -2347,6 +2373,7 @@ function row(tr) {   // a table row: its buttons
   ROUTES["PUT /api/mappings/m9/bootenv/default"] = [400, {error: "validation", path: "values.ip",
     message: "must be an IPv4 address", detail: "values.ip: must be an IPv4 address"}];
   CALLS.length = 0; AJAX.length = 0;
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.default_refused = {calls: ours().map(function (c) { return c[0] + " " + c[1]; }), ajax: AJAX.length};
@@ -2360,6 +2387,7 @@ function row(tr) {   // a table row: its buttons
   f = mform(DATA);
   put(f, "default.profile", "");
   Fm.shown_nodefault = shownIn(f).filter(function (p) { return p.indexOf("default.") === 0; });
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.deleted = ours();
@@ -2368,6 +2396,7 @@ function row(tr) {   // a table row: its buttons
   put(f, "board.type", "none");
   Fm.none_hidden = f.box.querySelector("[data-be-form-body]").hidden;
   put(f, "default.values.ip", "10.0.0.9");   // (hidden: kept as stored)
+  touch(f);
   submit(f, 200, "m9");
   await settle();
   Fm.none = ours();
@@ -2380,6 +2409,7 @@ function row(tr) {   // a table row: its buttons
   CALLS.length = 0;
   f = mform(DATA);
   put(f, "board.options.prompt", "=>> ");
+  touch(f);
   submit(f, 400, null);
   f = mform(DATA);
   Fm.reshown = {prompt: at(f, "board.options.prompt").value, msg: f.box.querySelector("[data-be-form-msg]").hidden,
@@ -2387,7 +2417,7 @@ function row(tr) {   // a table row: its buttons
   // a new mapping: saved under the id its save names
   CALLS.length = 0;
   var fresh = JSON.parse(JSON.stringify(DATA));
-  fresh.mapping = ""; fresh["default"] = null; fresh.board.type = "none";
+  fresh.mapping = ""; fresh.rev = ""; fresh["default"] = null; fresh.board.type = "none";
   fresh.board.credentials = {stop_string: "", login_password: "", webhook_url: "", webhook_off_url: "",
                              webhook_on_url: "", webhook_header: ""};
   fresh.board.options.reset.method = "none";
@@ -2400,6 +2430,84 @@ function row(tr) {   // a table row: its buttons
   await settle();
   Fm.fresh = ours();
 
+  // ---- only the Bootloader part changed (the mapping's fields as shown): the mapping is
+  // not sent (its save would apply it again), the part alone is saved, the form closes
+  ROUTES["PUT /api/mappings/m9/bootloader"] = BOARD_OK;
+  CALLS.length = 0; NOTES.length = 0; AJAX.length = 0; TRIG.length = 0;
+  f = mform(DATA);
+  put(f, "board.options.prompt", "U-Boot> ");
+  var only = Fm.only = {sent: submit(f, 200, "m9")};
+  await settle();
+  only.calls = ours(); only.closed = !f.panel.firstChild; only.notes = NOTES.slice();
+  only.ajax = AJAX.length; only.trig = TRIG.slice(); only.dirty = f.form.getAttribute("data-dirty");
+  // ... but "Apply and save as default", a changed mapping field, a form the server showed
+  // again and a new mapping send the mapping
+  var asDefault = new El("button");
+  asDefault.setAttribute("name", "save_default");
+  Fm.sent = [];
+  [[false, asDefault, DATA], [true, null, DATA], ["reshown", null, DATA],
+   [false, null, Object.assign({}, DATA, {mapping: ""})]].forEach(function (c) {
+    f = mform(c[2], c[0] === "reshown");
+    put(f, "board.options.prompt", "U-Boot> ");
+    if (c[0] === true) touch(f);
+    Fm.sent.push(submit(f, 400, null, c[1]));
+  });
+  await settle();
+  // refused: said, and the reason at its field, the form open; changed meanwhile: its
+  // revision is taken, so saving again replaces that change
+  CALLS.length = 0; NOTES.length = 0; AJAX.length = 0;
+  ROUTES["PUT /api/mappings/m9/bootloader"] = [400, {error: "validation", path: "board.options.prompt",
+    message: "is longer than 64 characters", detail: "board.options.prompt: is longer than 64 characters"}];
+  f = mform(DATA);
+  put(f, "board.options.prompt", "x");
+  var inPlace = Fm.in_place = {sent: submit(f, 200, "m9")};
+  await settle();
+  inPlace.open = f.panel.contains(f.form); inPlace.ajax = AJAX.length; inPlace.notes = NOTES.slice();
+  inPlace.at = errorsAt(f, "board.options.prompt");
+  ROUTES["PUT /api/mappings/m9/bootloader"] = [409, {error: "changed", rev: "r2",
+    detail: "The bootloader settings of this mapping were changed meanwhile"}];
+  submit(f, 200, "m9");
+  await settle();
+  inPlace.changed = [f.panel.contains(f.form), errorsAt(f, "board.options.prompt")];
+  ROUTES["PUT /api/mappings/m9/bootloader"] = BOARD_OK;
+  CALLS.length = 0;
+  submit(f, 200, "m9");
+  await settle();
+  inPlace.again = {calls: ours().map(function (c) { return [c[0], c[1], c[2].rev]; }),
+                   closed: !f.panel.firstChild, errors: f.box.querySelectorAll("[data-be-err]").length};
+  // another type: a default environment of the other type goes (DELETE) unless a profile
+  // of the new type is chosen; back to its type, it is the default again
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.type", "custom");
+  var note = function () { var n = f.box.querySelector("[data-be-default-note]"); return n.hidden ? "" : n.textContent; };
+  var retype = Fm.retype = {profile: at(f, "default.profile").value, note: note(),
+    offered: at(f, "default.profile").children.map(function (o) { return o.value; })};
+  submit(f, 200, "m9");
+  await settle();
+  retype.calls = ours().map(function (c) { return c[0] + " " + c[1]; });
+  CALLS.length = 0;
+  f = mform(DATA);
+  put(f, "board.type", "custom");
+  put(f, "board.type", "uboot");
+  Fm.retype_back = {profile: at(f, "default.profile").value, note: note()};
+  submit(f, 200, "m9");
+  await settle();
+  Fm.retype_back.calls = ours().length;
+  // profiles that can't be used: listed, not offered (said why); one whose parameters
+  // are no list shows none; a default stored for the other type is said
+  var odd = JSON.parse(JSON.stringify(DATA));
+  odd.profiles.push({name: "weird", type: "uboot", params: "x", ram_addr: "", problem: ""},
+                    {name: "bad2", type: "custom", params: [{name: 3}], ram_addr: "", problem: "unknown fields: x"});
+  f = mform(odd);
+  Fm.listed = at(f, "default.profile").children.map(function (o) { return [o.value, !!o.disabled, o.textContent]; });
+  put(f, "default.profile", "weird");
+  Fm.weird = shownIn(f).filter(function (p) { return p.indexOf("default.values.") === 0; });
+  odd.board.type = "custom";
+  f = mform(odd);
+  Fm.mismatch = {listed: at(f, "default.profile").children.map(function (o) { return o.textContent; }),
+                 note: note()};
+
   console.log(JSON.stringify(R));
 })().catch(function (e) { console.error(e && e.stack || e); process.exit(1); });
 """
@@ -2410,9 +2518,13 @@ def test_bootenv_dom():
     is: the mapping form's Bootloader part (no secret's value in it, whether one is set and
     a way to remove it; the fields of the type, profile, autoboot stop and reset chosen;
     after the mapping's save, only what changed — the board with PUT .../bootloader first,
-    then the default environment with PUT or DELETE —, under a new mapping's id; a refusal
-    said, the form again with what was typed and the reason at its field; a form the
-    server showed again keeps what was typed); a console that can't type (opened at once,
+    with the revision the form was opened at, then the default environment with PUT or
+    DELETE —, under a new mapping's id; a refusal said, the form again with what was typed
+    and the reason at its field; a form the server showed again keeps what was typed; only
+    the Bootloader part changed: the mapping is not sent, the part is saved, a refusal shown
+    in place, a 409's revision taken; another bootloader type drops a default of the other
+    type unless one of its own is chosen; profiles that can't be used are listed, not
+    offered); a console that can't type (opened at once,
     its stored data only); Settings → Bootloader profiles for an operator (read only: view, apply to several
     boards; the reset queue disabled) and an admin (edit, delete, save; the queue's save and
     the power alarm's acknowledgement); the profile editor shows no board settings (prompt,
@@ -2523,7 +2635,7 @@ def test_bootenv_dom():
     assert f["clear_boxes"] == ["webhook_url", "webhook_header"], f["clear_boxes"]
     # the profiles of the board's type that can be used (and the one assigned); the fields
     # shown for a single webhook reset, the stop string only for a stop by text
-    assert f["profiles"] == ["", "lab", "lab2"] and not f["body_hidden"], f
+    assert f["profiles"] == ["", "lab", "lab2", "broken"] and not f["body_hidden"], f
     assert (f["ram"], f["ram2"]) == ("${loadaddr}", "0x82000000"), (f["ram"], f["ram2"])
     assert f["clean"] is None, "a form nobody touched is no unsaved one"
     shown = f["shown"]
@@ -2542,13 +2654,14 @@ def test_bootenv_dom():
     assert "board.credentials.webhook_off_url" in f["shown_two"] \
         and "board.credentials.webhook_url" not in f["shown_two"], f["shown_two"]
     assert f["shown_nodefault"] == ["default.profile"], f["shown_nodefault"]
-    assert f["custom"] == {"profiles": ["", "lab", "cli"], "shown": 8}, f["custom"]
+    assert f["custom"] == {"profiles": ["", "cli", "broken"], "shown": 8}, f["custom"]
     # saved after the mapping: only what changed; the board first, then the default
     assert f["unchanged"] == [], f["unchanged"]
     (method, url, body), = f["board_only"]
     assert (method, url) == ("PUT", "/api/mappings/m9/bootloader"), f["board_only"]
     assert body["options"]["prompt"] == "U-Boot> " and body["options"]["char_delay_ms"] == 5
     assert body["options"]["autoboot"]["key"] == "text" and body["type"] == "uboot"
+    assert body["rev"] == "r1", body   # (the revision the form was opened at)
     assert body["credentials"] == {"stop_string": "st0p", "login_password": "********",
                                    "webhook_url": "********", "webhook_off_url": "********",
                                    "webhook_on_url": "********", "webhook_header": ""}, body
@@ -2570,6 +2683,7 @@ def test_bootenv_dom():
     assert f["fresh_hidden"] and [c[:2] for c in f["fresh"]] == [
         ["PUT", "/api/mappings/new1/bootloader"]], f["fresh"]
     assert f["fresh"][0][2]["options"]["reset"]["method"] == "dtr"
+    assert "rev" not in f["fresh"][0][2], f["fresh"]
     # refused: said, the form again (the board refused: no default sent), the reason at its
     # field, what was typed kept; then the default refused after the board was saved
     ref = f["refused"]
@@ -2588,11 +2702,49 @@ def test_bootenv_dom():
     assert f["default_again"] == {"at": ["must be an IPv4 address"], "ip": "10.0.0.8"}
     # the mapping refused (400, the form shown again): nothing sent, what was typed kept
     assert f["reshown"] == {"prompt": "=>> ", "msg": True, "calls": 0, "dirty": "1"}, f["reshown"]
+    # only the Bootloader part changed: the mapping is not sent (no restart), the part is
+    # saved, the form closes; "Apply and save as default", a changed field of the mapping,
+    # a form the server showed again and a new mapping send the mapping
+    only = f["only"]
+    assert only["sent"] == "skipped" and [c[:2] for c in only["calls"]] == [
+        ["PUT", "/api/mappings/m9/bootloader"]], only
+    assert only["calls"][0][2]["options"]["prompt"] == "U-Boot> " and only["calls"][0][2]["rev"] == "r1"
+    assert only["closed"] and only["dirty"] is None and only["ajax"] == 0, only
+    assert only["notes"] == [["ok", "Bootloader settings of “Board-9” saved."]], only["notes"]
+    assert only["trig"] == ["refreshMappings"], only["trig"]
+    assert f["sent"] == ["sent"] * 4, f["sent"]
+    # ... refused: in place, the reason at its field; changed meanwhile (409): the current
+    # revision is taken, and saving again sends it
+    ip = f["in_place"]
+    assert ip["sent"] == "skipped" and ip["open"] and ip["ajax"] == 0, ip
+    assert ip["notes"] == [["warn", "The bootloader settings of “Board-9” were not saved: "
+                            "board.options.prompt: is longer than 64 characters"]], ip["notes"]
+    assert ip["at"] == ["is longer than 64 characters"] and ip["changed"] == [True, []], ip
+    assert ip["again"] == {"calls": [["PUT", "/api/mappings/m9/bootloader", "r2"]],
+                           "closed": True, "errors": 0}, ip["again"]
+    # another type: the default of the other type is not offered, goes (DELETE) when
+    # saved unless one of this type is chosen, and comes back with its type
+    rt = f["retype"]
+    assert rt["profile"] == "" and rt["offered"] == ["", "cli", "broken"], rt
+    assert rt["note"].startswith("The default environment “lab” is a profile for the other"), rt
+    assert rt["calls"] == ["PUT /api/mappings/m9/bootloader",
+                           "DELETE /api/mappings/m9/bootenv/default"], rt["calls"]
+    assert f["retype_back"] == {"profile": "lab", "note": "", "calls": 0}, f["retype_back"]
+    # profiles that can't be used: listed, not offered, with why; parameters that are no
+    # list: none shown; a default stored for the other type: said
+    assert f["listed"] == [["", False, "none"], ["lab", False, "lab"], ["lab2", False, "lab2"],
+                           ["broken", True, "broken (can’t be used: bad)"],
+                           ["weird", False, "weird"],
+                           ["bad2", True, "bad2 (can’t be used: unknown fields: x)"]], f["listed"]
+    assert f["weird"] == [], f["weird"]
+    assert f["mismatch"]["listed"][1] == "lab (can’t be used: a profile for the other bootloader type)"
+    assert f["mismatch"]["note"].startswith("The default environment “lab” can’t be used"), f["mismatch"]
     print("bootloader pages on a DOM stand-in: Settings → Bootloader profiles by role, the "
           "editor without the board's settings, a 3.7 profile kept, the pane's snapshots, "
           "comparisons and jobs; a console's stored data only; the mapping form's Bootloader "
           "part (secrets never shown, what changed saved after the mapping, board first, "
-          "refusals at their field, what was typed kept)  OK")
+          "refusals at their field, what was typed kept; the part alone when only it "
+          "changed; the revision; another type's default; profiles that can't be used)  OK")
 
 
 def main():

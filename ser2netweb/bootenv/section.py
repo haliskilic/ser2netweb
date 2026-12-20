@@ -155,7 +155,10 @@ def to_raw(section: dict[str, Any]) -> dict[str, Any]:
 def copy_entry(section: dict[str, Any], source: str, target: str) -> bool:
     """A copy of a mapping (its duplicate) gets its board (secrets included: they never
     leave the server) and its default environment's profile, mode and RAM address — not
-    its values and identity, which are the other board's. Whether there was any."""
+    its values and identity, which are the other board's, nor the outlet of a reset
+    webhook (its URLs and header line: the copy's job would switch the original board's
+    power), so a webhook reset of a copy is none until an admin gives it its own outlet.
+    Whether there was any."""
     copied = False
     entry = (section.get("mappings") or {}).get(source)
     if entry and entry.get("profile"):
@@ -167,7 +170,17 @@ def copy_entry(section: dict[str, Any], source: str, target: str) -> bool:
         copied = True
     board = (section.get("boards") or {}).get(source)
     if isinstance(board, dict) and not boardmod.is_plain(board):
-        section.setdefault("boards", {})[target] = copy.deepcopy(board)
+        board = copy.deepcopy(board)
+        credentials = board.get("credentials")
+        if isinstance(credentials, dict):
+            for key in boardmod.OUTLET_SECRETS:
+                if key in credentials:
+                    credentials[key] = ""
+        reset = board["options"].get("reset") if isinstance(board.get("options"), dict) \
+            else None
+        if isinstance(reset, dict) and reset.get("method") == "webhook":
+            reset["method"] = "none"
+        section.setdefault("boards", {})[target] = board
         copied = True
     return copied
 

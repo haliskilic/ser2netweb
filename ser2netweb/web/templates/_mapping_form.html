@@ -609,7 +609,7 @@
   {%- set bt = bootloader.board.type %}
   <fieldset class="be-form" id="bootloader-form" data-bootloader-form data-bootloader="{{ bootloader | tojson | forceescape }}">
     <legend>{{ _("Bootloader") }} <span class="tag tag-warn">{{ _("Preview") }}</span></legend>
-    <p class="muted mb-sm">{{ _("The board on this port: how its bootloader is reached and its default environment (its console’s “Bootloader…” reads, compares and writes the environment). Only admins see and change these settings. They are saved at once when the mapping is applied, and are not part of the mapping’s live and default settings: “Back to default” and a restart keep them.") }}</p>
+    <p class="muted mb-sm">{{ _("The board on this port: how its bootloader is reached and its default environment (its console’s “Bootloader…” reads, compares and writes the environment). Only admins change these settings (operators can read them, without the secret fields, through the REST API). They are saved at once when the mapping is applied, and are not part of the mapping’s live and default settings: “Back to default” and a restart keep them.") }}</p>
     <div class="grid3">
       <label>{{ _("Bootloader") }}
         <select data-be-type aria-describedby="bootloader-form-msg">

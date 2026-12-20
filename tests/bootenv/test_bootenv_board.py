@@ -24,7 +24,8 @@ the connection settings that were a profile's up to 3.7, in-process (no port run
     bulk's row, a profile's PUT keeping its 3.7 board settings, `legacy_board`, the token
     scope (GET board and rows, not PUT), .../bootenv/board still the variable named board;
   * a mapping's duplicate: its board (secrets included, on the server) and its default
-    environment's profile, mode and RAM address — not its values and identity.
+    environment's profile, mode and RAM address — not its values and identity, nor the
+    reset webhook's outlet (its URLs and header line: the copy's reset is none).
 
 Run: python3 tests/bootenv/test_bootenv_board.py
 """
@@ -520,8 +521,9 @@ def test_rest():
         st, out = Client(a, user="view").call("GET", board_a)
         assert st == 403, (st, out)
         st, out = op.call("GET", board_a)
-        assert st == 200 and out == {"mapping": A, "name": "a", "board": board(),
-                                     "problem": "", "may_edit": False}, out
+        assert st == 200 and len(out.pop("rev")) == 24, out   # (its revision: a PUT may send it)
+        assert out == {"mapping": A, "name": "a", "board": board(), "problem": "",
+                       "may_edit": False}, out
         st, out = scoped.call("GET", f"/mappings/{B}/bootloader")
         assert st == 200 and out["board"] == boardmod.default_board() \
             and out["may_edit"] is False, out
@@ -758,8 +760,13 @@ def test_duplicate():
                "mappings": {A: {"profile": "base", "values": {"ip": "10.0.0.9"},
                                 "mode": "exact", "ram_addr": "0x41000000",
                                 "expect": {"serial#": "S-A"}}},
-               "boards": {A: board(credentials={"stop_string": "st0p"},
-                                   options={"autoboot": {"key": "text"}})}}
+               "boards": {A: board(credentials={"stop_string": "st0p",
+                                                "webhook_off_url": PDU + "/off",
+                                                "webhook_on_url": PDU + "/on",
+                                                "webhook_header": "X-Key: k3y"},
+                                   options={"autoboot": {"key": "text"}, "reset": {
+                                       "method": "webhook", "webhook_mode": "two_step",
+                                       "off_s": 7}})}}
     with App(config(bootenv=bootenv)) as a:
         _view, _op, _admin, _scoped, ui_op, _ui_admin = clients(a)
         before = {m.id for m in a.state.config.mappings}
@@ -769,16 +776,28 @@ def test_duplicate():
         entry = a.state.config.bootenv["mappings"][new]
         assert entry == {"profile": "base", "values": {}, "mode": "exact",
                          "ram_addr": "0x41000000"}, entry
+        # (not the reset webhook's outlet: its URLs and header; the copy's reset is none)
         copied = a.state.config.bootenv["boards"][new]
-        assert copied == a.state.config.bootenv["boards"][A]
+        original = a.state.config.bootenv["boards"][A]
+        assert copied["credentials"] == {**original["credentials"], "webhook_off_url": "",
+                                         "webhook_on_url": "", "webhook_header": ""}, copied
         assert copied["credentials"]["stop_string"] == "st0p"
+        assert original["options"]["reset"]["method"] == "webhook"
+        assert copied["options"]["reset"] == {**original["options"]["reset"],
+                                              "method": "none"}, copied["options"]["reset"]
+        assert {k: v for k, v in copied.items() if k not in ("credentials", "options")} == \
+            {k: v for k, v in original.items() if k not in ("credentials", "options")}
+        assert {k: v for k, v in copied["options"].items() if k != "reset"} == \
+            {k: v for k, v in original["options"].items() if k != "reset"}
+        assert boardmod.problem(copied) == "", boardmod.problem(copied)
         assert saved(a)["bootenv"]["boards"][new]["type"] == "uboot"
         # (one without bootloader settings: nothing)
         st, out = ui_op.call("POST", f"/mappings/{B}/duplicate")
         assert st == 200 and len(a.state.config.bootenv["mappings"]) == 2
         assert len(a.state.config.bootenv["boards"]) == 2
-    print("duplicate: the board (secrets on the server) and the default's profile, mode and "
-          "RAM address, not its values and identity  OK")
+    print("duplicate: the board (secrets on the server; not the reset webhook's outlet: its "
+          "reset none) and the default's profile, mode and RAM address, not its values and "
+          "identity  OK")
 
 
 def test_persisting_paths():

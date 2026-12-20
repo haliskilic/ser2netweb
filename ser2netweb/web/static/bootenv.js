@@ -1124,14 +1124,19 @@
     var data;
     try { data = JSON.parse(box.getAttribute("data-bootloader") || "{}") || {}; } catch (e) { data = {}; }
     var F = {box: box, data: data, key: data.mapping || "", profiles: data.profiles || [],
-             choices: data.choices || {}, initial: formState(data), paths: {}, error: null};
+             choices: data.choices || {}, initial: formState(data), paths: {}, error: null,
+             rev: data.rev || ""};
+    for (var n = box.parentNode; n; n = n.parentNode) {
+      if (n.tagName === "FORM") { F.form = n; break; }
+    }
+    // (a form the server shows again after a refused save: its mapping is not saved)
+    F.reshown = !F.form || F.form.getAttribute("data-dirty") === "1";
+    F.fields = F.form ? postedFields(F.form) : "";
     F.state = formState(data);
     if (kept && kept.key === F.key) {   // (what was typed is not saved: the form's guard asks)
       F.state = keptOn(kept.state, F.initial);
       F.error = kept.error;
-      for (var n = box.parentNode; n; n = n.parentNode) {
-        if (n.tagName === "FORM") { n.setAttribute("data-dirty", "1"); break; }
-      }
+      if (F.form) F.form.setAttribute("data-dirty", "1");
     }
     kept = null;
     box._beForm = F;
@@ -1139,7 +1144,7 @@
     F.body = box.querySelector("[data-be-form-body]");
     var type = known(F, "board.type", box.querySelector("[data-be-type]"));
     type.value = F.state.type;
-    type.addEventListener("change", function () { F.state.type = type.value; showFields(F); });
+    type.addEventListener("change", function () { typeChanged(F, type.value); });
     buildForm(F);
     showFields(F);
     if (F.error) formError(F, F.error);
@@ -1153,16 +1158,24 @@
     // the default environment: a profile (of the board's type), its values, the identity
     var dg = group(t("bf_default"), t("bf_default_hint"));
     var prof = known(F, "default.profile", el("select"));
+    // the profiles of the board's type that can be used; one that can't be read is listed,
+    // not offered; the one assigned also when it can't be used here (it is said why)
     F.fillProfiles = function () {
       prof.innerHTML = "";
-      var opts = [["", t("bf_profile_none")]];
+      var opts = [["", t("bf_profile_none"), false]];
       F.profiles.forEach(function (p) {
-        if (p.name === d.profile || (!p.problem && p.type === s.type)) opts.push([p.name, p.name]);
+        var why = unusable(F, p.name);
+        if (p.name === d.profile) opts.push([p.name, why ? t("bf_profile_unusable", "", p.name, why) : p.name, false]);
+        else if (!why) opts.push([p.name, p.name, false]);
+        else if (p.problem) opts.push([p.name, t("bf_profile_unusable", "", p.name, why), true]);
       });
-      if (d.profile && !profileNamed(F, d.profile)) opts.push([d.profile, d.profile]);   // (gone)
+      if (d.profile && !profileNamed(F, d.profile)) {
+        opts.push([d.profile, t("bf_profile_unusable", "", d.profile, unusable(F, d.profile)), false]);
+      }
       opts.forEach(function (o2) {
         var op = el("option", "", o2[1]);
         op.value = o2[0];
+        op.disabled = o2[2];
         if (o2[0] === d.profile) op.selected = true;
         prof.appendChild(op);
       });
@@ -1175,7 +1188,8 @@
       // (an empty RAM address: the profile's)
       if (F.paths["default.ram_addr"]) F.paths["default.ram_addr"].setAttribute("placeholder", (p && p.ram_addr) || "${loadaddr}");
       if (!p) return;
-      (p.params || []).forEach(function (x) {
+      (Array.isArray(p.params) ? p.params : []).forEach(function (x) {
+        if (!x || typeof x.name !== "string" || !x.name) return;
         names[x.name] = true;
         var hint = x["default"] ? t("bf_param_default", "", x["default"]) : "";
         var path = "default.values." + x.name, ctl;
@@ -1187,7 +1201,13 @@
       });
       Object.keys(d.values).forEach(function (k) { if (!names[k]) delete d.values[k]; });
     }
-    prof.addEventListener("change", function () { d.profile = prof.value; fillParams(); showFields(F); });
+    prof.addEventListener("change", function () {
+      d.profile = prof.value;
+      F.cleared = "";
+      fillParams();
+      showFields(F);
+    });
+    F.fillParams = fillParams;
     var modes = (ch.mode || ["merge", "exact"]).map(function (m) { return [m, t("mode_" + m, m)]; });
     F.defDetail = el("div");
     F.defDetail.appendChild(params);
@@ -1199,6 +1219,9 @@
     var mode = labelled(t("mode"), selectField(F, "default.mode", d, "mode", modes));
     F.defFields = [mode];
     dg.appendChild(grid(2, labelled(t("profile"), prof), mode));   // (the modes' long texts)
+    F.defNote = el("p", "warn-text mb-sm");
+    F.defNote.setAttribute("data-be-default-note", "");
+    dg.appendChild(F.defNote);
     dg.appendChild(F.defDetail);
     body.appendChild(dg);
     F.fillProfiles();
@@ -1295,12 +1318,42 @@
                               labelled(t("bf_c_errors"), errors)));
     body.appendChild(F.custom);
   }
+  // why the profile `name` can't be the default environment of a board of the type chosen
+  // ("" when it can)
+  function unusable(F, name) {
+    var p = profileNamed(F, name);
+    if (!p) return t("bf_profile_gone");
+    if (p.problem) return p.problem;
+    return p.type !== F.state.type && F.state.type !== "none" ? t("bf_profile_other_type") : "";
+  }
+  // another type: a default environment of the other type is removed (when saved) unless a
+  // profile of the new type is chosen; back to its type, it is the default again
+  function typeChanged(F, kind) {
+    var d = F.state.def;
+    F.state.type = kind;
+    if (kind !== "none") {
+      var p = profileNamed(F, d.profile);
+      if (d.profile && p && !p.problem && p.type !== kind) {
+        F.cleared = d.profile;
+        d.profile = "";
+      } else if (!d.profile && F.cleared && (profileNamed(F, F.cleared) || {}).type === kind) {
+        d.profile = F.cleared;
+        F.cleared = "";
+      }
+      F.fillParams();
+    }
+    showFields(F);
+  }
   // what is shown for the type, the profile, the stop and the reset chosen
   function showFields(F) {
     var s = F.state, r = s.options.reset, hook = r.method === "webhook";
     F.body.hidden = s.type === "none";
     F.custom.hidden = s.type !== "custom";
     F.fillProfiles();
+    var why = s.def.profile ? unusable(F, s.def.profile) : "";
+    F.defNote.textContent = F.cleared && !s.def.profile ? t("bf_default_cleared", "", F.cleared)
+      : why ? t("bf_default_unusable", "", s.def.profile, why) : "";
+    F.defNote.hidden = !F.defNote.textContent;
     F.defDetail.hidden = !s.def.profile;
     F.defFields.forEach(function (f) { f.hidden = !s.def.profile; });
     F.stop.hidden = s.options.autoboot.key !== "text";
@@ -1332,49 +1385,127 @@
   function notify(kind, text) {
     if (window.feedback && window.feedback.show) window.feedback.show(null, kind, text);
   }
-  // the mapping was saved (`mid`): its board, then its default environment, each if it
-  // changed; refused: the form again, with what was typed and why
-  function saveAfter(p, mid) {
-    if (!mid || (!p.board && !p.def)) return;
-    function failed(part, r) {
+  function clearErrors(F) {
+    F.msg.hidden = true;
+    F.msg.textContent = "";
+    F.box.querySelectorAll("[data-be-err]").forEach(function (n) {
+      if (n.parentNode) n.parentNode.removeChild(n);
+    });
+    Object.keys(F.paths).forEach(function (k) { F.paths[k].removeAttribute("aria-invalid"); });
+  }
+  // the board, then the default environment, each if it changed (`p`: what the form held
+  // when it was sent); done(), or failed(error {path, text}, answer) at the first refusal.
+  // A board saved is the form's starting point from then on (its revision too: `F`, the
+  // form when it stays open)
+  function saveParts(p, mid, F, done, failed) {
+    function refused(part, r) {
       var d = r.data || {}, path = d.path ? (part === "default" ? "default." : "") + d.path : "";
-      notify("warn", t("bf_not_saved", "", p.name, why(r)));
-      kept = {key: mid, state: p.state, error: {path: path, text: path && d.message ? d.message : why(r)}};
-      var panel = document.getElementById("form-panel");
-      if (panel && !panel.firstChild && window.htmx) {   // (unless something else was opened)
-        window.htmx.ajax("GET", meta("ser2net-base") + "/api/mappings/" + enc(mid) + "/form",
-                         {target: "#form-panel", swap: "innerHTML show:top"});
-      }
+      failed({path: path, text: path && d.message ? d.message : why(r)}, r);
     }
-    function done() {
-      notify("ok", t("bf_saved", "", p.name));
-      if (window.htmx) window.htmx.trigger(document.body, "refreshMappings");
-    }
-    var board = p.board ? api("PUT", "/mappings/" + enc(mid) + "/bootloader", p.board)
+    var board = p.board ? api("PUT", "/mappings/" + enc(mid) + "/bootloader",
+                              p.rev ? Object.assign({rev: p.rev}, p.board) : p.board)
                         : Promise.resolve({ok: true});
     board.then(function (r) {
-      if (!r.ok) { failed("board", r); return; }
+      if (!r.ok) { refused("board", r); return; }
+      if (p.board && F) {   // (the default environment is still the one it was)
+        var def = F.initial.def;
+        F.initial = formState(r.data || {});
+        F.initial.def = def;
+        if (r.data && r.data.rev) F.rev = r.data.rev;
+      }
       if (!p.def) { done(); return; }
       var path = "/mappings/" + enc(mid) + "/bootenv/default";
       var req = p.def.body ? api("PUT", path, p.def.body)
               : (p.def.had ? api("DELETE", path) : Promise.resolve({ok: true}));
       req.then(function (r2) {
-        if (!r2.ok && r2.status !== 404) { failed("default", r2); return; }   // (404: gone already)
+        if (!r2.ok && r2.status !== 404) { refused("default", r2); return; }   // (404: gone already)
         done();
       });
     });
   }
+  function rowsChanged() {
+    if (window.htmx) window.htmx.trigger(document.body, "refreshMappings");
+  }
+  // the mapping was saved (`mid`): its Bootloader part after it; refused: the form again,
+  // with what was typed and why
+  function saveAfter(p, mid) {
+    if (!mid || (!p.board && !p.def)) return;
+    saveParts(p, mid, null, function () {
+      notify("ok", t("bf_saved", "", p.name));
+      rowsChanged();
+    }, function (error, r) {
+      notify("warn", t("bf_not_saved", "", p.name, why(r)));
+      kept = {key: mid, state: p.state, error: error};
+      var panel = document.getElementById("form-panel");
+      if (panel && !panel.firstChild && window.htmx) {   // (unless something else was opened)
+        window.htmx.ajax("GET", meta("ser2net-base") + "/api/mappings/" + enc(mid) + "/form",
+                         {target: "#form-panel", swap: "innerHTML show:top"});
+      }
+    });
+  }
+  // only the Bootloader part of a mapping's form changed: it alone is saved, the mapping is
+  // not sent (its save would apply it again); the form closes when it is saved, else shows
+  // why at the field
+  function saveOnly(F, p) {
+    F.saving = true;
+    clearErrors(F);
+    saveParts(p, F.key, F, function () {
+      F.saving = false;
+      notify("ok", t("bf_saved", "", p.name));
+      rowsChanged();
+      F.form.removeAttribute("data-dirty");
+      var panel = document.getElementById("form-panel");
+      if (panel && panel.contains(F.form)) {
+        panel.innerHTML = "";
+        if (window.panelFocus && window.panelFocus.back) window.panelFocus.back();
+      }
+    }, function (error, r) {
+      F.saving = false;
+      // (changed meanwhile: saving again replaces that change, as the answer says)
+      if (r.status === 409 && r.data && r.data.rev) F.rev = r.data.rev;
+      notify("warn", t("bf_only_not_saved", "", p.name, why(r)));
+      formError(F, error);
+    });
+  }
+  // the mapping's own fields as the form posts them (the CSRF token aside): the same as
+  // when it was shown means only the Bootloader part can have changed
+  function postedFields(form) {
+    var out = [];
+    ["input", "select", "textarea"].forEach(function (tag) {
+      form.querySelectorAll(tag).forEach(function (c) {
+        var name = c.getAttribute("name");
+        if (!name || name === "_csrf") return;
+        out.push(name + "=" + (c.type === "checkbox" || c.type === "radio" ? (c.checked ? "on:" : "off:") : "")
+                 + c.value);
+      });
+    });
+    return out.join("\n");
+  }
+  // which button sent the mapping's form ("Apply and save as default" saves the mapping
+  // as default: it is sent)
+  var submitter = null;
+  document.addEventListener("submit", function (e) { submitter = e.submitter || null; }, true);
   // the mapping form is sent: what its Bootloader part holds, and what of it changed
   document.addEventListener("htmx:beforeRequest", function (e) {
     var f = e.detail && e.detail.elt;
     if (!f || f.tagName !== "FORM" || !f.querySelector) return;
     var box = f.querySelector("[data-bootloader-form]"), F = box && box._beForm;
     if (!F) return;
+    var by = submitter;
+    submitter = null;
+    if (F.saving) { e.preventDefault(); return; }
     var name = f.querySelector('input[name="name"]'), s = clone(F.state);
-    e.detail.beForm = {key: F.key, state: s, name: name ? name.value : "",
+    var p = {key: F.key, state: s, name: name ? name.value : "", rev: F.rev,
       board: stable(boardBody(s)) !== stable(boardBody(F.initial)) ? boardBody(s) : null,
       def: s.type !== "none" && stable(defaultBody(s)) !== stable(defaultBody(F.initial))
         ? {body: defaultBody(s), had: !!F.initial.def.profile} : null};
+    if (F.key && !F.reshown && (p.board || p.def) && postedFields(f) === F.fields
+        && !(by && by.getAttribute && by.getAttribute("name") === "save_default")) {
+      e.preventDefault();
+      saveOnly(F, p);
+      return;
+    }
+    e.detail.beForm = p;
   });
   document.addEventListener("htmx:beforeSwap", function (e) {
     var p = e.detail && e.detail.beForm, xhr = e.detail && e.detail.xhr;

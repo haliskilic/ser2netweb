@@ -188,6 +188,11 @@
   'bf_default': _('Default environment'),
   'bf_default_hint': _('what “Return to default environment” writes, and what the mappings table compares the board with'),
   'bf_profile_none': _('none'),
+  'bf_profile_unusable': _('{0} (can’t be used: {1})'),
+  'bf_profile_gone': _('no profile has this name'),
+  'bf_profile_other_type': _('a profile for the other bootloader type'),
+  'bf_default_cleared': _('The default environment “{0}” is a profile for the other bootloader type: it is removed when this is saved, unless a profile of this type is chosen.'),
+  'bf_default_unusable': _('The default environment “{0}” can’t be used: {1}. Choose a profile of this bootloader’s type, or none.'),
   'ram_addr': _('RAM address for method A (empty: the profile’s)'),
   'expect_serial': _('Expected serial# (empty: any board)'),
   'bf_expect_ethaddr': _('Expected ethaddr (empty: any board)'),
@@ -261,5 +266,6 @@
   'bf_remove': _('Remove the stored value'),
   'bf_saved': _('Bootloader settings of “{0}” saved.'),
   'bf_not_saved': _('“{0}” was applied, but its bootloader settings were not saved: {1}'),
+  'bf_only_not_saved': _('The bootloader settings of “{0}” were not saved: {1}'),
   'bf_fix': _('Not saved: {0}')
 } | tojson | forceescape }}"></div>

@@ -106,33 +106,60 @@ def _status_url(who: Who, jid: str) -> str:
     return f"{API if who.rest else UI}/bootenv/jobs/{jid}"
 
 
+def _param_view(x: Any) -> Optional[dict[str, Any]]:
+    """A profile's parameter as the form shows it (None: not one it can show)."""
+    if not isinstance(x, dict) or not isinstance(x.get("name"), str) or not x["name"]:
+        return None
+    out: dict[str, Any] = {"name": x["name"]}
+    for key in ("label", "kind", "default"):
+        if isinstance(x.get(key), str):
+            out[key] = x[key]
+    if isinstance(x.get("choices"), list):
+        out["choices"] = [c for c in x["choices"] if isinstance(c, str)]
+    return out
+
+
+def _profile_choice(name: str, item: Any) -> dict[str, Any]:
+    """A stored profile as the form's choice of a default environment: its type,
+    parameters and RAM address, and why it can't be chosen ("problem": one that can't be
+    read is listed, not offered)."""
+    why = sect.problem(item) if isinstance(item, dict) else "not a JSON object"
+    norm: dict[str, Any] = (item if why else sect.normalized(item)) \
+        if isinstance(item, dict) else {}
+    options: dict[str, Any] = norm["options"] if isinstance(norm.get("options"), dict) else {}
+    params: list[Any] = norm["params"] if isinstance(norm.get("params"), list) else []
+    ram = options.get("ram_addr")
+    return {"name": name, "type": norm.get("type") if norm.get("type") in ("uboot", "custom")
+            else "uboot", "params": [v for v in map(_param_view, params) if v is not None],
+            "ram_addr": ram if isinstance(ram, str) else "", "problem": why}
+
+
 def form_view(state: AppState, mid: str = "") -> dict[str, Any]:
     """What the mapping form's Bootloader part starts from (3.8.0, #251: an admin's;
     _mapping_form.html, static/bootenv.js): the mapping's board as GET .../bootloader
-    shows it (secrets REDACTED: never one in the page), its default environment, the
-    profiles it may name (their type, parameters and RAM address) and the choices of the
-    board's fields. `mid` "": a new mapping (type none, the built-in settings). The form
-    saves them through PUT .../bootloader and .../bootenv/default after the mapping."""
+    shows it (secrets REDACTED: never one in the page) — one this version can't read with
+    the settings it can (board.readable: a save replaces it) — its revision, its default
+    environment, the profiles it may name (their type, parameters and RAM address; one
+    that can't be read with its problem) and the choices of the board's fields. `mid` "":
+    a new mapping (type none, the built-in settings). The form saves them through PUT
+    .../bootloader and .../bootenv/default after the mapping."""
     section = state.config.bootenv
     raw = boardmod.of(section, mid) if mid else boardmod.default_board("none")
-    problem = boardmod.problem(raw)
-    board = raw if problem else boardmod.parse_board(raw, raw)
-    profiles = []
-    for name, item in (section.get("profiles") or {}).items():
-        if not isinstance(item, dict):
-            continue
-        norm = sect.normalized(item)
-        profiles.append({"name": name, "type": norm.get("type") or "uboot",
-                         "params": norm.get("params") or [],
-                         "ram_addr": (norm.get("options") or {}).get("ram_addr") or "",
-                         "problem": sect.problem(item)})
-    return {"mapping": mid, "board": boardmod.view(board), "problem": problem,
+    profiles = [_profile_choice(str(name), item)
+                for name, item in (section.get("profiles") or {}).items()]
+    return {"mapping": mid, "board": boardmod.view(boardmod.readable(raw)),
+            "problem": boardmod.problem(raw),
+            "rev": boardmod.revision(state.config.secret_key, raw) if mid else "",
             "default": state.bootenv.default_of(mid) if mid else None,
             "profiles": profiles,
             "choices": {"reset": list(RESETS), "key": list(STOP_KEYS),
                         "webhook_mode": list(WEBHOOK_MODES),
                         "webhook_method": list(WEBHOOK_METHODS), "quote": list(QUOTES),
                         "mode": list(sect.DEFAULT_MODES)}}
+
+
+class _Changed(Exception):
+    """A board PUT's revision is not the stored board's (board_put)."""
 
 
 class BootenvCalls:
@@ -557,7 +584,9 @@ class BootenvCalls:
         problem = boardmod.problem(raw)
         board = raw if problem else boardmod.parse_board(raw, raw)
         return {"mapping": m.id, "name": m.name, "board": boardmod.view(board),
-                "problem": problem, "may_edit": _real_admin(who)}
+                "problem": problem, "may_edit": _real_admin(who),
+                # (what a PUT may bring back: refused when the board changed since)
+                "rev": boardmod.revision(self.state.config.secret_key, raw)}
 
     async def board_get(self, request: Request, who: Who) -> Response:
         """The mapping's board: its bootloader's type and connection settings (secrets
@@ -570,13 +599,18 @@ class BootenvCalls:
     async def board_put(self, request: Request, who: Who) -> Response:
         """An admin sets the mapping's board (a key left out: its default; a secret sent
         as REDACTED or left out: kept, "": cleared). Written at once; type none is kept as
-        the admin's choice (section.to_raw)."""
+        the admin's choice (section.to_raw). "rev" (optional: the GET's): refused (409
+        changed) when the board changed since."""
         m = self._mapping(request)
         if m is None:
             return self._no(who, "mapping")
         body, bad = await _json(request)
         if bad is not None:
             return bad
+        rev = body.pop("rev", None)
+        if rev is not None and not isinstance(rev, str):
+            return _invalid(SequenceError("board.rev", _("must be text")))
+
         def merged(stored: Any) -> dict[str, Any]:
             return boardmod.parse_board(body, stored if isinstance(stored, dict) else None)
         try:   # (checked, its regexes tried: before the lock)
@@ -589,7 +623,17 @@ class BootenvCalls:
                 # (the secrets kept are the stored ones now: another change may have come
                 # meanwhile)
                 boards = self._section().setdefault("boards", {})
+                key = self.state.config.secret_key
+                if rev and rev != boardmod.revision(key, boardmod.of(self._section(), m.id)):
+                    raise _Changed
                 board = boards[m.id] = merged(boards.get(m.id))
+        except _Changed:
+            text = ("the board settings changed since that revision: GET them again" if who.rest
+                    else _("The bootloader settings of this mapping were changed meanwhile "
+                           "(another admin, tab or REST client): saving again replaces "
+                           "those changes."))
+            return _error(409, "changed", text, rev=boardmod.revision(
+                self.state.config.secret_key, boardmod.of(self._section(), m.id)))
         except SequenceError as e:
             return _invalid(e)
         except ConfigError as e:
@@ -1405,7 +1449,10 @@ def openapi_schemas() -> dict[str, Any]:
             "`problem` (settings this version can't read: kept, and no job runs), "
             "`may_edit` (an admin account or token)",
             mapping=s, name=s, board={"$ref": "#/components/schemas/BootenvBoard"},
-            problem=s, may_edit=b),
+            problem=s, may_edit=b,
+            rev={"type": "string", "description": "the board's revision (API 1.11.0): a "
+                 "PUT that sends it back is refused (409 changed) when the board changed "
+                 "since"}),
         "BootenvRows": {
             "type": "object", "description": (
                 "Every mapping's bootloader by its id: {type: none|uboot|custom, status, "
@@ -1676,9 +1723,11 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "put": op("Set the mapping's board", ("200", "BootenvBoardView",
                                                   "{mapping, name, board, problem, "
                                                   "may_edit}"),
-                      "BadRequest", "NotFound", write=True, parameters=[p("mid")],
-                      body=json_body,
-                      description="Body BootenvBoard: a key left out takes its default (also "
+                      "BadRequest", "NotFound", "Conflict", write=True,
+                      parameters=[p("mid")], body=json_body,
+                      description="Body BootenvBoard, and optionally `rev` (the GET's: a "
+                                  "board changed since is refused, 409 changed, with the "
+                                  "current `rev`): a key left out takes its default (also "
                                   "the type: none); REDACTED or a secret left out keeps the "
                                   "stored one, \"\" clears it; an unknown field or type is "
                                   "refused (400). Written at once (no live / default layer); "
