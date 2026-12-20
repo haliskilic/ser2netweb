@@ -2050,7 +2050,7 @@ geçmişi](#seri-ve-ağ-hatlarının-trafik-geçmişi), hat olayları). CAN hatl
 > bir [issue](https://github.com/haliskilic/ser2netweb/issues) olarak. `GET /api/v1/info`'da
 > `bootloader-env` özelliği `preview` altında da listelenir.
 
-![Önyükleyici sayfası (Önizleme): profiller, varsayılan ortamlar, karşılaştırılan anlık görüntüler, işler](../screenshots/tr/12-bootloader.png)
+![Bir eşleme konsolunun önyükleyici bölmesi (Önizleme): kartın anlık görüntüleri, ikisi karşılaştırılmış](../screenshots/tr/12-bootloader.png)
 
 Bir kartın **U-Boot ortamı** (özel bir profille başka bir önyükleyicinin ya da bir cihaz
 CLI'ının ayarları da) seri konsolu üzerinden okunur, karşılaştırılır ve yazılır; tarayıcıdan
@@ -2064,9 +2064,12 @@ cihaza yazan bir konsol) bir bölme açar: **Karttan oku**, **Varsayılanla kar�
 
 - **Anlık görüntüler** bu karttan okunanları — okumaları, bir yazmanın sakladığı yedekleri
   ve yazmadan sonraki ortamı — en yenisi önde listeler: birini **görüntüle** ya da birini bu
-  kartın başka bir anlık görüntüsüyle veya **başka bir kartın** son ya da seçilen anlık
-  görüntüsüyle **karşılaştır** (kartı, sonra *son anlık görüntüsü*nü ya da kendi
-  görüntülerinden birini seç). Yöneticiler birini **profil olarak kaydeder** ya da siler.
+  kartın başka bir anlık görüntüsüyle, **başka bir kartın** son ya da seçilen anlık
+  görüntüsüyle (kartı, sonra *son anlık görüntüsü*nü ya da kendi görüntülerinden birini
+  seç) veya eşlemenin **varsayılan ortamıyla** (varsa; *Varsayılanla karşılaştır*'ın son
+  görüntü için yaptığı gibi: birleştir kipinde yalnızca varsayılanın değişkenleri,
+  korunan değişkenler hiçbir zaman) **karşılaştır**. Yöneticiler birini **profil olarak
+  kaydeder** ya da siler.
 - **İşler** bu kartın işlerini (ya da *Göster: tüm kartlar* ile her kartın işlerini;
   saklandıkları sürece silinmiş bir eşlemeninkileri de) listeler: durumları, **Ayrıntılar**
   (çalıştığındaki gibi sonucu), **Döküm** ve çalışan bir iş için **Durdur**.

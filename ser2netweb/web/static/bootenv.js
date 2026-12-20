@@ -554,14 +554,26 @@
       var wrap = el("div", "table-scroll");
       wrap.appendChild(table);
       box.appendChild(wrap);
-      var others = rs[1].ok ? bootMappings(rs[1].data.mappings).filter(function (m) { return m.id !== mid; }) : [];
-      box.appendChild(compareForm(name, snaps, others, out));
+      var maps = rs[1].ok ? rs[1].data.mappings : [];
+      var others = bootMappings(maps).filter(function (m) { return m.id !== mid; });
+      var me = maps.filter(function (m) { return m.id === mid; })[0];
+      var def = me && me["default"] ? {profile: me["default"], mode: me.default_mode} : null;
+      box.appendChild(compareForm(name, mid, snaps, others, def, out));
       box.appendChild(out);
     });
   }
   function snapLabel(s) { return when(s.taken) + " · " + t("k_" + s.kind, s.kind); }
-  // a snapshot of this board (a) with another of this board's or another board's (b)
-  function compareForm(name, snaps, others, out) {
+  // does `name` match one of the patterns (as the server's fnmatch: *, ?, [...], [!...])
+  function matches(name, patterns) {
+    return (patterns || []).some(function (p) {
+      var re = "^" + String(p).replace(/[.+^${}()|\\]/g, "\\$&").replace(/\*/g, ".*")
+        .replace(/\?/g, ".").replace(/\[!/g, "[^") + "$";
+      try { return new RegExp(re).test(name); } catch (e) { return false; }
+    });
+  }
+  // a snapshot of this board (a) with another of this board's, another board's or (`def`:
+  // the mapping has one) its default environment (b)
+  function compareForm(name, mid, snaps, others, def, out) {
     var form = el("div", "be-compare");
     form.appendChild(el("h4", "", t("compare")));
     var mine = snaps.slice(0, 200).map(function (s) { return [s.id, snapLabel(s)]; });
@@ -569,23 +581,24 @@
     var kinds = [];
     if (mine.length > 1) kinds.push(["this", t("cmp_this")]);
     if (others.length) kinds.push(["other", t("cmp_other")]);
+    if (def) kinds.push(["default", t("cmp_default")]);
     if (!kinds.length) { form.appendChild(el("p", "muted", t("cmp_nothing"))); return form; }
     var kind = select(kinds, kinds[0][0]);
     var b = select(mine, mine.length > 1 ? mine[1][0] : mine[0][0]);
     var board = select(others.map(function (m) { return [m.id, m.name]; }), others.length ? others[0].id : "");
     var theirs = select([["", t("latest")]], "");
     var bField = field(t("snapshot"), b), boardField = field(t("board"), board), theirsField = field(t("snapshot"), theirs);
-    var theirSnaps = {};
+    var theirSnaps = {}, asked = 0;
     function loadTheirs() {
-      var want = board.value;
+      var want = board.value, mine = ++asked;   // (only the last answer counts)
       theirs.innerHTML = "";
+      theirSnaps = {};
       var latest = el("option", "", t("latest"));
       latest.value = "";
       theirs.appendChild(latest);
       if (!want) return;
       api("GET", "/bootenv/snapshots?mapping=" + enc(want)).then(function (r) {
-        if (!r.ok || board.value !== want) return;
-        theirSnaps = {};
+        if (!r.ok || mine !== asked) return;
         r.data.snapshots.slice(0, 200).forEach(function (s) {
           theirSnaps[s.id] = s;
           var o = el("option", "", snapLabel(s));
@@ -607,6 +620,8 @@
       var byId = {};
       snaps.forEach(function (s) { byId[s.id] = s; });
       var sideB, labelB;
+      var labelA = name + " · " + snapLabel(byId[a.value] || {});
+      if (kind.value === "default") { compareDefaultWith(a.value, labelA); return; }
       if (kind.value === "this") {
         sideB = {snapshot: b.value};
         labelB = snapLabel(byId[b.value] || {});
@@ -616,15 +631,32 @@
         sideB = theirs.value ? {snapshot: theirs.value} : {latest: other.id};
         labelB = other.name + " · " + (theirs.value && theirSnaps[theirs.value] ? snapLabel(theirSnaps[theirs.value]) : t("latest"));
       }
-      var labelA = name + " · " + snapLabel(byId[a.value] || {});
       if (kind.value === "this") labelB = name + " · " + labelB;
       api("POST", "/bootenv/diff", {a: {snapshot: a.value}, b: sideB}).then(function (r) {
-        out.innerHTML = "";
-        if (!r.ok) { out.appendChild(el("p", "err", why(r))); return; }
-        out.appendChild(el("h4", "", labelA + " → " + labelB));
-        out.appendChild(r.data.diff.length ? diffTable(r.data.diff, labelA, labelB) : el("p", "", t("no_diff")));
+        showDiff(r, labelA, labelB);
       });
     }), "compare")));
+    // a chosen snapshot with the default environment, as "Compare with the default" does
+    // the latest one: in merge mode only the default's variables count, and the profile's
+    // protected ones never do (they are written back in every mode)
+    function compareDefaultWith(sid, labelA) {
+      var labelB = t("cmp_default_head", "", def.profile);
+      api("GET", "/bootenv/profiles/" + enc(def.profile)).then(function (r) {
+        if (!r.ok) { out.innerHTML = ""; out.appendChild(el("p", "err", why(r))); return; }
+        var keep = (r.data.options || {}).protected || [];
+        api("POST", "/bootenv/diff", {a: {snapshot: sid}, b: {"default": mid},
+                                       only_b: def.mode !== "exact"}).then(function (r2) {
+          if (r2.ok) r2.data.diff = r2.data.diff.filter(function (d) { return !matches(d.name, keep); });
+          showDiff(r2, labelA, labelB);
+        });
+      });
+    }
+    function showDiff(r, labelA, labelB) {
+      out.innerHTML = "";
+      if (!r.ok) { out.appendChild(el("p", "err", why(r))); return; }
+      out.appendChild(el("h4", "", labelA + " → " + labelB));
+      out.appendChild(r.data.diff.length ? diffTable(r.data.diff, labelA, labelB) : el("p", "", t("no_diff")));
+    }
     return form;
   }
   // this board's jobs (or every board's): their state, the transcript, a running one

@@ -4446,6 +4446,8 @@
   "Compare with": "Karşılaştırılacak",
   "another snapshot of this board": "bu kartın başka bir anlık görüntüsü",
   "another board’s snapshot": "başka bir kartın anlık görüntüsü",
+  "the default environment": "varsayılan ortam",
+  "Default environment “{0}”": "Varsayılan ortam “{0}”",
   "its latest snapshot": "son anlık görüntüsü",
   "Nothing to compare it with yet: read this board again, or another board.": "Henüz karşılaştırılacak bir şey yok: bu kartı yeniden ya da başka bir kartı oku.",
   "this board": "bu kart",

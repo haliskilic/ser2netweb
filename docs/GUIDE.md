@@ -1990,7 +1990,7 @@ and network lines](#traffic-history-of-serial-and-network-lines)). CAN buses hav
 > [issue](https://github.com/haliskilic/ser2netweb/issues). In `GET /api/v1/info` the feature
 > `bootloader-env` is also listed under `preview`.
 
-![The Bootloader page (Preview): profiles, default environments, snapshots compared, jobs](screenshots/12-bootloader.png)
+![A mapping console's bootloader pane (Preview): the board's snapshots, two of them compared](screenshots/12-bootloader.png)
 
 A board's **U-Boot environment** (or another bootloader's or device CLI's settings, with a
 custom profile) is read, compared and written through its serial console, from the browser
@@ -2005,9 +2005,11 @@ the default**, **Return to default environment**, **Apply a profile…**, **One 
 
 - **Snapshots** lists what was read from this board — the reads, the backups a write keeps
   and the environment after a write — newest first: **View** one, or **compare** one with
-  another of this board's or with **another board's** latest or chosen snapshot (pick the
-  board, then *its latest snapshot* or one of its own). Admins also **save one as a
-  profile** or delete it.
+  another of this board's, with **another board's** latest or chosen snapshot (pick the
+  board, then *its latest snapshot* or one of its own) or with the mapping's **default
+  environment** (when it has one; as *Compare with the default* does for the latest one:
+  in merge mode only the default's variables, never the protected ones). Admins also
+  **save one as a profile** or delete it.
 - **Jobs** lists this board's jobs (or every board's, *Show: every board*: also a deleted
   mapping's, while they are kept): their state, **Details** (the result, as when it ran),
   the **Transcript** and **Stop** for a running one.

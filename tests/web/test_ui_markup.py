@@ -1769,15 +1769,17 @@ var document = {
 var window = {location: {href: "https://node.example/s2n/"}, confirm: function () { return true; },
               prompt: function () { return "from-snap"; }};
 var setTimeout = function () { return 0; }, clearTimeout = function () {};
-var ROUTES = {}, CALLS = [];
+var ROUTES = {}, CALLS = [], HELD = null;   // HELD: an array, the answers wait there
 function fetch(url, opts) {
   var key = opts.method + " " + url, body = opts.body ? JSON.parse(opts.body) : undefined;
   CALLS.push([opts.method, url, body]);
   var r = typeof ROUTES[key] === "function" ? ROUTES[key](body) : ROUTES[key];
   if (r === undefined) r = [404, {error: "not_found", detail: "no route: " + key}];
   if (!Array.isArray(r)) r = [200, r];
-  return Promise.resolve({ok: r[0] < 300, status: r[0], headers: {get: function () { return null; }},
-                          text: function () { return Promise.resolve(JSON.stringify(r[1])); }});
+  var answer = {ok: r[0] < 300, status: r[0], headers: {get: function () { return null; }},
+                text: function () { return Promise.resolve(JSON.stringify(r[1])); }};
+  if (HELD) return new Promise(function (done) { HELD.push(function () { done(answer); }); });
+  return Promise.resolve(answer);
 }
 var TEXTS = //@TEXTS@;
 document.body = make("body");
@@ -1854,6 +1856,7 @@ function row(tr) {   // a table row: its buttons
     "PUT /api/bootenv/profiles/cli": function (b) { return [200, Object.assign({}, CUSTOM, {warnings: []})]; },
     "POST /api/bootenv/profiles": function (b) { return [201, Object.assign({}, b, {warnings: []})]; }};
   for (var admin of [false, true]) {
+    CALLS.length = 0;   // (each run's own calls)
     var sec = page(admin);
     await settle();
     var who = admin ? "admin" : "op", out = R[who] = {};
@@ -1907,9 +1910,23 @@ function row(tr) {   // a table row: its buttons
       {id: "aaaaaaaaaaa0", taken: 1700000000, kind: "pull", count: 29, identity: {}}]},
     "GET /api/bootenv/snapshots?mapping=m2": {snapshots: [
       {id: "bbbbbbbbbbb0", taken: 1700000050, kind: "pull", count: 28, identity: {}}]},
-    "GET /api/bootenv/mappings": MAPPINGS,
-    "POST /api/bootenv/diff": {a: "snapshot x", b: "snapshot y", diff: [
-      {name: "ipaddr", change: "changed", a: "10.0.0.5", b: "10.0.0.6"}]},
+    "GET /api/bootenv/snapshots?mapping=m4": {snapshots: [
+      {id: "ddddddddddd0", taken: 1700000070, kind: "pull", count: 27, identity: {}}]},
+    // (the admin's run: Board-1 without a default environment)
+    "GET /api/bootenv/mappings": function () {
+      var list = MAPPINGS.mappings.map(function (m) {
+        return m.id === "m1" && paneAdmin ? Object.assign({}, m, {default: null}) : m;
+      });
+      return {mappings: list.concat([{id: "m4", name: "Board-4", supported: true, default: null}])};
+    },
+    "GET /api/bootenv/profiles/lab": {name: "lab", options: {protected: ["eth*addr", "serial#"]}},
+    // (with the default: also protected variables, which the pane leaves out)
+    "POST /api/bootenv/diff": function (b) {
+      var diff = [{name: "ipaddr", change: "changed", a: "10.0.0.5", b: "10.0.0.6"}];
+      if (b.b["default"]) diff.push({name: "eth1addr", change: "changed", a: "x", b: "y"},
+                                    {name: "serial#", change: "removed", a: "S1", b: null});
+      return {a: "snapshot x", b: "y", diff: diff};
+    },
     "POST /api/bootenv/profiles": [201, {name: "from-snap"}],
     "GET /api/bootenv/jobs?mapping=m1": {jobs: [
       {id: "j1", state: "running", title: "Read the board", started: 1700000200, mapping_name: "Board-1"},
@@ -1920,7 +1937,10 @@ function row(tr) {   // a table row: its buttons
     "POST /api/bootenv/jobs/j1/stop": {},
     "GET /api/bootenv/jobs/j0?transcript=0": {id: "j0", state: "done", result: {detail: "ok",
       bootenv: {op: "pull", vars: {a: "1"}}}}};
+  var paneAdmin = false;
   for (var admin of [false, true]) {
+    CALLS.length = 0;   // (each run's own calls)
+    paneAdmin = admin;
     var pane = console_(admin);
     await settle();
     var who = admin ? "admin" : "op", out = R["pane_" + who] = {};
@@ -1952,6 +1972,29 @@ function row(tr) {   // a table row: its buttons
     await settle();
     out.diff_theirs = last("POST", "/api/bootenv/diff")[2];
     out.heads_theirs = texts(pane.querySelectorAll("th")).slice(-3);
+    // Board-2, Board-4, Board-2 again while the first answer is still on its way: only the
+    // last one fills the list
+    HELD = [];
+    ["m2", "m4", "m2"].forEach(function (id) { sel[3].value = id; sel[3].fire("change"); });
+    var held = HELD;
+    HELD = null;
+    held.forEach(function (go) { go(); });
+    await settle();
+    out.stale = {asked: held.length, theirs: sel[4].children.map(function (o) { return o.value; })};
+    if (out.cmp.kinds.indexOf("default") >= 0) {   // (a chosen snapshot with the default)
+      sel[0].value = "aaaaaaaaaaa0";
+      sel[1].value = "default";
+      sel[1].fire("change");
+      out.default_hidden = form.querySelectorAll("label").map(function (l) { return l.hidden; });
+      byText(form, "button", "Show the differences").click();
+      await settle();
+      out.default_profile = !!last("GET", "/api/bootenv/profiles/lab");
+      out.diff_default = last("POST", "/api/bootenv/diff")[2];
+      var tables = pane.querySelectorAll("table").filter(function (x) { return x.className === "grid be-diff"; });
+      var rows = tables[tables.length - 1].querySelectorAll("tr").slice(1);
+      out.default_rows = rows.map(function (tr) { return tr.children[0].textContent; });
+      out.heads_default = texts(pane.querySelectorAll("th")).slice(-3);
+    }
     if (admin) {
       byText(pane.querySelectorAll("tr")[1], "button", "Save as a profile…").click();
       await settle();
@@ -1987,8 +2030,11 @@ def test_bootenv_dom():
     pacing, autoboot, reset, Linux login, a custom dialect, secrets), only a 3.7 profile's
     note, and sends a 3.7 profile's board settings back unchanged; the console's pane lists
     the board's snapshots (an admin saves one as a profile or deletes it), compares one with
-    another of the board's or another board's latest or chosen one (never a board of type
-    none), and lists the board's or every board's jobs (details, transcript, stop)."""
+    another of the board's, another board's latest or chosen one (never a board of type
+    none; only the last answer fills a board's list) or the default environment (only
+    where the mapping has one; in merge mode, without the protected variables), and lists
+    the board's or every board's jobs (details, transcript, stop). Each run checks only the
+    calls it made."""
     node = shutil.which("node")
     if not node:
         print("SKIP: node not found: the bootloader pages' DOM cases not run")
@@ -2041,8 +2087,10 @@ def test_bootenv_dom():
         assert '{"ip":"10.0.0.5"}' in r["info"], r["info"]   # (the default's values)
         assert r["snap_rows"] == 3, r
         assert r["snap_buttons"] == (["View", "Save as a profile…", "Delete"] if admin else ["View"])
-        assert r["cmp"] == {"a": "aaaaaaaaaaa1", "kinds": ["this", "other"], "b": "aaaaaaaaaaa0",
-                            "boards": ["m2"], "theirs": ["", "bbbbbbbbbbb0"],
+        # (a default environment only where the mapping has one: the operator's run)
+        kinds = ["this", "other"] + ([] if admin else ["default"])
+        assert r["cmp"] == {"a": "aaaaaaaaaaa1", "kinds": kinds, "b": "aaaaaaaaaaa0",
+                            "boards": ["m2", "m4"], "theirs": ["", "bbbbbbbbbbb0"],
                             "hidden": [False, False, False, True, True]}, r["cmp"]
         mine = {"snapshot": "aaaaaaaaaaa1"}
         assert r["diff_this"] == {"a": mine, "b": {"snapshot": "aaaaaaaaaaa0"}}, r["diff_this"]
@@ -2051,6 +2099,17 @@ def test_bootenv_dom():
         assert r["heads"][2] == "Board-2 · its latest snapshot", r["heads"]
         assert r["diff_theirs"] == {"a": mine, "b": {"snapshot": "bbbbbbbbbbb0"}}
         assert r["heads_theirs"][2].startswith("Board-2 · ") and r["heads_theirs"][2].endswith(" · read")
+        assert r["stale"] == {"asked": 3, "theirs": ["", "bbbbbbbbbbb0"]}, r["stale"]   # (once)
+        if not admin:
+            assert r["default_hidden"] == [False, False, True, True, True], r["default_hidden"]
+            assert r["default_profile"], "the profile's protected variables were read"
+            assert r["diff_default"] == {"a": {"snapshot": "aaaaaaaaaaa0"}, "b": {"default": "m1"},
+                                         "only_b": True}, r["diff_default"]
+            assert r["default_rows"] == ["ipaddr (changed)"], r["default_rows"]   # (protected out)
+            assert r["heads_default"][1].endswith(" · read"), r["heads_default"]
+            assert r["heads_default"][2] == "Default environment “lab”", r["heads_default"]
+        else:
+            assert "diff_default" not in r
         if admin:
             assert r["save_as"] == {"name": "from-snap", "from_snapshot": "aaaaaaaaaaa1"}
         assert [b for _t, b in r["jobs"]] == [["Details", "Stop"], ["Details"]], r["jobs"]
