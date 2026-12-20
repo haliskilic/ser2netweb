@@ -1269,8 +1269,11 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   new mapping. **Apply** changes the mapping live; **Apply and save as default** also makes
   it the default the next start runs; when the mapping has a live change, the form shows
   its differences from the default and **Back to default**.
-- **Log:** the mapping's history (newest first, persists across restarts).
-- **Monitor:** live serial terminal in the browser (xterm.js); operators type to the
+- **The row's buttons** (3.8.0): **Console** and **History** for every role; **Start** /
+  **Stop** / **Restart**, **Edit**, **Copy** and **Delete** for operators and admins. The
+  mapping's log and its trace files are tabs of **History** (they were the row's **Log** and
+  **Trace** buttons before 3.8.0, and **Console** was **Monitor**).
+- **Console:** live serial terminal in the browser (xterm.js); operators type to the
   device on network mappings that aren't read-only (a Modbus gateway's console only
   watches its bus, and opens in the hex view); their console's **Send BREAK** puts the
   serial line in the break condition for 0.25 s, as a telnet client's BREAK does (audited
@@ -1285,9 +1288,16 @@ what differs and an option table: [`docs/MIGRATING-FROM-SER2NET.md`](MIGRATING-F
   commands and sequences, runs them on the server (on several mappings at once too) and
   sends files with XMODEM / YMODEM: see
   [Console commands and sequences](#console-commands-and-sequences).
-- **Trace** (operators): the mapping's trace files, to list, download and delete (one
-  file or all, audited). **Timed recording:** for a mapping whose trace is off, *Record*
-  traces it for 15 minutes, 1 hour or 24 hours and then turns the trace off by itself —
+- **History:** a panel with three tabs. **Traffic history**: the mapping's sessions and
+  events, recorded as they happen ([The History tab](#the-history-tab)). **Log**: the
+  mapping's log, what ser2netweb did with it — starts and stops, clients connecting and
+  leaving, errors and warnings (newest first, refreshed every 5 s while the tab is shown,
+  persists across restarts; `logs/<id>.log`). **Trace files** (operators: traces hold what
+  is sent to the device): see below. The Log and Trace files tabs are loaded the first time
+  they are shown; the arrow keys move between the tabs.
+- **History → Trace files** (operators): the mapping's trace files, to list, download and
+  delete (one file or all, audited). **Timed recording:** for a mapping whose trace is off,
+  *Record* traces it for 15 minutes, 1 hour or 24 hours and then turns the trace off by itself —
   for catching a fault without leaving a trace on that fills the disk. Clients stay
   connected (the mapping is not restarted), the traffic goes to
   `traces/<id>-capture.log`, *Stop now* ends it early, and the end time is stored
@@ -1586,7 +1596,7 @@ once, and their indexes and what they keep in memory share 64 MB.
 
 ## Console commands and sequences
 
-Next to a mapping's console (**Monitor**), the **Commands** panel keeps commands and
+Next to a mapping's console (**Console**), the **Commands** panel keeps commands and
 sequences that run **on the server**, not in the browser: closing the page doesn't stop a
 sequence, and the REST API runs the same ones. Operators and admins see it on a console
 that types to the device (a network mapping that is not read-only and not a Modbus gateway);
@@ -2327,8 +2337,8 @@ plain words with this computer's CAN health report, a bit-timing calculator, dri
 tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B, recordings
 (captures started by a frame, an error, a bus state, a signal or a serial console's text,
 with the seconds before it; the recent frames as a log file; a continuous trace), replaying
-a log file into the bus, and a timeline of CAN buses and serial consoles together with
-cross triggers. Nothing runs
+a log file into the bus, a timeline of CAN buses and serial consoles together with
+cross triggers, its traffic history and its log (the **Log** tab, 3.8.0). Nothing runs
 until an admin adds a bus; sending and the network services are off until switched on. The
 form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
 **takes part in the bus**: on a bench with one target, that decides whether the target's
@@ -2418,8 +2428,10 @@ timed captures and CAN recordings, which stay as they are.
 
 ### The History tab
 
-**History** on a mapping's row in the dashboard (the panel; *Open on a page of its own*
-gives `/history/<line>`) and the **History** tab of a CAN bus's page:
+**History** on a mapping's row in the dashboard (the panel's **Traffic history** tab, next
+to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
+`/history/<line>`, whose **← All history** goes back to the History overview) and the
+**History** tab of a CAN bus's page (its log is the page's **Log** tab):
 
 ![A Modbus gateway's History tab: its events with the Modbus fields decoded, and the replay as a virtual device](screenshots/08-history.png)
 
@@ -2815,7 +2827,8 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
 - **A node before 3.6.0** has no history to read: its line's page and the overview say
   *History needs 3.6 on <node>* (REST: `501 old_node`).
 
-**History** in the top bar (`/history`) is the **History overview**: every line of every node
+**All history** in the top bar (`/history`; **History** before 3.8.0) is the **History
+overview**: every line of every node
 — this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
 coverage, hash chain state and its **last archive** (the last upload to an [archive
 destination](#traffic-history), where there is one; blank otherwise); deleted lines are
@@ -3011,9 +3024,9 @@ configuration in `backups/`.
 in bytes, `time` last written as Unix time; also `tracing`, the `file` written now and
 `capture_until`). Listing them and downloading one (`GET .../traces/{name}`, recorded in
 the audit log) need an **operator or admin token** — traces hold what is sent to the device
-too, and a viewer gets no Trace panel in the web UI either (`403` for a viewer token). `DELETE .../traces/{name}` deletes one file, `DELETE .../traces` all of them (a trace
+too, and a viewer gets no Trace files tab in the web UI either (`403` for a viewer token). `DELETE .../traces/{name}` deletes one file, `DELETE .../traces` all of them (a trace
 that is on goes on in a new file). `POST /mappings/{id}/capture` with `{"minutes": n}`
-(1 to 1440) starts a timed recording as the Trace panel does, again while one runs sets a
+(1 to 1440) starts a timed recording as the Trace files tab does, again while one runs sets a
 new end, `DELETE .../capture` ends it; a mapping that is traced by its `trace_both` answers
 `409`. `options.trace_until` (when the capture ends) is read-only: a `PUT`, `PATCH` or
 `POST /mappings` ignores what its body has there (a `PUT` without it keeps the capture),
@@ -4862,8 +4875,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   log line on the standard output is kept by whatever collects it: Docker caps it with the
   `logging:` options of `docker-compose.yml` (or the `local` driver), systemd's journal with
   `MaxRetentionSec=` / `SystemMaxUse=` in `/etc/systemd/journald.conf`.
-- `logs/<id>.log` — per-mapping history (hourly maintenance: lines older than 15 days are
-  dropped, but never the last 1000 the Log panel shows, so a clock that jumps ahead or a
+- `logs/<id>.log` — per-mapping log, its History panel's **Log** tab (hourly maintenance:
+  lines older than 15 days are dropped, but never the last 1000 the Log tab shows, so a
+  clock that jumps ahead or a
   corrected date doesn't empty it; with a shorter period set under Settings → *Retention*,
   nothing older than that stays, however few lines are left; a log over 100 MB is cut to
   90 MB).
@@ -4871,14 +4885,14 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   rotate at their size limit (default 10 MB × 3 old files). Full paths from v2.7 configs
   are reduced to the file name, which is logged at start-up. A trace that can't be written
   (folder removed, disk full, no file handle left) pauses instead of stopping: the
-  dashboard row and the Trace panel say why, ser2netweb tries again every few seconds (making
+  dashboard row and the Trace files tab say why, ser2netweb tries again every few seconds (making
   the folder again) and the trace then notes how many bytes are missing. A trace also
   pauses before the disk fills up: while the data folder's disk has less than 256 MB free
   (5% of a larger disk, at most 1 GB), checked at each new file and every 8 MB written; it
   goes on by itself once there is 10% more. Rotated files past a lowered *Rotated trace
   files kept* are deleted when the trace starts. Traces hold the raw traffic in both
   directions, personal data and passwords typed to a device included:
-  delete them in the Trace panel once they are no longer needed (the file being written
+  delete them in History → Trace files once they are no longer needed (the file being written
   begins again with the next traffic), or have them deleted after a number of days without
   writes under Settings → *Retention* (off by default; checked every hour; the same panel
   shows the disk's free space and when traces are paused, `/metrics` has
@@ -4888,7 +4902,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   mapping deletes its traces; those of mappings a replace import or a restore removed stay until
   the next start (an undone restore finds them), which deletes them and logs how many.
 - `can/<bus id>/`, `logs/can/<bus id>.log`, `traces/can/` — a CAN bus's own files, its log
-  (trimmed like a mapping's) and its traces. They exist only once a CAN bus is set up; those
+  (trimmed like a mapping's; the bus page's **Log** tab shows its last 1000 lines) and its
+  traces. They exist only once a CAN bus is set up; those
   of a bus that is gone are deleted at the next start, which logs it.
 - `tls/` — certificate/key if self-signed is generated, and the TLS files uploaded in the
   browser (`uploaded-<hash>-cert.pem`, `-key.pem`, `-ca.pem`, set as the relative paths
