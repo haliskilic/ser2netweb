@@ -19,6 +19,7 @@ Run: python3 tests/test_mapping_ids.py
 import json
 import os
 import re
+import shutil
 import tempfile
 import urllib.error
 import urllib.parse
@@ -68,10 +69,10 @@ def test_load_normalizes():
     assert len(notes) == 5, cfg.load_notes
     assert all("\n" not in n and "\x00" not in n for n in notes)
     cfg.validate()
-    d = tempfile.mkdtemp(prefix="s2n_ids_")
-    store = ConfigStore(os.path.join(d, "config.json"))
-    store.save(cfg)
-    assert [m["id"] for m in store.load().to_dict()["mappings"]] == ids
+    with tempfile.TemporaryDirectory(prefix="s2n_ids_", ignore_cleanup_errors=True) as d:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        store.save(cfg)
+        assert [m["id"] for m in store.load().to_dict()["mappings"]] == ids
     fresh = MappingConfig.from_dict({"name": "no id"})
     assert valid_mapping_id(fresh.id)
     print("load: invalid ids get a stable valid id + a load note; valid ids kept; "
@@ -80,43 +81,46 @@ def test_load_normalizes():
 
 def test_path_helpers():
     d = tempfile.mkdtemp(prefix="s2n_ids_paths_")
-    for bad in BAD_IDS:
-        try:
-            mapping_file(d, bad, ".log")
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"mapping_file accepted {bad!r}")
-    for suffix in ("-../x", "-a/b", "-a\\b" if os.name == "nt" else "/x"):
-        try:
-            mapping_file(d, "abc", suffix)
-        except ValueError:
-            pass
-        else:
-            raise AssertionError(f"mapping_file accepted the suffix {suffix!r}")
-    assert mapping_file(d, "abc", ".log") == os.path.join(d, "abc.log")
+    try:
+        for bad in BAD_IDS:
+            try:
+                mapping_file(d, bad, ".log")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"mapping_file accepted {bad!r}")
+        for suffix in ("-../x", "-a/b", "-a\\b" if os.name == "nt" else "/x"):
+            try:
+                mapping_file(d, "abc", suffix)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(f"mapping_file accepted the suffix {suffix!r}")
+        assert mapping_file(d, "abc", ".log") == os.path.join(d, "abc.log")
 
-    data = os.path.join(d, "data")
-    st = AppState(ConfigStore(os.path.join(data, "config.json")), AppConfig())
-    audit = os.path.join(data, "audit.log")
-    with open(audit, "w", encoding="utf-8") as fh:
-        fh.write("keep\n")
-    before = sorted(os.listdir(data))
-    for bad in BAD_IDS:
-        lg = st._mapping_logger(bad)          # must not raise (e.g. NUL -> ValueError)
-        lg.info("hello")
-        assert st.read_mapping_log(bad) == []
-        assert st.trace_files(bad) == []
-        st.delete_mapping_log(bad)
-        st.delete_mapping_traces(bad)
-    assert sorted(os.listdir(data)) == before, os.listdir(data)
-    assert os.listdir(st.logs_dir) == [], os.listdir(st.logs_dir)
-    assert open(audit, encoding="utf-8").read() == "keep\n", "audit.log was touched"
-    for name in ("abc-x.log", "abc_2-y.log"):
-        with open(os.path.join(st.traces_dir, name), "w") as fh:
-            fh.write(name)
-    assert [os.path.basename(p) for p in st.trace_files("abc")] == ["abc-x.log"], \
-        "a mapping's prefix must not match another mapping's traces"
+        data = os.path.join(d, "data")
+        st = AppState(ConfigStore(os.path.join(data, "config.json")), AppConfig())
+        audit = os.path.join(data, "audit.log")
+        with open(audit, "w", encoding="utf-8") as fh:
+            fh.write("keep\n")
+        before = sorted(os.listdir(data))
+        for bad in BAD_IDS:
+            lg = st._mapping_logger(bad)          # must not raise (e.g. NUL -> ValueError)
+            lg.info("hello")
+            assert st.read_mapping_log(bad) == []
+            assert st.trace_files(bad) == []
+            st.delete_mapping_log(bad)
+            st.delete_mapping_traces(bad)
+        assert sorted(os.listdir(data)) == before, os.listdir(data)
+        assert os.listdir(st.logs_dir) == [], os.listdir(st.logs_dir)
+        assert open(audit, encoding="utf-8").read() == "keep\n", "audit.log was touched"
+        for name in ("abc-x.log", "abc_2-y.log"):
+            with open(os.path.join(st.traces_dir, name), "w") as fh:
+                fh.write(name)
+        assert [os.path.basename(p) for p in st.trace_files("abc")] == ["abc-x.log"], \
+            "a mapping's prefix must not match another mapping's traces"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("paths: invalid ids never name a file; logs/traces of a bad id are refused "
           "without errors; prefixes don't overlap  OK")
 

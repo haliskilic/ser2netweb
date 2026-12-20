@@ -29,7 +29,7 @@
     "OK" / "Failed (n)", QEMU's flash timeout, a lost redundancy), U-Boot's printenv read
     with its export escaping (a backslash, a value of several lines whose later line looks
     like serial#=...), a backslash refused on setenv lines, a custom profile's double
-    quoting (\ " $ ` escaped, ! refused) and no value starting with -, {{name}} as a
+    quoting (\\ " $ ` escaped, ! refused) and no value starting with -, {{name}} as a
     literal, the reset webhook's parameters (URL-encoded, JSON strings, never in the host);
   * section: config.json's bootenv section normalized, pruned, a default environment
     checked.

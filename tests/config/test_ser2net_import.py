@@ -248,7 +248,11 @@ def test_accepters():
 
 def test_protections():
     """A connection that would be more open here than in ser2net comes in disabled."""
-    d = tempfile.mkdtemp(prefix="s2n_import_")
+    with tempfile.TemporaryDirectory(prefix="s2n_import_", ignore_cleanup_errors=True) as d:
+        _protections(d)
+
+
+def _protections(d):
     cert, key = os.path.join(d, "ser2net.crt"), os.path.join(d, "ser2net.key")
     for path in (cert, key):
         with open(path, "w") as fh:

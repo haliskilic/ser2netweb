@@ -83,6 +83,20 @@ def permissions(block: str) -> dict[str, str]:
     return out
 
 
+def env(block: str) -> dict[str, str]:
+    """A job's own env: block (name -> value as written, comments left out); {} without."""
+    m = re.search(r"(?m)^    env:\n((?:      .*\n)+)", block)
+    if not m:
+        return {}
+    out = {}
+    for line in m.group(1).splitlines():
+        line = line.split("  #", 1)[0].strip()
+        if line and not line.startswith("#"):
+            name, _, value = line.partition(":")
+            out[name.strip()] = value.strip()
+    return out
+
+
 def steps(block: str) -> list[str]:
     """The steps of a job block, each as its text (from its `- ` line to the next one)."""
     body = block.split("\n    steps:\n", 1)[1] if "\n    steps:\n" in block else ""

@@ -18,6 +18,7 @@ Run: python3 tests/test_port_watcher.py
 """
 import asyncio
 import os
+import shutil
 import sys
 import tempfile
 import threading
@@ -35,29 +36,32 @@ def test_signature_linux_tree():
         print("port_signature (sysfs): not Linux, skipped")
         return
     d = tempfile.mkdtemp(prefix="s2n_sig_")
-    sys_tty, by_id, by_path = (os.path.join(d, n) for n in ("tty", "by-id", "by-path"))
-    os.makedirs(sys_tty)
-    os.symlink("../../devices/platform/serial8250/tty/ttyS0", os.path.join(sys_tty, "ttyS0"))
+    try:
+        sys_tty, by_id, by_path = (os.path.join(d, n) for n in ("tty", "by-id", "by-path"))
+        os.makedirs(sys_tty)
+        os.symlink("../../devices/platform/serial8250/tty/ttyS0", os.path.join(sys_tty, "ttyS0"))
 
-    def sig():
-        return portlist.port_signature(sys_tty, (by_id, by_path))
+        def sig():
+            return portlist.port_signature(sys_tty, (by_id, by_path))
 
-    first = sig()
-    assert first == ((("ttyS0", "../../devices/platform/serial8250/tty/ttyS0"),), ((), ())), first
-    assert sig() == first, "nothing changed"
-    os.symlink("../../devices/pci0000:00/usb1/1-1/1-1:1.0/ttyUSB0/tty/ttyUSB0",
-               os.path.join(sys_tty, "ttyUSB0"))
-    plugged = sig()
-    assert plugged != first
-    os.makedirs(by_id)
-    os.symlink("/dev/ttyUSB0", os.path.join(by_id, "usb-1a86_USB_Serial-if00-port0"))
-    linked = sig()
-    assert linked != plugged, "udev's link, made a moment after the tty, counts"
-    os.remove(os.path.join(sys_tty, "ttyUSB0"))  # the same name in another USB socket
-    os.symlink("../../devices/pci0000:00/usb1/1-2/1-2:1.0/ttyUSB0/tty/ttyUSB0",
-               os.path.join(sys_tty, "ttyUSB0"))
-    assert sig() != linked, "a tty that sits elsewhere now counts"
-    assert portlist.port_signature(os.path.join(d, "missing")) is None
+        first = sig()
+        assert first == ((("ttyS0", "../../devices/platform/serial8250/tty/ttyS0"),), ((), ())), first
+        assert sig() == first, "nothing changed"
+        os.symlink("../../devices/pci0000:00/usb1/1-1/1-1:1.0/ttyUSB0/tty/ttyUSB0",
+                   os.path.join(sys_tty, "ttyUSB0"))
+        plugged = sig()
+        assert plugged != first
+        os.makedirs(by_id)
+        os.symlink("/dev/ttyUSB0", os.path.join(by_id, "usb-1a86_USB_Serial-if00-port0"))
+        linked = sig()
+        assert linked != plugged, "udev's link, made a moment after the tty, counts"
+        os.remove(os.path.join(sys_tty, "ttyUSB0"))  # the same name in another USB socket
+        os.symlink("../../devices/pci0000:00/usb1/1-2/1-2:1.0/ttyUSB0/tty/ttyUSB0",
+                   os.path.join(sys_tty, "ttyUSB0"))
+        assert sig() != linked, "a tty that sits elsewhere now counts"
+        assert portlist.port_signature(os.path.join(d, "missing")) is None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("port_signature: sysfs ttys (and where they sit) and the /dev/serial links  OK")
 
 

@@ -21,6 +21,7 @@ Run: python3 tests/test_ports_usb_identity.py
 import asyncio
 import errno
 import os
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -46,26 +47,29 @@ PHANTOM = {"device": "/dev/ttyS7", "by_id": None, "vid": None, "pid": None,
 
 def test_sysfs_and_by_id():
     d = tempfile.mkdtemp(prefix="s2n_ports_")
-    for name, typ in (("ttyS0", "4"), ("ttyS1", "0")):
-        os.makedirs(os.path.join(d, "sys", name))
-        with open(os.path.join(d, "sys", name, "type"), "w") as fh:
-            fh.write(typ + "\n")
-    import sys
-    if sys.platform.startswith("linux"):
-        assert portlist.has_hardware("/dev/ttyS0", os.path.join(d, "sys")) is True
-        assert portlist.has_hardware("/dev/ttyS1", os.path.join(d, "sys")) is False
-    assert portlist.has_hardware("/dev/ttyUSB0", os.path.join(d, "sys")) is None
-    os.makedirs(os.path.join(d, "by-id"))
-    target = os.path.join(d, "ttyUSB9")
-    open(target, "w").close()
-    os.symlink(target, os.path.join(d, "by-id", "usb-Prolific_PL2303-if00-port0"))
-    links = portlist._by_id_links(os.path.join(d, "by-id"))
-    assert links == {os.path.realpath(target): os.path.join(d, "by-id", "usb-Prolific_PL2303-if00-port0")}
-    ports = [FTDI, ONBOARD, PHANTOM]
-    assert portlist.visible(ports) == [ONBOARD, FTDI], "by name, ttyS0 before ttyUSB3"
-    assert portlist.visible(ports, show_all=True) == [ONBOARD, PHANTOM, FTDI]
-    assert portlist.find(ports, FTDI["by_id"]) is FTDI and portlist.find(ports, "/dev/ttyUSB3") is FTDI
-    assert portlist.find(ports, "/dev/nope") is None
+    try:
+        for name, typ in (("ttyS0", "4"), ("ttyS1", "0")):
+            os.makedirs(os.path.join(d, "sys", name))
+            with open(os.path.join(d, "sys", name, "type"), "w") as fh:
+                fh.write(typ + "\n")
+        import sys
+        if sys.platform.startswith("linux"):
+            assert portlist.has_hardware("/dev/ttyS0", os.path.join(d, "sys")) is True
+            assert portlist.has_hardware("/dev/ttyS1", os.path.join(d, "sys")) is False
+        assert portlist.has_hardware("/dev/ttyUSB0", os.path.join(d, "sys")) is None
+        os.makedirs(os.path.join(d, "by-id"))
+        target = os.path.join(d, "ttyUSB9")
+        open(target, "w").close()
+        os.symlink(target, os.path.join(d, "by-id", "usb-Prolific_PL2303-if00-port0"))
+        links = portlist._by_id_links(os.path.join(d, "by-id"))
+        assert links == {os.path.realpath(target): os.path.join(d, "by-id", "usb-Prolific_PL2303-if00-port0")}
+        ports = [FTDI, ONBOARD, PHANTOM]
+        assert portlist.visible(ports) == [ONBOARD, FTDI], "by name, ttyS0 before ttyUSB3"
+        assert portlist.visible(ports, show_all=True) == [ONBOARD, PHANTOM, FTDI]
+        assert portlist.find(ports, FTDI["by_id"]) is FTDI and portlist.find(ports, "/dev/ttyUSB3") is FTDI
+        assert portlist.find(ports, "/dev/nope") is None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("ports: placeholder ttyS hidden (sysfs type 0), by-id names attached  OK")
 
 
@@ -159,9 +163,10 @@ def test_identity_resolution():
         assert got == (port, ["/dev/ttyUSB0", "/dev/ttyUSB1", "/dev/ttyUSB2"]), got
     # ... also when it is set through a link that leads to it (by-id / by-path)
     if sys.platform != "win32":  # (symlinks need a privilege there)
-        link = os.path.join(tempfile.mkdtemp(prefix="s2n_twins_"), "pci-0:2:1.0-port0")
-        os.symlink("/dev/ttyUSB2", link)
-        assert serial_io.resolve_device(side(link, ch340), twins) == "/dev/ttyUSB2"
+        with tempfile.TemporaryDirectory(prefix="s2n_twins_") as links:
+            link = os.path.join(links, "pci-0:2:1.0-port0")
+            os.symlink("/dev/ttyUSB2", link)
+            assert serial_io.resolve_device(side(link, ch340), twins) == "/dev/ttyUSB2"
     # the configured one is not there: the first one no other mapping has open
     with mock.patch.object(portdiag, "holder", lambda dev: "a" if dev == "/dev/ttyUSB0" else ""):
         assert serial_io.resolve_device(side("/dev/ttyUSB7", ch340), twins) == "/dev/ttyUSB1"
@@ -288,47 +293,50 @@ def test_by_path_names():
         print("by-path names: not Linux, skipped")
         return
     d = tempfile.mkdtemp(prefix="s2n_bypath_")
-    by_id, by_path = os.path.join(d, "by-id"), os.path.join(d, "by-path")
-    os.makedirs(by_id)
-    os.makedirs(by_path)
-    os.symlink("/dev/ttyUSB0", os.path.join(by_id, "usb-1a86_USB_Serial-if00-port0"))
-    for name, dev in (("pci-0000:00:14.0-usb-0:1:1.0-port0", "/dev/ttyUSB0"),
-                      ("pci-0000:00:14.0-usbv2-0:1:1.0-port0", "/dev/ttyUSB0"),
-                      ("pci-0000:00:14.0-usb-0:2:1.0-port0", "/dev/ttyUSB1")):
-        os.symlink(dev, os.path.join(by_path, name))
+    try:
+        by_id, by_path = os.path.join(d, "by-id"), os.path.join(d, "by-path")
+        os.makedirs(by_id)
+        os.makedirs(by_path)
+        os.symlink("/dev/ttyUSB0", os.path.join(by_id, "usb-1a86_USB_Serial-if00-port0"))
+        for name, dev in (("pci-0000:00:14.0-usb-0:1:1.0-port0", "/dev/ttyUSB0"),
+                          ("pci-0000:00:14.0-usbv2-0:1:1.0-port0", "/dev/ttyUSB0"),
+                          ("pci-0000:00:14.0-usb-0:2:1.0-port0", "/dev/ttyUSB1")):
+            os.symlink(dev, os.path.join(by_path, name))
 
-    def port(dev):
-        return SimpleNamespace(device=dev, name=os.path.basename(dev), description="USB Serial",
-                               hwid="", vid=0x1a86, pid=0x7523, serial_number=None,
-                               manufacturer=None, product=None, location="1-1")
+        def port(dev):
+            return SimpleNamespace(device=dev, name=os.path.basename(dev), description="USB Serial",
+                                   hwid="", vid=0x1a86, pid=0x7523, serial_number=None,
+                                   manufacturer=None, product=None, location="1-1")
 
-    from serial.tools import list_ports
-    with mock.patch.object(list_ports, "comports", lambda: [port("/dev/ttyUSB1"),
-                                                            port("/dev/ttyUSB0")]), \
-            mock.patch.object(portlist, "serial_devices", lambda: []), \
-            mock.patch.object(portlist, "BY_ID_DIR", by_id), \
-            mock.patch.object(portlist, "BY_PATH_DIR", by_path), \
-            mock.patch.object(portdiag, "port_warnings", lambda dev, consoles=None: []), \
-            mock.patch.object(portdiag, "access", lambda dev: True):
-        ports = portlist.snapshot()
-    usb0, usb1 = ports
-    assert usb0["by_id"] == os.path.join(by_id, "usb-1a86_USB_Serial-if00-port0")
-    assert usb0["by_path"] == os.path.join(by_path, "pci-0000:00:14.0-usb-0:1:1.0-port0"), \
-        "of the usb- and usbv2- forms the first by name"
-    assert usb1["by_id"] is None and usb1["by_path"].endswith("usb-0:2:1.0-port0")
-    assert usb0["ambiguous"] and usb1["ambiguous"] and usb0["same_identity"] == ["/dev/ttyUSB1"]
-    assert portlist.find(ports, usb1["by_path"]) is usb1
-    assert portlist.names(usb0) == ["/dev/ttyUSB0", usb0["by_id"], usb0["by_path"]]
-    # a mapping set to a by-path name: the supervisor wakes it when that name appears
-    from ser2netweb.engine.supervisor import Supervisor
-    sup = Supervisor(logger=lambda *a: None)
-    woken = []
-    sup._runners["m"] = SimpleNamespace(status=SimpleNamespace(state="device-missing"),
-                                        wake_serial=lambda: woken.append(1))
-    sup.ports_changed([usb0])
-    woken.clear()
-    sup.ports_changed([usb0, usb1])
-    assert woken, "a new by-path name counts as a port that appeared"
+        from serial.tools import list_ports
+        with mock.patch.object(list_ports, "comports", lambda: [port("/dev/ttyUSB1"),
+                                                                port("/dev/ttyUSB0")]), \
+                mock.patch.object(portlist, "serial_devices", lambda: []), \
+                mock.patch.object(portlist, "BY_ID_DIR", by_id), \
+                mock.patch.object(portlist, "BY_PATH_DIR", by_path), \
+                mock.patch.object(portdiag, "port_warnings", lambda dev, consoles=None: []), \
+                mock.patch.object(portdiag, "access", lambda dev: True):
+            ports = portlist.snapshot()
+        usb0, usb1 = ports
+        assert usb0["by_id"] == os.path.join(by_id, "usb-1a86_USB_Serial-if00-port0")
+        assert usb0["by_path"] == os.path.join(by_path, "pci-0000:00:14.0-usb-0:1:1.0-port0"), \
+            "of the usb- and usbv2- forms the first by name"
+        assert usb1["by_id"] is None and usb1["by_path"].endswith("usb-0:2:1.0-port0")
+        assert usb0["ambiguous"] and usb1["ambiguous"] and usb0["same_identity"] == ["/dev/ttyUSB1"]
+        assert portlist.find(ports, usb1["by_path"]) is usb1
+        assert portlist.names(usb0) == ["/dev/ttyUSB0", usb0["by_id"], usb0["by_path"]]
+        # a mapping set to a by-path name: the supervisor wakes it when that name appears
+        from ser2netweb.engine.supervisor import Supervisor
+        sup = Supervisor(logger=lambda *a: None)
+        woken = []
+        sup._runners["m"] = SimpleNamespace(status=SimpleNamespace(state="device-missing"),
+                                            wake_serial=lambda: woken.append(1))
+        sup.ports_changed([usb0])
+        woken.clear()
+        sup.ports_changed([usb0, usb1])
+        assert woken, "a new by-path name counts as a port that appeared"
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("ports: /dev/serial/by-path names attached (one per socket), found by find(), "
           "and they wake a waiting mapping  OK")
 
@@ -355,51 +363,54 @@ def test_serial_drivers_enumerated():
               "numbers there)")
         return
     d = tempfile.mkdtemp(prefix="s2n_drivers_")
-    nodes = {}  # path -> (major, minor), a stand-in for the device nodes
+    try:
+        nodes = {}  # path -> (major, minor), a stand-in for the device nodes
 
-    def node(name, major, minor):
-        path = os.path.join(d, name)
-        open(path, "w").close()
-        nodes[path] = (major, minor)
-        return path
+        def node(name, major, minor):
+            path = os.path.join(d, name)
+            open(path, "w").close()
+            nodes[path] = (major, minor)
+            return path
 
-    mxc1, mxc2 = node("ttymxc1", 207, 17), node("ttymxc2", 207, 18)
-    node("ttymxc9", 207, 99)       # outside the driver's minors
-    node("ttymxcfoo", 5, 1)        # another driver's node with that prefix
-    ths0 = node("ttyTHS0", 238, 0)
-    pts = node("pts0", 136, 0)
-    drivers = os.path.join(d, "drivers")
-    with open(drivers, "w") as fh:
-        fh.write(f"/dev/tty             /dev/tty        5       0 system:/dev/tty\n"
-                 f"IMX-uart             {d}/ttymxc    207 16-23 serial\n"
-                 f"serial-tegra         {d}/ttyTHS    238 0 serial\n"
-                 f"pty_slave            {d}/pts      136 0-1048575 pty:slave\n"
-                 f"broken               {d}/ttyX     xx 0 serial\n")
+        mxc1, mxc2 = node("ttymxc1", 207, 17), node("ttymxc2", 207, 18)
+        node("ttymxc9", 207, 99)       # outside the driver's minors
+        node("ttymxcfoo", 5, 1)        # another driver's node with that prefix
+        ths0 = node("ttyTHS0", 238, 0)
+        pts = node("pts0", 136, 0)
+        drivers = os.path.join(d, "drivers")
+        with open(drivers, "w") as fh:
+            fh.write(f"/dev/tty             /dev/tty        5       0 system:/dev/tty\n"
+                     f"IMX-uart             {d}/ttymxc    207 16-23 serial\n"
+                     f"serial-tegra         {d}/ttyTHS    238 0 serial\n"
+                     f"pty_slave            {d}/pts      136 0-1048575 pty:slave\n"
+                     f"broken               {d}/ttyX     xx 0 serial\n")
 
-    def fake_stat(path):
-        if path not in nodes:
-            raise FileNotFoundError(path)
-        major, minor = nodes[path]
-        return SimpleNamespace(st_mode=st_mod.S_IFCHR | 0o660, st_rdev=os.makedev(major, minor))
+        def fake_stat(path):
+            if path not in nodes:
+                raise FileNotFoundError(path)
+            major, minor = nodes[path]
+            return SimpleNamespace(st_mode=st_mod.S_IFCHR | 0o660, st_rdev=os.makedev(major, minor))
 
-    found = portlist.serial_devices(drivers, fake_stat)
-    assert found == sorted([mxc1, mxc2, ths0]), found
-    assert pts not in found, "a pty driver is not a serial one"
-    assert portlist.serial_devices(os.path.join(d, "missing")) == []
-    if not sys.platform.startswith("linux"):
-        print("serial drivers: nodes found by major/minor (snapshot merge: Linux only)  OK")
-        return
-    from serial.tools import list_ports
-    uart = SimpleNamespace(device="/dev/ttyS0", name="ttyS0", description="ttyS0", hwid="",
-                           vid=None, pid=None, serial_number=None, manufacturer=None,
-                           product=None, location=None)
-    with mock.patch.object(list_ports, "comports", lambda: [uart]), \
-            mock.patch.object(portlist, "serial_devices", lambda: ["/dev/ttyS0", "/dev/ttymxc1"]), \
-            mock.patch.object(portdiag, "port_warnings", lambda dev, consoles=None: []), \
-            mock.patch.object(portdiag, "access", lambda dev: None):
-        ports = portlist.snapshot()
-    assert [p["device"] for p in ports] == ["/dev/ttyS0", "/dev/ttymxc1"], ports
-    assert ports[1]["vid"] is None and ports[1]["hardware"] is None
+        found = portlist.serial_devices(drivers, fake_stat)
+        assert found == sorted([mxc1, mxc2, ths0]), found
+        assert pts not in found, "a pty driver is not a serial one"
+        assert portlist.serial_devices(os.path.join(d, "missing")) == []
+        if not sys.platform.startswith("linux"):
+            print("serial drivers: nodes found by major/minor (snapshot merge: Linux only)  OK")
+            return
+        from serial.tools import list_ports
+        uart = SimpleNamespace(device="/dev/ttyS0", name="ttyS0", description="ttyS0", hwid="",
+                               vid=None, pid=None, serial_number=None, manufacturer=None,
+                               product=None, location=None)
+        with mock.patch.object(list_ports, "comports", lambda: [uart]), \
+                mock.patch.object(portlist, "serial_devices", lambda: ["/dev/ttyS0", "/dev/ttymxc1"]), \
+                mock.patch.object(portdiag, "port_warnings", lambda dev, consoles=None: []), \
+                mock.patch.object(portdiag, "access", lambda dev: None):
+            ports = portlist.snapshot()
+        assert [p["device"] for p in ports] == ["/dev/ttyS0", "/dev/ttymxc1"], ports
+        assert ports[1]["vid"] is None and ports[1]["hardware"] is None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
     print("serial drivers: nodes of every serial driver found by major/minor and merged "
           "with pyserial's list once each  OK")
 

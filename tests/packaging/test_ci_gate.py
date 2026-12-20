@@ -6,7 +6,11 @@ needs would not gate a merge, so this test fails until it is listed there (min-d
 oldest dependencies pyproject.toml allows, is left out on purpose; it must be
 continue-on-error). latest-deps.yml, the newest release of
 every dependency once a week, gates nothing either: a workflow of its own, scheduled or
-started by hand only, which no other workflow runs.
+started by hand only, which no other workflow runs. Nor does scheduled.yml: each of its
+jobs runs on one of the workflow's cron lines (named in its if) and by hand; its weekly flake
+hunt (the whole suite three times in a row, tests/flake_hunt.py) is set up exactly as
+ci.yml's test job (the same env and the same steps up to the suite, word for word, and
+the same run_all arguments), so what it finds is what a pull request would meet.
 Until branch protection requires ci-ok instead, it also asks for the 14 check names it
 requires today: a renamed or removed one would block every pull request. And every push
 to main gets a run of its own (no shared concurrency group that drops waiting runs).
@@ -24,10 +28,13 @@ import os
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._workflows import DRAFT, matrix_values
+from tests._workflows import env as _env
 from tests._workflows import jobs as _jobs
 from tests._workflows import key as _key
 from tests._workflows import names as _names
 from tests._workflows import read as _read
+from tests._workflows import steps as _steps
+from tests._workflows import uses as _uses
 
 # may fail (the floors of pyproject.toml): not a merge condition
 NOT_GATING = {"min-deps"}
@@ -150,10 +157,84 @@ def test_latest_deps_never_gates():
           "workflow; the newest releases, pip check, the whole suite  OK")
 
 
+def _without_comments(step: str) -> str:
+    return "".join(ln for ln in step.splitlines(keepends=True)
+                   if not ln.lstrip().startswith("#"))
+
+
+def _run_steps(block: str, script: str) -> dict[str, str]:
+    """runner.os -> the `run:` of a job's step (if: runner.os == '...') that runs ``script``."""
+    out = {}
+    for step in _steps(block):
+        run = re.search(r"(?m)^        run: (.*)$", step)
+        if run and script in run.group(1):
+            os_name = re.search(r"(?m)^        if: runner\.os == '(\w+)'$", step)
+            assert os_name, f"a step of its own per runner.os: {step}"
+            out[os_name.group(1)] = run.group(1)
+    return out
+
+
+def test_scheduled_jobs():
+    text = _read("scheduled.yml")
+    on = text.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+    triggers = re.findall(r"(?m)^  ([a-z_]+):", on)
+    assert triggers == ["schedule", "workflow_dispatch"], triggers
+    crons = re.findall(r'(?m)^    - cron: "([^"]+)"', on)
+    assert crons and len(set(crons)) == len(crons), crons
+    jobs = _jobs(text)
+    used: dict[str, list[str]] = {}
+    for job, block in jobs.items():
+        # its own cron line (a cron misspelt in an if never runs the job) and by hand
+        m = re.fullmatch(r"github\.event\.schedule == '([^']+)' \|\| "
+                         r"github\.event_name == 'workflow_dispatch'", _key(block, "if") or "")
+        assert m and m.group(1) in crons, f"scheduled.yml {job}: if: {_key(block, 'if')}"
+        used.setdefault(m.group(1), []).append(job)
+    assert sorted(used) == sorted(crons), f"a cron line no job runs on: {used}"
+    for name in _names():   # a workflow of its own, never a check of another one
+        assert "workflows/scheduled.yml" not in _read(name), name
+
+    hunt, test = jobs["flake-hunt"], _jobs(_read("ci.yml"))["test"]
+    cron = re.search(r"schedule == '([^']+)'", _key(hunt, "if")).group(1)
+    assert used[cron] == ["flake-hunt"], f"the flake hunt gets a cron line of its own: {used}"
+    assert re.search(r"(?m)^      fail-fast: false$", hunt), "every leg runs to its end"
+    assert matrix_values(hunt, "os")[1] == matrix_values(test, "os")[1] == \
+        ["ubuntu-latest", "windows-latest"]
+    versions = matrix_values(hunt, "python-version")[1]
+    assert versions == ["3.10", "3.14"], versions
+    assert set(versions) <= set(matrix_values(test, "python-version")[1]), versions
+    # set up as the test job: the same env, the same steps up to the suite (word for word,
+    # comments aside: pinned actions, dependencies, socat, vcan, pydivert)
+    assert _env(hunt) == _env(test) and _env(test), (_env(hunt), _env(test))
+    hunt_steps = [_without_comments(s) for s in _steps(hunt)]
+    test_steps = [_without_comments(s) for s in _steps(test)]
+    start = next(i for i, s in enumerate(hunt_steps) if "tests/flake_hunt.py" in s)
+    suite = next(i for i, s in enumerate(test_steps) if "tests/run_all.py" in s)
+    assert start == suite > 0 and hunt_steps[:start] == test_steps[:suite], \
+        "flake-hunt's steps before the suite must be ci.yml's test job's, word for word"
+    # the suite as the test job runs it, on each OS, three rounds
+    runs, suites = _run_steps(hunt, "tests/flake_hunt.py"), _run_steps(test, "tests/run_all.py")
+    assert sorted(runs) == sorted(suites) == ["Linux", "Windows"], (runs, suites)
+    for os_name, run in suites.items():
+        assert runs[os_name] == run.replace(
+            "tests/run_all.py", "tests/flake_hunt.py --rounds 3 --logs flake-logs"), \
+            (runs[os_name], run)
+    upload = [s for s in hunt_steps if "uses: actions/upload-artifact@" in s]
+    assert len(upload) == 1 and "\n        if: failure()\n" in upload[0], upload
+    assert "\n          path: flake-logs\n" in upload[0], upload[0]
+    name = re.search(r"(?m)^          name: (.*)$", upload[0]).group(1)
+    assert "${{ matrix.os }}" in name and "${{ matrix.python-version }}" in name, name
+    assert [ref for _line, ref, _rest in _uses(hunt)][:2] == \
+        [ref for _line, ref, _rest in _uses(test)][:2], "the same checkout and setup-python"
+    print(f"scheduled.yml: each of its {len(jobs)} jobs on one of its cron lines and by hand; "
+          "the flake hunt set up as ci.yml's test job (env, steps, run_all arguments), three "
+          "rounds, the failing rounds' logs attached  OK")
+
+
 if __name__ == "__main__":
     test_ci_ok_needs_every_job()
     test_required_check_names_kept()
     test_every_main_push_gets_a_run()
     test_draft_runs_the_reduced_suite()
     test_latest_deps_never_gates()
+    test_scheduled_jobs()
     print("\nPASS: CI merge gate")
