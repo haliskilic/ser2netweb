@@ -1869,13 +1869,16 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   kart, o eşlemenin altında, şimdiki adıyla gösterilir. **Önyükleyici profilleri** ayar
   bölümü (`bootenv`) profilleri ve sıfırlama kuyruğunu tutar (adminler). 3.8.0'dan önce
   yazılmış bir sürüm, 3.8.0 yükseltmesinin ondan yaptığı kart ayarlarıyla okunur:
-  profillerinin ayarlarından, eşlemenin önyükleyicisi kullanılmışsa da U-Boot — bunu
-  yükseltmenin kendi açılış kaydı söyler (ondan sonra 3.8.0 ya da daha yeni bir sürümün
-  yazdığı ilk sürüm; bir geri dönüş ve yeni bir yükseltmeden sonra o yükseltmeninki),
-  budanan ya da sonradan gelen anlık görüntüler veya işler değil; yalnızca o sürüm yoksa
-  (elle silinmişse) önyükleyicinin veri klasöründe bıraktıkları söyler, 3.8.0'ın okuduğu
-  gibi. Böylece yükseltme hiçbir kartı eklenmiş göstermez ve ondan geri yükleme bunları
-  getirir.
+  profillerinin ayarlarından, eşlemenin önyükleyicisi kullanılmışsa da U-Boot. Hangilerinin
+  kullanıldığı: ondan sonra 3.8.0 ya da daha yeni bir sürümün yazdığı ilk sürüm
+  yükseltmenin açılış kaydıysa (ser2netweb'in kendisinin açılışta yazdığı not edilmişse; bir
+  geri dönüş ve yeni bir yükseltmeden sonra o yükseltmeninki), onun yerleşik ayarlı U-Boot
+  verdikleri, bir de önyükleyicisi o ilk sürümden önceye tarihli bir iz (anlık görüntü, iş,
+  güç açma isteği) bırakmış olanlar — kaydedecek bir şeyi olmayan bir yükseltme iz bırakmaz,
+  böylece ondan sonraki ilk değişiklik olduğu gibi bir değişiklik olarak görünür; 3.8.0 ya da
+  daha yeni hiçbir sürüm yoksa önyükleyicinin veri klasöründe bıraktıkları, 3.8.0'ın okuduğu
+  gibi. Böylece yükseltme hiçbir kartı eklenmiş göstermez ve böyle bir sürümden geri
+  yükleme bunları getirir.
 - **Bir eşlemeyi ya da CAN hattını geri yüklemek:** *O hâline geri yükle* onu soldaki
   sürümdeki hâline döndürür. Bu her düzenleme gibi bir düzenlemedir: **canlıdır**
   (*Varsayılan olarak kaydet* yeniden başlatmadan sonra da korur), bir düzenleme gibi
