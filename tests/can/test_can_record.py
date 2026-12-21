@@ -464,10 +464,14 @@ def test_error_state_signal_triggers():
 
 def test_rotation():
     env = Env("rec-rotate")
+    tick = None
     try:
         tick = Ticker(env.peer, 0.004)
         cap = env.capture({"label": "rot", "rotate_mb": 0.002})
-        time.sleep(1.5)
+        # (as long as 3 files take: the ticker's pace is the system's - Windows' Python 3.10
+        # sleeps a whole 15.6 ms timer tick, a quarter of the frames, 2 files in 1.5 s)
+        assert _wait(lambda: len(cap.status()["result"].get("files", ())) >= 3, 30), \
+            cap.status()
         cap.stop()
         assert cap.wait(5)
         r = cap.status()["result"]
@@ -492,8 +496,9 @@ def test_rotation():
         for name in r["files"]:
             with gzip.open(os.path.join(env.dir, name), "rb") as f:
                 assert read_frames(f, "asc")
-        tick.end()
     finally:
+        if tick is not None:   # (before its peer leaves the bus: it would die sending)
+            tick.end()
         env.close()
     print("rotation: by size (each file readable alone, no frame missing), by time, gzip  OK")
 

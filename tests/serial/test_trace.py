@@ -610,6 +610,12 @@ async def test_retention(tmp):
     st = AppState(ConfigStore(os.path.join(data, "config.json")), AppConfig())
     logs = []
     st.log = logs.append
+
+    def maintenance() -> list:
+        # (the mapping's own lines come in between, whenever they come: its port that
+        # can't be opened is logged once its first open failed, late on a loaded runner)
+        return [ln for ln in logs if ln.startswith("trace maintenance")]
+
     m = MappingConfig.from_dict({
         "id": "ret001", "name": "r", "serial": {"port": "/dev/ser2net-no-such-port"
                                                 if os.name != "nt" else "COM250"},
@@ -638,7 +644,8 @@ async def test_retention(tmp):
         assert sorted(os.listdir(st.traces_dir)) == (
             ["ret001-recent.log"] if n == 3 else ["ret001-recent.log", "ret001-t.log"]), \
             os.listdir(st.traces_dir)
-        assert logs[-1] == f"trace maintenance: deleted {n} trace file(s) not written for 7 days"
+        assert maintenance() == [
+            f"trace maintenance: deleted {n} trace file(s) not written for 7 days"], logs
         assert not _deleted_but_open(tracer.path), "the file being written was left open"
         assert tracer.active and not tracer.error
         assert await st.run_trace_maintenance() == 0
@@ -649,8 +656,8 @@ async def test_retention(tmp):
         await wait_for(lambda: os.path.exists(tracer.path) and os.path.getsize(tracer.path))
         tracer._begun = time.time() - 8 * 86400  # (its first line came 8 days ago)
         assert await st.run_trace_maintenance() == 0
-        assert logs[-1] == ("trace maintenance: 1 trace(s) begun in a new file, as theirs held "
-                            "traffic from more than 7 days ago"), logs[-1]
+        assert maintenance()[1:] == ["trace maintenance: 1 trace(s) begun in a new file, as "
+                                     "theirs held traffic from more than 7 days ago"], logs
         assert b"payload" in open(tracer.path + ".1", "rb").read()
         assert await st.run_trace_maintenance() == 0  # its new file is young: nothing more
         assert sum("begun in a new file" in ln for ln in logs) == 1, logs
