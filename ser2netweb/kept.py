@@ -14,7 +14,12 @@ would update the newest backup in place writes a backup of its own when that one
 
 Stored next to authors.json, in backups/kept.json: {backup name: {"note", "by", "time"}}
 ("by": the account, a REST API token's audit name; "time": UTC epoch), written atomically;
-the entries of backups that are gone are dropped at its next write. A kept.json that can't
+the entries of backups that are gone are dropped at its next write. A version written
+before 3.8.0 is read with what its upgrade said (changes._upgrade_of: its upgrade's own
+save F, a newer backup, which pruning would take after the kept one): keep() notes that with
+the mark ("upgrade_used": the mappings whose bootloader had been used), so the version reads
+the same once F is gone; an edit of the note keeps it, stopping keeping drops it; keeping
+it is refused (config.KeepNotNow, "try again") while what it rests on can't be read now. A kept.json that can't
 be read (in use, its permissions, not what ser2netweb writes) is never taken for "nothing
 kept": pruning, deleting backups, keeping, releasing and taking an account out of the
 backups wait until it is fixed or removed (config.KeptUnreadable), and the Change history

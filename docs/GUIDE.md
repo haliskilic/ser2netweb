@@ -1819,7 +1819,9 @@ restart runs):
   version — an upgrade that had nothing to save leaves none, so the first change after it
   shows as the change it is; with no version of 3.8.0 or later at all, what the bootloader
   left in the data folder, as 3.8.0 reads it. So the upgrade shows no board as added, and
-  a restore from such a version brings those.
+  a restore from such a version brings those. A kept version written before 3.8.0 notes
+  which had been used with its mark when it is kept (`upgrade_used` in `backups/kept.json`),
+  so it reads, lists and restores the same once the upgrade's save is pruned or deleted.
 - **Restore one mapping or CAN bus:** *Restore as it was* puts it back as the version on the
   left has it. It is an edit like any other: **live** (*Save as default* keeps it after a
   restart), checked as an edit is (ser2netweb's own ports, a serial port another enabled
@@ -1871,6 +1873,9 @@ restart runs):
   keeping, releasing and *Remove it from the backups* are refused, `all.log` has a WARNING
   and the Change history page and Settings → *Configuration backups* tell admins (the REST
   API: `"kept_unreadable": true` in `GET /config/versions`).
+  Keeping a version written before 3.8.0 also notes how its upgrade set up the bootloaders
+  (see the version before 3.8.0 above); while the upgrade's save can't be read it is refused
+  (try again; the REST API: `409` `unreadable`).
   A release before 3.9.0 ignores the marks: it prunes and deletes a kept version as any
   other (*Going back to an older version* in [Configuration & state
   files](#configuration--state-files)).
