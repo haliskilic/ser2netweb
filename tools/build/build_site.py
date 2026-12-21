@@ -3,8 +3,9 @@
     python3 tools/build_site.py build OUT [--version X.Y.Z] [--no-docs] [--mkdocs CMD]
         the landing page from website/ (OUT/index.html in English, OUT/tr/index.html in
         Turkish, OUT/404.html, OUT/assets/), the documentation site (mkdocs.yml: `mkdocs
-        build` into OUT/docs/, the guides in docs/ and docs/tr/) and sitemap.xml, then
-        `check`. VERSION (default: ser2netweb/__init__.py's) is the latest release the page
+        build` into OUT/docs/, the guides in docs/ and docs/tr/, with a Markdown copy of every
+        page at its source's path and OUT/llms-full.txt: website/docs_hooks.py) and
+        sitemap.xml, then `check`. VERSION (default: ser2netweb/__init__.py's) is the latest release the page
         shows, with its release notes, image tags and downloads. --no-docs leaves the
         documentation out (and its links unchecked): tests without MkDocs.
     python3 tools/build_site.py check SITE [--no-docs]
@@ -73,6 +74,9 @@ GALLERY = (
 )
 # the guide each language's links go to, with its install section
 GUIDE = {"en": "GUIDE.md", "tr": "tr/REHBER.md"}
+# the one-page guides' anchors -> the topic pages they went to (website/docs_hooks.py redirects
+# the old addresses with it; the landing page links the new ones)
+REDIRECTS = os.path.join(SOURCE, "guide-redirects.json")
 
 
 def fail(message: str) -> NoReturn:
@@ -88,13 +92,27 @@ def default_version() -> str:
     return m.group(1)
 
 
+def guide_redirects() -> dict[str, dict[str, str]]:
+    with open(REDIRECTS, encoding="utf-8") as fh:
+        return {k: v for k, v in json.load(fh).items() if k.endswith(".md")}
+
+
 def doc_url(target: str) -> str:
     """docs/ file (with #anchor) -> its address on the documentation site (MkDocs'
-    directory URLs: GUIDE.md -> docs/GUIDE/), relative to the site's root."""
+    directory URLs: CAN.md -> docs/CAN/, guide/index.md -> docs/guide/), relative to the
+    site's root. A section of the one-page guide (GUIDE.md#usage, tr/REHBER.md#kullanım) is
+    the topic page it is on now (website/guide-redirects.json)."""
     path, sep, anchor = target.partition("#")
+    moved = guide_redirects().get(path)
+    if moved is not None:
+        if anchor not in moved:
+            fail(f"{target}: no such section of the one-page guide (website/guide-redirects.json)")
+        path, sep, anchor = moved[anchor].partition("#")
     if not path.endswith(".md"):
         fail(f"{target}: not a page of docs/")
-    return f"docs/{path[:-3]}/{sep}{anchor}"
+    stem = path[:-3]
+    stem = stem[:-len("index")] if stem == "index" or stem.endswith("/index") else stem + "/"
+    return f"docs/{stem}{sep}{anchor}"
 
 
 # --- the install channels -------------------------------------------------------------------
@@ -452,6 +470,8 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
                         os.path.join(ROOT, "mkdocs.yml"), "--site-dir",
                         os.path.abspath(os.path.join(out, "docs"))],
                        cwd=ROOT, env=env, check=True)
+        # every English page in one file, at the site's root (llmstxt.org)
+        os.replace(os.path.join(out, "docs", "llms-full.txt"), os.path.join(out, "llms-full.txt"))
         for path in files(os.path.join(out, "docs")):
             if path.endswith(".html") and path != "404.html":
                 with open(os.path.join(out, "docs", path), encoding="utf-8") as fh:

@@ -3,12 +3,15 @@
 # Built in CI only (tools/build/build_site.py, which .github/workflows/package-repo.yml publishes
 # together with the landing page in website/ and the package repositories, and ci.yml checks);
 # the tools are pinned in requirements/docs.txt, not in the application's requirements.
-# website/docs_hooks.py adds the two start pages and points links to files outside docs/ at
-# GitHub. Nothing is loaded from another site: no web fonts (font: false), no repo_url (its
+# website/docs_hooks.py adds the two start pages, points links to files outside docs/ at
+# GitHub, sends the one-page guide's old links (GUIDE.md, tr/REHBER.md: index pages of their old
+# headings, website/guide-redirects.json) on to the topic pages of docs/guide/ and
+# docs/tr/rehber/, and writes a Markdown copy of every page (at its source's path) and
+# llms-full.txt. Nothing is loaded from another site: no web fonts (font: false), no repo_url (its
 # star counter would ask api.github.com), no analytics. English and Turkish: the sections of
 # the navigation and the start pages (no header language selector, which would fetch a
 # sitemap per language).
-site_name: ser2netweb documentation
+site_name: ser2netweb
 site_url: https://haliskilic.github.io/ser2netweb/docs/
 site_description: >-
   ser2netweb: serial ports and CAN buses on the network, managed from a web page. Guides for
@@ -19,6 +22,10 @@ docs_dir: docs
 # docs/README.md is GitHub's directory index; website/docs_hooks.py generates /docs/ and /docs/tr/
 exclude_docs: |
   /README.md
+# the one-page guides of 3.9.0 and earlier: index pages of their old headings (noindex)
+not_in_nav: |
+  /GUIDE.md
+  /tr/REHBER.md
 edit_uri: ""
 strict: true
 
@@ -105,9 +112,39 @@ markdown_extensions:
       custom_checkbox: true
 
 nav:
-  - Start: index.md
+  - Overview: index.md
   - English:
-      - Guide: GUIDE.md
+      - Guide:
+          - guide/index.md
+          - Features: guide/features.md
+          - Modbus and MQTT: guide/modbus-mqtt.md
+          - Install & run: guide/install.md
+          - Command line: guide/command-line.md
+          - Usage: guide/usage.md
+          - Live and default settings: guide/live-settings.md
+          - Line traffic history: guide/line-history.md
+          - Console commands: guide/console.md
+          - Change history: guide/change-history.md
+          - Content alerts: guide/content-alerts.md
+          - Bootloader environment: guide/bootloader.md
+          - CAN overview: guide/can.md
+          - Traffic history: guide/traffic-history.md
+          - Archive destinations: guide/archives.md
+          - REST API: guide/rest-api.md
+          - Security: guide/security.md
+          - LAN cluster: guide/cluster.md
+          - Run as a service: guide/service.md
+          - Updates: guide/updates.md
+          - Automatic and fleet updates: guide/fleet-updates.md
+          - Configuration & state files: guide/configuration.md
+          - License: guide/license.md
+      - Use cases:
+          - use-cases/index.md
+          - Share a USB serial device: use-cases/share-serial-port.md
+          - RFC 2217 and virtual COM ports: use-cases/rfc2217-virtual-com.md
+          - Modbus gateway with MQTT: use-cases/modbus-gateway-mqtt.md
+          - Console server: use-cases/console-server.md
+          - CAN bus over Ethernet: use-cases/can-over-ethernet.md
       - CAN buses: CAN.md
       - Docker: DOCKER.md
       - Windows: WINDOWS.md
@@ -124,4 +161,34 @@ nav:
       - Code signing: maintainers/SIGNING.md
   - Türkçe:
       - tr/index.md
-      - Rehber: tr/REHBER.md
+      - Rehber:
+          - tr/rehber/index.md
+          - Özellikler: tr/rehber/features.md
+          - Modbus ve MQTT: tr/rehber/modbus-mqtt.md
+          - Kurulum & Çalıştırma: tr/rehber/install.md
+          - Komut satırı: tr/rehber/command-line.md
+          - Kullanım: tr/rehber/usage.md
+          - Canlı ve varsayılan ayarlar: tr/rehber/live-settings.md
+          - Hatların trafik geçmişi: tr/rehber/line-history.md
+          - Konsol komutları: tr/rehber/console.md
+          - Değişiklik geçmişi: tr/rehber/change-history.md
+          - Trafik içeriği uyarıları: tr/rehber/content-alerts.md
+          - Önyükleyici ortamı: tr/rehber/bootloader.md
+          - CAN hatlarına genel bakış: tr/rehber/can.md
+          - Trafik geçmişi: tr/rehber/traffic-history.md
+          - Arşiv hedefleri: tr/rehber/archives.md
+          - REST API: tr/rehber/rest-api.md
+          - Güvenlik: tr/rehber/security.md
+          - LAN cluster: tr/rehber/cluster.md
+          - Servis olarak çalıştırma: tr/rehber/service.md
+          - Güncellemeler: tr/rehber/updates.md
+          - Otomatik ve filo güncellemeleri: tr/rehber/fleet-updates.md
+          - Yapılandırma & durum dosyaları: tr/rehber/configuration.md
+          - Lisans: tr/rehber/license.md
+      - Kullanım örnekleri:
+          - tr/use-cases/index.md
+          - USB seri cihazı paylaşma: tr/use-cases/share-serial-port.md
+          - RFC 2217 ve sanal COM portları: tr/use-cases/rfc2217-virtual-com.md
+          - MQTT ile Modbus ağ geçidi: tr/use-cases/modbus-gateway-mqtt.md
+          - Konsol sunucusu: tr/use-cases/console-server.md
+          - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md
