@@ -890,8 +890,9 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
 .sub-fold > summary { color: var(--text); font-size: var(--fs-ui); padding: 4px 0; }
 .chk-text { display: block; min-width: 0; }
 .chk-text .hint { display: block; margin-top: 2px; }
-label.chk:has(.chk-text) { align-items: flex-start; }
-label.chk:has(.chk-text) > input { margin-top: 3px; }
+/* (a checkbox lines up with the first line of its label, which may have a hint under it) */
+label.chk { align-items: flex-start; }
+label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2em; flex: none; }
 .span2 { grid-column: span 2; }
 /* the buttons: in view at the bottom of the window while the form is longer than it */
 .form-bar {
