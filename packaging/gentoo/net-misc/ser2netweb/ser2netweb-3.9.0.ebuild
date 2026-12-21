@@ -66,9 +66,7 @@ python_install_all() {
 	newinitd "${FILESDIR}/${PN}.initd" "${PN}"
 	newconfd "${FILESDIR}/${PN}.confd" "${PN}"
 	systemd_dounit "${FILESDIR}/${PN}.service"
-	dodoc NOTICE THIRD-PARTY-NOTICES.md docs/GUIDE.md
-	# the guide and the use cases laid out as in docs/ (tr/: REHBER.md, kilavuz/, use-cases/)
-	dodoc -r docs/user-guide docs/use-cases docs/tr
+	dodoc NOTICE THIRD-PARTY-NOTICES.md docs/GUIDE.md docs/tr/REHBER.md
 }
 
 pkg_postinst() {
