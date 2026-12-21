@@ -160,7 +160,7 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   değişiklikte hemen `config.json`'a kaydedilir (kaydetme başarısız olursa hiçbir şey
   değişmez) ve onunla birlikte denetim kaydına yazılır (`mapping_restore`: "…, its
   bootloader too (…; saved)"). **Gizli bilgileri asla sürümden alınmaz:** mevcut olanlar
-  kalır; sürümde ayarlı olup şu an boş olanlar sayılır (eşleme → **Düzenle** →
+  kalır; sürümde ayarlı olup şu an boş olanlar sayılır (eşleme → **Diğer** → **Düzenle** →
   **Önyükleyici**'de doldurulur); URL'leri şu an ayarlı olmayan bir webhook sıfırlaması
   *yok* olarak gelir. Kart ayarları ve varsayılan ortam **her biri kendi başına** geri
   gelir: bu sürümün kullanamadığı kart ayarları (daha yeni bir sürümünkiler) olduğu gibi

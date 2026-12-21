@@ -26,7 +26,8 @@ kaydedilir; `config.json`'un biçimi değişmez.
   sayfası **Varsayılandan farklar**ı gösterir (ayar, varsayılanı, canlı değeri; bir parola
   yalnızca değişti diye).
 - **Kaydetme ve geri dönme:** her satırda **Varsayılan olarak kaydet** ve **Varsayılana dön**
-  (ikisi de önce sorar), formlarda **Uygula** (canlı) ya da **Uygula ve varsayılan olarak
+  (bir eşleme için satırının **Diğer** menüsünde, canlı silinmişse satırın kendisinde;
+  ikisi de önce sorar), formlarda **Uygula** (canlı) ya da **Uygula ve varsayılan olarak
   kaydet** (ikisi birden; kaydetme reddedilirse değişiklik canlı kalır ve bildirim nedenini
   söyler). *Varsayılana dön* varsayılanı geri getirir ve çalışan hemen ona uyar: canlı
   eklenen bir eşleme silinir, canlı silinen geri gelir, adaptör ayarları canlı değiştirilmiş

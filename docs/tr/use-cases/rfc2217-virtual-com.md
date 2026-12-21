@@ -22,10 +22,12 @@ ulaşır.
 
 ## Adımlar
 
-1. **Eşlemeyi ekleyin:** **+ Eşleme ekle**, **Seri ↔ Ağ**, seri port ve ayarları
-   (başlangıç değerleridir: istemci onları değiştirir), ağ modu `server`, protokol
-   **`rfc2217`**, bir TCP portu, örneğin `4001`. **İzin verilen istemci IP’leri**'ni girin.
-2. **İstemcinin geride ne bırakacağını seçin** (eşleme seçenekleri):
+1. **Eşlemeyi ekleyin:** **Eşleme ekle**, **Seri ↔ Ağ**, seri port ve ayarları (başlangıç
+   değerleridir: istemci onları değiştirir), ağ modu `server`, protokol **`rfc2217`**, bir
+   TCP portu, örneğin `4001`. **İzin verilen istemci IP’leri**'ni girin (**İstemciler ve
+   erişim** bölümünde).
+2. **İstemcinin geride ne bırakacağını seçin** (formun **Veri işleme** ve **Bağlantılar**
+   bölümleri):
    - varsayılan olarak bir istemcinin yaptığı ayarlar, o ayrıldıktan sonra da port yeniden
      açılana kadar portta kalır;
    - **RFC 2217 istemcisi ayrılınca seri port ayarlarını geri yükle**

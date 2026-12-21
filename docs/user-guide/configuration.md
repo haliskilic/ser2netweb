@@ -310,7 +310,7 @@ from a JSON file; a classic ser2net file is taken only through the preview.
 **Export** writes the mappings as a UTF-8 JSON file (non-ASCII names and topics as they are,
 like `config.json`); the import reads it (and the escaped files of older versions).
 **Bootloaders travel with their mappings** (3.9.0): the export also holds each exported
-mapping's bootloader settings (mapping → **Edit** → **Bootloader**) and default environment,
+mapping's bootloader settings (mapping → **More** → **Edit** → **Bootloader**) and default environment,
 and the profiles those name, under a `bootenv` key shaped as `config.json`'s (`boards`,
 `mappings`, `profiles`; a profile with only what an apply writes — its variables,
 parameters, write method, RAM address, protected and volatile variables, saveenv, the

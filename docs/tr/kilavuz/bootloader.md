@@ -16,7 +16,7 @@ Bir kartın U-Boot ortamını seri konsolu üzerinden okumak, karşılaştırmak
 > saveenv yanıtları, Linux ve `fw_setenv`, özel profiller, meşgul kartlar, yer değiştirmiş
 > adaptörler). **Henüz sınanmayanlar:** gerçek kartlar ve üretici U-Boot'ları (başka
 > ortamlar, başka istemler ve yanıtlar). **Otomatik sıfırlama kapalıdır:** bir yönetici
-> ayarlayana kadar (eşleme → **Düzenle** → **Önyükleyici**) eşlemenin sıfırlaması *yok*tur.
+> ayarlayana kadar (eşleme → **Diğer** → **Düzenle** → **Önyükleyici**) eşlemenin sıfırlaması *yok*tur.
 > Gördüklerinizi bildirin — işin dökümü
 > (kartın önyükleyici bölmesinde *İşler*; gizli değerler `******` görünür), kart ve U-Boot
 > sürümü —
@@ -31,15 +31,16 @@ ya da REST API'den. [Konsol dizilerinin](console.md) üzerine kuruludur: her
 işlem, çalışırken portu tek başına tutan, denetim kaydına geçen ve dökümü saklanan bir iştir.
 
 **Nerede:** önyükleyicisini bir yöneticinin ayarladığı bir eşlemenin (3.8.0: eşleme →
-**Düzenle** → **Önyükleyici**, aşağıda; *yok* olarak ayarlanmış bir eşleme hiçbir yerde
+**Diğer** → **Düzenle** → **Önyükleyici**, aşağıda; *yok* olarak ayarlanmış bir eşleme hiçbir yerde
 bundan bir şey göstermez) eşleme tablosunda, operatörler ve yöneticiler için adının altında
 bir satırı vardır — türü (**U-Boot** ya da **diğer**) ve durumu: *varsayılanla aynı* ya da
 *varsayılandan farklı* (en yeni anlık görüntüsünün varsayılan ortamıyla karşılaştırması,
 *Varsayılanla karşılaştır*'ın söylediği gibi), *henüz okunmadı* (anlık görüntü yok),
 *varsayılan yok*, *sorun* (varsayılan ortamı kullanılamıyor: profili yok, okunamıyor ya da
 diğer önyükleyici türü için) ve bir iş kartın RAM'deki
-ortamını değiştirip kaydetmeden bıraktığı sürece *kalıcı değil* — ve konsolunu önyükleyici
-bölmesiyle açan bir **Önyükleyici** düğmesi. İzleyiciler bunların hiçbirini görmez.
+ortamını değiştirip kaydetmeden bıraktığı sürece *kalıcı değil* — ve satırının **Diğer**
+menüsünde, konsolunu önyükleyici bölmesiyle açan bir **Önyükleyici** öğesi. İzleyiciler
+bunların hiçbirini görmez.
 Konsoldaki **Önyükleyici…** düğmesi aynı bölmeyi açar: **Karttan oku**, **Varsayılanla
 karşılaştır**, **Varsayılan ortama dön**, **Profil uygula…**, **Tek değişken…**, **Birkaç
 kart…**, **Anlık görüntüler** ve **İşler**. Cihaza yazamayan bir konsolda — salt okunur bir
@@ -67,7 +68,7 @@ görüntüler ve işlerle birlikte üst çubuktaki bir **Önyükleyici** sayfas�
 
 ![Ayarlar → Önyükleyici profilleri: profiller ve sıfırlama kuyruğu](../../screenshots/tr/12-bootloader-profiles.png)
 
-**Bir eşlemenin önyükleyicisi** (3.8.0; eşleme → **Düzenle** → **Önyükleyici**, yalnızca
+**Bir eşlemenin önyükleyicisi** (3.8.0; eşleme → **Diğer** → **Düzenle** → **Önyükleyici**, yalnızca
 yöneticiler — operatörler formun bu bölümünü görmez; ayarları gizli alanlar olmadan REST
 API'den okuyabilirler). **Önyükleyici**: *yok* (varsayılan:
 eşlemede hiçbir iş çalışmaz ve onun için önyükleyiciden hiçbir şey gösterilmez),
@@ -142,7 +143,7 @@ parametresi yoktur. Seçenekleri nasıl yazılacağını
 söyler: yöntem, yöntem A için RAM adresi (varsayılan
 `${loadaddr}`; yoksa `${kernel_addr_r}`, `${scriptaddr}`), korunan değişkenler, saveenv ve
 sıfırlamadan sonraki denetim. **Karta nasıl ulaşılacağı eşlemenindir** (3.8.0, eşleme →
-**Düzenle** → **Önyükleyici**, yukarıda; 3.7'ye kadar profilindi): komut
+**Diğer** → **Düzenle** → **Önyükleyici**, yukarıda; 3.7'ye kadar profilindi): komut
 istemi (boşsa öğrenilir), karakter ve satır başına duraklamalar, yansıma (echo) denetimi,
 `setenv` satırları için konsolun satır sınırı (256) ve sözcük sınırı (16), sıfırlama
 (**yok — varsayılan: hiçbir iş kartı sıfırlamaz**; ya da bir yöneticinin ayarladığı kartın
@@ -426,7 +427,7 @@ kartın `{mac}` ile MAC adresi gibi).
 
 **Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye önyükleyicisinin türünde bir
 profil, o kartın parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam),
-RAM adresini ve beklenen `serial#` ile `ethaddr`'ı atar (eşleme → **Düzenle** →
+RAM adresini ve beklenen `serial#` ile `ethaddr`'ı atar (eşleme → **Diğer** → **Düzenle** →
 **Önyükleyici**). **Varsayılan ortama dön** onu uygular; operatörler bunu yöneticinin seçtiği
 kiple çalıştırabilir. *Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını
 gösterir; eşleme tablosu da sonucu satırın durumu olarak gösterir.
@@ -476,7 +477,7 @@ görüntüler, bir işaret, bir güç açma isteği ya da bir önyükleyici işi
 kullandığı gibi yerleşik ayarlarla U-Boot alır; diğer her eşleme *yok* alır ve önyükleyiciden
 hiçbir şey göstermez. Açılış günlüğü ayar alan her eşlemeyi (ve hangi profilden aldığını)
 yazar, denetim kaydında sayılarla tek bir `bootenv_board_migrated` kaydı vardır. Onları
-eşleme → **Düzenle** → **Önyükleyici**'den denetleyin: birkaç eşlemenin paylaştığı bir profil
+eşleme → **Diğer** → **Düzenle** → **Önyükleyici**'den denetleyin: birkaç eşlemenin paylaştığı bir profil
 her birine bir kopya verdi. Profiller eski bağlantı ayarlarını `config.json`'da kullanılmadan
 tutar. **3.7.2'ye dönmek** çalışmaya devam eder, ama 3.8.0'da ayarlananları kaybeder: 3.7.2
 eskisi gibi profillerin bağlantı ayarlarıyla çalışır (bir eşlemenin 3.8.0'da değiştirilen

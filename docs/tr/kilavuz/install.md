@@ -139,7 +139,7 @@ Kendin derlemek için:
    Docker host'unun adı) gelindiğinde kurulum sayfası ayrıca `data/setup-code.txt`
    içindeki tek kullanımlık kodu ister; böylece başka bir web sayfası yeni bir kurulumu ele
    geçiremez (DNS rebinding). Tarayıcı yoksa: `ser2netweb --set-password admin` (bkz. Güvenlik).
-3. Panodan **+ Eşleme ekle** ile COM/tty seçip IP:port'a eşleyin.
+3. Panodan **Eşleme ekle** ile COM/tty seçip IP:port'a eşleyin.
 
 Bind IP'yi sonradan değiştirmek:
 ```bash

@@ -287,7 +287,8 @@ konuştu, trafiğin kendisi asla — en yeniden başlayarak, her biri hattına b
 `ser2net_history_written_bytes_total`, `ser2net_history_gaps_total` ve
 `ser2net_history_dropped_total{unit="bytes|frames|records"}` verir. *history_paused* (bir
 hattın geçmişi yazılamıyor), *history_gap* (kaydedemediği trafik) ve *history_broken* (özet
-zinciri) bildirimleri *Ayarlar → Bildirimler*'de işaretlenene kadar kapalıdır.
+zinciri) bildirimleri *Ayarlar → Bildirimler*'de (*Trafik geçmişi ve arşiv* altında)
+işaretlenene kadar kapalıdır.
 
 **Kişisel veri:** geçmiş kullanıcı adlarını, istemci adreslerini ve operatörler ile adminlerin
 görebileceği şekilde trafiği olduğu gibi tutar; bir cihaza yazılan parolalar dahil (hiçbir şey

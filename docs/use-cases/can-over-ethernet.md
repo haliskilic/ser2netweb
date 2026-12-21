@@ -65,8 +65,8 @@ or through standard network services.
 ## Check that it works
 
 - The bus's page shows the live trace, the error state and counters, the bus load and the
-  frames per second; the **Diagnosis** tab says in plain words what it sees (for example a
-  lone target that nobody acknowledges).
+  frames per second; the **Diagnosis** tab (under **Setup**) says in plain words what it
+  sees (for example a lone target that nobody acknowledges).
 - `ser2netweb-can status lab-can` answers from the PC.
 - A frame that can't be sent is refused with its reason: `listen-only`, `tx-disabled`,
   `id-not-allowed`, `locked`, `rate-limit`, … .

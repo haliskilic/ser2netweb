@@ -25,18 +25,19 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
 
 ## Adımlar
 
-1. **Ağ geçidini ekleyin:** **+ Eşleme ekle**, **Seri ↔ Ağ**, seri port ve hattın
+1. **Ağ geçidini ekleyin:** **Eşleme ekle**, **Seri ↔ Ağ**, seri port ve hattın
    ayarları, ağ modu `server`, protokol **`modbus`**, bir TCP portu. Modbus/TCP'nin alışılmış
    portu 502, 1024'ün altındadır: Linux'ta `CAP_NET_BIND_SERVICE` yetkisini ister
    ([1024 altı portlar](../kilavuz/service.md#1024-altı-portlar)); ya da `1502` gibi bir port
    kullanın.
-2. **Seçenekler:** **Yanıt süresi (sn)** (varsayılan 1 sn, 0,01–60 sn; istek hatta
+2. **Veri işleme:** **Yanıt süresi (sn)** (varsayılan 1 sn, 0,01–60 sn; istek hatta
    gittiğinde başlar). İsteğe bağlı **Birim yönlendirme**: `255=1, 0=1`, bir master'ın birim
    255 ve birim 0 isteklerini RTU birimi 1'e gönderir.
-3. **Master'lar:** **İzin verilen istemci IP’leri**, **En fazla bağlantı**; **Salt okunur**
-   okuma olmayan her isteği hatta koymadan `0x01` istisnasıyla yanıtlar.
-4. **Sorgu noktaları** (edge modu): formdaki noktalar JSON'u ya da **Noktaları alanlarla
-   düzenle**. Örneğin:
+3. **Master'lar** (**İstemciler ve erişim**): **İzin verilen istemci IP’leri**, **En fazla
+   bağlantı**; **Salt okunur** okuma olmayan her isteği hatta koymadan `0x01` istisnasıyla
+   yanıtlar.
+4. **Sorgu noktaları** (edge modu, **Modbus register okuma → MQTT**): formdaki noktalar
+   JSON'u ya da **Noktaları alanlarla düzenle**. Örneğin:
    ```json
    [
      {"name": "temperature", "unit": 1, "fn": 4, "address": 0, "dtype": "float32", "word_order": "CDAB"},

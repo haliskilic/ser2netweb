@@ -106,7 +106,7 @@ the [REST API](rest-api.md), the [LAN cluster](cluster.md), the
 
 ## Screenshots
 
-**Dashboard — mappings, live status, search and bulk actions, the LAN cluster panel:**
+**Dashboard — the summary, mappings with live status, search and bulk actions, the LAN cluster panel:**
 
 ![Dashboard](../screenshots/02-dashboard.png)
 
@@ -114,11 +114,11 @@ the [REST API](rest-api.md), the [LAN cluster](cluster.md), the
 
 ![Cluster](../screenshots/06-cluster.png)
 
-**CAN bus — live trace, error counters and bus load; identifiers, signals, diagnosis and bit timing in tabs:**
+**CAN bus — live trace, error counters and bus load; identifiers, signals, diagnosis and bit timing in tabs grouped as Live, Record, Sending and Setup:**
 
 ![CAN bus](../screenshots/can-02-trace.png)
 
-| Add mapping (all serial/network options) | In-browser serial console, hex view |
+| Add mapping (the essentials first, the other settings in folded sections) | In-browser serial console, hex view |
 |---|---|
 | ![Mapping form](../screenshots/03-add-mapping.png) | ![Console](../screenshots/05-console.png) |
 

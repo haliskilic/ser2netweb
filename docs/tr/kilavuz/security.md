@@ -45,7 +45,7 @@ göstermez, REST API de viewer token'ına maskeli verir.
 **Dosyaları tarayıcıdan yükleme** (admin): dosyaları sunucuya kopyalamak yerine, Ayarlar →
 *Yönetim arayüzü için TLS (HTTPS)* altındaki *Bu bilgisayardan sertifika ve anahtar yükle…*
 yönetim arayüzünün sertifika ve anahtarını alır, ayarlar ve yeni bağlantılara hemen sunar;
-bir eşlemenin formundaki *Bu bilgisayardan TLS dosyaları yükle…* ise bir sertifikayı
+bir eşlemenin formundaki (**TLS** bölümü) *Bu bilgisayardan TLS dosyaları yükle…* ise bir sertifikayı
 anahtarıyla ve/veya yanında durduğu alanın CA dosyasını alır ve yollarını formun alanlarına
 yazar (form uygulanınca geçerli olurlar). Her biri en fazla 256 KB olan PEM dosyaları (CA
 dosyası DER de olabilir). Saklanmadan önce ser2netweb'in yükleyeceği gibi yüklenirler:

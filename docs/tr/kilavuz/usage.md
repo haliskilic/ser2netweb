@@ -9,9 +9,21 @@ description: "ser2netweb web arayüzünü kullanmak: eşleme eklemek, başlatmak
 
 Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak ve düzenlemek, satırın düğmeleri, konsol, Geçmiş paneli, Ayarlar ve /metrics.
 
-- **Eşleme ekle:** Ad, tür (Seri ↔ Ağ / Seri ↔ Seri), seri port + parametreler,
-  ağ modu (server/client/udp), protokol, bind/remote IP:port, erişim kuralları.
-- **Başlat/Durdur/Yeniden başlat/Kopyala/Sil:** her satırda. Bağlı istemci varken
+- **Eşleme ekle:** form temel ayarlarla başlar — ad, tür (Seri ↔ Ağ / Seri ↔ Seri),
+  **Etkin**, seri port ve parametreleri ve ağ tarafı: mod (server/client/udp), protokol,
+  bind/remote IP:port. Geri kalan her şey katlanmış bölümlerdedir — **Seri hat**,
+  **İstemciler ve erişim** (erişim kuralları), **Dışa bağlanma**, **UDP**, **TLS**,
+  **Bağlantılar**, **Veri işleme**, **Alarmlar**, **Trace ve konsol**, **MQTT yayınlama**,
+  **Modbus register okuma → MQTT** ve admin'ler için **Önyükleyici**; her birinde içinde ne
+  olduğunu söyleyen bir satır ve ayarlarından kaçının yeni bir eşlemeninkinden farklı
+  olduğunu gösteren, *2 değişiklik* gibi bir etiket vardır. Uygulanmayan bir bölüm (TCP
+  sunucu için UDP, raw bir eşleme için Modbus okuma) gösterilmez; tarayıcının geçersiz
+  bulduğu bir alan kendi bölümünü açar. 1100 px ya da daha geniş bir ekranda formun
+  yanındaki bir dizin her bölüme götürür, aynı sayılarla; 721 px'ten itibaren düğmeler
+  (**Eşleme oluştur** / **Uygula**, varsayılan olarak da kaydeden düğme, **İptal**)
+  pencerenin altında kalır.
+- **Başlat/Durdur/Yeniden başlat/Kopyala/Sil:** her satırda (Başlat ya da Durdur satırda,
+  diğerleri satırın **Diğer** menüsünde). Bağlı istemci varken
   Durdur ve Yeniden başlat önce sorar (istemcilerin bağlantısı kesilir; durdurulan eşleme
   durdurulmuş kalır); Sil, silme varsayılan olarak kaydedilince eşlemenin log ve trace
   dosyalarını da siler (bir eşlemenin her değişikliği o zamana kadar canlıdır:
@@ -24,19 +36,24 @@ Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak
   ya da Yeniden başlat nedenini tek bir bildirimde söyler (portunu başka bir program
   dinliyorsa ne yapılacağıyla, bir dinleyici yeniden denenirken de orada dinleyebilir
   olunca başlatılacağıyla).
-- **Düzenle:** eşleme değişmeden önce açılmış bir düzenleme formu (başka bir kullanıcı ya da
-  sekme, bir başlatma ya da durdurma, REST API) kaydedilmez: girdiğin değerler ve bir notla
-  geri gelir; yeniden kaydetmek o değişikliklerin yerine bunları yazar. Eşlemesi bu arada
-  silinmiş bir form yeni bir eşleme olarak geri gelir. **Uygula** eşlemeyi canlı değiştirir;
+- **Düzenle** (satırın **Diğer** menüsü): eşleme değişmeden önce açılmış bir düzenleme
+  formu (başka bir kullanıcı ya da sekme, bir başlatma ya da durdurma, REST API)
+  kaydedilmez: girdiğin değerler ve bir notla geri gelir; yeniden kaydetmek o
+  değişikliklerin yerine bunları yazar. Eşlemesi bu arada silinmiş bir form yeni bir eşleme
+  olarak geri gelir. **Uygula** eşlemeyi canlı değiştirir;
   **Uygula ve varsayılan olarak kaydet** onu bir sonraki başlatmanın çalıştıracağı varsayılan
   da yapar; eşlemenin canlı değişikliği varsa form varsayılandan farklarını ve
   **Varsayılana dön**'ü gösterir.
-- **Satırın düğmeleri** (3.8.0): her rol için **Konsol** ve **Geçmiş**; operator ve
-  admin'ler için **Başlat** / **Durdur** / **Yeniden başlat**, **Düzenle**, **Kopyala** ve
-  **Sil**. Eşlemenin günlüğü ve trace dosyaları **Geçmiş**'in sekmeleridir (3.8.0 öncesinde
+- **Satırın düğmeleri** (3.10.0): her rol için **Konsol** ve **Geçmiş**; operator ve
+  admin'ler için ayrıca **Başlat** ya da **Durdur** ve **Diğer**: **Yeniden başlat**,
+  **Önyükleyici** (önyükleyicisi olan bir eşlemede), **Düzenle**, **Kopyala**, **Varsayılan
+  olarak kaydet** ile **Varsayılana dön** (canlı değişikliği olan bir eşlemede) ve ayrı
+  duran **Sil**'i içeren bir menü. Klavyeden Enter, Boşluk ya da ↓ menüyü açar, ↑ ↓ Home End
+  menüde gezinir, Escape kapatır. 3.9'a kadar menüdeki öğeler satırın düğmeleriydi.
+  Eşlemenin günlüğü ve trace dosyaları **Geçmiş**'in sekmeleridir (3.8.0 öncesinde
   satırdaki **Log** ve **Trace** düğmeleriydi; **Konsol** da **İzle**'ydi). Önyükleyicisi
-  olan bir eşleme, operator ve admin'lere türünü, durumunu ve bir **Önyükleyici** düğmesini
-  de gösterir: bkz. [Önyükleyici ortamı](bootloader.md).
+  olan bir eşleme, operator ve admin'lere adının altında türünü ve durumunu da gösterir:
+  bkz. [Önyükleyici ortamı](bootloader.md).
 - **Konsol:** tarayıcıda canlı seri terminal (xterm.js); salt okunur olmayan ağ
   eşlemelerinde operator'ler cihaza yazabilir (Modbus gateway konsolu yalnızca hattı izler
   ve hex görünümünde açılır); konsoldaki **BREAK gönder** düğmesi, telnet istemcisinin

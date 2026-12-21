@@ -42,8 +42,8 @@ it is saved and refuse a key that is the admin UI's own; the form never shows th
 key password, and the REST API masks it for a viewer token.
 **Uploading the files in the browser** (admins): instead of copying files onto the host,
 *Upload a certificate and key from this computer…* under Settings → Admin TLS takes the
-admin UI's pair, sets it and serves it to new connections at once; in a mapping's form,
-*Upload TLS files from this computer…* takes a certificate with its key and / or the CA
+admin UI's pair, sets it and serves it to new connections at once; in a mapping's form
+(its **TLS** section), *Upload TLS files from this computer…* takes a certificate with its key and / or the CA
 file of the field it stands next to, and puts their paths into the form's fields (they
 apply when the form is applied). PEM files of at most 256 KB each (a CA file may be DER).
 Before anything is kept they are loaded as ser2netweb will load them: a key that is not the

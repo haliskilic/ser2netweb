@@ -15,7 +15,7 @@ Reading, comparing and writing a board's U-Boot environment through its serial c
 > simulator (hush and the simple parser, saveenv's answers per medium and version, Linux and
 > `fw_setenv`, custom profiles, busy boards, swapped adapters). **Not tested yet:** real
 > boards and vendor U-Boots (other media, other prompts and answers). **Automatic resets are
-> off:** a mapping's reset is *none* until an admin sets one (mapping → **Edit** →
+> off:** a mapping's reset is *none* until an admin sets one (mapping → **More** → **Edit** →
 > **Bootloader**). Please report what you see —
 > the job's transcript (*Jobs* on the board's bootloader pane; secrets are shown as
 > `******`), the board and its U-Boot version — as an
@@ -30,18 +30,19 @@ or the REST API. It builds on the [console sequences](console.md): every
 operation is a job that holds the port alone while it runs, is audited and keeps a
 transcript.
 
-**Where:** a mapping whose bootloader an admin set (3.8.0: mapping → **Edit** →
+**Where:** a mapping whose bootloader an admin set (3.8.0: mapping → **More** → **Edit** →
 **Bootloader**, below; a mapping set to *none* shows nothing of it anywhere) has, for
 operators and admins, a line under its name in the mappings table — its type (**U-Boot** or
 **other**) and its status: *same as default* or *differs from default* (its newest snapshot
 against its default environment, as *Compare with the default* tells), *not read yet* (no
 snapshot), *no default*, *problem* (its default environment can't be used: its profile is
 gone, can't be read or is for the other bootloader type), and *not
-stored* while a job left the board's RAM environment changed and unsaved — and a
-**Bootloader** button, which opens its console with the bootloader pane. Viewers see none of
-it. On the console, the **Bootloader…** button opens the same pane with **Read from the
-board**, **Compare with the default**, **Return to default environment**, **Apply a
-profile…**, **One variable…**, **Several boards…**, **Snapshots** and **Jobs**. On a console
+stored* while a job left the board's RAM environment changed and unsaved — and
+**Bootloader** in its row's **More** menu, which opens its console with the bootloader
+pane. Viewers see none of it. On the console, the **Bootloader…** button opens the same
+pane with **Read from the board**, **Compare with the default**, **Return to default
+environment**, **Apply a profile…**, **One variable…**, **Several boards…**, **Snapshots**
+and **Jobs**. On a console
 that can't type to the device — a read-only mapping, a Modbus gateway, a serial↔serial
 bridge — no job runs, and the pane shows what is stored: **Compare with the default**,
 **Snapshots** and **Jobs**.
@@ -66,7 +67,7 @@ profiles now.
 
 ![Settings → Bootloader profiles: the profiles and the reset queue](../screenshots/12-bootloader-profiles.png)
 
-**A mapping's bootloader** (3.8.0; mapping → **Edit** → **Bootloader**, admins only —
+**A mapping's bootloader** (3.8.0; mapping → **More** → **Edit** → **Bootloader**, admins only —
 operators don't see this part of the form; they can read the settings, without the secret
 fields, through the REST API). **Bootloader**: *none* (the default: no job
 runs on the mapping, and nothing of the bootloader is shown for it), **U-Boot**, or
@@ -136,7 +137,7 @@ backslash as `\\`: the latter needs the export format) or saved from a snapshot 
 (their braces are written `{{…}}`); a text or file applied as it is has no parameters. Its options say how it is written: the method, the RAM address
 for method A (default `${loadaddr}`; without one, `${kernel_addr_r}`, `${scriptaddr}`), the
 protected variables, saveenv and the check after a reset. **How the board is reached is the
-mapping's** (3.8.0, mapping → **Edit** → **Bootloader**, above; up to 3.7 a profile's):
+mapping's** (3.8.0, mapping → **More** → **Edit** → **Bootloader**, above; up to 3.7 a profile's):
 the prompt (learnt when empty), pauses per character and line, the echo
 check, the console's line limit (256) and word limit (16) for `setenv` lines, the reset
 (**none — the default: no job resets the board**; or, set by an admin, the board's reset
@@ -410,7 +411,7 @@ MAC address from `{mac}`).
 
 **A mapping's default environment:** an admin assigns a mapping a profile of its
 bootloader's type, that board's parameter values, the mode it returns to it with (merge, or
-exact), the RAM address and the expected `serial#` and `ethaddr` (mapping → **Edit** →
+exact), the RAM address and the expected `serial#` and `ethaddr` (mapping → **More** → **Edit** →
 **Bootloader**). **Return to default environment** applies it; operators may run it in the
 mode the admin chose. *Compare with the default* shows how the board's last snapshot
 differs from it, and the mappings table shows the outcome as the row's status.
@@ -458,7 +459,7 @@ without, whose bootloader was used before (snapshots, a mark, a power-on request
 bootloader job in the data folder), gets U-Boot with the built-in settings, as its reads
 had; every other mapping gets *none* and shows nothing of the bootloader. The start-up log
 names each mapping that got settings (and from which profile), the audit log has one
-`bootenv_board_migrated` record with the counts. Check them at mapping → **Edit** →
+`bootenv_board_migrated` record with the counts. Check them at mapping → **More** → **Edit** →
 **Bootloader**: a profile that several mappings shared gave each of them a copy. The
 profiles keep their old connection settings in `config.json`, unused. **Going back to
 3.7.2** keeps working, but loses what was set in 3.8.0: 3.7.2 runs from the profiles'

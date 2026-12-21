@@ -96,7 +96,7 @@ ls -l /run/lock/LCK..* /var/lock/LCK..* 2>/dev/null   # UUCP lock files (minicom
 cat /proc/locks                      # flock()s; the inode is in `stat -L -c %i /dev/ttyUSB0`
 ```
 
-What ser2netweb's own locking does (mapping form → *Keeping other programs off the port*):
+What ser2netweb's own locking does (mapping form → *Serial line* → *Keeping other programs off the port*):
 **Lock the port (flock)**, on by default, keeps out other ser2netweb mappings and programs
 that lock the same way (picocom, tio, miniterm), not minicom, `cat`, `stty`, scripts, a
 login prompt or ModemManager. **Keep other programs out while the port is open**

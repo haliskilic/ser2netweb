@@ -13,7 +13,7 @@ How the Modbus RTU↔TCP gateway, Modbus points, MQTT and Sparkplug B behave. Wh
   multiple masters, transaction serialization on the shared bus + transaction-id
   integrity, and a `0x0B` (gateway-timeout) exception when an RTU slave doesn't answer
   within the response timeout, which starts once the request has gone out on the line
-  (set in the mapping form's Options: 1 s by default, 0.01–60 s). A reply ends when it is
+  (set in the mapping form's *Data handling*: 1 s by default, 0.01–60 s). A reply ends when it is
   as long as its header says (after 50 ms of silence for function codes whose header
   doesn't size the reply: FC8, FC43, user-defined ones), so the latency of USB adapters
   and the Windows clock don't cut replies. A reply has to answer its

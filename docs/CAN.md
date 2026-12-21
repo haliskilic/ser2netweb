@@ -372,25 +372,29 @@ missing, lent out, bus-off, error passive, a stuck transmit path, settings that 
 from the wanted ones, locks, the diagnosis's worst finding, active alerts, a running
 simulation or job). **Connect from your PC** has the lines to copy for this bus and this
 server: the client's install line, the server and token variables, `dump`, `send`, the Kvaser
-and vcan bridges, Wireshark, python-can, and the recipes of the enabled services. Its tabs:
+and vcan bridges, Wireshark, python-can, and the recipes of the enabled services. Its tabs
+come in four groups (3.10.0): **Live** (what the bus carries now), **Record** (what was kept
+of it), **Sending** (what this node sends) and **Setup** (the bus itself); ← and → go
+through all of them, across the groups. Who sees a tab is in the table (a viewer has no
+**Sending** group):
 
-| Tab | Who | What |
-|---|---|---|
-| **Trace** | everybody | the frames live, newest at the bottom (the page keeps the newest 20 000): pause, clear, an identifier filter (`123, 7E0-7EF, 18DA00F1x, 100/700`), error frames and own frames on or off, the time as time of day, since the first frame, since the frame before or since the same identifier before; error frames in words; a click shows everything of a frame (and its signals). *Save what is shown* (candump, CSV) and *Download the bus's recent frames* (candump, Vector ASC, CSV, PEAK TRC, pcapng) |
-| **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when one that came steadily for 10 s or more is overdue (not the answers to a request, nor a short test run) |
-| **Signals** | everybody (sending: operators; databases: admins) | the bus's databases, the decoded values with units and small plots, sending a message by its signal values |
-| **Recording** | everybody (captures, deleting: operators; the continuous trace: admins) | the bus's files on the server (download, delete), the flight recorder's export of its recent frames, captures with their triggers, the continuous trace; see [Recording](#recording) |
-| **Transmit** | operators | one frame with its result in plain words (on a bus with cc-len8-dlc: with a DLC of 9 to 15); the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
-| **Replay** | operators | a recording or a log file of yours played into the bus: speed, loops, a window, identifier filter and remapping, step mode, pause |
-| **Simulation** | operators | the rest-bus simulation of a database's nodes |
-| **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
-| **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
-| **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; the result set on the running bus at once (*Apply while the bus runs*: admins, operators where the bus allows it) or put into the bus's settings, which starts it afresh (*Apply and start the bus afresh*: admins); the bit-rate scan |
-| **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
-| **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
-| **History** | everybody (the frames themselves: operators) | the bus's traffic history: its sessions and recorded frames, search, downloads; see [The History tab](user-guide/traffic-history.md#the-history-tab) |
-| **Log** | everybody | the bus's log (`logs/can/<bus id>.log`, 3.8.0): starts, stops and restarts, settings applied live or not, its services, signals and lending, errors; newest first, its last 1000 lines, refreshed every 5 s while the tab is shown |
-| **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
+| Group | Tab | Who | What |
+|---|---|---|---|
+| Live | **Trace** | everybody | the frames live, newest at the bottom (the page keeps the newest 20 000): pause, clear, an identifier filter (`123, 7E0-7EF, 18DA00F1x, 100/700`), error frames and own frames on or off, the time as time of day, since the first frame, since the frame before or since the same identifier before; error frames in words; a click shows everything of a frame (and its signals). *Save what is shown* (candump, CSV) and *Download the bus's recent frames* (candump, Vector ASC, CSV, PEAK TRC, pcapng) |
+| Live | **Identifiers** | everybody | one row per identifier: count, rate, period min/avg/max, last data with the bytes that changed lit up, last seen; *silent* when one that came steadily for 10 s or more is overdue (not the answers to a request, nor a short test run) |
+| Live | **Signals** | everybody (sending: operators; databases: admins) | the bus's databases, the decoded values with units and small plots (a crosshair reads a value off a plot: point at it, or focus the plot and use ← → Home End), sending a message by its signal values |
+| Record | **Recording** | everybody (captures, deleting: operators; the continuous trace: admins) | the bus's files on the server (download, delete), the flight recorder's export of its recent frames, captures with their triggers, the continuous trace; see [Recording](#recording) |
+| Record | **Replay** | operators | a recording or a log file of yours played into the bus: speed, loops, a window, identifier filter and remapping, step mode, pause |
+| Record | **History** | everybody (the frames themselves: operators) | the bus's traffic history: its sessions and recorded frames, search, downloads; see [The History tab](user-guide/traffic-history.md#the-history-tab) |
+| Record | **Log** | everybody | the bus's log (`logs/can/<bus id>.log`, 3.8.0): starts, stops and restarts, settings applied live or not, its services, signals and lending, errors; newest first, its last 1000 lines, refreshed every 5 s while the tab is shown |
+| Sending | **Transmit** | operators | one frame with its result in plain words (on a bus with cc-len8-dlc: with a DLC of 9 to 15); the periodic list; **Flush** (drops what waits, and the adapter's own queue: on Linux through the helper); **Restart after bus-off**; the transmit and settings locks |
+| Sending | **Simulation** | operators | the rest-bus simulation of a database's nodes |
+| Sending | **Tools** | operators | the driver test tools as jobs: progress, cancel, results (JSON, CSV) |
+| Setup | **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
+| Setup | **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; the result set on the running bus at once (*Apply while the bus runs*: admins, operators where the bus allows it) or put into the bus's settings, which starts it afresh (*Apply and start the bus afresh*: admins); the bit-rate scan |
+| Setup | **Diagnosis** | everybody | what is most likely wrong, worst first, with what to try; this computer's CAN health report |
+| Setup | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
+| Setup | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
 
 ![The Identifiers tab: count, rate, period and the last data of each identifier](screenshots/can-03-identifiers.png)
 
@@ -831,9 +835,11 @@ that.
   bus, up to 16 of 16 MB each (Signals tab, `PUT .../databases/{name}`). A file is parsed in a
   separate process with time and memory limits before it is kept. The bus's frames are then
   decoded live (values, units, value names, minimum and maximum, a short history for the
-  plots), a traced frame shows its signals, and operators send a message by its signal
-  values, with rolling counters and checksums (XOR, CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled
-  in from the bus's E2E rules.
+  plots, on which a crosshair shows the nearest value and how long before the latest it
+  came, *6.0 s before the latest*: under the pointer, or from the keyboard on a focused
+  plot with ← → Home End, Escape hiding it), a traced frame shows its signals, and
+  operators send a message by its signal values, with rolling counters and checksums (XOR,
+  CRC-8 SAE J1850, CRC-8 AUTOSAR, sum) filled in from the bus's E2E rules.
 - **Rest-bus simulation** (Simulation tab, `.../restbus`): plays chosen nodes of the
   databases: their messages at their cycle times, values changeable live, counters and
   checksums filled in; one job of the operator who starts it, held back above the bus's
@@ -841,8 +847,8 @@ that.
 - **Alerts** (the form's *Alerts*): bus-off, error passive, a silent bus, a missing
   identifier, a signal above, below, outside, inside, equal to or changing, the error frame
   rate; with delays, hysteresis and a cap per minute. They are logged and sent as the
-  notifications *CAN bus alert* and *CAN bus alert over* (Settings → Notifications; off until
-  ticked).
+  notifications *CAN bus alert raised* and *CAN bus alert over* (Settings → Notifications,
+  under *CAN buses*; off until ticked).
 - **MQTT and Sparkplug B** (the form's *MQTT*, needs paho-mqtt): the frames
   (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
   (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with

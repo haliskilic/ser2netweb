@@ -104,7 +104,7 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   IPv4 datagrams too: it comes up with `dual_stack` on, so it still does (the start-up log
   says so until the configuration is saved again), and so does one sent without
   `dual_stack` (a REST API script, an older cluster node).
-- **Find a device by its USB identity:** tick the box in the mapping form and the adapter
+- **Find a device by its USB identity:** tick the box in the mapping form (**Serial line**) and the adapter
   is bound by VID:PID (+ serial number), so re-plugging it as `ttyUSB1` or under another
   COM number still opens the right device. Identical adapters without a serial number of
   their own (CH340, most PL2303) and the channels of a multi-port chip (FT4232H) share one
@@ -265,9 +265,17 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
 
 ## Web UI
 
-- **Dozens of mappings:** add/edit/delete/start/stop from one screen, with live status;
-  search, state filter, sorting and start/stop/restart of the selected mappings (*Select
-  all shown*; a bulk action acts on the ticked rows the filter shows and asks first). The
+- **Dozens of mappings:** add/edit/delete/start/stop from one screen, with live status.
+  A summary above the list (3.10.0) counts the mappings running, stopped and with a
+  problem, those with an alert (a no-data alarm, Modbus units not answering, no MQTT
+  connection, safe values written) and the connected clients: a click on a count shows
+  only those mappings, a second click all of them; with CAN buses, their count (running /
+  all, and their alerts raised) leads to the CAN page. Search, state filter (*Running*,
+  *Stopped*, *Problems*, *With clients*, *With alerts*), sorting and start/stop/restart of
+  the selected mappings (*Select all shown*; a bulk action acts on the ticked rows the
+  filter shows and asks first). A serial port or an address longer than its column is cut
+  at its start, so that the end that tells them apart stays (`…-if00-port0`), and shows in
+  full when pointed at. The
   search ignores letter case and accents, Turkish İ/ı included (`istanbul` finds
   *İSTANBUL DEPO*, `corlu` *Çorlu*), and names sort with numbers as numbers (*Hat 2*
   before *Hat 10*; detected ports COM2 before COM10). The
@@ -320,8 +328,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   e-mail (SMTP). On by default: a device is lost or comes back, a mapping fails to start, a
   connect-out mapping loses or regains its remote server. Ticked in Settings when wanted:
   clients come and go, a sign-in fails, the data disk is almost full (below the free space
-  at which traces pause; all.log warns in any case), **no data from a device** (a mapping's *No-data alarm* in its
-  options: the port is open but the device has sent nothing for that many seconds, or, for
+  at which traces pause; all.log warns in any case), **no data from a device** (a mapping's *No-data alarm*, in its
+  form's *Alarms*: the port is open but the device has sent nothing for that many seconds, or, for
   a device that speaks only when asked, what was sent to it got no answer; also shown on
   the dashboard, in the mapping's log and in `/metrics`, with the time of the device's last
   byte, `ser2net_mapping_last_rx_timestamp_seconds`) and data from it again, a **cluster
@@ -344,6 +352,11 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   rules: a text, regular expression or hex bytes in what the device sends or is sent, with
   a short excerpt) and a **content rule switched off** (its regular expression took too
   long; see [Content alerts](content-alerts.md)).
+  Settings → *Notifications* lists the events in eight areas — *Serial lines*, *Network and
+  clients*, *LAN cluster*, *Updates*, *Traffic history and archive*, *CAN buses*,
+  *Bootloader and power* and *System* — each with an **All** box that ticks or clears its
+  events; under an event a short line explains it, and says what personal data it sends
+  where it sends any.
   Repeats are suppressed, and a test message can be sent. The same events are logged in all.log whether or not they are
   sent.
   With a public URL (Settings → Reverse proxy) each message ends with it, and the JSON
@@ -387,7 +400,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   is saved as default (`/live-changes`, `.../save-default`, `.../revert`).
 - **LAN cluster (fleet management):** nodes on the same network **auto-discover** each
   other (signed UDP broadcast — no mDNS) and one node shows **every node's mappings in a
-  single table**, each row tagged with its host (name + IP) and each node's **health**
+  single table** (the dashboard's **LAN cluster** panel: it folds away, each browser
+  remembers whether it is folded, and a folded panel is not refreshed), each row tagged
+  with its host (name + IP) and each node's **health**
   (uptime · version · running/total). Operators can **remotely start/stop/restart and edit**
   a peer's mappings from that view. For routed/L3 networks broadcast can't reach, add
   **manual peers** (host:port). Trust = the **same shared key** on every node (any

@@ -328,7 +328,7 @@ yalnızca önizlemeyle alınır.
 **Dışa aktarma** eşlemeleri UTF-8 bir JSON dosyası olarak verir (Türkçe adlar ve topic'ler
 kaçışsız, `config.json` gibi); içe aktarma onu (ve eski sürümlerin kaçışlı dosyalarını) okur.
 **Önyükleyiciler eşlemeleriyle birlikte taşınır** (3.9.0): dışa aktarma, dışa aktarılan her
-eşlemenin önyükleyici ayarlarını (eşleme → **Düzenle** → **Önyükleyici**) ve varsayılan
+eşlemenin önyükleyici ayarlarını (eşleme → **Diğer** → **Düzenle** → **Önyükleyici**) ve varsayılan
 ortamını, bunların adını verdiği profillerle birlikte de içerir; bunlar `config.json`'dakiyle
 aynı biçimde bir `bootenv` anahtarındadır (`boards`, `mappings`, `profiles`; bir profil
 yalnızca bir uygulamanın yazdıklarıyla: değişkenleri, parametreleri, yazma yöntemi, RAM
