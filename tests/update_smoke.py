@@ -857,7 +857,7 @@ def installs() -> None:
             fail(f"the journal does not say {step!r} with the version and the request:\n{log}")
     say(f"   {S.next_version} is installed and runs; {S.a_version} is {BIN}.previous")
 
-    # back by hand, as docs/GUIDE.md says
+    # back by hand, as docs/user-guide/updates.md says
     run("install", "-m", "0755", BIN + ".previous", BIN)
     run("systemctl", "restart", SERVICE)
     run("systemctl", "try-restart", HELPER)

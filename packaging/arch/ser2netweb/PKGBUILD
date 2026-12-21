@@ -39,7 +39,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         'ser2netweb.sysusers'
         'ser2netweb.tmpfiles')
 sha256sums=('49ae376f053ea19f62b642ada210f1eead823eafc1faa1a366c0a66ec3453144'
-            '4c11e2682ae9aedfe68239dec81a64da03d8a5df7907fac78449d9a8db2b3b0e'
+            'a961be8b66931ce6bc0299815f07550744a26b3aa9909b8ee5c3060174346b9f'
             'ce8f251e7a9eaa83b45f3385087507969c348a5588355e3f537b31a133b61585'
             '2efcad1f7d0286c4555d9538f6f88d261e48ab1dd0308c3a63007084ac2cbefd')
 # the tests that start no server and open no network socket (each a script)
@@ -112,7 +112,11 @@ package() {
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
     LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md README.tr.md CHANGELOG.md \
-    docs/GUIDE.md docs/tr/REHBER.md
+    docs/GUIDE.md
+  # the guide and the use cases laid out as in docs/, so that their links work
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/user-guide" docs/user-guide/*.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/kilavuz" docs/tr/kilavuz/*.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/use-cases" docs/use-cases/*.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/tr" docs/tr/REHBER.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/tr/kilavuz" docs/tr/kilavuz/*.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/tr/use-cases" docs/tr/use-cases/*.md
 }
