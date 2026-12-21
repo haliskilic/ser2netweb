@@ -9,7 +9,7 @@ Starts TWO ser2netweb nodes that share a cluster key, so the dashboard's LAN clu
 shows a real multi-host view, with demo mappings and accounts only (no real names,
 addresses or devices: one mapping reads a socat PTY fed with made-up NMEA sentences, the
 others are stopped). For each language (the English images in --out, the Turkish ones in
---out/tr for README.md and docs/tr/REHBER.md) it captures the sign-in page, the dashboard,
+--out/tr for README.tr.md and docs/tr/REHBER.md) it captures the sign-in page, the dashboard,
 the LAN cluster panel, a new mapping's form, the console in its hex view, Settings →
 Notifications and the Fleet updates page — at 1280 px and device scale 1, panels as single elements, so they can be
 read at README size and keep the repository small. --pages history takes the traffic

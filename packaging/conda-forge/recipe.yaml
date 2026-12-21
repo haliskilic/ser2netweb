@@ -91,7 +91,7 @@ about:
     - packaging/assets/licenses/npm/htmx.org.txt
     - packaging/assets/licenses/npm/xterm-addon-fit.txt
     - packaging/assets/licenses/npm/xterm.txt
-  documentation: https://github.com/haliskilic/ser2netweb/blob/main/README.en.md
+  documentation: https://haliskilic.github.io/ser2netweb/docs/
   repository: https://github.com/haliskilic/ser2netweb
 
 extra:

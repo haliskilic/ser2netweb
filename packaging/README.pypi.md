@@ -2,9 +2,12 @@
 
 Serial-to-network bridge with a web UI: share local serial ports (RS-232 / RS-485, USB
 adapters) over the network as raw TCP, telnet, RFC 2217 or UDP, run a Modbus RTU/TCP
-gateway, publish serial data and Modbus points to MQTT and Sparkplug B, all set up and
-watched in a browser, with accounts, roles, an audit log, TLS and LDAP / OpenID Connect
-sign-in.
+gateway, publish serial data and Modbus points to MQTT and Sparkplug B, share USB-CAN
+adapters as network CAN buses, all set up and watched in a browser, with accounts, roles,
+an audit log, TLS and LDAP / OpenID Connect sign-in.
+
+**Website, install for every platform and documentation:
+[haliskilic.github.io/ser2netweb](https://haliskilic.github.io/ser2netweb/)**
 
 ser2netweb (named ser2net up to 2.9.x) is an independent Python project. It is not
 related to or derived from Corey Minyard's ser2net daemon
@@ -45,14 +48,14 @@ and `--install-service`. Docker: `ghcr.io/haliskilic/ser2netweb`.
 
 ## Links
 
-- Documentation: [README](https://github.com/haliskilic/ser2netweb/blob/main/README.en.md)
-  (English), [README.md](https://github.com/haliskilic/ser2netweb/blob/main/README.md) (Türkçe);
-  the full guide: [docs/GUIDE.md](https://github.com/haliskilic/ser2netweb/blob/main/docs/GUIDE.md)
-  (English), [docs/tr/REHBER.md](https://github.com/haliskilic/ser2netweb/blob/main/docs/tr/REHBER.md)
-  (Türkçe)
+- Website: [haliskilic.github.io/ser2netweb](https://haliskilic.github.io/ser2netweb/)
+  (English), [Türkçe](https://haliskilic.github.io/ser2netweb/tr/)
+- Documentation: [English](https://haliskilic.github.io/ser2netweb/docs/),
+  [Türkçe](https://haliskilic.github.io/ser2netweb/docs/tr/)
 - Changes: [CHANGELOG.md](https://github.com/haliskilic/ser2netweb/blob/main/CHANGELOG.md)
 - Releases (executables, packages, image):
   [github.com/haliskilic/ser2netweb/releases](https://github.com/haliskilic/ser2netweb/releases)
+- Source code: [github.com/haliskilic/ser2netweb](https://github.com/haliskilic/ser2netweb)
 - Security: [SECURITY.md](https://github.com/haliskilic/ser2netweb/blob/main/SECURITY.md)
 
 Licence: GNU AGPL-3.0-only, or a commercial licence

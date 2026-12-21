@@ -25,8 +25,9 @@ license = "AGPL-3.0-only"
 license-files = ["LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
                  "packaging/assets/licenses/npm/*.txt"]
 authors = [{ name = "Halis KILIÇ", email = "mail@haliskilic.com.tr" }]
-keywords = ["serial", "rs232", "rs485", "rfc2217", "telnet", "serial-over-ip", "modbus",
-            "mqtt", "sparkplug", "iot"]
+keywords = ["serial", "serial-port", "rs232", "rs485", "usb-serial", "rfc2217", "telnet",
+            "serial-over-ip", "serial-to-ethernet", "ser2net", "modbus", "modbus-gateway",
+            "mqtt", "sparkplug", "can-bus", "socketcan", "web-ui", "iot"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Web Environment",
@@ -108,8 +109,8 @@ all = ["ser2netweb[mqtt,ldap,oidc,tls,can,dbc,sftp,smb]"]
 ser2netweb = "ser2netweb.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/haliskilic/ser2netweb"
-Documentation = "https://github.com/haliskilic/ser2netweb/blob/main/README.en.md"
+Homepage = "https://haliskilic.github.io/ser2netweb/"
+Documentation = "https://haliskilic.github.io/ser2netweb/docs/"
 Changelog = "https://github.com/haliskilic/ser2netweb/blob/main/CHANGELOG.md"
 Issues = "https://github.com/haliskilic/ser2netweb/issues"
 Source = "https://github.com/haliskilic/ser2netweb"
