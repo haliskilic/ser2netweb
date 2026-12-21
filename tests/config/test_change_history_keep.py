@@ -786,9 +786,11 @@ def test_pages() -> None:
             assert st == 303 and a.state.store.kept()[names[1]]["by"] == "bob"
             run(a, bob(False))
             for name in a.state.store.backup_names():
+                # (read, closed, then deleted: Windows refuses to delete an open file)
                 with open(os.path.join(a.state.store.backup_dir, name), encoding="utf-8") as fh:
-                    if '"bob"' in fh.read():
-                        a.state.store.delete_backup(name)
+                    holds = '"bob"' in fh.read()
+                if holds:
+                    a.state.store.delete_backup(name)
             st, page, _h = admin.call("GET", "/settings")
             assert '<option value="bob">bob</option>' in page, "offered: kept.json names it"
             st, _out, _h = admin.call("POST", "/settings/backups/remove-account", fields={
