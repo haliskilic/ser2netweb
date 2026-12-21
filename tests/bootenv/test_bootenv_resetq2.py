@@ -68,7 +68,10 @@ class Banner:
 
 def test_rereview():
     names = ["n6", "n1", "n2", "n3", "n3b", "c5", "n8", "a9", "b9"]
-    sims = {n: UBootSim(env={"bootdelay": "1", "loadaddr": "0x40200000", "serial#": n.upper()},
+    # (the PDU switches before it answers, and a job stops the autoboot once it has the
+    # power-on answer: a countdown of bootdelay x 0.16 s at this tick, 1.3 s, outlasts an
+    # answer heard late on a loaded runner — 1 gave 0.16 s, missed in CI after 0.3 s)
+    sims = {n: UBootSim(env={"bootdelay": "8", "loadaddr": "0x40200000", "serial#": n.upper()},
                         tick=0.02) for n in names}
     with Rig(sims) as r:
         bootenv = r.state.bootenv
