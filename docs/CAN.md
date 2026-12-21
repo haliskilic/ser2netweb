@@ -238,7 +238,7 @@ one. The holder is a person: the account of a browser or of a personal access to
 share a lock), or `api-token:NAME` for an admin-issued token.
 
 **Live and default.** A bus's changes apply at once and are **live**, as a mapping's
-([Live and default settings](GUIDE.md#live-and-default-settings)): the form (**Apply**),
+([Live and default settings](guide/live-settings.md)): the form (**Apply**),
 start and stop, the periodic list, its databases, and the bit timing and modes set on the
 running bus (the **Settings** tab, the *Bit timing* tab's *Apply while the bus runs*,
 `ser2netweb-can set`, `PUT .../settings`, the stream's `settings`), which no longer last
@@ -357,7 +357,7 @@ second and load, error state with the counters, and clients; Start / Stop / Rest
 default* and *Back to default* for admins, and a banner counts the buses' live changes. A
 bus's page links its **Change history**: the configuration's versions that changed it, the
 differences, and *Restore as it was* (admins; a live change, without its MQTT passwords:
-[guide](GUIDE.md#change-history)). `/can/bittiming` is the bit-timing calculator,
+[guide](guide/change-history.md)). `/can/bittiming` is the bit-timing calculator,
 `/can/timeline` the serial + CAN timeline (operators). An operator blinks an adapter's LED
 with **Blink its LED** on its bus's page when the adapter can (`POST
 /api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN
@@ -388,7 +388,7 @@ and vcan bridges, Wireshark, python-can, and the recipes of the enabled services
 | **Bit timing** | everybody | the calculator, with the adapter's own limits when it reports them; the result set on the running bus at once (*Apply while the bus runs*: admins, operators where the bus allows it) or put into the bus's settings, which starts it afresh (*Apply and start the bus afresh*: admins); the bit-rate scan |
 | **Settings** | admins (operators when allowed) | bit rate, FD and data rate, sample points, restart time, listen only / take part, one shot, the modes for driver tests and TDC (greyed out where the adapter lacks them), live: a live change of the bus, without starting it afresh; kept with *Save as default* (admins) |
 | **Clients** | everybody | who is connected: pages, stream clients, service clients, jobs, with what they received, lost, sent and had refused; each service's state and address |
-| **History** | everybody (the frames themselves: operators) | the bus's traffic history: its sessions and recorded frames, search, downloads; see [The History tab](GUIDE.md#the-history-tab) |
+| **History** | everybody (the frames themselves: operators) | the bus's traffic history: its sessions and recorded frames, search, downloads; see [The History tab](guide/traffic-history.md#the-history-tab) |
 | **Log** | everybody | the bus's log (`logs/can/<bus id>.log`, 3.8.0): starts, stops and restarts, settings applied live or not, its services, signals and lending, errors; newest first, its last 1000 lines, refreshed every 5 s while the tab is shown |
 | **Lending** | when the bus may be lent | take, extend and give back the lease, the attach commands |
 

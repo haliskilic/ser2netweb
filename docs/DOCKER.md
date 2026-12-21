@@ -159,7 +159,7 @@ container with this command finds its data.)
   seconds, and in at most 25 s even when a device, an MQTT broker or a client stops
   answering: an admin UI response under way gets 5 s, the mappings stop side by side in at
   most 15 s, and output a serial device has not taken 2 s after its port closes is dropped.
-  Two waits of the [bootloader environment](GUIDE.md#bootloader-environment) come on top:
+  Two waits of the [bootloader environment](guide/bootloader.md) come on top:
   a job waiting for saveenv's answer gets it first (up to 30 s: closing the port mid-write
   could leave a board with a damaged environment), and the power-on requests of two-step
   webhook resets still unanswered are waited for at the very end (up to 2 minutes, per PDU
@@ -205,7 +205,7 @@ container with this command finds its data.)
   commands that use the old names keep working; when both are set, the `SER2NETWEB_…` one
   wins. The image's own defaults (`SER2NET_BIND_IP=0.0.0.0`, `SER2NET_PORT=8080`) keep the
   old names on purpose: either name of yours replaces them. All of them:
-  [the guide, Environment variables](GUIDE.md#environment-variables).
+  [the guide, Environment variables](guide/command-line.md#environment-variables).
 
 ## Behind a reverse proxy
 
@@ -238,7 +238,7 @@ The browser keeps their sign-ins apart (on another port than 8080 the cookies' n
 a tag of the port). Don't copy a volume to make another instance: start it empty and import
 the mappings (Settings → Mappings export / import); a copy has the same cluster identity
 and session key. The guide's
-[*Several instances on one machine*](GUIDE.md#several-instances-on-one-machine) has the
+[*Several instances on one machine*](guide/service.md#several-instances-on-one-machine) has the
 whole checklist.
 
 ## Serial devices
@@ -309,7 +309,7 @@ helper and is not available from a container. Everything else about CAN buses:
   driver (`--log-driver local`: compressed, capped at 100 MB by default), or set either for
   every container in `/etc/docker/daemon.json`. How long ser2netweb keeps its own logs, audit
   log and backups is set under Settings → *Retention* (off by default; see *Retention* in
-  the guide's [*Configuration & state files*](GUIDE.md#configuration--state-files)); the
+  the guide's [*Configuration & state files*](guide/configuration.md)); the
   container's output is kept by Docker's settings alone. The lines name
   clients and the web UI's users by IP address and user name (see
   [PRIVACY.md](PRIVACY.md)); `-e SER2NETWEB_LOG_STDOUT=off` keeps them in `/data/all.log`
@@ -317,7 +317,7 @@ helper and is not available from a container. Everything else about CAN buses:
   Settings → Audit log → *Web UI requests in all.log* can leave out page views or every
   request line.
 - **Clock.** A container has no clock of its own: it uses the host's. Keep the host's
-  clock synchronised (NTP; the guide's [*Time synchronisation*](GUIDE.md#time-synchronisation)):
+  clock synchronised (NTP; the guide's [*Time synchronisation*](guide/service.md#time-synchronisation)):
   ser2netweb never sets it, and a
   wrong clock puts wrong times in logs and backups and makes sign-ins and certificate
   checks fail. The start-up log warns when the clock reads earlier than the newest
@@ -354,7 +354,7 @@ helper and is not available from a container. Everything else about CAN buses:
   plain text (the LDAP, OIDC, SMTP and MQTT passwords, MQTT client and TLS key passwords,
   the webhook URL,
   the cluster key, the session key and two-factor sign-in keys; see the guide's
-  [*Configuration & state files*](GUIDE.md#configuration--state-files)), so keep a copy of
+  [*Configuration & state files*](guide/configuration.md)), so keep a copy of
   `/data` like a password vault. `/data` must be writable: mount the whole
   directory, not `config.json` on its own (it is replaced atomically, which a single-file
   mount doesn't allow). A start rewrites `config.json` only when something changed (the
