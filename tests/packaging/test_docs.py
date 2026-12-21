@@ -4,7 +4,9 @@
     guides' command-line page (docs/guide/command-line.md, docs/tr/rehber/command-line.md);
   * every guide in docs/ and docs/maintainers/ (plus docs/tr/REHBER.md, the start pages of
     the guide and the use cases in both languages) is linked from the documentation index
-    (docs/README.md), and both READMEs link the index and the guide; the user guide's pages
+    (docs/README.md), and both READMEs (README.md in English, README.tr.md in Turkish) link
+    the index, their guide and each other; README.en.md, the English README up to 3.9.0
+    (PyPI and older links point to it), leads to README.md; the user guide's pages
     (docs/guide/) and the use cases (docs/use-cases/) have Turkish twins of the same names
     (docs/tr/rehber/, docs/tr/use-cases/), each linked from its start page;
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
@@ -25,7 +27,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._server import ROOT
 
-READMES = ("README.md", "README.en.md")
+READMES = ("README.md", "README.tr.md", "README.en.md")
 DOCS = sorted(
     os.path.relpath(p, ROOT).replace(os.sep, "/")
     for pattern in (("docs", "*.md"), ("docs", "maintainers", "*.md"))
@@ -95,11 +97,16 @@ def test_guides_linked():
     indexed += [p for p in PAGES if "use-cases/" in p]
     missing = [d for d in indexed if f"]({d.removeprefix('docs/')}" not in index]
     assert not missing, f"docs/README.md links no {missing}"
-    for readme, guides in (("README.md", ("docs/tr/REHBER.md", "docs/tr/rehber/")),
-                           ("README.en.md", ("docs/GUIDE.md", "docs/guide/"))):
+    for readme, guides, other in (
+            ("README.md", ("docs/GUIDE.md", "docs/guide/"), "README.tr.md"),
+            ("README.tr.md", ("docs/tr/REHBER.md", "docs/tr/rehber/"), "README.md")):
         text = read(readme)
         assert "](docs/README.md" in text, f"{readme} doesn't link docs/README.md"
-        assert any(f"]({g}" in text for g in guides), f"{readme} doesn't link {guides[0]}"
+        assert any(f"]({g}" in text for g in guides), f"{readme} doesn't link {guides[-1]}"
+        assert f"]({other})" in text.split("\n", 1)[0], f"{readme}: no link to {other} on top"
+        assert "](https://haliskilic.github.io/ser2netweb/" in text, f"{readme}: no link to the site"
+    stub = read("README.en.md")
+    assert "](README.md)" in stub and len(stub.splitlines()) <= 5, "README.en.md: a stub to README.md"
     # the topic pages: a Turkish twin each, every page on its start page
     for en, tr in TOPICS.items():
         names = {folder: sorted(os.path.basename(p) for p in PAGES if os.path.dirname(p) == folder)

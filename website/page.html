@@ -1,19 +1,21 @@
 <!doctype html>
 <!-- The landing page of ser2netweb, https://haliskilic.github.io/ser2netweb/. A template:
      tools/build_site.py fills the double-brace placeholders from website/text.json (English,
-     Turkish) and the release's version. It loads nothing from another site (the
-     Content-Security-Policy below allows this site's files only), sets no cookies and has
-     no analytics. -->
+     Turkish), website/site.json (verification tokens) and the release's version. It loads
+     nothing from another site (the Content-Security-Policy below allows this site's files
+     only; connect-src 'self' lets audits such as Lighthouse read the host's robots.txt, the
+     page's own scripts fetch nothing), sets no cookies and has no analytics. -->
 <html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>{{title}}</title>
 <meta name="description" content="{{description}}">
+<meta name="robots" content="max-image-preview:large">
 <meta name="color-scheme" content="light dark">
-<link rel="canonical" href="{{url}}">
+{{verification}}<link rel="canonical" href="{{url}}">
 <link rel="alternate" hreflang="en" href="{{url_en}}">
 <link rel="alternate" hreflang="tr" href="{{url_tr}}">
 <link rel="alternate" hreflang="x-default" href="{{url_en}}">
@@ -25,6 +27,7 @@
 <meta property="og:image" content="{{social}}">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{{social_alt}}">
 <meta property="og:locale" content="{{locale}}">
 <meta property="og:locale:alternate" content="{{locale_other}}">
 <meta name="twitter:card" content="summary_large_image">
@@ -44,13 +47,14 @@
 <a class="skip" href="#main">{{skip}}</a>
 <header class="top">
   <div class="wrap bar">
-    <a class="brand" href="{{home}}"><img src="{{up}}assets/icon.png" alt="" width="32" height="32"><span>ser2netweb</span></a>
-    <nav aria-label="ser2netweb">
-      <a href="#features">{{nav_features}}</a>
-      <a href="#screenshots">{{nav_screenshots}}</a>
+    <a class="brand" href="{{home}}"><img src="{{up}}assets/icon.png" alt="" width="28" height="28"><span>ser2netweb</span></a>
+    <nav aria-label="{{nav_label}}">
       <a href="#install">{{nav_install}}</a>
+      <a href="#use-cases">{{nav_use_cases}}</a>
+      <a href="#compare">{{nav_compare}}</a>
+      <a href="#faq">{{nav_faq}}</a>
       <a href="{{docs}}">{{nav_docs}}</a>
-      <a href="{{github}}">{{nav_github}}</a>
+      <a href="{{github}}">GitHub</a>
       <a href="{{other_href}}" hreflang="{{other_lang}}" lang="{{other_lang}}">{{other_language}}</a>
       <button type="button" class="theme" id="theme" aria-label="{{theme_button}}" aria-pressed="false" title="{{theme_auto}}" data-auto="{{theme_auto}}" data-light="{{theme_light}}" data-dark="{{theme_dark}}"><span aria-hidden="true"></span></button>
     </nav>
@@ -59,57 +63,83 @@
 
 <main id="main">
   <section class="hero">
-    <div class="wrap">
-      <h1>{{headline}}</h1>
-      <p class="lead">{{lead}}</p>
-      <p class="actions">
-        <a class="button primary" href="#install">{{cta_install}}</a>
-        <a class="button" href="{{docs}}">{{cta_docs}}</a>
-        <a class="button" href="{{github}}">{{cta_github}}</a>
-      </p>
-      <p class="release">{{latest}}: <strong>{{version}}</strong> · <a href="{{release_url}}">{{release_notes}}</a></p>
-      <figure class="shot">
-        <img src="{{screenshot}}" width="{{screenshot_w}}" height="{{screenshot_h}}" alt="{{screenshot_alt}}">
-      </figure>
-      <p class="note">{{independent}}</p>
+    <div class="wrap hero-grid">
+      <div class="hero-text">
+        <h1>{{headline}}</h1>
+        <p class="lead">{{lead}}</p>
+        <p class="who">{{who}}</p>
+        <p class="actions">
+          <a class="button primary" href="#install">{{cta_install}}</a>
+          <a class="button" href="{{docs}}">{{cta_docs}}</a>
+          <a class="button" href="{{github}}">{{cta_github}}</a>
+        </p>
+        <p class="release">{{latest}} <strong>{{version}}</strong> · <a href="{{release_url}}">{{release_notes}}</a></p>
+      </div>
+      {{path}}
     </div>
   </section>
 
-  <section id="features" class="wrap">
-    <h2>{{features_title}}</h2>
+  <section id="install" class="wrap section" aria-labelledby="install-title">
+    <h2 id="install-title">{{install_title}}</h2>
+    <p class="intro">{{install_intro}}</p>
+    {{install_tabs}}
+    <p class="small">{{install_all}} <a href="{{install_all_href}}">{{install_all_link}}</a></p>
+  </section>
+
+  <section id="first-run" class="wrap section" aria-labelledby="first-run-title">
+    <h2 id="first-run-title">{{first_run_title}}</h2>
+    <div class="first-run">
+      {{first_run}}
+      <figure class="shot">
+        <a href="{{screenshot}}"><img src="{{screenshot}}" width="{{screenshot_w}}" height="{{screenshot_h}}" loading="lazy" decoding="async" alt="{{screenshot_alt}}"></a>
+        <figcaption>{{screenshot_caption}}</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section id="use-cases" class="wrap section" aria-labelledby="use-cases-title">
+    <h2 id="use-cases-title">{{use_cases_title}}</h2>
+    {{use_cases}}
+  </section>
+
+  <section id="features" class="wrap section" aria-labelledby="features-title">
+    <h2 id="features-title">{{features_title}}</h2>
     {{features}}
   </section>
 
-  <section id="architecture" class="wrap">
-    <h2>{{arch_title}}</h2>
-    <p class="muted">{{arch_intro}}</p>
-    {{architecture}}
-  </section>
-
-  <section id="screenshots" class="wrap">
-    <h2>{{screenshots_title}}</h2>
-    <p class="muted">{{screenshots_intro}}</p>
+  <section id="screenshots" class="wrap section" aria-labelledby="screenshots-title">
+    <h2 id="screenshots-title">{{screenshots_title}}</h2>
+    <p class="intro">{{screenshots_intro}}</p>
     {{screenshots}}
   </section>
 
-  <section id="install" class="wrap">
-    <h2>{{install_title}}</h2>
-    <p>{{install_intro}} <a href="{{install_intro_href}}">{{install_intro_link}}</a>.</p>
-    {{install_tabs}}
-    <h3>{{start_title}}</h3>
-    <p>{{start_text}} <a href="{{start_href}}">{{start_link}}</a></p>
+  <section id="compare" class="wrap section" aria-labelledby="compare-title">
+    <h2 id="compare-title">{{compare_title}}</h2>
+    <p class="intro">{{compare_intro}}</p>
+    {{compare}}
+    <p class="small">{{compare_note}}</p>
   </section>
 
-  <section id="license" class="wrap">
-    <h2>{{license_title}}</h2>
+  <section id="limits" class="wrap section" aria-labelledby="limits-title">
+    <h2 id="limits-title">{{limits_title}}</h2>
+    {{limits}}
+  </section>
+
+  <section id="faq" class="wrap section" aria-labelledby="faq-title">
+    <h2 id="faq-title">{{faq_title}}</h2>
+    {{faq}}
+  </section>
+
+  <section id="license" class="wrap section" aria-labelledby="license-title">
+    <h2 id="license-title">{{license_title}}</h2>
     <p>{{license_text}}</p>
-    <p class="more"><a href="{{license_href}}">{{license_link}}</a> · <a href="{{commercial_href}}">{{commercial_link}}</a> · <a href="https://github.com/sponsors/haliskilic">{{sponsor_link}}</a></p>
+    <p><a href="{{license_href}}">{{license_link}}</a> · <a href="{{commercial_href}}">{{commercial_link}}</a> · <a href="https://github.com/sponsors/haliskilic">{{sponsor_link}}</a></p>
   </section>
 </main>
 
 <footer class="bottom">
   <div class="wrap">
-    <p><a href="{{docs}}">{{nav_docs}}</a> · <a href="{{release_url}}">{{latest}} {{version}}</a> · <a href="{{up}}packages/">{{footer_packages}}</a> · <a href="{{github}}">GitHub</a> · <a href="{{privacy_href}}">{{footer_privacy_doc}}</a></p>
+    <p><a href="{{docs}}">{{nav_docs}}</a> · <a href="{{release_url}}">{{latest}} {{version}}</a> · <a href="{{up}}packages/">{{footer_packages}}</a> · <a href="{{github}}">GitHub</a> · <a href="{{privacy_href}}">{{footer_privacy_doc}}</a> · <a href="{{up}}llms.txt">llms.txt</a></p>
     <p class="muted">{{footer_privacy}}</p>
     <p class="muted">© 2026 Halis KILIÇ</p>
   </div>

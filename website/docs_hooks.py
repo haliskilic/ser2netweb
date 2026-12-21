@@ -1,7 +1,7 @@
 """MkDocs hooks of the documentation site (mkdocs.yml, built by tools/build/build_site.py).
 
 The guides in docs/ are written for GitHub, where a link may point anywhere in the
-repository (../packaging/..., ../README.en.md, ../../SECURITY.md). On the site such a link
+repository (../packaging/..., ../README.md, ../../SECURITY.md). On the site such a link
 goes to the file on GitHub; links between the guides stay on the site, where MkDocs checks
 them and their anchors (strict: a broken one fails the build). The two start pages,
 /docs/ and /docs/tr/, are made here from the list below rather than kept as files, and the

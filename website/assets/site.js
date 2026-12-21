@@ -1,5 +1,5 @@
-// The landing page's theme button, install tabs (#install-<channel> in the address opens one)
-// and copy buttons. No requests, no cookies.
+// The landing page's theme button, install tabs (#install-<system> in the address opens one),
+// copy buttons and screenshot preview. No requests, no cookies.
 (function () {
   "use strict";
   var root = document.documentElement;
@@ -29,6 +29,15 @@
     show();
   }
 
+  // The install tabs, one per system: #install-<id> in the address opens one (also the
+  // channel ids of the earlier page), else the visitor's system when it says which.
+  var older = { winget: "windows", scoop: "windows", choco: "windows", apt: "debian",
+    dnf: "fedora", brew: "macos", pip: "python", binary: "linux", aur: "linux", snap: "linux" };
+  function guess() {
+    var p = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+    return /win/i.test(p) ? "windows" : /mac/i.test(p) ? "macos" :
+      /linux/i.test(p) && !/android/i.test(navigator.userAgent) ? "debian" : null;
+  }
   document.querySelectorAll("[data-tabs]").forEach(function (box) {
     var tabs = Array.prototype.slice.call(box.querySelectorAll('[role="tab"]'));
     function select(tab, focus) {
@@ -54,8 +63,11 @@
       });
     });
     var wanted = /^#install-([a-z]+)$/.exec(location.hash);
-    var first = wanted && document.getElementById("tab-" + wanted[1]);
-    select(first || tabs[0], false);
+    var id = wanted && (older[wanted[1]] || wanted[1]);
+    var first = id && document.getElementById("tab-" + id);
+    var mine = !first && guess();
+    select(first || (mine && document.getElementById("tab-" + mine)) || tabs[0], false);
+    box.classList.add("ready");
     if (first) document.getElementById("install").scrollIntoView();
   });
 
