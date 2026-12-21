@@ -573,7 +573,9 @@ def capture_history(page, base: str, shot) -> None:
          css="#form-panel .history-scroll { max-height: 520px; }")
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
-    shot("09-settings-history.png", "#traffic-history")
+    # (without the note that the sizes don't fit this machine's disk: how full the disk of the
+    # machine that takes the shots is, is no part of it)
+    shot("09-settings-history.png", "#traffic-history", hide="#traffic-history > .banner.warn")
     # the archive destinations: the folder uploads now (the SFTP server waits for its
     # schedule: no connection is made)
     page.goto(f"{base}/settings/archive")
@@ -647,7 +649,8 @@ def capture_bootenv(page, base: str, shot) -> None:
     page.click(f"#m-{BOARD}-edit")
     page.wait_for_selector("#bootloader-form [data-be-path='board.credentials.webhook_on_url']")
     page.wait_for_timeout(300)
-    shot("12-bootloader-form.png", "#bootloader-form")
+    shot("12-bootloader-form.png", "#bootloader-form",
+         css="#form-panel .form-bar { position: static !important; }")   # (not over the part)
     page.click("#form-cancel")
     page.wait_for_timeout(300)
     page.goto(f"{base}/settings#bootloader-profiles")
