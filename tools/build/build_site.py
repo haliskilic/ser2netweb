@@ -187,9 +187,10 @@ def href(target: str, up: str) -> str:
 
 def code_block(lines: list[str], t: dict) -> str:
     text = "\n".join(lines)
-    return (f'<div class="code"><pre><code>{esc(text)}</code></pre>'
-            f'<button type="button" class="copy" data-copied="{esc(t["copied"])}">'
-            f'{esc(t["copy"])}</button></div>')
+    # (the button first: above the block, before it in the tab order too)
+    return (f'<div class="code"><button type="button" class="copy" '
+            f'data-copied="{esc(t["copied"])}">{esc(t["copy"])}</button>'
+            f'<pre><code>{esc(text)}</code></pre></div>')
 
 
 def install_tabs(t: dict, lang: str, version: str, up: str) -> str:

@@ -112,15 +112,19 @@ nav a:hover { color: var(--link); text-decoration: underline; }
 /* (until site.js picks a tab: the first one, so nothing moves when it does) */
 .js [data-tabs]:not(.ready) .panel ~ .panel { display: none; }
 .panel .note { max-width: 52rem; }
-.code { position: relative; }
-.code pre { background: var(--soft); border: 1px solid var(--line); border-radius: 6px;
-  padding: .85rem 1rem; padding-right: 5.5rem; overflow-x: auto; margin: .6rem 0 .9rem; }
-.copy { position: absolute; top: .45rem; right: .45rem; font: inherit; font-size: .85rem;
-  padding: .2rem .6rem; border-radius: 5px; cursor: pointer; color: var(--fg);
-  background: var(--bg); border: 1px solid var(--line); display: none; }
+/* the copy button sits on the block's top edge, outside its text: a long line scrolls
+   under nothing */
+.code { display: flex; flex-direction: column; align-items: flex-end; margin: .6rem 0 .9rem; }
+.code pre { align-self: stretch; margin: 0; background: var(--soft); border: 1px solid var(--line);
+  border-radius: 6px; padding: .85rem 1rem; overflow-x: auto; }
+.js .code pre { border-top-right-radius: 0; }
+.copy { font: inherit; font-size: .85rem; padding: .15rem .7rem; cursor: pointer; color: var(--fg);
+  background: var(--soft); border: 1px solid var(--line); border-bottom: 0;
+  border-radius: 5px 5px 0 0; display: none; }
+.copy:hover { color: var(--link); }
 .js .copy { display: block; }
 .more { font-size: .95rem; }
-.block-label { margin: .9rem 0 -.25rem; font-weight: 600; }
+.block-label { margin: .9rem 0 .2rem; font-weight: 600; }
 .downloads { margin: .6rem 0 0; font-size: .95rem; overflow-wrap: anywhere; }
 .note .fpr { display: block; width: fit-content; max-width: 100%; margin-top: .3rem; }
 

@@ -5,7 +5,7 @@ network; CI's job "website" builds the documentation too and checks every link.
   image tag), canonical and hreflang addresses, social preview and search metadata (the
   schema.org data: free, no ratings, no FAQPage; the verification tags only when
   website/site.json has tokens), a Content-Security-Policy that allows this site's files
-  only, the same platform tabs, use cases (stable #use-* ids), features, comparison, limits
+  only (and connections to its own host), the same platform tabs, use cases (stable #use-* ids), features, comparison, limits
   and questions in both languages, and nothing loaded from another site (`check`);
 * every install command on it is one the READMEs or the guides give (the APT and DNF /
   zypper ones come from tools/release/package_repo.py, which the container tests run);
@@ -85,6 +85,8 @@ def test_landing(out):
         csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page).group(1)
         assert "default-src 'none'" in csp and "https:" not in csp and "*" not in csp, csp
         assert "'unsafe-inline'" not in csp
+        # (connect-src: this site's host only, so an audit can read its robots.txt)
+        assert re.search(r"(?:^|; )connect-src 'self'(?:;|$)", csp), csp
         assert re.search(r"<script(?![^>]*(src=|application/ld\+json))", page) is None, \
             "no inline script (the CSP would block it)"
         assert ' style="' not in page, "no inline style (the CSP would block it)"
@@ -109,6 +111,9 @@ def test_landing(out):
         tabs = re.findall(r'role="tab" id="tab-([a-z]+)"', page)
         assert tabs == ["windows", "debian", "fedora", "macos", "docker", "python", "linux"], tabs
         assert page.count(pr.spaced(pr.FINGERPRINT)) == 2
+        # each copy button above its block (never over a command's text), one per block
+        assert page.count('<div class="code"><button type="button" class="copy"') == \
+            page.count("<pre><code>") > 0
         # one system's commands per copy button: dnf and zypper in blocks of their own
         for block in re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S):
             assert not ("dnf install" in block and "zypper" in block), block
