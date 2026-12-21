@@ -17,7 +17,7 @@ how to update this kind of installation; the same in Settings → *Updates*,
 (`update_available`), once per release. Nothing is installed without an admin's click or
 command, and in the mode *Notify* nothing is downloaded before that (see *Installing a
 release* below); only the mode *Automatic* installs a patch release by itself, in the
-maintenance window (*Automatic installs* below). The first start of a newer version sends
+maintenance window ([*Automatic installs*](fleet-updates.md#automatic-installs)). The first start of a newer version sends
 the optional *ser2netweb updated* (`update_installed`).
 
 **When and what.** The default mode, *Notify*, checks 15 to 45 minutes after a start and
@@ -63,7 +63,7 @@ while *Compare a folder's or web server's files with GitHub's release* is ticked
 default): another one refuses them, GitHub out of reach leaves them *not verified* (an admin
 decides). Untick it on a network without internet access: the folder is then trusted as
 configured and nothing is sent to GitHub. The *Maintenance window* (days, start, length) is
-when the mode *Automatic* installs a release (*Automatic installs* below).
+when the mode *Automatic* installs a release ([*Automatic installs*](fleet-updates.md#automatic-installs)).
 
 **From another cluster node.** In a LAN cluster (Settings → *LAN cluster*, the same key on
 every node), a node whose *Mode* is *Download* and that reaches GitHub, a folder or a web
@@ -149,7 +149,7 @@ installs it. *Download*: also download and verify a release as soon as it is fou
 the installation can install it, so that installing it later takes a moment and no network.
 *Automatic*: as *Download*, and a patch release this node verified itself is installed by
 itself in the maintenance window; a minor or major release waits for an admin's approval
-(*Automatic installs* below). *Off*: nothing.
+([*Automatic installs*](fleet-updates.md#automatic-installs)). *Off*: nothing.
 
 **REST.** `GET /api/v1/updates` has `install`: `available` (and `why` not), `kind`,
 `restarts`, the `state` (`idle`, `downloading`, `staged`, `installing`, `waiting-restart`,
@@ -161,7 +161,7 @@ them). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`
 409: `busy` (one is under way, or `busy` lists what it would interrupt), `not_found` (not
 the release that is offered), `not_installable` (`detail` says why), `approval_needed`,
 `updates_off`. The REST API is 1.6.0 with the features `update-install` and `update-auto`
-(`install.auto` and `POST /api/v1/updates/approve`: *Automatic installs* below).
+(`install.auto` and `POST /api/v1/updates/approve`: [*Automatic installs*](fleet-updates.md#automatic-installs)).
 
 **Command line.** `ser2netweb --update` checks, downloads, verifies and installs with the
 same rules, also while the mode is *Off* and while ser2netweb runs. It asks before it
@@ -254,7 +254,7 @@ what its update check found (nodes before 3.3.0: a dash); each node checks for i
 its own sources (another node among them: *From another cluster node* above). An admin can
 have a release installed on several nodes from one of them: *Updating the cluster* below;
 a few nodes can take each release first, the others installing it by themselves only once
-it runs well there: *Update rings* below.
+it runs well there: [*Update rings*](fleet-updates.md#update-rings).
 
 ## Updating the cluster
 

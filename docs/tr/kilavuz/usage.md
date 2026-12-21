@@ -91,7 +91,7 @@ Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak
   söyleyen sayfanın kendisiyle yanıt verir. İki adımlı giriş sayfası da aynı şekilde
   çalışır.
 - **/metrics:** Prometheus formatında metrikler (web arayüzü oturumuyla; REST API
-  token'ıyla: `/api/v1/metrics`, bkz. REST API): eşleme başına etkin olup olmadığı
+  token'ıyla: `/api/v1/metrics`, bkz. [REST API](rest-api.md)): eşleme başına etkin olup olmadığı
   (`ser2net_mapping_enabled`: bilerek durdurulan eşleme 0'dır, hata veren eşlemeyle
   karışmaz), çalışıp çalışmadığı, durumu (`ser2net_mapping_state`, her durum için bir seri,
   geçerli olan 1), istemcileri, gelen / giden / atılan baytlar, yeniden bağlanmalar
@@ -142,7 +142,7 @@ açılan port da orada sayılır).
   `ATTRS{idVendor}=="2341", ENV{ID_MM_DEVICE_IGNORE}="1"` yazıp
   `sudo udevadm control --reload && sudo udevadm trigger` çalıştır.
 - **Permission denied:** pano cihazın ait olduğu grubu ve neyin eksik olduğunu söyler (bkz.
-  Gereklilikler); **meşgul port:** portu bu ser2netweb'in hangi eşlemesinin açık tuttuğunu ya da
+  [Gereklilikler](install.md#gereklilikler)); **meşgul port:** portu bu ser2netweb'in hangi eşlemesinin açık tuttuğunu ya da
   başka bir programın ne tür bir kilit tuttuğunu söyler.
 
 **Linux seri port sorun giderme** ([`docs/LINUX-SERIAL.md`](../../LINUX-SERIAL.md), İngilizce):

@@ -66,11 +66,11 @@ kimin kullandığı kayıt altında kalır.
 - **DTR'de sıfırlanan kartlar:** Linux'ta çekirdek port açılırken DTR ve RTS'yi yükseltir; bu
   yüzden RTS/DTR `off` yalnızca bu darbeyi kısaltır ve DTR'de sıfırlanan bir kart (bir
   Arduino) her açılışta sıfırlanır. Windows'ta `off` ayarlı bir hat hiç darbe vermez.
-- **Komutlar** paneli operatörler ve adminler içindir ve cihaza yazan bir konsolda görünür
+- **Komutlar** paneli operatörler ve yöneticiler içindir ve cihaza yazan bir konsolda görünür
   (salt okunur bir eşlemede ya da Modbus ağ geçidinde değil).
 - **Önyükleyici ortamı** (bir kartın U-Boot ortamını konsolu üzerinden okumak ve yazmak)
   **Önizleme**'dir: Debian'ın U-Boot sürümleriyle QEMU'da ve bir simülatörde denendi, gerçek
-  kartlarda ve üretici U-Boot'larında henüz denenmedi; bir admin ayarlayana kadar otomatik
+  kartlarda ve üretici U-Boot'larında henüz denenmedi; bir yönetici ayarlayana kadar otomatik
   reset kapalıdır ([Önyükleyici ortamı](../kilavuz/bootloader.md)).
 
 ## Başvuru

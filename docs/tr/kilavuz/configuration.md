@@ -145,7 +145,7 @@ klasörünü verin:
   düğümlerinin son yanıtları ve sürüm başına ne zaman bulunduğu, bir erken halka düğümünün onu
   ilk ne zaman iyi çalıştırdığı ve hangilerinde başarısız olduğu (*Güncelleme halkaları*).
   Yalnızca güncellemeler açıkken ya da komut satırından yapılan bir güncellemeden sonra
-  yazılır (bkz. *Güncellemeler*). Silinirse sonraki kontrol, sonraki açılıştan 15 ila 45
+  yazılır (bkz. [*Güncellemeler*](updates.md)). Silinirse sonraki kontrol, sonraki açılıştan 15 ila 45
   dakika sonra yapılır.
 - `history/` — her eşlemenin ve CAN hattının trafik geçmişi (3.6.0,
   [Trafik geçmişi](traffic-history.md)): hat başına bir klasör (`m-<eşleme kimliği>`,
@@ -181,7 +181,7 @@ klasörünü verin:
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.
 - `hang.log` (ve `hang.log.1`) — event loop watchdog'u ser2netweb'i sonlandırdığında bütün
-  thread'lerin stack'i (bkz. Servis olarak çalıştırma); `service.log` (ve `.1`) — Windows
+  thread'lerin stack'i (bkz. [Servis olarak çalıştırma](service.md)); `service.log` (ve `.1`) — Windows
   servisinin kendi log'u (yukarıda, `all.log` ile).
 - `ser2net.lock` — ser2netweb çalışırken tutulur, böylece ikinci bir ser2netweb aynı veri dizinini
   kullanamaz; `admin-requests/` — `--set-password`, `--sign-out-all` ve `--reload`'un
@@ -274,7 +274,7 @@ bellekteki yapılandırmayı hesaplarla birlikte `config.json`'a geri yazar. Ver
 dışındaki kopyalar da kalır: journal (`journalctl -u ser2netweb`), Docker'ın container log'u
 (`docker compose down -v` onu `/data` volume'uyla birlikte siler, bkz.
 [docs/DOCKER.md](../../DOCKER.md)) ve bildirimlerin gönderdiği mesajlar. Parola unutulduysa
-bunun yerine `--set-password` kullanın (bkz. Güvenlik): başka hiçbir şey kaybolmaz.
+bunun yerine `--set-password` kullanın (bkz. [Güvenlik](security.md)): başka hiçbir şey kaybolmaz.
 `admin-requests/` yalnızca komut satırından gelen bir isteği, çalışan örnek alana kadar tutar.
 
 **Eski bir sürüme dönmek:** önce servisi durdurup veri klasörünü kopyalayın. Bir sürüm,

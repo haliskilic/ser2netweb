@@ -32,7 +32,7 @@ düzenlemeye gerek yok.
 - Bir sunucuya bağlı 10+ USB-serial cihazı ağdaki uygulamalara açmak
 - SCADA / Modbus-RTU cihazlarını uzak istemcilere ulaştırmak (raw veya RFC2217)
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
-- Uzak baud/parity değişimi gereken cihazlar için RFC2217
+- Uzak baud/parite değişimi gereken cihazlar için RFC2217
 - İki seri portu birbirine köprüleme (serial↔serial)
 - Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
   geliştiricilerin bilgisayarlarına açmak
@@ -51,7 +51,7 @@ düzenlemeye gerek yok.
 
 ## Buradan başlayın
 
-ser2netweb'de yeni misiniz? Şunları sırayla okuyun:
+ser2netweb'i ilk kez mi kullanıyorsunuz? Şunları sırayla okuyun:
 
 1. [Kurulum & Çalıştırma](install.md): sisteminize uyan yolu seçin, kurun ve başlatın.
 2. [Kullanım](usage.md): bir eşleme ekleyin, başlatın, panoda ve konsolda izleyin.

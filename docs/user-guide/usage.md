@@ -87,7 +87,7 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   that switches the UI between HTTP and HTTPS answers with the page itself, which names the
   address to continue at. The two-factor sign-in page works the same way.
 - **/metrics:** Prometheus-format metrics (a web UI session; with the REST API token:
-  `/api/v1/metrics`, see REST API): per mapping whether it is enabled
+  `/api/v1/metrics`, see [REST API](rest-api.md)): per mapping whether it is enabled
   (`ser2net_mapping_enabled`: 0 for a mapping stopped on purpose, so it is not mistaken for
   one that failed), whether it runs, its state (`ser2net_mapping_state`, one series per
   state, 1 for the current one), its clients, bytes in / out / dropped, reconnects (of
@@ -136,7 +136,7 @@ is counted there as well).
   `ATTRS{idVendor}=="2341", ENV{ID_MM_DEVICE_IGNORE}="1"`, then
   `sudo udevadm control --reload && sudo udevadm trigger`.
 - **Permission denied:** the dashboard names the group the device belongs to and what is
-  missing (see Requirements); **busy:** the mapping of this ser2netweb that has the port open,
+  missing (see [Requirements](install.md#requirements)); **busy:** the mapping of this ser2netweb that has the port open,
   or the kind of lock another program holds.
 
 More — a table from what the dashboard shows to the cause, groups, udev rules, stable

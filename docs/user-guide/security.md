@@ -76,7 +76,7 @@ little behind accept it at once (a source install without the `cryptography` pac
 uses the `openssl` command, whose certificate starts now). Its dates come from the
 server's clock: made while that clock is wrong, the certificate looks expired or not yet
 valid to clients whose clock is right, so the page warns when the clock reads earlier than
-it can (see *Time synchronisation*).
+it can (see [*Time synchronisation*](service.md#time-synchronisation)).
 
 **Connection limits:** on a TLS mapping, a host not in `allowed_client_ips` is closed before
 the TLS handshake; a handshake must be over within 15 s, and at most 32 run at once from one

@@ -82,9 +82,9 @@ Diğer platformlar — 32-bit ARM (32-bit Raspberry Pi OS, armv7 gateway'ler), m
 
 Her sürümde ayrıca `SHA256SUMS`, her binary için CycloneDX SBOM (`*.cdx.json`), lisans
 metinleri, Linux binary'leri için systemd unit'i `ser2netweb-standalone.service`, bir binary'yi
-onunla kuran `ser2netweb-install.sh` (bkz. *Servis olarak çalıştırma*), Linux binary'lerinin
+onunla kuran `ser2netweb-install.sh` (bkz. [*Servis olarak çalıştırma*](service.md)), Linux binary'lerinin
 `.deb` / `.rpm` paketleri (bkz. *Linux paketleri*), PyPI paketinin wheel ve sdist dosyaları ve
-güncelleme kontrolünün okuduğu `update-manifest.json` (bkz. *Güncellemeler*) yayımlanır;
+güncelleme kontrolünün okuduğu `update-manifest.json` (bkz. [*Güncellemeler*](updates.md)) yayımlanır;
 binary'ler, paketler ve manifesto GitHub'ın derleme kaynağı imzasıyla (build provenance)
 doğrulanabilir: `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. Windows exe'si **henüz
@@ -138,7 +138,7 @@ Kendin derlemek için:
    makinenin IP adresiyle ya da `localhost` ile açın: başka bir host adıyla (reverse proxy,
    Docker host'unun adı) gelindiğinde kurulum sayfası ayrıca `data/setup-code.txt`
    içindeki tek kullanımlık kodu ister; böylece başka bir web sayfası yeni bir kurulumu ele
-   geçiremez (DNS rebinding). Tarayıcı yoksa: `ser2netweb --set-password admin` (bkz. Güvenlik).
+   geçiremez (DNS rebinding). Tarayıcı yoksa: `ser2netweb --set-password admin` (bkz. [Güvenlik](security.md)).
 3. Panodan **+ Eşleme ekle** ile COM/tty seçip IP:port'a eşleyin.
 
 Bind IP'yi sonradan değiştirmek:
@@ -192,7 +192,7 @@ dizini `/var/lib/ser2netweb`'i (0700), lisans metinlerini ve bu rehberi de (sayf
 `/usr/share/doc/ser2netweb` altına kurar. Kurulum servisi ne
 etkinleştirir ne başlatır; bunu
 `sudo systemctl enable --now ser2netweb` yapar, web arayüzü de o zaman `127.0.0.1:8080`'de
-dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. *Servis olarak çalıştırma*).
+dinler (ağ için: `sudo systemctl edit ser2netweb`, bkz. [*Servis olarak çalıştırma*](service.md)).
 `/etc/ser2netweb/helper.json`'un adını verdiği CAN arayüzlerinin bit hızını ve modlarını
 ayarlayan isteğe bağlı root yardımcısı `ser2netweb-helper.service`'i de kurar; o da kapalıdır
 (`sudo systemctl enable --now ser2netweb-helper`; o dosyanın ve systemd-networkd'nin CAN
@@ -205,8 +205,8 @@ devre dışı bırakır, `/var/lib/ser2netweb`'i ve hesabı bırakır (onları e
 ser2net daemon'unun `ser2net` paketiyle ilgisi yoktur: ikisi birlikte kurulabilir.
 `gh attestation verify ser2netweb_X.Y.Z_amd64.deb -R haliskilic/ser2netweb` nerede
 derlendiğini denetler. Paket 2.9.x kurulumunu (`ser2net.service`, `/var/lib/ser2net`) taşımaz;
-bunu `ser2netweb-install.sh` yapar (*Servis olarak çalıştırma* altında *2.9.x'ten
-yükseltme*). `ser2netweb-install.sh` ile kurulmuş bir binary'nin unit'i
+bunu `ser2netweb-install.sh` yapar (*Servis olarak çalıştırma* altında [*2.9.x'ten
+yükseltme*](service.md#29xten-yükseltme)). `ser2netweb-install.sh` ile kurulmuş bir binary'nin unit'i
 `/etc/systemd/system`'dedir ve paketinkini gizler: önce
 `sudo sh ser2netweb-install.sh --uninstall` (veri kalır), sonra paket.
 
@@ -444,7 +444,7 @@ hangilerinin devre dışı geldiğini ve nedenini, neyin farklı çalıştığı
   `ser2netweb.service`: ikisi birlikte kurulu kalabilir);
 - 1024 altındaki portlar için servise `CAP_NET_BIND_SERVICE` yetkisini verin ya da portları
   yukarı taşıyın (klasik servis çoğunlukla root olarak çalışırdı; Servis olarak çalıştırma
-  altında *1024 altı portlar*);
+  altında [*1024 altı portlar*](service.md#1024-altı-portlar));
 - TLS / istemci sertifikası satırlarını ve devre dışı gelenleri kontrol edin.
 
 Bir eşleme seri cihazını açık tutar: açılış dizgesi (openstr) her istemci için değil, port

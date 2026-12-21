@@ -13,7 +13,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 
 - **Taşıma modları:** TCP **sunucu** (dinleme), TCP **istemci** (dışarı bağlanma),
   **UDP**, ve **serial↔serial** köprüleme. TCP köprüleri için isteğe bağlı **TLS**
-  (istemci sertifikaları, CA dosyası ya da parmak iziyle sunucu denetimi: bkz. Güvenlik). UDP,
+  (istemci sertifikaları, CA dosyası ya da parmak iziyle sunucu denetimi: bkz. [Güvenlik](security.md)). UDP,
   cihazın çıktısını izinli bir IP'den gelen son datagram'ın göndericisine ya da her zaman
   sabit bir yanıt adresine (**Yanıt gönderilecek IP** ve **Yanıt gönderilecek port**) gönderir; **karşı uç zaman aşımı** sessiz kalan
   göndericiyi unutturur. **Cihazın çıktısını ayrıca şuraya gönder** çıktıyı her zaman (kimse
@@ -345,11 +345,11 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   ve eşik ve kanal başına bir kez, yeniden başlatmalardan sonra da: mesajın ulaşmadığı bir
   kanal (örneğin çalışmayan bir posta sunucusu) onu ertesi günkü denetimde alır, yalnızca o
   kanal; eşlemesi bir süre devre dışı kalan ya da yönetim arayüzünün TLS'i kapatılan bir
-  sertifika yeniden bildirilmez; yenilenen sertifika baştan başlar), ser2netweb çalışırken **sistem saatinin değiştirilmesi** (bkz. *Saat
-  senkronizasyonu*) ve **güvenli değerlerin yazılması** (bir gateway noktalarına
+  sertifika yeniden bildirilmez; yenilenen sertifika baştan başlar), ser2netweb çalışırken **sistem saatinin değiştirilmesi** (bkz. [*Saat
+  senkronizasyonu*](service.md#saat-senkronizasyonu)) ve **güvenli değerlerin yazılması** (bir gateway noktalarına
   `safe_value` değerini yazdı: broker ya da Sparkplug primary host, `safe_after_s` süresince
   yoktu), **yeni bir ser2netweb sürümü** (her sürüm için bir kez), **ser2netweb güncellendi**
-  (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. *Güncellemeler*),
+  (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. [*Güncellemeler*](updates.md)),
   **trafik içeriği eşleşti** (bir eşlemenin içerik kuralları: cihazın gönderdiklerinde ya da
   ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar, kısa bir alıntıyla; bkz.
   [Trafik içeriği uyarıları](content-alerts.md)) ve **içerik kuralı kapatıldı**
@@ -370,9 +370,9 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   iki adımlı giriş (doğrulama uygulamasından TOTP kodu), CSRF, imzalı-çerez oturum,
   login oran sınırı, sıkı güvenlik başlıkları; oturumlar çıkışta, parola değişince, kullanıcı
   bazında ya da herkes için (Ayarlar) kapanır, unutulan parola `ser2netweb --set-password` ile
-  sıfırlanır (bkz. Güvenlik).
+  sıfırlanır (bkz. [Güvenlik](security.md)).
   Güvenilir ağlar için giriş zorunluluğu **Ayarlar → Web arayüzü erişimi**'nden kapatılabilir
-  (ziyaretçiler seçilen rolle parolasız kullanır; bkz. Güvenlik).
+  (ziyaretçiler seçilen rolle parolasız kullanır; bkz. [Güvenlik](security.md)).
 - **Çok-kullanıcı / RBAC:** `admin` / `operator` / `viewer` rolleri — viewer salt-okunurdur
   ve cihazların gönderdiklerini izler; operator eşlemeleri yönetir, cihazlara gönderilenleri
   de görür (hex görünümü, trace dosyaları: cihaz isteminde yazılan bir parola da buraya
@@ -405,7 +405,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   yazılan ya da yapıştırılan aynı anahtar da eşleşir); varsayılan kapalı, Ayarlar → LAN
   cluster'dan açılır. Düğümler arasındaki istekler anahtarı taşımak yerine onunla
   **imzalanır** (anahtarın kendisini yalnızca 2.8.0 ya da daha eski sürümle çalışan düğümler
-  alır; bkz. Güvenlik → LAN cluster). Eşlere her zaman doğrudan bağlanılır, hiçbir zaman HTTP
+  alır; bkz. [LAN cluster](cluster.md)). Eşlere her zaman doğrudan bağlanılır, hiçbir zaman HTTP
   proxy üzerinden bağlanılmaz (`HTTP(S)_PROXY` / `ALL_PROXY` yalnızca webhook ve SSO için
   geçerlidir). Bir eşin canlı değişiklikleri (3.4.0 ve sonrası) etiketlerle, canlı sildikleri
   gri satırlarla, **Varsayılan olarak kaydet** ve **Varsayılana dön** düğmeleriyle görünür.
@@ -419,14 +419,14 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   yeniden oynatma ve seri + CAN zaman çizelgesi;
   python-can arayüzü ve vcan / Kvaser köprüleriyle `ser2netweb-can` istemcisi (MIT);
   socketcand, SLCAN, cannelloni ve pcapng servisleri; adaptörü USB/IP ile ödünç verme.
-  Aşağıda *CAN hatları* ve [`docs/CAN.md`](../../CAN.md).
+  Bkz. [*CAN hatları*](can.md) ve [`docs/CAN.md`](../../CAN.md).
 
 ## Paketler ve platformlar
 
 - **Dağıtım:** resmi **Docker** imajı + `docker-compose`; **systemd** birimi;
   Linux+Windows × Python 3.10–3.15 **CI** (GitHub Actions).
 - **Tamamen offline:** gerekli bağımlılıklar wheel olarak birlikte gelir, internet gerekmez
-  (isteğe bağlı olanlar için *Offline kurulum*'a bakın; standalone binary hepsini içerir).
+  (isteğe bağlı olanlar için [*Offline kurulum*](install.md#offline-kurulum-internetsiz-makine)'a bakın; standalone binary hepsini içerir).
 
 ---
 

@@ -14,13 +14,13 @@ da standart ağ servisleriyle.
 ## Gerekenler
 
 - Adaptörün bağlı olduğu bilgisayarda kurulu ve web arayüzü açık bir ser2netweb ve bir
-  admin hesabı (hatları yalnızca adminler oluşturur).
+  yönetici hesabı (hatları yalnızca yöneticiler oluşturur).
 - **Linux:** `ip -details link show`'un `can0`, `can1`, … olarak listelediği bir SocketCAN
   adaptörü. Kvaser Leaf v3, çekirdeğin `kvaser_usb` sürücüsünü Linux 6.9'dan itibaren ister
-  (Ubuntu 24.04: HWE çekirdeği). Bit hızını değiştirmek root yetkisi ister: isteğe bağlı
-  root yardımcısı ya da systemd-networkd
-  ([The bit rate on Linux](../../CAN.md#the-bit-rate-on-linux), İngilizce); bunlar
-  olmadan ser2netweb adaptörü kurulduğu gibi kullanır.
+  (Ubuntu 24.04: HWE çekirdeği). Bit hızını ancak root yetkisiyle çalışan bir şey
+  değiştirebilir: isteğe bağlı root yardımcısı ya da systemd-networkd
+  ([The bit rate on Linux](../../CAN.md#the-bit-rate-on-linux), İngilizce). İkisi de yoksa
+  ser2netweb adaptörü, sistemde nasıl ayarlandıysa öyle kullanır.
 - **Windows:** Kvaser Drivers for Windows (CANlib). python-can, Windows çalıştırılabilir
   dosyasının içindedir (winget, Scoop, Chocolatey de); pip kurulumu `ser2netweb[can]` ister.
 - Geliştirici PC'de: istemci için Python 3.9 ya da daha yenisi.
@@ -47,21 +47,21 @@ da standart ağ servisleriyle.
    ```bash
    pip install "ser2netweb-can[python-can]"
    export SER2NETWEB_URL=https://lab-pc:8080 SER2NETWEB_TOKEN=s2n_...
-   ser2netweb-can buses                                  # the server's buses
-   ser2netweb-can dump lab-can --filter 7E8:7F8          # candump -L lines; --format json
+   ser2netweb-can buses                                  # sunucudaki hatlar
+   ser2netweb-can dump lab-can --filter 7E8:7F8          # candump -L satırları; JSON için --format json
    ser2netweb-can send lab-can 123#DEADBEEF 18DAF110#0201050000000000
    ```
    python-can'den:
    ```python
    import can
-   bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: the variables above
+   bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url ve token: yukarıdaki değişkenlerden
    ```
    Linux'ta can-utils ve diğer SocketCAN programları için hattı yerel bir vcan'a yansıtın:
    ```bash
    sudo modprobe vcan
    sudo ip link add vcan0 type vcan && sudo ip link set vcan0 mtu 72 up    # mtu 72: CAN FD
    ser2netweb-can attach lab-can --vcan vcan0
-   candump -e vcan0            # the bus, error frames included
+   candump -e vcan0            # hat, hata çerçeveleriyle birlikte
    ```
 7. İsteğe bağlı, var olan araçlar için: hattın **Ağ servisleri**, her biri açılana kadar
    kapalı — socketcand (TCP 29536), SLCAN (TCP 3333), cannelloni (UDP ve/veya TCP 20000) ve
@@ -73,7 +73,7 @@ da standart ağ servisleriyle.
   çerçeve sayısını gösterir; **Teşhis** sekmesi gördüğünü sade bir dille söyler (örneğin
   kimsenin onaylamadığı yalnız bir hedef).
 - `ser2netweb-can status lab-can` PC'den yanıt verir.
-- Gönderilemeyen bir çerçeve nedeniyle reddedilir: `listen-only`, `tx-disabled`,
+- Gönderilemeyen bir çerçeve reddedilir ve nedeni bildirilir: `listen-only`, `tx-disabled`,
   `id-not-allowed`, `locked`, `rate-limit`, … .
 
 ## Sınırlar

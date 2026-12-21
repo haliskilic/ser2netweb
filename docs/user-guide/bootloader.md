@@ -125,7 +125,7 @@ another version) open with what can be read: saving replaces them. Setting a map
 of its settings (and its default environment) for when it is set back. Jobs run only on a
 network mapping that is not read-only and no Modbus gateway, while it runs; on any other the
 pane shows the stored data only. The REST API's calls are `GET` / `PUT
-/api/v1/mappings/<id>/bootloader` (see the REST section).
+/api/v1/mappings/<id>/bootloader` (see [REST API](rest-api.md)).
 
 **Profiles** are named lists of variables (`name=value`; `name=` deletes it) with
 parameters such as `{ipaddr}` or `{serial}` (kinds and checks as a sequence's). `${loadaddr}`

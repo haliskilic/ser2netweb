@@ -136,7 +136,7 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   an admin's approval, the window its loop last ran in and its last attempt, and for the
   update rings the early-ring nodes' last answers and, per release, when it was found, first
   run well by an early-ring node and which ones failed it (*Update rings*). Written only
-  while updates are on, or after an update from the command line (see *Updates*). Deleted,
+  while updates are on, or after an update from the command line (see [*Updates*](updates.md)). Deleted,
   the next check comes 15 to 45 minutes after the next start.
 - `history/` — the traffic history of every mapping and CAN bus (3.6.0,
   [Traffic history](traffic-history.md)): a folder per line (`m-<mapping id>`, `c-<bus id>`) with
@@ -170,7 +170,7 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   session; after a restart the numbering goes on from there. Deleted, the next start begins
   at 0.
 - `hang.log` (and `hang.log.1`) — every thread's stack when the event loop watchdog ended
-  ser2netweb (see Run as a service); `service.log` (and `.1`) — the Windows service's own
+  ser2netweb (see [Run as a service](service.md)); `service.log` (and `.1`) — the Windows service's own
   log (above, with `all.log`).
 - `ser2net.lock` — held while ser2netweb runs, so a second ser2netweb can't use the same data
   directory; `admin-requests/` — where `--set-password`, `--sign-out-all` and `--reload` hand
@@ -257,7 +257,7 @@ accounts included, back to `config.json`. Copies outside the data directory stay
 journal (`journalctl -u ser2netweb`), Docker's container log (`docker compose down -v` removes
 it with the `/data` volume, see [docs/DOCKER.md](../DOCKER.md)) and messages
 notifications have sent. To get back in after a lost password, use `--set-password`
-instead (see Security): it keeps everything else. `admin-requests/` only holds a
+instead (see [Security](security.md)): it keeps everything else. `admin-requests/` only holds a
 command-line request until the running instance takes it.
 
 **Going back to an older version:** stop the service and copy the data folder first. A
