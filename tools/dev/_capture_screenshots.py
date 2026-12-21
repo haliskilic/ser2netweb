@@ -909,12 +909,14 @@ def main() -> int:
         base = f"http://127.0.0.1:{ui_a}"
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            if "changes" in args.pages:
-                setup_changes(browser, base)
+            # (the board is read before setup_changes gives it another prompt, which the
+            # simulated board doesn't show: its snapshots come out of the read)
             if "bootenv" in args.pages:
                 ctx, page = signed_in(browser, base, "admin")
                 setup_bootenv(page)
                 ctx.close()
+            if "changes" in args.pages:
+                setup_changes(browser, base)
             for lang in args.lang:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 900},
                                           device_scale_factor=1)
