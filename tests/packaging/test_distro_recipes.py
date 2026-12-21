@@ -42,6 +42,7 @@ containers: .github/workflows/distro-packages.yml):
 Run: python3 tests/packaging/test_distro_recipes.py   (stdlib only; binds nothing)
 """
 import datetime as dt
+import glob
 import json
 import os
 import re
@@ -679,6 +680,8 @@ def test_workflow():
 
 
 GUIDES = ("docs/GUIDE.md", "docs/tr/REHBER.md")
+# the topic pages those index pages link to, installed next to them as user-guide/, kilavuz/
+GUIDE_FOLDERS = ("docs/user-guide", "docs/tr/kilavuz")
 
 
 def test_docs():
@@ -698,8 +701,29 @@ def test_docs():
         found[name] = m.group(1).replace("\\\n", " ").split() if m else []
     for name, files in found.items():
         assert "README.md" in files and all(g in files for g in GUIDES), (name, files)
-    print("every recipe installs the user guide (docs/GUIDE.md, docs/tr/REHBER.md) with the "
-          "READMEs  OK")
+    # the topic pages: a folder each (Debian's .docs, the specs' %doc), or its pages into
+    # user-guide/ and kilavuz/ (Arch, Alpine), or dodoc -r (Gentoo)
+    for name in ("debian", "fedora", "opensuse"):
+        assert all(f in found[name] for f in GUIDE_FOLDERS), (name, found[name])
+    for name, rel, dest in (("arch", ("arch", "ser2netweb", "PKGBUILD"),
+                             '"$pkgdir/usr/share/doc/$pkgname/{}"'),
+                            ("alpine", ("alpine", "ser2netweb", "APKBUILD"),
+                             '"$pkgdir"/usr/share/doc/$pkgname/{}')):
+        text = read(*rel)
+        for folder, into in zip(GUIDE_FOLDERS, ("user-guide", "kilavuz")):
+            line = f"install -Dm644 -t {dest.format(into)} {folder}/*.md"
+            assert line in text, (name, line)
+    ebuilds = glob.glob(os.path.join(PKG, "gentoo", "net-misc", "ser2netweb", "*.ebuild"))
+    assert ebuilds
+    for ebuild in ebuilds:
+        with open(ebuild, encoding="utf-8") as fh:
+            text = fh.read()
+        assert all(g in text for g in GUIDES), ebuild
+        assert f"dodoc -r {' '.join(GUIDE_FOLDERS)}" in text, ebuild
+    for folder in GUIDE_FOLDERS:
+        assert os.path.isfile(os.path.join(ROOT, folder, "index.md")), folder
+    print("every recipe installs the user guide (docs/GUIDE.md, docs/tr/REHBER.md and their "
+          "topic pages) with the READMEs  OK")
 
 
 if __name__ == "__main__":
