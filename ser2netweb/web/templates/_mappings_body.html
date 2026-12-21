@@ -64,17 +64,21 @@
 </div>
 {% endif %}
 {#- the summary strip above the panel (dashboard.html #summary): counts of the rows below,
-    each a filter of the list (app.js); the CAN buses' count opens their page. A row's
-    alarms (no data, Modbus units not answering, MQTT down, safe values written) are counted
-    once per row, as `alerts`; the CAN buses' raised alert rules show on their own count. #}
+    each a filter of the list (app.js), so a row is counted as its filter sees it: with a
+    problem (error, device missing, reconnecting, link down) first, else running or
+    stopped; the mappings with a client; a row's alarms (no data, Modbus units not
+    answering, MQTT down, safe values written) once per row, as `alerts`. The CAN buses'
+    count opens their page, with their raised alert rules. data-assets: the static files
+    the strip goes with (app.js loads the page again when they are newer than its own). #}
 {% set ns = namespace(running=0, stopped=0, problem=0, clients=0, alert=0) %}
 {% set alarms = {} %}
 {% for m in mappings %}
   {%- set st = statuses.get(m.id) %}
   {%- set state = st.state if st else 'stopped' %}
-  {%- if state == 'running' %}{% set ns.running = ns.running + 1 %}{% elif state == 'stopped' %}{% set ns.stopped = ns.stopped + 1 %}{% endif %}
-  {%- if state in ('error', 'device-missing', 'reconnecting') or (st and st.link == 'down') %}{% set ns.problem = ns.problem + 1 %}{% endif %}
-  {%- set ns.clients = ns.clients + (st.client_count|default(0) if st else 0) %}
+  {%- if state in ('error', 'device-missing', 'reconnecting') or (st and st.link == 'down') %}{% set ns.problem = ns.problem + 1 %}
+  {%- elif state == 'running' %}{% set ns.running = ns.running + 1 %}
+  {%- elif state == 'stopped' %}{% set ns.stopped = ns.stopped + 1 %}{% endif %}
+  {%- if st and st.client_count %}{% set ns.clients = ns.clients + 1 %}{% endif %}
   {%- set mq = st.mqtt if st and st.mqtt else {} %}
   {%- set offline = (st.units if st and st.units else [])|selectattr('state', 'equalto', 'offline')|list %}
   {%- set safe = (st.safe.points if st and st.safe else [])|selectattr('written')|list %}
@@ -83,13 +87,13 @@
   {%- endif %}
 {% endfor %}
 {% set can = can or {} %}
-<div id="summary" class="summary" hx-swap-oob="true" role="group" aria-label="{{ _('At a glance') }}">
-  <button type="button" id="sum-running" class="sum sum-running{% if ns.running %} has{% endif %}" data-filter-set="running" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">●</span><span class="sum-n">{{ ns.running }}</span> <span class="sum-k">{{ _("running") }}</span></button>
-  <button type="button" id="sum-stopped" class="sum sum-stopped{% if ns.stopped %} has{% endif %}" data-filter-set="stopped" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">○</span><span class="sum-n">{{ ns.stopped }}</span> <span class="sum-k">{{ _("stopped") }}</span></button>
-  <button type="button" id="sum-problem" class="sum sum-problem{% if ns.problem %} has{% endif %}" data-filter-set="problem" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">■</span><span class="sum-n">{{ ns.problem }}</span> <span class="sum-k">{{ _("with a problem") }}</span></button>
-  <button type="button" id="sum-alert" class="sum sum-alert{% if ns.alert %} has{% endif %}" data-filter-set="alert" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">▲</span><span class="sum-n">{{ ns.alert }}</span> <span class="sum-k">{{ ngettext("alert", "alerts", ns.alert) }}</span></button>
-  <button type="button" id="sum-clients" class="sum sum-clients{% if ns.clients %} has{% endif %}" data-filter-set="clients" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">⇄</span><span class="sum-n">{{ ns.clients }}</span> <span class="sum-k">{{ ngettext("connected client", "connected clients", ns.clients) }}</span></button>
-  {% if can.total %}<a id="sum-can" class="sum sum-can{% if can.alerts %} has{% elif can.running %} on{% endif %}" href="{{ base }}/can"><span class="sum-glyph" aria-hidden="true">{{ '▲' if can.alerts else '●' if can.running else '○' }}</span><span class="sum-n">{{ can.running }}/{{ can.total }}</span> <span class="sum-k">{{ _("CAN buses running") }}</span>{% if can.alerts %} <span class="sum-note">{{ ngettext("%(num)s alert", "%(num)s alerts", can.alerts) }}</span>{% endif %}</a>{% endif %}
+<div id="summary" class="summary" hx-swap-oob="true" role="group" aria-label="{{ _('At a glance') }}" data-assets="{{ asset_version }}">
+  <button type="button" id="sum-running" class="sum sum-running{% if ns.running %} has{% endif %}" data-filter-set="running" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">●</span>{{ _('<span class="sum-n">%(num)s</span> <span class="sum-k">running</span>', num=ns.running) }}</button>
+  <button type="button" id="sum-stopped" class="sum sum-stopped{% if ns.stopped %} has{% endif %}" data-filter-set="stopped" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">○</span>{{ _('<span class="sum-n">%(num)s</span> <span class="sum-k">stopped</span>', num=ns.stopped) }}</button>
+  <button type="button" id="sum-problem" class="sum sum-problem{% if ns.problem %} has{% endif %}" data-filter-set="problem" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">■</span>{{ _('<span class="sum-n">%(num)s</span> <span class="sum-k">with a problem</span>', num=ns.problem) }}</button>
+  <button type="button" id="sum-alert" class="sum sum-alert{% if ns.alert %} has{% endif %}" data-filter-set="alert" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">▲</span>{{ ngettext('<span class="sum-n">%(num)s</span> <span class="sum-k">with an alert</span>', '<span class="sum-n">%(num)s</span> <span class="sum-k">with alerts</span>', ns.alert) }}</button>
+  <button type="button" id="sum-clients" class="sum sum-clients{% if ns.clients %} has{% endif %}" data-filter-set="clients" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">⇄</span>{{ ngettext('<span class="sum-n">%(num)s</span> <span class="sum-k">with a client</span>', '<span class="sum-n">%(num)s</span> <span class="sum-k">with clients</span>', ns.clients) }}</button>
+  {% if can.total %}<a id="sum-can" class="sum sum-can{% if can.alerts %} has{% elif can.running %} on{% endif %}" href="{{ base }}/can"><span class="sum-glyph" aria-hidden="true">{{ '▲' if can.alerts else '●' if can.running else '○' }}</span>{{ _('<span class="sum-n">%(running)s/%(total)s</span> <span class="sum-k">CAN buses running</span>', running=can.running, total=can.total) }}{% if can.alerts %} <span class="sum-note">{{ ngettext("%(num)s alert", "%(num)s alerts", can.alerts) }}</span>{% endif %}</a>{% endif %}
 </div>
 <div class="table-scroll">
 <table class="grid list stackable th-wrap mappings">

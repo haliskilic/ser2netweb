@@ -88,7 +88,7 @@ def test_settings_named():
         assert f'_("{label}")' in page, label
         assert f"*{label}*" in en, label
         assert f"*{catalog[label].replace(' (gün)', '')}" in tr, (label, catalog[label])
-    starts = {"Leave out personal data": "Leave out personal data: IP addresses only",
+    starts = {"Leave out personal data": "Leave out personal data",   # (3.10.0: its hint apart)
               "Send each recipient a message of their own": "Send each recipient a message of"}
     for short, full in starts.items():
         key = next(k for k in catalog if k.startswith(full))
@@ -106,9 +106,9 @@ def test_settings_named():
     assert f'_("{compare}")' in page
     assert f"*{compare.split(' (')[0]}*" in en, compare
     assert f"*{catalog[compare].split(' (')[0]}*" in tr, catalog[compare]
-    new_release = next(k for k in catalog if k.startswith("New ser2netweb release ("))
+    # (3.10.0: the events' names without their explanations, which are hints of their own)
     assert "*New ser2netweb release*" in en and \
-        f"*{catalog[new_release].split(' (')[0]}*" in tr
+        f"*{catalog['New ser2netweb release']}*" in tr
     print("PRIVACY.md: the settings it names exist under those names (EN + TR)  OK")
 
 

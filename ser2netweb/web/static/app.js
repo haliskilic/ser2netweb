@@ -140,10 +140,9 @@ document.addEventListener("pointerup", function () { pressed = null; }, true);
 document.addEventListener("pointercancel", function () { pressed = null; }, true);
 document.addEventListener("selectionchange", function () { heldAt = Date.now(); });
 function busyIn(el) {
-  // (3.10.0) a row menu open in it: kept until it is closed (no time limit: it closes
-  // on the next click or key elsewhere)
-  if (el.querySelector && el.querySelector('[data-menu-toggle][aria-expanded="true"]')) return true;
   if (Date.now() - heldAt > 15000) return false;
+  // (3.10.0) a row menu open in it (opened within the 15 seconds: opening one holds too)
+  if (el.querySelector && el.querySelector('[data-menu-toggle][aria-expanded="true"]')) return true;
   if (pressed && el.contains(pressed)) return true;
   var sel = window.getSelection ? window.getSelection() : null;
   return !!(sel && !sel.isCollapsed && sel.rangeCount &&
@@ -171,6 +170,21 @@ document.addEventListener("htmx:beforeSwap", function (e) {
     d.shouldSwap = false;
     xhr.keptOld = true;
   }
+});
+
+// 1d') (3.10.0) A dashboard left open across an upgrade gets the new version's table (the
+//      summary strip says which static files it goes with, data-assets): it loads itself
+//      again, for the scripts and styles the table needs (once per version: no loop).
+document.addEventListener("htmx:afterSwap", function () {
+  var strip = document.getElementById("summary"), mine = document.querySelector('script[src*="static/app.js?v="]');
+  var want = strip ? strip.getAttribute("data-assets") : "";
+  var have = mine ? (mine.getAttribute("src").split("v=")[1] || "") : "";
+  if (!want || !have || want === have) return;
+  try {
+    if (sessionStorage.getItem("ser2net-reloaded") === want) return;
+    sessionStorage.setItem("ser2net-reloaded", want);
+  } catch (e) { return; }
+  location.reload();
 });
 
 // 1e) Connection times in the mappings table count on in the browser, from when each
@@ -1258,6 +1272,7 @@ var panelFocus = (function () {
     list.hidden = false;
     t.setAttribute("aria-expanded", "true");
     open = { toggle: t, list: list };
+    heldAt = Date.now();   // (the table is not refreshed under it for 15 s: 1d)
     place(t, list);
     // the page may move under it (a banner goes, a panel opens above): it follows its button
     var last = t.getBoundingClientRect();
@@ -1302,6 +1317,14 @@ var panelFocus = (function () {
     }
   });
   window.addEventListener("resize", function () { close(false); });
+  // a swap that replaces the menu's row (a refresh an action asked for, or one after the
+  // 15 s): the menu closes first and the focus goes to its More, which htmx gives back to
+  // the new row's More (the same id)
+  document.addEventListener("htmx:beforeSwap", function (e) {
+    var target = e.detail.target;
+    if (open && e.detail.shouldSwap !== false && target && target.contains(open.toggle))
+      close(open.list.contains(document.activeElement) || document.activeElement === open.toggle);
+  });
   document.addEventListener("htmx:afterSwap", function () {
     if (open && !document.contains(open.toggle)) open = null;
   });
@@ -1348,6 +1371,13 @@ var panelFocus = (function () {
   function valueOf(el) {
     return el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "") : el.value;
   }
+  // (a number as a number: a setting stored as 5 against a new mapping's 5.0)
+  function differs(el, base) {
+    var v = valueOf(el);
+    if (el.type === "number" && v !== "" && base !== "" && isFinite(v) && isFinite(base))
+      return Number(v) !== Number(base);
+    return v !== base;
+  }
   function counted(el) {
     var ty = (el.type || "").toLowerCase();
     return !!el.name && !el.disabled && ty !== "hidden" && ty !== "file" && ty !== "password" &&
@@ -1363,7 +1393,7 @@ var panelFocus = (function () {
       var n = 0;
       if (sec.tagName === "DETAILS") {
         Array.prototype.forEach.call(sec.querySelectorAll("input, select, textarea"), function (el) {
-          if (counted(el) && el.name in base && valueOf(el) !== base[el.name]) n++;
+          if (counted(el) && el.name in base && differs(el, base[el.name])) n++;
         });
         var rows = sec.querySelector("[data-cr-rows]");
         if (rows && !rows.closest("[hidden]")) n += rows.querySelectorAll("[data-cr-row]").length;
@@ -1375,6 +1405,8 @@ var panelFocus = (function () {
         link.hidden = sec.hidden || sec.classList.contains("is-empty");
         var lb = link.querySelector("[data-changed]");
         if (lb) { lb.hidden = !n; lb.textContent = n ? String(n) : ""; lb.title = n ? label(n) : ""; }
+        var name = sec.getAttribute("data-index-title") || sec.id;
+        link.setAttribute("aria-label", n ? name + ", " + label(n) : name);
       }
     });
   }

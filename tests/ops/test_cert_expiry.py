@@ -423,7 +423,7 @@ def test_live(folder):
                 "not_after": status["certificates"][0]["not_after"], "days_left": 3,
                 "state": "expiring"}], status["certificates"]
             _st, _h, page = b.get("/settings")
-            assert re.search(r'name="notify_event_cert_expiring" checked>\s*TLS certificate '
+            assert re.search(r'name="notify_event_cert_expiring" checked>\s*<span class="chk-text">TLS certificate '
                              r'about to expire', page), "its checkbox, ticked"
             b.get("/lang/tr")
             _st, _h, page = b.get("/settings")

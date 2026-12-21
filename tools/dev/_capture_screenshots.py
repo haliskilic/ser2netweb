@@ -532,10 +532,13 @@ def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> Non
         page.click("#console-close")
         page.wait_for_timeout(300)
     page.click("button[hx-get$='/api/mappings/form']")
-    page.wait_for_selector("#form-panel input[name=mqtt_base_topic]")
+    # (3.10.0: the advanced settings are folded sections, MQTT among them)
+    page.wait_for_selector("#form-panel input[name=mqtt_base_topic]", state="attached")
     page.fill("#form-panel input[name=name]", "PLC-2")
     page.wait_for_timeout(400)
-    shot("03-add-mapping.png", "#form-panel")
+    # (its buttons stay at the bottom of the window while the form is longer than it: at
+    # the end of the form in the shot)
+    shot("03-add-mapping.png", "#form-panel", css="#form-panel .form-bar { position: static !important; }")
     # the Notifications panel: the top of Settings shows this machine's paths and host name
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
@@ -570,7 +573,9 @@ def capture_history(page, base: str, shot) -> None:
          css="#form-panel .history-scroll { max-height: 520px; }")
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
-    shot("09-settings-history.png", "#traffic-history")
+    # (without the note that the sizes don't fit this machine's disk: how full the disk of the
+    # machine that takes the shots is, is no part of it)
+    shot("09-settings-history.png", "#traffic-history", hide="#traffic-history > .banner.warn")
     # the archive destinations: the folder uploads now (the SFTP server waits for its
     # schedule: no connection is made)
     page.goto(f"{base}/settings/archive")
@@ -620,6 +625,7 @@ def capture_bootenv(page, base: str, shot) -> None:
     page.goto(f"{base}/")
     page.wait_for_selector("table.grid")
     page.add_style_tag(content=".term { height: 200px !important; }")
+    page.click(f"#m-{BOARD}-more")   # (3.10.0: Bootloader and Edit are in the row's More menu)
     page.click(f"#m-{BOARD}-bootloader")
     page.wait_for_selector("#term .xterm")
     pane = page.locator("#bootenv-pane")
@@ -639,10 +645,12 @@ def capture_bootenv(page, base: str, shot) -> None:
     page.wait_for_timeout(300)
     # the board's form: its Bootloader part (the default environment, the connection, the
     # two-step webhook reset; the folded groups stay folded)
+    page.click(f"#m-{BOARD}-more")
     page.click(f"#m-{BOARD}-edit")
     page.wait_for_selector("#bootloader-form [data-be-path='board.credentials.webhook_on_url']")
     page.wait_for_timeout(300)
-    shot("12-bootloader-form.png", "#bootloader-form")
+    shot("12-bootloader-form.png", "#bootloader-form",
+         css="#form-panel .form-bar { position: static !important; }")   # (not over the part)
     page.click("#form-cancel")
     page.wait_for_timeout(300)
     page.goto(f"{base}/settings#bootloader-profiles")
@@ -699,7 +707,9 @@ def setup_changes(browser, base: str) -> None:
     for user, name, baud, port in (("operator1", "Scale-2", "38400", None),
                                    ("admin", "PLC-1", "19200", "4011")):
         ctx, page = signed_in(browser, base, user)
-        page.locator("tr", has_text=name).locator("button[hx-get$='/form']").first.click()
+        row = page.locator("tr", has_text=name)
+        row.locator("[data-menu-toggle]").click()   # (3.10.0: Edit is in the row's More menu)
+        row.locator("button[hx-get$='/form']").first.click()
         form = page.locator("#form-panel form")
         form.locator("select[name=serial_baudrate]").wait_for()
         form.locator("select[name=serial_baudrate]").select_option(baud)
@@ -902,12 +912,14 @@ def main() -> int:
         base = f"http://127.0.0.1:{ui_a}"
         with sync_playwright() as p:
             browser = p.chromium.launch()
-            if "changes" in args.pages:
-                setup_changes(browser, base)
+            # (the board is read before setup_changes gives it another prompt, which the
+            # simulated board doesn't show: its snapshots come out of the read)
             if "bootenv" in args.pages:
                 ctx, page = signed_in(browser, base, "admin")
                 setup_bootenv(page)
                 ctx.close()
+            if "changes" in args.pages:
+                setup_changes(browser, base)
             for lang in args.lang:
                 ctx = browser.new_context(viewport={"width": 1280, "height": 900},
                                           device_scale_factor=1)

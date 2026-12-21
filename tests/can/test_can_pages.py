@@ -124,8 +124,9 @@ def _pages(srv: Server, pcap_port: int) -> None:
 
     # ---------------------------------------------------------------- one bus
     st, _h, page = view.get(f"/can/{LAB}")
-    assert st == 200 and tabs(page) == ["trace", "ids", "signals", "recording", "diagnosis",
-                                        "bittiming", "clients", "history", "log"], tabs(page)
+    # (3.10.0: in four groups — Live, Record, Sending, Setup)
+    assert st == 200 and tabs(page) == ["trace", "ids", "signals", "recording", "history", "log",
+                                        "bittiming", "diagnosis", "clients"], tabs(page)
     assert f'data-stream="/api/v1/can/buses/{LAB}/stream"' in page
     assert "/static/can-trace.js?v=" in page and "<script>" not in page
     assert "ser2netweb-can dump lab" in page and 'href="/settings#access-tokens"' in page
@@ -143,9 +144,9 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert "data-can-send" not in page and 'data-can-action="stop"' not in page
     assert 'id="bt-apply"' not in page and 'id="bt-save"' not in page
     st, _h, page = op.get(f"/can/{LAB}")   # (lab: operators may change the bit timing)
-    assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
-                          "simulation", "tools", "diagnosis", "bittiming", "settings",
-                          "clients", "history", "log"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "recording", "replay", "history", "log",
+                          "transmit", "simulation", "tools", "settings", "bittiming",
+                          "diagnosis", "clients"], tabs(page)
     # the Bit timing tab: set on the running bus (operators where it allows it), not the
     # admins' apply that starts the bus afresh
     assert ">Apply while the bus runs</button>" in page and 'id="bt-save"' not in page
@@ -153,14 +154,14 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert "ser2netweb-can send lab 123#DEADBEEF" in page
     assert 'id="bus-identify"' not in page, "a simulated adapter has no LED to blink"
     st, _h, page = op.get(f"/can/{PEER}")
-    assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
-                          "simulation", "tools", "diagnosis", "bittiming",
-                          "clients", "history", "log"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "recording", "replay", "history", "log",
+                          "transmit", "simulation", "tools", "bittiming", "diagnosis",
+                          "clients"], tabs(page)
     assert 'id="bt-apply"' not in page and 'id="bt-save"' not in page
     st, _h, page = admin.get(f"/can/{PEER}")
-    assert tabs(page) == ["trace", "ids", "signals", "recording", "transmit", "replay",
-                          "simulation", "tools", "diagnosis", "bittiming", "settings",
-                          "clients", "history", "log"], tabs(page)
+    assert tabs(page) == ["trace", "ids", "signals", "recording", "replay", "history", "log",
+                          "transmit", "simulation", "tools", "settings", "bittiming",
+                          "diagnosis", "clients"], tabs(page)
     assert f'href="/can/{PEER}/edit"' in page
     assert ">Apply while the bus runs</button>" in page
     assert ">Apply and start the bus afresh</button>" in page

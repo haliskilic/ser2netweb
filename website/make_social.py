@@ -32,7 +32,7 @@ def main() -> None:
     card.paste(shadow.filter(ImageFilter.GaussianBlur(14)), (x - 20, y - 10), shadow.filter(
         ImageFilter.GaussianBlur(14)))
     card.paste(shot, (x, y))
-    icon = Image.open(os.path.join(ROOT, "packaging", "ser2netweb.png")).convert("RGBA")
+    icon = Image.open(os.path.join(ROOT, "packaging", "assets", "ser2netweb.png")).convert("RGBA")
     icon = icon.resize((96, 96), Image.LANCZOS)
     card.paste(icon, (64, 64), icon)
     bold = ImageFont.truetype(os.path.join(FONTS, "DejaVuSans-Bold.ttf"), 64)

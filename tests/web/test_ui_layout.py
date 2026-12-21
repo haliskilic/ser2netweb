@@ -13,7 +13,8 @@ a backup's restore preview, a classic ser2net file's import preview) — in Engl
 in Turkish, whose texts are longer:
 
   * the page never scrolls sideways and no table needs horizontal scrolling
-    (wide windows: the table fits; narrow ones: its rows become cards);
+    (wide windows: the table fits; narrow ones: its rows become cards); from 1100 px on a
+    mapping row's buttons (its state action, Console, History, More) take one line;
   * every element stays inside its panel; row buttons stay inside their cell
     and never overlap; no cell's content overflows the cell;
   * the browser reports no errors (e.g. a Content-Security-Policy violation);
@@ -29,7 +30,8 @@ in Turkish, whose texts are longer:
     panel keeps its lines while scrolled down;
   * what app.js does around the dashboard's requests (feedback_checks): the keyboard
     focus survives the table's refreshes; a panel opened from far down the page comes
-    into view and takes the focus, which goes back to its button on Cancel; unsaved
+    into view and takes the focus, which goes back to its button on Cancel (the row's More
+    for Edit and the other items of its menu, 3.10.0); unsaved
     form changes are not thrown away without asking; a save says so and the focus goes
     back to the row; Shift+Tab leaves the console, whose typing hint is for the text view
     only, and which says so and connects again when its mapping restarts (a code page's
@@ -116,7 +118,7 @@ from ser2netweb.web.auth import hash_password
 
 REQUIRED = envvars.get("SER2NETWEB_UI_TESTS") == "1"
 ARTIFACTS = envvars.get("SER2NETWEB_UI_ARTIFACTS", "")
-WIDTHS = (1440, 1280, 1024, 960, 768, 390)  # desktop … half-screen … tablet … phone
+WIDTHS = (1440, 1280, 1100, 1024, 960, 768, 390)  # desktop … half-screen … tablet … phone
 
 with open(os.path.join(ROOT, "ser2netweb", "locale", "tr.json"), encoding="utf-8") as _fh:
     TR = json.load(_fh)
@@ -180,6 +182,15 @@ CHECK_JS = r"""() => {
 }"""
 
 
+# (3.10.0) The mappings whose row buttons (state action, Console, History, More) are not on
+# one line.
+ROW_LINES_JS = r"""() => [...document.querySelectorAll('#mappings tr[data-mid]')].filter(tr => {
+  const tops = [...tr.querySelectorAll('.row-actions > .btn, .row-actions > .menu > .btn')]
+    .filter(b => b.getBoundingClientRect().width > 0).map(b => Math.round(b.getBoundingClientRect().top));
+  return tops.length && Math.max(...tops) - Math.min(...tops) > 2;
+}).map(tr => tr.dataset.name)"""
+
+
 # The filter rows (the dashboard's toolbar, the audit log's filters): how many lines their
 # visible fields take, and whether a search box is drawn by the browser (white) rather than
 # like the other fields.
@@ -199,6 +210,32 @@ FILTER_ROW_JS = r"""sel => {
   return {lines, searchBg: getComputedStyle(search).backgroundColor,
           pageBg: getComputedStyle(document.body).backgroundColor};
 }"""
+
+
+# (3.10.0) the mapping form's advanced settings are folded sections: here they open as soon
+# as a form is shown, so that the layout of every field is checked and the steps below reach
+# the fields in them (tests/web/test_ui_controls.py checks the folded form)
+OPEN_SECTIONS = """document.addEventListener("htmx:afterSettle", function () {
+  document.querySelectorAll("#form-panel details.fsec:not([open])").forEach(function (d) { d.open = true; });
+});"""
+
+
+def new_page(owner, **kwargs):
+    """owner.new_page(...) (a browser or a context) whose mapping forms open their sections."""
+    page = owner.new_page(**kwargs)
+    page.add_init_script(OPEN_SECTIONS)
+    return page
+
+
+def row_click(row, name):
+    """A mapping row's button by its name: Restart, Bootloader, Edit, Copy and Delete are
+    items of the row's More menu (3.10.0), which is opened first."""
+    b = row.get_by_role("button", name=name, exact=True)
+    if b.count() and b.first.is_visible():
+        b.first.click()
+        return
+    row.locator("[data-menu-toggle]").first.click()
+    row.get_by_role("menuitem", name=name, exact=True).first.click()
 
 
 def free_port():
@@ -636,7 +673,7 @@ def feedback_checks(browser, base, problems):
     own. Failed requests are part of it: the browser's "failed to load" lines and htmx's
     error lines are expected here; a script error or a CSP violation is not."""
     ctx = browser.new_context(viewport={"width": 1280, "height": 600})
-    page = ctx.new_page()
+    page = new_page(ctx)
     errors, dialogs, answer = [], [], {"accept": False}
     # (htmx logs the event name of a request that got no answer)
     expected = ("Failed to load resource", "Response Status Error Code", "net::ERR_FAILED",
@@ -737,8 +774,8 @@ def feedback_checks(browser, base, problems):
     page.wait_for_timeout(300)
     if dialogs != ["confirm", "confirm"] or page.query_selector("#form-panel form"):
         bad(f"Cancel on a changed form did not ask, or kept it: {dialogs}")
-    if active() != edit_id:
-        bad(f"Cancel did not give the focus back to Edit: {active()!r}")
+    if active() != row_button(LONG_NAME, "more"):   # (3.10.0: Edit is in its More menu)
+        bad(f"Cancel did not give the focus back to the row's More: {active()!r}")
 
     history_tab_checks(page, bad, active, row_button, press)
 
@@ -791,8 +828,8 @@ def feedback_checks(browser, base, problems):
     if not until("() => document.getElementById('ui-status').textContent.includes('“short” applied.')"):
         bad("a save was not confirmed")
     page.wait_for_timeout(300)
-    if active() != short_edit:
-        bad(f"after a save the focus is not on the row's Edit: {active()!r}")
+    if active() != row_button("short", "more"):   # (3.10.0: Edit is in its More menu)
+        bad(f"after a save the focus is not on the row's More: {active()!r}")
 
     bootloader_checks(page, bad, row_button, press, until)
 
@@ -826,7 +863,7 @@ def feedback_checks(browser, base, problems):
     if not until("() => document.querySelector('#mappings.stale') && "
                  "document.querySelector('#ui-alert a[href=\"/login\"]')"):
         bad("an ended session was not shown with a sign-in link")
-    other = ctx.new_page()
+    other = new_page(ctx)
     sign_in(other)
     other.close()
     if not until("() => !document.querySelector('#mappings.stale') && "
@@ -947,7 +984,7 @@ def console_checks(browser, base, problems):
     errors = []
 
     def open_console(ctx):
-        page = ctx.new_page()
+        page = new_page(ctx)
         page.on("console", lambda m: m.type == "error" and errors.append(m.text))
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.goto(f"{base}/login")
@@ -1055,7 +1092,7 @@ def can_checks(browser, base, problems, config_path):
     sends a periodic list), in a browser context of its own (a send to a stopped bus is
     refused on purpose: its failed request is expected; a script error is not)."""
     ctx = browser.new_context(viewport={"width": 1280, "height": 900}, accept_downloads=True)
-    page = ctx.new_page()
+    page = new_page(ctx)
     errors = []
     page.on("console", lambda m: m.type == "error" and not m.text.startswith(
         "Failed to load resource") and errors.append(m.text))
@@ -1442,7 +1479,7 @@ def import_round_trip(browser, base, problems, config_path):
     """An imported close-on string with a NUL and a banner with CR/LF survive saving the
     mapping form in a real browser (which sends a NUL back as U+FFFD, without CR/LF)."""
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
-    page = ctx.new_page()
+    page = new_page(ctx)
     page.goto(f"{base}/login")
     page.fill("input[name=username]", USER)
     page.fill("input[name=password]", PASSWORD)
@@ -1460,8 +1497,7 @@ def import_round_trip(browser, base, problems, config_path):
         problems.append(f"import round trip: imported as {before!r}")
     page.goto(f"{base}/")
     page.wait_for_selector("#mappings table")
-    page.locator("#mappings tr", has_text="roundtrip").first.get_by_role(
-        "button", name="Edit", exact=True).click()
+    row_click(page.locator("#mappings tr", has_text="roundtrip").first, "Edit")
     page.wait_for_selector("#form-panel .form-head")
     sent = page.locator("#form-panel input[name=opt_closeon]").input_value()
     if sent != "ctrl-a\x01nil\ufffd":   # what the browser makes of it (and would send back)
@@ -1483,7 +1519,7 @@ def ops_checks(browser, base, problems, config_path):
     from ser2netweb.web import selfsigned
 
     ctx = browser.new_context(viewport={"width": 1280, "height": 900})
-    page = ctx.new_page()
+    page = new_page(ctx)
     errors = []
     page.on("console", lambda m: m.type == "error" and errors.append(m.text))
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1518,7 +1554,7 @@ def ops_checks(browser, base, problems, config_path):
     if until():
         problems.append(f"timed recording: trace_until is {until()!r} after Stop now")
 
-    row.get_by_role("button", name="Edit", exact=True).click()
+    row_click(row, "Edit")
     page.wait_for_selector("#form-panel form.mform")
     form = page.locator("#form-panel form.mform")
     if form.get_attribute("data-dirty") == "1":
@@ -1571,7 +1607,7 @@ def settings_checks(browser, base, problems, config_path):
     again), with its message focused; a new API token is on the page a redirect leads to,
     and a reload neither shows it again nor makes another; TR / EN after a save works."""
     ctx = browser.new_context(viewport={"width": 1280, "height": 700})
-    page = ctx.new_page()
+    page = new_page(ctx)
     errors, sent = [], []
     page.on("console", lambda m: m.type == "error" and errors.append(m.text))
     page.on("pageerror", lambda e: errors.append(str(e)))
@@ -1730,7 +1766,7 @@ def main():
                 browser = pw.chromium.launch()
             except Exception as e:  # browser binary not downloaded
                 return skip(f"Playwright's Chromium is not available ({type(e).__name__})")
-            page = browser.new_page(viewport={"width": 1280, "height": 900})
+            page = new_page(browser, viewport={"width": 1280, "height": 900})
             page.on("console", lambda m: m.type == "error" and browser_errors.append(m.text))
             page.on("pageerror", lambda e: browser_errors.append(str(e)))
 
@@ -1856,7 +1892,7 @@ def main():
 
             def open_view(button, name=LONG_NAME):
                 row = page.locator("#mappings tr", has_text=name).first
-                row.get_by_role("button", name=button, exact=True).click()
+                row_click(row, button)
                 page.wait_for_selector("#form-panel .form-head")
                 page.wait_for_timeout(300)
 
@@ -1868,6 +1904,10 @@ def main():
                     check(f"{lang} dashboard @{w}")
                     if w >= 1024:
                         filter_row(f"{lang} dashboard @{w}", "[data-mapping-tools]")
+                    if w >= 1100:   # (3.10.0) a row's buttons on one line
+                        two = page.evaluate(ROW_LINES_JS)
+                        problems.extend(f"{lang} dashboard @{w}: row buttons on two lines: {n}"
+                                        for n in two)
                     can_list()
                     check(f"{lang} CAN buses @{w}")
                     can_bus(CAN_IDS[0])
@@ -2102,7 +2142,7 @@ def main():
             skewed = browser.new_context()
             skewed.add_cookies(page.context.cookies())
             skewed.clock.install(time=time.time() + 600)
-            other = skewed.new_page()
+            other = new_page(skewed)
             other.on("pageerror", lambda e: browser_errors.append(str(e)))
             for w in (1024, 390):
                 other.set_viewport_size({"width": w, "height": 900})
@@ -2325,7 +2365,7 @@ def _check_website_landing(browser, problems: list[str], browser_errors: list[st
             for lang, path in (("en", "/"), ("tr", "/tr/")):
                 for label, vp in (("1280", {"width": 1280, "height": 900}),
                                   ("320", {"width": 320, "height": 640})):
-                    pg = browser.new_page(viewport=vp)
+                    pg = new_page(browser, viewport=vp)
                     pg.on("pageerror",
                           lambda e, lg=lang, lb=label: browser_errors.append(
                               f"website {lg}@{lb}: {e}"))

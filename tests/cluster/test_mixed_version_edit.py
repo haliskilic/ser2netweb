@@ -1,8 +1,9 @@
 """Fleet-view edits between nodes of different versions keep every setting.
 
-tests/fixtures/forms-<version>.json were made once with the code of 2.7.1, 2.8.0, 2.8.1
-and 3.0.1 (tests/make_form_fixtures.py) for the kitchen-sink mappings of
-tests/_form_cases.py. With them, without running the old code:
+tests/fixtures/forms-<version>.json were made once with the code of 2.7.1, 2.8.0, 2.8.1,
+3.0.1 and 3.9.0 (tests/make_form_fixtures.py) for the kitchen-sink mappings of
+tests/_form_cases.py (3.9.0: the last form before 3.10.0 folded it into sections, which must
+post the same). With them, without running the old code:
 
   * an older node edits a mapping on this one: what its fleet view forwards for an
     unchanged save ("forms"), parsed by this version's save, changes nothing (2.7.1
@@ -102,7 +103,10 @@ OLDER_FIELDS_NOT_POSTED = {"serial_exclusive", "serial_b_exclusive",
                            # (2.9.0+: boxes of the TLS blocks a mapping without that TLS
                            # leaves unticked)
                            "mqtt_tls_check_hostname", "mqtt_client_key_password_clear",
-                           "network_tls_key_password_clear"}
+                           "network_tls_key_password_clear",
+                           # (3.7.0+: the On box of the kitchen sink's content rule that is
+                           # switched off)
+                           "opt_cr1_enabled"}
 
 
 def same_value(a: str, b: str) -> bool:

@@ -211,7 +211,7 @@ def test_mapping_form():
         html = tpl.render(request=_Req, mapping=m, is_new=False, modbus_points_json="",
                           ports=[], ips=ips, error=None, links={})
         assert 'name="network_dual_stack_shown"' in html
-        assert "0.0.0.0 takes IPv4 clients only, :: IPv6 clients only" in html
+        assert "0.0.0.0 takes IPv4 clients only; :: takes IPv6 clients only." in html
         return [v for v, _ in __import__("re").findall(
             r'<option value="([^"]*)" (selected)', html)]
 
@@ -424,9 +424,12 @@ def test_labels():
             mapping(name="out", mode="client", remote_host="2001:db8::9", remote_port=4003)]
     out = env.get_template("_mappings_body.html").render(mappings=maps, statuses={},
                                                          can_edit=False)
-    assert ">[:<wbr>:<wbr>1]:<wbr>4001<" in out, out
-    assert 'title="All interfaces (IPv4 + IPv6)">*</span>:<wbr>4002' in out, out
-    assert "→ [2001:<wbr>db8:<wbr>:<wbr>9]:<wbr>4003" in out, out
+    # (3.10.0: addresses as chips, one unbroken line, the whole address in the title)
+    assert '<span class="path" title="[::1]:4001"><bdi>[::1]:4001</bdi></span>' in out, out
+    assert ('<span class="path" title="All interfaces (IPv4 + IPv6)"><bdi>*:4002</bdi></span>'
+            in out), out
+    assert ('<span>→</span><span class="path" title="[2001:db8::9]:4003"><bdi>[2001:db8::9]:4003'
+            '</bdi></span>') in out, out
     print("labels: IPv6 addresses in brackets (logs, clients, dashboard), IPv4-mapped clients "
           "as IPv4, a dual-stack listener as *  OK")
 
