@@ -5556,7 +5556,11 @@ geçmişindeki](#değişiklik-geçmişi) *O hâline geri yükle* de böyle yapar
 **hiç söz etmeyen** bir dosya — eski bir sürümün ya da önyükleyicisi olmayan eşlemelerin dışa
 aktarması — her eşlemenin kendisininkini bırakır; 3.8.0'dan önce yazılmış bir `config.json`,
 3.8.0'a yükseltmenin ondan yapacağı kartları getirir (yükseltmenin kart yapmadığı bir
-eşlemede eşlemenin kendisininki kalır). Önizlemenin satırları hangisinin geçerli olduğunu
+eşlemede eşlemenin kendisininki kalır). Bu düğümün 3.8.0'dan önce yazılmış bir yedeği
+(*Yalnızca eşlemeleri* ve bütün geri yükleme) değişiklik geçmişinin okuduğu gibi okunur:
+yükseltmenin o zaman yaptığı kartlar, veri klasöründe şimdi bulunanlara göre değil o
+yükseltmenin kendi kaydına göre gelir, diğerleri *yok* olur; o kayıt şu an okunamıyorsa geri
+yükleme reddedilir (yeniden deneyin). Önizlemenin satırları hangisinin geçerli olduğunu
 söyler. **Gizli alanlar asla dosyadan gelmez:** yerinde güncellenen bir eşleme kendi gizli
 alanlarını korur, yeni bir eşlemede hiç yoktur — önizleme doldurulacakların adını verir ve
 URL'leri olmayan bir webhook sıfırlaması, bir Kopya'nınki gibi *yok* olur. Dosyanın burada

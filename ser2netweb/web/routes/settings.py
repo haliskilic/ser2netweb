@@ -25,6 +25,8 @@ from ... import (
     clock, console, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
     tlsreload,
 )
+from ... import changes as change_history
+from ...bootenv import board as boardmod
 from ...config import (
     API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKEN_SCOPES, API_TOKENS_MAX,
     BACKUPS_MIN_KEPT,
@@ -2293,8 +2295,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
             fill_missing_ids(doc)   # (as the start and the change history name them)
             restored = AppConfig.from_dict(doc)
-            # (a backup of a release before 3.8.0: the mappings' bootloader settings)
-            migrate_boards(restored, doc.get("written_by"), state.data_dir)
+            # (a backup of a release before 3.8.0: the mappings' bootloader settings, as its
+            # upgrade made them — as the change history reads the version)
+            used = await asyncio.to_thread(_upgrade_used, name, doc)
+            migrate_boards(restored, doc.get("written_by"), state.data_dir,
+                           used=set(used) if used is not None else None)
+        except change_history.UnreadableVersion as e:   # (its upgrade's save can't be read now)
+            return await _failed(request, "backups",
+                                 _("Could not read the backup: {0}").format(e))
         except (ConfigError, OSError, ValueError, TypeError, AttributeError,
                 RecursionError) as e:   # (RecursionError: JSON nested too deep)
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
@@ -2540,8 +2548,26 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                                    "configuration in use stays: {0}").format(
             message))
 
+    def _upgrade_used(name: str, doc: Any) -> frozenset[str] | None:
+        """For a backup of this node written before 3.8.0 (`doc`: its JSON, or its text):
+        the mappings whose bootloader had been used when it was upgraded, as the change
+        history reads the version (change_history._upgrade_of: its upgrade's own save, and the
+        traces from before it); None: as 3.8.0 reads such a file — not one of before 3.8.0,
+        or no save of 3.8.0 or later after it (the data folder tells). Raises
+        change_history.UnreadableVersion when that can't be told now. Blocking."""
+        if isinstance(doc, str):
+            try:
+                doc = json.loads(doc)
+            except (ValueError, RecursionError):
+                return None   # (the import says why it can't be read)
+        if not isinstance(doc, dict) or not boardmod.due(doc.get("written_by")):
+            return None
+        return change_history._upgrade_of(state, name)[1]
+
     async def backup_restore_mappings(request: Request) -> Response:
-        """Restore only a backup's mappings, through the import preview (replace)."""
+        """Restore only a backup's mappings, through the import preview (replace). One
+        written before 3.8.0: its mappings' boards as its upgrade made them, as the change
+        history reads the version (_upgrade_used)."""
         if deny := require_role(request, "admin"):
             return deny
         form = await read_form(request)
@@ -2550,8 +2576,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         name = form.get("name", "")
         try:
             raw = await asyncio.to_thread(state.store.read_backup, name)
+            used = await asyncio.to_thread(_upgrade_used, name, raw)
             plan = await asyncio.to_thread(importer.parse_for_preview, raw.encode("utf-8"), name,
-                                           state.data_dir)
+                                           state.data_dir, used)
+        except change_history.UnreadableVersion as e:   # (its upgrade's save can't be read now)
+            return await _failed(request, "backups",
+                                 _("Could not read the backup: {0}").format(e))
         except (ConfigError, OSError) as e:
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         plan.source = _("configuration backup ({0} UTC)").format(backup_time(name))
