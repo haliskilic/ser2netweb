@@ -143,7 +143,7 @@ sunucusu, başka bir düğüm); yalnızca *Otomatik* modun onu *ne zaman* kurdu�
   (aşağıda *Düğümler nereden bilir*).
 
 Kapı bir admini bekletmez: **Kur** sürümü hemen kurar, küme panelinden bir dağıtıma
-(yukarıda *Kümeyi güncellemek*) da sorulmaz. Ara ya da büyük bir sürümün **onayı**
+([*Kümeyi güncellemek*](updates.md#kümeyi-güncellemek)) da sorulmaz. Ara ya da büyük bir sürümün **onayı**
 (yukarıda *Onaylar*) onu açmaz: onaylanan bir sürüm de kapıyı, sonra da pencereyi bekler.
 *Bildir* ve *İndir* modlarında hiçbir şey kendiliğinden kurulmaz; kapı bilgi için gösterilir.
 
@@ -213,7 +213,7 @@ durumu ve halka kapısı), güncelleme halkasını, en son ne zaman yanıt verdi
   için onaylar (*Otomatik* mod: yukarıda *Onaylar*);
 - **Kur** onu her birine şimdi kurar — her düğümün önerdiği sürümü ya da *Sürüm*'de seçileni,
   onu öneren düğümlere —, bu düğümü en son (yeniden başlar);
-- **Dağıt**, küme panelinin dağıtımıdır (yukarıda *Kümeyi güncellemek*), işaretli düğümler
+- **Dağıt**, küme panelinin dağıtımıdır ([*Kümeyi güncellemek*](updates.md#kümeyi-güncellemek)), işaretli düğümler
   üzerinde, uzak düğümler de dahil: önce bir düğüm, sonra *aynı anda düğüm sayısı* kadarı,
   ilk hatada durarak; *Bir düğümde … çalışıyorsa da* oradaki gibidir.
 

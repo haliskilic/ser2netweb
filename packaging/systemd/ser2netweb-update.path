@@ -4,7 +4,7 @@
 # ser2netweb, which runs unprivileged and can't replace its own program, wrote
 # updates/request.json into its data folder. ser2netweb-install.sh installs and enables
 # both units (--no-self-update leaves them out). By hand, next to
-# ser2netweb-standalone.service (docs/GUIDE.md: "Updates"):
+# ser2netweb-standalone.service (docs/user-guide/updates.md):
 #   sudo cp ser2netweb-update.path ser2netweb-update.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-update.path
 # It also starts it while root's note of an update it began is there (beside the binary):

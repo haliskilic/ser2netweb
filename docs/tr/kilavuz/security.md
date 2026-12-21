@@ -79,8 +79,8 @@ başlayan bir sertifika üretir; böylece saati biraz geride olan istemciler onu
 eder (`cryptography` paketi olmayan bir kaynak kurulumu `openssl` komutunu kullanır, onun
 sertifikası şu andan başlar). Tarihleri sunucunun saatinden alınır: saat yanlışken üretilen
 bir sertifika, saati doğru olan istemcilere süresi dolmuş ya da henüz geçerli değil görünür;
-bu yüzden saat olabileceğinden erkeni gösteriyorsa sayfa uyarır (bkz. *Saat
-senkronizasyonu*).
+bu yüzden saat olabileceğinden erkeni gösteriyorsa sayfa uyarır (bkz. [*Saat
+senkronizasyonu*](service.md#saat-senkronizasyonu)).
 
 **Bağlantı sınırları:** TLS'li bir eşlemede `allowed_client_ips` listesinde olmayan bir host,
 TLS el sıkışmasından önce kapatılır; el sıkışma 15 sn içinde bitmelidir ve bir adresten aynı

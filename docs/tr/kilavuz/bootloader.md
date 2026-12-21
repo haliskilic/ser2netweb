@@ -127,7 +127,7 @@ onların yerine yazar. Bir eşlemeyi *yok* yapmak diğer
 ayarlarını (ve varsayılan ortamını) yeniden açıldığı zaman için korur. İşler yalnızca salt
 okunur olmayan ve Modbus gateway olmayan bir ağ eşlemesinde, o çalışırken çalışır; diğerlerinde
 bölme yalnızca kayıtlı verileri gösterir. REST API çağrıları `GET` / `PUT
-/api/v1/mappings/<id>/bootloader`'dır (bkz. REST bölümü).
+/api/v1/mappings/<id>/bootloader`'dır (bkz. [REST API](rest-api.md)).
 
 **Profiller**, `{ipaddr}` ya da `{serial}` gibi parametreler içerebilen (türleri ve
 denetimleri dizilerdeki gibi) adlandırılmış değişken listeleridir (`ad=değer`; `ad=`

@@ -13,7 +13,7 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
 
 - **Transports:** TCP **server** (listen), TCP **client** (connect-out), **UDP**, and
   **serial↔serial** bridging; optional per-mapping **TLS** for TCP bridges (client
-  certificates, server checks by CA file or fingerprint: see Security). UDP sends the
+  certificates, server checks by CA file or fingerprint: see [Security](security.md)). UDP sends the
   device's output to the sender of the last datagram from an allowed IP, or always to a
   fixed reply address (**Reply to IP** and **Reply to port**); a **peer timeout** forgets a sender that went quiet.
   **Also send the device's output to** lists more destinations (`udp_targets`, `IP:port`)
@@ -336,11 +336,11 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   reach (the mail server down, say) gets it at the next daily check, and only that one;
   a certificate whose mapping is disabled or the admin UI's TLS off for a while is not
   told again; a renewed certificate starts afresh),
-  the **system clock stepped** while ser2netweb runs (see *Time synchronisation*),
+  the **system clock stepped** while ser2netweb runs (see [*Time synchronisation*](service.md#time-synchronisation)),
   **safe values written** (a gateway wrote points to their `safe_value`: the broker or the
   Sparkplug primary host was away for their `safe_after_s`), a **new ser2netweb release**
   (once per release), **ser2netweb updated** (the first start of a newer version), an
-  **update failed** (see *Updates*), **traffic content matched** (a mapping's content
+  **update failed** (see [*Updates*](updates.md)), **traffic content matched** (a mapping's content
   rules: a text, regular expression or hex bytes in what the device sends or is sent, with
   a short excerpt) and a **content rule switched off** (its regular expression took too
   long; see [Content alerts](content-alerts.md)).
@@ -362,9 +362,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   (TOTP codes from an authenticator app) per local account, CSRF, signed-cookie sessions,
   login rate-limiting, strict security headers; sessions end at logout, on a password
   change, per user or for everyone (Settings), and a lost password is reset with
-  `ser2netweb --set-password` (see Security).
+  `ser2netweb --set-password` (see [Security](security.md)).
   For trusted networks the login requirement can be switched off under **Settings → Web
-  UI access** (visitors then use the UI with a chosen role; see Security).
+  UI access** (visitors then use the UI with a chosen role; see [Security](security.md)).
 - **Multi-user / RBAC:** `admin` / `operator` / `viewer` roles — viewer is read-only and
   watches what the devices send; operator manages mappings and also sees what is sent to
   the devices (hex view, trace files: where a password typed at a device prompt ends up);
@@ -394,7 +394,7 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   characters, Turkish letters too; it is Unicode-normalised (NFKC) before use, so the same
   key typed or pasted elsewhere matches); off by default, enable under Settings → LAN cluster.
   Requests between nodes are **signed** with the key instead of carrying it (only nodes
-  running 2.8.0 or older still get the key itself; see Security → LAN cluster). Peers are
+  running 2.8.0 or older still get the key itself; see [LAN cluster](cluster.md)). Peers are
   always contacted directly, never through an HTTP proxy (`HTTP(S)_PROXY` / `ALL_PROXY`
   apply to webhooks and SSO only). A peer's live changes (3.4.0 and later) show as badges
   and greyed rows of what it deleted live, with **Save as default** and **Back to default**.
@@ -408,14 +408,14 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   files and a serial + CAN timeline; the
   `ser2netweb-can` client (MIT) with a python-can interface and vcan / Kvaser bridges;
   socketcand, SLCAN, cannelloni and pcapng services; lending the adapter over USB/IP. See
-  *CAN buses* below and [`docs/CAN.md`](../CAN.md).
+  [*CAN buses*](can.md) and [`docs/CAN.md`](../CAN.md).
 
 ## Packaging and platforms
 
 - **Deployment:** official **Docker** image + `docker-compose`; **systemd** unit;
   Linux+Windows × Python 3.10–3.15 **CI** (GitHub Actions).
 - **Fully offline:** the required dependencies are bundled as wheels, so no internet is
-  needed (the optional ones: see *Offline install*; the standalone binary has them all).
+  needed (the optional ones: see [*Offline install*](install.md#offline-install-no-internet-machine); the standalone binary has them all).
 
 ---
 

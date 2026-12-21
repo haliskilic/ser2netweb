@@ -298,8 +298,8 @@ was last used (since ser2netweb started; never written to disk). The first token
 `api_tokens`, which 2.8 and older drop (their first token keeps working). Two more roles
 (3.5.0) are **scopes** for another node's *Fleet updates* page: **Fleet: monitor** reaches
 `GET /api/v1/info`, `/status`, `/health` and `/updates` only, **Fleet: monitor and update**
-also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` (*Fleet updates*
-under *Updates*); every other route refuses them. They are kept in `scoped_api_tokens`,
+also `POST /api/v1/updates`, `/updates/install` and `/updates/approve` ([*Fleet updates*](fleet-updates.md#fleet-updates)
+on the *Automatic and fleet updates* page); every other route refuses them. They are kept in `scoped_api_tokens`,
 which a release before 3.5.0 drops: there they stop working. Two more scopes (3.6.0):
 **History: read** reaches the traffic history's reading calls only (below) and
 `GET /api/v1/info`; **Bootloader: apply** (`bootenv-apply`) reaches only the

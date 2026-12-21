@@ -302,10 +302,10 @@ release tag's tarball (`https://github.com/haliskilic/ser2netweb/archive/refs/ta
 which has the tests) with only the distribution's own packages, leaves pyserial-asyncio-fast
 out (the built-in transport), installs `/usr/bin/ser2netweb`, the `.deb` / `.rpm`'s hardened
 unit (not enabled), the account `ser2netweb` (sysusers.d) and `/var/lib/ser2netweb`
-(tmpfiles.d, 0700) and, with the READMEs, the user guide where the distribution keeps
-documentation: its topic pages (`docs/user-guide/`, the Turkish `docs/tr/kilavuz/`, as
-`user-guide/` and `kilavuz/`) next to `docs/GUIDE.md` and `docs/tr/REHBER.md`, the index pages
-of the old one-page guide's headings that link to them; and runs in its check
+(tmpfiles.d, 0700) and, with the READMEs, the user guide and the use cases where the
+distribution keeps documentation, laid out as in `docs/` so that their links work:
+`GUIDE.md`, `user-guide/`, `use-cases/` and `tr/` (`REHBER.md`, `kilavuz/`, `use-cases/`);
+and runs in its check
 step the tests that start no server and open no network socket. No recipe names the classic
 C ser2net's package: the two install side by side.
 

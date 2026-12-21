@@ -9,7 +9,7 @@ description: "Run ser2netweb at start-up: Docker, systemd units, the Windows ser
 
 Running ser2netweb at start-up: Docker, systemd, the Windows service, and the details around them.
 
-- **Docker:** official `Dockerfile` + `docker-compose.yml` (see above and
+- **Docker:** official `Dockerfile` + `docker-compose.yml` (see [Install & run → Docker](install.md#docker) and
   [`docs/DOCKER.md`](../DOCKER.md)) — `restart: unless-stopped`, `init: true` and
   `stop_grace_period: 180s` (a stop reaches ser2netweb, which finishes within that: usually
   in seconds, longer only while a bootloader job saves or power-on requests of webhook
@@ -22,7 +22,7 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
   the `dialout` group for the serial ports), restart it 3 s after a failure and sandbox it
   (read-only system, own `/tmp`, a system call filter). **Do not run it as root.**
   `systemctl reload ser2netweb` (or `ser2netweb@<name>`) reads `config.json` again (see
-  Configuration & state files). Up to 2.9.x the units, the user and the folders were called
+  [Configuration & state files](configuration.md)). Up to 2.9.x the units, the user and the folders were called
   `ser2net` (`ser2net.service`, `/opt/ser2net`, `/var/lib/ser2net`), as the classic ser2net
   daemon's package names its own: *Upgrading from 2.9.x* below moves such an install over.
   On Arch, Manjaro and EndeavourOS the serial group is `uucp` and there is no `dialout`
@@ -77,7 +77,7 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
     starts it. What follows (`systemctl edit`, `sudo -u ser2netweb …`) applies to it as well.
   - The web UI listens on `127.0.0.1:8080` until you say otherwise. To reach it from the
     network, run `sudo systemctl edit ser2netweb`, add the lines below (use TLS on a network
-    address, see Security) and `sudo systemctl restart ser2netweb`:
+    address, see [Security](security.md)) and `sudo systemctl restart ser2netweb`:
     ```ini
     [Service]
     Environment=SER2NETWEB_BIND_IP=0.0.0.0 SER2NETWEB_PORT=8080

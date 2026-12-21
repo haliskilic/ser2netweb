@@ -15,12 +15,12 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
 - RTU hattının RS-485 / RS-232 adaptörünün bağlı olduğu bilgisayarda kurulu ve web arayüzü
   açık bir ser2netweb (bkz. [USB seri cihazı ağda paylaşma](share-serial-port.md), 1–2.
   adımlar).
-- Hattın seri ayarları (örneğin 19200 baud, çift parity) ile slave'lerin birim adresleri ve
+- Hattın seri ayarları (örneğin 19200 baud, çift parite) ile slave'lerin birim adresleri ve
   register'ları.
 - MQTT için: bir broker (host, port, kullanıcı adı ve parola, mümkünse TLS). MQTT
   `paho-mqtt` paketini ister; standalone çalıştırılabilir dosyalar (dolayısıyla Linux
   paketleri) ve Docker imajı onu içerir; pip / pipx: `mqtt` ekstrası.
-- Raspberry Pi 3/4: mini UART'ta parity yoktur, Modbus RTU 8E1 için PL011 gerekir
+- Raspberry Pi 3/4: mini UART'ta parite yoktur, Modbus RTU 8E1 için PL011 gerekir
   ([Raspberry Pi](../../LINUX-SERIAL.md#raspberry-pi), İngilizce).
 
 ## Adımlar

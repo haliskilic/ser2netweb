@@ -29,6 +29,9 @@ that programs on other computers connect to.
      winget install haliskilic.ser2netweb
      ser2netweb --install-service
      ```
+     The service runs its own copy in `C:\Program Files\ser2netweb\`, which `winget upgrade`
+     doesn't reach: after an upgrade, run `ser2netweb --install-service` again (it upgrades the
+     service in place; [Windows](../WINDOWS.md#winget-scoop-and-chocolatey)).
    - Debian, Ubuntu, Raspberry Pi OS (64-bit), from the signed APT repository:
      ```bash
      sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
