@@ -7241,7 +7241,8 @@ class ConfigStore:
             if name in self._kept_or_refuse():
                 raise KeptBackup(_("The backup of {0} UTC is kept: stop keeping it under Change "
                                    "history first, then delete it.").format(backup_time(name)))
-            os.remove(path)
+            # (Windows: the change history's summaries may be reading it in their process)
+            remove_when_free(path)
         self._rewrite_authors(lambda kept: kept, f"backup {name}")
 
     def delete_backups(self) -> int:
@@ -7253,10 +7254,11 @@ class ConfigStore:
             kept = self._kept_or_refuse()
             names = self._listing()
             for name in names:
-                if name not in kept:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.remove(os.path.join(self.backup_dir, name))
-                        gone += 1
+                path = os.path.join(self.backup_dir, name)
+                if name not in kept and os.path.lexists(path):
+                    # (Windows: the change history's summaries may be reading it)
+                    remove_when_free(path)
+                    gone += 1
             left = any(n in kept for n in names)
         if left:   # (the kept ones and who wrote them stay)
             self._rewrite_authors(lambda kept: kept, "deleted backups")
