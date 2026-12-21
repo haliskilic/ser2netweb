@@ -6471,7 +6471,8 @@ _BACKUP_NAME = re.compile(r"^config-\d{8}T\d{6}Z(-\d+)?\.json$")
 # noted when it is written (ConfigStore.authors; the change history, changes.py). A release
 # before 3.6.0 leaves it as it is (it lists only the names above).
 AUTHORS_FILE = "authors.json"
-# in backups/: the versions an admin keeps, by name ({"note", "by", "time"}; ConfigStore.keep,
+# in backups/: the versions an admin keeps, by name ({"note", "by", "time"}, and for one written
+# before 3.8.0 "upgrade_used": what its upgrade said, changes.upgrade_used_now; ConfigStore.keep,
 # ser2netweb/kept.py). A kept backup is never pruned, by count or by age, and does not count
 # toward BACKUPS_KEPT or BACKUPS_MIN_KEPT; it can't be deleted until it is released. At most
 # KEPT_MAX. A release before 3.9.0 leaves the file as it is and prunes as before (it may
@@ -6509,6 +6510,11 @@ def epoch_or_none(value: Any) -> Optional[float]:
             and math.isfinite(value) and 0 < value < EPOCH_MAX:
         return float(value)
     return None
+
+
+class KeepNotNow(ConfigError):
+    """What keeping a version written before 3.8.0 rests on (the upgrade's own save: its
+    upgrade_used) can't be read now: try again."""
 
 
 class KeptUnreadable(ConfigError):
@@ -6985,7 +6991,9 @@ class ConfigStore:
         read now or holds what ser2netweb doesn't write (not UTF-8, not JSON, nested too deep,
         no object): pruning, deleting and rewriting it then wait (kept_problem; logged once).
         Every backup name in it counts as kept; an entry that is no object reads as one
-        without a note."""
+        without a note. A version written before 3.8.0 may have "upgrade_used" (keep():
+        what its upgrade said, a list of mapping ids; another shape reads as none); keys
+        this release doesn't know stay as they are."""
         try:
             with open(self._kept_path(), encoding="utf-8") as fh:
                 doc = json.load(fh)
@@ -7002,9 +7010,14 @@ class ConfigStore:
         out: dict[str, dict[str, Any]] = {}
         for name, entry in doc.items():
             entry = entry if isinstance(entry, dict) else {}
-            out[name] = {"note": entry["note"] if isinstance(entry.get("note"), str) else "",
-                         "by": entry["by"] if isinstance(entry.get("by"), str) else "",
-                         "time": epoch_or_none(entry.get("time"))}
+            used = entry.get("upgrade_used")
+            out[name] = {k: v for k, v in entry.items() if k != "upgrade_used"}
+            out[name].update(
+                {"note": entry["note"] if isinstance(entry.get("note"), str) else "",
+                 "by": entry["by"] if isinstance(entry.get("by"), str) else "",
+                 "time": epoch_or_none(entry.get("time"))})
+            if isinstance(used, list) and all(isinstance(x, str) for x in used):
+                out[name]["upgrade_used"] = sorted(set(used))
         return out
 
     def _note_kept_unreadable(self, e: BaseException) -> None:
@@ -7087,10 +7100,14 @@ class ConfigStore:
     def keep(self, name: str, note: str = "", by: str = "", *,
              edit: bool = False) -> tuple[dict[str, Any], bool]:
         """Keep backup `name` for good, with `note` (keep_note_problem), noted as kept by
-        `by` now; a kept one gets the new note (and who and when). `edit`: only a kept one's
-        note (NotKept when it is not kept, or no longer). Returns (its entry, whether
-        anything changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept), KeptUnreadable,
-        ConfigError for the note; OSError when KEPT_FILE can't be written. Blocking."""
+        `by` now; a kept one gets the new note (and who and when; what else its entry holds
+        stays). `edit`: only a kept one's note (NotKept when it is not kept, or no longer).
+        One written before 3.8.0 gets "upgrade_used" with a new mark: what its upgrade said
+        (the mappings whose bootloader had been used: changes.upgrade_used_now), so the
+        change history reads it so also once the upgrade's own save, a newer backup, is
+        pruned; KeepNotNow when that can't be told now. Returns (its entry, whether anything
+        changed). NoSuchBackup, KeptLimit (KEPT_MAX are kept), KeptUnreadable, ConfigError
+        for the note; OSError when KEPT_FILE can't be written. Blocking."""
         if problem := keep_note_problem(note):
             raise ConfigError(problem)
         note = note.strip()
@@ -7106,7 +7123,16 @@ class ConfigStore:
             if name not in kept and len(kept) >= KEPT_MAX:
                 raise KeptLimit(_("{0} versions are kept already, the most there can be: stop "
                                   "keeping one first.").format(KEPT_MAX))
-            entry = {"note": note, "by": by, "time": now()}
+            entry: dict[str, Any] = {**kept.get(name, {}), "note": note, "by": by,
+                                     "time": now()}
+            if name not in kept:   # (a kept one keeps what was noted)
+                from . import changes   # (it imports this module)
+                try:
+                    used = changes.upgrade_used_now(self, name)
+                except changes.UnreadableVersion as e:
+                    raise KeepNotNow(str(e)) from None
+                if used is not None:
+                    entry["upgrade_used"] = used
             self._write_kept(lambda k: {**k, name: entry})
             return entry, True
 

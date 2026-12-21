@@ -21,8 +21,8 @@ from starlette.responses import JSONResponse, Response
 
 from ... import clock, kept
 from ...config import (
-    KEEP_NOTE_MAX, KEPT_MAX, ROLE_RANK, ConfigError, KeptLimit, KeptUnreadable, NoSuchBackup,
-    NotKept, backup_time, epoch_or_none,
+    KEEP_NOTE_MAX, KEPT_MAX, ROLE_RANK, ConfigError, KeepNotNow, KeptLimit, KeptUnreadable,
+    NoSuchBackup, NotKept, backup_time, epoch_or_none,
 )
 from ...i18n import _
 from ..starlette_compat import Route
@@ -120,6 +120,8 @@ def api_routes(state: AppState) -> list[Route]:
             return _error(409, "kept_limit", str(e))
         except KeptUnreadable as e:
             return _error(409, "kept_unreadable", str(e))
+        except KeepNotNow as e:   # (a version before 3.8.0: its upgrade's save can't be read)
+            return _error(409, "unreadable", str(e))
         except ConfigError as e:
             return _error(400, "validation", str(e))
         except OSError as e:
@@ -197,7 +199,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "Settings refuses to delete it until it is released. At most "
                         f"{KEPT_MAX} (409 `kept_limit`). A kept one gets the new note. 409 "
                         "`kept_unreadable` while backups/kept.json can't be read (nothing is "
-                        "pruned then either): fix or remove it. An "
+                        "pruned then either): fix or remove it; 409 `unreadable` for a version "
+                        "written before 3.8.0 while what its upgrade said can't be read now "
+                        "(try again). An "
                         "admin token only (403); audited as api_config_version_keep. 404 for "
                         "an id that is no configuration backup (live and default are none). "
                         "A release before 3.9.0 ignores the mark."),

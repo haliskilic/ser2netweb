@@ -350,7 +350,10 @@ def full(cfg: AppConfig) -> dict[str, Any]:
 # don't last, it does), and those whose bootloader left a trace dated before F
 # (board.used_before: a later use needs a board, and so the upgrade's save or an admin's
 # change, which is F or before it). Without any F (none written yet), what the bootloader
-# left in the data folder, as 3.8.0 reads it (board.used_on_disk).
+# left in the data folder, as 3.8.0 reads it (board.used_on_disk). A kept version (kept.py)
+# outlives its F (pruning takes the oldest first, a kept one never): what F said is noted
+# with its mark when it is kept (kept.json's "upgrade_used": upgrade_used_now), and read
+# from there whenever it is (_kept_used), so it reads the same after F is pruned.
 
 class _NotNow(Exception):
     """A file that reading a version needs (a backup after it, authors.json) can't be
@@ -538,19 +541,43 @@ def normalized(doc: Any, text: Optional[str] = None, data_dir: str = "",
         raise UnreadableVersion(str(e) or type(e).__name__) from None
 
 
+def _kept_used(store: Any) -> dict[str, frozenset[str]]:
+    """What the upgrade said of each kept version written before 3.8.0, noted with its mark
+    (kept.json's "upgrade_used"; a mark without it: none here). Blocking."""
+    return {name: frozenset(entry["upgrade_used"]) for name, entry in store.kept().items()
+            if isinstance(entry.get("upgrade_used"), list)}
+
+
 def _upgrade_of(state: AppState, name: str) -> tuple[bool, Optional[frozenset[str]]]:
     """(written before 3.8.0 by its first bytes, the mappings whose bootloader had been
     used when it was upgraded - None: no version after it is of 3.8.0 or later -) of a
-    backup: _used_by_upgrade. Raises UnreadableVersion when what that rests on can't be
-    read now. Blocking."""
-    folder = state.store.backup_dir
-    links = upgrade_links(folder, state.store.backup_names())
+    backup: _used_by_upgrade, or what its mark noted when it was kept (_kept_used). Raises
+    UnreadableVersion when what that rests on can't be read now. Blocking."""
+    return _store_upgrade_of(state.store, name)
+
+
+def _store_upgrade_of(store: Any, name: str) -> tuple[bool, Optional[frozenset[str]]]:
+    folder = store.backup_dir
+    links = upgrade_links(folder, store.backup_names())
     if name not in links:
         return False, None
+    noted = _kept_used(store).get(name)
+    if noted is not None:
+        return True, noted
     try:
         return True, _used_by_upgrade(folder, links[name])
     except _NotNow as e:
         raise _not_now(e) from None
+
+
+def upgrade_used_now(store: Any, name: str) -> Optional[list[str]]:
+    """What backup `name` of `store` (config.ConfigStore), written before 3.8.0, is read with
+    now (_upgrade_of: the mappings whose bootloader had been used when it was upgraded), for
+    its mark when it is kept (ConfigStore.keep); None for one written by 3.8.0 or later, or
+    with no version of 3.8.0 or later after it yet (then the data folder tells, as for any).
+    Raises UnreadableVersion when that can't be told now. Blocking."""
+    early, used = _store_upgrade_of(store, name)
+    return sorted(used) if early and used is not None else None
 
 
 def _read_backup(state: AppState, name: str) -> tuple[str, Any]:
@@ -1256,7 +1283,11 @@ def _summaries(state: AppState, names: list[str]) -> None:
     # out again; one that can't be told now changes nothing of what is known
     traces: dict[float, set[str]] = {}
     used: dict[str, Any] = {}
+    noted = _kept_used(store)   # (a kept one: what its mark noted, also after its F)
     for v, link in upgrade_links(folder, names).items():
+        if v in noted:
+            used[v] = sorted(noted[v])
+            continue
         try:
             found = _used_by_upgrade(folder, link, traces)
         except _NotNow:
