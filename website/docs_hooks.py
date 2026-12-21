@@ -45,6 +45,11 @@ HOME = "https://haliskilic.github.io/ser2netweb/"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REDIRECTS = os.path.join(ROOT, "website", "guide-redirects.json")
 REDIRECT_JS = "assets/guide-redirect.js"
+# the theme's additions (mkdocs.yml extra_css): contrast of code comments, underlined links
+DOCS_CSS = "assets/docs.css"
+# the search dialog's accessible name (the theme gives it none), by the page's language
+SEARCH_DIALOG = '<div class="md-search" data-md-component="search" role="dialog"'
+SEARCH_LABEL = {"en": "Search", "tr": "Arama"}
 LLMS_FULL = "llms-full.txt"
 # the one-page guides, kept as index pages of their old headings: their language
 STUBS = {"GUIDE.md": "en", "tr/REHBER.md": "tr"}
@@ -286,6 +291,8 @@ def on_files(files: Files, config) -> Files:
                                 abs_src_path=os.path.join(ROOT, "packaging", "assets", "ser2netweb.png")))
     files.append(File.generated(config, REDIRECT_JS,
                                 content=redirect_script(_state["redirects"])))
+    files.append(File.generated(config, DOCS_CSS,
+                                abs_src_path=os.path.join(ROOT, "website", "docs.css")))
     return files
 
 
@@ -348,11 +355,13 @@ def on_page_content(html: str, page, config, files) -> str:
 
 
 def on_post_page(output: str, page, config) -> str:
-    """The Turkish pages (tr/) as lang="tr" (the theme writes the site's language, en);
-    image sizes; the old guides' redirect."""
+    """The Turkish pages (tr/) as lang="tr" (the theme writes the site's language, en); the
+    search dialog's name; image sizes; the old guides' redirect."""
     src = page.file.src_uri
-    if src.startswith("tr/"):
+    lang = "tr" if src.startswith("tr/") else "en"
+    if lang == "tr":
         output = output.replace('<html lang="en"', '<html lang="tr"', 1)
+    output = output.replace(SEARCH_DIALOG, f'{SEARCH_DIALOG} aria-label="{SEARCH_LABEL[lang]}"', 1)
     if src in STUBS:
         script = posixpath.relpath(REDIRECT_JS, page_url(src).rstrip("/"))
         head = ['<meta name="robots" content="noindex">',

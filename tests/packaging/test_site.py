@@ -336,7 +336,8 @@ def test_docs_site():
     from types import SimpleNamespace
     site = "https://haliskilic.github.io/ser2netweb/docs/"
     config = {"site_url": site, "docs_dir": os.path.join(ROOT, "docs")}
-    html = '<!doctype html>\n<html lang="en" class="no-js"><head></head><body></body>'
+    html = ('<!doctype html>\n<html lang="en" class="no-js"><head></head><body>'
+            '<div class="md-search" data-md-component="search" role="dialog"></div></body>')
     out = {}
     for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en"),
                       ("user-guide/install.md", "en"), ("tr/use-cases/index.md", "tr"),
@@ -369,6 +370,16 @@ def test_docs_site():
         assert '<meta name="robots" content="noindex">' in out[uri], uri
         assert f'<script src="{script}" data-guide="{"tr" if "tr/" in uri else "en"}">' in out[uri]
     assert "noindex" not in out["user-guide/install.md"] and "guide-redirect" not in out["CAN.md"]
+    # the search dialog has a name, in the page's language
+    assert 'role="dialog" aria-label="Search"' in out["user-guide/install.md"]
+    assert 'role="dialog" aria-label="Arama"' in out["tr/use-cases/index.md"]
+    # first-party CSS for the theme (contrast of code comments, underlined links), nothing
+    # loaded from elsewhere; only the open section in each page's navigation
+    assert re.search(r"(?m)^extra_css:\n  - assets/docs\.css$", cfg), "extra_css"
+    css = text("website", "docs.css")
+    assert "url(" not in css and "@import" not in css and "--md-code-hl-comment-color" in css
+    assert re.search(r"(?m)^    - navigation\.prune$", cfg), "navigation.prune"
+    assert not re.search(r"(?m)^    - navigation\.instant", cfg), "no instant navigation"
     # the addresses: directory URLs, relative to the page
     assert ns["page_url"]("user-guide/index.md") == "user-guide/"
     assert ns["page_url"]("index.md") == ""

@@ -40,6 +40,10 @@ validation:
 hooks:
   - website/docs_hooks.py
 
+# website/docs.css (served by the hooks): code comments' contrast, underlined links
+extra_css:
+  - assets/docs.css
+
 theme:
   name: material
   language: en
@@ -67,6 +71,9 @@ theme:
         name: Theme of the system
   features:
     - navigation.sections
+    # only the open section's pages in each page's navigation, not all 80: smaller pages,
+    # less layout work on a phone
+    - navigation.prune
     - navigation.top
     - navigation.footer
     - navigation.indexes
