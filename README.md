@@ -7,6 +7,7 @@
 **ser2netweb puts serial ports and CAN buses on the network, managed from a web page:** a free,
 open-source bridge for Windows, Linux and macOS, for anyone who needs an RS-232 / RS-485 or
 USB-serial device (PLC, meter, instrument, modem, console port) or a USB-CAN adapter from another computer.
+Not the classic ser2net: an independent project, unrelated to Corey Minyard's [ser2net](https://github.com/cminyard/ser2net) ([more](#license)).
 
 Why: a serial device talks to one cable and one PC. ser2netweb gives each port a network address (raw
 TCP, telnet, RFC 2217, UDP or a Modbus RTU↔TCP gateway) that any program on the network can open,
@@ -33,12 +34,14 @@ reopens the port after an unplug, and runs as a service you set up in a browser,
 | Docker (amd64, arm64, arm/v7) | `docker compose up -d` (set `devices:` and `ports:` in [docker-compose.yml](docker-compose.yml) first) |
 | Any OS with Python 3.10+ | `pipx install ser2netweb` |
 
-Debian, Ubuntu, Raspberry Pi OS (APT); Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE: [docs/PACKAGES.md](docs/PACKAGES.md)):
+Debian, Ubuntu, 64-bit Raspberry Pi OS (APT):
 ```bash
 sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
 sudo curl -fsSLo /etc/apt/sources.list.d/ser2netweb.sources https://haliskilic.github.io/ser2netweb/ser2netweb.sources
 sudo apt update && sudo apt install ser2netweb && sudo systemctl enable --now ser2netweb
-
+```
+Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE's zypper: [docs/PACKAGES.md](docs/PACKAGES.md)):
+```bash
 sudo curl -fsSLo /etc/yum.repos.d/ser2netweb.repo https://haliskilic.github.io/ser2netweb/ser2netweb.repo
 sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 ```

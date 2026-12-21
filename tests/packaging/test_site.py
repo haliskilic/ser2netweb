@@ -66,10 +66,12 @@ def built(tmp):
     return out
 
 
-def software(page):
+def schema(page):
+    """The page's schema.org graph, by @type."""
     ld = json.loads(re.search(r'<script type="application/ld\+json">\n(.*?)\n</script>',
                               page, re.S).group(1))
-    return ld, next(n for n in ld["@graph"] if n["@type"] == "SoftwareApplication")
+    assert ld["@context"] == "https://schema.org"
+    return {n["@type"]: n for n in ld["@graph"]}
 
 
 def test_landing(out):
@@ -100,16 +102,28 @@ def test_landing(out):
         assert f'href="https://github.com/{pr.REPOSITORY}/releases/tag/v{VERSION}"' in page
         assert f"ghcr.io/haliskilic/ser2netweb:{VERSION}" in page
         assert f"/releases/download/v{VERSION}/ser2netweb-windows-x64.exe" in page
-        # schema.org: the program, free, no ratings or reviews (there are none), no FAQPage
-        ld, app = software(page)
-        assert app["softwareVersion"] == VERSION and app["offers"]["price"] == "0"
-        assert not {"aggregateRating", "review"} & set(app), "never invent ratings"
+        # schema.org: one entity for the program, described on the English page (its @id
+        # the English address), the Turkish page about the same @id; free, no ratings or
+        # reviews (there are none), no FAQPage
+        nodes = schema(page)
+        app_id = bs.SITE_URL + "#software"
+        assert nodes["WebPage"]["@id"] == url and nodes["WebPage"]["inLanguage"] == lang
+        assert nodes["WebPage"]["about"] == {"@id": app_id}
+        assert nodes["WebSite"]["@id"] == bs.SITE_URL + "#website"
         assert "FAQPage" not in page and "HowTo" not in page
-        assert len(app["featureList"]) == len(texts[lang]["features"])
-        assert f"https://github.com/{pr.REPOSITORY}" in app["sameAs"]
-        assert "https://pypi.org/project/ser2netweb/" in app["sameAs"]
-        assert app["screenshot"]["url"].startswith(bs.SITE_URL + "assets/")
-        assert {n["@type"] for n in ld["@graph"]} == {"SoftwareApplication", "WebSite", "Person"}
+        if lang == "en":
+            assert set(nodes) == {"SoftwareApplication", "WebPage", "WebSite", "Person"}
+            app = nodes["SoftwareApplication"]
+            assert app["@id"] == app_id and app["url"] == bs.SITE_URL
+            assert app["inLanguage"] == ["en", "tr"]
+            assert app["softwareVersion"] == VERSION and app["offers"]["price"] == "0"
+            assert not {"aggregateRating", "review"} & set(app), "never invent ratings"
+            assert len(app["featureList"]) == len(texts["en"]["features"])
+            assert f"https://github.com/{pr.REPOSITORY}" in app["sameAs"]
+            assert "https://pypi.org/project/ser2netweb/" in app["sameAs"]
+            assert app["screenshot"]["url"].startswith(bs.SITE_URL + "assets/")
+        else:
+            assert set(nodes) == {"WebPage", "WebSite", "Person"}, "the program once, in English"
         # every platform's tab, the fingerprint by the repositories' commands
         tabs = re.findall(r'role="tab" id="tab-([a-z]+)"', page)
         assert tabs == ["windows", "debian", "fedora", "macos", "docker", "python", "linux"], tabs
@@ -160,7 +174,15 @@ def test_landing(out):
     assert f'href="{bs.BASE_PATH}tr/"' in nf and "noindex" in nf
     sitemap = text(out, "sitemap.xml")
     assert f"<loc>{bs.SITE_URL}docs/sitemap.xml</loc>" in sitemap
-    assert f"<loc>{bs.SITE_URL}tr/</loc>" in text(out, "sitemap-pages.xml")
+    # the landing pages' <lastmod>: the last change of their sources (or of the release they
+    # show); none where git can't tell (a shallow clone)
+    pages = text(out, "sitemap-pages.xml")
+    date = bs.landing_date(VERSION)
+    for loc in ("", "tr/"):
+        want = f"<loc>{bs.SITE_URL}{loc}</loc>" + (f"<lastmod>{date}</lastmod>" if date else "</url>")
+        assert want in pages, (want, pages)
+    assert f"<loc>{bs.SITE_URL}packages/</loc></url>" in pages
+    assert bs.landing_date(VERSION, root=os.path.dirname(out)) is None, "not a clone: no date"
     assert not [f for f in bs.files(out) if f.split("/")[-1].startswith(".")], \
         "no hidden file: upload-pages-artifact leaves them out"
     assert set(texts["en"]) == set(texts["tr"]), set(texts["en"]) ^ set(texts["tr"])
@@ -217,6 +239,8 @@ def test_llms_and_indexnow(out):
     assert lines[0] == "# ser2netweb" and lines[2].startswith("> ") and "ser2netweb" in lines[2]
     assert "not the classic ser2net" in lines[2]
     assert f"Latest release: {VERSION}." in llms
+    # the install commands as the guide gives them (Homebrew needs the tap trusted first)
+    assert "`brew trust haliskilic/tap` then `brew install haliskilic/tap/ser2netweb`" in llms
     sections = [ln[3:] for ln in lines if ln.startswith("## ")]
     assert sections[0] == "Start" and sections[-1] == "Optional", sections
     links = [ln for ln in lines if ln.startswith("- ")]
