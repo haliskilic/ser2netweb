@@ -389,7 +389,9 @@ async def sparkplug_edges(broker, tmp):
             name="Value", datatype=sparkplug.DataType.Int64, value=5000)))
         assert await until(lambda: value_back(), 3)
         back = value_back()[-1]
-        assert back == {"Value": -5}, back
+        # (the boolean's late report may come in the same DDATA: Flag as the bus has it)
+        assert back.get("Value") == -5 and set(back) <= {"Flag", "Value"} and \
+            back.get("Flag", False) is False, back
         assert len(sent(0x102)) == 2, "nothing sent"
         assert any("DCMD for Slow refused" in m for m in records.lines())
         # ... for a message never seen on the bus: refused, nothing to report back
