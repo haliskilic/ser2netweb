@@ -181,6 +181,10 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies + Playwright Chromium
         run: |
+          # (the runner's Microsoft package source, which Chromium doesn't need, can answer
+          # 403 and fail the apt-get update that --with-deps runs)
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list \
+                     /etc/apt/sources.list.d/microsoft-prod.sources
           pip install -r requirements.txt playwright==1.64.1
           python -m playwright install --with-deps chromium
       - name: Long names stay inside their panels (desktop, half-screen, tablet, phone)

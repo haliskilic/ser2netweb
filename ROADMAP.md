@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.8.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.9.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -409,13 +409,20 @@
   "All history" in the top bar; a Log tab on the CAN bus page (#253).
 - **Tests:** a weekly flake hunt (the whole suite three times on Linux and Windows) (#254).
 
+### v3.9.0 — a mapping's bootloader in change history and export/import; keep a version (issues [#257](https://github.com/haliskilic/ser2netweb/issues/257)–[#259](https://github.com/haliskilic/ser2netweb/issues/259))
+- **Change history:** a mapping's board settings and default environment are part of the
+  mapping in comparisons and in its own history, and an admin's *Restore as it was* puts
+  them back (never with the version's secrets) (#257). The history itself — versions, any
+  two compared, one mapping or CAN bus restored — shipped in 3.6.0.
+- **Export / import:** a mapping's bootloader travels with it (board settings without
+  secrets, default environment, the profiles they name), also when only a backup's mappings
+  are restored (#258).
+- **Keep a version:** an admin keeps up to 10 versions with a note; they are never pruned
+  (#259).
+
 ---
 
 ## Planned
-
-### Next: v3.9.0 — configuration history you can compare and restore from
-- Compare a backup or an earlier version with the current settings; restore one mapping (or
-  CAN bus) from it instead of the whole file.
 
 ### When hardware is at hand
 - Bootloader environment on real boards (U-Boot over serial, PDU resets), then the Preview

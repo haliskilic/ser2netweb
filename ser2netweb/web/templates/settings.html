@@ -248,7 +248,7 @@
     <label>{{ _("Delete log and audit records and configuration backups older than (days)") }} <span class="muted">({{ _("0 = only the size limits, the default · up to %(max)s", max=log_days_max) }})</span>
       <input type="number" name="log_max_age_days" min="0" max="{{ log_days_max }}" value="{{ log_days }}" required>
     </label>
-    <p class="muted">{{ _("Off by default: all.log (10 MB × 6 files), audit.log (5 MB × 2) and the newest 50 configuration backups are kept within their sizes however old they are, and a mapping’s log keeps 15 days (always its last 1000 lines). With a number of days, all.log and audit.log begin a new file once their first record is a fifth of that old and delete a file once its first record is older (so at least four fifths of the period stay, sizes allowing; audit.log then keeps up to 6 files), a mapping’s log keeps no more days than that, and older backups go, but never the newest %(min)s. Checked at once and then every hour; a clock set ahead while ser2netweb runs deletes nothing early. The copy of the log on the standard output (Docker, journald) has its own limits.", min=backups_min) }}</p>
+    <p class="muted">{{ _("Off by default: all.log (10 MB × 6 files), audit.log (5 MB × 2) and the newest 50 configuration backups are kept within their sizes however old they are, and a mapping’s log keeps 15 days (always its last 1000 lines). With a number of days, all.log and audit.log begin a new file once their first record is a fifth of that old and delete a file once its first record is older (so at least four fifths of the period stay, sizes allowing; audit.log then keeps up to 6 files), a mapping’s log keeps no more days than that, and older backups go, but never the newest %(min)s. Checked at once and then every hour; a clock set ahead while ser2netweb runs deletes nothing early. The copy of the log on the standard output (Docker, journald) has its own limits.", min=backups_min) }} {{ _("Versions kept under Change history stay however old they are, and don’t count among the newest 50 or %(min)s.", min=backups_min) }}</p>
     <button class="btn" type="submit">{{ _("Save") }}</button>
   </form>
   {% endwith %}
@@ -1134,7 +1134,7 @@
   <div class="panel-head"><h2>{{ _("Mappings export / import") }}</h2></div>
   {{ feedback('import') }}
   <p><a class="btn" href="{{ base }}/settings/config/export">{{ _("⤓ Export mappings (JSON)") }}</a></p>
-  <p class="muted mb-sm">{{ _("The export holds each mapping’s MQTT broker password in plain text: keep the file as safe as a password.") }}</p>
+  <p class="muted mb-sm">{{ _("The export holds each mapping’s MQTT broker password in plain text: keep the file as safe as a password.") }} {{ _("It also holds each mapping’s bootloader settings and default environment, with the profiles those use, never the bootloader’s secret fields; only an admin’s import takes them.") }}</p>
   {% if import_preview %}
   {% set p = import_preview %}
   <h3>{{ _("Import preview") }} <span class="muted">— {{ ngettext("%(num)s mapping from a %(source)s, mode: %(mode)s", "%(num)s mappings from a %(source)s, mode: %(mode)s", p.count, source=p.source, mode=_("merge") if p.mode == 'merge' else _("replace")) }}</span></h3>
@@ -1154,6 +1154,9 @@
             {%- if a.tls %} <span class="tag">TLS</span>{% endif %}
             {%- if a.read_only %} <span class="tag" title="{{ _('read-only') }}">RO</span>{% endif %}
             {%- if a.clients is not none %} <span class="tag{% if a.open %} tag-warn{% endif %}">{% if a.clients %}{{ ngettext("%(num)s allowed address", "%(num)s allowed addresses", a.clients) }}{% else %}{{ _("any client") }}{% endif %}</span>{% endif %}
+            {#- its bootloader after the import (3.9.0; none: nothing shown, as in the mappings table) #}
+            {%- set b = r.bootloader %}
+            {%- if b and (b.type != 'none' or b.profile) %} <span class="tag" title="{{ _('Bootloader') }}{% if b.from == 'file' %} — {{ _('from the file') }}{% elif b.from == 'left' %} — {{ _('the file’s is left out') }}{% elif b.from == 'kept' %} — {{ _('the file says nothing about it') }}{% endif %}">{% if b.type == 'uboot' %}U-Boot{% elif b.type == 'custom' %}{{ _("other") }}{% else %}{{ _("Bootloader") }}: {{ _("none") }}{% endif %}{% if b.profile %} · {{ b.profile }}{% endif %}</span>{% endif %}
           {%- endif %}
         </td>
         <td data-label="{{ _('Change') }}">
@@ -1226,7 +1229,8 @@
 <section class="panel panel-narrow" id="backups">
   <div class="panel-head"><h2>{{ _("Configuration backups") }}</h2></div>
   {{ feedback('backups') }}
-  <p class="muted mb-sm">{{ _('Every change keeps the <span class="mono">config.json</span> it writes in the data folder’s <span class="mono">backups/</span>, and the one it replaces if that isn’t there yet (the newest 50; the one in use is marked), so the current configuration is kept there too, also when an older version takes over. Starting or stopping a mapping takes no backup of its own (the newest one is updated), so it doesn’t push out the backups of real changes. Restoring one brings back its mappings and settings after showing what changes for sign-in and access; the user accounts, the REST API token and the cluster key stay as they are unless you restore them too. A restore can be undone. Backups contain password hashes and secrets: only admins see them, and a download leaves out the session key.') }}</p>
+  <p class="muted mb-sm">{{ _('Every change keeps the <span class="mono">config.json</span> it writes in the data folder’s <span class="mono">backups/</span>, and the one it replaces if that isn’t there yet (the newest 50; the one in use is marked), so the current configuration is kept there too, also when an older version takes over. Starting or stopping a mapping takes no backup of its own (the newest one is updated), so it doesn’t push out the backups of real changes. Restoring one brings back its mappings and settings after showing what changes for sign-in and access; the user accounts, the REST API token and the cluster key stay as they are unless you restore them too. A restore can be undone. Backups contain password hashes and secrets: only admins see them, and a download leaves out the session key.') }} {{ _("A version kept under Change history (marked kept) stays besides the newest 50, also with Retention, and can’t be deleted here until it is no longer kept.") }}</p>
+  {% if kept_problem %}<div class="banner warn">{{ kept_problem }}</div>{% endif %}
   {% if outside_edit %}<div class="banner warn">{{ _('config.json was changed outside ser2netweb (%(time)s) and is not in use: reload it to apply it. A change saved here before that replaces it; the edited file is then kept in the backups below.', time=outside_edit) }}</div>{% endif %}
   {% if outside_gone %}<div class="banner warn">{{ _('config.json is gone from the data folder: ser2netweb goes on with the configuration in use and writes it again at the next change.') }}</div>{% endif %}
   {% if replaced_edit and replaced_edit.backup %}<div class="banner warn">{{ _('A change saved at %(saved)s replaced a config.json edited outside ser2netweb (%(edited)s). The edited file is kept as <span class="mono">%(backup)s</span>: <a href="%(link)s">restore it</a> to use it.', saved=replaced_edit.saved, edited=replaced_edit.edited, backup=replaced_edit.backup, link=base ~ '/settings?restore=' ~ replaced_edit.backup ~ '#backups') }}</div>
@@ -1270,18 +1274,22 @@
     {% for bk in backups %}
       <tr>
         <td class="mono">{{ bk.time }}</td>
-        <td>{{ _("%(mappings)s mappings, %(users)s users", mappings=bk.mappings if bk.mappings is not none else '?', users=bk.users if bk.users is not none else '?') }}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=bk.written_by) if bk.written_by else _("written by 2.8.1 or older") }}</span>{% if bk.file_time %}<br><span class="muted">{{ _("saved at %(time)s UTC, when the clock was behind the newest backup", time=bk.file_time) }}</span>{% endif %}{% if bk.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}
+        <td>{{ _("%(mappings)s mappings, %(users)s users", mappings=bk.mappings if bk.mappings is not none else '?', users=bk.users if bk.users is not none else '?') }}<br><span class="muted">{{ _("written by ser2netweb %(version)s", version=bk.written_by) if bk.written_by else _("written by 2.8.1 or older") }}</span>{% if bk.file_time %}<br><span class="muted">{{ _("saved at %(time)s UTC, when the clock was behind the newest backup", time=bk.file_time) }}</span>{% endif %}{% if bk.current %} <span class="tag">{{ _("in use") }}</span>{% endif %}{% if bk.kept %} <span class="tag tag-ok">{{ _("kept") }}</span>{% if bk.kept.note %}<br><span>{{ bk.kept.note }}</span>{% endif %}{% endif %}
           {% if bk.accounts %}<details class="muted"><summary>{{ _("Accounts") }}</summary><span class="mono">{% for a in bk.accounts %}{{ a.username }} ({{ a.role }}{% if a.source != 'local' %}, {{ a.source|upper }}{% endif %}){% if not loop.last %}, {% endif %}{% endfor %}</span></details>{% endif %}</td>
         <td class="col-actions">
           <div class="row-actions">
             <a class="btn sm" href="{{ base }}/settings/backups/{{ bk.name }}">{{ _("Download") }}</a>
             <a class="btn sm" href="{{ base }}/settings?restore={{ bk.name }}#backups">{{ _("Restore…") }}</a>
+            {% if bk.kept %}
+            <a class="btn sm" href="{{ base }}/changes#version-{{ bk.name|domid }}" title="{{ _('A kept version can’t be deleted until it is no longer kept: Stop keeping under Change history.') }}">{{ _("Kept: Change history →") }}</a>
+            {% else %}
             <form method="post" action="{{ base }}/settings/backups/delete" class="inline"
                   data-confirm="{{ _('Delete the backup of %(time)s UTC? This can’t be undone.', time=bk.time) }}">
               <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
               <input type="hidden" name="name" value="{{ bk.name }}">
               <button class="btn sm danger" type="submit">{{ _("Delete") }}</button>
             </form>
+            {% endif %}
           </div>
         </td>
       </tr>
@@ -1300,8 +1308,9 @@
     <button class="btn" type="submit">{{ _("Remove it from the backups") }}</button>
   </form>
   {% endif %}
+  {%- set kept_backups = backups | selectattr('kept') | list | length %}
   <form method="post" action="{{ base }}/settings/backups/delete" class="authform mt-sm"
-        data-confirm="{{ _('Delete every configuration backup? This can’t be undone.') }}">
+        data-confirm="{{ ngettext('Delete every configuration backup but %(num)s kept version? This can’t be undone.', 'Delete every configuration backup but %(num)s kept versions? This can’t be undone.', kept_backups) if kept_backups else _('Delete every configuration backup? This can’t be undone.') }}">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="all" value="on">
     <button class="btn danger" type="submit">{{ _("Delete all backups") }}</button>

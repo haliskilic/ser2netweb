@@ -209,7 +209,7 @@ def test_scopes(a):
             assert "History: read" in doc["detail"], doc
     st, doc, _ = api(a, "GET", "/api/v1/info", reader)
     assert doc["caller"]["scope"] == "history-read" and "traffic-history" in doc["features"]
-    assert doc["api"] == "1.11.0", doc
+    assert doc["api"] == "1.12.0", doc
     assert auth.scope_allows("history-read", "GET", f"/api/v1/history/{K}/events")
     assert not auth.scope_allows("history-read", "GET", f"/api/v1/history/{K}/events/x")
     assert not auth.scope_allows("history-read", "POST", f"/api/v1/history/{K}/events")
@@ -666,7 +666,7 @@ def test_openapi(a):
     paths = spec["paths"]
     for method, path, _role, _name in hroutes.CALLS:
         assert method.lower() in paths["/history" + path], (method, path)
-    assert spec["info"]["version"] == "1.11.0"
+    assert spec["info"]["version"] == "1.12.0"
     print("OpenAPI: every history call described  OK")
 
 

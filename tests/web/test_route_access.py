@@ -303,6 +303,9 @@ ROUTES = {
     ("GET", "/api/v1/config/versions"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/config/diff"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/config/restore"): (TOKEN_WRITE, NONE),
+    # (keeping a version: an admin token, routes/kept.py; its handler refuses an operator's)
+    ("PUT", "/api/v1/config/versions/{version}/keep"): (TOKEN_ADMIN, NONE),
+    ("DELETE", "/api/v1/config/versions/{version}/keep"): (TOKEN_ADMIN, NONE),
     # ---- routes/bootenv.py: a board's bootloader environment (operators; the admin ones refused
     # by the handler; a token with the scope bootenv-apply: test_bootenv_rest)
     ("GET", "/api/v1/bootenv/profiles"): (TOKEN_OPERATOR, NONE),
@@ -719,6 +722,8 @@ ROUTES = {
     # bus's restore needs an admin, as its edits) ----
     ("GET", "/changes"): (VIEWER, NONE),
     ("POST", "/changes/restore"): (OPERATOR, FORM),
+    ("POST", "/changes/keep"): (ADMIN, FORM),      # keep a version (routes/kept.py)
+    ("POST", "/changes/release"): (ADMIN, FORM),
     # ---- routes/system.py ----
     ("GET", "/lang/{code}"): (PUBLIC, NONE),
     ("GET", "/healthz"): (PUBLIC, NONE),

@@ -25,6 +25,8 @@ from ... import (
     clock, console, envvars, i18n, importer, live, optional, reload, storage, syslog_out,
     tlsreload,
 )
+from ... import changes as change_history
+from ...bootenv import board as boardmod
 from ...config import (
     API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKEN_SCOPES, API_TOKENS_MAX,
     BACKUPS_MIN_KEPT,
@@ -36,7 +38,8 @@ from ...config import (
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
     NotificationSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
     backup_time,
-    clean_login_notice, data_path, fill_missing_ids, host_port, migrate_boards,
+    clean_login_notice, data_path, external_name_problem, fill_missing_ids, host_port,
+    migrate_boards,
     update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
     node_name as configured_name, node_name_from_env, node_name_problem, normalize_public_url,
@@ -45,6 +48,7 @@ from ...config import (
     pools_from_text, pools_text, proxy_entry_problem, public_url_problem, split_proxy_entries,
     tls_file_message,
 )
+from ...bootenv import transfer
 from ...engine import tls
 from ...engine.cluster import KEY_OVERLAP_S, key_bytes
 from ...explain import explain
@@ -194,11 +198,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             await state.updates.refresh()  # (what this installation installs by itself)
         # the list reads the backup files: not on the event loop (ConfigStore.backups)
         backups = await asyncio.to_thread(state.store.backups) if admin else []
-        # names in a backup that are no account now (deleted since): Settings can take
-        # them out of every backup
+        # names in a backup, or of who kept a version, that are no account now (deleted
+        # since): Settings can take them out of every backup
         current = {u.username for u in state.config.users}
+        folded = {n.casefold() for n in current}
+        keepers = await asyncio.to_thread(state.store.keepers) if admin else set()
         gone_accounts = sorted({a["username"] for b in backups for a in b["accounts"]
-                                if a["username"] and a["username"] not in current})
+                                if a["username"] and a["username"] not in current}
+                               | {n for n in keepers if n.casefold() not in folded})
+        # a kept.json that can't be read stops pruning: said in Configuration backups
+        kept_problem = await asyncio.to_thread(state.store.kept_problem) if admin else None
         disk = await asyncio.to_thread(storage.usage, state.data_dir) if admin else None
         # Settings -> Traffic history: the lines, the deleted ones, the disk
         history_view = await history_routes.settings_view(state) if admin else None
@@ -237,6 +246,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       address_hint=hint_kind, address_command=hint_command,
                       import_preview=import_preview, restore_preview=restore_preview,
                       backups=backups, backup_gone_accounts=gone_accounts,
+                      kept_problem=kept_problem,
                       newer_writer=state.config.newer_writer,
                       unknown_keys=state.config.unknown_keys,
                       admin=state.config.admin_ui, hsts_max=HSTS_MAX_AGE_MAX,
@@ -327,7 +337,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if item is None:
                 return await settings_get(request, section="import", error=_(
                     "This import preview has expired. Upload the file again."))
-            return await settings_get(request, import_preview=_preview_of(pending, item))
+            if not has_role(current_user(request), "admin"):  # (no admin any more since
+                importer.without_can_buses(item["plan"])      # the upload: as then)
+                importer.without_bootloader(item["plan"])
+            return await settings_get(request, import_preview=await _preview_of(pending, item))
         if (version := request.query_params.get("install")) is not None \
                 and not require_role(request, "admin") and state.config.updates.active:
             # the step before an update is installed: what it interrupts, the approval
@@ -341,7 +354,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
             fill_missing_ids(doc)   # (as the start and the change history name them)
             backup = AppConfig.from_dict(doc)
-        except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
+        except (ConfigError, OSError, ValueError, TypeError, AttributeError,
+                RecursionError) as e:   # (RecursionError: JSON nested too deep)
             return await settings_get(request, section="backups",
                                       error=_("Could not read the backup: {0}").format(_unreadable(e)))
         return await settings_get(request, restore_preview=_restore_preview(
@@ -1679,14 +1693,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if deny := require_role(request, "operator"):
             return deny
         mappings, buses = state.config.mappings, state.config.can_buses
+        # 3.9.0: their bootloaders (boards without their secrets, default environments and
+        # the profiles those name: bootenv/transfer.py), only when one has any
+        boot = transfer.export_part(state.config.bootenv, [m.id for m in mappings])
         # non-ASCII text as it is (mapping and point names, topics), like config.json; the
         # CAN buses only when there are any (an import of an older version wants mappings)
         data = {"version": 1, "mappings": [m.to_dict() for m in mappings],
-                **({"can_buses": [b.to_dict() for b in buses]} if buses else {})}
+                **({"can_buses": [b.to_dict() for b in buses]} if buses else {}),
+                **({"bootenv": boot} if boot else {})}
         secrets_in = sum(1 for m in mappings if m.mqtt.password or m.mqtt.client_key_password
                          or m.network.tls_key_password)
+        with_boot = len({*(boot or {}).get("boards", {}), *(boot or {}).get("mappings", {})})
         ctx.audit(request, "config_export", f"{len(mappings)} mappings"
                   + (f", {len(buses)} CAN buses" if buses else "")
+                  + (f", {with_boot} with a bootloader (without its secrets)"
+                     if with_boot else "")
                   + (f", {secrets_in} with a stored password (MQTT, MQTT or TLS key)"
                      if secrets_in else ""))
         return Response(
@@ -1732,7 +1753,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                    else str(upload or "").encode())
             # parsing is bounded, but a big file still takes a moment: not on the event loop
             plan = await asyncio.to_thread(importer.parse_for_preview, raw,
-                                           getattr(upload, "filename", "") or "")
+                                           getattr(upload, "filename", "") or "",
+                                           state.data_dir)
         except ConfigError as e:
             error = _("Import failed: {0}").format(e)
             if legacy:   # answered as before
@@ -1740,6 +1762,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _failed(request, "import", error)
         if not has_role(current_user(request), "admin"):  # (as creating a CAN bus)
             importer.without_can_buses(plan)
+            # (as a mapping's bootloader settings: an admin's)
+            importer.without_bootloader(plan)
         mode = form.get("mode", "merge")
         if not legacy:
             if mode not in importer.MODES:
@@ -1761,11 +1785,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         token = _pending_put(_who(request), plan, mode)
         return proxy.redirect(request, f"/settings?import={token}#import")
 
-    def _preview_of(token: str, item: dict) -> dict:
+    async def _preview_of(token: str, item: dict) -> dict:
         """What importing a pending plan would change, against the mappings as they are now
         (ops.import_preview, shared with the REST API's dry run)."""
         plan, mode = item["plan"], item["mode"]
-        rows, problem = ops.import_preview(state, plan, mode)
+        rows, problem = await ops.import_preview(state, plan, mode)
         general, _notes = plan.split_warnings()   # a mapping's own warnings are in its row
         return {"token": token, "mode": mode, "rows": rows, "source": plan.source,
                 "warnings": general, "problem": problem, "count": len(plan.mappings)}
@@ -1785,7 +1809,11 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if mode not in importer.MODES:
             return await _failed(request, "import", _("Unknown import mode."))
         state.pending_imports.pop(token, None)
-        return await _apply_import(request, item["plan"], mode)
+        plan = item["plan"]
+        if not has_role(current_user(request), "admin"):  # (no admin any more since the
+            importer.without_can_buses(plan)              # preview: as then)
+            importer.without_bootloader(plan)
+        return await _apply_import(request, plan, mode)
 
     async def _apply_import(request: Request, plan: importer.ImportPlan, mode: str,
                             legacy: bool = False) -> Response:
@@ -1806,7 +1834,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   f"{count['remove']} removed, {len(warnings)} warnings")
         for w in warnings:
             state.log(f"import warning: {w}")
-        ctx.audit(request, f"config_import_{mode}", importer.audit_detail(plan))
+        boot = importer.bootloaders_changed(rows)
+        ctx.audit(request, f"config_import_{mode}", importer.audit_detail(plan, bootloaders=boot))
         if mode == "replace":
             ok = ngettext("Imported {0} mapping (replaced the existing ones).",
                           "Imported {0} mappings (replaced the existing ones).",
@@ -1816,6 +1845,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 count["add"], count["update"], count["same"])
         if edit.live:  # (its mappings and CAN buses: live.py)
             ok += " " + _("The import is live: save it as default to keep it after a restart.")
+        if boot:  # (no live setting: written at once)
+            ok += " " + ngettext("The bootloader settings of {0} mapping were saved at once.",
+                                 "The bootloader settings of {0} mappings were saved at once.",
+                                 boot).format(boot)
         if edit.saved:  # (port pools it brings)
             ok += " " + (_("The previous configuration was kept as a backup.")
                          if edit.backed_up else
@@ -2262,9 +2295,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
             fill_missing_ids(doc)   # (as the start and the change history name them)
             restored = AppConfig.from_dict(doc)
-            # (a backup of a release before 3.8.0: the mappings' bootloader settings)
-            migrate_boards(restored, doc.get("written_by"), state.data_dir)
-        except (ConfigError, OSError, ValueError, TypeError, AttributeError) as e:
+            # (a backup of a release before 3.8.0: the mappings' bootloader settings, as its
+            # upgrade made them — as the change history reads the version)
+            used = await asyncio.to_thread(_upgrade_used, name, doc)
+            migrate_boards(restored, doc.get("written_by"), state.data_dir,
+                           used=set(used) if used is not None else None)
+        except change_history.UnreadableVersion as e:   # (its upgrade's save can't be read now)
+            return await _failed(request, "backups",
+                                 _("Could not read the backup: {0}").format(e))
+        except (ConfigError, OSError, ValueError, TypeError, AttributeError,
+                RecursionError) as e:   # (RecursionError: JSON nested too deep)
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         if with_accounts and not restored.users:
             return await _failed(request, "backups", _("This backup has no user accounts (it "
@@ -2426,11 +2466,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             except OSError as e:
                 return await _failed(request, "backups", _("Could not delete: {0}").format(e))
         if _checkbox(form, "all"):
-            state.log(f"all configuration backups deleted ({gone})")
-            ctx.audit(request, "config_backups_delete_all", f"{gone} backups")
-            return _done(request, "backups", ok=ngettext(
-                "{0} configuration backup deleted.", "{0} configuration backups deleted.",
-                gone).format(gone))
+            left = len(await asyncio.to_thread(state.store.kept))   # (they stay)
+            state.log(f"all configuration backups deleted ({gone})"
+                      + (f" but the {left} kept" if left else ""))
+            ctx.audit(request, "config_backups_delete_all",
+                      f"{gone} backups" + (f" ({left} kept stay)" if left else ""))
+            ok = ngettext("{0} configuration backup deleted.",
+                          "{0} configuration backups deleted.", gone).format(gone)
+            if left:
+                ok += " " + ngettext(
+                    "{0} kept version stays: stop keeping it under Change history to delete it.",
+                    "{0} kept versions stay: stop keeping them under Change history to delete "
+                    "them.", left).format(left)
+            return _done(request, "backups", ok=ok)
         state.log(f"configuration backup {name} deleted")
         ctx.audit(request, "config_backup_delete", name)
         return _done(request, "backups", ok=_("Backup of {0} UTC deleted.").format(backup_time(name)))
@@ -2443,23 +2491,45 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
         username = str(form.get("username") or "")
+        if external_name_problem(username):   # ("(no login)", "api-token:…": nobody's)
+            return await _failed(request, "backups", _(
+                "'{0}' is no account name: only an account can be taken out of the "
+                "backups.").format(username))
+        kept_error = ""
         async with state.config_lock:
             if any(u.username == username for u in state.config.users):
                 return await _failed(request, "backups", _(
                     "'{0}' is an account now: delete it under Users first.").format(username))
-            try:
+            try:   # (the backups first: refused, nothing changed, while kept.json can't be read)
                 changed = await asyncio.to_thread(state.store.remove_account, username)
+            except ConfigError as e:
+                return await _failed(request, "backups", str(e))
             except OSError as e:
                 return await _failed(request, "backups", _("Could not change the backups: "
                                                            "{0}").format(e))
-        if not changed:
-            return await _failed(request, "backups", _("No backup holds an account named "
-                                                       "'{0}'.").format(username))
-        state.log(f"account {username!r} removed from {changed} configuration backups")
-        ctx.audit(request, "config_backup_account_remove", f"{username}: {changed} backups")
-        return _done(request, "backups", ok=ngettext(
-            "'{0}' was removed from {1} configuration backup.",
-            "'{0}' was removed from {1} configuration backups.", changed).format(username, changed))
+            try:   # ... then who kept a version (kept.json): the backups are changed already
+                keeper = await asyncio.to_thread(state.store.remove_keeper, username)
+            except (ConfigError, OSError) as e:
+                keeper, kept_error = 0, str(e)
+        if not changed and not keeper:
+            return await _failed(request, "backups", _(
+                "Who kept a version could not be changed: {0}").format(kept_error)
+                if kept_error else _("No backup holds an account named '{0}'.").format(username))
+        not_kept = f"; kept.json not changed: {kept_error}" if kept_error else ""
+        state.log(f"account {username!r} removed from {changed} configuration backups"
+                  + (f" and from who kept {keeper} of them" if keeper else "") + not_kept)
+        ctx.audit(request, "config_backup_account_remove", f"{username}: {changed} backups"
+                  + (f", {keeper} kept versions" if keeper else "") + not_kept)
+        parts = [ngettext("'{0}' was removed from {1} configuration backup.",
+                          "'{0}' was removed from {1} configuration backups.",
+                          changed).format(username, changed)] if changed else []
+        if keeper:
+            parts.append(ngettext("'{0}' no longer shows as who kept {1} version.",
+                                  "'{0}' no longer shows as who kept {1} versions.",
+                                  keeper).format(username, keeper))
+        return _done(request, "backups", ok=" ".join(parts), error=_(
+            "Who kept a version could not be changed: {0}").format(kept_error)
+            if kept_error else None)
 
     async def config_reload(request: Request) -> Response:
         """Read config.json again and apply it, as SIGHUP / `ser2netweb --reload` do
@@ -2478,8 +2548,26 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                                    "configuration in use stays: {0}").format(
             message))
 
+    def _upgrade_used(name: str, doc: Any) -> frozenset[str] | None:
+        """For a backup of this node written before 3.8.0 (`doc`: its JSON, or its text):
+        the mappings whose bootloader had been used when it was upgraded, as the change
+        history reads the version (change_history._upgrade_of: its upgrade's own save, and the
+        traces from before it); None: as 3.8.0 reads such a file — not one of before 3.8.0,
+        or no save of 3.8.0 or later after it (the data folder tells). Raises
+        change_history.UnreadableVersion when that can't be told now. Blocking."""
+        if isinstance(doc, str):
+            try:
+                doc = json.loads(doc)
+            except (ValueError, RecursionError):
+                return None   # (the import says why it can't be read)
+        if not isinstance(doc, dict) or not boardmod.due(doc.get("written_by")):
+            return None
+        return change_history._upgrade_of(state, name)[1]
+
     async def backup_restore_mappings(request: Request) -> Response:
-        """Restore only a backup's mappings, through the import preview (replace)."""
+        """Restore only a backup's mappings, through the import preview (replace). One
+        written before 3.8.0: its mappings' boards as its upgrade made them, as the change
+        history reads the version (_upgrade_used)."""
         if deny := require_role(request, "admin"):
             return deny
         form = await read_form(request)
@@ -2488,7 +2576,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         name = form.get("name", "")
         try:
             raw = await asyncio.to_thread(state.store.read_backup, name)
-            plan = await asyncio.to_thread(importer.parse_for_preview, raw.encode("utf-8"), name)
+            used = await asyncio.to_thread(_upgrade_used, name, raw)
+            plan = await asyncio.to_thread(importer.parse_for_preview, raw.encode("utf-8"), name,
+                                           state.data_dir, used)
+        except change_history.UnreadableVersion as e:   # (its upgrade's save can't be read now)
+            return await _failed(request, "backups",
+                                 _("Could not read the backup: {0}").format(e))
         except (ConfigError, OSError) as e:
             return await _failed(request, "backups", _("Could not read the backup: {0}").format(_unreadable(e)))
         plan.source = _("configuration backup ({0} UTC)").format(backup_time(name))

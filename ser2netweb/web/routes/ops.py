@@ -18,11 +18,14 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import TYPE_CHECKING, NamedTuple, Optional
 
 from ... import contentrules, contentworker, i18n, importer, live
+from ...bootenv import transfer
+from ...bootenv.service import probe_board, probe_profile
 from ...config import (
     ConfigError, ContentRule, MappingConfig, _ip_overlaps, content_rule_text, mapping_revision,
     mqtt_clashes, serial_conflict, sparkplug_identity, valid_mapping_id,
 )
 from ...history.capture import Later, mapping_event
+from ...sequences.model import SequenceError
 from ...i18n import _
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
 from .forms import mapping_from_form
@@ -408,20 +411,30 @@ async def delete_mapping(state: AppState, mid: str,
     return removed
 
 
-def import_preview(state: AppState, plan: importer.ImportPlan,
-                   mode: str) -> tuple[list[dict], str | None]:
+async def import_preview(state: AppState, plan: importer.ImportPlan,
+                         mode: str) -> tuple[list[dict], str | None]:
     """What importing `plan` (importer.ImportPlan) in `mode` would do, without changing
     anything: the preview rows (importer.plan_rows, with each mapping's own warnings) and
-    why the result could not be saved (None when it could). Shared by the import form's
-    preview and the REST API's dry run. A classic ser2net file updates a mapping through
-    importer._overlay (plan.classic), as the import itself does."""
+    why the result could not be saved (None when it could; the bootloaders' regular
+    expressions are tried as the import tries them: probe_bootloaders). Shared by the
+    import form's preview and the REST API's dry run. A classic ser2net file updates a
+    mapping through importer._overlay (plan.classic), as the import itself does."""
     current = state.config.mappings
     _general, notes = plan.split_warnings()
     rows = importer.plan_rows(current, plan.mappings, mode, classic=plan.classic, notes=notes,
                               absent=plan.absent)
-    rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
+    resolved: list[str] = []
     candidate, touched = importer.apply_import(current, plan.mappings, mode,
-                                               classic=plan.classic, absent=plan.absent)
+                                               classic=plan.classic, absent=plan.absent,
+                                               resolved=resolved)
+    # (each mapping's bootloader after the import, by the id it gets: 3.9.0)
+    planned = importer.bootloader_plan(state.config.bootenv, plan, resolved, current)
+    importer.bootloader_rows(rows, planned)
+    rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
+    try:
+        await probe_bootloaders(plan, planned)
+    except ConfigError as e:
+        return rows, str(e)
     buses, touched_buses = importer.apply_can_import(state.config.can_buses, plan.can_buses,
                                                      mode)
     result = dataclasses.replace(state.config, mappings=candidate, can_buses=buses)
@@ -457,15 +470,32 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
     changed are (re)started; replace restarts them all. A mapping a merge updates keeps what
     its file doesn't say (importer.apply_import). Returns (the preview rows, the new mapping
     list, the ConfigEdit: whether config.json was written and the configuration it replaced
-    is in backups/). Raises ConfigError when the result can't be kept, and nothing has
-    changed then. Shared by the import form and the REST API."""
+    is in backups/). The bootloaders of its mappings (an admin's import: plan.bootloader,
+    bootenv/transfer.py) are written in the same save, by the ids the mappings get; their
+    regular expressions are tried first. Raises ConfigError when the result can't be kept,
+    and nothing has changed then. Shared by the import form and the REST API."""
+    # the regular expressions of what it would write now, tried before the lock (the
+    # regex worker); the plan made under the lock may write nothing else
+    resolved: list[str] = []
+    importer.apply_import(state.config.mappings, plan.mappings, mode, classic=plan.classic,
+                          absent=plan.absent, resolved=resolved)
+    probed = await probe_bootloaders(plan, importer.bootloader_plan(
+        state.config.bootenv, plan, resolved, state.config.mappings))
     async with state.edit_config() as edit:
         before = {m.id for m in state.config.mappings}
         rows = importer.plan_rows(state.config.mappings, plan.mappings, mode,
                                   classic=plan.classic, absent=plan.absent)
-        rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
+        resolved = []
         new_maps, touched = importer.apply_import(state.config.mappings, plan.mappings, mode,
-                                                  classic=plan.classic, absent=plan.absent)
+                                                  classic=plan.classic, absent=plan.absent,
+                                                  resolved=resolved)
+        planned = importer.bootloader_plan(state.config.bootenv, plan, resolved,
+                                           state.config.mappings)
+        if not _probe_keys(planned) <= probed:
+            raise ConfigError(_("The bootloader settings changed meanwhile: preview the "
+                                "import again."))
+        importer.bootloader_rows(rows, planned)
+        rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
         buses, touched_buses = importer.apply_can_import(state.config.can_buses,
                                                          plan.can_buses, mode)
         if conflict := import_conflict(state.config, touched, new_maps):  # the UI's port, ...
@@ -478,6 +508,10 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
                         or _can_conflict(state.config, touched_buses)):
             raise ConfigError(conflict)
         state.config.pools[:] = importer.merged_pools(state.config.pools, plan.pools)
+        # (the bootloaders: no live setting, so written with this save)
+        transfer.apply(state.config.bootenv, planned)
+    if text := transfer.log_text(planned, [m.name for m in plan.mappings]):
+        state.log(text)
     # the traffic history: the lines it takes away first (still open), then the others
     gone = before - {m.id for m in new_maps}
     for mid in sorted(gone):
@@ -495,6 +529,37 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
             await state.supervisor.apply_mapping(m)
         await state.supervisor.apply_pools(state.config.pools)
     return rows, new_maps, edit
+
+
+def _probe_keys(planned: transfer.Plan) -> set[str]:
+    """What of a plan probe_bootloaders tries: the regular expressions of each board it
+    writes, each profile it adds."""
+    keys = {json.dumps(["board", out.board["options"]["autoboot"].get("regex") or "",
+                        out.board["custom"].get("read_regex") or ""])
+            for out in planned.outcomes if out.board is not None}
+    return keys | {json.dumps(["profile", item], sort_keys=True, default=str)
+                   for item in planned.profiles_added.values()}
+
+
+async def probe_bootloaders(plan: importer.ImportPlan, planned: transfer.Plan) -> set[str]:
+    """The regular expressions of what an admin's import writes (`planned`:
+    importer.bootloader_plan): the boards and the profiles it adds — not a profile it
+    keeps, nor one no applied default names —, tried in the regex worker as an edit's are
+    (bootenv.service.probe_board / probe_profile). Returns what was tried (_probe_keys).
+    Raises ConfigError (nothing changed)."""
+    for i, out in enumerate(planned.outcomes):
+        if out.board is not None:
+            try:
+                await probe_board(out.board, "bootloader")
+            except SequenceError as e:
+                raise ConfigError(_("Mapping #{0} ({1}): {2}").format(
+                    i + 1, plan.mappings[i].name, e)) from None
+    for name, item in planned.profiles_added.items():
+        try:
+            await probe_profile(item)
+        except SequenceError as e:
+            raise ConfigError(_("Bootloader profile “{0}”: {1}").format(name, e)) from None
+    return _probe_keys(planned)
 
 
 def import_conflict(config: AppConfig, mappings: list[MappingConfig],

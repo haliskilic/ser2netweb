@@ -39,7 +39,10 @@ too; a profile that is gone or can't be read: U-Boot with the built-in settings)
 without, whose bootloader was used (snapshots or a dirty mark in data/bootenv/<id>/, a
 kept power-on request, a bootloader job kept in data/jobs/: used_on_disk) gets U-Boot
 with the built-in settings, as its pulls had; the others none. A mapping that has a
-board already is left alone. Whoever saves the result audits it (audit_text).
+board already is left alone. Whoever saves the result audits it (audit_text). The change
+history reads an older version as its upgrade did: "used" is what the upgrade's start-up
+save gave the built-in U-Boot board and what was used before the first version written by
+3.8.0 or later (used_before; changes.upgrade_links).
 """
 from __future__ import annotations
 
@@ -66,6 +69,9 @@ SNAP_DIR = "bootenv"         # (service.SNAP_DIR, snapshots.py: data/bootenv/<ma
 POWER_FILE = "power-on.json"  # (service.POWER_FILE: the kept power-on requests)
 JOBS_DIR = "jobs"            # (sequences.jobs.JOBS_DIR: the console's finished jobs)
 _JOB_FILE = re.compile(r"\d{13}-[0-9a-f]{16}\.json")
+# a snapshot's file (snapshots.py: its time in ms, its id) and a mapping's folder name
+_SNAP_FILE = re.compile(r"(\d+)-[0-9a-f]{12}\.json")
+_MAPPING_DIR = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 
 def default_board(kind: str = "none") -> dict[str, Any]:
@@ -324,6 +330,62 @@ def audit_text(counts: dict[str, int]) -> str:
             f"{counts.get('from_profile', 0)} from their default environment's profile, "
             f"{counts.get('used', 0)} used before (U-Boot, built-in settings), "
             f"{counts.get('none', 0)} without a bootloader")
+
+
+def used_before(data_dir: str, before: Optional[float] = None) -> set[str]:
+    """Every mapping whose bootloader was used before the time `before` (epoch seconds;
+    None: whenever), by the traces used_on_disk reads in the data folder, each counted by
+    its own time: a snapshot and a bootloader job by the time their file names start with,
+    a kept power-on request by its "since", anything else in a mapping's snapshot folder
+    (a dirty mark) by its modification time (the change history: a version written before
+    3.8.0 without its upgrade's start-up save, changes.upgrade_links). File I/O; what
+    can't be read counts as nothing."""
+    limit = None if before is None else before * 1000.0
+
+    def early(ms: float) -> bool:
+        return limit is None or ms < limit
+    found: set[str] = set()
+    folder = os.path.join(data_dir, SNAP_DIR)
+    try:
+        mids = [m for m in os.listdir(folder) if _MAPPING_DIR.fullmatch(m)]
+    except OSError:
+        mids = []
+    for mid in mids:
+        sub = os.path.join(folder, mid)
+        try:
+            names = os.listdir(sub)
+        except OSError:
+            continue
+        for name in names:
+            m = _SNAP_FILE.fullmatch(name)
+            with contextlib.suppress(OSError, ValueError, OverflowError):
+                if early(float(m.group(1)) if m else os.stat(os.path.join(sub, name)).st_mtime
+                         * 1000.0):
+                    found.add(mid)
+                    break
+    with contextlib.suppress(OSError, ValueError):
+        with open(os.path.join(folder, POWER_FILE), encoding="utf-8") as fh:
+            records = json.load(fh)
+        if isinstance(records, dict):
+            for mid, record in records.items():
+                since = record.get("since") if isinstance(record, dict) else None
+                if isinstance(mid, str) and (limit is None or (
+                        isinstance(since, (int, float)) and not isinstance(since, bool)
+                        and early(since * 1000.0))):
+                    found.add(mid)
+    jobs = os.path.join(data_dir, JOBS_DIR)
+    try:
+        names = [n for n in os.listdir(jobs) if _JOB_FILE.fullmatch(n) and early(int(n[:13]))]
+    except OSError:
+        names = []
+    for name in names:   # (only those from before: their names say when)
+        with contextlib.suppress(OSError, ValueError):
+            with open(os.path.join(jobs, name), encoding="utf-8") as fh:
+                status = json.load(fh)
+            if isinstance(status, dict) and status.get("kind") == "bootenv" \
+                    and isinstance(status.get("mapping"), str):
+                found.add(status["mapping"])
+    return found
 
 
 def used_on_disk(data_dir: str, mapping_ids: set[str]) -> set[str]:

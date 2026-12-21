@@ -9,6 +9,8 @@
                                    the port pools (changes.section_visible)
   POST /changes/restore            one mapping (operators) or CAN bus (admins) back as a
                                    version has it: a live change (changes.restore)
+  POST /changes/keep, /release     keep a version with a note, or stop keeping it (admins:
+                                   routes/kept.py)
 
   GET  /api/v1/config/versions     the versions as JSON (?mapping= / ?can_bus=: those that
                                    changed it)
@@ -16,6 +18,12 @@
                                    ?mapping= / ?can_bus=
   POST /api/v1/config/restore      {"version", "mapping" | "can_bus"}: an operator token a
                                    mapping, an admin token a CAN bus
+  PUT / DELETE /api/v1/config/versions/{version}/keep   keep a version (routes/kept.py)
+
+A mapping's bootloader (its board settings and default environment) is part of the
+mapping here: its fields under "bootloader." for operators and admins (viewers see nothing
+of it), restored with it by an admin (bootenv/versions.py); the REST API's feature
+`change-history-bootloader` (1.12.0).
 
 The REST API's feature `change-history`. Linked from Settings, the mapping form and a CAN
 bus's page.
@@ -31,10 +39,15 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ... import changes, clock, live
-from ...config import REDACTED, ROLE_RANK, ConfigError, ConfigWriteError, valid_mapping_id
+from ...bootenv import versions as bootversions
+from ...config import (
+    KEEP_NOTE_MAX, KEPT_MAX, REDACTED, ROLE_RANK, ConfigError, ConfigWriteError,
+    valid_mapping_id,
+)
 from ...i18n import _
 from .. import auth, proxy
 from ..starlette_compat import Route
+from . import kept as kept_routes
 from .common import Ctx, acting_user, client_ip, csrf_failed, read_form
 from .settings import _Flash
 
@@ -67,7 +80,7 @@ def section_label(section: str) -> str:
               "notifications": _("Notifications"), "syslog": _("Syslog"),
               "updates": _("Updates"),
               "fleet": _("Fleet updates"), "defaults": _("Serial defaults"),
-              "console_library": _("Commands")}
+              "console_library": _("Commands"), changes.BOOTENV: _("Bootloader profiles")}
     return labels.get(section, section)
 
 
@@ -124,15 +137,68 @@ def missing_text(missing: list[dict[str, Any]]) -> str:
         for m in missing)
 
 
+def bootloader_lines(plan: Optional[bootversions.Plan], done: bool = False) -> list[str]:
+    """What a restore does to a mapping's bootloader (changes.preview / Restored), for the
+    page: before it (`done` False) or after it. Its board settings and its default
+    environment each come back, or are left with why."""
+    if plan is None:
+        return []
+    out = []
+    board_left, default_left = bool(plan.problem), bool(plan.default_problem)
+    if plan.status == bootversions.RESTORED and not (board_left or default_left):
+        out.append(_("Its bootloader (board settings and default environment) is back as it "
+                     "was too; that is saved at once, as every bootloader change.") if done
+                   else _("Restored, its bootloader (board settings and default environment) "
+                          "comes back as it was too, saved at once."))
+    elif plan.status == bootversions.RESTORED and board_left:
+        out.append(_("Its default environment is back as it was too, saved at once.") if done
+                   else _("Restored, its default environment comes back as it was too, saved "
+                          "at once."))
+    elif plan.status == bootversions.RESTORED:
+        out.append(_("Its board settings are back as they were too, saved at once.") if done
+                   else _("Restored, its board settings come back as they were too, saved at "
+                          "once."))
+    elif plan.status == bootversions.LEFT and plan.reason == bootversions.ADMIN_ONLY:
+        out.append(_("Its bootloader was left as it is: only admins restore it.") if done
+                   else _("Restored, its bootloader stays as it is: only admins restore it."))
+    elif plan.status == bootversions.SAME and (plan.reset_none or plan.secrets_missing):
+        out.append(_("Its bootloader is already as the version has it, as far as it can be "
+                     "without the version’s secrets."))
+    if board_left:
+        out.append((_("Its board settings were left as they are: the version’s can’t be used "
+                      "here ({0}).") if done else
+                    _("Restored, its board settings stay as they are: the version’s can’t be "
+                      "used here ({0}).")).format(plan.problem))
+    if default_left:
+        out.append((_("Its default environment was left as it is: the version’s can’t be used "
+                      "now ({0}).") if done else
+                    _("Restored, its default environment stays as it is: the version’s can’t "
+                      "be used now ({0}).")).format(plan.default_problem))
+    if plan.secrets_missing:
+        out.append((_("Restored, these bootloader secrets stay empty and must be filled in: "
+                      "{0}.") if not done else
+                    _("Bootloader secrets are never taken from a version; these are empty now "
+                      "and must be filled in: {0}.")).format(", ".join(plan.secrets_missing)))
+    if plan.reset_none:
+        out.append(_("Its webhook reset is none until its URLs are filled in."))
+    if plan.profile_missing:
+        out.append(_("Its default environment names the profile “{0}”, which no longer "
+                     "exists: it is kept as it is, and a job that uses it says so.").format(
+            plan.profile_missing))
+    return out
+
+
 def _item_view(x: changes.ItemDiff, hide: bool,
                preview: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """An item of a difference for the page; `preview`: what restoring it from the version
-    on the left would do (changes.preview)."""
+    on the left would do (changes.preview; None: that version doesn't have it)."""
     return {"id": x.id, "name": x.name, "change": x.change, "label": change_label(x.change),
             "rows": _field_rows(x.fields, hide),
+            "in_left": preview is not None,
             "as_new": bool(preview and preview["as_new"]),
             "missing": missing_text(preview["secrets_missing"]) if preview else "",
-            "transmit_off": ", ".join(preview["transmit_off"]) if preview else ""}
+            "transmit_off": ", ".join(preview["transmit_off"]) if preview else "",
+            "bootloader": bootloader_lines(preview.get("bootloader")) if preview else []}
 
 
 def _summary_lines(summary: Optional[changes.Summary], role: str) -> list[str]:
@@ -140,7 +206,10 @@ def _summary_lines(summary: Optional[changes.Summary], role: str) -> list[str]:
     sees, and one for those it doesn't."""
     if summary is None:
         return []
-    out = [_("Mapping “{0}”: {1}").format(n, change_label(c)) for _i, n, c in summary.mappings]
+    only = set(summary.bootloader_only)
+    out = [(_("Mapping “{0}”: its bootloader changed") if i in only
+            else _("Mapping “{0}”: {1}")).format(n, change_label(c))
+           for i, n, c in summary.mappings_for(role)]
     out += [_("CAN bus “{0}”: {1}").format(n, change_label(c))
             for _i, n, c in summary.can_buses]
     shown = [s for s in summary.settings if changes.section_visible(s, role)]
@@ -202,8 +271,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         role = _role(me)
         kind, item_id = _item_param(params)
         listed = await changes.versions(state, role)
+        kept_count = sum(1 for v in listed if v.kept)
+        # (a kept.json that can't be read stops pruning: admins are told)
+        kept_problem = (await asyncio.to_thread(state.store.kept_problem)
+                        if ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"] else None)
         if kind is not None and item_id:
-            listed = [v for v in listed if changes.touches(v, kind, item_id)]
+            listed = [v for v in listed if changes.touches(v, kind, item_id, role)]
         a, b = params.get("a") or "", params.get("b") or changes.LIVE
         diff = None
         hide = ROLE_RANK.get(role, 0) < ROLE_RANK["operator"]
@@ -226,8 +299,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
 
                     def view(x: changes.ItemDiff) -> dict[str, Any]:
                         mine = by_id[x.kind].get(x.id)
-                        return _item_view(x, hide, changes.preview(state, x.kind, mine)
-                                          if mine is not None else None)
+                        return _item_view(x, hide, changes.preview(
+                            state, x.kind, mine, left.get(changes.BOOTENV), role)
+                            if mine is not None else None)
                     return ([view(x) for x in found.mappings],
                             [view(x) for x in found.can_buses])
                 async with state.config_lock:   # (a consistent view of what runs)
@@ -250,7 +324,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                  "who": [changes.who_view(r, role) for r in v.who],
                  "author": _author_row(v.author, role),
                  "more": v.more, "lines": _summary_lines(v.changes, role),
-                 "summary": v.changes, "pending": v.pending} for v in listed]
+                 "summary": v.changes, "pending": v.pending,
+                 "kept": kept_routes.row(v.kept, role)} for v in listed]
         # (rendered in a worker thread: a difference of hundreds of items is a big page)
         return await ctx.arender(
             request, "changes.html", status_code=status_code, ok=ok, error=error,
@@ -262,6 +337,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             sees_detail=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
             may_restore_mapping=ROLE_RANK.get(role, 0) >= ROLE_RANK["operator"],
             may_restore_bus=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"],
+            may_keep=ROLE_RANK.get(role, 0) >= ROLE_RANK["admin"], kept_count=kept_count,
+            kept_max=KEPT_MAX, note_max=KEEP_NOTE_MAX, kept_problem=kept_problem,
             choices=[(v.id, _version_label(v.id)) for v in listed
                      if v.kind != changes.BACKUP or v.readable],
             page_url=None if request.method == "GET" else _query(params),
@@ -293,7 +370,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             done = await changes.restore(state, version, kind, item_id,
                                          ip=client_ip(request), user=ctx.actor(request),
-                                         actor=acting_user(request))
+                                         actor=acting_user(request),
+                                         role=_role(current_user(request)))
         except changes.UnknownVersion:
             error = _("No such version: it may have been deleted meanwhile.")
         except changes.UnreadableVersion as e:
@@ -308,20 +386,47 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return proxy.redirect(request, _query(params))
         return await _page(request, params, error=error, status_code=400)
 
+    async def kept_post(request: Request, release: bool) -> Response:
+        """Keep a version, or stop keeping it (routes/kept.py)."""
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        params = _params(form)
+        ok, error = await kept_routes.form_post(state, form, release, ip=client_ip(request),
+                                                user=ctx.actor(request))
+        if error is None:
+            flash.put(_browser(request), _who(request), ok=ok)
+            return proxy.redirect(request, _query(params))
+        return await _page(request, params, error=error, status_code=400)
+
+    async def keep_post(request: Request) -> Response:
+        return await kept_post(request, release=False)
+
+    async def release_post(request: Request) -> Response:
+        return await kept_post(request, release=True)
+
     return [
         Route(PAGE, page, methods=["GET"]),
         Route(PAGE + "/restore", restore_post, methods=["POST"]),
+        Route(PAGE + "/keep", keep_post, methods=["POST"]),
+        Route(PAGE + "/release", release_post, methods=["POST"]),
     ]
 
 
 def restored_text(done: changes.Restored) -> str:
     """What the page says after a restore."""
     when = changes.label(done.version)
+    boot = done.bootloader
+    if not done.changed and boot is not None and boot.status == bootversions.RESTORED:
+        return " ".join([_("Mapping “{0}” was already as it was in the version of {1}.").format(
+            done.name, when), *bootloader_lines(boot, done=True)])
     if not done.changed:
         text = (_("Mapping “{0}” is already as it was in the version of {1}: nothing changed.")
                 if done.kind == changes.MAPPING else
                 _("CAN bus “{0}” is already as it was in the version of {1}: nothing changed."))
-        return text.format(done.name, when)
+        return " ".join([text.format(done.name, when), *bootloader_lines(boot, done=True)])
     if done.kind == changes.MAPPING:
         text = (_("Mapping “{0}” is back as it was in the version of {1}, as a new mapping.")
                 if done.as_new else _("Mapping “{0}” is back as it was in the version of {1}."))
@@ -339,6 +444,7 @@ def restored_text(done: changes.Restored) -> str:
     if done.databases_left:
         parts.append(_("Database files it attached are no longer stored, attach them again: "
                        "{0}.").format(", ".join(done.databases_left)))
+    parts += bootloader_lines(boot, done=True)
     if done.failed:
         parts.append(_("Not running: {0}").format("; ".join(done.failed)))
     return " ".join(parts)
@@ -379,8 +485,11 @@ def api_routes(state: AppState) -> list[Route]:
             return bad
         listed = await changes.versions(state, role)
         if kind is not None and item_id:
-            listed = [v for v in listed if changes.touches(v, kind, item_id)]
-        return JSONResponse({"versions": [v.to_json(role) for v in listed]})
+            listed = [v for v in listed if changes.touches(v, kind, item_id, role)]
+        # (kept.json can't be read: no `kept` is shown, nothing is pruned)
+        unreadable = await asyncio.to_thread(state.store.kept_problem) is not None
+        return JSONResponse({"versions": [v.to_json(role) for v in listed],
+                             "kept_unreadable": unreadable})
 
     async def get_diff(request: Request) -> Response:
         role = _token_role(request, state)
@@ -423,7 +532,7 @@ def api_routes(state: AppState) -> list[Route]:
         try:
             done = await changes.restore(state, version, kind, item_id, ip=client_ip(request),
                                          user=_caller(request), api=True,
-                                         actor=acting_user(request))
+                                         actor=acting_user(request), role=role)
         except changes.UnknownVersion:
             return _error(404, "not_found", f"no version {version}")
         except changes.NotInVersion:
@@ -446,6 +555,7 @@ def api_routes(state: AppState) -> list[Route]:
         Route(API_PREFIX + DIFF_PATH, get_diff, methods=["GET"]),
         Route(API_PREFIX + RESTORE_PATH, post_restore, methods=["POST"],
               max_body_size=RESTORE_BODY_MAX),
+        *kept_routes.api_routes(state),   # (PUT / DELETE .../versions/{version}/keep)
     ]
 
 
@@ -453,14 +563,33 @@ def openapi_schemas() -> dict[str, Any]:
     change = {"type": "string", "enum": [changes.ADDED, changes.REMOVED, changes.CHANGED],
               "description": "added: only the newer version has it; removed: only the "
                              "older one; changed"}
-    named = {"type": "object", "properties": {"id": {"type": "string"},
-                                              "name": {"type": "string"}, "change": change}}
+    named_props: dict[str, Any] = {"id": {"type": "string"}, "name": {"type": "string"},
+                                   "change": change}
+    named = {"type": "object", "properties": named_props}
+    mapping_named = {"type": "object", "properties": {
+        **named_props,
+        "only_bootloader": {"type": "boolean",
+                            "description": "present (true) when the mapping's only change is "
+                                           "its bootloader (feature "
+                                           "`change-history-bootloader`): operator and admin "
+                                           "tokens; a viewer token does not get such an "
+                                           "entry"}}}
     field = {"type": "object", "required": ["path"], "properties": {
         "path": {"type": "string",
                  "description": "the setting: \"serial.baudrate\", \"users[alice].role\", "
                                 "\"modbus_poll.points[2].fn\" (a list of objects by their "
                                 "id, username or name when each has a distinct one, else "
-                                "by position)"},
+                                "by position). A mapping's bootloader (feature "
+                                "`change-history-bootloader`; operator and admin tokens) "
+                                "is under \"bootloader.\": \"bootloader.type\", "
+                                "\"bootloader.options.<option>\" (e.g. "
+                                "\"bootloader.options.reset.method\"), "
+                                "\"bootloader.custom.<template>\", "
+                                "\"bootloader.credentials\" (its secrets, one masked "
+                                "value), \"bootloader.default.profile\", "
+                                "\"bootloader.default.mode\", \"bootloader.default.ram_addr\", "
+                                "\"bootloader.default.values.<name>\", "
+                                "\"bootloader.default.expect.<name>\""},
         "from": {"description": "its value in `from` (left out: that version has no such "
                                 "setting); a secret: \"********\" when set, \"\" when not"},
         "to": {"description": "its value in `to`, the same way"},
@@ -470,7 +599,8 @@ def openapi_schemas() -> dict[str, Any]:
         "id": {"type": "string"}, "name": {"type": "string"}, "change": change,
         "fields": {"type": "array", "items": field,
                    "description": "the settings that differ; of an item only one version "
-                                  "has, those in which it differs from a new one's"}}}
+                                  "has, those in which it differs from a new one's (a "
+                                  "mapping's bootloader: from none)"}}}
     return {
         "ConfigVersion": {"type": "object", "properties": {
             "id": {"type": "string",
@@ -496,7 +626,7 @@ def openapi_schemas() -> dict[str, Any]:
                                        "previous, or one of them can't be read); live: its "
                                        "live changes",
                         "properties": {
-                            "mappings": {"type": "array", "items": named},
+                            "mappings": {"type": "array", "items": mapping_named},
                             "can_buses": {"type": "array", "items": named},
                             "settings": {"type": "array", "items": {"type": "string"},
                                          "description": "the settings sections (\"general\": "
@@ -539,10 +669,16 @@ def openapi_schemas() -> dict[str, Any]:
                         "time": {"type": "string"}, "user": {"type": "string"},
                         "action": {"type": "string"}, "detail": {"type": "string"},
                         "ip": {"type": "string"}}}},
-            "who_more": {"type": "integer"}}},
+            "who_more": {"type": "integer"},
+            "kept": kept_routes.mark_schema()}},
         "ConfigVersions": {"type": "object", "properties": {
             "versions": {"type": "array", "items": {"$ref": "#/components/schemas/"
-                                                            "ConfigVersion"}}}},
+                                                            "ConfigVersion"}},
+            "kept_unreadable": {"type": "boolean",
+                                "description": "backups/kept.json can't be read: no version "
+                                               "shows `kept`, and no backup is pruned or "
+                                               "deleted (the backups grow) until it is fixed "
+                                               "or removed (`config-keep`)"}}},
         "ConfigDiff": {"type": "object", "properties": {
             "from": {"type": "string"}, "to": {"type": "string"},
             "same": {"type": "boolean"},
@@ -591,10 +727,60 @@ def openapi_schemas() -> dict[str, Any]:
                                             "(bus.listen_only, bus.loopback, "
                                             "tx.periodic[<id>] (0x<identifier>), "
                                             "signals.autostart, tx.enabled)"},
+            "bootloader": {"type": "string",
+                           "enum": [bootversions.RESTORED, bootversions.SAME,
+                                    bootversions.LEFT, bootversions.NONE],
+                           "description": "a mapping's (feature `change-history-bootloader`): "
+                                          "what happened to its bootloader, its board "
+                                          "settings and default environment. restored: put "
+                                          "back as the version has them (an admin token; "
+                                          "written to config.json at once, not a live "
+                                          "change; `changed` is the mapping's settings "
+                                          "alone); same: already so; left: not touched "
+                                          "(bootloader_left_reason); none: neither the "
+                                          "version nor the mapping now has a bootloader. "
+                                          "An operator token gets same or left: invalid "
+                                          "when an admin's restore would change nothing"},
+            "bootloader_left_reason": {
+                "type": "string", "enum": [bootversions.ADMIN_ONLY, bootversions.INVALID],
+                "description": "with bootloader left: admin_only (an operator token's "
+                               "restore leaves the bootloader as it is when an admin's would "
+                               "change it: only admins change it), invalid (what the version "
+                               "has can't be used now: bootloader_problem, "
+                               "bootloader_default_problem)"},
+            "bootloader_problem": {"type": "string",
+                                   "description": "the version's board settings were left "
+                                                  "(the current ones stay): why they can't "
+                                                  "be used here"},
+            "bootloader_default_problem": {
+                "type": "string",
+                "description": "the version's default environment was left (the current one "
+                               "stays): why it can't be used now, checked as its PUT checks "
+                               "it (its values, its profile's type against the board the "
+                               "mapping has after the restore). The board settings and the "
+                               "default environment come back each on its own"},
+            "bootloader_secrets_missing": {
+                "type": "array", "items": {"type": "string"},
+                "description": "the bootloader's secrets the version has set that are empty "
+                               "now (credentials.stop_string, credentials.login_password, "
+                               "credentials.webhook_url, ...): they are never taken from a "
+                               "version, the current ones stay; told when its board settings "
+                               "come back or are so already; left out when none"},
+            "bootloader_reset_none": {"type": "boolean",
+                                      "description": "present (true) when the version's "
+                                                     "webhook reset came back as none: its "
+                                                     "URLs are not set now"},
+            "bootloader_profile_missing": {"type": "string",
+                                           "description": "the profile the restored default "
+                                                          "environment names, which no longer "
+                                                          "exists (the default comes back as "
+                                                          "it is; a job that uses it says "
+                                                          "so)"},
             "saved": {"type": "boolean", "description": "false: a live change"},
             "live_change": {"type": "string", "nullable": True},
             "warnings": {"type": "array", "items": {"type": "string"},
                          "description": "why it does not run"}}},
+        **kept_routes.openapi_schemas(),
     }
 
 
@@ -616,7 +802,10 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "before 3.6.0 the audit records written within seconds of it: "
                         "operator and admin tokens). With `mapping` or "
                         "`can_bus`: the versions that changed it (and live, default, the "
-                        "oldest).")},
+                        "oldest); a mapping's bootloader is part of it (feature "
+                        "`change-history-bootloader`): a version that changed only its board "
+                        "settings or default environment counts, for operator and admin "
+                        "tokens (`only_bootloader`), not for a viewer token.")},
         DIFF_PATH: {"get": op(
             "The differences between two versions",
             ("200", "ConfigDiff", "per mapping, CAN bus and settings section"),
@@ -632,6 +821,13 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "earlier versions); the other settings "
                         "sections (accounts, tokens, sign-in, the cluster, notifications, "
                         "updates) only an admin token (settings_hidden: how many differ). "
+                        "A mapping's bootloader (its board settings and default "
+                        "environment, feature `change-history-bootloader`) is part of the "
+                        "mapping (paths \"bootloader.*\") for operator and admin tokens; a "
+                        "viewer token gets nothing of it, nor a mapping whose only change it "
+                        "is; the settings section \"bootenv\" holds the profiles and the "
+                        "reset queue (admin tokens). A version written before 3.8.0 is read "
+                        "with the board settings its upgrade made. "
                         "404 for an unknown version, 409 `unreadable` for a backup this "
                         "version can't read.")},
         RESTORE_PATH: {"post": op(
@@ -654,5 +850,14 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                         "`secrets_missing` names those that are empty and must be filled "
                         "in (all of the version's for one restored as new). A "
                         "mapping takes an operator token, a CAN bus an admin token (403). "
+                        "An admin token's restore of a mapping also puts its bootloader "
+                        "back (board settings and default environment, feature "
+                        "`change-history-bootloader`): written to config.json at once in the "
+                        "same change (500 save_failed: nothing changed), audited with it, "
+                        "never with the version's secrets (bootloader_secrets_missing); an "
+                        "operator token's leaves it (bootloader: left, "
+                        "bootloader_left_reason: admin_only) when an admin's would change "
+                        "it, else it answers what an admin's would (same; left, invalid). "
                         "404 for an unknown version or an id the version doesn't have.")},
+        **kept_routes.openapi_paths(op),
     }

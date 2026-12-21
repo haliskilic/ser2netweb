@@ -135,7 +135,11 @@ class StubState:
 
     def __init__(self, folder: str = "") -> None:
         self.lines: list[str] = []
-        self.store = types.SimpleNamespace(backup_dir=folder)
+        # (its backups newest first, as ConfigStore.backup_names: changes.upgrade_links;
+        # none kept: ConfigStore.kept, changes._kept_used)
+        self.store = types.SimpleNamespace(backup_dir=folder, backup_names=lambda: sorted(
+            (n for n in os.listdir(folder) if n.startswith("config-")), reverse=True)
+            if folder else [], kept=lambda: {})
 
     def log(self, msg: str) -> None:
         self.lines.append(msg)

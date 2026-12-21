@@ -711,6 +711,31 @@ def setup_changes(browser, base: str) -> None:
         page.wait_for_timeout(1500)   # (a version a second: its name is its time)
         ctx.close()
         print(f"  change history: {user} changed {name}")
+    # (3.9.0) the admin changes Board-07's bootloader prompt — a version in which only a
+    # mapping's bootloader changed — and keeps the oldest version with a note
+    ctx, page = signed_in(browser, base, "admin")
+    status = page.evaluate(
+        """async path => {
+          const token = document.querySelector('meta[name="csrf-token"]').content;
+          const headers = {"Content-Type": "application/json", "Accept": "application/json",
+                           "X-CSRF-Token": token};
+          const now = await (await fetch(path, {headers})).json();
+          const options = Object.assign({}, now.board.options, {prompt: "U-Boot> "});
+          const r = await fetch(path, {method: "PUT", headers,
+            body: JSON.stringify({type: now.board.type, options, custom: now.board.custom,
+                                  rev: now.rev})});
+          return r.status;
+        }""", f"/api/mappings/{BOARD}/bootloader")
+    assert status == 200, f"Board-07's bootloader: {status}"
+    page.wait_for_timeout(1500)
+    page.goto(f"{base}/changes")
+    oldest = page.locator("#changes-versions tbody tr").last
+    oldest.locator("details.version-keep summary").click()
+    oldest.locator("details.version-keep input[name=note]").fill("Before the line test")
+    oldest.locator("details.version-keep button[type=submit]").click()
+    page.wait_for_selector("#changes-versions")
+    ctx.close()
+    print("  change history: admin changed Board-07's bootloader, kept the oldest version")
 
 
 def capture_changes(page, base: str, shot) -> None:

@@ -1488,7 +1488,8 @@ kaydedilir; `config.json`'un biçimi değişmez.
   *Otomatik* mod yine de kurar ve log satırı kaç tanesini düşürdüğünü söyler.
 - **İçe aktarma:** bir içe aktarma (Ayarlar, `POST /api/v1/import`, bir yedeğin yalnızca
   eşlemeleri) de canlıdır: yeniden başlatmadan sonra da kalması için varsayılan olarak
-  kaydedin. Getirdiği port havuzları kaydedilir.
+  kaydedin. Getirdiği port havuzları kaydedilir, eşlemelerinin önyükleyici ayarları da
+  (3.9.0: bir yöneticinin içe aktarması).
 - **REST API ve küme:** `GET /api/v1/live-changes`, `.../save-default`, `.../revert`
   ([REST API](#rest-api)); filo görünümü bir eşin canlı değişikliklerini aynı düğmelerle
   gösterir (3.4.0 ya da sonrasını çalıştıran bir eş: [LAN cluster](#rest-api-ve-lan-cluster)).
@@ -1813,8 +1814,9 @@ kilidini yeniden kullanılabilir bir API olarak belgeler.
 ## Değişiklik geçmişi
 
 `config.json`'a kaydedilen her değişiklik dosyayı bir yapılandırma yedeği olarak saklar (en
-yeni 50 tanesi; *Saklama süresi* ayarlıysa daha eskileri silinir, en yeni 5'i hiçbir zaman):
-her biri varsayılanların bir **sürümüdür**. **Değişiklik geçmişi** (Ayarlar → *Değişiklik
+yeni 50 tanesi; *Saklama süresi* ayarlıysa daha eskileri silinir, en yeni 5'i hiçbir zaman;
+bunların yanında bir adminin koruduğu sürümler de kalır): her biri varsayılanların bir
+**sürümüdür**. **Değişiklik geçmişi** (Ayarlar → *Değişiklik
 geçmişi*, bir eşlemenin formu, bir CAN hattının sayfası) onları en yeniden eskiye listeler;
 yanlarında **Canlı** (şu an çalışan, [canlı değişikliklerle](#canlı-ve-varsayılan-ayarlar)
 birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalıştıracağı) bulunur:
@@ -1852,6 +1854,36 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   `pools[lab].port`), yoksa sırasıyla. Parola, gizli anahtar, anahtar, token, hash ya da
   webhook URL'si hiçbir zaman gösterilmez; ayarlıysa yalnızca `********`. Zamanlı bir kaydın
   bitiş zamanı bir ayar sayılmaz.
+- **Bir eşlemenin önyükleyicisi** (3.9.0'dan beri): kart ayarları ve varsayılan ortamı
+  ([Önyükleyici ortamı](#önyükleyici-ortamı)) burada, formunda olduğu gibi eşlemenin
+  parçasıdır — her değişiklikleri gibi hemen kaydedilir, bu yüzden her değişiklik kendi
+  başına bir sürümdür. Alanları eşlemenin altında `bootloader.type`,
+  `bootloader.options.<seçenek>` (`bootloader.options.prompt`,
+  `bootloader.options.reset.method`, `bootloader.options.autoboot.key`, …),
+  `bootloader.custom.<şablon>`, `bootloader.credentials` (tüm gizli bilgileri — durdurma
+  metni, Linux parolası, webhook'ların URL'leri ve başlığı — tek bir değer olarak; biri
+  ayarlıysa `********`) ve `bootloader.default.profile`, `.mode`, `.ram_addr`,
+  `.values.<ad>`, `.expect.<ad>` olarak listelenir; eklenen ya da silinen bir eşleme,
+  önyükleyicisinin "yok"tan farklı olduğu yerleri sayar. Yalnızca bir eşlemenin
+  önyükleyicisini değiştiren bir sürüm *“…” eşlemesi: önyükleyicisi değişti* gösterir ve o
+  eşlemenin kendi geçmişinde (formundaki *Değişiklik geçmişi*) yer alır. O sırada yalnızca
+  canlı olan (eklenmiş, henüz varsayılan olarak kaydedilmemiş) bir eşleme için ayarlanan
+  kart, o eşlemenin altında, şimdiki adıyla gösterilir. **Önyükleyici profilleri** ayar
+  bölümü (`bootenv`) profilleri ve sıfırlama kuyruğunu tutar (adminler). 3.8.0'dan önce
+  yazılmış bir sürüm, 3.8.0 yükseltmesinin ondan yaptığı kart ayarlarıyla okunur:
+  profillerinin ayarlarından, eşlemenin önyükleyicisi kullanılmışsa da U-Boot. Hangilerinin
+  kullanıldığı: ondan sonra 3.8.0 ya da daha yeni bir sürümün yazdığı ilk sürüm
+  yükseltmenin açılış kaydıysa (ser2netweb'in kendisinin açılışta yazdığı not edilmişse; bir
+  geri dönüş ve yeni bir yükseltmeden sonra o yükseltmeninki), onun yerleşik ayarlı U-Boot
+  verdikleri, bir de önyükleyicisi o ilk sürümden önceye tarihli bir iz (anlık görüntü, iş,
+  güç açma isteği) bırakmış olanlar — kaydedecek bir şeyi olmayan bir yükseltme iz bırakmaz,
+  böylece ondan sonraki ilk değişiklik olduğu gibi bir değişiklik olarak görünür; 3.8.0 ya da
+  daha yeni hiçbir sürüm yoksa önyükleyicinin veri klasöründe bıraktıkları, 3.8.0'ın okuduğu
+  gibi. Böylece yükseltme hiçbir kartı eklenmiş göstermez ve böyle bir sürümden geri
+  yükleme bunları getirir. 3.8.0'dan önce yazılmış korunan bir sürüm, korunduğunda
+  hangilerinin kullanıldığını işaretiyle birlikte not eder (`backups/kept.json`'da
+  `upgrade_used`); böylece yükseltmenin kaydı budansa ya da silinse de aynı biçimde okunur,
+  listelenir ve geri yüklenir.
 - **Bir eşlemeyi ya da CAN hattını geri yüklemek:** *O hâline geri yükle* onu soldaki
   sürümdeki hâline döndürür. Bu her düzenleme gibi bir düzenlemedir: **canlıdır**
   (*Varsayılan olarak kaydet* yeniden başlatmadan sonra da korur), bir düzenleme gibi
@@ -1883,6 +1915,36 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   farklı ayarlarla `endpoint`) doldurulması gereken alanları söyler. Bir CAN hattının artık saklanmayan veritabanı dosyaları dışarıda bırakılır
   (bildirim onları sayar). Bütün bir yapılandırmayı hesaplarıyla geri getirmek için Ayarlar
   → *Yapılandırma yedekleri*'ni kullan (adminler).
+- **Bir sürümü korumak:** bir admin, satırındaki **Koru…** ile bir sürümü kalıcı olarak
+  korur: tek satırlık, en fazla 200 karakterlik bir not (isteğe bağlı) ve *Bu sürümü koru*.
+  Korunan bir sürüm ne 50 sürüm sınırıyla ne de *Saklama süresi* ile silinir ve ikisine de
+  sayılmaz (yanında 50 başka sürüm, *Saklama süresi* ayarlıysa en yeni 5 başka sürüm de
+  kalır); **Korumayı kaldır** ile koruması kaldırılana kadar Ayarlar → *Yapılandırma
+  yedekleri* onu silmez (*Tüm yedekleri sil* onu bırakır); **Notu düzenle…** notunu
+  değiştirir. En fazla 10 sürüm korunur: biri daha, başka birinin koruması kaldırılana kadar
+  reddedilir. Not düz metindir: satır sonu, kontrol ya da biçim karakteri (bir bidi
+  yön değiştirici ya da sıfır genişlikli boşluk gibi) içeremez. Liste onu notuyla birlikte
+  *korunuyor* olarak işaretler — her rol için, izleyiciler de görür —; operatörler ve
+  adminler onu kimin ne zaman koruduğunu da görür. Silinmiş bir hesabı yedeklerden çıkarmak
+  (*Yedeklerden çıkar*; yalnızca korunan bir sürümün *koruyan* bilgisinde kalmış bir adı da
+  sunar) sürümü korunur hâlde bırakır ve o hesabın adını koruyan bilgisinden çıkarır (not
+  yazıldığı gibi kalır); en yeni sürüm korunduktan hemen sonra bir başlatma ya da durdurma,
+  korunan sürümü güncellemek yerine kendi sürümünü yazar. İşaretler `backups/kept.json`'da
+  saklanır (`{"<yedek>": {"note", "by", "time"}}`, `authors.json`'un yanında); korumak ve
+  korumayı kaldırmak denetim kaydına yazılır (`config_version_keep`,
+  `config_version_release`; REST API'ninkiler başında `api_` ile). Okunamayan bir
+  `kept.json` (elle düzenlenip bozulmuş, izinleri yüzünden) asla "hiçbiri korunmuyor"
+  sayılmaz: düzeltilene ya da kaldırılana kadar hiçbir yedek budanmaz ya da silinmez —
+  `backups/` o zamana kadar her değişiklikle büyür —; korumak, korumayı kaldırmak ve
+  *Yedeklerden çıkar* reddedilir, `all.log`'a bir WARNING yazılır, Değişiklik geçmişi
+  sayfası ve Ayarlar → *Yapılandırma yedekleri* adminlere bildirir (REST API:
+  `GET /config/versions` içinde `"kept_unreadable": true`). 3.8.0'dan önce yazılmış bir
+  sürümü korumak, yükseltmenin önyükleyicileri nasıl kurduğunu da not eder (yukarıda
+  3.8.0'dan önce yazılmış sürüm); yükseltmenin kaydı okunamadığı sürece reddedilir (yeniden
+  dene; REST API: `409` `unreadable`). 3.9.0'dan önceki bir
+  sürüm işaretleri yok sayar: korunan bir sürümü de diğerleri gibi budar ve siler
+  ([Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
+  dönmek*).
 - **Kim neyi görür:** her rol sayfayı açar. İzleyiciler sürümleri ve eşlemelerin, CAN
   hatlarının ve port havuzlarının hangi ayarlarının farklı olduğunu görür — web sayfasında
   değerler olmadan, çünkü bir eşlemenin formunu yalnızca operatörler açar; bir izleyici REST
@@ -1892,10 +1954,32 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   (hesaplar, token'lar, giriş, küme, bildirimler, güncellemeler: farkları, gizli bilgiler
   maskelenmiş; diğerleri yalnızca sayılarını görür), her yazanın isteğini ve adresini (ve
   denetim kayıtlarının ayrıntısını) görür ve CAN hatlarını geri yükler, çünkü hatların
-  düzenlemeleri admin ister.
+  düzenlemeleri admin ister. Bir eşlemenin önyükleyicisi operatörlere ve adminlere
+  gösterilir (gizli bilgiler maskelenmiş); izleyiciler ondan hiçbir şey görmez — ne
+  alanlarını ne de yalnızca önyükleyicisi değiştiğinde eşlemeyi değişmiş olarak (ya da
+  geçmişinde bir sürüm olarak).
+- **Geri yükleme ve önyükleyici** (3.9.0'dan beri): bir **adminin** bir eşlemeyi *O hâline
+  geri yükle*'mesi kart ayarlarını ve varsayılan ortamını da sürümdeki hâline döndürür
+  (sürümde yoksa *yok* türü ve varsayılan ortamsız olarak da). Bu kısım eşlemeyle aynı
+  değişiklikte hemen `config.json`'a kaydedilir (kaydetme başarısız olursa hiçbir şey
+  değişmez) ve onunla birlikte denetim kaydına yazılır (`mapping_restore`: "…, its
+  bootloader too (…; saved)"). **Gizli bilgileri asla sürümden alınmaz:** mevcut olanlar
+  kalır; sürümde ayarlı olup şu an boş olanlar sayılır (eşleme → **Düzenle** →
+  **Önyükleyici**'de doldurulur); URL'leri şu an ayarlı olmayan bir webhook sıfırlaması
+  *yok* olarak gelir. Kart ayarları ve varsayılan ortam **her biri kendi başına** geri
+  gelir: bu sürümün kullanamadığı kart ayarları (daha yeni bir sürümünkiler) olduğu gibi
+  kalır; varsayılan ortam formda kaydedilirken olduğu gibi denetlenir — değerleri profilinin
+  şimdiki hâline, profilinin türü eşlemenin geri yüklemeden sonraki kartına göre — ve bu
+  başarısız olursa olduğu gibi kalır, bildirim nedenini söyler. Artık var olmayan bir
+  profili gösteren varsayılan ortam olduğu gibi geri gelir (onu kullanan bir iş bunu
+  bildirir) ve bildirim onu adıyla söyler. Bir **operatörün** geri yüklemesi önyükleyiciyi
+  olduğu gibi bırakır, çünkü onu yalnızca adminler değiştirir (bir adminin geri yüklemesi
+  hiçbir şeyi değiştirmeyecekse sayfa bunu söyler); sayfa geri yüklemeden önce
+  önyükleyiciye ne olacağını, sonra da ne olduğunu söyler.
 - **REST API** (`features` içinde `change-history`): `GET /api/v1/config/versions`,
-  `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`
-  ([REST API](#rest-api)).
+  `GET /api/v1/config/diff?from=<sürüm>&to=<sürüm>`, `POST /api/v1/config/restore`; bir
+  sürümü korumak (`config-keep`): `PUT` / `DELETE /api/v1/config/versions/<yedek>/keep`
+  ([REST API](#rest-api)); önyükleyici kısmı: `change-history-bootloader`.
 
 ## Trafik içeriği uyarıları
 
@@ -2145,13 +2229,19 @@ onu korur, **Kayıtlı değeri sil** onu siler. Bu ayarlar eşleme uygulandığ�
 ya da **Uygula ve varsayılan olarak kaydet**, yeni bir eşlemede de — **hemen kaydedilir** ve
 **eşlemenin canlı ve varsayılan ayarlarının parçası değildir**
 ([Canlı ve varsayılan ayarlar](#canlı-ve-varsayılan-ayarlar)): *Varsayılana dön* ve yeniden
-başlatma onları korur. Yalnızca Önyükleyici bölümü değiştiyse yalnızca o kaydedilir: eşleme
+başlatma onları korur. Her değişiklikleri [değişiklik geçmişinde](#değişiklik-geçmişi) bir
+sürümdür ve eşlemenin altında gösterilir (3.9.0'dan beri); bir adminin eşlemeyi *O hâline
+geri yükle*'mesi onları da geri getirir. Yalnızca Önyükleyici bölümü değiştiyse yalnızca o kaydedilir: eşleme
 yeniden uygulanmaz, böylece istemcileri ve karttaki bir iş sürer; bir ret alanında gösterilir,
 form açık kalır. Bir eşlemenin **Kopyala**'sı onları (gizli alanlar dahil; sunucuda
 kalırlar) — sıfırlama webhook'unun URL'leri ve başlık satırı hariç: bir yönetici ona kendi
 prizini verene kadar kopyanın webhook sıfırlaması *yok*tur, böylece asıl kartın gücünü asla
 açıp kapatmaz — ve varsayılan ortamının profilini, kipini ve RAM adresini alır; öteki kartın
-olan değerlerini ve kimliğini almaz. Eşleme kaydedildiği hâlde önyükleyici ayarları
+olan değerlerini ve kimliğini almaz. **Ayarlar → Eşlemeleri dışa / içe aktar** (3.9.0) da
+onları eşlemeyle birlikte taşır — gizli alanları asla — varsayılan ortamıyla ve adını verdiği
+profille birlikte; onları yalnızca bir yöneticinin içe aktarması alır ([Yapılandırma & durum
+dosyaları](#yapılandırma--durum-dosyaları) içinde *Önyükleyiciler eşlemeleriyle birlikte
+taşınır*). Eşleme kaydedildiği hâlde önyükleyici ayarları
 reddedilirse bir bildirim bunu söyler ve form, yazılanlarla ve nedeni kendi alanında olarak
 yeniden açılır; form, onlar kaydedilene kadar kaydedilmemiş sayılır. Bu ayarlar başka yerde
 (başka bir yönetici, bir sekme, REST API) değiştirilmeden önce açılmış bir form reddedilir ve
@@ -3148,7 +3238,35 @@ olup şu an boş olan ve doldurulması gereken alanları sayar (bir `PATCH` ile)
 gönderiminden neyin kapalı geldiğini (`bus.listen_only`, `bus.loopback`,
 `tx.periodic[<id>] (0x<tanımlayıcı>)`, `signals.autostart`, `tx.enabled`). `GET /config/versions`'ta
 `"pending": true`, `changes`'i henüz hesaplanmamış bir sürümü işaretler (sonraki bir çağrı
-onu getirir).
+onu getirir); `kept` ise bir adminin koruduğu sürümü (`features` içinde `config-keep`):
+`null` ya da `{"note"}`, operatör ve admin token'larına `by` ve `time` ile.
+`PUT /config/versions/<yedek>/keep`, `{"note": "..."}` ile (gövde isteğe bağlı; admin
+token'ı, diğerlerine `403`) bir sürümü korur, korunan birinin notunu değiştirir; aynı yola
+`DELETE` korumayı kaldırır. İkisi de `{"version", "kept", "changed", "kept_count",
+"kept_max"}` döner (`changed`: o notla zaten korunuyorsa ya da korunmuyorsa `false`); tek
+satırlık, en fazla 200 karakterlik bir metin olmayan not için `400`, yedek olmayan bir
+kimlik için (`live` ve `default` da) `404`, zaten 10 sürüm korunuyorsa `409` `kept_limit`,
+`backups/kept.json` okunamadığı sürece `409` `kept_unreadable` (o zaman
+`GET /config/versions` `"kept_unreadable": true` döner ve hiçbir `kept` göstermez; hiçbir
+şey budanmadığı için yedekler, dosya düzeltilene ya da kaldırılana kadar büyür).
+Bir eşlemenin önyükleyicisi (API 1.12.0, `change-history-bootloader` özelliği): operatör ve
+admin token'ları için bir eşlemenin kart ayarları ve varsayılan ortamı `/config/diff`'te onun
+alanlarıdır (`bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,
+`bootloader.credentials`, `bootloader.default.…` yolları); yalnızca önyükleyicisi değişen bir
+eşleme `/config/versions`'ta `"only_bootloader": true` ile yer alır (`?mapping=` ile de);
+izleyici token'ı ondan hiçbir şey almaz. `bootenv` ayar bölümü profilleri ve sıfırlama
+kuyruğunu tutar. Bir eşlemenin `POST /config/restore`'u `"bootloader"` ekler: `restored`
+(admin token'ı: kart ayarları ve varsayılan ortamı sürümdeki hâline döndü, hemen
+`config.json`'a yazıldı; `changed` yalnızca eşlemenin kendi ayarlarını anlatır), `same`,
+`left` (`"bootloader_left_reason"` ile: `admin_only` — bir adminin geri yüklemesi onu
+değiştirecekken operatör token'ınınki onu bırakır — ya da `invalid`: sürümdeki şu an
+kullanılamıyor) veya `none` (ne sürümde ne de şu an önyükleyici var); geçerli olduklarında da
+`"bootloader_problem"` (sürümdeki kart ayarları bırakıldı: neden), `"bootloader_default_problem"`
+(varsayılan ortamı bırakıldı: neden — kart ayarları ve varsayılan ortam her biri kendi başına
+geri gelir), `"bootloader_secrets_missing"` (`["credentials.webhook_url", …]`: sürümde ayarlı,
+şu an boş; asla ondan alınmaz), `"bootloader_reset_none": true` (webhook sıfırlaması *yok*
+olarak geldi: şu an URL'i yok) ve `"bootloader_profile_missing"` (geri gelen varsayılan
+ortamın artık olmayan profili: olduğu gibi tutulur).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
@@ -3156,6 +3274,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"version": "config-20261212T101500Z.json", "mapping": "<id>"}' \
   http://HOST:8080/api/v1/config/restore
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"note": "firmware güncellemesinden önce"}' \
+  http://HOST:8080/api/v1/config/versions/config-20261212T101500Z.json/keep
 ```
 **CAN hatları** (`features` içinde `can`): `GET /can/adapters`, `GET/POST /can/buses` (bir
 hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
@@ -3305,7 +3426,15 @@ değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan
 iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya
 da `config.json`'un CAN hatları (`can_buses`) aynı şekilde, yalnızca yönetici token'ıyla içe
 aktarılır (başka bir token'ın içe aktarması onları bir uyarıyla dışarıda bırakır); onları
-içermeyen bir gövde CAN hatlarını olduğu gibi bırakır. `?dry_run=true` hiçbir
+içermeyen bir gövde CAN hatlarını olduğu gibi bırakır. Gövdedeki eşlemelerin önyükleyicileri
+de öyle (3.9.0, özellik `import-bootloader`: bir dışa aktarmanın ya da `config.json`'un
+`bootenv`'i, içe aktarma formunun aldığı gibi alınır — bkz. [Yapılandırma & durum
+dosyaları](#yapılandırma--durum-dosyaları) içinde *Önyükleyiciler eşlemeleriyle birlikte
+taşınır*): başka bir token'ın içe aktarması onları bırakır (bir uyarı;
+`bootloaders_left_out`) ve her eşlemenin satırında içe aktarmadan sonraki `bootloader`'ı
+(`type`, `profile`, `from`: `file`, `kept`, `left` ya da `none`, `left_out`: gövdenin
+kullanılamayan parçaları, `changed`, `secrets_missing`: doldurulacak gizli alanlar) ve `notes`
+bulunur. `?dry_run=true` hiçbir
 şeyi değiştirmeden ne olacağını döndürür: her eşleme eklenecek mi, güncellenecek mi, aynı mı
 kalacak, kaldırılacak mı; sonuç reddedilecekse de nedeni:
 ```bash
@@ -5106,7 +5235,8 @@ klasörünü verin:
 - `config.json` — admin IP, parola hash'leri, tüm eşlemeler (atomik yazım) ve ser2netweb'in
   kendisinin kullanması gereken gizli değerler, açık metin olarak (aşağıda *Gizli değerler*).
 - `backups/` — her değişikliğin yazdığı `config.json` ve henüz saklanmamışsa yerini aldığı
-  hâli (son 50): en yeni yedek her zaman güncel `config.json`'dur. Bir eşlemeyi başlatmak ya
+  hâli (son 50 ve bunların yanında bir adminin [Değişiklik geçmişi](#değişiklik-geçmişi)'nde
+  koruduğu en fazla 10 sürüm): en yeni yedek her zaman güncel `config.json`'dur. Bir eşlemeyi başlatmak ya
   da durdurmak yeni bir yedek eklemez, en yeni yedeği günceller; böylece gerçek
   değişikliklerin yedekleri listeden itilmez. Saat geri alınsa da yeni yedeğin adı en üstte
   sıralanır (en yeni yedeğin zamanını ve bir sonraki numarayı alır; listede gerçek kayıt
@@ -5116,13 +5246,15 @@ klasörünü verin:
   erişim için neyin değişeceğini gösterir, sonra eşlemeleri ve ayarları geri getirir;
   kullanıcı hesapları ve parolaları, REST API token'ları (hesapların kendi token'ları ve
   bunların açık olup olmadığı da) ve cluster anahtarı, onları da geri yüklemek için kutu
-  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını) içe aktarma önizlemesinden geçer. Geri yükleme,
+  işaretlenmedikçe olduğu gibi kalır (işaretlenirse diğer herkesin oturumu da kapanır). *Yalnızca eşlemeleri* (ve CAN hatlarını, eşlemelerinin önyükleyicilerini de gizli alanları olmadan) içe aktarma önizlemesinden geçer. Geri yükleme,
   `config.json`'un yeniden yüklenmesi gibi uygulanır (aşağıya bakın): değiştirmediği
   eşlemeler istemcileriyle çalışmayı sürdürür, yönetim arayüzü TLS ayarı hemen kullanılır
   (yüklenemeyen dosyalar geri yüklemeyi reddettirir), yönetim arayüzü adresi bir sonraki
   açılışta geçerli olur. Geri yükleme de geri alınabilir; indirilen yedekte oturum anahtarı
   yer almaz. Liste her yedeğin
-  hesaplarını gösterir; admin orada tek bir yedeği ya da hepsini silebilir. Bir kullanıcıyı
+  hesaplarını gösterir ve korunanları işaretler; admin orada tek bir yedeği ya da hepsini
+  silebilir (korunan birini değil: önce değişiklik geçmişinde *Korumayı kaldır*; *Tüm
+  yedekleri sil* korunanları bırakır). Bir kullanıcıyı
   silmek, hesabı (parola hash'iyle) daha önce alınmış yedeklerde bırakır — hesaplarıyla
   birlikte geri yükleme onu geri getirir —, bu yüzden *Yedeklerden çıkar* artık olmayan bir
   hesabı onu içeren her yedekten çıkarır (yedeklerin geri kalanı olduğu gibi kalır). Hepsi
@@ -5133,6 +5265,8 @@ klasörünü verin:
   değişiklik geçmişi için not eder; bir kayıt yedeğiyle birlikte gider (silinince ya da
   *Saklama süresi* ile budanınca), *Yedeklerden çıkar* bir hesabın kayıtlarını da çıkarır,
   3.6.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır ([kişisel veriler](../PRIVACY.md)).
+  `backups/kept.json` kalıcı olarak korunan sürümleri (not, onları kimin ne zaman koruduğu)
+  sayar; 3.9.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır.
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
   `/openapi.json`'ın başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
   web sunucusunun ve diğer kütüphanelerin uyarı ve hataları da (yönetim arayüzünün
@@ -5163,7 +5297,8 @@ klasörünü verin:
   dosyaya geçer ve ilk kaydı daha eski olan dosyayı siler — bundan eski hiçbir kayıt
   kalmaz, boyutlar izin verdikçe sürenin en az beşte dördü kalır (audit.log o zaman en fazla
   6 dosya tutar) — eşleme log'ları 15 günlerinin en fazla bu kadarını tutar ve daha eski bir
-  zamanla adlandırılmış yapılandırma yedekleri silinir, en yeni 5 yedek hiçbir zaman.
+  zamanla adlandırılmış yapılandırma yedekleri silinir, en yeni 5 yedek ve [Değişiklik
+  geçmişi](#değişiklik-geçmişi)'nde korunan sürümler hiçbir zaman.
   Süre kaydedilince hemen (eşleme log'ları bir sonraki saatlik kontrolde), sonra her saat
   kontrol edilir; ser2netweb çalışırken ileri alınan bir saat hiçbir şeyi
   erken sildirmez (yaşlar açılıştaki saatle çalışılan süreden hesaplanır). 2.9 öncesinden
@@ -5374,7 +5509,11 @@ dizileri (`console_library`) bilinmeyen olarak bildirilir ve ilk kayıtta dışa
 (yedek onları tutar). 3.8'den 3.7'ye: eşlemelerin önyükleyici ayarları (`bootenv.boards`) ilk
 kayıtta dışarıda bırakılır ve 3.7 eskisi gibi profillerin kendi ayarlarıyla çalışır — 3.8'de
 değiştirilenler orada yoktur ([Önyükleyici ortamı](#önyükleyici-ortamı) içinde *3.8.0'a
-yükseltmek*). Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+yükseltmek*). 3.9'dan 3.8'e ya da daha eskiye: Değişiklik geçmişi'nde korunan sürümlerin
+işaretleri (`backups/kept.json`) yok sayılır; eski sürüm korunan bir sürümü de diğerleri gibi
+budar (en yeni 50'nin ötesinde, *Saklama süresi* ile) ve *Tüm yedekleri sil* onu siler:
+gerekenleri önce `backups/` dışına kopyalayın. Dosya olduğu gibi kalır: 3.9'a dönünce hâlâ
+orada olan sürümlerin işaretleri yeniden geçerli olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 
@@ -5404,6 +5543,48 @@ gelen POST) JSON dosyasıyla yine bütün eşlemeleri değiştirir; klasik ser2n
 yalnızca önizlemeyle alınır.
 **Dışa aktarma** eşlemeleri UTF-8 bir JSON dosyası olarak verir (Türkçe adlar ve topic'ler
 kaçışsız, `config.json` gibi); içe aktarma onu (ve eski sürümlerin kaçışlı dosyalarını) okur.
+**Önyükleyiciler eşlemeleriyle birlikte taşınır** (3.9.0): dışa aktarma, dışa aktarılan her
+eşlemenin önyükleyici ayarlarını (eşleme → **Düzenle** → **Önyükleyici**) ve varsayılan
+ortamını, bunların adını verdiği profillerle birlikte de içerir; bunlar `config.json`'dakiyle
+aynı biçimde bir `bootenv` anahtarındadır (`boards`, `mappings`, `profiles`; bir profil
+yalnızca bir uygulamanın yazdıklarıyla: değişkenleri, parametreleri, yazma yöntemi, RAM
+adresi, korunan ve geçici değişkenleri, saveenv, yeniden başlatma denetimi). Önyükleyicinin
+gizli alanlarını — otomatik açılışı durduran metin, Linux oturum parolası, sıfırlama
+webhook'larının URL'leri ve başlık satırı — asla içermez: bir kartın `credentials`'ı yalnızca
+belirlenmiş olanlar için `********` der, fazlasını değil. Hiç önyükleyicisi olmayan bir düğüm
+3.8'in verdiğini verir. Bir yöneticinin içe aktarması — böyle bir dışa aktarmanın, bir
+`config.json`'un ya da bir yedeğin *Yalnızca eşlemeleri*'nin — onları içe aktarmanın her
+eşlemeye verdiği id ile getirir (ada göre birleştirme mevcut id'yi korur). **Önyükleyicilerden
+söz eden** bir dosya — `bootenv` bölümü olan bir dışa aktarma, 3.8.0 ya da sonrasının yazdığı
+bir `config.json` ya da yedek — olduğu gibi alınır: eşlemelerinin her biri dosyanın onun için
+içerdiği kartı ve varsayılan ortamı alır, içermediği yerde *yok* olur; [değişiklik
+geçmişindeki](#değişiklik-geçmişi) *O hâline geri yükle* de böyle yapar. Önyükleyicilerden
+**hiç söz etmeyen** bir dosya — eski bir sürümün ya da önyükleyicisi olmayan eşlemelerin dışa
+aktarması — her eşlemenin kendisininkini bırakır; 3.8.0'dan önce yazılmış bir `config.json`,
+3.8.0'a yükseltmenin ondan yapacağı kartları getirir (yükseltmenin kart yapmadığı bir
+eşlemede eşlemenin kendisininki kalır). Bu düğümün 3.8.0'dan önce yazılmış bir yedeği
+(*Yalnızca eşlemeleri* ve bütün geri yükleme) değişiklik geçmişinin okuduğu gibi okunur:
+yükseltmenin o zaman yaptığı kartlar, veri klasöründe şimdi bulunanlara göre değil o
+yükseltmenin kendi kaydına göre gelir, diğerleri *yok* olur; o kayıt şu an okunamıyorsa geri
+yükleme reddedilir (yeniden deneyin). Önizlemenin satırları hangisinin geçerli olduğunu
+söyler. **Gizli alanlar asla dosyadan gelmez:** yerinde güncellenen bir eşleme kendi gizli
+alanlarını korur, yeni bir eşlemede hiç yoktur — önizleme doldurulacakların adını verir ve
+URL'leri olmayan bir webhook sıfırlaması, bir Kopya'nınki gibi *yok* olur. Dosyanın burada
+kullanılamayan bir parçası (başka bir sürümün alanını taşıyan bir kart, o zaman adını verdiği
+profile uymayan — onun parametresi olmayan bir değer, eşlemenin sonunda sahip olacağı kartın
+öteki önyükleyici türü — ya da profili ikisinde de olmayan bir varsayılan ortam) nedeniyle
+birlikte dışarıda bırakılır ve eşlemenin o parçası olduğu gibi kalır; gerisi gelir. Dosyanın
+getirdiği bir profil, o adda bir profil yoksa ve içe aktarılan bir varsayılan ortam onun adını
+veriyorsa eklenir (tutulabilecek 200 profile kadar); o adda bir profil, içeriği farklı olsa da
+olduğu gibi kalır (satır bunu söyler) ve varsayılan ortamlar onu kullanır. Bu ayarlar hemen,
+içe aktarmanın kendi kaydında kaydedilir (canlı ayar değildirler); bir operatörün içe
+aktarması onları olduğu gibi bırakır ve önizlemesi bunu söyler. Önizleme her eşlemenin içe
+aktarmadan sonraki önyükleyicisini (türünü ve varsayılan ortamının profilini) ve güncellediği
+bir eşlemede neyin değiştiğini gösterir — yalnızca önyükleyicisi farklı olan bir eşleme
+güncellenmiş sayılır; bu sürümün kabul etmediği bir kart düzenli ifadesi önizlemeye (ve bir
+REST deneme çalıştırmasına) içe aktarmanın uygulanamayacağını söyletir. 3.9.0'dan önceki
+sürümler de böyle bir dosyayı içe aktarır: `bootenv` anahtarını yok sayar, eşlemelerini ve
+CAN hatlarını eskisi gibi alır.
 
 ---
 

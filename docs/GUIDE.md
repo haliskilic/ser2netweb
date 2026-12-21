@@ -1431,7 +1431,8 @@ before; `config.json`'s format is unchanged.
   goes on with *Install anyway*; the mode *Automatic* installs all the same and its log line
   says how many it dropped.
 - **Import:** an import (Settings, `POST /api/v1/import`, a backup's mappings only) is live
-  too: save it as default to keep it after a restart. The port pools it brings are saved.
+  too: save it as default to keep it after a restart. The port pools it brings are saved, and
+  so are the bootloader settings of its mappings (3.9.0: an admin's import).
 - **REST API and cluster:** `GET /api/v1/live-changes`, `.../save-default`, `.../revert`
   ([REST API](#rest-api)); the fleet view shows a peer's live changes with the same buttons
   (a peer running 3.4.0 or later: [LAN cluster](#rest-api-and-lan-cluster)).
@@ -1756,8 +1757,8 @@ documents the step engine, the jobs and the writer hold as a reusable API.
 ## Change history
 
 Every change saved to `config.json` keeps the file as a configuration backup (the newest 50;
-with *Retention* older ones go, never the newest 5): each one is a **version** of the
-defaults. **Change history** (Settings → *Change history*, a mapping's form, a CAN bus's page)
+with *Retention* older ones go, never the newest 5; besides them the versions an admin
+keeps): each one is a **version** of the defaults. **Change history** (Settings → *Change history*, a mapping's form, a CAN bus's page)
 lists them newest first, next to **Live** (what runs now, with the
 [live changes](#live-and-default-settings)) and **Default** (what `config.json` holds, what a
 restart runs):
@@ -1794,6 +1795,33 @@ restart runs):
   their id, user name or name (`users[alice].role`, `pools[lab].port`), else by position. A
   password, secret, key, token, hash or webhook URL is never shown, only `********` when it
   is set. A timed capture's end is no setting.
+- **A mapping's bootloader** (since 3.9.0): its board settings and its default environment
+  ([Bootloader environment](#bootloader-environment)) are part of the mapping here, as on
+  its form — saved at once, as every change of them, so each change is a version of its
+  own. Its fields are listed under the mapping as `bootloader.type`,
+  `bootloader.options.<option>` (`bootloader.options.prompt`,
+  `bootloader.options.reset.method`, `bootloader.options.autoboot.key`, …),
+  `bootloader.custom.<template>`, `bootloader.credentials` (all its secrets — the stop
+  string, the Linux password, the webhooks' URLs and header — as one value, `********` when
+  any is set) and `bootloader.default.profile`, `.mode`, `.ram_addr`, `.values.<name>`,
+  `.expect.<name>`; a mapping added or deleted lists where its bootloader differs from none.
+  A version that changed only a mapping's bootloader shows *Mapping “…”: its bootloader
+  changed* and is in that mapping's own history (its form's *Change history*). A board set
+  for a mapping that was only live then (added and not saved as default yet) shows under
+  that mapping, by its name now. The settings section **Bootloader profiles** (`bootenv`)
+  keeps the profiles and the reset queue (admins). A version written before 3.8.0 is read
+  with the board settings the 3.8.0 upgrade made of it: from its profiles' settings, and
+  U-Boot where the mapping's bootloader had been used. Which had been used: those the
+  upgrade's start-up save gave U-Boot with the built-in settings, when the first version
+  after it written by 3.8.0 or later is that save (noted as written by ser2netweb itself at
+  its start; after a downgrade and another upgrade, that upgrade's), and those whose
+  bootloader left a trace (a snapshot, a job, a power-on request) dated before that first
+  version — an upgrade that had nothing to save leaves none, so the first change after it
+  shows as the change it is; with no version of 3.8.0 or later at all, what the bootloader
+  left in the data folder, as 3.8.0 reads it. So the upgrade shows no board as added, and
+  a restore from such a version brings those. A kept version written before 3.8.0 notes
+  which had been used with its mark when it is kept (`upgrade_used` in `backups/kept.json`),
+  so it reads, lists and restores the same once the upgrade's save is pruned or deleted.
 - **Restore one mapping or CAN bus:** *Restore as it was* puts it back as the version on the
   left has it. It is an edit like any other: **live** (*Save as default* keeps it after a
   restart), checked as an edit is (ser2netweb's own ports, a serial port another enabled
@@ -1823,6 +1851,34 @@ restart runs):
   longer stored are left out
   (the notice names them). To bring back a whole configuration with its accounts, use
   Settings → *Configuration backups* (admins).
+- **Keep a version:** an admin keeps a version for good with **Keep…** on its row, with a
+  note of up to 200 characters on one line (optional), and *Keep this version*. A kept
+  version is never deleted by the limit of 50 versions or by *Retention*, and counts toward
+  neither (so up to 50 others stay besides it, and with *Retention* the newest 5 others);
+  Settings → *Configuration backups* doesn't delete it (*Delete all backups* leaves it)
+  until it is released with **Stop keeping**; **Edit note…** changes its note. At most 10
+  versions are kept: one more is refused until another is released. A note is plain text:
+  no line breaks, control or format characters (such as a bidi override or a zero-width
+  space). The list marks it *kept* with its note — for every role, viewers too — and
+  operators and admins also see who kept it and when. Taking a deleted account out of the
+  backups (*Remove it from the backups*, which also offers a name only a kept version's
+  *who* still holds) leaves the version kept and takes that account's name out of who kept
+  it (the note stays as written); a start or stop right after the newest version was kept
+  writes a version of its own instead of updating the kept one. The marks are stored in
+  `backups/kept.json` (`{"<backup>": {"note", "by", "time"}}`, next to `authors.json`);
+  keeping and releasing are audited (`config_version_keep`, `config_version_release`; the
+  REST API's with `api_` in front). A `kept.json` that can't be read (edited by hand and
+  broken, its permissions) is never taken for "nothing kept": until it is fixed or removed,
+  no backup is pruned or deleted — `backups/` grows with every change until then —,
+  keeping, releasing and *Remove it from the backups* are refused, `all.log` has a WARNING
+  and the Change history page and Settings → *Configuration backups* tell admins (the REST
+  API: `"kept_unreadable": true` in `GET /config/versions`).
+  Keeping a version written before 3.8.0 also notes how its upgrade set up the bootloaders
+  (see the version before 3.8.0 above); while the upgrade's save can't be read it is refused
+  (try again; the REST API: `409` `unreadable`).
+  A release before 3.9.0 ignores the marks: it prunes and deletes a kept version as any
+  other (*Going back to an older version* in [Configuration & state
+  files](#configuration--state-files)).
 - **Who sees what:** every role opens the page. Viewers see the versions and which
   settings of the mappings, CAN buses and port pools differ — on the web page without the
   values, as only operators open a mapping's form; a viewer REST token gets the values with
@@ -1831,10 +1887,30 @@ restart runs):
   mappings; admins see the other settings sections too (accounts, tokens, sign-in, the
   cluster, notifications, updates: their differences, secrets masked; the others get their
   number), the request and address of each author (and the audit records' detail), and
-  restore CAN buses, as their edits need an admin.
+  restore CAN buses, as their edits need an admin. A mapping's bootloader is shown to
+  operators and admins (secrets masked); viewers see nothing of it — not its fields, and not
+  a mapping as changed (nor a version in its history) when only its bootloader changed.
+- **Restore and the bootloader** (since 3.9.0): an **admin's** *Restore as it was* of a
+  mapping also puts its board settings and default environment back as the version has
+  them (type *none* and no default environment too, when the version had none). That part
+  is saved to `config.json` at once, in the same change as the mapping (a failed save
+  changes nothing), and audited with it (`mapping_restore`: "…, its bootloader too (…;
+  saved)"). Its **secrets are never taken from the version**: the current ones stay, and
+  those the version had set that are empty now are named (fill them in at mapping →
+  **Edit** → **Bootloader**); a webhook reset whose URLs are not set now comes back as
+  *none*. The board settings and the default environment come back **each on its own**:
+  board settings this release can't use (a newer release's) stay as they are; the
+  default environment is checked as saving it on the form is — its values against its
+  profile now, its profile's type against the board the mapping has after the restore —
+  and stays as it is when that fails, the notice saying why. A default environment
+  naming a profile that no longer exists comes back as it is (a job that uses it says so),
+  and the notice names it. An **operator's** restore leaves the bootloader as it is, as
+  only admins change it (when an admin's would change nothing, the page says so instead);
+  the page says what happens to it before the restore, and what happened after it.
 - **REST API** (`change-history` in `features`): `GET /api/v1/config/versions`,
-  `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`
-  ([REST API](#rest-api)).
+  `GET /api/v1/config/diff?from=<version>&to=<version>`, `POST /api/v1/config/restore`;
+  keeping a version (`config-keep`): `PUT` / `DELETE /api/v1/config/versions/<backup>/keep`
+  ([REST API](#rest-api)); the bootloader's part: `change-history-bootloader`.
 
 ## Content alerts
 
@@ -2085,16 +2161,21 @@ For U-Boot and other it shows:
 it, **Remove the stored value** clears it. These settings are **saved at once** when the
 mapping is applied — **Apply** or **Apply and save as default**, of a new mapping too — and
 are **no part of the mapping's live and default settings** ([Live and default
-settings](#live-and-default-settings)): *Back to default* and a restart keep them. When
-only the Bootloader part changed, only it is saved: the mapping itself is not applied
+settings](#live-and-default-settings)): *Back to default* and a restart keep them. Each
+change of them is a version of the [change history](#change-history), shown under the
+mapping (since 3.9.0), and an admin's *Restore as it was* of the mapping brings them back
+too. When only the Bootloader part changed, only it is saved: the mapping itself is not applied
 again, so its clients and a job on the board go on; a refusal is shown at its field, the
 form stays open. A mapping's **Copy** gets them (secrets included; they stay on the server)
 — not the reset webhook's URLs and header line: a copy's webhook reset is *none* until an
 admin gives it its own outlet, so it never switches the original board's power — and its
 default environment's profile, mode and RAM address, not its values and identity, which are
-the other board's. When the mapping was saved but its bootloader settings were refused, a
-notice says so and the form opens again with what was typed and the reason at its field;
-the form counts as unsaved until they are saved. A form opened before these settings were
+the other board's. **Settings → Mappings export / import** (3.9.0) carries them with the
+mapping too — never the secret fields — with its default environment and the profile it
+names; only an admin's import takes them (*Bootloaders travel with their mappings* in
+[Configuration & state files](#configuration--state-files)). When the mapping was saved
+but its bootloader settings were refused, a notice says so and the form opens again with
+what was typed and the reason at its field; the form counts as unsaved until they are saved. A form opened before these settings were
 changed elsewhere (another admin, a tab, the REST API) is refused and says so; saving it
 again replaces that change. Settings this version can't read (a hand edit, a field of
 another version) open with what can be read: saving replaces them. Setting a mapping to *none* keeps the rest
@@ -3052,7 +3133,35 @@ version has set that are empty now and must be filled in (a `PATCH`): `{"field",
 "none" | "endpoint", "differs": [...]}`; `transmit_off` what of a CAN bus's sending comes
 back off (`bus.listen_only`, `bus.loopback`, `tx.periodic[<id>] (0x<identifier>)`,
 `signals.autostart`, `tx.enabled`). In `GET /config/versions`, `"pending": true` marks a
-version whose `changes` are not worked out yet (a later call has them).
+version whose `changes` are not worked out yet (a later call has them), and `kept` a version
+an admin keeps (`config-keep` in `features`): `null`, or `{"note"}` with `by` and `time` for
+operator and admin tokens. `PUT /config/versions/<backup>/keep` with `{"note": "..."}` (the
+body is optional; an admin token, `403` for the others) keeps one, a kept one gets the new
+note; `DELETE` the same stops keeping it. Both answer `{"version", "kept", "changed",
+"kept_count", "kept_max"}` (`changed`: `false` when it was kept with that note already, or
+was not kept); `400` for a note that is not one line of text of at most 200 characters,
+`404` for an id that is no backup (`live`, `default` included), `409` `kept_limit` when 10
+are kept already, `409` `kept_unreadable` while `backups/kept.json` can't be read (then
+`GET /config/versions` answers `"kept_unreadable": true` and shows no `kept`; nothing is
+pruned, so the backups grow until the file is fixed or removed).
+A mapping's bootloader (API 1.12.0, feature `change-history-bootloader`): for operator and
+admin tokens a mapping's board settings and default environment are its fields in
+`/config/diff` (paths `bootloader.type`, `bootloader.options.…`, `bootloader.custom.…`,
+`bootloader.credentials`, `bootloader.default.…`), and a mapping whose only change is its
+bootloader is in `/config/versions` with `"only_bootloader": true` (also for `?mapping=`); a
+viewer token gets nothing of it. The settings section `bootenv` holds the profiles and the
+reset queue. `POST /config/restore` of a mapping adds `"bootloader"`: `restored` (an admin
+token: its board settings and default environment are back as the version has them,
+written to `config.json` at once; `changed` stays the mapping's own settings), `same`,
+`left` (with `"bootloader_left_reason"`: `admin_only` — an operator token's restore leaves
+it when an admin's would change it —, or `invalid`: what the version has can't be used now)
+or `none` (no bootloader in the version nor now); and when they apply `"bootloader_problem"`
+(the version's board settings were left: why), `"bootloader_default_problem"` (its default
+environment was left: why — the board settings and the default environment come back each
+on its own), `"bootloader_secrets_missing"` (`["credentials.webhook_url", …]`: set in the
+version, empty now; never taken from it), `"bootloader_reset_none": true` (its webhook reset
+came back as none: no URLs now) and `"bootloader_profile_missing"` (the restored default
+environment's profile, gone: kept as it is).
 ```bash
 curl -H "Authorization: Bearer $TOKEN" http://HOST:8080/api/v1/config/versions
 curl -H "Authorization: Bearer $TOKEN" \
@@ -3060,6 +3169,9 @@ curl -H "Authorization: Bearer $TOKEN" \
 curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
   -d '{"version": "config-20261212T101500Z.json", "mapping": "<id>"}' \
   http://HOST:8080/api/v1/config/restore
+curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"note": "before the firmware update"}' \
+  http://HOST:8080/api/v1/config/versions/config-20261212T101500Z.json/keep
 ```
 **CAN buses** (`can` in `features`): `GET /can/adapters`, `GET/POST /can/buses` (creating,
 changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
@@ -3195,7 +3307,14 @@ updates keeps the settings the body doesn't have);
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
 (HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
 are imported the same way with an admin token only (another token's import leaves them out,
-with a warning); a body without them leaves the CAN buses as they are. `?dry_run=true`
+with a warning); a body without them leaves the CAN buses as they are. So are the mappings'
+bootloaders of the body (3.9.0, feature `import-bootloader`: the `bootenv` of an export or a
+`config.json`, taken as the import form takes them — see *Bootloaders travel with their
+mappings* in [Configuration & state files](#configuration--state-files)): another token's
+import leaves them (a warning; `bootloaders_left_out`), and each mapping's row has its
+`bootloader` after the import (`type`, `profile`, `from`: `file`, `kept`, `left` or `none`,
+`left_out`: the parts of the body that can't be used, `changed`, `secrets_missing`: the
+secret fields to fill in) and `notes`. `?dry_run=true`
 answers what it would do (each mapping added, updated, unchanged or removed, and why it
 would be refused) without changing anything:
 ```bash
@@ -4950,7 +5069,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `config.json` — admin IP, password hashes, all mappings (atomic write), and the secrets
   ser2netweb has to use itself, in plain text (see *Secrets* below).
 - `backups/` — the `config.json` every change writes, and the one it replaces when that
-  isn't kept yet (newest 50): the newest backup is always the current `config.json`.
+  isn't kept yet (newest 50, and besides them up to 10 an admin keeps under [Change
+  history](#change-history)): the newest backup is always the current `config.json`.
   Starting or stopping a mapping adds no backup but updates the newest one, so it doesn't
   push out the backups of real changes. A new backup's name sorts first also after the
   clock went back (it takes the newest backup's time with the next number; the list then
@@ -4961,12 +5081,14 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   and passwords, the REST API tokens (the accounts' own too, and whether they are switched
   on) and the cluster key stay as they are unless you tick the box to restore them too
   (that also signs everyone else out). *Only its mappings*
-  (and its CAN buses) goes through the import preview. A restore is applied like a reload of
+  (and its CAN buses, and its mappings' bootloaders without their secret fields) goes
+  through the import preview. A restore is applied like a reload of
   `config.json` (see below): mappings it leaves as they are keep running with their clients, its admin
   TLS is used at once (files that can't be loaded refuse the restore), its admin UI address
   at the next start. A restore can be undone too; a downloaded backup leaves out the
-  session key. The list names each backup's accounts; an admin can delete
-  one backup or all of them there. Deleting a user leaves the account (with its password
+  session key. The list names each backup's accounts and marks the kept ones; an admin can
+  delete one backup or all of them there (not a kept one: *Stop keeping* it in the change
+  history first; *Delete all backups* leaves the kept ones). Deleting a user leaves the account (with its password
   hash) in the backups made before — a restore with accounts would bring it back — so
   *Remove it from the backups* takes an account that no longer exists out of every backup
   that has it (the rest of each backup stays as it was). All of it is audited. The
@@ -4976,7 +5098,8 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   wrote each backup (the account, how, from where, when), for the change history; an entry
   goes with its backup (deleted, or pruned by *Retention*), *Remove it from the backups*
   takes an account's entries out too, and a release before 3.6.0 leaves the file as it is
-  ([personal data](PRIVACY.md)).
+  ([personal data](PRIVACY.md)). `backups/kept.json` names the versions kept for good (the
+  note, who kept them, when); a release before 3.9.0 leaves it as it is.
 - `all.log` — global activity (size-rotated): also every REST API request but the
   successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json`, with the
   token's name, and the warnings and errors of the web server and other libraries (an
@@ -5005,7 +5128,7 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   record is older — nothing older is kept, and at least four fifths of the period stay as
   far as the sizes allow (audit.log then keeps up to 6 files) — the mapping logs keep at
   most that many of their 15 days, and configuration backups named for an older time go,
-  never the newest 5. Checked at once when the period is saved (the mapping logs at the next
+  never the newest 5 nor the versions kept under [Change history](#change-history). Checked at once when the period is saved (the mapping logs at the next
   hourly check) and then every hour; a clock set ahead while ser2netweb
   runs deletes nothing early (ages count from the clock at start-up plus the time it has
   run). Restoring a backup from before 2.9 resets the period to 0 (off). The copy of every
@@ -5204,7 +5327,11 @@ sequences (`console_library`) are reported as unknown and left out at the first 
 backup keeps them). From 3.8 to 3.7: the mappings' bootloader settings (`bootenv.boards`)
 are left out at the first save, and 3.7 runs from the profiles' own as before — what was
 changed in 3.8 is not there (*Upgrading to 3.8.0* in [Bootloader
-environment](#bootloader-environment)). With this release's systemd units, a release before 2.9.0 ends on
+environment](#bootloader-environment)). From 3.9 to 3.8 or older: the marks of the versions
+kept under Change history (`backups/kept.json`) are ignored, so the older release prunes a
+kept version like any other (beyond the newest 50, by *Retention*) and *Delete all backups*
+deletes it; copy the ones you need out of `backups/` first. The file stays as it is: back
+on 3.9 the marks of the versions still there apply again. With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.
@@ -5233,6 +5360,44 @@ one-step import of 2.7 scripts (a POST without `step=preview`) still replaces al
 from a JSON file; a classic ser2net file is taken only through the preview.
 **Export** writes the mappings as a UTF-8 JSON file (non-ASCII names and topics as they are,
 like `config.json`); the import reads it (and the escaped files of older versions).
+**Bootloaders travel with their mappings** (3.9.0): the export also holds each exported
+mapping's bootloader settings (mapping → **Edit** → **Bootloader**) and default environment,
+and the profiles those name, under a `bootenv` key shaped as `config.json`'s (`boards`,
+`mappings`, `profiles`; a profile with only what an apply writes — its variables,
+parameters, write method, RAM address, protected and volatile variables, saveenv, the
+reboot check). It never holds the bootloader's secret fields — the autoboot stop string, the
+Linux login password, the reset webhooks' URLs and header line: a board's `credentials` say
+`********` for one that was set, nothing more. A node without any bootloader exports what
+3.8 did. An admin's import — of such an export, of a `config.json`, or a backup's *Only its
+mappings* — brings them by the id the import gives each mapping (a merge by name keeps the
+existing id). A file that **speaks about bootloaders** — an export with a `bootenv` part, a
+`config.json` or backup written by 3.8.0 or later — is taken as it is: each of its mappings
+gets the board and default environment the file has for it, and *none* where it has none,
+as *Restore as it was* in the [change history](#change-history) does. A file that **says
+nothing about them** — an export of an older release, or of mappings without a bootloader
+— leaves each mapping's own; a `config.json` written before 3.8.0 brings the boards the
+upgrade to 3.8.0 makes of it (for a mapping it makes none for, the mapping's own stays). A
+backup of this node written before 3.8.0 (*Only its mappings*, and a whole restore) is read
+as the change history reads it: the boards its upgrade made then, by that upgrade's own
+save — not by what the data folder holds now — and *none* for the others; when that save
+can't be read now, the restore is refused (try again). The preview's rows say which
+applies. **Secret fields never come from a file:** a mapping
+updated in place keeps its own, a new one has none — the preview names those to fill in,
+and a webhook reset without its URLs becomes *none*, as a Copy's does. A part of the file
+that can't be used here (a board with a field of another version, a default environment
+that doesn't fit the profile it then names — a value that is no parameter of it, the other
+bootloader type of the board the mapping ends up with — or whose profile is in neither) is
+left out with why, and that part of the mapping stays as it is; the rest comes. A profile
+the file brings is added when no profile has its name and an imported default environment
+names it (up to the 200 profiles that can be kept); one of that name stays as it is, also
+when its content differs (the row says so), and the default environments name it. They
+are saved at once, in the import's own save (they are no live settings); an operator's
+import leaves them as they are, and its preview says so. The preview shows each mapping's
+bootloader after the import (its type and default environment's profile) and, for one it
+updates, what changes — a mapping that is the same but for its bootloader counts as
+updated; a board regular expression this version refuses makes the preview (and a REST dry
+run) say the import can't be applied. Releases before 3.9.0 import such a file as well:
+they ignore its `bootenv` key and take its mappings and CAN buses as before.
 
 ---
 

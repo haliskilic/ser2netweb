@@ -100,17 +100,24 @@ def test_port_in_use() -> None:
     with listener("0.0.0.0") as anywhere:
         assert console.port_in_use("", anywhere.getsockname()[1])
     assert not console.port_in_use("", port)
-    try:   # IPv6 only: '' is taken by the :: half alone
-        held6 = socket.socket(socket.AF_INET6)
-        held6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
-        held6.bind(("::", 0))
-        held6.listen()
-    except OSError:
-        print("SKIP: no IPv6 here: '' was checked against IPv4 only")
-    else:
+    # IPv6 only: '' is taken by the :: half alone. (The IPv6 port's number may be held on
+    # IPv4 by another test running at the same time: then another port is tried.)
+    for _attempt in range(20):
+        try:
+            held6 = socket.socket(socket.AF_INET6)
+            held6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+            held6.bind(("::", 0))
+            held6.listen()
+        except OSError:
+            print("SKIP: no IPv6 here: '' was checked against IPv4 only")
+            break
         with held6:
-            assert not console.port_in_use("0.0.0.0", held6.getsockname()[1])
+            if console.port_in_use("0.0.0.0", held6.getsockname()[1]):
+                continue   # (that number is someone else's on IPv4)
             assert console.port_in_use("", held6.getsockname()[1])
+            break
+    else:
+        raise AssertionError("an IPv6-only listener's port read as in use on IPv4 20 times")
     assert console.in_use_warning("", port).startswith(f"WARNING: port {port} on * is in use")
     print("port_in_use: a listener on the address (and 0.0.0.0 on Linux) takes it, a closed "
           "one doesn't; IPv6; '' by either family; next_free_port  OK")
