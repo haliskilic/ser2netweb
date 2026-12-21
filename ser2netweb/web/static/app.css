@@ -919,7 +919,8 @@ label.chk:has(.chk-text) > input { margin-top: 3px; }
 /* ---- UI prototype: a CAN bus's tabs, in four groups ---------------------------------- */
 /* (one line where the window has room for all; else the groups wrap, each whole) */
 .tabs.tab-groups { flex-wrap: wrap; gap: 6px 0; align-items: flex-end; }
-.tab-group { display: flex; flex-direction: column; flex: 0 0 auto; padding: 0 7px; border-left: 1px solid var(--border); }
+.tab-group { display: flex; flex-direction: column; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 0 7px;
+  border-left: 1px solid var(--border); }
 .tab-group:first-child { padding-left: 0; border-left: 0; }
 .tab-group-k { font-size: var(--fs-xs); font-weight: 600; color: var(--muted); padding: 0 8px 2px; white-space: nowrap; }
 .tab-group-tabs { display: flex; flex-wrap: wrap; gap: 0 1px; }
