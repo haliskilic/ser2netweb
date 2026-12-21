@@ -71,6 +71,10 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
   hidden settings section with no real difference.
 - An import preview made by an admin and applied after the account lost the admin role
   imported CAN buses (and now would have imported bootloaders).
+- Restoring a configuration backup of this node written before 3.8.0 (whole, or only its
+  mappings) gave the mappings' bootloaders from every trace in the data folder, of any
+  date; it now gives them as their upgrade to 3.8 did, as Change history shows that version
+  (a kept version notes it with its mark, so it stays so after the upgrade's save is gone).
 - A configuration backups folder that can't be listed for a moment emptied
   `backups/authors.json`; a deeply nested `authors.json` or backup file broke a save, the
   Settings page or a backup restore.
