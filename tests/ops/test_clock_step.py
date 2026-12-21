@@ -227,7 +227,7 @@ def test_live():
         with urllib.request.urlopen(req, timeout=10) as r:
             assert json.load(r)["clock_steps"] == 0
         _st, _h, page = b.get("/settings")
-        assert re.search(r'name="notify_event_clock_step" >\s*System clock stepped', page), \
+        assert re.search(r'name="notify_event_clock_step" >\s*<span class="chk-text">System clock stepped', page), \
             "its checkbox, not ticked"
         b.get("/lang/tr")
         _st, _h, page = b.get("/settings")

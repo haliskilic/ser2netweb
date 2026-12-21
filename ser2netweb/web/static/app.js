@@ -176,7 +176,7 @@ document.addEventListener("htmx:beforeSwap", function (e) {
 //      summary strip says which static files it goes with, data-assets): it loads itself
 //      again, for the scripts and styles the table needs (once per version: no loop).
 document.addEventListener("htmx:afterSwap", function () {
-  var strip = document.getElementById("summary"), mine = document.querySelector('script[src*="/static/app.js"]');
+  var strip = document.getElementById("summary"), mine = document.querySelector('script[src*="static/app.js?v="]');
   var want = strip ? strip.getAttribute("data-assets") : "";
   var have = mine ? (mine.getAttribute("src").split("v=")[1] || "") : "";
   if (!want || !have || want === have) return;
