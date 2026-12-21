@@ -256,7 +256,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # once per refresh; a row of type none shows nothing of it
         boot = {mid: r for mid, r in (await state.bootenv.rows()).items()
                 if r["type"] != "none"} if edit else {}
-        # (UI prototype) the summary strip's CAN count: buses, running ones, raised alert rules
+        # (3.10.0) the summary strip's CAN count: buses, running ones, raised alert rules
         can_view = _can_summary(state)
 
         def snapshot() -> tuple[object, dict[str, str]]:

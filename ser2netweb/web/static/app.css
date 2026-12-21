@@ -645,7 +645,7 @@ label.inline-label select { width: auto; max-width: 100%; margin-top: 0; }
   min-width: 0; }
 .sig-plot-head { display: flex; align-items: center; gap: 6px; font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .sig-plot-head .mono { flex: 1 1 auto; min-width: 0; }
-.sig-canvas { display: block; width: 100%; height: 110px; }
+.sig-canvas { display: block; width: 100%; height: 128px; cursor: crosshair; }
 .sig-fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
   gap: 0 12px; }
 .sig-field { min-width: 0; overflow-wrap: anywhere; }
@@ -788,7 +788,7 @@ table.history-lines form.inline input.narrow { width: 6.5rem; }
   table.stackable .version-keep > form.inline { justify-content: flex-start; }
 }
 
-/* ---- UI prototype: the dashboard ---------------------------------------------------- */
+/* ---- the dashboard (3.10.0) ---------------------------------------------------------- */
 /* the summary strip: counts with the state chips' glyphs, one line on a wide screen; the
    gaps between the tiles are the lines between them (they stay lines when tiles wrap) */
 .summary {
@@ -841,8 +841,8 @@ table.mappings .row-actions .btn.quiet { padding: 0 8px; }
   border-radius: var(--r-tag); background: none; color: var(--text); font-family: inherit;
   font-size: var(--fs-ui); cursor: pointer; white-space: nowrap;
 }
-.menu-item:hover, .menu-item:focus-visible { background: var(--panel2); outline: none; box-shadow: inset 0 0 0 2px var(--focus); }
-.menu-item:hover { box-shadow: none; }
+.menu-item:hover { background: var(--panel2); }
+.menu-item:focus-visible { background: var(--panel2); outline-offset: -2px; }
 .menu-item.danger { color: var(--err); }
 .menu-item.danger:hover { background: var(--danger-tint); }
 .menu-item:disabled { opacity: .55; cursor: default; }
@@ -859,7 +859,7 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
   .fold-caret::before, .fsec-caret::before { transition: transform .12s ease-out; }
 }
 
-/* ---- UI prototype: the mapping form ------------------------------------------------- */
+/* ---- the mapping form (3.10.0) ------------------------------------------------------- */
 /* essentials first; the rest in folded sections, each with what is in it and how many of
    its settings differ from a new mapping's; an index beside them on a wide screen; the
    buttons in a bar at the bottom of the window */
@@ -918,7 +918,7 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
   .form-index a[hidden] { display: none; }
 }
 
-/* ---- UI prototype: a CAN bus's tabs, in four groups ---------------------------------- */
+/* ---- a CAN bus's tabs, in four groups (3.10.0) ---------------------------------------- */
 /* (one line where the window has room for all; else the groups wrap, each whole) */
 .tabs.tab-groups { flex-wrap: wrap; gap: 6px 0; align-items: flex-end; }
 .tab-group { display: flex; flex-direction: column; flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 0 7px;
@@ -928,17 +928,21 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 .tab-group-tabs { display: flex; flex-wrap: wrap; gap: 0 1px; }
 .tab-groups .tab { padding: 6px 8px; font-size: var(--fs-sm); white-space: nowrap; }
 
-/* ---- UI prototype: Settings → Notifications, events by area -------------------------- */
+/* ---- Settings → Notifications, the events by area (3.10.0) ---------------------------- */
 .ev-group { border: 0; border-top: 1px solid var(--border); border-radius: 0; padding: 10px 0 4px; margin: 0; }
 .ev-group:first-of-type { border-top: 0; }
-
 .ev-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px 12px; margin-bottom: 6px; }
 .ev-title { font-weight: 600; font-size: var(--fs-ui); color: var(--text); }
 .ev-head label.chk { margin: 0; font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; }
 .ev-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: 0 18px; }
 .ev-list label.chk { margin-bottom: 10px; }
+/* (wider than the other Settings panels: the events in two columns) */
+#notifications.panel-narrow { max-width: 880px; }
+/* personal data and the repeat interval, under the areas */
+.ev-tail { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
+.ev-tail > label:not(.chk) { max-width: 16rem; }
 
-/* ---- UI prototype: the signal plots' hover readout ----------------------------------- */
+/* ---- the signal plots' readout (3.10.0) ----------------------------------------------- */
 .sig-plot { position: relative; }
 .sig-canvas:focus-visible { outline-offset: 1px; }
 .sig-tip {
@@ -948,6 +952,9 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 }
 .sig-tip-v { display: block; font-size: var(--fs-sm); font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
 .sig-tip-t { display: block; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* read by screen readers, not shown (the plot's readout reached by the keyboard) */
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 @media (min-width: 941px) and (max-width: 1279px) {
   table.grid .path { max-width: 7rem; }
@@ -962,15 +969,8 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
   .fsec-head { grid-template-columns: 1.2em minmax(0, 1fr) auto; }
   .fsec-what { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
   .fsec-body { padding-left: 4px; }
-  .sum { padding: 10px 12px; }
-  .sum { flex-basis: calc(50% - 1px); min-width: 0; display: grid; grid-template-columns: 1em minmax(0, 1fr);
-         gap: 0 8px; align-items: baseline; }
+  /* (two counts to a line, each its number over its words) */
+  .sum { flex-basis: calc(50% - 1px); min-width: 0; padding: 10px 12px; display: grid;
+         grid-template-columns: 1em minmax(0, 1fr); gap: 0 8px; align-items: baseline; }
   .sum-k, .sum-note { grid-column: 2; padding-left: 0; }
 }
-#notifications.panel-narrow { max-width: 880px; }
-.ev-tail { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
-.ev-tail > label:not(.chk) { max-width: 16rem; }
-/* read by screen readers, not shown */
-.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-.sig-canvas { height: 128px; cursor: crosshair; }

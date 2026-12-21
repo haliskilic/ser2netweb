@@ -140,7 +140,7 @@ document.addEventListener("pointerup", function () { pressed = null; }, true);
 document.addEventListener("pointercancel", function () { pressed = null; }, true);
 document.addEventListener("selectionchange", function () { heldAt = Date.now(); });
 function busyIn(el) {
-  // (UI prototype) a row menu open in it: kept until it is closed (no time limit: it closes
+  // (3.10.0) a row menu open in it: kept until it is closed (no time limit: it closes
   // on the next click or key elsewhere)
   if (el.querySelector && el.querySelector('[data-menu-toggle][aria-expanded="true"]')) return true;
   if (Date.now() - heldAt > 15000) return false;
@@ -773,7 +773,7 @@ document.addEventListener("htmx:beforeSwap", function (e) {
     var shown = 0;
     rows.forEach(function (r, i) {
       if (!r.hasAttribute("data-order")) r.setAttribute("data-order", i);
-      // (UI prototype) "With clients" and "With alerts" (the summary strip's counts) are
+      // (3.10.0) "With clients" and "With alerts" (the summary strip's counts) are
       // filters too: a row's clients, its data-alert
       var stOk = !st || (st === "clients" ? +(r.getAttribute("data-clients") || 0) > 0
                          : st === "alert" ? r.hasAttribute("data-alert")
@@ -805,7 +805,7 @@ document.addEventListener("htmx:beforeSwap", function (e) {
     }
     rows = sorted;
     noMatch(body, rows.length > 0 && shown === 0);
-    // (UI prototype) the summary strip's count that is the state filter shows pressed
+    // (3.10.0) the summary strip's count that is the state filter shows pressed
     document.querySelectorAll("#summary [data-filter-set]").forEach(function (b) {
       var on = b.getAttribute("data-filter-set") === st ? "true" : "false";
       if (b.getAttribute("aria-pressed") !== on) b.setAttribute("aria-pressed", on);
@@ -905,7 +905,7 @@ document.addEventListener("htmx:beforeSwap", function (e) {
       t.querySelector("[data-filter-text]").focus();
       return;
     }
-    // (UI prototype) a count of the summary strip: that state filter (again: all states)
+    // (3.10.0) a count of the summary strip: that state filter (a second click: all states)
     var tile = e.target.closest ? e.target.closest("#summary [data-filter-set]") : null;
     if (tile) {
       var tt = tools(), sel = tt && tt.querySelector("[data-filter-state]");
@@ -1171,7 +1171,7 @@ var panelFocus = (function () {
   function give(id) {
     var el = id ? document.getElementById(id) : null;
     if (!el) return false;
-    // (UI prototype) an item of a closed row menu (Edit, Bootloader…): its More button
+    // (3.10.0) an item of a closed row menu (Edit, Bootloader…): its More button
     var menu = el.closest ? el.closest("[data-menu]") : null;
     if (menu && el.closest("[hidden]")) el = menu.querySelector("[data-menu-toggle]") || el;
     el.focus();
@@ -1223,14 +1223,14 @@ var panelFocus = (function () {
   };
 })();
 
-// 9) (UI prototype) A row's "More ▾" menu ([data-menu]: a button and a list of items): the
+// 9) (3.10.0) A row's "More ▾" menu ([data-menu]: a button and a list of items): the
 //    button opens it (Enter, Space, ↓ or a click: the first item takes the focus; ↑: the
 //    last), ↑ ↓ Home End move in it, Escape closes it and gives the focus back to the button,
 //    Tab, a click elsewhere or choosing an item close it. The list is placed in the window
 //    under the button (above it near the bottom), so a table that scrolls sideways doesn't
 //    cut it, and follows the button when the page scrolls or moves; while it is open the
 //    table is not refreshed (1d).
-var rowMenu = (function () {
+(function () {
   var open = null;
   function items(list) {
     return Array.prototype.filter.call(list.querySelectorAll('[role="menuitem"]'),
@@ -1305,10 +1305,9 @@ var rowMenu = (function () {
   document.addEventListener("htmx:afterSwap", function () {
     if (open && !document.contains(open.toggle)) open = null;
   });
-  return { close: close };
 })();
 
-// 10) (UI prototype) A panel that folds away (<details data-fold="key">, the LAN cluster):
+// 10) (3.10.0) A panel that folds away (<details data-fold="key">, the LAN cluster):
 //     the choice is kept in this browser; folded, what refreshes itself in it is not
 //     refreshed, and it is at once when it is unfolded.
 (function () {
@@ -1337,7 +1336,7 @@ var rowMenu = (function () {
   else restore();
 })();
 
-// 11) (UI prototype) The mapping form's sections (form[data-sections]): an index of them
+// 11) (3.10.0) The mapping form's sections (form[data-sections]): an index of them
 //     (wide screens), and on each folded one how many of its settings differ from a new
 //     mapping's (data-defaults: each field's value in a new mapping's form, by name). A
 //     field counts while it applies (not disabled, not in a block hidden by
@@ -1345,7 +1344,7 @@ var rowMenu = (function () {
 //     each content rule counts once. A section with nothing that applies is left out (UDP
 //     for a TCP server). A field the browser finds invalid at a submit is in view: the
 //     sections around it open.
-var formSections = (function () {
+(function () {
   function valueOf(el) {
     return el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "") : el.value;
   }
@@ -1432,10 +1431,9 @@ var formSections = (function () {
   }, true);
   document.addEventListener("htmx:afterSwap", function (e) { init(e.target); });
   document.addEventListener("DOMContentLoaded", function () { init(document); });
-  return { init: init, sync: sync };
 })();
 
-// 12) (UI prototype) Settings → Notifications: each area's "All" box ticks or unticks its
+// 12) (3.10.0) Settings → Notifications: each area's "All" box ticks or unticks its
 //     events, and shows whether all, some (half) or none of them are ticked.
 (function () {
   function syncGroup(g) {

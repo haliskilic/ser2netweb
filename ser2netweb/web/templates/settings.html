@@ -528,7 +528,7 @@
       <label>Client secret <input type="password" name="oidc_client_secret" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if oidc.client_secret %}{{ unchanged }}{% endif %}"></label>
     </div>
     <div class="grid2">
-      <label>Redirect URI <span class="muted">({{ _("blank = auto") }})</span><input type="text" name="oidc_redirect_uri" value="{{ oidc.redirect_uri }}" placeholder="{{ _('auto from request') }}"></label>
+      <label>Redirect URI <span class="muted">({{ _("Empty: chosen automatically.") }})</span><input type="text" name="oidc_redirect_uri" value="{{ oidc.redirect_uri }}" placeholder="{{ _('auto from request') }}"></label>
       <label>Scopes <input type="text" name="oidc_scopes" value="{{ oidc.scopes }}" placeholder="openid email profile"></label>
     </div>
     <div class="grid2">
@@ -577,7 +577,7 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="cluster_form" value="2">
     <label class="chk"><input type="checkbox" name="enabled" {% if cluster.enabled %}checked{% endif %}> {{ _("Enable LAN cluster") }}</label>
-    <label>{{ _("Shared cluster key") }} <span class="muted">({{ _("the same on every node") }}{% if cluster_key_set %}; {{ _("blank = unchanged") }}{% endif %})</span>
+    <label>{{ _("Shared cluster key") }} <span class="muted">({{ _("the same on every node") }}{% if cluster_key_set %}; {{ _("Empty: unchanged.") }}{% endif %})</span>
       <input type="password" name="key" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if cluster_key_set %}{{ unchanged }}{% else %}{{ _('a long random string — or use “Generate a new key and save”') }}{% endif %}"></label>
     {% if cluster_key_set %}
     <label class="chk"><input type="checkbox" name="keep_old_key"{% if not sc or sc.keep_old_key %} checked{% endif %}> {{ _("When the key changes, keep accepting the current one for 7 days, until every node has the new one (untick it if the key leaked)") }}</label>
@@ -623,7 +623,7 @@
     <label class="chk"><input type="checkbox" name="notify_enabled" {% if notify.enabled %}checked{% endif %}> {{ _("Send notifications") }}</label>
     <fieldset>
       <legend>{{ _("Events") }}</legend>
-      {#- (UI prototype) the events by area, each with an "All" box (app.js); a short name,
+      {#- (3.10.0) the events by area, each with an "All" box (app.js); a short name,
           and what it means as a hint under it; what an event sends (personal data) too #}
       {% set event_labels = {
         'device_lost': _("Serial device lost"),
@@ -660,34 +660,34 @@
         'board_power_off': _("Board may be powered off"),
       } %}
       {% set event_hints = {
-        'device_lost': _("unplugged, error, reconnecting"),
-        'start_failed': _("e.g. port in use"),
-        'disk_low': _("traces pause"),
-        'no_data': _("a mapping’s no-data alarm, set in its options"),
-        'peer_offline': _("not heard from, or a configured peer that doesn’t answer"),
-        'service_started': _("which mappings run"),
-        'unit_offline': _("a gateway's polling: no reply to any of its points in 3 polls in a row"),
-        'cert_expiring': _("the admin UI’s and each TLS mapping’s: 30, 7 and 1 days before, and once it has ended; checked daily"),
-        'clock_step': _("set by hand or by time sync, by 1 s or more: the times in logs and traces jump there"),
-        'safe_values': _("a gateway’s points with a safe value: the broker or the Sparkplug primary host was away for their safe_after_s"),
-        'can_alert': _("a CAN bus’s alert rules: bus-off, error passive, a silent bus, a missing identifier, a signal’s value, the error frame rate"),
-        'update_available': _("found by the update check: Settings → Updates; once per release"),
-        'update_installed': _("the first start of a newer version on this node"),
-        'update_failed': _("an update this node installed itself did not work"),
-        'history_paused': _("a line’s history can’t be written: the disk is full or can’t be written"),
-        'history_gap': _("traffic a line’s history could not record"),
-        'history_broken': _("a line’s history was changed or cut: checked daily and from its History tab"),
-        'archive_failing': _("the traffic history can’t be sent to it: three tries in a row failed, or an SFTP host key waits for confirmation"),
-        'archive_behind': _("a line is about to drop traffic history that a destination has not got yet"),
-        'content_match': _("a mapping’s content rules, set in its form: a text, regular expression or hex bytes in what the device sends or is sent"),
-        'content_rule_off': _("searches of its regular expression took longer than 100 ms three times within 10 minutes; it stays off until it is switched on again in the mapping’s form; also sent where “Traffic content matched” is ticked"),
-        'board_power_off': _("a two-step webhook reset’s power-on request failed; it is retried until it is answered or an admin cancels it — or the power-on store could not be read; also sent where “Serial device lost” is ticked"),
+        'device_lost': _("Unplugged, an error, or reconnecting."),
+        'start_failed': _("For example, its port is in use."),
+        'disk_low': _("Traces pause."),
+        'no_data': _("The no-data alarm of a mapping’s form (Alarms)."),
+        'peer_offline': _("Not heard from, or a configured peer that doesn’t answer."),
+        'service_started': _("Says which mappings run."),
+        'unit_offline': _("A gateway’s polling: no reply to any of its points in 3 polls in a row."),
+        'cert_expiring': _("The admin UI’s and each TLS mapping’s: 30, 7 and 1 days before, and once it has ended. Checked daily."),
+        'clock_step': _("Set by hand or by time sync, by 1 s or more: the times in logs and traces jump there."),
+        'safe_values': _("A gateway’s points with a safe value: the broker or the Sparkplug primary host was away for their safe_after_s."),
+        'can_alert': _("A CAN bus’s alert rules: bus-off, error passive, a silent bus, a missing identifier, a signal’s value, the error frame rate."),
+        'update_available': _("Found by the update check (Settings → Updates); once per release."),
+        'update_installed': _("The first start of a newer version on this node."),
+        'update_failed': _("An update this node installed itself did not work."),
+        'history_paused': _("A line’s history can’t be written: the disk is full or can’t be written."),
+        'history_gap': _("Traffic a line’s history could not record."),
+        'history_broken': _("A line’s history was changed or cut. Checked daily and from its History tab."),
+        'archive_failing': _("The traffic history can’t be sent to it: three tries in a row failed, or an SFTP host key waits for confirmation."),
+        'archive_behind': _("A line is about to drop traffic history that a destination has not got yet."),
+        'content_match': _("A mapping’s content rules (its form: Alarms): a text, regular expression or hex bytes in the traffic."),
+        'content_rule_off': _("Its regular expression took over 100 ms three times within 10 minutes. It stays off until it is switched on again in the mapping’s form. Also sent where “Traffic content matched” is ticked."),
+        'board_power_off': _("A two-step webhook reset’s power-on request failed (it is retried until it is answered or an admin cancels it), or the power-on store could not be read. Also sent where “Serial device lost” is ticked."),
       } %}
       {% set event_sends = {
-        'client_connected': _("sends the client’s IP address"),
-        'client_disconnected': _("sends the client’s IP address"),
-        'login_failed': _("sends the account name, or “(unknown user)”, and the IP address"),
-        'content_match': _("sends an excerpt of the traffic, unless personal data is left out"),
+        'client_connected': _("Sends the client’s IP address."),
+        'client_disconnected': _("Sends the client’s IP address."),
+        'login_failed': _("Sends the account name (or “(unknown user)”) and the IP address."),
+        'content_match': _("Sends an excerpt of the traffic, unless personal data is left out."),
       } %}
       {% set event_groups = [
         (_("Serial lines"), ['device_lost', 'device_back', 'start_failed', 'no_data', 'data_back', 'unit_offline', 'unit_back', 'safe_values', 'content_match', 'content_rule_off']),
@@ -710,23 +710,23 @@
         </div>
         <div class="ev-list">
         {% for e in gevents if e in notify_events %}
-        <label class="chk" data-ev><input type="checkbox" name="notify_event_{{ e }}" {% if e in notify.events %}checked{% endif %}> <span class="chk-text">{{ event_labels[e] }}{% if e in event_hints or e in event_sends %}<span class="hint">{{ event_hints[e] if e in event_hints }}{% if e in event_hints and e in event_sends %}; {% endif %}{{ event_sends[e] if e in event_sends }}</span>{% endif %}</span></label>
+        <label class="chk" data-ev><input type="checkbox" name="notify_event_{{ e }}" {% if e in notify.events %}checked{% endif %}> <span class="chk-text">{{ event_labels[e] }}{% if e in event_hints or e in event_sends %}<span class="hint">{{ event_hints[e] if e in event_hints }}{% if e in event_hints and e in event_sends %} {% endif %}{{ event_sends[e] if e in event_sends }}</span>{% endif %}</span></label>
         {% endfor %}
         </div>
       </div>
       {% endfor %}
       <div class="ev-tail">
       <input type="hidden" name="notify_privacy_fields" value="1">
-      <label class="chk"><input type="checkbox" name="notify_mask_personal_data" {% if notify.mask_personal_data %}checked{% endif %}> <span class="chk-text">{{ _("Leave out personal data") }}<span class="hint">{{ _("IP addresses only as their network (10.0.5.x; IPv6 /48), no account names, no traffic excerpts") }}</span></span></label>
+      <label class="chk"><input type="checkbox" name="notify_mask_personal_data" {% if notify.mask_personal_data %}checked{% endif %}> <span class="chk-text">{{ _("Leave out personal data") }}<span class="hint">{{ _("IP addresses only as their network (10.0.5.x; IPv6 /48); no account names or traffic excerpts.") }}</span></span></label>
       <label>{{ _("Repeat interval (minutes)") }}
         <input type="number" name="notify_repeat_min" min="0" max="1440" step="any" value="{{ '%g'|format(notify.repeat_s / 60) }}">
-        <span class="hint">{{ _("0 = every time") }}</span></label>
+        <span class="hint">{{ _("0: every time.") }}</span></label>
       </div>
     </fieldset>
     <fieldset>
       <legend>Webhook</legend>
       <div class="grid2">
-        <label>URL <span class="muted">({{ _("kept secret") }}{% if notify.webhook_url %}; {{ _("blank = unchanged") }}{% endif %})</span>
+        <label>URL <span class="muted">({{ _("kept secret") }}{% if notify.webhook_url %}; {{ _("Empty: unchanged.") }}{% endif %})</span>
           <input type="url" name="notify_webhook_url" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if notify.webhook_url %}{{ unchanged }}{% else %}https://hooks.slack.com/services/…{% endif %}"></label>
         <label>{{ _("Format") }}
           <select name="notify_webhook_format">
@@ -986,7 +986,7 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label>{{ _("Certificate path") }} <input type="text" name="tls_cert" value="{{ admin.tls_cert }}" placeholder="/path/cert.pem"></label>
     <label>{{ _("Key path") }} <input type="text" name="tls_key" value="{{ admin.tls_key }}" placeholder="/path/key.pem"></label>
-    <label>{{ _("Key password") }} <span class="muted">({{ _("only for an encrypted key") }})</span>
+    <label>{{ _("Key password") }} <span class="muted">({{ _("Only for an encrypted key.") }})</span>
       <input type="password" name="tls_key_password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if admin.tls_key_password %}{{ unchanged }}{% else %}{{ _('optional') }}{% endif %}"></label>
     {% if admin.tls_key_password %}<label class="chk"><input type="checkbox" name="tls_key_password_clear"> {{ _("Remove the stored password") }}</label>{% endif %}
     <label>{{ _("HSTS max-age (seconds)") }} <span class="muted">({{ _("31536000 = one year, the default · 0 = off · applies at once") }})</span>
@@ -1008,7 +1008,7 @@
       <p class="muted">{{ _('PEM files, up to %(kb)s KB each (the certificate file may hold its chain). They are checked first (the key must be the certificate’s), then kept in the data folder’s <span class="mono">tls/</span>, private to ser2netweb, and set above; the paths of files already on the server keep working as before.', kb=tls_upload_kb) }}</p>
       <label>{{ _("Certificate file") }} <input type="file" name="cert_file" accept=".pem,.crt,.cer,.cert,.txt" required></label>
       <label>{{ _("Key file") }} <input type="file" name="key_file" accept=".pem,.key,.txt" required></label>
-      <label>{{ _("Key password") }} <span class="muted">({{ _("only for an encrypted key") }})</span>
+      <label>{{ _("Key password") }} <span class="muted">({{ _("Only for an encrypted key.") }})</span>
         <input type="password" name="tls_key_password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{{ _('optional') }}"></label>
       <button class="btn" type="submit">{{ _("Upload and use") }}</button>
     </form>

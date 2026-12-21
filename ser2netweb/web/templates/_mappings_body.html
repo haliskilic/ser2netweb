@@ -79,7 +79,7 @@
   {%- set offline = (st.units if st and st.units else [])|selectattr('state', 'equalto', 'offline')|list %}
   {%- set safe = (st.safe.points if st and st.safe else [])|selectattr('written')|list %}
   {%- if no_data_for(m, st) or mq.state in ('down', 'off') or (state == 'running' and (offline or safe)) %}
-    {%- set ns.alert = ns.alert + 1 %}{% set _ = alarms.update({m.id: true}) %}
+    {%- set ns.alert = ns.alert + 1 %}{% set _noted = alarms.update({m.id: true}) %}
   {%- endif %}
 {% endfor %}
 {% set can = can or {} %}

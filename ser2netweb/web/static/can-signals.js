@@ -28,7 +28,7 @@
   }
 
   // ------------------------------------------------------------ a small plot
-  // (UI prototype, per the dataviz method) one series per plot, in the theme's series
+  // (3.10.0) one series per plot, in the theme's series
   // colour (--series-1, validated against the plot's surface in both themes); a 2px line
   // with round joins, an 8px end dot ringed in the surface colour, hairline grid lines at the
   // top, middle and bottom in --grid; text in the text colours, never the series colour.
