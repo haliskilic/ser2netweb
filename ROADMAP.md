@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.9.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.10.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -419,6 +419,16 @@
   are restored (#258).
 - **Keep a version:** an admin keeps up to 10 versions with a note; they are never pruned
   (#259).
+
+### v3.10.0 — a website for first-time users, the guide as topic pages, an easier-to-read web UI (issues [#263](https://github.com/haliskilic/ser2netweb/issues/263)–[#265](https://github.com/haliskilic/ser2netweb/issues/265))
+- **Website:** a landing page for first-time users in English and Turkish, found by search
+  engines and AI assistants (sitemap, `llms.txt`, IndexNow); a short English README that
+  links to it (#263).
+- **Guide:** 23 topic pages per language instead of one long page, five use cases, a
+  Markdown copy of every page; old links land on the new pages (#264).
+- **Web UI:** a summary strip that filters the dashboard, a *More* menu per row, the
+  mapping form folded into sections with "N changed", larger text and clearer controls,
+  grouped CAN tabs, a crosshair on CAN plots; form posts unchanged for older peers (#265).
 
 ---
 

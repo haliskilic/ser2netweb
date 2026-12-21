@@ -6,6 +6,63 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.10.0] — 2026-12-22
+### Added
+- **A website for first-time users** (#263, [haliskilic.github.io/ser2netweb](https://haliskilic.github.io/ser2netweb/)):
+  what ser2netweb does on one screen, a platform picker with the install command, the first
+  run, use cases, how it compares with the classic ser2net and similar tools, its limits and
+  an FAQ, in English and Turkish. For search engines and AI assistants: a title and
+  description per page, one schema.org entity, canonical and hreflang links, a sitemap with
+  `lastmod`, `/llms.txt` and `/llms-full.txt`, a Markdown copy of every page, IndexNow after
+  each deploy, and Search Console / Bing verification tags set in `website/site.json`.
+- **Use cases** (#264, [docs/use-cases](docs/use-cases/index.md)): five set-ups from the
+  prerequisites to a check that they work, in English and Turkish — share a USB serial
+  device, RFC 2217 for virtual COM ports, a Modbus gateway with MQTT, a console server, CAN
+  over Ethernet.
+- **Dashboard: a summary strip** above the mappings (#265): running, stopped, with a
+  problem, with an alert, with clients, and the CAN buses running with their raised alerts;
+  each count filters the list (a row counts where its filter shows it: a problem first,
+  then running or stopped). The state filter gains *With clients* and *With alerts*.
+- **Mapping form: a section index** on wide screens, and each folded section says how many
+  of its settings differ from a new mapping's ("2 changed") (#265).
+- **CAN signal plots: a crosshair** with the value and its time, by pointer and by keyboard
+  (← → Home End, Escape; a slider for screen readers); it stays on the same sample as new
+  values arrive, and the plots follow the theme (#265).
+- Settings → *Notifications*: an *All* box per area (#265).
+
+### Changed
+- **The user guide is a set of topic pages** (#264): `docs/user-guide/` and
+  `docs/tr/kilavuz/`, 23 pages each with the same structure. `docs/GUIDE.md` and
+  `docs/tr/REHBER.md` are now their index, and every old link to a heading of the one-page
+  guide lands on its new page, on GitHub and on the site. The help links in the web UI and
+  in the update instructions point to the topic pages.
+- **Packages install the guide as in `docs/`** (#264): under `/usr/share/doc/ser2netweb/`
+  the topic pages (`user-guide/`, `tr/kilavuz/`) and the use cases (`use-cases/`,
+  `tr/use-cases/`); the Turkish index moved from `REHBER.md` to `tr/REHBER.md`.
+- **README** (#263): `README.md` is a short English entry point that links to the site;
+  the Turkish README is `README.tr.md`. PyPI's *Homepage* and *Documentation* point to the
+  site.
+- **The web UI is easier to read** (#265): 15 px base text (nothing smaller than 12 px),
+  tabular figures, four button roles (danger buttons such as *Delete* are red at rest),
+  state chips with a symbol and the word, one focus ring, stronger field borders. Device
+  paths and addresses are one-line chips cut at their start, with the full text on hover.
+- **Dashboard rows** (#265): *Start/Stop*, *Console*, *History* and a *More* menu
+  (*Restart*, *Bootloader*, *Edit*, *Copy*, *Save as default* / *Back to default*,
+  *Delete*), on one line from 1100 px; an open *More* menu holds the table's refresh for
+  15 s at most. The LAN cluster panel folds away, remembered per browser and not refreshed
+  while folded; its peer rows show paths as chips. A dashboard left open across an upgrade
+  reloads itself.
+- **Mapping form** (#265): the essentials first, the advanced settings in folded sections,
+  short help under the fields, and the action buttons kept in view at the bottom from
+  721 px (a focused field is never left under them). Field names and form posts are
+  unchanged, so older cluster peers still edit mappings here.
+- CAN bus page: the tabs in four groups (*Live*, *Record*, *Sending*, *Setup*) (#265).
+- Settings → *Notifications*: the 32 events grouped by area, with their explanations as
+  hints; the form's hints are short sentences with one pattern ("Empty: …", "0: …") (#265).
+- *Add mapping* no longer starts with "+". The screenshots show 3.10.0.
+- **Going back to 3.9.0:** nothing in the configuration or the data changed; the cluster
+  panel's folded state is kept in the browser only.
+
 ## [3.9.0] — 2026-12-21
 ### Added
 - **Change history: a mapping's bootloader is part of the mapping** (#257). Its board
@@ -2643,7 +2700,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.9.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.10.0...HEAD
+[3.10.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.10.0
 [3.9.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.9.0
 [3.8.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.8.0
 [3.7.2]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.2
