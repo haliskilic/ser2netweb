@@ -398,7 +398,7 @@ def test_live(folder):
     def wait(cond, what, timeout=20.0):
         end = time.time() + timeout
         while not cond():
-            assert time.time() < end, f"timed out: {what}"
+            assert time.time() < end, f"timed out: {what}\n" + srv.output()[-2000:]
             time.sleep(0.1)
 
     try:
@@ -428,7 +428,10 @@ def test_live(folder):
             b.get("/lang/tr")
             _st, _h, page = b.get("/settings")
             assert "TLS sertifikasının süresi dolmak üzere" in page
-            assert os.path.isfile(os.path.join(srv.data, certwatch.NOTICES_FILE))
+            # (written once the webhook took the notice, by a thread of the server's: on a
+            # busy runner it may not be there yet)
+            wait(lambda: os.path.isfile(os.path.join(srv.data, certwatch.NOTICES_FILE)),
+                 f"{certwatch.NOTICES_FILE} written")
             srv.stop()
             srv.start()
             wait(lambda: "WARNING: TLS certificate: mapping 'live'" in srv.output(),
