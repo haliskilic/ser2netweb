@@ -19,6 +19,11 @@
     through AppState.run_retention leaves the kept one; the warning reaches a log set after
     a start-up save; a time out of range in kept.json or authors.json reads as unknown (no
     500); who kept a version is offered for removal only when it is an account's name;
+  * a kept version written before 3.8.0 notes what its upgrade's save said ("upgrade_used")
+    and reads, lists and restores the same once that save is pruned (by count, by age, by
+    Delete all): U-Boot where the traces went, none where the bootloader was used only
+    after; keeping it while that save can't be read is refused (409 unreadable); an
+    upgrade_used of another shape is ignored;
   * a downgrade: v3.8.0's and v3.7.2's own ConfigStore (`git archive`, in a child process)
     saves next to kept.json without a complaint, leaves the file as it is and prunes the
     kept backup as any other (the guide's downgrade note); the store here then drops its
@@ -989,6 +994,154 @@ def test_rereview_pages() -> None:
         at(None)
 
 
+# ------------------------------------------------------------------ kept before 3.8.0
+def _version_37(a: App, t0: float) -> tuple[str, str, str]:
+    """The fixture's 3.7.2 version, its upgrade's start-up save F (Telnet console's
+    bootloader had been used then) and a change after it: RFC's bootloader used and set up
+    only after the upgrade; Telnet console's traces gone since. (v37, F, that change)"""
+    from tests.config import test_change_history_bootloader as boot
+    from ser2netweb.bootenv import board as boardmod
+    v37, upgrade = boot._upgrade_app(a, {boot.TELNET}, t0)
+    a.state.store.keep(v37, "before the 3.8 upgrade", "admin")
+    shutil.rmtree(os.path.join(a.state.data_dir, "bootenv", boot.TELNET))
+    boot._write(os.path.join(a.state.data_dir, "bootenv", boot.RFC),
+                f"{int((t0 - 1800) * 1000)}-0123456789ab.json", {"id": "0123456789ab"})
+
+    async def set_board() -> None:
+        async with a.state.edit_config():
+            a.state.config.bootenv["boards"][boot.RFC] = boardmod.parse_board(
+                {"type": "uboot", "options": {"prompt": "rfc> "}})
+    at(t0 - 1800)
+    run(a, set_board())
+    at(None)
+    return v37, upgrade, a.state.store.backup_names()[0]
+
+
+def _read_37(a: App, v37: str) -> dict:
+    """How the 3.7 version reads (as a difference and a restore read it), nothing cached."""
+    changes._SUMMARIES.clear()
+    changes._PARSED.clear()
+    changes._FACTS.clear()
+    return {"load": changes._load(a.state, v37)}
+
+
+def _check_37(a: App, v37: str, before: dict, how: str) -> None:
+    """After F is gone: the 3.7 version reads as while F was there; the listing's pair
+    after it and an admin's restore from it too."""
+    from tests.config import test_change_history_bootloader as boot
+    names = a.state.store.backup_names()
+    assert v37 in names and v37 in a.state.store.kept(), (how, names)
+    assert _read_37(a, v37) == before, f"{how}: the 3.7 version reads otherwise without F"
+    vs = {v.id: v for v in run(a, changes.versions(a.state, "admin"))}
+    i = names.index(v37)
+    if i:   # (the backup after it: what changed into it, in the summaries' own process)
+        nxt = names[i - 1]
+        want = changes.Summary.of(changes.diff(before["load"], changes._load(a.state, nxt)))
+        got = vs[nxt].changes
+        assert got is not None and got.to_json("admin") == want.to_json("admin") and \
+            [m["id"] for m in got.to_json("admin")["mappings"]] == [boot.RFC] and \
+            got.bootloader_only == [boot.RFC], (how, got, want)
+    out = run(a, changes.restore(a.state, v37, changes.MAPPING, boot.TELNET, role="admin"))
+    assert out.bootloader is not None and out.bootloader.status == "same" and \
+        a.state.bootenv.board_kind(boot.TELNET) == "uboot", (how, out.bootloader)
+    out = run(a, changes.restore(a.state, v37, changes.MAPPING, boot.RFC, role="admin"))
+    assert out.bootloader is not None and out.bootloader.status == "restored" and \
+        a.state.bootenv.board_kind(boot.RFC) == "none", (how, out.bootloader)
+
+
+def test_kept_before_3_8() -> None:
+    """A kept 3.7 version outlives its upgrade's save F (pruned by count, by age, by Delete
+    all): what F said is noted with its mark, so it reads, lists and restores the same."""
+    from tests.config import test_change_history_bootloader as boot
+    kept_max = C.BACKUPS_KEPT
+    try:
+        # by count
+        with App(boot._fixture()) as a:
+            t0 = time.time() - 7200
+            v37, upgrade, _change = _version_37(a, t0)
+            noted = a.state.store.kept()[v37]["upgrade_used"]
+            assert noted == [boot.TELNET], noted
+            before = _read_37(a, v37)
+            C.BACKUPS_KEPT = 2
+            for i in range(3):
+                at(t0 - 1000 + i * 100)
+                a.state.config.trace_max_age_days = i + 1
+                run(a, a.state.write_config())
+            at(None)
+            assert upgrade not in a.state.store.backup_names()
+            _check_37(a, v37, before, "pruned by count")
+            C.BACKUPS_KEPT = kept_max
+            # its note edited: what was noted stays; stopping keeping drops it
+            a.state.store.keep(v37, "edited", "admin", edit=True)
+            assert a.state.store.kept()[v37]["upgrade_used"] == noted
+            assert a.state.store.release(v37) and C.KEPT_FILE not in os.listdir(
+                a.state.store.backup_dir)
+        # by age (the hourly retention)
+        with App(boot._fixture()) as a:
+            t0 = time.time() - 10 * 86400
+            v37, upgrade, _change = _version_37(a, t0)
+            before = _read_37(a, v37)
+            for i in range(C.BACKUPS_MIN_KEPT + 1):
+                at(time.time() - 600 + i * 60)
+                a.state.config.trace_max_age_days = i + 1
+                run(a, a.state.write_config())
+            at(None)
+            a.state.config.log_max_age_days = 2
+            run(a, a.state.run_retention())
+            assert upgrade not in a.state.store.backup_names()
+            _check_37(a, v37, before, "pruned by age")
+        # by Delete all (the kept one stays alone)
+        with App(boot._fixture()) as a:
+            v37, upgrade, _change = _version_37(a, time.time() - 7200)
+            before = _read_37(a, v37)
+            a.state.store.delete_backups()
+            assert a.state.store.backup_names() == [v37]
+            _check_37(a, v37, before, "Delete all")
+        print("kept 3.7 version: what its upgrade's save said is noted with the mark; with "
+              "that save pruned (by count, by age, by Delete all) it reads, lists and "
+              "restores the same (U-Boot where the traces went, none where the bootloader "
+              "was used only after)  OK")
+
+        # keeping it while F can't be read: refused, nothing noted; a hand-edited
+        # upgrade_used of another shape is ignored
+        from tests.config.test_change_history import token
+        with App(dict(boot._fixture(), api_tokens=[
+                token("00000000000000e3", "root", ADMIN_T, "admin")])) as a:
+            v37, upgrade = boot._upgrade_app(a, {boot.TELNET}, time.time() - 7200)
+            changes._FACTS.clear()
+            real = changes._read_uboot
+
+            def failing(path: str):
+                raise OSError("in use (test)")
+            changes._read_uboot = failing
+            try:
+                try:
+                    a.state.store.keep(v37, "", "admin")
+                    raise AssertionError("kept with its upgrade's save unread")
+                except C.KeepNotNow as e:
+                    assert f"{upgrade} can’t be read now" in str(e) and "try again" in str(e)
+                st, out, _h = Client(a, ADMIN_T).call(
+                    "PUT", f"/api/v1/config/versions/{v37}/keep", {"note": "x"})
+                assert st == 409 and out["error"] == "unreadable", (st, out)
+            finally:
+                changes._read_uboot = real
+            assert a.state.store.kept() == {}
+            for odd in ("TELNET", [1, 2], {"a": 1}, None):
+                with open(os.path.join(a.state.store.backup_dir, C.KEPT_FILE), "w",
+                          encoding="utf-8") as fh:
+                    json.dump({v37: {"note": "", "upgrade_used": odd}}, fh)
+                assert "upgrade_used" not in a.state.store.kept()[v37]
+                changes._PARSED.clear()
+                assert changes._upgrade_of(a.state, v37) == (True, frozenset({boot.TELNET}))
+                st, out, _h = Client(a, ADMIN_T).call("GET", "/api/v1/config/versions")
+                assert st == 200, (odd, st)
+        print("kept 3.7 version: refused while its upgrade's save can't be read (try again); "
+              "an upgrade_used of another shape is ignored  OK")
+    finally:
+        C.BACKUPS_KEPT = kept_max
+        at(None)
+
+
 def main() -> None:
     test_store()
     test_store_rewrites()
@@ -1001,6 +1154,7 @@ def main() -> None:
     test_rest()
     test_pages()
     test_rereview_pages()
+    test_kept_before_3_8()
     assert kept.KEEP_ACTION == "config_version_keep"
     print("\nPASS: keep a version: never pruned, at most 10, REST, page, Settings, downgrade")
 
