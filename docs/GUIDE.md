@@ -5371,8 +5371,12 @@ gets the board and default environment the file has for it, and *none* where it 
 as *Restore as it was* in the [change history](#change-history) does. A file that **says
 nothing about them** — an export of an older release, or of mappings without a bootloader
 — leaves each mapping's own; a `config.json` written before 3.8.0 brings the boards the
-upgrade to 3.8.0 makes of it (for a mapping it makes none for, the mapping's own stays). The
-preview's rows say which applies. **Secret fields never come from a file:** a mapping
+upgrade to 3.8.0 makes of it (for a mapping it makes none for, the mapping's own stays). A
+backup of this node written before 3.8.0 (*Only its mappings*, and a whole restore) is read
+as the change history reads it: the boards its upgrade made then, by that upgrade's own
+save — not by what the data folder holds now — and *none* for the others; when that save
+can't be read now, the restore is refused (try again). The preview's rows say which
+applies. **Secret fields never come from a file:** a mapping
 updated in place keeps its own, a new one has none — the preview names those to fill in,
 and a webhook reset without its URLs becomes *none*, as a Copy's does. A part of the file
 that can't be used here (a board with a field of another version, a default environment

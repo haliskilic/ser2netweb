@@ -29,7 +29,10 @@ and REST tokens of both kinds. Checks:
     mapping it has none for;
   * a config.json written by 3.7.2 (tests/fixtures/config-3.7.2.json) brings the boards
     config.migrate_boards makes of it, without any of its secrets — U-Boot for a mapping
-    without a default environment whose bootloader was used here (its data folder);
+    without a default environment whose bootloader was used here (its data folder); a
+    backup of this node written before 3.8.0 (Only its mappings, and restored whole) is read
+    as the change history reads it: the boards its upgrade made, by its own save; refused
+    when that save can't be read now;
   * a part of the file that can't be used — a board, a default environment (values that
     don't fit the profile that stays, the other bootloader type) — leaves that part as it is
     stored and the rest comes; a regular expression a board can't have makes the dry run
@@ -68,7 +71,7 @@ from tests._bootenv_boards import board
 from tests.config.test_upgrade_from_3_7 import (FETCH_S, ROOT, _git, child_env, data_folder,
                                                tail, unpack)
 
-from ser2netweb import importer, live
+from ser2netweb import i18n, importer, live
 from ser2netweb.bootenv import board as boardmod
 from ser2netweb.bootenv import section as sect
 from ser2netweb.bootenv import transfer
@@ -804,6 +807,96 @@ def test_rereview(doc: dict) -> None:
           "default is no change; the regex worker down refuses  OK")
 
 
+def test_own_37_backup() -> None:
+    """A backup of this node written before 3.8.0, restored through "Only its mappings" and
+    as a whole, is read as the change history reads it: the boards its upgrade made (its
+    own start-up save, and the traces from before it), not what the data folder holds now.
+    RFC got U-Boot only after the upgrade (a snapshot then): none, as the change history's
+    restore has it; Telnet console's bootloader had been used before the upgrade: U-Boot,
+    also with its traces gone since. The upgrade's save can't be read now: refused."""
+    from tests.config import test_change_history as h
+    from tests.config import test_change_history_bootloader as hb
+    from ser2netweb import changes
+    cfg = hb._fixture()
+    cfg["users"].append({"username": "s2nadmin", "password_hash": hash_password(PW),
+                         "role": "admin", "pwd_version": 1})
+    telnet, rfc = hb.TELNET, hb.RFC
+    try:
+        with App(cfg) as a:
+            t0 = time.time() - 7200
+            v37, _upgrade = hb._upgrade_app(a, {telnet}, t0)
+
+            async def rfc_board() -> None:
+                async with a.state.edit_config():
+                    a.state.config.bootenv["boards"][rfc] = boardmod.parse_board(
+                        {"type": "uboot", "options": {"prompt": "rfc> "}})
+            h.at(t0 - 1800)
+            h.run(a, rfc_board())
+            h.at(None)
+            hb._write(os.path.join(a.state.data_dir, "bootenv", rfc),
+                      f"{int((t0 - 1700) * 1000)}-0123456789ab.json", {"id": "0123456789ab"})
+            shutil.rmtree(os.path.join(a.state.data_dir, "bootenv", telnet))
+            changes._FACTS.clear()
+            changes._PARSED.clear()
+            changes._SUMMARIES.clear()
+            left = h.run(a, changes.load(a.state, v37))
+            item = next(m for m in left["mappings"] if m["id"] == rfc)
+            pv = changes.preview(a.state, changes.MAPPING, item, left.get("bootenv"), "admin")
+            assert (pv["bootloader"].board or {}).get("type", "none") == "none", \
+                "the change history's restore of RFC: none"
+            admin = f"ser2net_csrf={CSRF}; ser2net_session=" + cookies(a.call(
+                "POST", "/login", headers={"Cookie": f"ser2net_csrf={CSRF}"},
+                fields={"username": "s2nadmin", "password": PW, "_csrf": CSRF})[1])[
+                    "ser2net_session"][0]
+            # "Only its mappings"
+            st, hd, _t = a.call("POST", "/settings/backups/restore-mappings",
+                                fields={"_csrf": CSRF, "name": v37}, headers={"Cookie": admin})
+            assert st == 303, st
+            st, _h, page = a.call("GET", next(v for k, v in hd if k == "location").split("#")[0],
+                                  headers={"Cookie": admin})
+            tok = page.split('name="token" value="', 1)[1].split('"', 1)[0]
+            apply(a, admin, tok, "replace")
+            boards = a.state.config.bootenv["boards"]
+            assert boardmod.kind_of(boards.get(rfc)) == "none", \
+                f"RFC through Only its mappings: {boards.get(rfc)}"
+            assert boards[telnet] == boardmod.default_board("uboot"), \
+                "Telnet console: U-Boot, as its upgrade made it"
+            # the whole backup, after RFC got its U-Boot again
+            h.run(a, rfc_board())
+            st, _h, page = a.call("POST", "/settings/backups/restore",
+                                  fields={"_csrf": CSRF, "name": v37}, headers={"Cookie": admin})
+            assert st == 303, (st, page[page.find("banner"):][:300])
+            boards = a.state.config.bootenv["boards"]
+            assert boardmod.kind_of(boards.get(rfc)) == "none" and \
+                boards[telnet] == boardmod.default_board("uboot"), \
+                {k: boardmod.kind_of(v) for k, v in boards.items()}
+            # its upgrade's save can't be read now: both refused, nothing changed
+            h.run(a, rfc_board())
+            before = copy.deepcopy(a.state.config.bootenv)
+            changes._FACTS.clear()
+            changes._PARSED.clear()
+            real = changes._read_uboot
+
+            def failing(path: str):
+                raise OSError("in use (test)")
+            changes._read_uboot = failing
+            try:
+                for path in ("/settings/backups/restore-mappings", "/settings/backups/restore"):
+                    st, _h, page = a.call("POST", path, fields={"_csrf": CSRF, "name": v37},
+                                          headers={"Cookie": f"{admin}; {i18n.COOKIE}=en"})
+                    assert st == 400 and "can’t be read now, and it may tell how the upgrade " \
+                        "to 3.8 set up the bootloaders of this version: try again" in page, \
+                        (path, st, page[page.find("banner"):][:400])
+                    assert a.state.config.bootenv == before, path
+            finally:
+                changes._read_uboot = real
+    finally:
+        h.at(None)
+    print("a backup of this node of before 3.8.0 (Only its mappings, and whole): the boards "
+          "its upgrade made, as the change history reads it — RFC none, Telnet console "
+          "U-Boot with its traces gone; its upgrade's save unreadable: refused  OK")
+
+
 # ------------------------------------------------------------------ older importers
 OLD_TAGS = ("v3.7.2", "v3.8.0")
 CHILD = r"""
@@ -899,6 +992,7 @@ def main() -> None:
     test_profile_limit()
     test_demoted_admin(doc)
     test_rereview(doc)
+    test_own_37_backup()
     test_older_importers(doc)
     print("\nPASS: the bootloader travels with its mapping through export and import")
 

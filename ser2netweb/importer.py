@@ -98,15 +98,16 @@ class ImportPlan:
         return general, per
 
 
-def parse_for_preview(raw: bytes, filename: str = "", data_dir: str = "") -> ImportPlan:
+def parse_for_preview(raw: bytes, filename: str = "", data_dir: str = "",
+                      used: Optional[frozenset[str]] = None) -> ImportPlan:
     """parse_mappings_file, with the source and the warnings in English as well (log_*):
     applying the import logs them, and the log and the audit log stay English whatever
     the language of the page."""
-    plan = parse_mappings_file(raw, filename, data_dir)
+    plan = parse_mappings_file(raw, filename, data_dir, used)
     if i18n.current() == i18n.DEFAULT:
         plan.log_source, plan.log_warnings = plan.source, list(plan.warnings)
     else:
-        english = contextvars.copy_context().run(_in_english, raw, filename, data_dir)
+        english = contextvars.copy_context().run(_in_english, raw, filename, data_dir, used)
         plan.log_source, plan.log_warnings = english.source, english.warnings
     return plan
 
@@ -127,17 +128,20 @@ def _deeper_than(doc, limit: int) -> bool:
     return False
 
 
-def _in_english(raw: bytes, filename: str, data_dir: str) -> ImportPlan:
+def _in_english(raw: bytes, filename: str, data_dir: str,
+                used: Optional[frozenset[str]]) -> ImportPlan:
     i18n.set_language(i18n.DEFAULT)  # (in a copy of the context: for this call only)
-    return parse_mappings_file(raw, filename, data_dir)
+    return parse_mappings_file(raw, filename, data_dir, used)
 
 
-def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "") -> ImportPlan:
+def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "",
+                        used: Optional[frozenset[str]] = None) -> ImportPlan:
     """A ser2netweb mappings export ({"mappings": [...]}), a whole config.json, or a
     classic ser2net configuration (ser2net.yaml of ser2net 4.x / ser2net.conf of 3.x).
     `data_dir`: this node's data folder, where a config.json written before 3.8.0 tells
-    which mappings' bootloader was used (_bootloader). Raises ConfigError with a
-    user-facing message."""
+    which mappings' bootloader was used (_bootloader); `used`: those mappings as the
+    upgrade of this node's own backup says (changes._upgrade_of; None: the data folder).
+    Raises ConfigError with a user-facing message."""
     if len(raw) > MAX_FILE_BYTES:
         raise ConfigError(_("The file is larger than {0} MB.").format(MAX_FILE_BYTES // 2**20))
     try:
@@ -202,7 +206,7 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "") -> I
         mappings.append(m)
     buses = _can_buses(doc, warnings)
     whole_config = "users" in doc or "admin_ui" in doc
-    boot = _bootloader(doc, mappings, whole_config, data_dir, warnings)
+    boot = _bootloader(doc, mappings, whole_config, data_dir, warnings, used)
     source = _("ser2netweb config.json") if whole_config else _("ser2netweb export")
     if whole_config and buses:
         warnings.append(_("Only the mappings and the CAN buses are imported from a "
@@ -215,7 +219,8 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "") -> I
 
 
 def _bootloader(doc: dict, mappings: list[MappingConfig], whole_config: bool, data_dir: str,
-                warnings: list[str]) -> Optional[transfer.FilePart]:
+                warnings: list[str], used: Optional[frozenset[str]] = None
+                ) -> Optional[transfer.FilePart]:
     """The bootloaders of a file's mappings (bootenv/transfer.py: read), from its
     "bootenv", when the file speaks about them: a config.json written by 3.8.0 or later
     (its section says how each mapping is: none when it has nothing for one), an export
@@ -223,18 +228,24 @@ def _bootloader(doc: dict, mappings: list[MappingConfig], whole_config: bool, da
     (its boards still in its profiles) is read as such a start reads it
     (config.migrate_boards, with this node's data folder for the mappings whose bootloader
     was used): it speaks about the mappings that got a board or have a default environment.
-    None: the file says nothing about bootloaders."""
+    A backup of this node written before 3.8.0 whose upgrade is known (`used`: the mappings
+    whose bootloader had been used then, as the change history reads the version:
+    changes._upgrade_of) is read as that upgrade made it, and speaks about every mapping
+    (as the change history's restore does). None: the file says nothing about
+    bootloaders."""
     raw = doc.get("bootenv")
     ids, names = [m.id for m in mappings], [m.name for m in mappings]
     if whole_config and boardmod.due(doc.get("written_by")):
         notes: list[str] = []
         old = AppConfig(mappings=mappings, bootenv=bootsect.normalize(raw, notes))
-        if migrate_boards(old, doc.get("written_by"), data_dir):
+        if migrate_boards(old, doc.get("written_by"), data_dir,
+                          used=set(used) if used is not None else None):
             warnings.append(_("The file was written before 3.8.0: its mappings’ bootloader "
                               "settings are taken from their default environments’ profiles, "
                               "as the upgrade to 3.8.0 does."))
-        says = {mid for mid in ids if mid in (old.bootenv.get("boards") or {})
-                or mid in (old.bootenv.get("mappings") or {})}
+        says = set(ids) if used is not None else \
+            {mid for mid in ids if mid in (old.bootenv.get("boards") or {})
+             or mid in (old.bootenv.get("mappings") or {})}
         return transfer.read(old.bootenv, ids, names, warnings, says) if says else None
     if whole_config:
         return transfer.read({} if raw is None else raw, ids, names, warnings)
