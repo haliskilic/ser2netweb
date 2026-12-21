@@ -1880,7 +1880,10 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   böylece ondan sonraki ilk değişiklik olduğu gibi bir değişiklik olarak görünür; 3.8.0 ya da
   daha yeni hiçbir sürüm yoksa önyükleyicinin veri klasöründe bıraktıkları, 3.8.0'ın okuduğu
   gibi. Böylece yükseltme hiçbir kartı eklenmiş göstermez ve böyle bir sürümden geri
-  yükleme bunları getirir.
+  yükleme bunları getirir. 3.8.0'dan önce yazılmış korunan bir sürüm, korunduğunda
+  hangilerinin kullanıldığını işaretiyle birlikte not eder (`backups/kept.json`'da
+  `upgrade_used`); böylece yükseltmenin kaydı budansa ya da silinse de aynı biçimde okunur,
+  listelenir ve geri yüklenir.
 - **Bir eşlemeyi ya da CAN hattını geri yüklemek:** *O hâline geri yükle* onu soldaki
   sürümdeki hâline döndürür. Bu her düzenleme gibi bir düzenlemedir: **canlıdır**
   (*Varsayılan olarak kaydet* yeniden başlatmadan sonra da korur), bir düzenleme gibi
@@ -1935,7 +1938,10 @@ birlikte) ve **Varsayılan** (`config.json`'daki, yeniden başlatmanın çalış
   `backups/` o zamana kadar her değişiklikle büyür —; korumak, korumayı kaldırmak ve
   *Yedeklerden çıkar* reddedilir, `all.log`'a bir WARNING yazılır, Değişiklik geçmişi
   sayfası ve Ayarlar → *Yapılandırma yedekleri* adminlere bildirir (REST API:
-  `GET /config/versions` içinde `"kept_unreadable": true`). 3.9.0'dan önceki bir
+  `GET /config/versions` içinde `"kept_unreadable": true`). 3.8.0'dan önce yazılmış bir
+  sürümü korumak, yükseltmenin önyükleyicileri nasıl kurduğunu da not eder (yukarıda
+  3.8.0'dan önce yazılmış sürüm); yükseltmenin kaydı okunamadığı sürece reddedilir (yeniden
+  dene; REST API: `409` `unreadable`). 3.9.0'dan önceki bir
   sürüm işaretleri yok sayar: korunan bir sürümü de diğerleri gibi budar ve siler
   ([Yapılandırma & durum dosyaları](#yapılandırma--durum-dosyaları) içinde *Eski bir sürüme
   dönmek*).
