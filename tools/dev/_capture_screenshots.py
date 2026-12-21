@@ -532,10 +532,13 @@ def capture_main(page, base: str, shot, cluster_port: int, console: bool) -> Non
         page.click("#console-close")
         page.wait_for_timeout(300)
     page.click("button[hx-get$='/api/mappings/form']")
-    page.wait_for_selector("#form-panel input[name=mqtt_base_topic]")
+    # (3.10.0: the advanced settings are folded sections, MQTT among them)
+    page.wait_for_selector("#form-panel input[name=mqtt_base_topic]", state="attached")
     page.fill("#form-panel input[name=name]", "PLC-2")
     page.wait_for_timeout(400)
-    shot("03-add-mapping.png", "#form-panel")
+    # (its buttons stay at the bottom of the window while the form is longer than it: at
+    # the end of the form in the shot)
+    shot("03-add-mapping.png", "#form-panel", css="#form-panel .form-bar { position: static !important; }")
     # the Notifications panel: the top of Settings shows this machine's paths and host name
     page.goto(f"{base}/settings")
     page.wait_for_load_state("networkidle")
@@ -620,6 +623,7 @@ def capture_bootenv(page, base: str, shot) -> None:
     page.goto(f"{base}/")
     page.wait_for_selector("table.grid")
     page.add_style_tag(content=".term { height: 200px !important; }")
+    page.click(f"#m-{BOARD}-more")   # (3.10.0: Bootloader and Edit are in the row's More menu)
     page.click(f"#m-{BOARD}-bootloader")
     page.wait_for_selector("#term .xterm")
     pane = page.locator("#bootenv-pane")
@@ -639,6 +643,7 @@ def capture_bootenv(page, base: str, shot) -> None:
     page.wait_for_timeout(300)
     # the board's form: its Bootloader part (the default environment, the connection, the
     # two-step webhook reset; the folded groups stay folded)
+    page.click(f"#m-{BOARD}-more")
     page.click(f"#m-{BOARD}-edit")
     page.wait_for_selector("#bootloader-form [data-be-path='board.credentials.webhook_on_url']")
     page.wait_for_timeout(300)
@@ -699,7 +704,9 @@ def setup_changes(browser, base: str) -> None:
     for user, name, baud, port in (("operator1", "Scale-2", "38400", None),
                                    ("admin", "PLC-1", "19200", "4011")):
         ctx, page = signed_in(browser, base, user)
-        page.locator("tr", has_text=name).locator("button[hx-get$='/form']").first.click()
+        row = page.locator("tr", has_text=name)
+        row.locator("[data-menu-toggle]").click()   # (3.10.0: Edit is in the row's More menu)
+        row.locator("button[hx-get$='/form']").first.click()
         form = page.locator("#form-panel form")
         form.locator("select[name=serial_baudrate]").wait_for()
         form.locator("select[name=serial_baudrate]").select_option(baud)

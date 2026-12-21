@@ -187,11 +187,16 @@ jobs:
                      /etc/apt/sources.list.d/microsoft-prod.sources
           pip install -r requirements.txt playwright==1.64.1
           python -m playwright install --with-deps chromium
+          sudo apt-get install -y socat   # (the controls test's running mapping)
       - name: Long names stay inside their panels (desktop, half-screen, tablet, phone)
         env:
           SER2NETWEB_UI_TESTS: "1"          # a missing browser fails here instead of skipping
           SER2NETWEB_UI_ARTIFACTS: ui-screenshots
         run: python tests/web/test_ui_layout.py
+      - name: The row menu, the summary strip, the form's sections, the plots' readout
+        env:
+          SER2NETWEB_UI_TESTS: "1"
+        run: python tests/web/test_ui_controls.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
