@@ -70,8 +70,8 @@ da standart ağ servisleriyle.
 ## Çalıştığını denetleyin
 
 - Hattın sayfası canlı trace'i, hata durumunu ve sayaçlarını, hat yükünü ve saniyedeki
-  çerçeve sayısını gösterir; **Teşhis** sekmesi gördüğünü sade bir dille söyler (örneğin
-  kimsenin onaylamadığı yalnız bir hedef).
+  çerçeve sayısını gösterir; **Teşhis** sekmesi (**Kurulum** altında) gördüğünü sade bir
+  dille söyler (örneğin kimsenin onaylamadığı yalnız bir hedef).
 - `ser2netweb-can status lab-can` PC'den yanıt verir.
 - Gönderilemeyen bir çerçeve reddedilir ve nedeni bildirilir: `listen-only`, `tx-disabled`,
   `id-not-allowed`, `locked`, `rate-limit`, … .

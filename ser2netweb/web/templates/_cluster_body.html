@@ -117,9 +117,9 @@
       {% set lc = m.live_change if m.live_change in ('changed', 'added') else '' %}
       <td class="indent col-name"><span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ _("disabled") }}</span>{% endif %}
         {%- if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ _('it exists live only: a restart of that node deletes it unless it is saved as default') if lc == 'added' else _('its live settings differ from the default: a restart of that node goes back to the default unless they are saved as default') }}">{{ _("Added live") if lc == 'added' else _("Live change") }}</span>{% endif %}</td>
-      <td class="mono" data-label="{{ _('Serial') }}">{{ m.serial|softbreak }}</td>
+      <td data-label="{{ _('Serial') }}"><div class="chip-line"><span class="path" title="{{ m.serial }}"><bdi>{{ m.serial }}</bdi></span></div></td>
       <td data-label="{{ _('Network') }}">
-        <div class="mono">{{ m.endpoint|softbreak }}</div>
+        <div class="chip-line"><span class="path" title="{{ m.endpoint }}"><bdi>{{ m.endpoint }}</bdi></span></div>
         <div class="sub mono">{{ m.kind }}</div>
       </td>
       <td data-label="{{ _('State') }}"><span class="state state-{{ m.state }}">{{ state_label(m.state) }}</span>{% if m.link == 'down' %} <span class="tag tag-warn">{{ _("link down") }}</span>{% endif %}</td>

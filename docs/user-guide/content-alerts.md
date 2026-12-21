@@ -8,10 +8,11 @@ description: "A mapping watches its own traffic for a text, a regular expression
 # Content alerts
 
 A mapping can watch its own traffic for a text, a regular expression or hex bytes: the
-mapping form's **Content alerts** (up to 20 rules; the REST API's `options.content_rules`).
-A match is written to the mapping's log (and `all.log`) and sent as the notification
-**Traffic content matched** (`content_match`) with a short excerpt, when that event is ticked
-in Settings → *Notifications*. Since 3.6.1 each match is also a `content-match` event in the
+mapping form's **Content alerts**, in its **Alarms** section (up to 20 rules; the REST API's
+`options.content_rules`). A match is written to the mapping's log (and `all.log`) and sent
+as the notification **Traffic content matched** (`content_match`) with a short excerpt,
+when that event is ticked in Settings → *Notifications* (under *Serial lines*). Since
+3.6.1 each match is also a `content-match` event in the
 line's traffic history, at the time of the traffic it matched (the rule and the direction, no
 excerpt: at most 10 per rule in 10 s; see the line events in [Traffic history of serial
 and network lines](line-history.md)). CAN buses have their own alerts ([CAN buses](can.md)).

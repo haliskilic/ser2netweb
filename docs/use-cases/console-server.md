@@ -23,28 +23,31 @@ from the browser — with a record of who used them.
 
 ## Steps
 
-1. **One mapping per console:** **+ Add mapping**, **Serial ↔ Network**, the console's
-   port and settings, network mode `server`, protocol **`telnet`** (8-bit clean; a telnet
+1. **One mapping per console:** **Add mapping**, **Serial ↔ Network**, the console's port
+   and settings, network mode `server`, protocol **`telnet`** (8-bit clean; a telnet
    client's BREAK reaches the serial line) and a port per console, for example `4001`,
-   `4002`, … **Copy** on a row makes a disabled copy on the next free port: change its
-   serial port and name, then start it.
-2. **Access:** **Allowed client IPs**; **Max connections**; **Kick old client** lets a new
-   client take the place of the oldest one (a session somebody left open) — with no allowed
-   client IPs set, anybody who reaches the port can take it over, so set them; **Writer
-   client IPs / CIDRs** let everybody else only watch.
+   `4002`, … **More → Copy** on a row makes a disabled copy on the next free port: change
+   its serial port and name, then start it.
+2. **Access** (the form's **Clients and access**): **Allowed client IPs**; **Max
+   connections**; **Kick old client** lets a new client take the place of the oldest one (a
+   session somebody left open) — with no allowed client IPs set, anybody who reaches the
+   port can take it over, so set them; **Writer client IPs / CIDRs** let everybody else only
+   watch.
 3. **Apply and save as default.**
 4. **Connect with a telnet client** to the computer's address and the console's port. A
    BREAK: PuTTY's *Special Command → Break*, or `send brk` in telnet (it lasts 0.25 s).
-5. **Or use the browser:** **Console** on the row opens a terminal (xterm.js). Operators type
-   to the device; **Send BREAK** puts the line in the break condition for 0.25 s. For a
+5. **Or use the browser:** **Console** on the row opens a terminal (xterm.js). Operators
+   type to the device; **Send BREAK** puts the line in the break condition for 0.25 s. For a
    device that sends a single-byte code page, set the mapping's **Console text encoding**
-   (ISO-8859-9, Windows-1254, CP857, ISO-8859-1, Windows-1252, CP437; UTF-8 by default).
+   (in **Trace and console**: ISO-8859-9, Windows-1254, CP857, ISO-8859-1, Windows-1252,
+   CP437; UTF-8 by default).
 6. **Keep the commands you type often:** the **Commands** panel next to the console keeps
    saved commands and step-by-step sequences (send, wait for a text, verify, delay,
    parameters such as `{ipaddr}`) that run on the server — on one mapping or several at
    once — and sends files with XMODEM / YMODEM.
-7. Optional: **Content alerts** on a mapping report a text, a regular expression or hex
-   bytes in the traffic (a log line, a notification, an event in the history).
+7. Optional: **Content alerts** on a mapping (its form's **Alarms**) report a text, a
+   regular expression or hex bytes in the traffic (a log line, a notification, an event in
+   the history).
 
 ## Check that it works
 

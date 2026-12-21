@@ -111,7 +111,7 @@ Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md
 
 ## Ekran Görüntüleri
 
-**Pano — eşlemeler, canlı durum, arama ve toplu işlemler, LAN cluster paneli:**
+**Pano — özet, canlı durumlarıyla eşlemeler, arama ve toplu işlemler, LAN cluster paneli:**
 
 ![Pano](../../screenshots/tr/02-dashboard.png)
 
@@ -119,11 +119,11 @@ Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md
 
 ![Cluster](../../screenshots/tr/06-cluster.png)
 
-**CAN hattı — canlı trace, hata sayaçları ve hat yükü; kimlikler, sinyaller, teşhis ve bit zamanlaması sekmelerde:**
+**CAN hattı — canlı trace, hata sayaçları ve hat yükü; kimlikler, sinyaller, teşhis ve bit zamanlaması Canlı, Kayıtlar, Gönderim ve Kurulum diye gruplanmış sekmelerde:**
 
 ![CAN hattı](../../screenshots/tr/can-02-trace.png)
 
-| Eşleme ekleme (tüm seri/ağ seçenekleri) | Tarayıcı-içi seri konsol, hex görünümü |
+| Eşleme ekleme (önce temel ayarlar, diğerleri katlanmış bölümlerde) | Tarayıcı-içi seri konsol, hex görünümü |
 |---|---|
 | ![Eşleme formu](../../screenshots/tr/03-add-mapping.png) | ![Konsol](../../screenshots/tr/05-console.png) |
 

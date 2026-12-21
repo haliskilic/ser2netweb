@@ -49,17 +49,18 @@ that programs on other computers connect to.
      ```
 2. **Open the web UI and set the admin password** on the first screen. Without a browser on
    that machine: `sudo -u ser2netweb ser2netweb --set-password admin` (Linux package).
-3. **Add the mapping:** on the dashboard, **+ Add mapping**, type **Serial ↔ Network**.
-   Pick the adapter under **Device** — on Linux preferably its `/dev/serial/by-id/…` name,
-   which survives re-plugging — and set the serial parameters. Network mode `server`,
-   protocol `raw`, a bind IP (`0.0.0.0` for IPv4, or **All interfaces (IPv4 + IPv6)**) and
-   a TCP port, for example `4001`. Ticking **Find this device by its USB identity if its
-   name changes** keeps the right adapter when it comes back as another `ttyUSB` or COM
-   number.
-4. **Limit who may connect:** the mapping's **Allowed client IPs** (IPs or CIDRs),
-   **Max connections**, and **Read-only** when the clients only watch the device. For an
-   encrypted link, give the mapping a TLS certificate and key (per-mapping TLS; with a
-   client CA file it takes only clients with a certificate).
+3. **Add the mapping:** on the dashboard, **Add mapping**, type **Serial ↔ Network**. Pick
+   the adapter under **Device** — on Linux preferably its `/dev/serial/by-id/…` name, which
+   survives re-plugging — and set the serial parameters. Network mode `server`, protocol
+   `raw`, a bind IP (`0.0.0.0` for IPv4, or **All interfaces (IPv4 + IPv6)**) and a TCP
+   port, for example `4001`. Ticking **Find this device by its USB identity if its name
+   changes** (in **Serial line**) keeps the right adapter when it comes back as another
+   `ttyUSB` or COM number.
+4. **Limit who may connect:** in the form's **Clients and access**, the mapping's **Allowed
+   client IPs** (IPs or CIDRs), **Max connections**, and **Read-only** when the clients only
+   watch the device. For an encrypted link, give the mapping a TLS certificate and key in
+   **TLS** (per-mapping TLS; with a client CA file it takes only clients with a
+   certificate).
 5. **Keep it:** **Apply and save as default**. A change is live until it is saved as
    default, and a restart goes back to the default.
 6. **Windows only — open the firewall** for other hosts (the service never gets the

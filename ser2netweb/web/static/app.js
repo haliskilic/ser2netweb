@@ -140,6 +140,9 @@ document.addEventListener("pointerup", function () { pressed = null; }, true);
 document.addEventListener("pointercancel", function () { pressed = null; }, true);
 document.addEventListener("selectionchange", function () { heldAt = Date.now(); });
 function busyIn(el) {
+  // (3.10.0) a row menu open in it: kept until it is closed (no time limit: it closes
+  // on the next click or key elsewhere)
+  if (el.querySelector && el.querySelector('[data-menu-toggle][aria-expanded="true"]')) return true;
   if (Date.now() - heldAt > 15000) return false;
   if (pressed && el.contains(pressed)) return true;
   var sel = window.getSelection ? window.getSelection() : null;
@@ -770,8 +773,12 @@ document.addEventListener("htmx:beforeSwap", function (e) {
     var shown = 0;
     rows.forEach(function (r, i) {
       if (!r.hasAttribute("data-order")) r.setAttribute("data-order", i);
-      var ok = (!text || r.getAttribute("data-search").indexOf(text) !== -1) &&
-               (!st || r.getAttribute("data-state") === st);
+      // (3.10.0) "With clients" and "With alerts" (the summary strip's counts) are
+      // filters too: a row's clients, its data-alert
+      var stOk = !st || (st === "clients" ? +(r.getAttribute("data-clients") || 0) > 0
+                         : st === "alert" ? r.hasAttribute("data-alert")
+                         : r.getAttribute("data-state") === st);
+      var ok = (!text || r.getAttribute("data-search").indexOf(text) !== -1) && stOk;
       r.hidden = !ok;
       if (ok) shown++;
       var cb = r.querySelector(".row-select");
@@ -798,6 +805,11 @@ document.addEventListener("htmx:beforeSwap", function (e) {
     }
     rows = sorted;
     noMatch(body, rows.length > 0 && shown === 0);
+    // (3.10.0) the summary strip's count that is the state filter shows pressed
+    document.querySelectorAll("#summary [data-filter-set]").forEach(function (b) {
+      var on = b.getAttribute("data-filter-set") === st ? "true" : "false";
+      if (b.getAttribute("aria-pressed") !== on) b.setAttribute("aria-pressed", on);
+    });
     var count = t.querySelector("[data-filter-count]");
     var said = (text || st) ? tr("shown", "{0} of {1} shown", shown, rows.length) : "";
     // a live region: set only when it changes (not at every refresh), so it is read once
@@ -891,6 +903,16 @@ document.addEventListener("htmx:beforeSwap", function (e) {
       t.querySelector("[data-filter-state]").value = "";
       apply();
       t.querySelector("[data-filter-text]").focus();
+      return;
+    }
+    // (3.10.0) a count of the summary strip: that state filter (a second click: all states)
+    var tile = e.target.closest ? e.target.closest("#summary [data-filter-set]") : null;
+    if (tile) {
+      var tt = tools(), sel = tt && tt.querySelector("[data-filter-state]");
+      if (!sel) return;
+      var want = tile.getAttribute("data-filter-set");
+      sel.value = sel.value === want ? "" : want;
+      apply();
       return;
     }
     var b = e.target.closest ? e.target.closest("[data-bulk-action], [data-bulk-clear]") : null;
@@ -1149,6 +1171,9 @@ var panelFocus = (function () {
   function give(id) {
     var el = id ? document.getElementById(id) : null;
     if (!el) return false;
+    // (3.10.0) an item of a closed row menu (Edit, Bootloader…): its More button
+    var menu = el.closest ? el.closest("[data-menu]") : null;
+    if (menu && el.closest("[hidden]")) el = menu.querySelector("[data-menu-toggle]") || el;
     el.focus();
     return true;
   }
@@ -1196,4 +1221,238 @@ var panelFocus = (function () {
     back: back,
     want: function (id) { wanted = id; }
   };
+})();
+
+// 9) (3.10.0) A row's "More ▾" menu ([data-menu]: a button and a list of items): the
+//    button opens it (Enter, Space, ↓ or a click: the first item takes the focus; ↑: the
+//    last), ↑ ↓ Home End move in it, Escape closes it and gives the focus back to the button,
+//    Tab, a click elsewhere or choosing an item close it. The list is placed in the window
+//    under the button (above it near the bottom), so a table that scrolls sideways doesn't
+//    cut it, and follows the button when the page scrolls or moves; while it is open the
+//    table is not refreshed (1d).
+(function () {
+  var open = null;
+  function items(list) {
+    return Array.prototype.filter.call(list.querySelectorAll('[role="menuitem"]'),
+                                       function (b) { return !b.disabled && !b.hidden; });
+  }
+  function place(t, list) {
+    var r = t.getBoundingClientRect(), w = list.offsetWidth, h = list.offsetHeight;
+    var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)), top = r.bottom + 4;
+    if (top + h > window.innerHeight - 8 && r.top - h - 4 > 8) top = r.top - h - 4;
+    list.style.left = Math.round(left) + "px";
+    list.style.top = Math.round(top) + "px";
+  }
+  function close(focusBack) {
+    if (!open) return;
+    var o = open;
+    open = null;
+    o.list.hidden = true;
+    o.toggle.setAttribute("aria-expanded", "false");
+    if (focusBack && document.contains(o.toggle)) o.toggle.focus();
+  }
+  function show(t, which) {
+    var list = document.getElementById(t.getAttribute("aria-controls"));
+    if (!list) return;
+    close(false);
+    list.hidden = false;
+    t.setAttribute("aria-expanded", "true");
+    open = { toggle: t, list: list };
+    place(t, list);
+    // the page may move under it (a banner goes, a panel opens above): it follows its button
+    var last = t.getBoundingClientRect();
+    (function follow() {
+      if (!open || open.toggle !== t) return;
+      var r = t.getBoundingClientRect();
+      if (r.top !== last.top || r.right !== last.right) { last = r; place(t, list); }
+      window.requestAnimationFrame(follow);
+    })();
+    var its = items(list);
+    if (its.length) (which === "last" ? its[its.length - 1] : its[0]).focus();
+  }
+  document.addEventListener("click", function (e) {
+    var t = e.target.closest ? e.target.closest("[data-menu-toggle]") : null;
+    if (t) {
+      e.preventDefault();
+      if (open && open.toggle === t) close(true); else show(t);
+      return;
+    }
+    if (!open) return;
+    if (!open.list.contains(e.target)) { close(false); return; }
+    // an item chosen: htmx has taken the click (and asked first, where it asks); the menu
+    // closes and the focus goes back to its button (a panel it opens takes it then)
+    if (e.target.closest('[role="menuitem"]')) setTimeout(function () { close(true); }, 0);
+  });
+  document.addEventListener("keydown", function (e) {
+    var t = e.target.closest ? e.target.closest("[data-menu-toggle]") : null;
+    if (t && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      show(t, e.key === "ArrowUp" ? "last" : "first");
+      return;
+    }
+    if (!open || !open.list.contains(e.target)) return;
+    var its = items(open.list), i = its.indexOf(e.target);
+    if (e.key === "Escape") { e.preventDefault(); close(true); }
+    else if (e.key === "Tab") close(false);
+    else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+      e.preventDefault();
+      var j = e.key === "Home" ? 0 : e.key === "End" ? its.length - 1
+            : (i + (e.key === "ArrowDown" ? 1 : -1) + its.length) % its.length;
+      if (its[j]) its[j].focus();
+    }
+  });
+  window.addEventListener("resize", function () { close(false); });
+  document.addEventListener("htmx:afterSwap", function () {
+    if (open && !document.contains(open.toggle)) open = null;
+  });
+})();
+
+// 10) (3.10.0) A panel that folds away (<details data-fold="key">, the LAN cluster):
+//     the choice is kept in this browser; folded, what refreshes itself in it is not
+//     refreshed, and it is at once when it is unfolded.
+(function () {
+  function key(d) { return "ser2net-fold-" + d.getAttribute("data-fold"); }
+  function restore() {
+    document.querySelectorAll("details[data-fold]").forEach(function (d) {
+      var v = null;
+      try { v = localStorage.getItem(key(d)); } catch (e) {}
+      if (v === "closed") d.open = false;
+    });
+  }
+  document.addEventListener("toggle", function (e) {
+    var d = e.target;
+    if (!d || !d.matches || !d.matches("details[data-fold]")) return;
+    try { localStorage.setItem(key(d), d.open ? "open" : "closed"); } catch (err) {}
+    if (d.open && window.htmx) d.querySelectorAll("[hx-trigger][hx-get]").forEach(function (el) {
+      if (polls(el)) htmx.ajax("GET", el.getAttribute("hx-get"), { source: el,
+        target: el.getAttribute("hx-target") || el, swap: el.getAttribute("hx-swap") || "innerHTML" });
+    });
+  }, true);
+  document.addEventListener("htmx:beforeRequest", function (e) {
+    var el = e.detail.elt;
+    if (polls(el) && el.closest && el.closest("details[data-fold]:not([open])")) e.preventDefault();
+  });
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", restore);
+  else restore();
+})();
+
+// 11) (3.10.0) The mapping form's sections (form[data-sections]): an index of them
+//     (wide screens), and on each folded one how many of its settings differ from a new
+//     mapping's (data-defaults: each field's value in a new mapping's form, by name). A
+//     field counts while it applies (not disabled, not in a block hidden by
+//     data-show-when); passwords and files never (the stored ones are not in the page);
+//     each content rule counts once. A section with nothing that applies is left out (UDP
+//     for a TCP server). A field the browser finds invalid at a submit is in view: the
+//     sections around it open.
+(function () {
+  function valueOf(el) {
+    return el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "") : el.value;
+  }
+  function counted(el) {
+    var ty = (el.type || "").toLowerCase();
+    return !!el.name && !el.disabled && ty !== "hidden" && ty !== "file" && ty !== "password" &&
+           !/^opt_cr\d+_/.test(el.name) && !el.closest("[hidden]");
+  }
+  function label(n) { return trn("changed", "{0} changed", "{0} changed", n, n); }
+  function sync(form) {
+    var base = form._baseline || {}, index = form.querySelector("[data-form-index]");
+    form.querySelectorAll(".fsec").forEach(function (sec) {
+      var shown = Array.prototype.some.call(sec.querySelectorAll(
+        "input:not([type=hidden]), select, textarea"), function (el) { return !el.closest("[hidden]"); });
+      sec.classList.toggle("is-empty", !shown && !sec.hidden);
+      var n = 0;
+      if (sec.tagName === "DETAILS") {
+        Array.prototype.forEach.call(sec.querySelectorAll("input, select, textarea"), function (el) {
+          if (counted(el) && el.name in base && valueOf(el) !== base[el.name]) n++;
+        });
+        var rows = sec.querySelector("[data-cr-rows]");
+        if (rows && !rows.closest("[hidden]")) n += rows.querySelectorAll("[data-cr-row]").length;
+      }
+      var badge = sec.querySelector(":scope > summary [data-changed]");
+      if (badge) { badge.hidden = !n; badge.textContent = n ? label(n) : ""; }
+      var link = index ? index.querySelector('a[href="#' + sec.id + '"]') : null;
+      if (link) {
+        link.hidden = sec.hidden || sec.classList.contains("is-empty");
+        var lb = link.querySelector("[data-changed]");
+        if (lb) { lb.hidden = !n; lb.textContent = n ? String(n) : ""; lb.title = n ? label(n) : ""; }
+      }
+    });
+  }
+  function buildIndex(form) {
+    var index = form.querySelector("[data-form-index]");
+    if (!index || index.childElementCount) return;
+    form.querySelectorAll(".fsec[id]").forEach(function (sec) {
+      var a = document.createElement("a");
+      a.href = "#" + sec.id;
+      a.appendChild(document.createTextNode(sec.getAttribute("data-index-title") || sec.id));
+      var b = document.createElement("span");
+      b.className = "badge-changed";
+      b.setAttribute("data-changed", "");
+      b.hidden = true;
+      a.appendChild(b);
+      index.appendChild(a);
+    });
+    index.addEventListener("click", function (e) {
+      var a = e.target.closest("a[href^='#']");
+      if (!a) return;
+      e.preventDefault();
+      var sec = document.getElementById(a.getAttribute("href").slice(1));
+      if (!sec) return;
+      if (sec.tagName === "DETAILS") sec.open = true;
+      index.querySelectorAll("a").forEach(function (x) { x.removeAttribute("aria-current"); });
+      a.setAttribute("aria-current", "true");
+      sec.scrollIntoView({ block: "start", behavior: "auto" });
+      var head = sec.querySelector(":scope > summary") || sec.querySelector("input, select, textarea");
+      if (head) head.focus({ preventScroll: true });
+    });
+  }
+  function init(root) {
+    var form = root && root.querySelector ? root.querySelector("form[data-sections]") : null;
+    if (!form || form._sections) return;
+    form._sections = true;
+    try { form._baseline = JSON.parse(form.getAttribute("data-defaults") || "{}"); } catch (e) { form._baseline = {}; }
+    buildIndex(form);
+    sync(form);
+  }
+  var pending = null;
+  function later(form) {
+    if (pending) return;
+    pending = setTimeout(function () { pending = null; if (document.contains(form)) sync(form); }, 60);
+  }
+  ["input", "change", "click"].forEach(function (type) {
+    document.addEventListener(type, function (e) {
+      var form = e.target.closest ? e.target.closest("form[data-sections]") : null;
+      if (form) later(form);
+    });
+  });
+  document.addEventListener("invalid", function (e) {
+    var d = e.target.closest ? e.target.closest("details:not([open])") : null;
+    while (d) { d.open = true; d = d.parentElement ? d.parentElement.closest("details:not([open])") : null; }
+  }, true);
+  document.addEventListener("htmx:afterSwap", function (e) { init(e.target); });
+  document.addEventListener("DOMContentLoaded", function () { init(document); });
+})();
+
+// 12) (3.10.0) Settings → Notifications: each area's "All" box ticks or unticks its
+//     events, and shows whether all, some (half) or none of them are ticked.
+(function () {
+  function syncGroup(g) {
+    var all = g.querySelector("[data-ev-all]");
+    var boxes = Array.prototype.slice.call(g.querySelectorAll("[data-ev] input[type=checkbox]"));
+    if (!all || !boxes.length) return;
+    var on = boxes.filter(function (b) { return b.checked; }).length;
+    all.checked = on === boxes.length;
+    all.indeterminate = on > 0 && on < boxes.length;
+  }
+  document.addEventListener("change", function (e) {
+    var g = e.target.closest ? e.target.closest("[data-ev-group]") : null;
+    if (!g) return;
+    if (e.target.hasAttribute("data-ev-all")) {
+      g.querySelectorAll("[data-ev] input[type=checkbox]").forEach(function (b) { b.checked = e.target.checked; });
+    }
+    syncGroup(g);
+  });
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("[data-ev-group]").forEach(syncGroup);
+  });
 })();

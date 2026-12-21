@@ -51,16 +51,17 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
      ```
 2. **Web arayüzünü açın ve ilk ekranda yönetici parolasını belirleyin.** O makinede tarayıcı
    yoksa: `sudo -u ser2netweb ser2netweb --set-password admin` (Linux paketi).
-3. **Eşlemeyi ekleyin:** panoda **+ Eşleme ekle**, tür **Seri ↔ Ağ**. **Cihaz** altında
-   adaptörü seçin — Linux'ta tercihen yeniden takılınca da değişmeyen
-   `/dev/serial/by-id/…` adını — ve seri ayarları girin. Ağ modu `server`, protokol `raw`,
-   bir dinleme IP'si (IPv4 için `0.0.0.0` ya da **Tüm arayüzler (IPv4 + IPv6)**) ve bir TCP
-   portu, örneğin `4001`. **Adı değişirse bu cihazı USB kimliğiyle bul** işaretlenirse
+3. **Eşlemeyi ekleyin:** panoda **Eşleme ekle**, tür **Seri ↔ Ağ**. **Cihaz** altında
+   adaptörü seçin — Linux'ta tercihen yeniden takılınca da değişmeyen `/dev/serial/by-id/…`
+   adını — ve seri ayarları girin. Ağ modu `server`, protokol `raw`, bir dinleme IP'si (IPv4
+   için `0.0.0.0` ya da **Tüm arayüzler (IPv4 + IPv6)**) ve bir TCP portu, örneğin `4001`.
+   **Adı değişirse bu cihazı USB kimliğiyle bul** (**Seri hat** bölümünde) işaretlenirse
    adaptör başka bir `ttyUSB` ya da COM numarasıyla gelse de doğru cihaz açılır.
-4. **Kimin bağlanacağını sınırlayın:** eşlemenin **İzin verilen istemci IP’leri** (IP ya da
-   CIDR), **En fazla bağlantı** ve istemciler cihazı yalnızca izleyecekse **Salt okunur**.
-   Şifreli bağlantı için eşlemeye bir TLS sertifikası ve anahtarı verin (eşleme başına TLS;
-   bir istemci CA dosyasıyla yalnızca sertifikalı istemcileri kabul eder).
+4. **Kimin bağlanacağını sınırlayın:** formun **İstemciler ve erişim** bölümünde eşlemenin
+   **İzin verilen istemci IP’leri** (IP ya da CIDR), **En fazla bağlantı** ve istemciler
+   cihazı yalnızca izleyecekse **Salt okunur**. Şifreli bağlantı için eşlemeye **TLS**
+   bölümünde bir TLS sertifikası ve anahtarı verin (eşleme başına TLS; bir istemci CA
+   dosyasıyla yalnızca sertifikalı istemcileri kabul eder).
 5. **Kalıcı yapın:** **Uygula ve varsayılan olarak kaydet**. Bir değişiklik varsayılan olarak
    kaydedilene kadar canlıdır; yeniden başlatma varsayılana döner.
 6. **Yalnızca Windows — güvenlik duvarını açın** (servis güvenlik duvarının sorusunu hiç

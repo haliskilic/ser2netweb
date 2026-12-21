@@ -25,9 +25,9 @@ değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir kom
 | **Benim** | yalnızca o hesap, her tarayıcıdan (ve kişisel erişim token'ları) | o hesap |
 
 Bir hesabı silmek onun listesini, bir eşlemeyi silmek (varsayılan olarak kaydedilince) onun
-listesini siler; panodaki **Kopyala** bir eşlemenin listesini kopyasına da kopyalar (ortak ve
-kişisel listeler olduğu gibi kalır) — kitaplık bununla 5 MB'ı aşacaksa eşleme komutları
-olmadan kopyalanır ve bir uyarı bunu söyler.
+listesini siler; panodaki **Kopyala** (satırın **Diğer** menüsü) bir eşlemenin listesini
+kopyasına da kopyalar (ortak ve kişisel listeler olduğu gibi kalır) — kitaplık bununla
+5 MB'ı aşacaksa eşleme komutları olmadan kopyalanır ve bir uyarı bunu söyler.
 
 **Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
 tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**

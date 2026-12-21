@@ -28,13 +28,45 @@
   }
 
   // ------------------------------------------------------------ a small plot
+  // (3.10.0) one series per plot, in the theme's series
+  // colour (--series-1, validated against the plot's surface in both themes); a 2px line
+  // with round joins, an 8px end dot ringed in the surface colour, hairline grid lines at the
+  // top, middle and bottom in --grid; text in the text colours, never the series colour.
+  // A crosshair finds the nearest sample under the pointer — or the keyboard: ← → move it,
+  // Home / End jump, Escape hides it — with a readout of the value and how long ago it was.
+  // The colours are read at every draw: the plots follow a theme change at once.
   function cssVar(name, fallback) {
     var v = getComputedStyle(document.documentElement).getPropertyValue(name);
     return v && v.trim() ? v.trim() : fallback;
   }
+  var PAD = {left: 6, right: 10, top: 18, bottom: 18};
+  function points(ts, vs) {
+    var pts = [];
+    for (var i = 0; i < vs.length; i++) if (vs[i] !== null && isFinite(vs[i])) pts.push([ts[i], +vs[i]]);
+    return pts;
+  }
+  function scales(canvas, pts) {
+    var w = canvas.clientWidth || 300, h = canvas.clientHeight || 120;
+    var left = PAD.left, right = w - PAD.right, top = PAD.top, bottom = h - PAD.bottom;
+    var lo = pts[0][1], hi = pts[0][1], t0 = pts[0][0], t1 = pts[pts.length - 1][0];
+    pts.forEach(function (p) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; });
+    var flat = hi === lo;
+    if (flat) { hi += 1; lo -= 1; }
+    var span = Math.max(1, t1 - t0);
+    return {w: w, h: h, left: left, right: right, top: top, bottom: bottom, lo: lo, hi: hi, flat: flat,
+            t0: t0, t1: t1, span: span,
+            x: function (tm) { return left + (right - left) * (tm - t0) / span; },
+            y: function (v) { return bottom - (bottom - top) * (v - lo) / (hi - lo); }};
+  }
   // `canvas`: the values `vs` at the times `ts` (ms), the newest at the right edge
   function plot(canvas, ts, vs, unit) {
-    var ratio = window.devicePixelRatio || 1, w = canvas.clientWidth || 300, h = canvas.clientHeight || 110;
+    canvas._data = {pts: points(ts, vs), unit: unit};
+    draw(canvas);
+  }
+  function draw(canvas) {
+    var d = canvas._data;
+    if (!d) return;
+    var ratio = window.devicePixelRatio || 1, w = canvas.clientWidth || 300, h = canvas.clientHeight || 120;
     if (canvas.width !== Math.round(w * ratio) || canvas.height !== Math.round(h * ratio)) {
       canvas.width = Math.round(w * ratio);
       canvas.height = Math.round(h * ratio);
@@ -43,42 +75,137 @@
     if (!g) return;
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, w, h);
-    var text = cssVar("--muted", "#888"), line = cssVar("--accent", "#2f81f7"), grid = cssVar("--border", "#444");
-    g.font = "11px " + cssVar("--mono", "monospace");
-    var pts = [];
-    for (var i = 0; i < vs.length; i++) if (vs[i] !== null && isFinite(vs[i])) pts.push([ts[i], +vs[i]]);
-    var left = 6, right = w - 6, top = 16, bottom = h - 16;
+    var text = cssVar("--muted", "#888"), line = cssVar("--series-1", "#338ced"),
+        grid = cssVar("--grid", "#333"), cross = cssVar("--crosshair", "#888"),
+        surface = cssVar("--bg", "#0f1419");
+    g.font = "12px " + cssVar("--font", "system-ui, sans-serif");
+    var pts = d.pts;
+    if (!pts.length) {
+      g.fillStyle = text;
+      g.fillText(t("plot_none", "no values yet"), PAD.left, h / 2);
+      return;
+    }
+    var S = scales(canvas, pts);
+    // the grid: top (the largest value), middle, bottom (the smallest), hairlines
     g.strokeStyle = grid;
     g.lineWidth = 1;
     g.beginPath();
-    g.moveTo(left, top + 0.5); g.lineTo(right, top + 0.5);
-    g.moveTo(left, bottom + 0.5); g.lineTo(right, bottom + 0.5);
+    [S.top, (S.top + S.bottom) / 2, S.bottom].forEach(function (yy) {
+      yy = Math.round(yy) + 0.5;
+      g.moveTo(S.left, yy); g.lineTo(S.right, yy);
+    });
     g.stroke();
-    g.fillStyle = text;
-    if (!pts.length) {
-      g.fillText(t("plot_none", "no values yet"), left, (top + bottom) / 2);
-      return;
-    }
-    var lo = pts[0][1], hi = pts[0][1], t0 = pts[0][0], t1 = pts[pts.length - 1][0];
-    pts.forEach(function (p) { if (p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1]; });
-    if (hi === lo) { hi += 1; lo -= 1; }
-    var span = Math.max(1, t1 - t0);
-    function x(tm) { return left + (right - left) * (tm - t0) / span; }
-    function y(v) { return bottom - (bottom - top) * (v - lo) / (hi - lo); }
+    // the series
     g.strokeStyle = line;
-    g.lineWidth = 1.5;
+    g.lineWidth = 2;
+    g.lineJoin = "round";
+    g.lineCap = "round";
     g.beginPath();
-    pts.forEach(function (p, j) { var px = x(p[0]), py = y(p[1]); if (j) g.lineTo(px, py); else g.moveTo(px, py); });
+    pts.forEach(function (p, j) { var px = S.x(p[0]), py = S.y(p[1]); if (j) g.lineTo(px, py); else g.moveTo(px, py); });
     g.stroke();
-    if (pts.length === 1) { g.fillStyle = line; g.fillRect(x(t1) - 2, y(pts[0][1]) - 2, 4, 4); g.fillStyle = text; }
-    var u = unit ? " " + unit : "";
-    g.fillText(shown(hi) + u, left, top - 4);
-    g.fillText(shown(lo) + u, left, bottom + 12);
-    var secs = t("plot_span", "{0} s", (span / 1000).toFixed(span < 10000 ? 1 : 0));
-    g.fillText(secs, right - g.measureText(secs).width, bottom + 12);
+    function dot(p, fill) {
+      g.beginPath();
+      g.arc(S.x(p[0]), S.y(p[1]), 4, 0, 2 * Math.PI);
+      g.fillStyle = fill;
+      g.fill();
+      g.lineWidth = 2;
+      g.strokeStyle = surface;
+      g.stroke();
+    }
+    // the axis texts: the largest and smallest value at the left, the time span at the right
+    var u = d.unit ? " " + d.unit : "";
+    g.fillStyle = text;
+    g.fillText(shown(S.flat ? pts[0][1] : S.hi) + u, S.left, S.top - 5);
+    if (!S.flat) g.fillText(shown(S.lo) + u, S.left, S.bottom + 14);
+    var secs = t("plot_span", "{0} s", (S.span / 1000).toFixed(S.span < 10000 ? 1 : 0));
+    g.fillText(secs, S.right - g.measureText(secs).width, S.bottom + 14);
+    // the crosshair (pointer or keyboard) and the newest value's dot
+    var i = canvas._hover;
+    if (i !== null && i !== undefined && pts[i]) {
+      var cx = Math.round(S.x(pts[i][0])) + 0.5;
+      g.strokeStyle = cross;
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(cx, S.top - 2); g.lineTo(cx, S.bottom + 2);
+      g.stroke();
+      dot(pts[i], line);
+    }
+    if (i !== pts.length - 1) dot(pts[pts.length - 1], line);
+    readout(canvas, S);
   }
+  // the readout next to the crosshair: the value (strong), then how long before the newest
+  function readout(canvas, S) {
+    var tip = canvas._tip, d = canvas._data, i = canvas._hover;
+    if (!tip) return;
+    if (i === null || i === undefined || !d || !d.pts[i]) { tip.hidden = true; return; }
+    var p = d.pts[i], last = d.pts[d.pts.length - 1];
+    tip.firstChild.textContent = shown(p[1]) + (d.unit ? " " + d.unit : "");
+    var ago = (last[0] - p[0]) / 1000;
+    tip.lastChild.textContent = ago < 0.05 ? t("plot_latest", "latest")
+      : t("plot_ago", "{0} s before the latest", ago.toFixed(ago < 10 ? 1 : 0));
+    tip.hidden = false;
+    var box = canvas.parentNode, x = S.x(p[0]) + canvas.offsetLeft, y = S.y(p[1]) + canvas.offsetTop;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var left = x + 12 + tw > box.clientWidth - 4 ? x - 12 - tw : x + 12;
+    // beside the crosshair, level with the sample, inside the plot area (clear of the axis texts)
+    var top = Math.max(canvas.offsetTop + PAD.top + 2,
+                       Math.min(y - th / 2, canvas.offsetTop + canvas.clientHeight - PAD.bottom - th - 2));
+    tip.style.left = Math.round(Math.max(4, left)) + "px";
+    tip.style.top = Math.round(top) + "px";
+  }
+  // the crosshair's sample: the nearest by time to the pointer's x
+  function nearest(canvas, clientX) {
+    var d = canvas._data;
+    if (!d || !d.pts.length) return null;
+    var S = scales(canvas, d.pts), r = canvas.getBoundingClientRect(), x = clientX - r.left;
+    var tm = S.t0 + (x - S.left) / (S.right - S.left) * S.span, best = 0;
+    for (var i = 1; i < d.pts.length; i++)
+      if (Math.abs(d.pts[i][0] - tm) < Math.abs(d.pts[best][0] - tm)) best = i;
+    return best;
+  }
+  function hoverable(canvas, box) {
+    var tip = el("div", "sig-tip");
+    tip.appendChild(el("span", "sig-tip-v", ""));
+    tip.appendChild(el("span", "sig-tip-t", ""));
+    tip.hidden = true;
+    tip.setAttribute("aria-hidden", "true");
+    box.appendChild(tip);
+    // what the keyboard moved to, for screen readers (the pointer's moves are not read)
+    var said = el("span", "visually-hidden", "");
+    said.setAttribute("aria-live", "polite");
+    box.appendChild(said);
+    canvas._tip = tip;
+    canvas._hover = null;
+    canvas.tabIndex = 0;
+    function set(i, speak) {
+      canvas._hover = i;
+      draw(canvas);
+      if (speak && i !== null && canvas._tip && !canvas._tip.hidden)
+        said.textContent = tip.firstChild.textContent + ", " + tip.lastChild.textContent;
+    }
+    canvas.addEventListener("pointermove", function (e) { set(nearest(canvas, e.clientX), false); });
+    canvas.addEventListener("pointerleave", function () { if (document.activeElement !== canvas) set(null, false); });
+    canvas.addEventListener("focus", function () {
+      var d = canvas._data;
+      if (d && d.pts.length && canvas._hover === null) set(d.pts.length - 1, true);
+    });
+    canvas.addEventListener("blur", function () { set(null, false); });
+    canvas.addEventListener("keydown", function (e) {
+      var d = canvas._data, n = d ? d.pts.length : 0, i = canvas._hover;
+      if (!n) return;
+      if (i === null || i === undefined) i = n - 1;
+      var j = e.key === "ArrowLeft" ? i - 1 : e.key === "ArrowRight" ? i + 1
+            : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : e.key === "Escape" ? null : -2;
+      if (j === -2) return;
+      e.preventDefault();
+      set(j === null ? null : Math.max(0, Math.min(n - 1, j)), true);
+    });
+  }
+  // a theme change redraws every plot in the new colours
+  if (window.MutationObserver) new MutationObserver(function () {
+    document.querySelectorAll("canvas.sig-canvas").forEach(draw);
+  }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]});
 
-  // ------------------------------------------------------------ the databases
   function initDatabases(page, onChange) {
     var panel = page.querySelector('[data-tab-panel="signals"]');
     var body = panel.querySelector("[data-dbs-body]"), form = panel.querySelector("[data-db-upload]");
@@ -181,6 +308,7 @@
       cv.setAttribute("role", "img");
       cv.setAttribute("aria-label", t("plot_of", "Recent values of {0}", m + "." + s));
       c.appendChild(cv);
+      hoverable(cv, c);
       plotsBox.appendChild(c);
       plots[k] = {m: m, s: s, unit: unit, box: c, canvas: cv, now: now, ts: [], vs: [], since: 0};
       loadPlot(plots[k]);

@@ -132,7 +132,7 @@ On first run:
    proxy, the Docker host's name) the setup page also asks for the one-time code in
    `data/setup-code.txt`, so that no other web page can claim a new install (DNS
    rebinding). No browser at hand: `ser2netweb --set-password admin` (see [Security](security.md)).
-3. From the dashboard, **+ Add mapping**: pick a COM/tty and map it to an IP:port.
+3. From the dashboard, **Add mapping**: pick a COM/tty and map it to an IP:port.
 
 Change the bind IP later:
 ```bash

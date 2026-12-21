@@ -19,8 +19,9 @@ tools, DBC signals with a rest-bus simulation, alerts and MQTT / Sparkplug B, re
 (captures started by a frame, an error, a bus state, a signal or a serial console's text,
 with the seconds before it; the recent frames as a log file; a continuous trace), replaying
 a log file into the bus, a timeline of CAN buses and serial consoles together with
-cross triggers, its traffic history and its log (the **Log** tab, 3.8.0). Nothing runs
-until an admin adds a bus; sending and the network services are off until switched on. The
+cross triggers, its traffic history and its log (the **Log** tab, 3.8.0), in tabs grouped
+as **Live**, **Record**, **Sending** and **Setup** (3.10.0). Nothing runs until an admin
+adds a bus; sending and the network services are off until switched on. The
 form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
 **takes part in the bus**: on a bench with one target, that decides whether the target's
 frames are acknowledged at all. A bus's changes (its form, start and stop, the adapter

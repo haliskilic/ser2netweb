@@ -88,15 +88,32 @@
     <p class="sub">{{ _("Plain-text services (socketcand, SLCAN, cannelloni, pcapng) take no token: who may connect is set in the bus’s form.") }}</p>
   </details>
 
-  {% set tabs = [('trace', _('Trace')), ('ids', _('Identifiers')), ('signals', _('Signals')), ('recording', _('Recording'))]
-       + ([('transmit', _('Transmit')), ('replay', _('Replay')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else [])
-       + [('diagnosis', _('Diagnosis')), ('bittiming', _('Bit timing'))]
-       + ([('settings', _('Settings'))] if may_configure else [])
-       + [('clients', _('Clients')), ('history', _('History')), ('log', _('Log'))]
-       + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []) %}
-  <div class="tabs" role="tablist" aria-label="{{ _('What to show of the bus') }}" data-bus-tabs>
-    {% for key, label in tabs %}
-    <button type="button" role="tab" class="tab" id="tab-{{ key }}" aria-controls="panel-{{ key }}" aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ '0' if loop.first else '-1' }}" data-tab="{{ key }}">{{ label }}</button>
+  {#- (3.10.0) the tabs in four groups, one line at 1280 px: what the bus carries now
+      (Live), what was kept of it (Record), what this node sends (Send), the bus itself
+      (Setup). The tabs, their ids and the #addresses are those of before; can.js finds
+      them by role, in this order (← → go across the groups). The group names are no tabs:
+      hidden from screen readers, which read each tab's own name. #}
+  {% set groups = [
+       (_('Live'), [('trace', _('Trace')), ('ids', _('Identifiers')), ('signals', _('Signals'))]),
+       (_('Record'), [('recording', _('Recording'))]
+                     + ([('replay', _('Replay'))] if can_operate else [])
+                     + [('history', _('History')), ('log', _('Log'))]),
+       (_('Sending'), [('transmit', _('Transmit')), ('simulation', _('Simulation')), ('tools', _('Tools'))] if can_operate else []),
+       (_('Setup'), ([('settings', _('Settings'))] if may_configure else [])
+                    + [('bittiming', _('Bit timing')), ('diagnosis', _('Diagnosis')), ('clients', _('Clients'))]
+                    + ([('lending', _('Lending'))] if bus.lend.enabled is sameas true else []))] %}
+  <div class="tabs tab-groups" role="tablist" aria-label="{{ _('What to show of the bus') }}" data-bus-tabs>
+    {% set first = namespace(done=false) %}
+    {% for name, tabs in groups if tabs %}
+    <div class="tab-group" role="presentation">
+      <span class="tab-group-k" aria-hidden="true">{{ name }}</span>
+      <div class="tab-group-tabs" role="presentation">
+      {% for key, label in tabs %}
+      <button type="button" role="tab" class="tab" id="tab-{{ key }}" aria-controls="panel-{{ key }}" aria-selected="{{ 'false' if first.done else 'true' }}" tabindex="{{ '-1' if first.done else '0' }}" data-tab="{{ key }}">{{ label }}</button>
+      {% set first.done = true %}
+      {% endfor %}
+      </div>
+    </div>
     {% endfor %}
   </div>
 

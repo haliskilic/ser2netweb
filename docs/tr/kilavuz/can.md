@@ -20,8 +20,9 @@ MQTT / Sparkplug B, kayıtlar (bir çerçeve, hata, hat durumu, sinyal ya da ser
 bir metinle, öncesindeki saniyelerle başlayan yakalamalar; son çerçeveler bir kayıt dosyası
 olarak; sürekli iz kaydı), bir kayıt dosyasını hatta yeniden oynatma, CAN hatlarıyla seri
 konsolları çapraz tetikleyicilerle birlikte gösteren bir zaman çizelgesi, hattın trafik
-geçmişi ve günlüğü (**Günlük** sekmesi, 3.8.0). Bir admin hat
-eklemeden hiçbir şey çalışmaz; gönderme ve ağ servisleri
+geçmişi ve günlüğü (**Günlük** sekmesi, 3.8.0); sekmeler **Canlı**, **Kayıtlar**,
+**Gönderim** ve **Kurulum** diye gruplanmıştır (3.10.0). Bir admin hat eklemeden hiçbir şey
+çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
 tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler. Bir
