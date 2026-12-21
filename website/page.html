@@ -3,12 +3,13 @@
      tools/build_site.py fills the double-brace placeholders from website/text.json (English,
      Turkish), website/site.json (verification tokens) and the release's version. It loads
      nothing from another site (the Content-Security-Policy below allows this site's files
-     only), sets no cookies and has no analytics. -->
+     only; connect-src 'self' lets audits such as Lighthouse read the host's robots.txt, the
+     page's own scripts fetch nothing), sets no cookies and has no analytics. -->
 <html lang="{{lang}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>{{title}}</title>
 <meta name="description" content="{{description}}">
