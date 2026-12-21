@@ -746,6 +746,8 @@ def test_workflow():
     for step in (changed, keep):
         assert "if: needs.build.outputs.deploy == 'true' && github.event_name != 'pull_request'" in step
     assert "continue-on-error: true" in changed and "> indexnow-urls.txt" in changed
+    assert "timeout-minutes: 5" in changed, "a slow site can't hold up the deployment"
+    assert "continue-on-error: true" in keep, "nor can a failed upload of the list"
     assert steps(pages).index(merge[0]) < steps(pages).index(changed) < steps(pages).index(keep)
     assert needs(indexnow) == ["build", "pages", "live"], needs(indexnow)
     assert key(indexnow, "if") == ("github.event_name != 'pull_request' && "
