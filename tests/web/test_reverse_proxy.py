@@ -33,6 +33,7 @@ Run: python3 tests/test_reverse_proxy.py
 import html
 import http.cookiejar
 import http.server
+import itertools
 import json
 import os
 import re
@@ -55,6 +56,23 @@ from ser2netweb.web.auth import hash_password
 
 PW = "proxy-pass-1"
 MID = "m1"
+_MARKS = itertools.count(1)
+
+
+def caught_up(srv, b: Browser, prefix: str = "") -> str:
+    """srv.output() with every line the server logged before this call. The server's
+    console copy of its log (srv.output()) is written by a thread of its own
+    (logsetup.ConsoleQueueHandler), behind the answers when the server is busy: a page
+    that isn't there, asked for by `b` (signed in; through `prefix`, a proxy's path), is
+    logged after them in the same queue, so its line says they are all in (bounded)."""
+    mark = f"/caught-up-{next(_MARKS)}"
+    st, _h, _body = b.get(prefix + mark)
+    assert st == 404, st
+    end = time.monotonic() + 20
+    while f"GET {mark} -> 404" not in (out := srv.output()):
+        assert time.monotonic() < end, "the server's log did not catch up:\n" + out[-2000:]
+        time.sleep(0.05)
+    return out
 
 
 def ws_handshake(port: int, path: str, headers: dict) -> int:
@@ -161,8 +179,8 @@ def test_websockets(srv) -> None:
             assert status(path, **h) == 403, (kind, name)
         # a matching Origin doesn't stand in for the session
         assert ws_handshake(srv.port, path, {"Host": own, "Origin": "http://" + own}) == 403
-    time.sleep(0.3)
-    lines = [ln for ln in srv.output().splitlines() if "opened by a page of another site" in ln]
+    lines = [ln for ln in caught_up(srv, b).splitlines()
+             if "opened by a page of another site" in ln]
     assert len(lines) == 1, lines   # at most once a minute
     assert (f"refused WebSocket /api/mappings/{MID}/console from 127.0.0.1" in lines[0]
             and f"Origin 'http://127.0.0.1:{srv.port + 1}'" in lines[0]
@@ -256,7 +274,7 @@ def test_sso_redirect(srv, issuer: str) -> None:
     for headers, _scheme, want in DERIVED[3:]:
         assert sign_in_redirect(headers) == want, headers
     assert sign_in_redirect({}) == f"http://{own}/auth/oidc/callback"
-    log = srv.output()
+    log = caught_up(srv, b)
     assert (f"OIDC login init from 127.0.0.1: redirect URI 'http://{own}/auth/oidc/callback' "
             "(made from the request; Settings → Single sign-on (OIDC) shows it)") in log, log[-2000:]
     assert "redirect URI 'https://s2n.example.com/auth/oidc/callback'" in log
@@ -421,10 +439,6 @@ def test_through_proxy(srv, proxied: Proxy, stripping: Proxy) -> None:
     public = f"{proxied.scheme}://127.0.0.1:{proxied.port}"
     csrf_name = path_cookie("ser2net_csrf", proxied)
     session_name = path_cookie("ser2net_session", proxied)
-    log = srv.output()
-    assert (f"admin UI on http://127.0.0.1:{srv.port}, published as {public}/ser2net "
-            "(admin_ui.public_url)") in log, log[:1500]
-    assert "trusted proxies (admin_ui.trusted_proxies): 127.0.0.1 —" in log
     b = proxied_browser(public)
     st, h, page = b.get("/ser2net/login")
     assert st == 200 and 'action="/ser2net/login"' in page, st
@@ -447,8 +461,10 @@ def test_through_proxy(srv, proxied: Proxy, stripping: Proxy) -> None:
         data=urllib.parse.urlencode({"_csrf": csrf, "require_login": "on",
                                      "anonymous_role": "viewer"}).encode()))
     assert st in (200, 303), st   # (done: the page, after its redirect under the path)
-    time.sleep(0.2)
-    log = srv.output()
+    log = caught_up(srv, b, "/ser2net")
+    assert (f"admin UI on http://127.0.0.1:{srv.port}, published as {public}/ser2net "
+            "(admin_ui.public_url)") in log, log[:1500]
+    assert "trusted proxies (admin_ui.trusted_proxies): 127.0.0.1 —" in log
     assert f"AUDIT {Proxy.CLIENT} web_access login-required by admin" in log, log[-1500:]
     assert f"login: admin (admin, local) from {Proxy.CLIENT}" in log
     # the console, through the tunnel
