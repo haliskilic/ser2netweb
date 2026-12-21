@@ -27,6 +27,6 @@ its config.json section through section.py):
   versions   a mapping's board and default environment in the change history: its
              fields there, what a restore from a version does to them (3.9.0).
 The web layer (web/routes/bootenv.py) offers it under /api/v1/bootenv and
-/api/v1/mappings/{id}/bootenv (REST) and /api/bootenv (the pages); docs/GUIDE.md
-"Bootloader environment" has the user side.
+/api/v1/mappings/{id}/bootenv (REST) and /api/bootenv (the pages); docs/guide/bootloader.md
+has the user side.
 """

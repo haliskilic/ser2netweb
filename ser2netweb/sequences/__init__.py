@@ -27,6 +27,5 @@ the library through library.py):
            mappings (ser2netweb/live.py): a change is written at once;
   hooks    listeners told about every job (start, bytes sent, end): the traffic history.
 The web layer (web/routes/console_seq.py) offers all of it under /api/v1/console (REST)
-and /api/console (the page); docs/GUIDE.md "Console commands and sequences" has the user
-side.
+and /api/console (the page); docs/guide/console.md has the user side.
 """

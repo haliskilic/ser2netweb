@@ -63,7 +63,7 @@ def test_hint():
         assert bindhint.hint(OSError(10048, "only one usage"), 4001, "win32") == ""
         line = bindhint.explain(bindhint.PRIVILEGED_PORT)
         assert "CAP_NET_BIND_SERVICE" in line and "below 1024" in line \
-            and "docs/GUIDE.md: Ports below 1024" in line, line
+            and "docs/guide/service.md: Ports below 1024" in line, line
         assert "excludedportrange" in bindhint.explain(bindhint.EXCLUDED_PORT)
         client = MappingConfig.from_dict({"name": "out", "serial": {"port": "/dev/x"},
                                           "network": {"mode": "client", "remote_host": "h",
