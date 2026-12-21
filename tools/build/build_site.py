@@ -1,6 +1,6 @@
 """The project website on GitHub Pages, https://haliskilic.github.io/ser2netweb/.
 
-    python3 tools/build_site.py build OUT [--version X.Y.Z] [--no-docs] [--mkdocs CMD]
+    python3 tools/build/build_site.py build OUT [--version X.Y.Z] [--no-docs] [--mkdocs CMD]
         the landing page from website/ (OUT/index.html in English, OUT/tr/index.html in
         Turkish, OUT/404.html, OUT/assets/; website/site.json's verification tokens as meta
         tags), OUT/llms.txt (llmstxt.org: what ser2netweb is and links to the pages, for AI
@@ -11,30 +11,30 @@
         `check`. VERSION (default: ser2netweb/__init__.py's) is the latest release the page
         shows, with its release notes, image tags and downloads. --no-docs leaves the
         documentation out (and its links unchecked): tests without MkDocs.
-    python3 tools/build_site.py check SITE [--no-docs]
+    python3 tools/build/build_site.py check SITE [--no-docs]
         every link, image, script and stylesheet between the pages of SITE resolves to a file
         of SITE, every #anchor to an id of its page (no network: links to other sites are
         not followed), and no page or stylesheet loads anything from another site (no
         fonts, scripts, images or frames from elsewhere: the site makes no third-party
         requests).
-    python3 tools/build_site.py merge WEB SITE
+    python3 tools/build/build_site.py merge WEB SITE
         WEB (a `build` output) copied into SITE, the package repository tree
-        tools/package_repo.py built and signed: no file of WEB may exist in SITE or have a
-        package repository path (deb/, rpm/, packages/, ser2netweb.sources,
+        tools/release/package_repo.py built and signed: no file of WEB may exist in SITE or
+        have a package repository path (deb/, rpm/, packages/, ser2netweb.sources,
         ser2netweb.repo, the keyring), and every file of SITE is the same afterwards
         (SHA-256 before and after). Then `check` on the whole tree.
-    python3 tools/build_site.py changed SITE
+    python3 tools/build/build_site.py changed SITE
         the pages of SITE's sitemaps whose file differs from the one the published site serves
         (fetched; one that can't be fetched counts as changed), one address a line: run before
         a deployment, what it changes.
-    python3 tools/build_site.py indexnow URLS
+    python3 tools/build/build_site.py indexnow URLS
         the addresses in the file URLS (`changed`'s output) sent to the IndexNow API
         (api.indexnow.org: Bing and the other engines that share it) with website/site.json's
         key, which the site serves at its root; exit status 1 unless it is accepted.
 
 .github/workflows/package-repo.yml publishes the merged tree: the landing page, /docs/ and,
 at the paths installed systems use, the APT and DNF / zypper repositories, with their
-instructions at /packages/ (tools/package_repo.py), and after the deployment sends the
+instructions at /packages/ (tools/release/package_repo.py), and after the deployment sends the
 pages it changed to IndexNow. ci.yml builds and checks the site on every pull request.
 MkDocs and Material for MkDocs are CI-only tools, pinned with their hashes in
 requirements-docs.txt; the landing page itself needs the standard library only.
@@ -71,7 +71,7 @@ GITHUB = f"https://github.com/{REPOSITORY}"
 SITE_URL = pr.SITE_URL + "/"
 BASE_PATH = urllib.parse.urlsplit(SITE_URL).path  # /ser2netweb/
 VERSION = re.compile(r"^v?(\d+\.\d+\.\d+)$")
-# the paths of the package repositories (tools/package_repo.py build and sign): systems
+# the paths of the package repositories (tools/release/package_repo.py build and sign): systems
 # that installed from them fetch these, so no page of the site may take one
 REPO_PATHS = ("deb/", "rpm/", "packages/", "ser2netweb.sources", "ser2netweb.repo",
               f"{pr.KEYRING}.asc", f"{pr.KEYRING}.gpg")
@@ -369,35 +369,47 @@ def verification(settings: dict) -> str:
     return "".join(f'<meta name="{name}" content="{esc(token)}">\n' for name, token in tags if token)
 
 
-def json_ld(t: dict, version: str, url: str) -> str:
+def json_ld(texts: dict, lang: str, version: str, url: str) -> str:
     """What the page is about, as schema.org data: the program (free, no ratings: there are
-    none to give), the site and its author. No FAQPage: Google ended FAQ rich results."""
-    author = {"@type": "Person", "@id": SITE_URL + "#author", "name": "Halis KILIÇ",
+    none to give), the page, the site and its author. One entity for the program, described
+    once, on the English page (its @id the English address); the Turkish page is about the
+    same @id. No FAQPage: Google ended FAQ rich results."""
+    t, en = texts[lang], texts["en"]
+    app_id, site_id, author_id = SITE_URL + "#software", SITE_URL + "#website", SITE_URL + "#author"
+    page = {"@type": "WebPage", "@id": url, "url": url, "name": t["title"],
+            "description": t["description"], "inLanguage": lang,
+            "isPartOf": {"@id": site_id}, "about": {"@id": app_id},
+            "primaryImageOfPage": SITE_URL + "assets/social.png"}
+    site = {"@type": "WebSite", "@id": site_id, "url": SITE_URL, "name": "ser2netweb",
+            "inLanguage": list(LANGUAGES), "publisher": {"@id": author_id}}
+    author = {"@type": "Person", "@id": author_id, "name": "Halis KILIÇ",
               "url": "https://github.com/haliskilic"}
-    software = {
-        "@type": "SoftwareApplication", "@id": SITE_URL + "#software",
-        "name": "ser2netweb", "url": url, "description": t["description"],
-        "applicationCategory": "UtilitiesApplication",
-        "applicationSubCategory": "Serial-to-network bridge",
-        "operatingSystem": t["operating_system"], "softwareVersion": version,
-        "softwareRequirements": t["software_requirements"],
-        "featureList": [f"{title}: {text}".replace("`", "") for title, text, _ in t["features"]],
-        "screenshot": {"@type": "ImageObject", "url": SITE_URL + "assets/" + screenshot_name(t["lang"]),
-                       "caption": t["screenshot_caption"]},
-        "image": SITE_URL + "assets/social.png",
-        "license": "https://www.gnu.org/licenses/agpl-3.0.html",
-        "isAccessibleForFree": True,
-        "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
-        "downloadUrl": f"{GITHUB}/releases/tag/v{version}",
-        "installUrl": url + "#install",
-        "releaseNotes": f"{GITHUB}/releases/tag/v{version}",
-        "sameAs": [GITHUB, "https://pypi.org/project/ser2netweb/"],
-        "inLanguage": t["lang"], "author": {"@id": author["@id"]},
-    }
-    site = {"@type": "WebSite", "@id": SITE_URL + "#website", "url": SITE_URL,
-            "name": "ser2netweb", "inLanguage": list(LANGUAGES),
-            "publisher": {"@id": author["@id"]}}
-    data = {"@context": "https://schema.org", "@graph": [software, site, author]}
+    graph: list[dict] = [page, site, author]
+    if lang == "en":
+        graph.insert(0, {
+            "@type": "SoftwareApplication", "@id": app_id,
+            "name": "ser2netweb", "url": SITE_URL, "description": en["description"],
+            "applicationCategory": "UtilitiesApplication",
+            "applicationSubCategory": "Serial-to-network bridge",
+            "operatingSystem": en["operating_system"], "softwareVersion": version,
+            "softwareRequirements": en["software_requirements"],
+            "featureList": [f"{title}: {text}".replace("`", "")
+                            for title, text, _ in en["features"]],
+            "screenshot": {"@type": "ImageObject",
+                           "url": SITE_URL + "assets/" + screenshot_name("en"),
+                           "caption": en["screenshot_caption"]},
+            "image": SITE_URL + "assets/social.png",
+            "license": "https://www.gnu.org/licenses/agpl-3.0.html",
+            "isAccessibleForFree": True,
+            "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+            "downloadUrl": f"{GITHUB}/releases/tag/v{version}",
+            "installUrl": SITE_URL + "#install",
+            "releaseNotes": f"{GITHUB}/releases/tag/v{version}",
+            "sameAs": [GITHUB, "https://pypi.org/project/ser2netweb/"],
+            # (the program's own languages: its web UI is in both)
+            "inLanguage": list(LANGUAGES), "author": {"@id": author_id},
+        })
+    data = {"@context": "https://schema.org", "@graph": graph}
     # (</ can't end the script element early: json.dumps escapes no "/", so do it here)
     return json.dumps(data, ensure_ascii=False, indent=1).replace("</", "<\\/")
 
@@ -433,7 +445,7 @@ def landing(lang: str, version: str, texts: dict, template: str,
         "locale": t["locale"], "locale_other": texts[other]["locale"],
         "social": SITE_URL + "assets/social.png", "up": up, "home": up or "./",
         "verification": verification(settings if settings is not None else site_settings()),
-        "json_ld": json_ld(t, version, url), "github": GITHUB,
+        "json_ld": json_ld(texts, lang, version, url), "github": GITHUB,
         "docs": up + ("docs/" if lang == "en" else "docs/tr/"),
         "other_href": "tr/" if lang == "en" else "../", "other_lang": other,
         "version": esc(version), "release_url": f"{GITHUB}/releases/tag/v{esc(version)}",
@@ -482,7 +494,8 @@ def llms_txt(texts: dict, version: str) -> str:
         "",
         f"Latest release: {version}. Install: `winget install haliskilic.ser2netweb` (Windows), "
         "the signed APT and DNF / zypper repositories (Debian, Ubuntu, Raspberry Pi OS, Fedora, "
-        "RHEL, openSUSE), `brew install haliskilic/tap/ser2netweb` (macOS), "
+        "RHEL, openSUSE), `brew trust haliskilic/tap` then "
+        "`brew install haliskilic/tap/ser2netweb` (Homebrew on macOS and Linux), "
         "`ghcr.io/haliskilic/ser2netweb` (Docker), `pipx install ser2netweb` (any OS with "
         "Python 3.10+), or the single-file executables of a release. The web UI listens on "
         "127.0.0.1:8080 until an address is chosen; the first screen sets the admin password, "
@@ -620,8 +633,43 @@ def screenshot_name(lang: str) -> str:
     return "dashboard.png" if lang == "en" else "dashboard-tr.png"
 
 
-def sitemap(pages: list[str]) -> tuple[str, str]:
-    urls = "".join(f"<url><loc>{esc(SITE_URL + p)}</loc></url>\n" for p in pages)
+# what the landing pages are made of: their <lastmod> is the last commit that changed one
+LANDING_SOURCES = ("website/page.html", "website/text.json", "website/site.json",
+                   "website/assets")
+
+
+def landing_date(version: str, root: str = ROOT) -> str | None:
+    """The date (YYYY-MM-DD) the landing pages last changed: the newest of the last commit
+    to their sources and the release they show (its tag v<version>, when the clone has it);
+    None without git or in a shallow clone (whose one commit would date every file)."""
+    git = shutil.which("git")
+    if not git:
+        return None
+
+    def run(*args: str) -> str:
+        return subprocess.run([git, *args], cwd=root, capture_output=True, text=True,
+                              check=True).stdout.strip()
+    try:
+        if run("rev-parse", "--is-shallow-repository") != "false":
+            return None
+        dates = [run("log", "-1", "--format=%cs", "--", *LANDING_SOURCES)]
+        tag = subprocess.run([git, "log", "-1", "--format=%cs", f"v{version}", "--"], cwd=root,
+                             capture_output=True, text=True)
+        if tag.returncode == 0:
+            dates.append(tag.stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    dates = [d for d in dates if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d)]
+    return max(dates) if dates else None
+
+
+def sitemap(pages: list[str], lastmod: dict[str, str] | None = None) -> tuple[str, str]:
+    """sitemap.xml (the index) and sitemap-pages.xml: PAGES, with the <lastmod> of those
+    LASTMOD dates."""
+    lastmod = lastmod or {}
+    urls = "".join(f"<url><loc>{esc(SITE_URL + p)}</loc>"
+                   + (f"<lastmod>{lastmod[p]}</lastmod>" if p in lastmod else "")
+                   + "</url>\n" for p in pages)
     pages_xml = ('<?xml version="1.0" encoding="UTF-8"?>\n'
                  '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
                  f"{urls}</urlset>\n")
@@ -669,7 +717,8 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
     write(os.path.join(out, "llms.txt"), llms_txt(texts, version))
     # (IndexNow: the key at the site's root, where the search engines check it)
     write(os.path.join(out, f"{settings['indexnow_key']}.txt"), settings["indexnow_key"])
-    index, pages = sitemap(["", "tr/", "packages/"])
+    date = landing_date(version)
+    index, pages = sitemap(["", "tr/", "packages/"], {"": date, "tr/": date} if date else None)
     write(os.path.join(out, "sitemap.xml"), index)
     write(os.path.join(out, "sitemap-pages.xml"), pages)
     if docs:

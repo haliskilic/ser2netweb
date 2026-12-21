@@ -9,10 +9,21 @@ description: "Using the ser2netweb web UI: add a mapping, start, stop, copy and 
 
 Working with the web UI: adding a mapping, starting, stopping, copying and editing it, the row's buttons, the console, the History panel, Settings and /metrics.
 
-- **Add mapping:** name, type (Serial↔Network / Serial↔Serial), serial port +
-  parameters, network mode (server/client/udp), protocol, bind/remote IP:port, access
-  rules.
-- **Start/Stop/Restart/Copy/Delete:** per row. Stop and Restart ask first while clients
+- **Add mapping:** the form starts with the essentials — name, type (Serial↔Network /
+  Serial↔Serial), **Enabled**, the serial port and its parameters, and the network side:
+  mode (server/client/udp), protocol, bind/remote IP:port. Everything else is in folded
+  sections — **Serial line**, **Clients and access** (the access rules), **Connecting
+  out**, **UDP**, **TLS**, **Connections**, **Data handling**, **Alarms**, **Trace and
+  console**, **MQTT publishing**, **Modbus register polling → MQTT** and, for admins,
+  **Bootloader** — each with a line saying what is in it and a badge such as *2 changed*:
+  how many of its settings differ from a new mapping's. A section that doesn't apply (UDP
+  for a TCP server, Modbus polling for a raw mapping) is not shown, and a field the browser
+  finds invalid opens its section. On a screen 1100 px or wider an index beside the form
+  leads to each section, with the same counts; from 721 px on, the buttons (**Create
+  mapping** / **Apply**, the one that also saves as default, **Cancel**) stay at the
+  bottom of the window.
+- **Start/Stop/Restart/Copy/Delete:** per row (Start or Stop on the row, the others in its
+  **More** menu). Stop and Restart ask first while clients
   are connected (they are disconnected; a stopped mapping stays stopped); Delete removes
   the mapping's log and trace files too, once the delete is saved as default (every change
   of a mapping is live until then: [Live and default settings](live-settings.md)).
@@ -24,18 +35,23 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   A save, Start or Restart whose mapping doesn't start says why in one notice (with what
   to do when another program listens on its port, and, while a listener is retried, that
   it starts as soon as it can listen there).
-- **Edit:** an edit form opened before the mapping changed (another user or tab, a start or
-  stop, the REST API) is not saved: it comes back with your values and a note, and saving
-  it again replaces the changes. A form whose mapping was deleted meanwhile comes back as a
-  new mapping. **Apply** changes the mapping live; **Apply and save as default** also makes
-  it the default the next start runs; when the mapping has a live change, the form shows
-  its differences from the default and **Back to default**.
-- **The row's buttons** (3.8.0): **Console** and **History** for every role; **Start** /
-  **Stop** / **Restart**, **Edit**, **Copy** and **Delete** for operators and admins. The
-  mapping's log and its trace files are tabs of **History** (they were the row's **Log** and
-  **Trace** buttons before 3.8.0, and **Console** was **Monitor**). A mapping with a
-  bootloader also shows operators and admins its type, its status and a **Bootloader**
-  button: see [Bootloader environment](bootloader.md).
+- **Edit** (the row's **More** menu): an edit form opened before the mapping changed
+  (another user or tab, a start or stop, the REST API) is not saved: it comes back with
+  your values and a note, and saving it again replaces the changes. A form whose mapping
+  was deleted meanwhile comes back as a new mapping. **Apply** changes the mapping live;
+  **Apply and save as default** also makes it the default the next start runs; when the
+  mapping has a live change, the form shows its differences from the default and **Back to
+  default**.
+- **The row's buttons** (3.10.0): **Console** and **History** for every role; for
+  operators and admins also **Start** or **Stop**, and **More**, a menu with **Restart**,
+  **Bootloader** (a mapping with a bootloader), **Edit**, **Copy**, **Save as default** and
+  **Back to default** (a mapping with a live change) and, apart, **Delete**. From the
+  keyboard, Enter, Space or ↓ opens the menu, ↑ ↓ Home End move in it and Escape closes it.
+  Up to 3.9 the menu's items were buttons of the row. The mapping's log and its trace
+  files are tabs of **History** (they were the row's **Log** and **Trace** buttons before
+  3.8.0, and **Console** was **Monitor**). A mapping with a bootloader also shows operators
+  and admins its type and its status under its name: see
+  [Bootloader environment](bootloader.md).
 - **Console:** live serial terminal in the browser (xterm.js); operators type to the
   device on network mappings that aren't read-only (a Modbus gateway's console only
   watches its bus, and opens in the hex view); their console's **Send BREAK** puts the
@@ -87,7 +103,7 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   that switches the UI between HTTP and HTTPS answers with the page itself, which names the
   address to continue at. The two-factor sign-in page works the same way.
 - **/metrics:** Prometheus-format metrics (a web UI session; with the REST API token:
-  `/api/v1/metrics`, see REST API): per mapping whether it is enabled
+  `/api/v1/metrics`, see [REST API](rest-api.md)): per mapping whether it is enabled
   (`ser2net_mapping_enabled`: 0 for a mapping stopped on purpose, so it is not mistaken for
   one that failed), whether it runs, its state (`ser2net_mapping_state`, one series per
   state, 1 for the current one), its clients, bytes in / out / dropped, reconnects (of
@@ -136,7 +152,7 @@ is counted there as well).
   `ATTRS{idVendor}=="2341", ENV{ID_MM_DEVICE_IGNORE}="1"`, then
   `sudo udevadm control --reload && sudo udevadm trigger`.
 - **Permission denied:** the dashboard names the group the device belongs to and what is
-  missing (see Requirements); **busy:** the mapping of this ser2netweb that has the port open,
+  missing (see [Requirements](install.md#requirements)); **busy:** the mapping of this ser2netweb that has the port open,
   or the kind of lock another program holds.
 
 More — a table from what the dashboard shows to the cause, groups, udev rules, stable

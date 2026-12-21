@@ -13,7 +13,7 @@ Gerekenlerden çalıştığının denetimine kadar eksiksiz kurulumlar; her biri
 - [USB seri cihazı ağda paylaşma](share-serial-port.md): bir Windows ya da Linux
   bilgisayarın USB-seri adaptörüne bağlı cihaz, diğer bilgisayarlar için bir TCP portu olur.
 - [Sanal COM portları için RFC 2217 sunucusu](rfc2217-virtual-com.md): uzak bir program yerel
-  bir COM portu ya da tty açar; baud hızı, parity, RTS ve DTR cihaza ulaşır.
+  bir COM portu ya da tty açar; baud hızı, parite, RTS ve DTR cihaza ulaşır.
 - [MQTT ile Modbus RTU↔TCP ağ geçidi](modbus-gateway-mqtt.md): tek RTU hattında birden çok
   Modbus/TCP master; sorgulanan register'lar MQTT'ye ya da Sparkplug B edge düğümü olarak
   yayımlanır.

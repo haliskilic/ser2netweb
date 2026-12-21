@@ -11,7 +11,7 @@
 # SHA-256, keeps the binary before as /usr/local/bin/ser2netweb.previous, restarts
 # ser2netweb (and the helper unit when it runs), and puts the binary before back when the
 # new version does not report within two minutes that it runs as before
-# (ser2netweb/updates/install/linux.py; docs/GUIDE.md: "Updates").
+# (ser2netweb/updates/install/linux.py; docs/user-guide/updates.md).
 #   journalctl -u ser2netweb-update      what it did and why, step by step
 # A proxy for its requests to GitHub: sudo systemctl edit ser2netweb-update, and add
 #   [Service]

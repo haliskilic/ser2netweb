@@ -32,7 +32,7 @@ düzenlemeye gerek yok.
 - Bir sunucuya bağlı 10+ USB-serial cihazı ağdaki uygulamalara açmak
 - SCADA / Modbus-RTU cihazlarını uzak istemcilere ulaştırmak (raw veya RFC2217)
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
-- Uzak baud/parity değişimi gereken cihazlar için RFC2217
+- Uzak baud/parite değişimi gereken cihazlar için RFC2217
 - İki seri portu birbirine köprüleme (serial↔serial)
 - Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
   geliştiricilerin bilgisayarlarına açmak
@@ -51,7 +51,7 @@ düzenlemeye gerek yok.
 
 ## Buradan başlayın
 
-ser2netweb'de yeni misiniz? Şunları sırayla okuyun:
+ser2netweb'i ilk kez mi kullanıyorsunuz? Şunları sırayla okuyun:
 
 1. [Kurulum & Çalıştırma](install.md): sisteminize uyan yolu seçin, kurun ve başlatın.
 2. [Kullanım](usage.md): bir eşleme ekleyin, başlatın, panoda ve konsolda izleyin.
@@ -111,7 +111,7 @@ Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md
 
 ## Ekran Görüntüleri
 
-**Pano — eşlemeler, canlı durum, arama ve toplu işlemler, LAN cluster paneli:**
+**Pano — özet, canlı durumlarıyla eşlemeler, arama ve toplu işlemler, LAN cluster paneli:**
 
 ![Pano](../../screenshots/tr/02-dashboard.png)
 
@@ -119,11 +119,11 @@ Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md
 
 ![Cluster](../../screenshots/tr/06-cluster.png)
 
-**CAN hattı — canlı trace, hata sayaçları ve hat yükü; kimlikler, sinyaller, teşhis ve bit zamanlaması sekmelerde:**
+**CAN hattı — canlı trace, hata sayaçları ve hat yükü; kimlikler, sinyaller, teşhis ve bit zamanlaması Canlı, Kayıtlar, Gönderim ve Kurulum diye gruplanmış sekmelerde:**
 
 ![CAN hattı](../../screenshots/tr/can-02-trace.png)
 
-| Eşleme ekleme (tüm seri/ağ seçenekleri) | Tarayıcı-içi seri konsol, hex görünümü |
+| Eşleme ekleme (önce temel ayarlar, diğerleri katlanmış bölümlerde) | Tarayıcı-içi seri konsol, hex görünümü |
 |---|---|
 | ![Eşleme formu](../../screenshots/tr/03-add-mapping.png) | ![Konsol](../../screenshots/tr/05-console.png) |
 

@@ -8,7 +8,7 @@ description: "Bir seri portu ser2netweb ile RFC 2217 üzerinden sunun: pySerial,
 # Sanal COM portları için RFC 2217 sunucusu
 
 Amaç: başka bir bilgisayardaki program yerel bir COM portu, bir tty ya da pySerial'in
-`rfc2217://` adresini açar; belirlediği baud hızı, parity, RTS ve DTR uzaktaki seri cihaza
+`rfc2217://` adresini açar; belirlediği baud hızı, parite, RTS ve DTR uzaktaki seri cihaza
 ulaşır.
 
 ## Gerekenler
@@ -22,15 +22,17 @@ ulaşır.
 
 ## Adımlar
 
-1. **Eşlemeyi ekleyin:** **+ Eşleme ekle**, **Seri ↔ Ağ**, seri port ve ayarları
-   (başlangıç değerleridir: istemci onları değiştirir), ağ modu `server`, protokol
-   **`rfc2217`**, bir TCP portu, örneğin `4001`. **İzin verilen istemci IP’leri**'ni girin.
-2. **İstemcinin geride ne bırakacağını seçin** (eşleme seçenekleri):
+1. **Eşlemeyi ekleyin:** **Eşleme ekle**, **Seri ↔ Ağ**, seri port ve ayarları (başlangıç
+   değerleridir: istemci onları değiştirir), ağ modu `server`, protokol **`rfc2217`**, bir
+   TCP portu, örneğin `4001`. **İzin verilen istemci IP’leri**'ni girin (**İstemciler ve
+   erişim** bölümünde).
+2. **İstemcinin geride ne bırakacağını seçin** (formun **Veri işleme** ve **Bağlantılar**
+   bölümleri):
    - varsayılan olarak bir istemcinin yaptığı ayarlar, o ayrıldıktan sonra da port yeniden
      açılana kadar portta kalır;
    - **RFC 2217 istemcisi ayrılınca seri port ayarlarını geri yükle**
      (`options.rfc2217_restore_on_disconnect`) eşlemenin baud hızını, veri bitlerini,
-     parity'sini, stop bitlerini ve akış denetimini geri koyar; böylece sonraki istemci, web
+     paritesini, stop bitlerini ve akış denetimini geri koyar; böylece sonraki istemci, web
      konsolu, MQTT ve trace eşlemenin ayarlarını görür (RTS/DTR olduğu gibi kalır);
    - **Seri cihaz yokken istemcilerin bağlantısını kes**
      (`network.disconnect_without_device`, varsayılan olarak kapalı) sanal COM
@@ -41,13 +43,13 @@ ulaşır.
      ```python
      import serial
      ser = serial.serial_for_url("rfc2217://HOST:4001", baudrate=19200, timeout=1)
-     ser.write(b"hello")            # travels to the remote serial device
+     ser.write(b"hello")            # uzaktaki seri cihaza gider
      print(ser.read(16))
-     ser.baudrate = 115200          # applied on the remote port over RFC2217
+     ser.baudrate = 115200          # RFC 2217 ile uzaktaki portta uygulanır
      ```
    - Linux, `/dev/tty*` açan programlar için gerçek bir tty:
      ```bash
-     sudo ttynvt -n ttyNVT0 -S HOST:4001     # rfc2217 mapping on HOST:4001 -> /dev/ttyNVT0
+     sudo ttynvt -n ttyNVT0 -S HOST:4001     # HOST:4001'deki rfc2217 eşlemesi -> /dev/ttyNVT0
      ```
      Programı `/dev/ttyNVT0`'a yönlendirin ve kullanıcınıza ona bir seri porta verir gibi
      erişim verin.
@@ -56,7 +58,7 @@ ulaşır.
      ```bat
      com2tcp-rfc2217.bat \\.\CNCB0 HOST 4001
      ```
-     Program `COM10`'u açar; baud hızı, parity, RTS ve DTR cihaza ulaşır.
+     Program `COM10`'u açar; baud hızı, parite, RTS ve DTR cihaza ulaşır.
    - Ticari sürücüler: eşlemenin portunu gösterin; COM portunu onlar oluşturur ve
      yönlendirmeyi yapar ([liste](../../VIRTUAL-COM.md#3-windows--a-real-comx-for-legacy-apps),
      İngilizce).

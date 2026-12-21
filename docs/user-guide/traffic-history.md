@@ -280,7 +280,7 @@ first, each linked to its line.
 `ser2net_history_dropped_total{unit="bytes|frames|records"}`. The notifications
 *history_paused* (a line's history can't be written), *history_gap* (traffic it could not
 record) and *history_broken* (its hash chain) are off until ticked in *Settings →
-Notifications*.
+Notifications* (under *Traffic history and archive*).
 
 **Personal data:** the history holds user names, client addresses and, for operators and
 admins to see, the traffic as it was, passwords typed to a device included (nothing is

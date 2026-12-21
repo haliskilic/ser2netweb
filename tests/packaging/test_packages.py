@@ -8,9 +8,9 @@
     root with CAP_NET_ADMIN only, nothing else changed;
   * packaging/linux/nfpm.yaml installs exactly the executable, those units, the sysusers.d and
     tmpfiles.d entries (the account ser2netweb with its home /var/lib/ser2netweb, the folder
-    0700 and the account's), the licences and the user guide (its topic pages in user-guide/
-    and kilavuz/, with GUIDE.md and REHBER.md, the index pages that link to them) in
-    /usr/share/doc/ser2netweb and the examples of
+    0700 and the account's), the licences, the user guide and the use cases (laid out as in
+    docs/ so that their links work: GUIDE.md, user-guide/, use-cases/, tr/REHBER.md,
+    tr/kilavuz/, tr/use-cases/) in /usr/share/doc/ser2netweb and the examples of
     packaging/can/ in its examples/ (the helper's allow-list, systemd-networkd's settings of
     a CAN interface), takes its version
     from ser2netweb/__init__.py, and names no other package (no Provides, Conflicts,
@@ -59,10 +59,11 @@ WANT_FILES = {
     "/usr/lib/sysusers.d/ser2netweb.conf", "/usr/lib/tmpfiles.d/ser2netweb.conf",
     *(f"/usr/share/doc/ser2netweb/{n}" for n in (
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
-        "THIRD-PARTY-LICENSES.txt", "GUIDE.md", "REHBER.md"))}
-# the user guide's topic pages, offline: docs/user-guide/ and docs/tr/kilavuz/ next to GUIDE.md
-# and REHBER.md, whose links go to them
-GUIDE_FOLDERS = {"docs/user-guide": "user-guide", "docs/tr/kilavuz": "kilavuz"}
+        "THIRD-PARTY-LICENSES.txt", "GUIDE.md", "tr/REHBER.md"))}
+# the user guide's topic pages and the use cases, offline, in the folders docs/ has them in
+# (their relative links work): next to GUIDE.md and tr/REHBER.md, which link to them
+GUIDE_FOLDERS = {f"docs/{d}": d for d in ("user-guide", "use-cases", "tr/kilavuz",
+                                         "tr/use-cases")}
 WANT_FILES |= {f"/usr/share/doc/ser2netweb/{dst}/{name}"
                for src, dst in GUIDE_FOLDERS.items()
                for name in os.listdir(os.path.join(ROOT, *src.split("/")))

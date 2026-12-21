@@ -80,9 +80,9 @@ Windows 11 on ARM also runs the x64 exe (emulated).
 
 Every release also publishes `SHA256SUMS`, a CycloneDX SBOM per binary (`*.cdx.json`), the
 license texts, `ser2netweb-standalone.service`, the systemd unit for the Linux binaries,
-`ser2netweb-install.sh`, which installs a binary with it (see *Run as a service*), the
+`ser2netweb-install.sh`, which installs a binary with it (see [*Run as a service*](service.md)), the
 Linux binaries as `.deb` / `.rpm` packages (see *Linux packages*), the PyPI package's wheel
-and sdist, and `update-manifest.json`, which the update check reads (see *Updates*); the
+and sdist, and `update-manifest.json`, which the update check reads (see [*Updates*](updates.md)); the
 binaries, the packages and the manifest carry GitHub build provenance:
 `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. The Windows exe is **not
@@ -131,8 +131,8 @@ On first run:
    machine's IP address or `localhost`: reached through another host name (a reverse
    proxy, the Docker host's name) the setup page also asks for the one-time code in
    `data/setup-code.txt`, so that no other web page can claim a new install (DNS
-   rebinding). No browser at hand: `ser2netweb --set-password admin` (see Security).
-3. From the dashboard, **+ Add mapping**: pick a COM/tty and map it to an IP:port.
+   rebinding). No browser at hand: `ser2netweb --set-password admin` (see [Security](security.md)).
+3. From the dashboard, **Add mapping**: pick a COM/tty and map it to an IP:port.
 
 Change the bind IP later:
 ```bash
@@ -180,8 +180,8 @@ sudo systemctl enable --now ser2netweb             # installing it doesn't start
 It installs the binary as `/usr/bin/ser2netweb`, its unit as
 `/usr/lib/systemd/system/ser2netweb.service` (`ser2netweb-standalone.service` with that path:
 the same sandbox), the account `ser2netweb` and its data directory `/var/lib/ser2netweb`
-(0700), and the licence texts and this guide (its pages in `user-guide/`, the Turkish ones in
-`kilavuz/`, and `GUIDE.md` / `REHBER.md`, which link to them) in `/usr/share/doc/ser2netweb`. Installing it neither enables nor starts the service;
+(0700), and the licence texts, this guide and the use cases in `/usr/share/doc/ser2netweb`
+(laid out as in `docs/`: `user-guide/`, `use-cases/`, the Turkish ones in `tr/`). Installing it neither enables nor starts the service;
 `sudo systemctl enable --now ser2netweb` does, and the web UI then
 listens on `127.0.0.1:8080` (for the network: `sudo systemctl edit ser2netweb`, see *Run as
 a service*). It also installs `ser2netweb-helper.service`, the optional root helper that sets
@@ -196,7 +196,7 @@ and keeps `/var/lib/ser2netweb` and the account (delete them by hand). It is unr
 classic ser2net daemon's `ser2net` package: both can be installed.
 `gh attestation verify ser2netweb_X.Y.Z_amd64.deb -R haliskilic/ser2netweb` checks where it
 was built. The package doesn't move a 2.9.x install (`ser2net.service`, `/var/lib/ser2net`): `ser2netweb-install.sh`
-does (*Upgrading from 2.9.x* under *Run as a service*). A binary installed by
+does ([*Upgrading from 2.9.x*](service.md#upgrading-from-29x) under *Run as a service*). A binary installed by
 `ser2netweb-install.sh` has its unit in `/etc/systemd/system`, which hides the package's:
 switch with `sudo sh ser2netweb-install.sh --uninstall` (the data stays), then the package.
 
@@ -429,7 +429,7 @@ mappings):
   the same ports and devices (its unit is `ser2net.service`, ser2netweb's
   `ser2netweb.service`: both can stay installed);
 - give the service `CAP_NET_BIND_SERVICE` for ports below 1024, or move them up (the classic
-  daemon usually ran as root; *Ports below 1024* under Run as a service);
+  daemon usually ran as root; [*Ports below 1024*](service.md#ports-below-1024) under Run as a service);
 - check the TLS / client certificate rows and the ones that came in disabled.
 
 A mapping keeps its serial device open, so an open string goes out once when the port opens

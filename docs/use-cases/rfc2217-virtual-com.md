@@ -22,10 +22,11 @@ device.
 
 ## Steps
 
-1. **Add the mapping:** **+ Add mapping**, **Serial ↔ Network**, the serial port and its
+1. **Add the mapping:** **Add mapping**, **Serial ↔ Network**, the serial port and its
    parameters (the starting values: the client changes them), network mode `server`,
-   protocol **`rfc2217`**, a TCP port, for example `4001`. Set **Allowed client IPs**.
-2. **Choose what a client leaves behind** (mapping options):
+   protocol **`rfc2217`**, a TCP port, for example `4001`. Set **Allowed client IPs** (in
+   **Clients and access**).
+2. **Choose what a client leaves behind** (the form's **Data handling** and **Connections**):
    - by default the settings a client made stay on the port after it leaves, until the port
      is reopened;
    - **Restore the serial settings when the RFC 2217 client leaves**

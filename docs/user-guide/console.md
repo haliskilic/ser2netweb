@@ -25,9 +25,10 @@ setting: a restart, *Back to default* or a reload never takes a command back):
 | **Mine** | only that account, from any browser (and its personal access tokens) | that account |
 
 Deleting an account deletes its own list; deleting a mapping (saved as default) deletes
-its list; the dashboard's **Copy** of a mapping copies its list to the copy (the shared and
-personal lists stay as they are) — unless the library would then be over its 5 MB, when the
-mapping is copied without its commands and a warning says so.
+its list; the dashboard's **Copy** of a mapping (its row's **More** menu) copies its list
+to the copy (the shared and personal lists stay as they are) — unless the library would
+then be over its 5 MB, when the mapping is copied without its commands and a warning says
+so.
 
 **A command** sends text (with a line ending: CR, LF, CR LF or none), hex bytes or a key —
 Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK) —

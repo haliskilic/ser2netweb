@@ -209,7 +209,7 @@ RFC 7396 JSON merge patch. Bir nesne kayıtlı olanla birleşir (`{"network":{"p
 adresini ve izin listesini korur), bir liste ya da değer eskisinin yerine geçer, `null` ise
 alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Sonuç her düzenleme
 gibi denetlenir; reddedilen bir patch hiçbir şeyi değiştirmez (HTTP 400). Bir değişiklik
-varsayılan olarak kaydedilene kadar canlıdır (aşağıda); varsayılan olarak kaydetme önceki
+varsayılan olarak kaydedilene kadar canlıdır (yukarıda); varsayılan olarak kaydetme önceki
 yapılandırmayı `backups/` içinde tutar.
 **Trace dosyaları:** `GET /mappings/{id}/traces` bir eşlemenin trace dosyalarını listeler
 (`name`, bayt olarak `size`, son yazılma zamanı Unix zamanı olarak `time`; ayrıca `tracing`,
@@ -319,7 +319,7 @@ gibi çalışır (`config.json`'da `api_token_hash` / `api_token_role`); adlı t
 İki rol daha (3.5.0), başka bir düğümün *Filo güncellemeleri* sayfası için **kapsamdır**:
 **Filo: izleme** yalnızca `GET /api/v1/info`, `/status`, `/health` ve `/updates`'e,
 **Filo: izleme ve güncelleme** ayrıca `POST /api/v1/updates`, `/updates/install` ve
-`/updates/approve`'a ulaşır (*Güncellemeler* altında *Filo güncellemeleri*); diğer her yol
+`/updates/approve`'a ulaşır ([*Filo güncellemeleri*](fleet-updates.md#filo-güncellemeleri), *Otomatik ve filo güncellemeleri* sayfasında); diğer her yol
 onları reddeder. `scoped_api_tokens`'ta tutulurlar; 3.5.0 öncesi bir sürüm bu anahtarı atar:
 orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (History: read)
 yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;

@@ -24,17 +24,18 @@ same gateway polls chosen registers and publishes them to an MQTT broker.
 
 ## Steps
 
-1. **Add the gateway:** **+ Add mapping**, **Serial ↔ Network**, the serial port and the
+1. **Add the gateway:** **Add mapping**, **Serial ↔ Network**, the serial port and the
    line's parameters, network mode `server`, protocol **`modbus`**, a TCP port. Modbus/TCP's
    usual port 502 is below 1024: on Linux it needs the `CAP_NET_BIND_SERVICE` capability
    ([Ports below 1024](../user-guide/service.md#ports-below-1024)), or use a port such as `1502`.
-2. **Options:** the **Response timeout** (1 s by default, 0.01–60 s; it starts once the
+2. **Data handling:** the **Response timeout** (1 s by default, 0.01–60 s; it starts once the
    request has gone out on the line). Optional **Unit map**: `255=1, 0=1` sends a master's
    requests for unit 255 and unit 0 to RTU unit 1.
-3. **Masters:** **Allowed client IPs**, **Max connections**; **Read-only** answers every
-   request that is not a read with exception `0x01`, without putting it on the bus.
-4. **Poll points** (edge mode): the points JSON of the form, or **Edit the points as
-   fields**. For example:
+3. **Masters** (**Clients and access**): **Allowed client IPs**, **Max connections**;
+   **Read-only** answers every request that is not a read with exception `0x01`, without
+   putting it on the bus.
+4. **Poll points** (edge mode, **Modbus register polling → MQTT**): the points JSON of the
+   form, or **Edit the points as fields**. For example:
    ```json
    [
      {"name": "temperature", "unit": 1, "fn": 4, "address": 0, "dtype": "float32", "word_order": "CDAB"},

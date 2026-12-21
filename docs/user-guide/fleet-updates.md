@@ -138,7 +138,7 @@ server, another node); only *when* the mode *Automatic* installs one differs. Se
   nodes know* below).
 
 The gate does not hold up an admin: **Install** installs the release at once, and a rollout
-from the cluster panel (*Updating the cluster* above) is not asked either. An **approval**
+from the cluster panel ([*Updating the cluster*](updates.md#updating-the-cluster)) is not asked either. An **approval**
 of a minor or major release (*Approvals* above) does not open it: an approved release
 waits for the gate as well, then for the window. In the modes *Notify* and *Download*
 nothing is installed by itself; the gate is shown for information.
@@ -206,7 +206,7 @@ separate program.
   its maintenance window (the mode *Automatic*: *Approvals* above);
 - **Install** installs it on each one now — the release each node offers, or the one chosen
   under *Release* on the nodes that offer it — this node last (it restarts);
-- **Roll out** is the cluster panel's rollout (*Updating the cluster* above) over the nodes
+- **Roll out** is the cluster panel's rollout ([*Updating the cluster*](updates.md#updating-the-cluster)) over the nodes
   ticked, remote nodes too: one node first, then *nodes at a time*, stopping at the first
   failure; *Also when something runs on a node…* as there.
 

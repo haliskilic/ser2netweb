@@ -8,13 +8,14 @@ description: "Bir eşleme kendi trafiğinde bir metni, düzenli ifadeyi ya da he
 # Trafik içeriği uyarıları
 
 Bir eşleme kendi trafiğinde bir metni, bir düzenli ifadeyi ya da hex baytları izleyebilir:
-eşleme formundaki **İçerik uyarıları** (en fazla 20 kural; REST API'de
-`options.content_rules`). Bir eşleşme eşlemenin log'una (ve `all.log`'a) yazılır ve o olay
-Ayarlar → *Bildirimler*'de işaretliyse kısa bir alıntıyla **Trafik içeriği eşleşti**
-(`content_match`) bildirimi olarak gönderilir. 3.6.1'den beri her eşleşme, hattın trafik
-geçmişinde de eşleştiği trafiğin zamanında bir `content-match` olayıdır (kural ve yön,
-alıntısız: 10 saniyede kural başına en fazla 10; bkz. [Seri ve ağ hatlarının trafik
-geçmişi](line-history.md), hat olayları). CAN hatlarının kendi alarmları vardır ([CAN hatları](can.md)).
+eşleme formunun **Alarmlar** bölümündeki **İçerik uyarıları** (en fazla 20 kural; REST
+API'de `options.content_rules`). Bir eşleşme eşlemenin log'una (ve `all.log`'a) yazılır ve
+o olay Ayarlar → *Bildirimler*'de (*Seri hatlar* altında) işaretliyse kısa bir alıntıyla
+**Trafik içeriği eşleşti** (`content_match`) bildirimi olarak gönderilir. 3.6.1'den beri her
+eşleşme, hattın trafik geçmişinde de eşleştiği trafiğin zamanında bir `content-match`
+olayıdır (kural ve yön, alıntısız: 10 saniyede kural başına en fazla 10; bkz. [Seri ve ağ
+hatlarının trafik geçmişi](line-history.md), hat olayları). CAN hatlarının kendi alarmları
+vardır ([CAN hatları](can.md)).
 
 - **Bir kural:** bir ad (boşsa bildirim onu deseniyle adlandırır), eşleşme türü — **Metin**
   (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa

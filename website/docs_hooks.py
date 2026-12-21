@@ -83,6 +83,8 @@ GUIDES = (
     ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable"),
 )
 TRANSLATED = ("user-guide/index.md", "use-cases/index.md")
+# the <meta name="description"> of a page without its own: its entry above
+DESCRIPTIONS = {name: f"{title} (ser2netweb): {text}." for name, title, text in GUIDES}
 
 EN_START = """\
 ---
@@ -117,7 +119,7 @@ Seri portlar ve CAN hatları ağda, bir web sayfasından yönetilir.
 [Proje sayfası]({home}tr/) · [Sürümler]({repo}/releases) · [Kaynak kod]({repo}) ·
 [English](../index.md)
 
-Yeni misiniz? Rehberin [okuma sırasıyla](kilavuz/index.md#buradan-başlayın) başlayın.
+İlk kez mi kullanıyorsunuz? Rehberin [okuma sırasıyla](kilavuz/index.md#buradan-başlayın) başlayın.
 
 - **[Rehber](kilavuz/index.md)**: her konu bir sayfada: özellikler, her platformda kurulum, web
   arayüzü, REST API, cluster, güvenlik, güncellemeler, geçmiş (Türkçe)
@@ -222,9 +224,10 @@ def git_dates(root: str = ROOT) -> dict[str, str] | None:
                                  capture_output=True, text=True, check=True).stdout.strip()
         if shallow != "false":
             return None
-        log = subprocess.run([git, "log", "--format=%x00%cs", "--name-only", "--", "docs",
-                              "website/docs_hooks.py"], cwd=root, capture_output=True,
-                             text=True, check=True).stdout
+        # (--no-renames: no file contents to compare in the website job's blob:none clone)
+        log = subprocess.run([git, "log", "--no-renames", "--format=%x00%cs", "--name-only",
+                              "--", "docs", "website/docs_hooks.py"], cwd=root,
+                             capture_output=True, text=True, check=True).stdout
     except (OSError, subprocess.CalledProcessError):
         return None
     dates: dict[str, str] = {}
@@ -329,6 +332,10 @@ def on_page_markdown(markdown: str, page, config, files) -> str:
     src = page.file.src_uri
     if src in STUBS:
         page.meta["search"] = {"exclude": True}
+    if not page.meta.get("description") and src in DESCRIPTIONS:
+        # a topic guide without front matter (GitHub would show it as a table): its line of
+        # the start page, not the site's one description for every such page
+        page.meta["description"] = DESCRIPTIONS[src]
     head = "".join(f"{k}: {json.dumps(page.meta[k], ensure_ascii=False)}\n"
                    for k in ("title", "description") if page.meta.get(k))
     _state.setdefault("markdown", {})[src] = (f"---\n{head}---\n\n" if head else "") + text

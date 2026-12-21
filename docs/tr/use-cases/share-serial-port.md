@@ -15,7 +15,7 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
 - Adaptörün takılı olduğu bir bilgisayar: Windows 10/11 ya da Windows Server 2016 veya
   daha yenisi (x64), veya Linux — bu sayfa Debian, Ubuntu ya da 64-bit Raspberry Pi OS'u
   kullanır; diğer sistemler [Kurulum & Çalıştırma](../kilavuz/install.md) sayfasında.
-- Cihazın seri ayarları: baud hızı, veri bitleri, parity, stop bitleri, akış denetimi.
+- Cihazın seri ayarları: baud hızı, veri bitleri, parite, stop bitleri, akış denetimi.
 - Linux: ser2netweb'in çalıştığı hesap seri cihazların grubunda olmalı (Debian, Ubuntu,
   Raspberry Pi OS, Fedora, RHEL ve openSUSE'de `dialout`; Arch, Manjaro ve EndeavourOS'ta
   `uucp`). Paketteki servis `ser2netweb` kullanıcısıyla, `dialout` grubuyla çalışır. Windows'ta COM portları
@@ -30,6 +30,10 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
      winget install haliskilic.ser2netweb
      ser2netweb --install-service
      ```
+     Servis kendi kopyasını `C:\Program Files\ser2netweb\` içinde çalıştırır; `winget upgrade`
+     o kopyaya ulaşmaz: her yükseltmeden sonra `ser2netweb --install-service`'i yeniden
+     çalıştırın (servisi yerinde yükseltir;
+     [Windows](../../WINDOWS.md#winget-scoop-and-chocolatey), İngilizce).
    - Debian, Ubuntu, Raspberry Pi OS (64-bit), imzalı APT deposundan:
      ```bash
      sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
@@ -45,18 +49,19 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
      [Service]
      Environment=SER2NETWEB_BIND_IP=0.0.0.0 SER2NETWEB_PORT=8080
      ```
-2. **Web arayüzünü açın ve ilk ekranda admin parolasını belirleyin.** O makinede tarayıcı
+2. **Web arayüzünü açın ve ilk ekranda yönetici parolasını belirleyin.** O makinede tarayıcı
    yoksa: `sudo -u ser2netweb ser2netweb --set-password admin` (Linux paketi).
-3. **Eşlemeyi ekleyin:** panoda **+ Eşleme ekle**, tür **Seri ↔ Ağ**. **Cihaz** altında
-   adaptörü seçin — Linux'ta tercihen yeniden takılınca da değişmeyen
-   `/dev/serial/by-id/…` adını — ve seri ayarları girin. Ağ modu `server`, protokol `raw`,
-   bir dinleme IP'si (IPv4 için `0.0.0.0` ya da **Tüm arayüzler (IPv4 + IPv6)**) ve bir TCP
-   portu, örneğin `4001`. **Adı değişirse bu cihazı USB kimliğiyle bul** işaretlenirse
+3. **Eşlemeyi ekleyin:** panoda **Eşleme ekle**, tür **Seri ↔ Ağ**. **Cihaz** altında
+   adaptörü seçin — Linux'ta tercihen yeniden takılınca da değişmeyen `/dev/serial/by-id/…`
+   adını — ve seri ayarları girin. Ağ modu `server`, protokol `raw`, bir dinleme IP'si (IPv4
+   için `0.0.0.0` ya da **Tüm arayüzler (IPv4 + IPv6)**) ve bir TCP portu, örneğin `4001`.
+   **Adı değişirse bu cihazı USB kimliğiyle bul** (**Seri hat** bölümünde) işaretlenirse
    adaptör başka bir `ttyUSB` ya da COM numarasıyla gelse de doğru cihaz açılır.
-4. **Kimin bağlanacağını sınırlayın:** eşlemenin **İzin verilen istemci IP’leri** (IP ya da
-   CIDR), **En fazla bağlantı** ve istemciler cihazı yalnızca izleyecekse **Salt okunur**.
-   Şifreli bağlantı için eşlemeye bir TLS sertifikası ve anahtarı verin (eşleme başına TLS;
-   bir istemci CA dosyasıyla yalnızca sertifikalı istemcileri kabul eder).
+4. **Kimin bağlanacağını sınırlayın:** formun **İstemciler ve erişim** bölümünde eşlemenin
+   **İzin verilen istemci IP’leri** (IP ya da CIDR), **En fazla bağlantı** ve istemciler
+   cihazı yalnızca izleyecekse **Salt okunur**. Şifreli bağlantı için eşlemeye **TLS**
+   bölümünde bir TLS sertifikası ve anahtarı verin (eşleme başına TLS; bir istemci CA
+   dosyasıyla yalnızca sertifikalı istemcileri kabul eder).
 5. **Kalıcı yapın:** **Uygula ve varsayılan olarak kaydet**. Bir değişiklik varsayılan olarak
    kaydedilene kadar canlıdır; yeniden başlatma varsayılana döner.
 6. **Yalnızca Windows — güvenlik duvarını açın** (servis güvenlik duvarının sorusunu hiç
@@ -87,7 +92,7 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
   listesiyle güvenilir bir ağda tutun ya da eşlemenin TLS'ini kullanın (istemci de TLS
   konuşmalıdır).
 - **`raw` yalnızca veri taşır:** seri ayarlar eşlemenindir, sunucuda sabittir ve raw TCP'de
-  bant içi BREAK yoktur. Baud hızını, parity'yi ya da RTS/DTR'yi kendisi değiştiren bir
+  bant içi BREAK yoktur. Baud hızını, pariteyi ya da RTS/DTR'yi kendisi değiştiren bir
   istemci `rfc2217` protokolünü, telnet istemcisinin BREAK'i `telnet`'i ister.
 - **Kendi seri numarası olmayan özdeş adaptörler** (CH340, çoğu PL2303) tek bir by-id adını
   ve tek bir USB kimliğini paylaşır: bunları USB soketine göre bağlayın

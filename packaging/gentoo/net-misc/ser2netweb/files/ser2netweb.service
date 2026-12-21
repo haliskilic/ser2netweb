@@ -23,7 +23,7 @@ RestartSec=3
 # A stop may take up to 3 minutes (systemd's default 90 s would kill it sooner): a
 # bootloader job's saveenv answer (up to 30 s) and the power-on requests of two-step
 # webhook resets still unanswered (up to 120 s, at its very end) are waited for, so no
-# board is left powered off (docs/GUIDE.md: "Bootloader environment"). Usually seconds.
+# board is left powered off (docs/user-guide/bootloader.md). Usually seconds.
 TimeoutStopSec=180
 # about three per running mapping (port, listener, log) and one per client
 LimitNOFILE=65536

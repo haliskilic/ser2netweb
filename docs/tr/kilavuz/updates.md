@@ -17,7 +17,7 @@ ve `GET /api/v1/updates`'te, isteğe bağlı *Yeni ser2netweb sürümü* (`updat
 bildirimi olarak da her sürüm için bir kez. Bir admin tıklamadan ya da komut vermeden hiçbir
 şey kurulmaz; *Bildir* modunda o zamana kadar hiçbir şey indirilmez de (aşağıda: *Bir sürümü
 kurmak*); bir yama sürümünü kendiliğinden, bakım penceresinde kuran yalnızca *Otomatik*
-moddur (aşağıda: *Otomatik kurulumlar*). Daha yeni bir sürümün ilk açılışı isteğe bağlı
+moddur (bkz. [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)). Daha yeni bir sürümün ilk açılışı isteğe bağlı
 *ser2netweb güncellendi* (`update_installed`) bildirimini gönderir.
 
 **Ne zaman, ne.** Varsayılan mod *Bildir*, açılıştan 15 ila 45 dakika sonra, sonra her 24
@@ -65,8 +65,8 @@ GitHub'daki sürümle karşılaştır* işaretliyken (varsayılan) GitHub'daki a
 manifestosuyla karşılaştırılır: farklıysa reddedilir, GitHub'a ulaşılamazsa *doğrulanamadı*
 olarak kalır (bir admin karar verir). İnternet erişimi olmayan bir ağda işareti kaldırın:
 klasöre o zaman ayarlandığı gibi güvenilir ve GitHub'a hiçbir şey gönderilmez. *Bakım
-penceresi* (günler, başlangıç, süre), *Otomatik* modun bir sürümü kurduğu zamandır (aşağıda:
-*Otomatik kurulumlar*).
+penceresi* (günler, başlangıç, süre), *Otomatik* modun bir sürümü kurduğu zamandır (bkz.
+[*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)).
 
 **Başka bir küme düğümünden.** Bir LAN cluster'da (Ayarlar → *LAN cluster*, her düğümde aynı
 anahtar), *Mod*'u *İndir* olan ve GitHub'a, bir klasöre ya da bir web sunucusuna ulaşan bir
@@ -151,7 +151,7 @@ admin yeniden deneyebilir, sonraki sürüm ise her sürüm gibi ele alınır.
 indirilir. *İndir*: kurulum onu kurabiliyorsa sürümü bulunur bulunmaz indirir ve doğrular;
 böylece sonradan kurmak bir an sürer ve ağ gerektirmez. *Otomatik*: *İndir* gibi, ayrıca bu
 düğümün kendisinin doğruladığı bir yama sürümünü bakım penceresinde kendiliğinden kurar; ara
-ya da büyük bir sürüm bir adminin onayını bekler (aşağıda: *Otomatik kurulumlar*). *Kapalı*:
+ya da büyük bir sürüm bir adminin onayını bekler (bkz. [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)). *Kapalı*:
 hiçbir şey.
 
 **REST.** `GET /api/v1/updates` yanıtında `install` vardır: `available` (ve neden olmadığı:
@@ -165,7 +165,7 @@ durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da). Admin toke
 sürüyor, ya da `busy` neyi yarıda keseceğini listeler), `not_found` (önerilen sürüm bu
 değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API
 sürümü 1.6.0'dır, özellikleri `update-install` ve `update-auto` (`install.auto` ve
-`POST /api/v1/updates/approve`: aşağıda *Otomatik kurulumlar*).
+`POST /api/v1/updates/approve`: [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)).
 
 **Komut satırı.** `ser2netweb --update` aynı kurallarla kontrol eder, indirir, doğrular ve
 kurar; mod *Kapalı* iken ve ser2netweb çalışırken de. Kurmadan önce sorar (`--yes`: sormadan);
@@ -260,7 +260,7 @@ kontrolünün ne bulduğunu listeler (3.3.0'dan önceki düğümler: bir tire); 
 kaynaklarından kendisi kontrol eder (aralarında başka bir düğüm olabilir: yukarıda *Başka bir
 küme düğümünden*). Bir admin bir sürümü düğümlerin birinden birkaç düğüme kurdurabilir:
 aşağıda *Kümeyi güncellemek*; birkaç düğüm her sürümü önce alabilir, diğerleri onu ancak
-orada iyi çalışınca kendiliğinden kurar: aşağıda *Güncelleme halkaları*.
+orada iyi çalışınca kendiliğinden kurar: bkz. [*Güncelleme halkaları*](fleet-updates.md#güncelleme-halkaları).
 
 ## Kümeyi güncellemek
 

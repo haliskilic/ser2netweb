@@ -7,10 +7,12 @@
 **ser2netweb seri portları ve CAN hatlarını ağa açar, hepsini bir web sayfasından yönetirsiniz:**
 Windows, Linux ve macOS için özgür ve açık kaynak bir köprü; RS-232 / RS-485 ya da USB-serial bir cihaza
 (PLC, sayaç, ölçüm cihazı, modem, konsol portu) ya da bir USB-CAN adaptörüne başka bir bilgisayardan erişmesi gereken herkes için.
+Klasik ser2net değildir: Corey Minyard'ın [ser2net](https://github.com/cminyard/ser2net)'iyle ilgisi olmayan bağımsız bir projedir ([ayrıntı](#lisans)).
 
 Neden: bir seri cihaz tek bir kabloyla tek bir PC'ye bağlıdır. ser2netweb her porta ağdaki herhangi bir
 programın açabileceği bir ağ adresi verir (raw TCP, telnet, RFC 2217, UDP ya da Modbus RTU↔TCP ağ geçidi),
-cihaz söküp takılınca portu yeniden açar ve dosyayla değil, tarayıcıdan ayarlanan bir servis olarak çalışır.
+cihaz çıkarılıp yeniden takılınca portu yeniden açar ve yapılandırma dosyasıyla değil, tarayıcıdan ayarlanan bir
+servis olarak çalışır.
 
 - **Seri ↔ ağ:** TCP sunucu ya da istemci, UDP, seri↔seri; raw, telnet, RFC 2217; TLS; RS-485.
 - **Modbus ve MQTT:** tek RTU hattında birden çok Modbus/TCP master; noktalar ve satırlar MQTT / Sparkplug B'ye.
@@ -19,7 +21,7 @@ cihaz söküp takılınca portu yeniden açar ve dosyayla değil, tarayıcıdan 
 - **Trafik geçmişi:** her hattın oturumları ve baytları; aranabilir, dışa aktarılabilir (pcapng, CSV), oynatılabilir.
 - **Güvenli varsayılanlar:** siz seçene kadar 127.0.0.1; roller, iki adımlı giriş, LDAP / AD, OIDC, TLS.
 - **Otomasyon:** OpenAPI'li REST API, Prometheus metrikleri, Syslog, webhook ve e-posta bildirimleri.
-- **Çok düğüm:** tek tabloda LAN cluster, doğrulanmış tek tık güncellemeler, filo güncellemeleri.
+- **Çok düğüm:** tek tabloda LAN cluster, tek tıkla kurulan doğrulanmış güncellemeler, filo güncellemeleri.
 
 ![Pano: seri portu, ağ adresi, durumu, istemcileri ve trafiğiyle eşlemeler](docs/screenshots/tr/02-dashboard.png)
 
@@ -33,17 +35,19 @@ cihaz söküp takılınca portu yeniden açar ve dosyayla değil, tarayıcıdan 
 | Docker (amd64, arm64, arm/v7) | `docker compose up -d` (önce [docker-compose.yml](docker-compose.yml)'de `devices:` ve `ports:` ayarlayın) |
 | Python 3.10+ olan her işletim sistemi | `pipx install ser2netweb` |
 
-Debian, Ubuntu, Raspberry Pi OS (APT); Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE: [docs/PACKAGES.md](docs/PACKAGES.md)):
+Debian, Ubuntu, 64 bit Raspberry Pi OS (APT):
 ```bash
 sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
 sudo curl -fsSLo /etc/apt/sources.list.d/ser2netweb.sources https://haliskilic.github.io/ser2netweb/ser2netweb.sources
 sudo apt update && sudo apt install ser2netweb && sudo systemctl enable --now ser2netweb
-
+```
+Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE'nin zypper komutları: [docs/PACKAGES.md](docs/PACKAGES.md)):
+```bash
 sudo curl -fsSLo /etc/yum.repos.d/ser2netweb.repo https://haliskilic.github.io/ser2netweb/ser2netweb.repo
 sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 ```
-İmza anahtarı: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, AUR, Snap, standalone
-binary'ler: [bütün kurulum yolları](https://haliskilic.github.io/ser2netweb/tr/#install).
+İmza anahtarı: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, AUR, Snap, bağımsız
+çalıştırılabilir dosyalar: [bütün kurulum yolları](https://haliskilic.github.io/ser2netweb/tr/#install).
 
 ## 3 adımda ilk çalıştırma
 

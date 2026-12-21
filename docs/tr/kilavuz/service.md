@@ -9,7 +9,7 @@ description: "ser2netweb'i açılışta çalıştırın: Docker, systemd unit'le
 
 ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve bunların çevresindeki ayrıntılar.
 
-- **Docker:** resmi `Dockerfile` + `docker-compose.yml` (bkz. yukarısı ve
+- **Docker:** resmi `Dockerfile` + `docker-compose.yml` (bkz. [Kurulum & Çalıştırma → Docker](install.md#docker) ve
   [`docs/DOCKER.md`](../../DOCKER.md)) — `restart: unless-stopped`, `init: true` ve
   `stop_grace_period: 180s` (durdurma isteği ser2netweb'e ulaşır, ser2netweb bu süre içinde
   kapanır: genellikle saniyeler içinde, yalnızca bir önyükleyici işi kaydederken ya da
@@ -23,7 +23,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   için `dialout` grubunda) çalıştırır, hata durumunda 3 sn sonra yeniden başlatır ve sandbox
   içinde tutar (salt okunur sistem, kendine ait `/tmp`, sistem çağrısı filtresi). **root ile
   çalıştırmayın.** `systemctl reload ser2netweb` (ya da `ser2netweb@<ad>`) `config.json`'u
-  yeniden okur (bkz. Yapılandırma & durum dosyaları). 2.9.x'e kadar unit'lerin, kullanıcının
+  yeniden okur (bkz. [Yapılandırma & durum dosyaları](configuration.md)). 2.9.x'e kadar unit'lerin, kullanıcının
   ve klasörlerin adı `ser2net` idi (`ser2net.service`, `/opt/ser2net`, `/var/lib/ser2net`);
   klasik ser2net daemon'unun paketi de kendininkilere bu adları verir. Böyle bir kurulumu
   aşağıdaki *2.9.x'ten yükseltme* taşır. Arch, Manjaro ve EndeavourOS'ta seri grup `uucp`'dir
@@ -77,7 +77,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
     başlatır. Aşağıdakiler (`systemctl edit`, `sudo -u ser2netweb …`) onun için de geçerlidir.
   - Web arayüzü, aksi söylenmedikçe `127.0.0.1:8080`'de dinler. Ağdan erişmek için
     `sudo systemctl edit ser2netweb` çalıştırıp aşağıdaki satırları ekleyin (ağ adresinde TLS
-    kullanın, bkz. Güvenlik) ve `sudo systemctl restart ser2netweb` yapın:
+    kullanın, bkz. [Güvenlik](security.md)) ve `sudo systemctl restart ser2netweb` yapın:
     ```ini
     [Service]
     Environment=SER2NETWEB_BIND_IP=0.0.0.0 SER2NETWEB_PORT=8080

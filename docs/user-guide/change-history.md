@@ -150,7 +150,7 @@ restart runs):
   changes nothing), and audited with it (`mapping_restore`: "…, its bootloader too (…;
   saved)"). Its **secrets are never taken from the version**: the current ones stay, and
   those the version had set that are empty now are named (fill them in at mapping →
-  **Edit** → **Bootloader**); a webhook reset whose URLs are not set now comes back as
+  **More** → **Edit** → **Bootloader**); a webhook reset whose URLs are not set now comes back as
   *none*. The board settings and the default environment come back **each on its own**:
   board settings this release can't use (a newer release's) stay as they are; the
   default environment is checked as saving it on the form is — its values against its

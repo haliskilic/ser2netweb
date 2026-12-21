@@ -282,8 +282,10 @@ jobs:
       - name: The pages that differ from the published site (IndexNow)
         if: needs.build.outputs.deploy == 'true' && github.event_name != 'pull_request'
         continue-on-error: true
+        timeout-minutes: 5
         run: python3 tools/build/build_site.py changed site > indexnow-urls.txt
       - if: needs.build.outputs.deploy == 'true' && github.event_name != 'pull_request'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: indexnow

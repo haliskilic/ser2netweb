@@ -3,7 +3,7 @@
     "lang": "en",
     "locale": "en_US",
     "title": "Serial-to-network bridge with a web UI | ser2netweb",
-    "description": "Share RS-232/RS-485, USB-serial ports and CAN buses over TCP, telnet, RFC 2217 or Modbus TCP, managed from a web UI. Free and open source: Windows, Linux, macOS.",
+    "description": "Share RS-232/RS-485, USB-serial ports and CAN buses over TCP, telnet, RFC 2217 or Modbus TCP from a web UI. Free and open source: Windows, Linux, macOS.",
     "social_alt": "ser2netweb: serial ports on the network, managed from a web page, next to its dashboard",
     "skip": "Skip to the content",
     "nav_label": "Sections",
@@ -36,7 +36,7 @@
     "copy": "Copy",
     "copied": "Copied",
     "platforms": {
-      "windows": {"label": "Windows", "note": "Windows 10/11 or Windows Server 2016 and newer (x64). winget, Scoop and Chocolatey install the same single-file executable and keep it up to date; `ser2netweb --install-service` (elevated) runs it as a Windows service.", "doc_title": "Windows package managers"},
+      "windows": {"label": "Windows", "note": "Windows 10/11 or Windows Server 2016 and newer (x64). winget, Scoop and Chocolatey install the same single-file executable and keep it up to date. `ser2netweb --install-service` (elevated) runs it as a Windows service from its own copy in `C:\\Program Files\\ser2netweb\\`, which the package managers don't update: run it again after an upgrade.", "doc_title": "Windows package managers"},
       "debian": {"label": "Debian / Ubuntu", "note": "Debian 11+, Ubuntu 20.04+ and 64-bit Raspberry Pi OS (amd64, arm64), from the signed APT repository. Check that the signing key's fingerprint is", "doc_title": "Package repositories"},
       "fedora": {"label": "Fedora / RHEL / openSUSE", "note": "Fedora, RHEL / AlmaLinux / Rocky 8+ and openSUSE Leap 15.6+ (x86_64, aarch64), from the signed repository. Check that the signing key's fingerprint is", "doc_title": "Package repositories"},
       "macos": {"label": "macOS", "note": "macOS (Apple silicon, Intel) and Linux with Homebrew, from the tap haliskilic/tap. The service runs as you, with the web UI on 127.0.0.1:8080.", "doc_title": "Homebrew"},
@@ -152,7 +152,7 @@
     "lang": "tr",
     "locale": "tr_TR",
     "title": "Web arayüzlü seri port-ağ köprüsü | ser2netweb",
-    "description": "RS-232/RS-485, USB-serial portları ve CAN hatlarını TCP, telnet, RFC 2217 ya da Modbus TCP ile ağa açar; web arayüzünden yönetilir. Özgür ve açık kaynak: Windows, Linux, macOS.",
+    "description": "RS-232/485, USB-serial portları ve CAN hatlarını TCP, telnet, RFC 2217 ya da Modbus TCP ile ağa açan web arayüzlü özgür köprü: Windows, Linux, macOS.",
     "social_alt": "ser2netweb: seri portlar ağda, bir web sayfasından yönetilir; yanında panosu",
     "skip": "İçeriğe geç",
     "nav_label": "Bölümler",
@@ -167,7 +167,7 @@
     "theme_light": "Tema: açık (tıklayınca sistemdeki)",
     "theme_dark": "Tema: koyu (tıklayınca sistemdeki)",
     "headline": "Seri portlar ağda, bir web sayfasından yönetilir",
-    "lead": "ser2netweb, Windows, Linux ve macOS için özgür ve açık kaynak bir seri-ağ köprüsüdür. Her RS-232, RS-485 ya da USB-serial porta bir ağ adresi verir (raw TCP, telnet, RFC 2217, UDP ya da Modbus RTU↔TCP ağ geçidi) ve USB-CAN adaptörlerini ağ üzerinden CAN hattı olarak paylaştırır. Ayarlar bir yapılandırma dosyasında değil, tarayıcıda yapılır.",
+    "lead": "ser2netweb, Windows, Linux ve macOS için özgür ve açık kaynak bir seri-ağ köprüsüdür. Her RS-232, RS-485 ya da USB-serial porta bir ağ adresi verir (raw TCP, telnet, RFC 2217, UDP ya da Modbus RTU↔TCP ağ geçidi) ve USB-CAN adaptörlerini ağ üzerinden CAN hattı olarak paylaşır. Ayarlar bir yapılandırma dosyasında değil, tarayıcıda yapılır.",
     "who": "Bir PLC'ye, sayaca, ölçüm cihazına, modeme ya da konsol portuna başka bir bilgisayardan erişmesi gereken otomasyon ve test mühendisleri, laboratuvar ve gömülü sistem geliştiricileri ve sistem yöneticileri için.",
     "cta_install": "Kurulum",
     "cta_docs": "Belgeler",
@@ -177,7 +177,7 @@
     "path_label": "Bir eşleme: bir yanda seri port, öbür yanda ağ portu; veri iki yöne akar.",
     "path": [
       ["Seri cihaz", "COM3 · 19200 8N1", "RS-485'teki bir PLC, bir sayaç, bir modem, bir switch'in konsol portu"],
-      ["ser2netweb", "eşleme PLC-1", "Portu açar, cihaz söküp takılınca yeniden açar, trafiği kaydeder, web arayüzünde gösterir"],
+      ["ser2netweb", "PLC-1 eşlemesi", "Portu açar, cihaz çıkarılıp yeniden takılınca portu yeniden açar, trafiği kaydeder, web arayüzünde gösterir"],
       ["Ağdaki istemciler", "0.0.0.0:4011 · rfc2217", "SCADA, betikler, terminal programları, pySerial, Modbus/TCP master'ları"]
     ],
     "install_title": "60 saniyede başlayın",
@@ -185,13 +185,13 @@
     "copy": "Kopyala",
     "copied": "Kopyalandı",
     "platforms": {
-      "windows": {"label": "Windows", "note": "Windows 10/11 ya da Windows Server 2016 ve sonrası (x64). winget, Scoop ve Chocolatey aynı tek dosyalık çalıştırılabiliri kurar ve güncel tutar; `ser2netweb --install-service` (yönetici olarak) onu Windows servisi olarak çalıştırır.", "doc_title": "Windows paket yöneticileri"},
+      "windows": {"label": "Windows", "note": "Windows 10/11 ya da Windows Server 2016 ve sonrası (x64). winget, Scoop ve Chocolatey aynı tek dosyalık çalıştırılabiliri kurar ve güncel tutar. `ser2netweb --install-service` (yönetici olarak) onu `C:\\Program Files\\ser2netweb\\` içindeki kendi kopyasından Windows servisi olarak çalıştırır; paket yöneticileri bu kopyayı güncellemez: bir yükseltmeden sonra komutu yeniden çalıştırın.", "doc_title": "Windows paket yöneticileri"},
       "debian": {"label": "Debian / Ubuntu", "note": "Debian 11+, Ubuntu 20.04+ ve 64 bit Raspberry Pi OS (amd64, arm64), imzalı APT deposundan. İmza anahtarının parmak izinin şu olduğunu denetleyin:", "doc_title": "Paket depoları"},
       "fedora": {"label": "Fedora / RHEL / openSUSE", "note": "Fedora, RHEL / AlmaLinux / Rocky 8+ ve openSUSE Leap 15.6+ (x86_64, aarch64), imzalı depodan. İmza anahtarının parmak izinin şu olduğunu denetleyin:", "doc_title": "Paket depoları"},
       "macos": {"label": "macOS", "note": "Homebrew ile macOS (Apple silicon, Intel) ve Linux, haliskilic/tap tap'inden. Servis sizin hesabınızla çalışır, web arayüzü 127.0.0.1:8080'de.", "doc_title": "Homebrew"},
       "docker": {"label": "Docker", "note": "ghcr.io ve Docker Hub'da (haliskilic/ser2netweb) amd64, arm64 ve arm/v7 imajları. Önce kendi cihazınızın yolunu ve eşleme portlarını yazın.", "doc_title": "Docker"},
       "python": {"label": "Python (pipx)", "note": "Python 3.10 ya da daha yenisi olan her işletim sistemi ve işlemci. Servis için paketleri, çalıştırılabilirleri ya da Docker'ı kullanın.", "doc_title": "pipx / pip"},
-      "linux": {"label": "Diğer Linux", "note": "Linux x86_64 ve arm64 için tek dosyalık çalıştırılabilirler (glibc 2.28 ya da daha yenisi), Arch Linux için AUR paketi ve snap.", "doc_title": "Standalone binary"}
+      "linux": {"label": "Diğer Linux", "note": "Linux x86_64 ve arm64 için bağımsız çalıştırılabilir dosyalar (tek dosya; glibc 2.28 ya da daha yenisi), Arch Linux için AUR paketi ve snap.", "doc_title": "Bağımsız çalıştırılabilir dosya (standalone binary)"}
     },
     "blocks": {
       "winget": "winget",
@@ -200,11 +200,11 @@
       "exe": "Paket yöneticisi olmadan: ser2netweb-windows-x64.exe dosyasını indirin, servis için sonra",
       "fedora": "Fedora, RHEL, AlmaLinux, Rocky",
       "opensuse": "openSUSE",
-      "binary": "systemd servisi olarak standalone binary: binary'yi, ser2netweb-standalone.service, ser2netweb-install.sh ve SHA256SUMS dosyalarını bir klasöre indirin, sonra",
+      "binary": "systemd servisi olarak bağımsız çalıştırılabilir dosya: programı, ser2netweb-standalone.service, ser2netweb-install.sh ve SHA256SUMS dosyalarını bir klasöre indirin, sonra",
       "aur": "Arch Linux (AUR)",
       "snap": "Snap (yalnızca USB seri adaptörler)"
     },
-    "guide_prefix": "Belgeler:",
+    "guide_prefix": "Rehber:",
     "repo_page": "Güncelleme, kaldırma ve imza anahtarı",
     "binary_all": "Sürümün bütün dosyaları",
     "install_all": "Bütün kurulum yolları, neyi nereye kurdukları ve veriyi nerede tuttukları:",
@@ -220,23 +220,23 @@
     "screenshot_caption": "3. adımdan sonra pano: her eşleme seri portu, ağ adresi, durumu, istemcileri ve trafiğiyle.",
     "use_cases_title": "Kullanım örnekleri",
     "use_cases": [
-      ["share-usb-serial", "USB-serial bir cihazı ağda paylaşmak", "Bir bilgisayarın `COM3`'ündeki ya da `/dev/ttyUSB0`'ındaki cihaz, diğer bilgisayarlardaki programların açtığı bir TCP portu olur; Windows'ta ya da Linux'ta, cihaz söküp takılınca portu yeniden açan bir servis olarak.", "tr/use-cases/share-serial-port.md", "USB seri cihazı paylaşmak, adım adım"],
+      ["share-usb-serial", "USB-serial bir cihazı ağda paylaşmak", "Bir bilgisayarın `COM3`'ündeki ya da `/dev/ttyUSB0`'ındaki cihaz, diğer bilgisayarlardaki programların açtığı bir TCP portu olur; Windows'ta ya da Linux'ta, cihaz çıkarılıp yeniden takılınca portu yeniden açan bir servis olarak.", "tr/use-cases/share-serial-port.md", "USB seri cihazı paylaşmak, adım adım"],
       ["rfc2217-server", "Uzak COM portları için RFC 2217 sunucusu", "İstemciler baud hızını, pariteyi ve RTS/DTR'yi ağ üzerinden ayarlar. pySerial'ın `rfc2217://` adresi sürücü istemez; com0com + hub4com (Windows) ya da ttynvt (Linux) eski programlara yerel bir COM ya da tty portu verir.", "tr/use-cases/rfc2217-virtual-com.md", "Sanal COM portları için RFC 2217 sunucusu, adım adım"],
       ["modbus-gateway", "Modbus RTU'dan Modbus TCP'ye ağ geçidi ve MQTT", "Birden çok Modbus/TCP master tek bir RS-485 hattını paylaşır; Modbus noktaları ve seri satırlar bir MQTT broker'ına ya da Sparkplug B host'una gider.", "tr/use-cases/modbus-gateway-mqtt.md", "MQTT ile Modbus ağ geçidi, adım adım"],
       ["console-server", "Switch, router ve kartlar için konsol sunucusu", "Her konsol portu tarayıcıda bir terminalde: hex görünümü, kayıtlı komutlar ve XMODEM / YMODEM, her oturumun aranabilir geçmişi ve U-Boot ortam araçları (Önizleme).", "tr/use-cases/console-server.md", "Konsol sunucusu, adım adım"],
-      ["can-over-ethernet", "Ethernet üzerinden CAN hattı", "Laboratuvardaki bir USB-CAN adaptörü geliştirici PC'leriyle paylaşılır: canlı trace, kilitle gönderme, DBC sinyalleri, kayıtlar ve bir python-can istemcisi.", "tr/use-cases/can-over-ethernet.md", "Ethernet üzerinden CAN hattı, adım adım"],
+      ["can-over-ethernet", "Ethernet üzerinden CAN hattı", "Laboratuvardaki bir USB-CAN adaptörü geliştirici PC'leriyle paylaşılır: canlı trace, gönderme kilidi, DBC sinyalleri, kayıtlar ve bir python-can istemcisi.", "tr/use-cases/can-over-ethernet.md", "Ethernet üzerinden CAN hattı, adım adım"],
       ["from-ser2net", "Klasik ser2net'ten geçiş", "`ser2net.yaml` ya da `ser2net.conf` dosyasını önizlemeyle içe aktarın: her bağlantı web arayüzünden yönettiğiniz bir eşleme olur.", "tr/REHBER.md#klasik-ser2netten-geçiş", "Klasik ser2net'ten geçiş"]
     ],
     "features_title": "Özellikler",
     "features": [
       ["Seri ↔ ağ", "TCP sunucu ya da istemci (yedek hedefli), UDP ve seri↔seri; raw, telnet, RFC 2217; eşleme başına TLS; her baud hızı, RS-485.", "tr/REHBER.md#seri-port-ve-ağ"],
       ["Web arayüzü", "Bütün eşlemeler tek ekranda: canlı durum, arama ve toplu işlemler; tarayıcıda hex görünümlü seri konsol; Türkçe ve İngilizce.", "tr/REHBER.md#web-arayüzü"],
-      ["Trafik geçmişi", "Her hat oturumlarının ve baytlarının dairesel, hash zincirli kaydını tutar: arayın, dışa aktarın (pcapng, CSV, candump), sanal cihaz olarak oynatın.", "tr/REHBER.md#trafik-geçmişi"],
-      ["CAN hatları", "Ağ üzerinden paylaşılan SocketCAN ve Kvaser adaptörleri: canlı trace, kilitle gönderme, DBC sinyalleri, kayıt, oynatma ve geliştirici PC'leri için bir istemci.", "tr/REHBER.md#can-hatları"],
+      ["Trafik geçmişi", "Her hat oturumlarının ve baytlarının dairesel, özet zincirli kaydını tutar: arayın, dışa aktarın (pcapng, CSV, candump), sanal cihaz olarak oynatın.", "tr/REHBER.md#trafik-geçmişi"],
+      ["CAN hatları", "Ağ üzerinden paylaşılan SocketCAN ve Kvaser adaptörleri: canlı trace, gönderme kilidi, DBC sinyalleri, kayıt, oynatma ve geliştirici PC'leri için bir istemci.", "tr/REHBER.md#can-hatları"],
       ["Modbus ve MQTT", "Tek RTU hattında birden çok Modbus/TCP master; MQTT'ye ya da Sparkplug B edge düğümü olarak yayımlanan Modbus noktaları; MQTT'de seri satırlar.", "tr/REHBER.md#modbus-ve-mqtt"],
       ["Güvenlik ve hesaplar", "Varsayılan olarak 127.0.0.1; scrypt parolalar, iki adımlı giriş, roller, LDAP / Active Directory ve OIDC, TLS, denetim kaydı.", "tr/REHBER.md#güvenlik-ve-hesaplar"],
       ["REST API ve LAN cluster", "Yetki alanlı token'larla ve OpenAPI ile /api/v1'de JSON; aynı LAN'daki düğümler birbirini bulur ve bütün eşlemeleri tek tabloda gösterir.", "tr/REHBER.md#rest-api-ve-lan-cluster"],
-      ["Güncellemeler ve filolar", "Yeni sürümler için günlük denetim, GitHub'ın sağlama toplamları ve attestation'larıyla denetlenen tek tık kurulum, çok düğüm için güncelleme halkaları.", "tr/REHBER.md#güncellemeler"],
+      ["Güncellemeler ve filolar", "Günde bir kez yeni sürüm denetimi; yeni sürüm tek tıkla kurulur (önce sürümün sağlama değerleri ve GitHub onaylarıyla karşılaştırılır); çok düğüm için güncelleme halkaları.", "tr/REHBER.md#güncellemeler"],
       ["İzleme ve Syslog", "Grafana panosu ve uyarı kurallarıyla Prometheus metrikleri; UDP, TCP ya da TLS üzerinden RFC 5424 Syslog.", "MONITORING.md"]
     ],
     "screenshots_title": "Ekran görüntüleri",
@@ -244,7 +244,7 @@
     "screenshots": [
       ["console", "Konsol ve hex görünümü", "Tarayıcıda canlı seri terminal; hex görünümü iki yönü zaman damgalarıyla gösterir; kayıtlı komutlar ve XMODEM / YMODEM ile dosya gönderme.", "Bir eşlemenin tarayıcıdaki konsolu: hex görünümü ve Komutlar paneli"],
       ["history", "Trafik geçmişi", "Her hattın oturumları ve trafiği: metin ya da hex arayın, dışa aktarın, sanal cihaz olarak oynatın.", "Trafik geçmişi: bir hattın oturumları ve bir arama"],
-      ["can-trace", "CAN canlı trace", "Geldiği anda çerçeveler: fark zamanları, kimlik filtreleri, kilitle gönderme ve kayıt.", "Bir CAN hattının canlı trace'i"],
+      ["can-trace", "CAN canlı trace", "Geldiği anda çerçeveler: fark zamanları, kimlik filtreleri, gönderme kilidi ve kayıt.", "Bir CAN hattının canlı trace'i"],
       ["can-signals", "CAN sinyalleri", "DBC, ARXML, KCD ya da SYM dosyalarından mühendislik biriminde çözülen sinyaller ve canlı grafikler.", "Canlı grafikleriyle çözülmüş CAN sinyalleri"],
       ["bootloader", "Önyükleyici ortamı (Önizleme)", "Bir kartın U-Boot ortamını konsolundan okuyun, karşılaştırın, düzenleyin ve yedekleyin.", "Bir kartın U-Boot ortamı anlık görüntüleri, ikisi karşılaştırılmış"],
       ["fleet", "Filo güncellemeleri", "Her düğümün sürümü, güncelleme halkaları, tek sayfadan çok düğüme doğrulanmış kurulum.", "Birkaç düğümde filo güncellemeleri"]
@@ -258,9 +258,9 @@
     "compare_rows": [
       ["Nedir", "Web arayüzlü bir köprü servisi", "C ile yazılmış bir köprü servisi", "Komut satırı için genel amaçlı bir aktarıcı", "Sanal COM port sürücüsü ve bir yönlendirme aracı", "Seri portları ve Ethernet'i olan bir kutu"],
       ["Çalıştığı yer", "Windows, Linux, macOS", "Linux ve diğer Unix sistemleri; kaynaktan derlenince Windows", "Linux, BSD, macOS", "Windows", "Kendi donanımı"],
-      ["Ayarlandığı yer", "Web arayüzü ya da REST API", "Bir YAML dosyası", "Komut satırı argümanları", "Bir kurulum programı ve komut satırları", "Kendi web sayfası ya da üreticinin aracı"],
+      ["Nasıl ayarlanır", "Web arayüzü ya da REST API", "Bir YAML dosyası", "Komut satırı argümanları", "Bir kurulum programı ve komut satırları", "Kendi web sayfası ya da üreticinin aracı"],
       ["RFC 2217", "Var", "Var", "Yok", "İstemci ve sunucu", "Modele göre değişir"],
-      ["Hesaplı web arayüzü", "Var: roller, iki adımlı giriş, LDAP / OIDC, denetim kaydı", "Yok", "Yok", "Yok", "Her cihazda bir web sayfası"],
+      ["Kullanıcı hesaplı web arayüzü", "Var: roller, iki adımlı giriş, LDAP / OIDC, denetim kaydı", "Yok", "Yok", "Yok", "Her cihazda bir web sayfası"],
       ["Lisans", "AGPL-3.0 ya da ticari", "GPL-2.0", "GPL-2.0", "GPL-2.0", "Kapalı kaynak"],
       ["Ne zaman uygun", "Çok port ya da kullanıcı; yapılandırma dosyası yerine tarayıcı", "Dosyayla ayarlanan küçük, olgun bir servis yeterliyse", "Hızlı, tek seferlik bir bağlantı ya da Linux istemcide yerel bir tty", "Bir Windows programı yerel COM portu istiyorsa (istemci tarafında)", "Cihazın yanında bilgisayar yoksa ya da PC'de olmayan portlar gerekiyorsa"]
     ],
@@ -272,7 +272,7 @@
       ["Önizleme özellikleri", "Önyükleyici ortamı (U-Boot) 3.6.0'dan beri Önizleme: QEMU'da ve bir simülatörde test edildi, gerçek kartlarda henüz değil; otomatik reset bir admin ayarlayana kadar kapalı kalır.", "tr/REHBER.md#önyükleyici-ortamı", "Önyükleyici ortamı"],
       ["Gereklilikler", "Windows 10/11 ya da Server 2016+ (x64); x86_64 ya da arm64 Linux (çalıştırılabilirler glibc 2.28 ya da daha yenisini ister; Docker'da arm/v7 de var); macOS'ta Homebrew ya da pip. Python 3.10+ yalnızca pip ve kaynak kurulumları için gerekir. Linux'ta hesabın seri portların grubunda (dialout ya da uucp) olması gerekir.", "tr/REHBER.md#gereklilikler", "Gereklilikler"],
       ["CAN adaptörleri", "Linux'ta SocketCAN adaptörleri; Windows'ta Kvaser'ın CANlib sürücüleriyle Kvaser adaptörleri; diğer adaptörler python-can ile.", "tr/REHBER.md#can-hatları", "CAN hatları"],
-      ["Bilgisayardan ne çıkar", "Web arayüzü siz bir adres seçene kadar 127.0.0.1'de dinler; bir ağ adresinde TLS'i açın. Günlük güncelleme denetimi GitHub'a son sürümü sorar (sürüm ya da kimlik göndermez) ve kapatılabilir; siz ayarlamadıkça başka hiçbir şey bilgisayardan çıkmaz.", "PRIVACY.md", "Kişisel veriler"]
+      ["Bilgisayardan dışarı ne gider", "Web arayüzü siz bir adres seçene kadar 127.0.0.1'de dinler; bir ağ adresinde TLS'i açın. Günlük güncelleme denetimi GitHub'a son sürümü sorar (sürüm ya da kimlik göndermez) ve kapatılabilir; siz ayarlamadıkça başka hiçbir şey bilgisayardan çıkmaz.", "PRIVACY.md", "Kişisel veriler"]
     ],
     "faq_title": "Sık sorulan sorular",
     "faq": [
