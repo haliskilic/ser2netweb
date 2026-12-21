@@ -67,6 +67,7 @@ python_install_all() {
 	newconfd "${FILESDIR}/${PN}.confd" "${PN}"
 	systemd_dounit "${FILESDIR}/${PN}.service"
 	dodoc NOTICE THIRD-PARTY-NOTICES.md docs/GUIDE.md docs/tr/REHBER.md
+	dodoc -r docs/user-guide docs/tr/kilavuz
 }
 
 pkg_postinst() {

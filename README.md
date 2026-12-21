@@ -58,7 +58,7 @@ standalone binaries: [every way to install](https://haliskilic.github.io/ser2net
 [Use cases](https://haliskilic.github.io/ser2netweb/#use-cases) · [Comparison with ser2net, socat,
 com0com and device servers](https://haliskilic.github.io/ser2netweb/#compare) · [FAQ](https://haliskilic.github.io/ser2netweb/#faq) ·
 [Documentation](https://haliskilic.github.io/ser2netweb/docs/) ([docs/README.md](docs/README.md), the
-[guide](docs/GUIDE.md)) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
+[guide](docs/user-guide/index.md)) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
 ## License
 

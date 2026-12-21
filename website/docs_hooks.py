@@ -7,24 +7,66 @@ them and their anchors (strict: a broken one fails the build). The two start pag
 /docs/ and /docs/tr/, are made here from the list below rather than kept as files, and the
 icon comes from packaging/, so docs/ holds nothing for the site alone. The pages under
 tr/ are marked lang="tr".
+
+The user guide is a set of topic pages (docs/user-guide/, docs/tr/kilavuz/). The one-page guides
+they came from, docs/GUIDE.md and docs/tr/REHBER.md, stay as index pages with every old
+heading (so its id) and a link to the section's new place; on the site they are noindex, out
+of the search and the sitemap, and a first-party script (assets/guide-redirect.js, made here
+from website/guide-redirects.json) sends /docs/GUIDE/#anchor on to that place at once (also
+the anchors of headings renamed before 3.9.0). Every heading id of those two pages must be a
+key of the map: the build fails otherwise.
+
+For scripts and AI assistants every page is also served as Markdown at the path of its source
+in docs/ (/docs/user-guide/install/ -> /docs/user-guide/install.md, /docs/user-guide/ ->
+/docs/user-guide/index.md; the start pages say so), and llms-full.txt holds every English page in
+the order of the navigation, each under its title with its address (tools/build/build_site.py
+moves it to the site's root). A guide or use-case page and its Turkish twin name each other
+with hreflang in the sitemap, not in the page: the theme's script fetches a sitemap.xml next
+to every <link rel="alternate"> a page has. The sitemap's <lastmod> is the date of the page's
+last commit (none in a shallow clone, where every file would get the same date); images get
+their size and, below the top of the page, loading="lazy".
 """
 from __future__ import annotations
 
+import gzip
+import json
 import os
 import posixpath
 import re
+import shutil
+import struct
+import subprocess
 
+from mkdocs.exceptions import PluginError
 from mkdocs.structure.files import File, Files
 
 REPOSITORY = "https://github.com/haliskilic/ser2netweb"
 HOME = "https://haliskilic.github.io/ser2netweb/"
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+REDIRECTS = os.path.join(ROOT, "website", "guide-redirects.json")
+REDIRECT_JS = "assets/guide-redirect.js"
+# the theme's additions (mkdocs.yml extra_css): contrast of code comments, underlined links
+DOCS_CSS = "assets/docs.css"
+# the search dialog's accessible name (the theme gives it none), by the page's language
+SEARCH_DIALOG = '<div class="md-search" data-md-component="search" role="dialog"'
+SEARCH_LABEL = {"en": "Search", "tr": "Arama"}
+LLMS_FULL = "llms-full.txt"
+# the one-page guides, kept as index pages of their old headings: their language
+STUBS = {"GUIDE.md": "en", "tr/REHBER.md": "tr"}
+# English folder -> Turkish folder of pages that have a twin under the same name
+TWINS = (("user-guide/", "tr/kilavuz/"), ("use-cases/", "tr/use-cases/"))
+# an image this far into the page's text (characters of HTML) or further loads lazily
+EAGER = 4000
 
 # (file, English title, English description); the Turkish start page lists the Turkish
-# guide first, then the English pages with the same titles
+# guide and use cases first, then the English pages with the same titles
 GUIDES = (
-    ("GUIDE.md", "Guide", "Everything: features, installing on every platform, the web UI, "
-                          "the REST API, the cluster, security, updates, history"),
+    ("user-guide/index.md", "Guide", "Everything, one topic per page: features, installing on "
+                                     "every platform, the web UI, the REST API, the cluster, "
+                                     "security, updates, history"),
+    ("use-cases/index.md", "Use cases", "Complete set-ups step by step: a USB serial device on "
+                                        "the network, RFC 2217, a Modbus gateway with MQTT, a "
+                                        "console server, CAN over Ethernet"),
     ("CAN.md", "CAN buses", "USB-CAN adapters shared over the network, the client, bench results"),
     ("DOCKER.md", "Docker", "The image, compose, devices, ports, data and upgrades"),
     ("WINDOWS.md", "Windows", "The exe, the service, winget / Scoop / Chocolatey, the firewall"),
@@ -40,49 +82,223 @@ GUIDES = (
     ("maintainers/PACKAGING.md", "Packaging", "For distribution packagers"),
     ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable"),
 )
+TRANSLATED = ("user-guide/index.md", "use-cases/index.md")
 
 EN_START = """\
+---
+title: "Documentation"
+description: "The ser2netweb documentation: the user guide, step-by-step use cases and topic guides for serial ports and CAN buses on the network, managed from a web page."
+---
+
 # ser2netweb documentation
 
 Serial ports and CAN buses on the network, managed from a web page.
 [Project page]({home}) · [Releases]({repo}/releases) · [Source code]({repo}) ·
 [Türkçe](tr/index.md)
 
+New here? Start with the guide's [reading path](user-guide/index.md#start-here).
+
 {items}
+
+**For scripts and AI assistants:** every page is also served as Markdown at the path of its
+source file (<{site}user-guide/install.md> for <{site}user-guide/install/>), and every
+English page is in one file: [llms-full.txt]({home}llms-full.txt).
 """
 
 TR_START = """\
+---
+title: "Belgeler"
+description: "ser2netweb belgeleri: kullanım rehberi, adım adım kullanım örnekleri ve seri portları ile CAN hatlarını ağda bir web sayfasından yönetmek için konu rehberleri."
+---
+
 # ser2netweb belgeleri
 
 Seri portlar ve CAN hatları ağda, bir web sayfasından yönetilir.
 [Proje sayfası]({home}tr/) · [Sürümler]({repo}/releases) · [Kaynak kod]({repo}) ·
 [English](../index.md)
 
-- **[Rehber](REHBER.md)**: özellikler, her platformda kurulum, web arayüzü, REST API, cluster,
-  güvenlik, güncellemeler, geçmiş (Türkçe)
+Yeni misiniz? Rehberin [okuma sırasıyla](kilavuz/index.md#buradan-başlayın) başlayın.
+
+- **[Rehber](kilavuz/index.md)**: her konu bir sayfada: özellikler, her platformda kurulum, web
+  arayüzü, REST API, cluster, güvenlik, güncellemeler, geçmiş (Türkçe)
+- **[Kullanım örnekleri](use-cases/index.md)**: adım adım eksiksiz kurulumlar: ağda bir USB
+  seri cihaz, RFC 2217, MQTT ile Modbus ağ geçidi, konsol sunucusu, Ethernet üzerinden CAN
+  (Türkçe)
 
 Diğer sayfalar İngilizcedir:
 
 {items}
+
+**Betikler ve yapay zekâ asistanları için:** her sayfa, kaynak dosyasının yolunda Markdown
+olarak da sunulur (<{site}tr/kilavuz/install/> için <{site}tr/kilavuz/install.md>); İngilizce
+sayfaların hepsi tek dosyada: [llms-full.txt]({home}llms-full.txt).
 """
 
 # ](target) and ](<target>) of inline links and images
 LINK = re.compile(r"(\]\()(<[^>\n]*>|[^)\s]+)")
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+IMG = re.compile(r"<img\s([^>]*?)\s*/?>")
+URL_LOC = re.compile(r"\s*<url>\s*<loc>([^<]*)</loc>.*?</url>", re.S)
+
+# what one build collects (mkdocs serve builds again: reset in on_config)
+_state: dict = {}
 
 
-def _items(prefix: str) -> str:
-    return "\n".join(f"- **[{title}]({prefix}{name})**: {text}" for name, title, text in GUIDES)
+def _items(prefix: str, skip: tuple = ()) -> str:
+    return "\n".join(f"- **[{title}]({prefix}{name})**: {text}"
+                     for name, title, text in GUIDES if name not in skip)
+
+
+def load_redirects() -> dict:
+    """website/guide-redirects.json: {"GUIDE.md": {anchor: "user-guide/x.md#y"},
+    "tr/REHBER.md": …}"""
+    with open(REDIRECTS, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return {k: v for k, v in data.items() if k in STUBS}
+
+
+def page_url(src: str) -> str:
+    """A docs/ file's address on the site, relative to /docs/ (directory URLs):
+    user-guide/index.md -> user-guide/, user-guide/x.md -> user-guide/x/, index.md -> ""."""
+    path, sep, anchor = src.partition("#")
+    stem = path[:-len(".md")]
+    if stem == "index" or stem.endswith("/index"):
+        stem = stem[:-len("index")]
+    else:
+        stem += "/"
+    return stem + sep + anchor
+
+
+def relative(dest: str, base: str) -> str:
+    """The address of docs/ file dest (with #anchor) relative to the page of docs/ file base."""
+    path, sep, anchor = page_url(dest).partition("#")
+    rel = posixpath.relpath(path or ".", page_url(base).rstrip("/") or ".")
+    rel = "./" if rel == "." else rel + ("/" if path.endswith("/") or not path else "")
+    return rel + sep + anchor
+
+
+def redirect_script(redirects: dict) -> str:
+    """The script of the old guides' index pages: their anchor -> the new page's address,
+    relative to the index page (/docs/GUIDE/, /docs/tr/REHBER/)."""
+    maps = {STUBS[stub]: {anchor: relative(dest, stub) for anchor, dest in mapping.items()}
+            for stub, mapping in redirects.items()}
+    data = json.dumps(maps, ensure_ascii=False, indent=0, sort_keys=True)
+    return f"""\
+/* ser2netweb documentation: the one-page guide's links (/docs/GUIDE/#anchor,
+   /docs/tr/REHBER/#anchor) go on to the page the section is on now. Made by
+   website/docs_hooks.py from website/guide-redirects.json. */
+(function () {{
+  var maps = {data};
+  var script = document.currentScript;
+  var map = script && maps[script.getAttribute("data-guide")];
+  if (!map) return;
+  var anchor = location.hash.slice(1);
+  try {{ anchor = decodeURIComponent(anchor); }} catch (e) {{ return; }}
+  if (Object.prototype.hasOwnProperty.call(map, anchor)) location.replace(map[anchor]);
+}})();
+"""
+
+
+def twin(src: str) -> tuple[str, str] | None:
+    """(English page, Turkish page) of a page that has a twin, else None."""
+    if src in ("index.md", "tr/index.md"):
+        return "index.md", "tr/index.md"
+    for en, tr in TWINS:
+        if src.startswith(en):
+            return src, tr + src[len(en):]
+        if src.startswith(tr):
+            return en + src[len(tr):], src
+    return None
+
+
+def git_dates(root: str = ROOT) -> dict[str, str] | None:
+    """The date (YYYY-MM-DD) of each file's last commit, None in a shallow clone (each
+    file would get the clone's one date) or without git."""
+    git = shutil.which("git")
+    if not git:
+        return None
+    try:
+        shallow = subprocess.run([git, "rev-parse", "--is-shallow-repository"], cwd=root,
+                                 capture_output=True, text=True, check=True).stdout.strip()
+        if shallow != "false":
+            return None
+        log = subprocess.run([git, "log", "--format=%x00%cs", "--name-only", "--", "docs",
+                              "website/docs_hooks.py"], cwd=root, capture_output=True,
+                             text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    dates: dict[str, str] = {}
+    for block in log.split("\x00")[1:]:
+        lines = block.strip().splitlines()
+        if not lines:
+            continue
+        for name in lines[1:]:
+            dates.setdefault(name.strip(), lines[0].strip())
+    return dates
+
+
+def png_size(path: str) -> tuple[int, int] | None:
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
+        return None
+    return struct.unpack(">II", head[16:24])
+
+
+def images(html: str, page_uri: str, docs_dir: str) -> str:
+    """The article's images with width/height (no layout shift when they load) and, past
+    the top of the page, loading="lazy"."""
+    start = html.find("<article")
+    end = html.find("</article>", start)
+    if start < 0 or end < 0:
+        return html
+    body = html[start:end]
+
+    def fix(m: re.Match) -> str:
+        attrs = m.group(1)
+        src = re.search(r'\bsrc="([^"]+)"', attrs)
+        extra = ""
+        if src and "width=" not in attrs and not SCHEME.match(src.group(1)):
+            # (relative to the page's address, user-guide/x/ for user-guide/x.md)
+            path = posixpath.normpath(posixpath.join(page_url(page_uri), src.group(1)))
+            size = png_size(os.path.join(docs_dir, *path.split("/")))
+            if size:
+                extra += f' width="{size[0]}" height="{size[1]}"'
+        if "loading=" not in attrs and m.start() > EAGER:
+            extra += ' loading="lazy"'
+        return f"<img {attrs}{extra} />"
+
+    return html[:start] + IMG.sub(fix, body) + html[end:]
+
+
+def on_config(config):
+    _state.clear()
+    _state.update(redirects=load_redirects(), markdown={}, nav=[], dates=git_dates())
+    return config
 
 
 def on_files(files: Files, config) -> Files:
     for uri, content in (
-            ("index.md", EN_START.format(home=HOME, repo=REPOSITORY, items=_items(""))),
-            ("tr/index.md", TR_START.format(home=HOME, repo=REPOSITORY, items=_items("../")))):
+            ("index.md", EN_START.format(home=HOME, repo=REPOSITORY, site=config["site_url"],
+                                         items=_items(""))),
+            ("tr/index.md", TR_START.format(home=HOME, repo=REPOSITORY, site=config["site_url"],
+                                            items=_items("../", TRANSLATED)))):
         files.append(File.generated(config, uri, content=content))
     files.append(File.generated(config, "assets/icon.png",
                                 abs_src_path=os.path.join(ROOT, "packaging", "assets", "ser2netweb.png")))
+    files.append(File.generated(config, REDIRECT_JS,
+                                content=redirect_script(_state["redirects"])))
+    files.append(File.generated(config, DOCS_CSS,
+                                abs_src_path=os.path.join(ROOT, "website", "docs.css")))
     return files
+
+
+def on_nav(nav, config, files):
+    _state["nav"] = [p.file.src_uri for p in nav.pages]
+    return nav
 
 
 def github_link(target: str, page_uri: str) -> str | None:
@@ -97,13 +313,6 @@ def github_link(target: str, page_uri: str) -> str | None:
     return f"{REPOSITORY}/{kind}/main/{joined}{sep}{anchor}"
 
 
-def on_post_page(output: str, page, config) -> str:
-    """The Turkish pages (tr/) as lang="tr": the theme writes the site's language, en."""
-    if page.file.src_uri.startswith("tr/"):
-        output = output.replace('<html lang="en"', '<html lang="tr"', 1)
-    return output
-
-
 def on_page_markdown(markdown: str, page, config, files) -> str:
     def swap(m: re.Match) -> str:
         target = m.group(2)
@@ -116,4 +325,145 @@ def on_page_markdown(markdown: str, page, config, files) -> str:
         if line.lstrip().startswith(("```", "~~~")):
             fenced = not fenced
         out.append(line if fenced else LINK.sub(swap, line))
+    text = "".join(out)
+    src = page.file.src_uri
+    if src in STUBS:
+        page.meta["search"] = {"exclude": True}
+    head = "".join(f"{k}: {json.dumps(page.meta[k], ensure_ascii=False)}\n"
+                   for k in ("title", "description") if page.meta.get(k))
+    _state.setdefault("markdown", {})[src] = (f"---\n{head}---\n\n" if head else "") + text
+    dates = _state.get("dates") or {}
+    source = "website/docs_hooks.py" if page.file.generated_by else f"docs/{src}"
+    if source in dates:  # (else the build's date: a file not committed yet)
+        page.update_date = dates[source]
+    return text
+
+
+def on_page_content(html: str, page, config, files) -> str:
+    """The old guides' index pages keep every heading id the redirect map knows."""
+    src = page.file.src_uri
+    if src in STUBS:
+        ids, todo = set(), list(page.toc)
+        while todo:
+            item = todo.pop()
+            ids.add(item.id)
+            todo.extend(item.children)
+        missing = sorted(ids - set(_state["redirects"][src]))
+        if missing:
+            raise PluginError(f"{src}: headings not in website/guide-redirects.json: {missing}")
+    return html
+
+
+def on_post_page(output: str, page, config) -> str:
+    """The Turkish pages (tr/) as lang="tr" (the theme writes the site's language, en); the
+    search dialog's name; image sizes; the old guides' redirect."""
+    src = page.file.src_uri
+    lang = "tr" if src.startswith("tr/") else "en"
+    if lang == "tr":
+        output = output.replace('<html lang="en"', '<html lang="tr"', 1)
+    output = output.replace(SEARCH_DIALOG, f'{SEARCH_DIALOG} aria-label="{SEARCH_LABEL[lang]}"', 1)
+    if src in STUBS:
+        script = posixpath.relpath(REDIRECT_JS, page_url(src).rstrip("/"))
+        head = ['<meta name="robots" content="noindex">',
+                f'<script src="{script}" data-guide="{STUBS[src]}"></script>']
+        output = output.replace("</head>", "\n".join(head) + "\n</head>", 1)
+    return images(output, src, config["docs_dir"])
+
+
+def sitemap(xml: str, site: str, dates: bool) -> str:
+    """MkDocs' sitemap without the old guides' index pages (noindex), with the hreflang
+    twins of each page that has one, and without <lastmod> when the dates are unknown."""
+    stubs = {site + page_url(s) for s in STUBS}
+
+    def url(m: re.Match) -> str:
+        loc = m.group(1).strip()
+        if loc in stubs:
+            return ""
+        block = m.group(0)
+        # (a page's address as the index.md of its folder: the twin's folder is what counts)
+        pair = twin(loc[len(site):] + "index.md") if loc.startswith(site) else None
+        if pair:
+            en, tr = (site + page_url(p) for p in pair)
+            links = "".join(f'\n         <xhtml:link rel="alternate" hreflang="{lang}" href="{href}"/>'
+                            for lang, href in (("en", en), ("tr", tr), ("x-default", en)))
+            block = block.replace("</url>", f"{links}\n    </url>")
+        return block
+
+    xml = URL_LOC.sub(url, xml)
+    xml = xml.replace('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+                      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+                      'xmlns:xhtml="http://www.w3.org/1999/xhtml">', 1)
+    if not dates:  # a shallow clone: no <lastmod> rather than a wrong one
+        xml = re.sub(r"\s*<lastmod>[^<]*</lastmod>", "", xml)
+    return xml
+
+
+def absolute(markdown: str, src: str, site: str) -> str:
+    """The links of a page's Markdown as absolute addresses (for llms-full.txt): pages of
+    docs/ as their site address, other files of docs/ as theirs."""
+    def fix(m: re.Match) -> str:
+        target = m.group(2)
+        bare = target[1:-1] if target.startswith("<") else target
+        if SCHEME.match(bare) or bare.startswith("/"):
+            return m.group(0)
+        path, sep, anchor = bare.partition("#")
+        if not path:
+            return f"{m.group(1)}{site}{page_url(src).partition('#')[0]}{sep}{anchor}"
+        joined = posixpath.normpath(posixpath.join(posixpath.dirname(src), path))
+        url = page_url(joined) if joined.endswith(".md") else joined
+        return f"{m.group(1)}{site}{url.partition('#')[0]}{sep}{anchor}"
+
+    out, fenced = [], False
+    for line in markdown.splitlines(keepends=True):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        out.append(line if fenced else LINK.sub(fix, line))
     return "".join(out)
+
+
+LANG_LINE = re.compile(r"^\*\*🌐 .*\*\*\n\n?", re.M)
+FRONT = re.compile(r"\A---\n.*?\n---\n\n?", re.S)
+
+
+def llms_full(pages: list[str], markdown: dict[str, str], site: str) -> str:
+    """Every English page in the order of the navigation: its title, its address, its text."""
+    parts = ["# ser2netweb documentation\n\n"
+             "> ser2netweb: serial ports and CAN buses on the network, managed from a web page. "
+             f"Every English page of {site} in one file, in the order of the site's navigation: "
+             "each page starts with its title and its address. Each page alone, as Markdown: "
+             f"the path of its source under {site} ({site}user-guide/install.md). Turkish pages: "
+             f"{site}tr/.\n"]
+    for src in pages:
+        if src.startswith("tr/") or src in STUBS or src not in markdown:
+            continue
+        text = LANG_LINE.sub("", FRONT.sub("", markdown[src]), count=1).strip("\n")
+        text = absolute(text, src, site)
+        lines = text.split("\n")
+        h1 = next((i for i, line in enumerate(lines) if line.startswith("# ")), None)
+        source = f"Source: {site}{page_url(src)}"
+        if h1 is None:
+            lines[:0] = [f"# {src}", source, ""]
+        else:
+            lines.insert(h1 + 1, source)
+        parts.append("\n---\n\n" + "\n".join(lines) + "\n")
+    return "".join(parts)
+
+
+def on_post_build(config) -> None:
+    site_dir = config["site_dir"]
+    site = config.get("site_url") or "/"
+    for src, text in _state.get("markdown", {}).items():
+        dest = os.path.join(site_dir, *src.split("/"))
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(text)
+    with open(os.path.join(site_dir, LLMS_FULL), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(llms_full(_state.get("nav", []), _state.get("markdown", {}), site))
+    path = os.path.join(site_dir, "sitemap.xml")
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as fh:
+            xml = sitemap(fh.read(), site, _state.get("dates") is not None)
+        with open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(xml)
+        with open(path + ".gz", "wb") as fh:
+            fh.write(gzip.compress(xml.encode("utf-8"), mtime=0))

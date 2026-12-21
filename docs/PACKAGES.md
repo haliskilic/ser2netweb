@@ -9,7 +9,7 @@ release's `SHA256SUMS` and build provenance before it goes in, and nothing is re
 `.rpm` files get the signing key's signature added (below). With the repository added
 once, the package manager installs the updates with the rest of the system. What the package installs (the binary, its systemd unit, the
 account `ser2netweb` and `/var/lib/ser2netweb`) is in the guide's
-[*Linux packages*](GUIDE.md#linux-packages-deb--rpm).
+[*Linux packages*](user-guide/install.md#linux-packages-deb--rpm).
 
 - Debian 11+, Ubuntu 20.04+, 64-bit Raspberry Pi OS: amd64, arm64 (APT)
 - Fedora, RHEL / AlmaLinux / Rocky Linux 8+: x86_64, aarch64 (DNF)
@@ -63,7 +63,7 @@ the same `ser2netweb.repo` as dnf.
 Installing doesn't start the service: `sudo systemctl enable --now ser2netweb` does, and
 the web UI then listens on `127.0.0.1:8080`; `sudo -u ser2netweb ser2netweb --set-password admin`
 sets the first password. For the network address and the rest, see the guide's
-[*Run as a service*](GUIDE.md#run-as-a-service).
+[*Run as a service*](user-guide/service.md).
 
 For CAN buses the packages bring python-can and cantools (inside the binary), the optional
 root helper `ser2netweb-helper.service` (installed, not enabled: it sets the bit rate of the

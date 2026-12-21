@@ -113,4 +113,6 @@ package() {
     LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md README.tr.md CHANGELOG.md \
     docs/GUIDE.md docs/tr/REHBER.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/user-guide" docs/user-guide/*.md
+  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/kilavuz" docs/tr/kilavuz/*.md
 }

@@ -4,7 +4,7 @@
 <div hidden data-bootenv-i18n="{{ {
   'preview': _('Preview'),
   'preview_note': _('validated on U-Boot in QEMU; real boards pending'),
-  'guide_url': source_url ~ '/blob/main/docs/' ~ ('tr/REHBER.md#önyükleyici-ortamı' if (request is defined and request and request.state.lang == 'tr') else 'GUIDE.md#bootloader-environment'),
+  'guide_url': source_url ~ '/blob/main/docs/' ~ ('tr/kilavuz/bootloader.md' if (request is defined and request and request.state.lang == 'tr') else 'user-guide/bootloader.md'),
   'loading': _('Loading…'),
   'failed': _('That did not work (HTTP {0}).'),
   'none': _('none yet'),

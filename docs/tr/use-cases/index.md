@@ -1,0 +1,23 @@
+---
+title: "Kullanım örnekleri: adım adım eksiksiz kurulumlar"
+description: "Adım adım ser2netweb kurulumları: USB seri cihaz paylaşma, sanal COM için RFC 2217 sunucusu, MQTT ile Modbus ağ geçidi, konsol sunucusu, Ethernet üzerinden CAN."
+---
+
+**🌐 [Türkçe](index.md) · [English](../../use-cases/index.md)**
+
+# Kullanım örnekleri
+
+Gerekenlerden çalıştığının denetimine kadar eksiksiz kurulumlar; her birinin sınırları ve
+[rehbere](../kilavuz/index.md) bağlantıları ile.
+
+- [USB seri cihazı ağda paylaşma](share-serial-port.md): bir Windows ya da Linux
+  bilgisayarın USB-seri adaptörüne bağlı cihaz, diğer bilgisayarlar için bir TCP portu olur.
+- [Sanal COM portları için RFC 2217 sunucusu](rfc2217-virtual-com.md): uzak bir program yerel
+  bir COM portu ya da tty açar; baud hızı, parity, RTS ve DTR cihaza ulaşır.
+- [MQTT ile Modbus RTU↔TCP ağ geçidi](modbus-gateway-mqtt.md): tek RTU hattında birden çok
+  Modbus/TCP master; sorgulanan register'lar MQTT'ye ya da Sparkplug B edge düğümü olarak
+  yayımlanır.
+- [Ağ cihazları ve kartlar için konsol sunucusu](console-server.md): switch, router ve
+  kartların seri konsolları telnet ile ve tarayıcıda, BREAK ve geçmişiyle.
+- [Ethernet üzerinden CAN hattı](can-over-ethernet.md): bir USB-CAN adaptörü geliştiricilerin
+  PC'leriyle tarayıcı, bir istemci, python-can ya da socketcand üzerinden paylaşılır.

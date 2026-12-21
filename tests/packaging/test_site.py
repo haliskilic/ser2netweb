@@ -14,7 +14,10 @@ network; CI's job "website" builds the documentation too and checks every link.
   `indexnow` (what it sends), without the network;
 * the documentation site: every guide in docs/ is in mkdocs.yml's nav and on its start page
   (website/docs_hooks.py), no web fonts or repo_url (whose star counter asks api.github.com),
-  links that leave docs/ go to GitHub;
+  links that leave docs/ go to GitHub; the one-page guides' old addresses go on to the topic
+  pages (the landing page's links too: website/guide-redirects.json), a page and its Turkish
+  twin name each other (hreflang, in the sitemap), llms-full.txt has the English pages in the
+  navigation's order with their addresses;
 * `merge`: the website goes around a package repository tree without touching it, and is
   refused when a file would take a repository path or one that is there already;
 * `check` finds a broken link, a missing #anchor and a script or stylesheet from another
@@ -124,6 +127,11 @@ def test_landing(out):
             assert f'<section id="{sid}"' in page, sid
         for uid, *_ in texts["en"]["use_cases"]:
             assert f'<li id="use-{uid}">' in page, uid
+        # the use cases' cards link their pages in the documentation
+        for uid, _title, _text, target, _link in texts[lang]["use_cases"]:
+            if uid != "from-ser2net":
+                card = page.split(f'<li id="use-{uid}">', 1)[1].split("</li>", 1)[0]
+                assert f'href="{"" if lang == "en" else "../"}docs/{target[:-3]}/"' in card, card
         assert len(re.findall(r'<ol class="steps"><li>', page)) == 1
         # descriptive link texts only (no "more", "details", "here")
         for link in re.findall(r"<a [^>]*>([^<]*)</a>", page):
@@ -142,8 +150,11 @@ def test_landing(out):
         assert os.path.isfile(os.path.join(out, "assets", "shots", f"{shot_id}-tr.png"))
         assert f'assets/shots/{shot_id}.png' in en
         assert f'../assets/shots/{shot_id}-tr.png' in tr
-    assert 'href="docs/GUIDE/#serial-and-network"' in en
-    assert 'href="../docs/tr/REHBER/#seri-port-ve-ağ"' in tr
+    # links into the one-page guide go to the topic page the section is on now
+    assert 'href="docs/user-guide/features/#serial-and-network"' in en
+    assert 'href="../docs/tr/kilavuz/features/#seri-port-ve-ağ"' in tr
+    assert 'href="docs/user-guide/install/"' in en and 'href="../docs/tr/kilavuz/install/"' in tr
+    assert "docs/GUIDE/" not in en and "docs/tr/REHBER/" not in tr
     assert 'href="tr/" hreflang="tr"' in en and 'href="../" hreflang="en"' in tr
     nf = text(out, "404.html")
     assert f'href="{bs.BASE_PATH}tr/"' in nf and "noindex" in nf
@@ -214,6 +225,17 @@ def test_llms_and_indexnow(out):
     for name, _title, _text in bs.doc_pages():
         assert f"({bs.SITE_URL}{bs.doc_url(name)})" in llms, name
     assert f"({bs.SITE_URL}tr/)" in llms
+    # the whole English documentation in one file (Optional), each page also as Markdown
+    optional = llms.split("\n## Optional\n", 1)[1]
+    assert f"]({bs.SITE_URL}llms-full.txt)" in optional
+    assert f"{bs.SITE_URL}docs/user-guide/install.md for {bs.SITE_URL}docs/user-guide/install/" \
+        in llms
+    # the use cases: their pages in the documentation (the landing page's cards link them too)
+    cases = json.loads(text("website", "text.json"))["en"]["use_cases"]
+    for uid, title, _text, target, _link in cases:
+        if uid != "from-ser2net":
+            assert target.startswith("use-cases/"), (uid, target)
+            assert f"- [{title}]({bs.SITE_URL}docs/{target[:-3]}/)" in llms, uid
     # the IndexNow key at the site's root
     key = bs.site_settings()["indexnow_key"]
     assert text(out, f"{key}.txt") == key
@@ -235,9 +257,13 @@ def test_llms_and_indexnow(out):
 
 
 def test_documented_commands():
+    guides = [("docs", "user-guide", f)
+              for f in os.listdir(os.path.join(ROOT, "docs", "user-guide"))]
+    guides += [("docs", "tr", "kilavuz", f)
+               for f in os.listdir(os.path.join(ROOT, "docs", "tr", "kilavuz"))]
     documented = "\n".join(text(*p) for p in (
-        ("README.md",), ("README.tr.md",), ("docs", "GUIDE.md"), ("docs", "DOCKER.md"),
-        ("docs", "WINDOWS.md"), ("docs", "tr", "REHBER.md")))
+        ("README.md",), ("README.tr.md",), ("docs", "DOCKER.md"), ("docs", "WINDOWS.md"),
+        *guides))
     lines = {ln.split("#", 1)[0].strip() if not ln.lstrip().startswith("#") else ln.strip()
              for ln in documented.splitlines()}
     lines |= {ln.strip() for ln in documented.splitlines()}
@@ -269,24 +295,33 @@ def test_docs_site():
     for check in ("anchors", "unrecognized_links", "omitted_files"):
         assert re.search(rf"^  {check}: warn$", cfg, re.M), check
     assert re.search(r"^    omitted_files: warn\b", cfg, re.M), "every guide in the nav"
+    stubs = ("GUIDE.md", "tr/REHBER.md")  # the one-page guides: index pages of their headings
     guides = sorted(
         [f for f in os.listdir(os.path.join(ROOT, "docs"))
-         if f.endswith(".md") and f != "README.md"]
+         if f.endswith(".md") and f not in ("README.md", *stubs)]
         + [f"maintainers/{f}" for f in os.listdir(os.path.join(ROOT, "docs", "maintainers"))
            if f.endswith(".md")]
     )
+    pages = sorted(f"{d}/{f}" for d in ("user-guide", "use-cases", "tr/kilavuz", "tr/use-cases")
+                   for f in os.listdir(os.path.join(ROOT, "docs", *d.split("/")))
+                   if f.endswith(".md"))
     nav = cfg.split("\nnav:\n", 1)[1]
-    for name in guides:
-        assert f": {name}\n" in nav, f"docs/{name} is not in mkdocs.yml's nav"
-    assert ": tr/REHBER.md\n" in nav
+    for name in guides + pages:
+        listed_in_nav = f": {name}\n" in nav or name.endswith("/index.md") and f"- {name}\n" in nav
+        assert listed_in_nav, f"docs/{name} is not in mkdocs.yml's nav"
+    for stub in stubs:
+        assert f"\n  /{stub}\n" in cfg.split("\nnot_in_nav: |", 1)[1].split("\n\n")[0] + "\n", stub
+        assert stub not in nav, f"{stub} is an index of the old headings, not in the nav"
     hooks = ast.parse(text("website", "docs_hooks.py"))
     listed = next(ast.literal_eval(n.value) for n in hooks.body if isinstance(n, ast.Assign)
                   and getattr(n.targets[0], "id", "") == "GUIDES")
-    assert sorted(g[0] for g in listed) == guides, "every guide on the start page"
+    assert sorted(g[0] for g in listed) == sorted(
+        guides + ["user-guide/index.md", "use-cases/index.md"]), "every guide on the start page"
     # links that leave docs/ go to GitHub (the hook's function, without MkDocs)
     ns: dict = {"__file__": os.path.join(ROOT, "website", "docs_hooks.py"), "__name__": "hooks"}
     src = text("website", "docs_hooks.py").replace(
-        "from mkdocs.structure.files import File, Files", "File = Files = object")
+        "from mkdocs.structure.files import File, Files", "File = Files = object").replace(
+        "from mkdocs.exceptions import PluginError", "PluginError = Exception")
     exec(compile(src, "docs_hooks.py", "exec"), ns)
     gl = ns["github_link"]
     repo = f"https://github.com/{pr.REPOSITORY}"
@@ -297,14 +332,92 @@ def test_docs_site():
     for internal in ("GUIDE.md#a", "../DOCKER.md", "screenshots/02-dashboard.png", "#x",
                      "https://example.org/", "mailto:a@b"):
         assert gl(internal, "tr/REHBER.md" if internal.startswith("..") else "GUIDE.md") is None
-    # the Turkish pages as lang="tr"
+    # the Turkish pages as lang="tr"; hreflang twins, the Markdown copy, the old guides
     from types import SimpleNamespace
-    html = '<!doctype html>\n<html lang="en" class="no-js">'
-    for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en")):
+    site = "https://haliskilic.github.io/ser2netweb/docs/"
+    config = {"site_url": site, "docs_dir": os.path.join(ROOT, "docs")}
+    html = ('<!doctype html>\n<html lang="en" class="no-js"><head></head><body>'
+            '<div class="md-search" data-md-component="search" role="dialog"></div></body>')
+    out = {}
+    for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en"),
+                      ("user-guide/install.md", "en"), ("tr/use-cases/index.md", "tr"),
+                      ("CAN.md", "en")):
         page = SimpleNamespace(file=SimpleNamespace(src_uri=uri))
-        assert f'<html lang="{lang}"' in ns["on_post_page"](html, page, None), uri
+        out[uri] = ns["on_post_page"](html, page, config)
+        assert f'<html lang="{lang}"' in out[uri], uri
+    # no <link rel="alternate"> in a page: the theme's script would fetch a sitemap.xml next
+    # to each one; the twins are in the sitemap
+    assert not any('rel="alternate"' in o for o in out.values())
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/'
+           'schemas/sitemap/0.9">' + "".join(
+               f"\n    <url>\n         <loc>{site}{u}</loc>\n         <lastmod>2026-12-21</lastmod>"
+               "\n    </url>" for u in ("", "GUIDE/", "user-guide/install/", "tr/kilavuz/install/",
+                                      "tr/use-cases/", "CAN/", "tr/REHBER/")) + "\n</urlset>")
+    got = ns["sitemap"](xml, site, True)
+    assert "GUIDE/" not in got and "REHBER/" not in got and got.count("<url>") == 5, got
+    assert 'xmlns:xhtml="http://www.w3.org/1999/xhtml"' in got
+    install = got.split(f"<loc>{site}user-guide/install/</loc>")[1].split("</url>")[0]
+    assert f'hreflang="tr" href="{site}tr/kilavuz/install/"' in install, install
+    assert f'hreflang="x-default" href="{site}user-guide/install/"' in install
+    uc = got.split(f"<loc>{site}tr/use-cases/</loc>")[1].split("</url>")[0]
+    assert f'hreflang="en" href="{site}use-cases/"' in uc, uc
+    can = got.split(f"<loc>{site}CAN/</loc>")[1].split("</url>")[0]
+    assert "hreflang" not in can and "<lastmod>2026-12-21</lastmod>" in can
+    assert f'hreflang="tr" href="{site}tr/"' in got.split(f"<loc>{site}</loc>")[1].split("</url>")[0]
+    assert "<lastmod>" not in ns["sitemap"](xml, site, False), "no dates in a shallow clone"
+    for uri, script in (("GUIDE.md", "../assets/guide-redirect.js"),
+                        ("tr/REHBER.md", "../../assets/guide-redirect.js")):
+        assert '<meta name="robots" content="noindex">' in out[uri], uri
+        assert f'<script src="{script}" data-guide="{"tr" if "tr/" in uri else "en"}">' in out[uri]
+    assert "noindex" not in out["user-guide/install.md"] and "guide-redirect" not in out["CAN.md"]
+    # the search dialog has a name, in the page's language
+    assert 'role="dialog" aria-label="Search"' in out["user-guide/install.md"]
+    assert 'role="dialog" aria-label="Arama"' in out["tr/use-cases/index.md"]
+    # first-party CSS for the theme (contrast of code comments, underlined links), nothing
+    # loaded from elsewhere; only the open section in each page's navigation
+    assert re.search(r"(?m)^extra_css:\n  - assets/docs\.css$", cfg), "extra_css"
+    css = text("website", "docs.css")
+    assert "url(" not in css and "@import" not in css and "--md-code-hl-comment-color" in css
+    assert re.search(r"(?m)^    - navigation\.prune$", cfg), "navigation.prune"
+    assert not re.search(r"(?m)^    - navigation\.instant", cfg), "no instant navigation"
+    # the addresses: directory URLs, relative to the page
+    assert ns["page_url"]("user-guide/index.md") == "user-guide/"
+    assert ns["page_url"]("index.md") == ""
+    assert ns["page_url"]("user-guide/install.md#docker") == "user-guide/install/#docker"
+    assert ns["relative"]("user-guide/install.md#docker", "GUIDE.md") == \
+        "../user-guide/install/#docker"
+    assert ns["relative"]("tr/kilavuz/index.md", "tr/REHBER.md") == "../kilavuz/"
+    js = ns["redirect_script"](ns["load_redirects"]())
+    assert '"install--run": "../user-guide/install/"' in js and '"": "../kilavuz/"' in js
+    assert '"güvenlik": "../kilavuz/security/"' in js and "location.replace" in js
+    assert ns["twin"]("user-guide/x.md") == ("user-guide/x.md", "tr/kilavuz/x.md")
+    assert ns["twin"]("tr/use-cases/y.md") == ("use-cases/y.md", "tr/use-cases/y.md")
+    assert ns["twin"]("CAN.md") is None
+    # images: their size, lazily loaded past the top of the page
+    article = ('<article><img alt="a" src="../screenshots/02-dashboard.png" />' + "x" * 5000
+               + '<img alt="b" src="../screenshots/05-console.png" /></article>')
+    fixed = ns["images"](article, "user-guide/index.md", config["docs_dir"])
+    assert fixed.count('width="') == 2 and fixed.count('loading="lazy"') == 1, fixed[:300]
+    # (src relative to the page's address: user-guide/archives/ for user-guide/archives.md)
+    fixed = ns["images"]('<article><img alt="c" src="../../screenshots/11-archive.png" /></article>',
+                         "user-guide/archives.md", config["docs_dir"])
+    assert 'width="' in fixed and "loading" not in fixed, fixed
+    # llms-full.txt: the English pages in the navigation's order, absolute links
+    md = {"index.md": "# Docs\n\n[guide](user-guide/index.md#start-here)\n",
+          "user-guide/install.md": "---\ntitle: x\n---\n\n**🌐 [Türkçe](../tr/kilavuz/install.md) · "
+                              "[English](install.md)**\n\n# Install\n\n[CAN](../CAN.md#a) "
+                              "![s](../screenshots/x.png) [here](#b)\n",
+          "tr/index.md": "# Belgeler\n", "GUIDE.md": "# Old\n"}
+    full = ns["llms_full"](["index.md", "user-guide/install.md", "tr/index.md", "GUIDE.md"], md,
+                           site)
+    assert full.index(f"Source: {site}\n") < full.index(f"Source: {site}user-guide/install/\n")
+    assert f"[guide]({site}user-guide/#start-here)" in full and f"[CAN]({site}CAN/#a)" in full
+    assert f"({site}screenshots/x.png)" in full and f"[here]({site}user-guide/install/#b)" in full
+    assert "Belgeler" not in full and "# Old" not in full and "Türkçe](" not in full
+    assert "title: x" not in full
     print("documentation site: every guide in the nav and on the start page, no web fonts, "
-          "links out of docs/ to GitHub, the Turkish pages lang=tr  OK")
+          "links out of docs/ to GitHub, the Turkish pages lang=tr, hreflang twins in the "
+          "sitemap, the old guides' redirects, image sizes, llms-full.txt  OK")
 
 
 REPO_MARKERS = ("deb/dists/stable/InRelease", "deb/dists/stable/Release",

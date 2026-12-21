@@ -58,7 +58,7 @@ binary'ler: [bütün kurulum yolları](https://haliskilic.github.io/ser2netweb/t
 [Kullanım örnekleri](https://haliskilic.github.io/ser2netweb/tr/#use-cases) · [ser2net, socat,
 com0com ve cihaz sunucularıyla karşılaştırma](https://haliskilic.github.io/ser2netweb/tr/#compare) · [SSS](https://haliskilic.github.io/ser2netweb/tr/#faq) ·
 [Belgeler](https://haliskilic.github.io/ser2netweb/docs/tr/) ([docs/README.md](docs/README.md),
-[rehber](docs/tr/REHBER.md)) · [Değişiklikler](CHANGELOG.md) · [Güvenlik](SECURITY.md) · [Katkı](CONTRIBUTING.md)
+[rehber](docs/tr/kilavuz/index.md)) · [Değişiklikler](CHANGELOG.md) · [Güvenlik](SECURITY.md) · [Katkı](CONTRIBUTING.md)
 
 ## Lisans
 

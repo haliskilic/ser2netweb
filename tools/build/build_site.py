@@ -5,8 +5,9 @@
         Turkish, OUT/404.html, OUT/assets/; website/site.json's verification tokens as meta
         tags), OUT/llms.txt (llmstxt.org: what ser2netweb is and links to the pages, for AI
         assistants), the IndexNow key file OUT/<key>.txt, the documentation site
-        (mkdocs.yml: `mkdocs build` into OUT/docs/, the guides in docs/ and docs/tr/) and
-        sitemap.xml, then
+        (mkdocs.yml: `mkdocs build` into OUT/docs/, the guides in docs/ and docs/tr/, with a
+        Markdown copy of every page at its source's path and OUT/llms-full.txt:
+        website/docs_hooks.py) and sitemap.xml, then
         `check`. VERSION (default: ser2netweb/__init__.py's) is the latest release the page
         shows, with its release notes, image tags and downloads. --no-docs leaves the
         documentation out (and its links unchecked): tests without MkDocs.
@@ -88,6 +89,9 @@ GALLERY = (
 )
 # the guide each language's links go to, with its install section
 GUIDE = {"en": "GUIDE.md", "tr": "tr/REHBER.md"}
+# the one-page guides' anchors -> the topic pages they went to (website/docs_hooks.py redirects
+# the old addresses with it; the landing page links the new ones)
+REDIRECTS = os.path.join(SOURCE, "guide-redirects.json")
 INDEXNOW = "https://api.indexnow.org/indexnow"
 
 
@@ -104,13 +108,27 @@ def default_version() -> str:
     return m.group(1)
 
 
+def guide_redirects() -> dict[str, dict[str, str]]:
+    with open(REDIRECTS, encoding="utf-8") as fh:
+        return {k: v for k, v in json.load(fh).items() if k.endswith(".md")}
+
+
 def doc_url(target: str) -> str:
     """docs/ file (with #anchor) -> its address on the documentation site (MkDocs'
-    directory URLs: GUIDE.md -> docs/GUIDE/), relative to the site's root."""
+    directory URLs: CAN.md -> docs/CAN/, user-guide/index.md -> docs/user-guide/), relative to the
+    site's root. A section of the one-page guide (GUIDE.md#usage, tr/REHBER.md#kullanım) is
+    the topic page it is on now (website/guide-redirects.json)."""
     path, sep, anchor = target.partition("#")
+    moved = guide_redirects().get(path)
+    if moved is not None:
+        if anchor not in moved:
+            fail(f"{target}: no such section of the one-page guide (website/guide-redirects.json)")
+        path, sep, anchor = moved[anchor].partition("#")
     if not path.endswith(".md"):
         fail(f"{target}: not a page of docs/")
-    return f"docs/{path[:-3]}/{sep}{anchor}"
+    stem = path[:-3]
+    stem = stem[:-len("index")] if stem == "index" or stem.endswith("/index") else stem + "/"
+    return f"docs/{stem}{sep}{anchor}"
 
 
 # --- the install platforms ------------------------------------------------------------------
@@ -479,7 +497,11 @@ def llms_txt(texts: dict, version: str) -> str:
     ]
     for _uid, title, text, target, _link in t["use_cases"]:
         lines.append(f"- [{title}]({SITE_URL}{doc_url(target)}): {text.replace('`', '')}")
-    lines += ["", "## Documentation", ""]
+    lines += ["", "## Documentation", "",
+              "Every page of the documentation is also served as Markdown at the path of its "
+              f"source: {SITE_URL}docs/user-guide/install.md for "
+              f"{SITE_URL}docs/user-guide/install/, {SITE_URL}docs/user-guide/index.md for "
+              f"{SITE_URL}docs/user-guide/.", ""]
     for name, title, text in doc_pages():
         lines.append(f"- [{title}]({SITE_URL}{doc_url(name)}): {text}")
     lines += ["", "## Türkçe", "",
@@ -487,6 +509,8 @@ def llms_txt(texts: dict, version: str) -> str:
               f"- [Rehber]({SITE_URL}{doc_url(GUIDE['tr'])}): özellikler, kurulum, kullanım "
               "(Türkçe kullanıcı rehberi)",
               "", "## Optional", "",
+              f"- [Full documentation in one file]({SITE_URL}llms-full.txt): every English page "
+              "of the documentation, in the order of its navigation, each with its address",
               f"- [Source code]({GITHUB}): the repository on GitHub",
               f"- [Changelog]({GITHUB}/blob/main/CHANGELOG.md): every release's changes",
               "- [PyPI](https://pypi.org/project/ser2netweb/): the Python package",
@@ -654,6 +678,8 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
                         os.path.join(ROOT, "mkdocs.yml"), "--site-dir",
                         os.path.abspath(os.path.join(out, "docs"))],
                        cwd=ROOT, env=env, check=True)
+        # every English page in one file, at the site's root (llmstxt.org)
+        os.replace(os.path.join(out, "docs", "llms-full.txt"), os.path.join(out, "llms-full.txt"))
         for path in files(os.path.join(out, "docs")):
             if path.endswith(".html") and path != "404.html":
                 with open(os.path.join(out, "docs", path), encoding="utf-8") as fh:
