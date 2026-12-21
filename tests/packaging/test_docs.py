@@ -1,9 +1,14 @@
 """The READMEs and docs/ point at what exists.
 
   * every command-line option (ser2netweb/cli.py; but the hidden --service) is in both
-    guides (docs/GUIDE.md and docs/tr/REHBER.md);
-  * every guide in docs/ and docs/maintainers/ (plus docs/tr/REHBER.md) is linked from the
-    documentation index (docs/README.md), and both READMEs link the index and the guide;
+    guides' command-line page (docs/user-guide/command-line.md, docs/tr/kilavuz/command-line.md);
+  * every guide in docs/ and docs/maintainers/ (plus docs/tr/REHBER.md, the start pages of
+    the guide and the use cases in both languages) is linked from the documentation index
+    (docs/README.md), and both READMEs (README.md in English, README.tr.md in Turkish) link
+    the index, their guide and each other; README.en.md, the English README up to 3.9.0
+    (PyPI and older links point to it), leads to README.md; the user guide's pages
+    (docs/user-guide/) and the use cases (docs/use-cases/) have Turkish twins of the same names
+    (docs/tr/kilavuz/, docs/tr/use-cases/), each linked from its start page;
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
     (#anchor) to a heading that file has (GitHub's anchors).
@@ -22,7 +27,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._server import ROOT
 
-READMES = ("README.md", "README.en.md")
+READMES = ("README.md", "README.tr.md", "README.en.md")
 DOCS = sorted(
     os.path.relpath(p, ROOT).replace(os.sep, "/")
     for pattern in (("docs", "*.md"), ("docs", "maintainers", "*.md"))
@@ -30,7 +35,12 @@ DOCS = sorted(
 )
 TR_DOCS = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
                  for p in glob.glob(os.path.join(ROOT, "docs", "tr", "*.md")))
-CHECKED = [*READMES, *DOCS, *TR_DOCS, "CONTRIBUTING.md", "SECURITY.md", "ROADMAP.md"]
+# the user guide and the use cases, one topic per page, each English page with a Turkish twin
+TOPICS = {"docs/user-guide": "docs/tr/kilavuz", "docs/use-cases": "docs/tr/use-cases"}
+PAGES = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
+               for folder in (*TOPICS, *TOPICS.values())
+               for p in glob.glob(os.path.join(ROOT, *folder.split("/"), "*.md")))
+CHECKED = [*READMES, *DOCS, *TR_DOCS, *PAGES, "CONTRIBUTING.md", "SECURITY.md", "ROADMAP.md"]
 # [text](target): the target up to a space or the closing parenthesis
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 
@@ -73,23 +83,41 @@ def anchors(markdown: str) -> set[str]:
 def test_cli_options():
     opts = cli_options()
     assert "--data-dir" in opts and "--reload" in opts and "--service" not in opts, opts
-    for guide in ("docs/GUIDE.md", "docs/tr/REHBER.md"):
+    for guide in ("docs/user-guide/command-line.md", "docs/tr/kilavuz/command-line.md"):
         text = read(guide)
         missing = [o for o in opts if not re.search(re.escape(o) + r"(?![a-z-])", text)]
         assert not missing, f"{guide} doesn't name the command-line options {missing}"
-    print(f"both guides name every command-line option ({len(opts)})  OK")
+    print(f"both guides' command-line pages name every command-line option ({len(opts)})  OK")
 
 
 def test_guides_linked():
     index = read("docs/README.md")
     indexed = [d for d in [*DOCS, *TR_DOCS] if d != "docs/README.md"]
+    indexed += [f"{folder}/index.md" for folder in (*TOPICS, *TOPICS.values())]
+    indexed += [p for p in PAGES if "use-cases/" in p]
     missing = [d for d in indexed if f"]({d.removeprefix('docs/')}" not in index]
     assert not missing, f"docs/README.md links no {missing}"
-    for readme, guide in (("README.md", "docs/tr/REHBER.md"), ("README.en.md", "docs/GUIDE.md")):
+    for readme, guides, other in (
+            ("README.md", ("docs/GUIDE.md", "docs/user-guide/"), "README.tr.md"),
+            ("README.tr.md", ("docs/tr/REHBER.md", "docs/tr/kilavuz/"), "README.md")):
         text = read(readme)
         assert "](docs/README.md" in text, f"{readme} doesn't link docs/README.md"
-        assert f"]({guide}" in text, f"{readme} doesn't link {guide}"
-    print(f"docs/README.md links every guide ({len(indexed)}); both READMEs link it  OK")
+        assert any(f"]({g}" in text for g in guides), f"{readme} doesn't link {guides[-1]}"
+        assert f"]({other})" in text.split("\n", 1)[0], f"{readme}: no link to {other} on top"
+        assert "](https://haliskilic.github.io/ser2netweb/" in text, f"{readme}: no link to the site"
+    stub = read("README.en.md")
+    assert "](README.md)" in stub and len(stub.splitlines()) <= 5, "README.en.md: a stub to README.md"
+    # the topic pages: a Turkish twin each, every page on its start page
+    for en, tr in TOPICS.items():
+        names = {folder: sorted(os.path.basename(p) for p in PAGES if os.path.dirname(p) == folder)
+                 for folder in (en, tr)}
+        assert names[en] == names[tr], f"{en} and {tr} differ: {set(names[en]) ^ set(names[tr])}"
+        for folder in (en, tr):
+            start = read(f"{folder}/index.md")
+            unlinked = [n for n in names[folder] if n != "index.md" and f"]({n}" not in start]
+            assert not unlinked, f"{folder}/index.md links no {unlinked}"
+    print(f"docs/README.md links every guide ({len(indexed)}); both READMEs link it; the guide's "
+          f"and the use cases' {len(PAGES)} pages are twins in English and Turkish  OK")
 
 
 def test_links():

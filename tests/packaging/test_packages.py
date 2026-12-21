@@ -8,7 +8,8 @@
     root with CAP_NET_ADMIN only, nothing else changed;
   * packaging/linux/nfpm.yaml installs exactly the executable, those units, the sysusers.d and
     tmpfiles.d entries (the account ser2netweb with its home /var/lib/ser2netweb, the folder
-    0700 and the account's), the licences and the user guide (GUIDE.md, REHBER.md) in
+    0700 and the account's), the licences and the user guide (its topic pages in user-guide/
+    and kilavuz/, with GUIDE.md and REHBER.md, the index pages that link to them) in
     /usr/share/doc/ser2netweb and the examples of
     packaging/can/ in its examples/ (the helper's allow-list, systemd-networkd's settings of
     a CAN interface), takes its version
@@ -29,6 +30,7 @@ containers, and on a real systemd) is CI's (tests/package_smoke.sh).
 
 Run: python3 tests/packaging/test_packages.py   (binds nothing)
 """
+import glob
 import os
 import re
 import shutil
@@ -58,6 +60,13 @@ WANT_FILES = {
     *(f"/usr/share/doc/ser2netweb/{n}" for n in (
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
         "THIRD-PARTY-LICENSES.txt", "GUIDE.md", "REHBER.md"))}
+# the user guide's topic pages, offline: docs/user-guide/ and docs/tr/kilavuz/ next to GUIDE.md
+# and REHBER.md, whose links go to them
+GUIDE_FOLDERS = {"docs/user-guide": "user-guide", "docs/tr/kilavuz": "kilavuz"}
+WANT_FILES |= {f"/usr/share/doc/ser2netweb/{dst}/{name}"
+               for src, dst in GUIDE_FOLDERS.items()
+               for name in os.listdir(os.path.join(ROOT, *src.split("/")))
+               if name.endswith(".md")}
 
 
 def read(*parts):
@@ -159,10 +168,21 @@ def test_config():
     for key in ("provides", "conflicts", "replaces", "breaks"):
         assert not re.search(rf"(?m)^\s*{key}:", text), f"nfpm.yaml names other packages ({key})"
     assert not re.search(r"(?mi)^\s*-\s*ser2net\b(?!web)", text), "no other package by name"
-    dsts = {e["dst"] for e in entries}
+    dsts = set()
+    for e in entries:  # (a glob's files go into its dst folder: nfpm keeps their names)
+        if "*" in e["src"]:
+            found = glob.glob(os.path.join(ROOT, e["src"]))
+            assert found and e["dst"].endswith("/"), e
+            dsts |= {e["dst"] + os.path.basename(f) for f in found}
+        else:
+            dsts.add(e["dst"])
     assert dsts == WANT_FILES | {"/usr/share/doc/ser2netweb/copyright"}, sorted(dsts)
+    assert {e["src"]: e["dst"] for e in entries if "*" in e["src"]} == {
+        f"{src}/*.md": f"/usr/share/doc/ser2netweb/{dst}/" for src, dst in GUIDE_FOLDERS.items()}
     for e in entries:
         src = e["src"]
+        if "*" in src:
+            continue
         if src.startswith("${"):
             assert e.get("expand") == "true", e
             assert src[2:-1] in ("SER2NETWEB_BINARY", "SER2NETWEB_UNIT", "SER2NETWEB_HELPER_UNIT",

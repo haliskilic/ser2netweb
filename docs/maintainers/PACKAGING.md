@@ -2,7 +2,7 @@
 
 For packagers: what ser2netweb needs from a Linux or BSD distribution, which versions it
 works with and why, and what each distribution still lacks. Users install ser2netweb with
-the release files, the image or pip ([README](../../README.en.md), [guide](../GUIDE.md#install--run)).
+the release files, the image or pip ([README](../../README.md), [guide](../user-guide/install.md)).
 
 ser2netweb is a pure-Python application: the `ser2netweb` package (templates, static
 files and translations inside it), built with setuptools from `pyproject.toml` (PEP 517,
@@ -302,8 +302,10 @@ release tag's tarball (`https://github.com/haliskilic/ser2netweb/archive/refs/ta
 which has the tests) with only the distribution's own packages, leaves pyserial-asyncio-fast
 out (the built-in transport), installs `/usr/bin/ser2netweb`, the `.deb` / `.rpm`'s hardened
 unit (not enabled), the account `ser2netweb` (sysusers.d) and `/var/lib/ser2netweb`
-(tmpfiles.d, 0700) and, with the READMEs, the user guide (`docs/GUIDE.md`, its Turkish
-twin `docs/tr/REHBER.md`) where the distribution keeps documentation, and runs in its check
+(tmpfiles.d, 0700) and, with the READMEs, the user guide where the distribution keeps
+documentation: its topic pages (`docs/user-guide/`, the Turkish `docs/tr/kilavuz/`, as
+`user-guide/` and `kilavuz/`) next to `docs/GUIDE.md` and `docs/tr/REHBER.md`, the index pages
+of the old one-page guide's headings that link to them; and runs in its check
 step the tests that start no server and open no network socket. No recipe names the classic
 C ser2net's package: the two install side by side.
 

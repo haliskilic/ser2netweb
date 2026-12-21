@@ -286,6 +286,7 @@ PORTABLE = [
     "config/test_config_store_edges.py",  # config.json store: odd backups/authors.json, unreadable files
     "packaging/test_privacy_doc.py",     # docs/PRIVACY.md's numbers and settings match the code
     "packaging/test_docs.py",            # the READMEs name every CLI option and link every guide; links resolve
+    "packaging/test_guide_redirects.py",  # the one-page guide's old anchors (3.9.0) land on the topic pages
     "web/test_licenses_page.py",   # footer: licence + source link (SER2NETWEB_SOURCE_URL); /licenses
     "can/test_can_client_package.py",  # clients/ser2netweb-can: its tests, packaging, stream.py copy
     "ops/test_clock_ages.py",     # ages and client order by the monotonic clock (no wall clock)

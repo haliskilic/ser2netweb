@@ -1374,8 +1374,8 @@ def _finish(c: _Conn) -> None:
                  "client connects"))
     if (start := _privileged_below(net)) is not None:
         c.note(_("port {0} is below {1}: as ser2netweb runs now, it can't listen there (Linux "
-                 "needs the CAP_NET_BIND_SERVICE capability: docs/GUIDE.md, Ports below "
-                 "1024); give it the capability or change the port before enabling the "
+                 "needs the CAP_NET_BIND_SERVICE capability: docs/user-guide/service.md, Ports "
+                 "below 1024); give it the capability or change the port before enabling the "
                  "mapping")
                .format(net.get("port"), start))
     labels = ({"both": "tb", "read": "tr", "write": "tw"} if c.v3 else

@@ -2,8 +2,12 @@
 
     python3 tools/build_site.py build OUT [--version X.Y.Z] [--no-docs] [--mkdocs CMD]
         the landing page from website/ (OUT/index.html in English, OUT/tr/index.html in
-        Turkish, OUT/404.html, OUT/assets/), the documentation site (mkdocs.yml: `mkdocs
-        build` into OUT/docs/, the guides in docs/ and docs/tr/) and sitemap.xml, then
+        Turkish, OUT/404.html, OUT/assets/; website/site.json's verification tokens as meta
+        tags), OUT/llms.txt (llmstxt.org: what ser2netweb is and links to the pages, for AI
+        assistants), the IndexNow key file OUT/<key>.txt, the documentation site
+        (mkdocs.yml: `mkdocs build` into OUT/docs/, the guides in docs/ and docs/tr/, with a
+        Markdown copy of every page at its source's path and OUT/llms-full.txt:
+        website/docs_hooks.py) and sitemap.xml, then
         `check`. VERSION (default: ser2netweb/__init__.py's) is the latest release the page
         shows, with its release notes, image tags and downloads. --no-docs leaves the
         documentation out (and its links unchecked): tests without MkDocs.
@@ -19,16 +23,26 @@
         package repository path (deb/, rpm/, packages/, ser2netweb.sources,
         ser2netweb.repo, the keyring), and every file of SITE is the same afterwards
         (SHA-256 before and after). Then `check` on the whole tree.
+    python3 tools/build_site.py changed SITE
+        the pages of SITE's sitemaps whose file differs from the one the published site serves
+        (fetched; one that can't be fetched counts as changed), one address a line: run before
+        a deployment, what it changes.
+    python3 tools/build_site.py indexnow URLS
+        the addresses in the file URLS (`changed`'s output) sent to the IndexNow API
+        (api.indexnow.org: Bing and the other engines that share it) with website/site.json's
+        key, which the site serves at its root; exit status 1 unless it is accepted.
 
 .github/workflows/package-repo.yml publishes the merged tree: the landing page, /docs/ and,
 at the paths installed systems use, the APT and DNF / zypper repositories, with their
-instructions at /packages/ (tools/package_repo.py). ci.yml builds and checks the site on
-every pull request. MkDocs and Material for MkDocs are CI-only tools, pinned with their
-hashes in requirements-docs.txt; the landing page itself needs the standard library only.
+instructions at /packages/ (tools/package_repo.py), and after the deployment sends the
+pages it changed to IndexNow. ci.yml builds and checks the site on every pull request.
+MkDocs and Material for MkDocs are CI-only tools, pinned with their hashes in
+requirements-docs.txt; the landing page itself needs the standard library only.
 """
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import html
 import json
@@ -39,7 +53,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 from html.parser import HTMLParser
 from typing import NoReturn
 
@@ -73,6 +89,10 @@ GALLERY = (
 )
 # the guide each language's links go to, with its install section
 GUIDE = {"en": "GUIDE.md", "tr": "tr/REHBER.md"}
+# the one-page guides' anchors -> the topic pages they went to (website/docs_hooks.py redirects
+# the old addresses with it; the landing page links the new ones)
+REDIRECTS = os.path.join(SOURCE, "guide-redirects.json")
+INDEXNOW = "https://api.indexnow.org/indexnow"
 
 
 def fail(message: str) -> NoReturn:
@@ -88,88 +108,81 @@ def default_version() -> str:
     return m.group(1)
 
 
+def guide_redirects() -> dict[str, dict[str, str]]:
+    with open(REDIRECTS, encoding="utf-8") as fh:
+        return {k: v for k, v in json.load(fh).items() if k.endswith(".md")}
+
+
 def doc_url(target: str) -> str:
     """docs/ file (with #anchor) -> its address on the documentation site (MkDocs'
-    directory URLs: GUIDE.md -> docs/GUIDE/), relative to the site's root."""
+    directory URLs: CAN.md -> docs/CAN/, user-guide/index.md -> docs/user-guide/), relative to the
+    site's root. A section of the one-page guide (GUIDE.md#usage, tr/REHBER.md#kullanım) is
+    the topic page it is on now (website/guide-redirects.json)."""
     path, sep, anchor = target.partition("#")
+    moved = guide_redirects().get(path)
+    if moved is not None:
+        if anchor not in moved:
+            fail(f"{target}: no such section of the one-page guide (website/guide-redirects.json)")
+        path, sep, anchor = moved[anchor].partition("#")
     if not path.endswith(".md"):
         fail(f"{target}: not a page of docs/")
-    return f"docs/{path[:-3]}/{sep}{anchor}"
+    stem = path[:-3]
+    stem = stem[:-len("index")] if stem == "index" or stem.endswith("/index") else stem + "/"
+    return f"docs/{stem}{sep}{anchor}"
 
 
-# --- the install channels -------------------------------------------------------------------
+# --- the install platforms ------------------------------------------------------------------
 
-def channels(version: str) -> list[dict]:
-    """The install tabs: label, the commands (as docs/ and the READMEs give them; the APT
-    and DNF / zypper ones from tools/package_repo.py, which the container tests run) and
-    the guide's section, by language."""
-    tag = f"v{version}"
-    download = f"{GITHUB}/releases/download/{tag}"
+def platforms(version: str) -> list[dict]:
+    """The install tabs, one per system: its command blocks (the text's label id, the lines:
+    as docs/ and the READMEs give them; the APT and DNF / zypper ones from
+    tools/release/package_repo.py, which the container tests run), the files a block links
+    to, and the guide's section, by language."""
+    download = f"{GITHUB}/releases/download/v{version}"
     enable = "sudo systemctl enable --now ser2netweb"
+    windows = {"en": "GUIDE.md#windows-package-managers-winget-scoop-chocolatey",
+               "tr": "tr/REHBER.md#windows-paket-yöneticileri-winget-scoop-chocolatey"}
+    repositories = {"en": "GUIDE.md#package-repositories-apt-dnf-zypper",
+                    "tr": "tr/REHBER.md#paket-depoları-apt-dnf-zypper"}
     return [
-        {"id": "winget", "label": "winget",
-         "commands": ["winget install haliskilic.ser2netweb"],
-         "doc": {"en": "GUIDE.md#windows-package-managers-winget-scoop-chocolatey",
-                 "tr": "tr/REHBER.md#windows-paket-yöneticileri-winget-scoop-chocolatey"}},
-        {"id": "scoop", "label": "Scoop",
-         "commands": ["scoop bucket add haliskilic https://github.com/haliskilic/scoop-bucket",
-                      "scoop install haliskilic/ser2netweb"],
-         "doc": {"en": "GUIDE.md#windows-package-managers-winget-scoop-chocolatey",
-                 "tr": "tr/REHBER.md#windows-paket-yöneticileri-winget-scoop-chocolatey"}},
-        {"id": "choco", "label": "Chocolatey",
-         "commands": ["choco install ser2netweb"],
-         "doc": {"en": "GUIDE.md#windows-package-managers-winget-scoop-chocolatey",
-                 "tr": "tr/REHBER.md#windows-paket-yöneticileri-winget-scoop-chocolatey"}},
-        {"id": "apt", "label": "APT", "fingerprint": True, "packages": True,
-         "commands": [*pr.commands("apt"), enable],
-         "doc": {"en": "GUIDE.md#package-repositories-apt-dnf-zypper",
-                 "tr": "tr/REHBER.md#paket-depoları-apt-dnf-zypper"}},
-        {"id": "dnf", "label": "DNF / zypper", "fingerprint": True, "packages": True,
-         # (one block each: a copy gives one system's commands)
-         "blocks": [("Fedora, RHEL, AlmaLinux, Rocky", [*pr.commands("dnf"), enable]),
-                    ("openSUSE", [*pr.commands("zypper"), enable])],
-         "doc": {"en": "GUIDE.md#package-repositories-apt-dnf-zypper",
-                 "tr": "tr/REHBER.md#paket-depoları-apt-dnf-zypper"}},
-        {"id": "brew", "label": "Homebrew",
-         "commands": ["brew trust haliskilic/tap", "brew install haliskilic/tap/ser2netweb",
-                      "brew services start ser2netweb"],
-         "doc": {"en": "GUIDE.md#homebrew-macos-linux", "tr": "tr/REHBER.md#homebrew-macos-linux"}},
-        {"id": "aur", "label": "AUR",
-         "commands": ["yay -S ser2netweb-bin", enable],
-         "doc": {"en": "GUIDE.md#arch-linux-aur", "tr": "tr/REHBER.md#arch-linux-aur"}},
-        {"id": "snap", "label": "Snap",
-         "commands": ["sudo snap install ser2netweb",
-                      "sudo snap connect ser2netweb:raw-usb",
-                      "sudo snap start --enable ser2netweb.daemon"],
-         "doc": {"en": "GUIDE.md#snap", "tr": "tr/REHBER.md#snap"}},
-        {"id": "docker", "label": "Docker",
-         "commands": [
-             "docker run -d --name ser2netweb --restart unless-stopped --init --stop-timeout 180 \\",
-             "  -p 8080:8080 -p 4001:4001 \\",
-             "  --device /dev/serial/by-id/usb-FTDI_...-if00-port0:/dev/ttyUSB0 \\",
-             "  --log-opt max-size=10m --log-opt max-file=3 \\",
-             "  -v ser2net-data:/data \\",
-             f"  ghcr.io/haliskilic/ser2netweb:{version}"],
-         "doc": {"en": "DOCKER.md", "tr": "tr/REHBER.md#docker"}},
-        {"id": "pip", "label": "pipx / pip",
-         "commands": ["pipx install ser2netweb"],
-         "doc": {"en": "GUIDE.md#pipx--pip", "tr": "tr/REHBER.md#pipx--pip"}},
-        {"id": "binary", "label": "Binaries", "label_tr": "Binary",
-         "downloads": {
-             "windows": [("ser2netweb-windows-x64.exe", f"{download}/ser2netweb-windows-x64.exe")],
-             "linux": [(name, f"{download}/{name}") for name in (
-                 "ser2netweb-linux-x64", "ser2netweb-linux-arm64",
-                 "ser2netweb-standalone.service", "ser2netweb-install.sh", "SHA256SUMS")]},
-         "commands_windows": ["ser2netweb-windows-x64.exe --install-service"],
-         "commands": ["sudo sh ser2netweb-install.sh"],
+        {"id": "windows", "release": True, "doc": windows, "blocks": [
+            ("winget", ["winget install haliskilic.ser2netweb"]),
+            ("scoop", ["scoop bucket add haliskilic https://github.com/haliskilic/scoop-bucket",
+                       "scoop install haliskilic/ser2netweb"]),
+            ("choco", ["choco install ser2netweb"]),
+            ("exe", ["ser2netweb-windows-x64.exe --install-service"])],
+         "downloads": {"exe": [("ser2netweb-windows-x64.exe",
+                                f"{download}/ser2netweb-windows-x64.exe")]}},
+        {"id": "debian", "fingerprint": True, "packages": True, "doc": repositories,
+         "blocks": [("", [*pr.commands("apt"), enable])]},
+        # (one block each: a copy gives one system's commands)
+        {"id": "fedora", "fingerprint": True, "packages": True, "doc": repositories,
+         "blocks": [("fedora", [*pr.commands("dnf"), enable]),
+                    ("opensuse", [*pr.commands("zypper"), enable])]},
+        {"id": "macos", "doc": {"en": "GUIDE.md#homebrew-macos-linux",
+                                "tr": "tr/REHBER.md#homebrew-macos-linux"},
+         "blocks": [("", ["brew trust haliskilic/tap", "brew install haliskilic/tap/ser2netweb",
+                          "brew services start ser2netweb"])]},
+        {"id": "docker", "doc": {"en": "DOCKER.md", "tr": "tr/REHBER.md#docker"}, "blocks": [("", [
+            "docker run -d --name ser2netweb --restart unless-stopped --init --stop-timeout 180 \\",
+            "  -p 8080:8080 -p 4001:4001 \\",
+            "  --device /dev/serial/by-id/usb-FTDI_...-if00-port0:/dev/ttyUSB0 \\",
+            "  --log-opt max-size=10m --log-opt max-file=3 \\",
+            "  -v ser2net-data:/data \\",
+            f"  ghcr.io/haliskilic/ser2netweb:{version}"])]},
+        {"id": "python", "doc": {"en": "GUIDE.md#pipx--pip", "tr": "tr/REHBER.md#pipx--pip"},
+         "blocks": [("", ["pipx install ser2netweb", "ser2netweb"])]},
+        {"id": "linux", "release": True,
          "doc": {"en": "GUIDE.md#standalone-binary-nothing-else-to-install",
-                 "tr": "tr/REHBER.md#standalone-binary-başka-hiçbir-şey-kurmak-gerekmez"}},
+                 "tr": "tr/REHBER.md#standalone-binary-başka-hiçbir-şey-kurmak-gerekmez"},
+         "blocks": [("binary", ["sudo sh ser2netweb-install.sh"]),
+                    ("aur", ["yay -S ser2netweb-bin", enable]),
+                    ("snap", ["sudo snap install ser2netweb", "sudo snap connect ser2netweb:raw-usb",
+                              "sudo snap start --enable ser2netweb.daemon"])],
+         "downloads": {"binary": [(name, f"{download}/{name}") for name in (
+             "ser2netweb-linux-x64", "ser2netweb-linux-arm64", "ser2netweb-standalone.service",
+             "ser2netweb-install.sh", "SHA256SUMS")]}},
     ]
-
-
-def blocks(ch: dict) -> list[tuple[str, list[str]]]:
-    """A channel's command blocks: (label, lines), the label empty for a channel's only one."""
-    return ch.get("blocks") or [("", ch["commands"])]
 
 
 # --- the landing page -------------------------------------------------------------------------
@@ -178,56 +191,120 @@ def esc(text: str) -> str:
     return html.escape(text, quote=True)
 
 
+def rich(text: str) -> str:
+    """Escaped text with `code` in backticks."""
+    return re.sub(r"`([^`]+)`", r"<code>\1</code>", esc(text))
+
+
+def href(target: str, up: str) -> str:
+    """A text's link target: an address, an #anchor of the page, or a docs/ page (#anchor)."""
+    if target.startswith(("https://", "#")):
+        return esc(target)
+    return up + esc(doc_url(target))
+
+
 def code_block(lines: list[str], t: dict) -> str:
     text = "\n".join(lines)
-    return (f'<div class="code"><pre><code>{esc(text)}</code></pre>'
-            f'<button type="button" class="copy" data-copied="{esc(t["copied"])}">'
-            f'{esc(t["copy"])}</button></div>')
+    # (the button first: above the block, before it in the tab order too)
+    return (f'<div class="code"><button type="button" class="copy" '
+            f'data-copied="{esc(t["copied"])}">{esc(t["copy"])}</button>'
+            f'<pre><code>{esc(text)}</code></pre></div>')
 
 
 def install_tabs(t: dict, lang: str, version: str, up: str) -> str:
     tabs, panels = [], []
     fingerprint = pr.spaced(pr.FINGERPRINT)
-    for i, ch in enumerate(channels(version)):
-        cid = ch["id"]
-        label = ch.get(f"label_{lang}", ch["label"])
+    for i, pf in enumerate(platforms(version)):
+        pid, text = pf["id"], t["platforms"][pf["id"]]
         selected = "true" if i == 0 else "false"
-        tabs.append(f'<button type="button" role="tab" id="tab-{cid}" aria-controls="panel-{cid}" '
-                    f'aria-selected="{selected}">{esc(label)}</button>')
-        note = esc(t["channel_notes"][cid])
-        if ch.get("fingerprint"):
+        tabs.append(f'<button type="button" role="tab" id="tab-{pid}" aria-controls="panel-{pid}" '
+                    f'aria-selected="{selected}">{esc(text["label"])}</button>')
+        note = rich(text["note"])
+        if pf.get("fingerprint"):
             note += f' <code class="fpr">{esc(fingerprint)}</code>'
-        body = [f'<h3 class="panel-title">{esc(label)}</h3>', f"<p>{note}</p>"]
-        if "downloads" in ch:
-            body.append(f'<p><strong>{esc(t["binary_windows"])}:</strong> ' + ", ".join(
-                f'<a href="{esc(url)}">{esc(name)}</a>' for name, url in ch["downloads"]["windows"])
-                + "</p>")
-            body.append(code_block(ch["commands_windows"], t))
-            body.append(f'<p>{esc(t["binary_linux"])}:</p>')
-            body.append("<p>" + " · ".join(f'<a href="{esc(url)}">{esc(name)}</a>'
-                                           for name, url in ch["downloads"]["linux"]) + "</p>")
-        for label, lines in blocks(ch):
-            if label:
-                body.append(f'<p class="block-label">{esc(label)}</p>')
+        body = [f'<h3 class="panel-title">{esc(text["label"])}</h3>', f'<p class="note">{note}</p>']
+        for block, lines in pf["blocks"]:
+            if block:
+                body.append(f'<p class="block-label">{esc(t["blocks"][block])}</p>')
+            if block in pf.get("downloads", {}):
+                body.append('<p class="downloads">' + " · ".join(
+                    f'<a href="{esc(url)}">{esc(name)}</a>' for name, url in pf["downloads"][block])
+                    + "</p>")
             body.append(code_block(lines, t))
-        more = [f'<a href="{up}{esc(doc_url(ch["doc"][lang]))}">{esc(t["more"])}</a>']
-        if ch.get("packages"):
+        more = [f'<a href="{up}{esc(doc_url(pf["doc"][lang]))}">'
+                f'{esc(t["guide_prefix"])} {esc(text["doc_title"])}</a>']
+        if pf.get("packages"):
             more.append(f'<a href="{up}packages/">{esc(t["repo_page"])}</a>')
-        if "downloads" in ch:
+        if pf.get("release"):
             more.append(f'<a href="{GITHUB}/releases/tag/v{esc(version)}">{esc(t["binary_all"])}</a>')
         body.append('<p class="more">' + " · ".join(more) + "</p>")
-        panels.append(f'<section class="panel" role="tabpanel" id="panel-{cid}" '
-                      f'aria-labelledby="tab-{cid}">' + "\n".join(body) + "</section>")
+        panels.append(f'<section class="panel" role="tabpanel" id="panel-{pid}" '
+                      f'aria-labelledby="tab-{pid}">' + "\n".join(body) + "</section>")
     return ('<div class="tabs" data-tabs>\n<div class="tablist" role="tablist">'
             + "".join(tabs) + "</div>\n" + "\n".join(panels) + "\n</div>")
 
 
+def signal_path(t: dict) -> str:
+    """The hero's figure: what a mapping joins, as text."""
+    nodes = "".join(f'<li><span class="path-kind">{esc(kind)}</span><code>{esc(value)}</code>'
+                    f'<span class="path-note">{esc(note)}</span></li>'
+                    for kind, value, note in t["path"])
+    return (f'<figure class="path"><ol>{nodes}</ol>'
+            f'<figcaption>{esc(t["path_label"])}</figcaption></figure>')
+
+
+def first_run(t: dict, lang: str, up: str) -> str:
+    steps = "".join(f"<li><h3>{esc(title)}</h3><p>{rich(text)}</p></li>"
+                    for title, text in t["first_run"])
+    usage = GUIDE[lang] + ("#usage" if lang == "en" else "#kullanım")
+    return (f'<div class="steps-col"><ol class="steps">{steps}</ol>'
+            f'<p class="more"><a href="{href(usage, up)}">{esc(t["guide_prefix"])} '
+            f'{esc(t["first_run_link"])}</a></p></div>')
+
+
+def use_cases(t: dict, up: str) -> str:
+    """Stable ids (#use-<id>): the use-case pages of the documentation replace the targets."""
+    items = "".join(
+        f'<li id="use-{esc(uid)}"><h3>{esc(title)}</h3><p>{rich(text)}</p>'
+        f'<a href="{href(target, up)}">{esc(t["guide_prefix"])} {esc(link)}</a></li>'
+        for uid, title, text, target, link in t["use_cases"])
+    return f'<ul class="cases">{items}</ul>'
+
+
 def features(t: dict, up: str) -> str:
-    cards = []
-    for title, text, target in t["features"]:
-        cards.append(f'<article class="card"><h3>{esc(title)}</h3><p>{esc(text)}</p>'
-                     f'<a href="{up}{esc(doc_url(target))}">{esc(t["details"])}</a></article>')
-    return '<div class="cards">' + "\n".join(cards) + "</div>"
+    items = "".join(f'<li><h3><a href="{href(target, up)}">{esc(title)}</a></h3>'
+                    f"<p>{rich(text)}</p></li>" for title, text, target in t["features"])
+    return f'<ul class="features">{items}</ul>'
+
+
+def compare(t: dict) -> str:
+    head = "".join(f'<th scope="col">{esc(c)}</th>' for c in t["compare_columns"])
+    rows = []
+    for label, *cells in t["compare_rows"]:
+        if len(cells) != len(t["compare_columns"]):
+            fail(f"website/text.json: the comparison row {label!r} has {len(cells)} cells")
+        rows.append(f'<tr><th scope="row">{esc(label)}</th>'
+                    + "".join(f"<td>{rich(c)}</td>" for c in cells) + "</tr>")
+    return (f'<div class="table-wrap" role="region" aria-label="{esc(t["compare_caption"])}" '
+            f'tabindex="0"><table class="compare"><caption>{esc(t["compare_caption"])}</caption>'
+            f'<thead><tr><td></td>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>')
+
+
+def limits(t: dict, up: str) -> str:
+    items = "".join(f'<div><dt>{esc(title)}</dt><dd>{rich(text)} '
+                    f'<a href="{href(target, up)}">{esc(t["guide_prefix"])} {esc(link)}</a></dd></div>'
+                    for title, text, target, link in t["limits"])
+    return f'<dl class="limits">{items}</dl>'
+
+
+def faq(t: dict, up: str) -> str:
+    """A visible FAQ (no FAQPage markup: Google ended FAQ rich results in 2026)."""
+    items = []
+    for question, answer, target, link in t["faq"]:
+        more = (f' <a href="{href(target, up)}">{esc(t["guide_prefix"])} {esc(link)}</a>'
+                if target else "")
+        items.append(f'<div class="qa"><h3>{esc(question)}</h3><p>{rich(answer)}{more}</p></div>')
+    return '<div class="faq">' + "".join(items) + "</div>"
 
 
 def png_size(path: str) -> tuple[int, int]:
@@ -250,17 +327,6 @@ def gallery_asset_name(shot_id: str, lang: str) -> str:
     return f"{shot_id}.png" if lang == "en" else f"{shot_id}-tr.png"
 
 
-def architecture(t: dict) -> str:
-    stages = []
-    for i, (title, items) in enumerate(t["arch_stages"], 1):
-        lis = "".join(f"<li>{esc(item)}</li>" for item in items)
-        stages.append(
-            f'<li class="arch-stage"><span class="arch-step">0{i}</span>'
-            f"<h3>{esc(title)}</h3><ul>{lis}</ul></li>"
-        )
-    return '<ol class="arch">' + "\n".join(stages) + "</ol>"
-
-
 def screenshots_html(t: dict, lang: str, up: str) -> str:
     by_id = dict(GALLERY)
     items = []
@@ -269,12 +335,12 @@ def screenshots_html(t: dict, lang: str, up: str) -> str:
             fail(f"website/text.json: unknown screenshot id {shot_id!r}")
         src_path = gallery_source(lang, by_id[shot_id])
         w, h = png_size(src_path)
-        href = f'{up}assets/shots/{gallery_asset_name(shot_id, lang)}'
+        link = f'{up}assets/shots/{gallery_asset_name(shot_id, lang)}'
         items.append(
             f'<figure class="gallery-item">'
-            f'<a class="gallery-link" href="{esc(href)}" data-title="{esc(title)}" '
+            f'<a class="gallery-link" href="{esc(link)}" data-title="{esc(title)}" '
             f'data-caption="{esc(caption)}">'
-            f'<img src="{esc(href)}" width="{w}" height="{h}" loading="lazy" decoding="async" '
+            f'<img src="{esc(link)}" width="{w}" height="{h}" loading="lazy" decoding="async" '
             f'alt="{esc(alt)}"></a>'
             f'<figcaption><strong>{esc(title)}</strong><span>{esc(caption)}</span></figcaption>'
             f"</figure>"
@@ -282,17 +348,56 @@ def screenshots_html(t: dict, lang: str, up: str) -> str:
     return '<div class="gallery">' + "\n".join(items) + "</div>"
 
 
+def site_settings() -> dict:
+    """website/site.json: the search engines' verification tokens (empty: no tag) and the
+    IndexNow key."""
+    with open(os.path.join(SOURCE, "site.json"), encoding="utf-8") as fh:
+        settings = json.load(fh)
+    for name in ("google_site_verification", "msvalidate_01"):
+        if not re.fullmatch(r"[A-Za-z0-9_-]*", settings.get(name, "")):
+            fail(f"website/site.json: {name} is not a verification token")
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,128}", settings.get("indexnow_key", "")):
+        fail("website/site.json: indexnow_key is not an IndexNow key (8 to 128 of a-z A-Z 0-9 -)")
+    return settings
+
+
+def verification(settings: dict) -> str:
+    """The verification meta tags of the tokens that are set (Search Console, Bing)."""
+    tags = [(name, settings.get(key, "")) for name, key in (
+        ("google-site-verification", "google_site_verification"),
+        ("msvalidate.01", "msvalidate_01"))]
+    return "".join(f'<meta name="{name}" content="{esc(token)}">\n' for name, token in tags if token)
+
+
 def json_ld(t: dict, version: str, url: str) -> str:
-    data = {
-        "@context": "https://schema.org", "@type": "SoftwareApplication",
+    """What the page is about, as schema.org data: the program (free, no ratings: there are
+    none to give), the site and its author. No FAQPage: Google ended FAQ rich results."""
+    author = {"@type": "Person", "@id": SITE_URL + "#author", "name": "Halis KILIÇ",
+              "url": "https://github.com/haliskilic"}
+    software = {
+        "@type": "SoftwareApplication", "@id": SITE_URL + "#software",
         "name": "ser2netweb", "url": url, "description": t["description"],
         "applicationCategory": "UtilitiesApplication",
-        "operatingSystem": "Windows, Linux, macOS", "softwareVersion": version,
+        "applicationSubCategory": "Serial-to-network bridge",
+        "operatingSystem": t["operating_system"], "softwareVersion": version,
+        "softwareRequirements": t["software_requirements"],
+        "featureList": [f"{title}: {text}".replace("`", "") for title, text, _ in t["features"]],
+        "screenshot": {"@type": "ImageObject", "url": SITE_URL + "assets/" + screenshot_name(t["lang"]),
+                       "caption": t["screenshot_caption"]},
+        "image": SITE_URL + "assets/social.png",
         "license": "https://www.gnu.org/licenses/agpl-3.0.html",
-        "downloadUrl": f"{GITHUB}/releases/tag/v{version}", "codeRepository": GITHUB,
-        "inLanguage": t["lang"], "image": SITE_URL + "assets/social.png",
+        "isAccessibleForFree": True,
         "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+        "downloadUrl": f"{GITHUB}/releases/tag/v{version}",
+        "installUrl": url + "#install",
+        "releaseNotes": f"{GITHUB}/releases/tag/v{version}",
+        "sameAs": [GITHUB, "https://pypi.org/project/ser2netweb/"],
+        "inLanguage": t["lang"], "author": {"@id": author["@id"]},
     }
+    site = {"@type": "WebSite", "@id": SITE_URL + "#website", "url": SITE_URL,
+            "name": "ser2netweb", "inLanguage": list(LANGUAGES),
+            "publisher": {"@id": author["@id"]}}
+    data = {"@context": "https://schema.org", "@graph": [software, site, author]}
     # (</ can't end the script element early: json.dumps escapes no "/", so do it here)
     return json.dumps(data, ensure_ascii=False, indent=1).replace("</", "<\\/")
 
@@ -305,63 +410,180 @@ def render(template: str, values: dict[str, str]) -> str:
     return re.sub(r"\{\{(\w+)\}\}", value, template)
 
 
-def landing(lang: str, version: str, texts: dict, template: str) -> str:
+def landing(lang: str, version: str, texts: dict, template: str,
+            settings: dict | None = None) -> str:
     t = texts[lang]
     other = "tr" if lang == "en" else "en"
     up = "" if lang == "en" else "../"
     url = SITE_URL if lang == "en" else SITE_URL + "tr/"
     guide = GUIDE[lang]
-    values = {
-        "lang": lang, "title": esc(t["title"]), "description": esc(t["description"]),
-        "url": url, "url_en": SITE_URL, "url_tr": SITE_URL + "tr/",
+    plain = ("title", "description", "social_alt", "skip", "nav_label", "nav_install",
+             "nav_use_cases", "nav_compare", "nav_faq", "nav_docs", "other_language",
+             "theme_button", "theme_auto", "theme_light", "theme_dark", "headline", "lead", "who",
+             "cta_install", "cta_docs", "cta_github", "latest", "release_notes", "install_title",
+             "install_intro", "install_all", "install_all_link", "first_run_title",
+             "screenshot_alt", "screenshot_caption", "use_cases_title", "features_title",
+             "screenshots_title", "screenshots_intro", "lightbox_label", "lightbox_close",
+             "compare_title", "compare_intro", "compare_note", "limits_title", "faq_title",
+             "license_title", "license_text", "license_link", "commercial_link", "sponsor_link",
+             "footer_privacy", "footer_packages", "footer_privacy_doc")
+    values = {key: esc(t[key]) for key in plain}
+    values.update({
+        "lang": lang, "url": url, "url_en": SITE_URL, "url_tr": SITE_URL + "tr/",
         "locale": t["locale"], "locale_other": texts[other]["locale"],
         "social": SITE_URL + "assets/social.png", "up": up, "home": up or "./",
-        "json_ld": json_ld(t, version, url),
-        "skip": esc(t["skip"]), "nav_features": esc(t["nav_features"]),
-        "nav_screenshots": esc(t["nav_screenshots"]),
-        "nav_install": esc(t["nav_install"]), "nav_docs": esc(t["nav_docs"]),
-        "nav_github": esc(t["nav_github"]), "github": GITHUB,
+        "verification": verification(settings if settings is not None else site_settings()),
+        "json_ld": json_ld(t, version, url), "github": GITHUB,
         "docs": up + ("docs/" if lang == "en" else "docs/tr/"),
         "other_href": "tr/" if lang == "en" else "../", "other_lang": other,
-        "other_language": esc(t["other_language"]), "theme_button": esc(t["theme_button"]),
-        "theme_auto": esc(t["theme_auto"]), "theme_light": esc(t["theme_light"]),
-        "theme_dark": esc(t["theme_dark"]),
-        "headline": esc(t["headline"]), "lead": esc(t["lead"]),
-        "cta_install": esc(t["cta_install"]), "cta_docs": esc(t["cta_docs"]),
-        "cta_github": esc(t["cta_github"]), "latest": esc(t["latest"]),
         "version": esc(version), "release_url": f"{GITHUB}/releases/tag/v{esc(version)}",
-        "release_notes": esc(t["release_notes"]),
-        "screenshot": up + "assets/" + os.path.basename(screenshot_name(lang)),
-        "screenshot_w": str(SCREENSHOT_SIZE[0]), "screenshot_h": str(SCREENSHOT_SIZE[1]),
-        "screenshot_alt": esc(t["screenshot_alt"]), "independent": esc(t["independent"]),
-        "features_title": esc(t["features_title"]), "features": features(t, up),
-        "arch_title": esc(t["arch_title"]), "arch_intro": esc(t["arch_intro"]),
-        "architecture": architecture(t),
-        "screenshots_title": esc(t["screenshots_title"]),
-        "screenshots_intro": esc(t["screenshots_intro"]),
-        "screenshots": screenshots_html(t, lang, up),
-        "lightbox_label": esc(t["lightbox_label"]),
-        "lightbox_close": esc(t["lightbox_close"]),
-        "install_title": esc(t["install_title"]), "install_intro": esc(t["install_intro"]),
-        "install_intro_href": up + esc(doc_url(guide + ("#install--run" if lang == "en"
-                                                         else "#kurulum--çalıştırma"))),
-        "install_intro_link": esc(t["install_intro_link"]),
+        "path": signal_path(t),
         "install_tabs": install_tabs(t, lang, version, up),
-        "start_title": esc(t["start_title"]), "start_text": esc(t["start_text"]),
-        "start_href": up + esc(doc_url(guide + ("#usage" if lang == "en" else "#kullanım"))),
-        "start_link": esc(t["start_link"]),
-        "license_title": esc(t["license_title"]), "license_text": esc(t["license_text"]),
-        "license_href": up + esc(doc_url(guide + ("#license" if lang == "en" else "#lisans"))),
-        "license_link": esc(t["license_link"]),
+        "install_all_href": href(guide + ("#install--run" if lang == "en"
+                                          else "#kurulum--çalıştırma"), up),
+        "first_run": first_run(t, lang, up),
+        "screenshot": up + "assets/" + screenshot_name(lang),
+        "screenshot_w": str(SCREENSHOT_SIZE[0]), "screenshot_h": str(SCREENSHOT_SIZE[1]),
+        "use_cases": use_cases(t, up), "features": features(t, up),
+        "screenshots": screenshots_html(t, lang, up), "compare": compare(t),
+        "limits": limits(t, up), "faq": faq(t, up),
+        "license_href": href(guide + ("#license" if lang == "en" else "#lisans"), up),
         "commercial_href": f"{GITHUB}/blob/main/COMMERCIAL_LICENSE.md",
-        "commercial_link": esc(t["commercial_link"]),
-        "sponsor_link": esc(t["sponsor_link"]),
-        "footer_privacy": esc(t["footer_privacy"]),
-        "footer_packages": esc(t["footer_packages"]),
-        "footer_privacy_doc": esc(t["footer_privacy_doc"]),
         "privacy_href": up + "docs/PRIVACY/",
-    }
+    })
     return render(template, values)
+
+
+# --- llms.txt and IndexNow ----------------------------------------------------------------------
+
+def doc_pages() -> list[tuple[str, str, str]]:
+    """(file, title, description) of the documentation's pages, as its start page lists them
+    (website/docs_hooks.py's GUIDES, read without MkDocs)."""
+    with open(os.path.join(SOURCE, "docs_hooks.py"), encoding="utf-8") as fh:
+        tree = ast.parse(fh.read())
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "GUIDES":
+            return [tuple(g) for g in ast.literal_eval(node.value)]
+    fail("website/docs_hooks.py: no GUIDES")
+
+
+def llms_txt(texts: dict, version: str) -> str:
+    """/llms.txt (llmstxt.org): what ser2netweb is, then links to the pages that say more,
+    for AI assistants and agents that read a site's index before its pages."""
+    t = texts["en"]
+    lines = [
+        "# ser2netweb", "",
+        "> ser2netweb is a free, open-source serial-to-network bridge with a web UI, for "
+        "Windows, Linux and macOS. It shares RS-232 / RS-485 and USB-serial ports over raw "
+        "TCP, telnet, RFC 2217, UDP or a Modbus RTU-TCP gateway, and USB-CAN adapters "
+        "(SocketCAN, Kvaser) as network CAN buses, managed in a browser or through a REST "
+        "API. License: GNU AGPL-3.0 or a commercial license. It is an independent Python "
+        "project, not the classic ser2net daemon (whose configuration files it can import).",
+        "",
+        f"Latest release: {version}. Install: `winget install haliskilic.ser2netweb` (Windows), "
+        "the signed APT and DNF / zypper repositories (Debian, Ubuntu, Raspberry Pi OS, Fedora, "
+        "RHEL, openSUSE), `brew install haliskilic/tap/ser2netweb` (macOS), "
+        "`ghcr.io/haliskilic/ser2netweb` (Docker), `pipx install ser2netweb` (any OS with "
+        "Python 3.10+), or the single-file executables of a release. The web UI listens on "
+        "127.0.0.1:8080 until an address is chosen; the first screen sets the admin password, "
+        "then each serial port becomes a mapping with a TCP port (such as 4001).",
+        "", "## Start", "",
+        f"- [Project page]({SITE_URL}): what it is, install per platform, first run, use cases, "
+        "comparison with ser2net, socat, com0com / hub4com and device servers, limits, FAQ",
+        f"- [Install & run]({SITE_URL}{doc_url(GUIDE['en'] + '#install--run')}): every way to "
+        "install, what it installs and where it keeps its data",
+        f"- [Releases]({GITHUB}/releases): executables, .deb / .rpm packages, release notes",
+        "", "## Use cases", "",
+    ]
+    for _uid, title, text, target, _link in t["use_cases"]:
+        lines.append(f"- [{title}]({SITE_URL}{doc_url(target)}): {text.replace('`', '')}")
+    lines += ["", "## Documentation", "",
+              "Every page of the documentation is also served as Markdown at the path of its "
+              f"source: {SITE_URL}docs/user-guide/install.md for "
+              f"{SITE_URL}docs/user-guide/install/, {SITE_URL}docs/user-guide/index.md for "
+              f"{SITE_URL}docs/user-guide/.", ""]
+    for name, title, text in doc_pages():
+        lines.append(f"- [{title}]({SITE_URL}{doc_url(name)}): {text}")
+    lines += ["", "## Türkçe", "",
+              f"- [Proje sayfası]({SITE_URL}tr/): {texts['tr']['description']}",
+              f"- [Rehber]({SITE_URL}{doc_url(GUIDE['tr'])}): özellikler, kurulum, kullanım "
+              "(Türkçe kullanıcı rehberi)",
+              "", "## Optional", "",
+              f"- [Full documentation in one file]({SITE_URL}llms-full.txt): every English page "
+              "of the documentation, in the order of its navigation, each with its address",
+              f"- [Source code]({GITHUB}): the repository on GitHub",
+              f"- [Changelog]({GITHUB}/blob/main/CHANGELOG.md): every release's changes",
+              "- [PyPI](https://pypi.org/project/ser2netweb/): the Python package",
+              f"- [Security policy]({GITHUB}/blob/main/SECURITY.md): reporting vulnerabilities",
+              f"- [Commercial license]({GITHUB}/blob/main/COMMERCIAL_LICENSE.md): for "
+              "closed-source products, devices and SaaS", ""]
+    return "\n".join(lines)
+
+
+def sitemap_urls(site: str) -> list[str]:
+    """The page addresses of SITE's sitemaps (the index, then each of its sitemaps that is
+    in SITE)."""
+    def locs(path: str) -> list[str]:
+        with open(os.path.join(site, path), encoding="utf-8") as fh:
+            return re.findall(r"<loc>\s*([^<\s]+)\s*</loc>", fh.read())
+    urls = []
+    for child in locs("sitemap.xml"):
+        rel = html.unescape(child)[len(SITE_URL):] if child.startswith(SITE_URL) else ""
+        if rel and os.path.isfile(os.path.join(site, rel)):
+            urls += [html.unescape(u) for u in locs(rel)]
+    return list(dict.fromkeys(u for u in urls if u.startswith(SITE_URL)))
+
+
+def page_file(site: str, url: str) -> str:
+    rel = urllib.parse.unquote(url[len(SITE_URL):])
+    return os.path.join(site, rel + "index.html" if rel.endswith("/") or not rel else rel)
+
+
+def changed(site: str, fetch=None) -> list[str]:
+    """The pages of SITE's sitemaps whose file differs from the one the site serves now
+    (one that can't be fetched counts as changed): before a deployment, what it changes."""
+    def get(url: str) -> bytes | None:
+        # (the sitemaps' addresses: SITE_URL's, https only)
+        req = urllib.request.Request(url, headers={"User-Agent": "ser2netweb-site-build"})  # noqa: S310
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310
+                return resp.read()
+        except (OSError, ValueError):
+            return None
+    fetch = fetch or get
+    out = []
+    for url in sitemap_urls(site):
+        path = page_file(site, url)
+        if not os.path.isfile(path):
+            continue
+        with open(path, "rb") as fh:
+            if fetch(url) != fh.read():
+                out.append(url)
+    return out
+
+
+def indexnow(urls: list[str], key: str, post=None) -> int:
+    """POST URLS to the IndexNow API (Bing and the other engines that share it), with the key
+    the site publishes at its root; the HTTP status (200 and 202: accepted)."""
+    if not urls:
+        print("IndexNow: no page changed")
+        return 200
+    host = urllib.parse.urlsplit(SITE_URL).netloc
+    body = json.dumps({"host": host, "key": key, "keyLocation": f"{SITE_URL}{key}.txt",
+                       "urlList": urls[:10000]}).encode()
+
+    def send(data: bytes) -> int:
+        req = urllib.request.Request(INDEXNOW, data=data, method="POST", headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "ser2netweb-site-build"})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 (a fixed https:// URL)
+                return resp.status
+        except urllib.error.HTTPError as e:
+            return e.code
+    status = (post or send)(body)
+    print(f"IndexNow: {len(urls)} page(s) sent, HTTP {status}")
+    return status
 
 
 def not_found(texts: dict) -> str:
@@ -428,6 +650,7 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
         texts = json.load(fh)
     with open(os.path.join(SOURCE, "page.html"), encoding="utf-8") as fh:
         template = fh.read()
+    settings = site_settings()
     assets = os.path.join(out, "assets")
     shutil.copytree(os.path.join(SOURCE, "assets"), assets)
     shutil.copyfile(os.path.join(ROOT, "packaging", "assets", "ser2netweb.png"),
@@ -440,9 +663,12 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
         for shot_id, filename in GALLERY:
             shutil.copyfile(gallery_source(lang, filename),
                             os.path.join(shots_dir, gallery_asset_name(shot_id, lang)))
-        page = landing(lang, version, texts, template)
+        page = landing(lang, version, texts, template, settings)
         write(os.path.join(out, "index.html" if lang == "en" else "tr/index.html"), page)
     write(os.path.join(out, "404.html"), not_found(texts))
+    write(os.path.join(out, "llms.txt"), llms_txt(texts, version))
+    # (IndexNow: the key at the site's root, where the search engines check it)
+    write(os.path.join(out, f"{settings['indexnow_key']}.txt"), settings["indexnow_key"])
     index, pages = sitemap(["", "tr/", "packages/"])
     write(os.path.join(out, "sitemap.xml"), index)
     write(os.path.join(out, "sitemap-pages.xml"), pages)
@@ -452,6 +678,8 @@ def build(out: str, version: str, docs: bool = True, mkdocs: list[str] | None = 
                         os.path.join(ROOT, "mkdocs.yml"), "--site-dir",
                         os.path.abspath(os.path.join(out, "docs"))],
                        cwd=ROOT, env=env, check=True)
+        # every English page in one file, at the site's root (llmstxt.org)
+        os.replace(os.path.join(out, "docs", "llms-full.txt"), os.path.join(out, "llms-full.txt"))
         for path in files(os.path.join(out, "docs")):
             if path.endswith(".html") and path != "404.html":
                 with open(os.path.join(out, "docs", path), encoding="utf-8") as fh:
@@ -687,6 +915,10 @@ def main(argv: list[str] | None = None) -> int:
     m = sub.add_parser("merge")
     m.add_argument("web")
     m.add_argument("site")
+    ch = sub.add_parser("changed")
+    ch.add_argument("site")
+    n = sub.add_parser("indexnow")
+    n.add_argument("urls")
     args = ap.parse_args(argv)
     if args.cmd == "build":
         build(args.out, args.version or default_version(), docs=not args.no_docs,
@@ -694,6 +926,14 @@ def main(argv: list[str] | None = None) -> int:
     elif args.cmd == "check":
         check(args.site, docs=not args.no_docs,
               repositories=os.path.exists(os.path.join(args.site, "packages", "index.html")))
+    elif args.cmd == "changed":
+        for url in changed(args.site):
+            print(url)
+    elif args.cmd == "indexnow":
+        with open(args.urls, encoding="utf-8") as fh:
+            urls = [line.strip() for line in fh if line.strip().startswith(SITE_URL)]
+        status = indexnow(urls, site_settings()["indexnow_key"])
+        return 0 if status in (200, 202) else 1
     else:
         merge(args.web, args.site)
     return 0

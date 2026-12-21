@@ -393,7 +393,7 @@ def test_guards_cant_tell():
 def test_howto_unknown_kind():
     h = howto.howto(PATCH, kind="something-new", platform="linux")
     assert (h.kind, h.label, h.steps, h.commands) == ("something-new", "something-new", [], [])
-    assert h.guide.endswith("#install--run"), h.guide
+    assert h.guide.endswith("/docs/user-guide/install.md"), h.guide
     print("howto: a kind it does not know has no steps, only the guide  OK")
 
 

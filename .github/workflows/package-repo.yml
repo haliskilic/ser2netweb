@@ -45,6 +45,8 @@ name: Package repositories
 # (a release's run meanwhile): such a run deploys nothing and is run again as a whole.
 # Each .rpm's signature is made at its package's build time (tools/release/package_repo.py), so a
 # package signed again is the same file and cached repodata keeps matching it.
+# After a deployment and its check (job live), job indexnow sends the pages that changed
+# (tools/build/build_site.py changed, run before the deployment in job pages) to IndexNow.
 on:
   release:
     types: [published]
@@ -232,6 +234,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+          # the history without file contents: each docs page's <lastmod> in the sitemap is
+          # the date of its last commit (website/docs_hooks.py; a shallow clone gives none)
+          fetch-depth: 0
+          filter: blob:none
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
@@ -271,6 +277,19 @@ jobs:
         run: |
           python3 tools/build/build_site.py merge web site
           du -sh site
+      # IndexNow (job indexnow): the pages of this tree that differ from the ones GitHub Pages
+      # serves before the deployment; only for a tree that is deployed, and never in the way
+      - name: The pages that differ from the published site (IndexNow)
+        if: needs.build.outputs.deploy == 'true' && github.event_name != 'pull_request'
+        continue-on-error: true
+        run: python3 tools/build/build_site.py changed site > indexnow-urls.txt
+      - if: needs.build.outputs.deploy == 'true' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: indexnow
+          path: indexnow-urls.txt
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: pages
@@ -388,3 +407,25 @@ jobs:
             done
             echo "OK: $page"
           done
+
+  # IndexNow (Bing and the other search engines that share it): the pages this deployment
+  # changed, sent once GitHub Pages serves them (job live), with the key the site publishes
+  # at its root (website/site.json). Only after a deployment (main, a release); a failure
+  # here (the API, the network) fails nothing.
+  indexnow:
+    name: changed pages to IndexNow
+    needs: [build, pages, live]
+    if: github.event_name != 'pull_request' && needs.build.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: indexnow
+          path: indexnow
+      - name: POST the changed pages to api.indexnow.org
+        run: python3 tools/build/build_site.py indexnow indexnow/indexnow-urls.txt

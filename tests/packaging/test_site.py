@@ -2,14 +2,22 @@
 network; CI's job "website" builds the documentation too and checks every link.
 
 * the landing page, in English and Turkish: the release's version (the release notes, the
-  image tag), canonical and hreflang addresses, social preview and search metadata, a
-  Content-Security-Policy that allows this site's files only, the same tabs and features in
-  both languages, and nothing loaded from another site (`check`);
+  image tag), canonical and hreflang addresses, social preview and search metadata (the
+  schema.org data: free, no ratings, no FAQPage; the verification tags only when
+  website/site.json has tokens), a Content-Security-Policy that allows this site's files
+  only (and connections to its own host), the same platform tabs, use cases (stable #use-* ids), features, comparison, limits
+  and questions in both languages, and nothing loaded from another site (`check`);
 * every install command on it is one the READMEs or the guides give (the APT and DNF /
   zypper ones come from tools/release/package_repo.py, which the container tests run);
+* /llms.txt (llmstxt.org: a title, a summary, sections of links, every documentation page),
+  the IndexNow key file, `changed` (the pages that differ from the published ones) and
+  `indexnow` (what it sends), without the network;
 * the documentation site: every guide in docs/ is in mkdocs.yml's nav and on its start page
   (website/docs_hooks.py), no web fonts or repo_url (whose star counter asks api.github.com),
-  links that leave docs/ go to GitHub;
+  links that leave docs/ go to GitHub; the one-page guides' old addresses go on to the topic
+  pages (the landing page's links too: website/guide-redirects.json), a page and its Turkish
+  twin name each other (hreflang, in the sitemap), llms-full.txt has the English pages in the
+  navigation's order with their addresses;
 * `merge`: the website goes around a package repository tree without touching it, and is
   refused when a file would take a repository path or one that is there already;
 * `check` finds a broken link, a missing #anchor and a script or stylesheet from another
@@ -58,8 +66,15 @@ def built(tmp):
     return out
 
 
+def software(page):
+    ld = json.loads(re.search(r'<script type="application/ld\+json">\n(.*?)\n</script>',
+                              page, re.S).group(1))
+    return ld, next(n for n in ld["@graph"] if n["@type"] == "SoftwareApplication")
+
+
 def test_landing(out):
     en, tr = text(out, "index.html"), text(out, "tr", "index.html")
+    texts = json.loads(text("website", "text.json"))
     for page, lang, url in ((en, "en", bs.SITE_URL), (tr, "tr", bs.SITE_URL + "tr/")):
         assert f'<html lang="{lang}">' in page
         assert "{{" not in page and "}}" not in page, "every placeholder filled"
@@ -69,35 +84,63 @@ def test_landing(out):
         assert f'<meta property="og:image" content="{bs.SITE_URL}assets/social.png">' in page
         assert '<meta name="twitter:card" content="summary_large_image">' in page
         assert '<meta name="description" content="' in page
+        assert page.count("<h1>") == 1
         csp = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', page).group(1)
         assert "default-src 'none'" in csp and "https:" not in csp and "*" not in csp, csp
         assert "'unsafe-inline'" not in csp
+        # (connect-src: this site's host only, so an audit can read its robots.txt)
+        assert re.search(r"(?:^|; )connect-src 'self'(?:;|$)", csp), csp
         assert re.search(r"<script(?![^>]*(src=|application/ld\+json))", page) is None, \
             "no inline script (the CSP would block it)"
         assert ' style="' not in page, "no inline style (the CSP would block it)"
+        # no verification tag without a token (website/site.json's are empty)
+        assert "google-site-verification" not in page and "msvalidate.01" not in page
         # the release
         assert f"<strong>{VERSION}</strong>" in page
         assert f'href="https://github.com/{pr.REPOSITORY}/releases/tag/v{VERSION}"' in page
         assert f"ghcr.io/haliskilic/ser2netweb:{VERSION}" in page
         assert f"/releases/download/v{VERSION}/ser2netweb-windows-x64.exe" in page
-        ld = json.loads(re.search(r'<script type="application/ld\+json">\n(.*?)\n</script>',
-                                  page, re.S).group(1))
-        assert ld["softwareVersion"] == VERSION and ld["@type"] == "SoftwareApplication"
-        # every channel's tab, the fingerprint by the repositories' commands
+        # schema.org: the program, free, no ratings or reviews (there are none), no FAQPage
+        ld, app = software(page)
+        assert app["softwareVersion"] == VERSION and app["offers"]["price"] == "0"
+        assert not {"aggregateRating", "review"} & set(app), "never invent ratings"
+        assert "FAQPage" not in page and "HowTo" not in page
+        assert len(app["featureList"]) == len(texts[lang]["features"])
+        assert f"https://github.com/{pr.REPOSITORY}" in app["sameAs"]
+        assert "https://pypi.org/project/ser2netweb/" in app["sameAs"]
+        assert app["screenshot"]["url"].startswith(bs.SITE_URL + "assets/")
+        assert {n["@type"] for n in ld["@graph"]} == {"SoftwareApplication", "WebSite", "Person"}
+        # every platform's tab, the fingerprint by the repositories' commands
         tabs = re.findall(r'role="tab" id="tab-([a-z]+)"', page)
-        assert tabs == ["winget", "scoop", "choco", "apt", "dnf", "brew", "aur", "snap",
-                        "docker", "pip", "binary"], tabs
+        assert tabs == ["windows", "debian", "fedora", "macos", "docker", "python", "linux"], tabs
         assert page.count(pr.spaced(pr.FINGERPRINT)) == 2
+        # each copy button above its block (never over a command's text), one per block
+        assert page.count('<div class="code"><button type="button" class="copy"') == \
+            page.count("<pre><code>") > 0
         # one system's commands per copy button: dnf and zypper in blocks of their own
         for block in re.findall(r"<pre><code>(.*?)</code></pre>", page, re.S):
             assert not ("dnf install" in block and "zypper" in block), block
         assert page.count('href="' + ("" if lang == "en" else "../") + 'packages/"') >= 2
-    assert re.findall(r'<article class="card">', en) == re.findall(r'<article class="card">', tr)
-    assert len(re.findall(r'<article class="card">', en)) == 9
+        # the sections, with the ids other pages and the READMEs link to
+        for sid in ("install", "first-run", "use-cases", "features", "screenshots", "compare",
+                    "limits", "faq", "license"):
+            assert f'<section id="{sid}"' in page, sid
+        for uid, *_ in texts["en"]["use_cases"]:
+            assert f'<li id="use-{uid}">' in page, uid
+        # the use cases' cards link their pages in the documentation
+        for uid, _title, _text, target, _link in texts[lang]["use_cases"]:
+            if uid != "from-ser2net":
+                card = page.split(f'<li id="use-{uid}">', 1)[1].split("</li>", 1)[0]
+                assert f'href="{"" if lang == "en" else "../"}docs/{target[:-3]}/"' in card, card
+        assert len(re.findall(r'<ol class="steps"><li>', page)) == 1
+        # descriptive link texts only (no "more", "details", "here")
+        for link in re.findall(r"<a [^>]*>([^<]*)</a>", page):
+            assert link.strip().lower() not in ("more", "details", "here", "ayrıntılar", "daha fazla"), link
+    count = {lang: len(re.findall(r"<li><h3><a ", page)) for lang, page in (("en", en), ("tr", tr))}
+    assert count["en"] == count["tr"] == 9, count
     assert 'href="docs/MONITORING/"' in en and 'href="../docs/MONITORING/"' in tr
-    assert 'id="architecture"' in en and 'id="architecture"' in tr
-    assert len(re.findall(r'<li class="arch-stage">', en)) == 3
-    assert len(re.findall(r'<li class="arch-stage">', tr)) == 3
+    for kind in ('<div class="qa">', "<dt>", '<th scope="row">', '<th scope="col">'):
+        assert en.count(kind) == tr.count(kind) > 0, kind
     assert 'id="screenshots"' in en and 'id="screenshots"' in tr
     assert len(re.findall(r'<figure class="gallery-item">', en)) == len(bs.GALLERY)
     assert len(re.findall(r'<figure class="gallery-item">', tr)) == len(bs.GALLERY)
@@ -107,8 +150,11 @@ def test_landing(out):
         assert os.path.isfile(os.path.join(out, "assets", "shots", f"{shot_id}-tr.png"))
         assert f'assets/shots/{shot_id}.png' in en
         assert f'../assets/shots/{shot_id}-tr.png' in tr
-    assert 'href="docs/GUIDE/#serial-and-network"' in en
-    assert 'href="../docs/tr/REHBER/#seri-port-ve-ağ"' in tr
+    # links into the one-page guide go to the topic page the section is on now
+    assert 'href="docs/user-guide/features/#serial-and-network"' in en
+    assert 'href="../docs/tr/kilavuz/features/#seri-port-ve-ağ"' in tr
+    assert 'href="docs/user-guide/install/"' in en and 'href="../docs/tr/kilavuz/install/"' in tr
+    assert "docs/GUIDE/" not in en and "docs/tr/REHBER/" not in tr
     assert 'href="tr/" hreflang="tr"' in en and 'href="../" hreflang="en"' in tr
     nf = text(out, "404.html")
     assert f'href="{bs.BASE_PATH}tr/"' in nf and "noindex" in nf
@@ -117,10 +163,15 @@ def test_landing(out):
     assert f"<loc>{bs.SITE_URL}tr/</loc>" in text(out, "sitemap-pages.xml")
     assert not [f for f in bs.files(out) if f.split("/")[-1].startswith(".")], \
         "no hidden file: upload-pages-artifact leaves them out"
-    texts = json.loads(text("website", "text.json"))
     assert set(texts["en"]) == set(texts["tr"]), set(texts["en"]) ^ set(texts["tr"])
-    assert set(texts["en"]["channel_notes"]) == set(texts["tr"]["channel_notes"]) == {
-        c["id"] for c in bs.channels(VERSION)}
+    ids = {p["id"] for p in bs.platforms(VERSION)}
+    blocks = {b for p in bs.platforms(VERSION) for b, _ in p["blocks"] if b}
+    for lang in bs.LANGUAGES:
+        assert set(texts[lang]["platforms"]) == ids, lang
+        assert set(texts[lang]["blocks"]) == blocks, lang
+        assert [u[0] for u in texts[lang]["use_cases"]] == [u[0] for u in texts["en"]["use_cases"]]
+        for key in ("features", "faq", "limits", "compare_rows", "first_run", "path"):
+            assert len(texts[lang][key]) == len(texts["en"][key]), (lang, key)
     for f in os.listdir(os.path.join(out, "assets")):
         assert not f.endswith((".woff", ".woff2", ".ttf", ".otf")), "system fonts only"
     for path in bs.files(out):
@@ -131,31 +182,106 @@ def test_landing(out):
     expect_fail(bs.png_size, bad_png, contains="not a PNG")
     expect_fail(bs.screenshots_html, {"screenshots": [["no-such-shot", "t", "c", "a"]]},
                 "en", "", contains="unknown screenshot id")
-    print("landing page: English and Turkish, the release's version, metadata, CSP, tabs  OK")
+    print("landing page: English and Turkish, the release's version, metadata, CSP, tabs, "
+          "sections  OK")
+
+
+def test_verification():
+    texts = json.loads(text("website", "text.json"))
+    template = text("website", "page.html")
+    settings = dict(bs.site_settings(), google_site_verification="Abc_123-x",
+                    msvalidate_01="0123ABCD")
+    for lang in bs.LANGUAGES:
+        page = bs.landing(lang, VERSION, texts, template, settings)
+        assert '<meta name="google-site-verification" content="Abc_123-x">' in page
+        assert '<meta name="msvalidate.01" content="0123ABCD">' in page
+        assert page.index("google-site-verification") < page.index("</head>")
+    assert bs.verification({"google_site_verification": "", "msvalidate_01": ""}) == ""
+    # a token that isn't one, or a key that isn't one, is refused
+    real = bs.SOURCE
+    with tempfile.TemporaryDirectory() as tmp:
+        bs.SOURCE = tmp
+        try:
+            for bad in ({"google_site_verification": 'x" onload="y', "indexnow_key": "k" * 32},
+                        {"indexnow_key": "short"}, {"indexnow_key": "no spaces allowed here"}):
+                bs.write(os.path.join(tmp, "site.json"), json.dumps(bad))
+                expect_fail(bs.site_settings, contains=str(bad))
+        finally:
+            bs.SOURCE = real
+    print("verification meta tags: only with a token, in <head>; a bad token refused  OK")
+
+
+def test_llms_and_indexnow(out):
+    llms = text(out, "llms.txt")
+    lines = llms.splitlines()
+    assert lines[0] == "# ser2netweb" and lines[2].startswith("> ") and "ser2netweb" in lines[2]
+    assert "not the classic ser2net" in lines[2]
+    assert f"Latest release: {VERSION}." in llms
+    sections = [ln[3:] for ln in lines if ln.startswith("## ")]
+    assert sections[0] == "Start" and sections[-1] == "Optional", sections
+    links = [ln for ln in lines if ln.startswith("- ")]
+    for ln in links:
+        assert re.fullmatch(r"- \[[^\]]+\]\(https://[^)\s]+\)(: .+)?", ln), ln
+    for name, _title, _text in bs.doc_pages():
+        assert f"({bs.SITE_URL}{bs.doc_url(name)})" in llms, name
+    assert f"({bs.SITE_URL}tr/)" in llms
+    # the whole English documentation in one file (Optional), each page also as Markdown
+    optional = llms.split("\n## Optional\n", 1)[1]
+    assert f"]({bs.SITE_URL}llms-full.txt)" in optional
+    assert f"{bs.SITE_URL}docs/user-guide/install.md for {bs.SITE_URL}docs/user-guide/install/" \
+        in llms
+    # the use cases: their pages in the documentation (the landing page's cards link them too)
+    cases = json.loads(text("website", "text.json"))["en"]["use_cases"]
+    for uid, title, _text, target, _link in cases:
+        if uid != "from-ser2net":
+            assert target.startswith("use-cases/"), (uid, target)
+            assert f"- [{title}]({bs.SITE_URL}docs/{target[:-3]}/)" in llms, uid
+    # the IndexNow key at the site's root
+    key = bs.site_settings()["indexnow_key"]
+    assert text(out, f"{key}.txt") == key
+    # the sitemaps' pages; `changed`: the ones whose file differs from what is served
+    urls = bs.sitemap_urls(out)
+    assert urls[:2] == [bs.SITE_URL, bs.SITE_URL + "tr/"], urls
+    served = {bs.SITE_URL: text(out, "index.html").encode()}
+    changed = bs.changed(out, fetch=served.get)
+    assert bs.SITE_URL not in changed and bs.SITE_URL + "tr/" in changed, changed
+    assert "packages/" not in "".join(changed), "a page this tree doesn't have is left out"
+    # what is sent: the host, the key and where it is, the addresses
+    sent = []
+    assert bs.indexnow(changed, key, post=lambda body: sent.append(json.loads(body)) or 202) == 202
+    assert sent == [{"host": "haliskilic.github.io", "key": key,
+                     "keyLocation": f"{bs.SITE_URL}{key}.txt", "urlList": changed}], sent
+    assert bs.indexnow([], key, post=lambda body: sent.append(body) or 500) == 200 and len(sent) == 1
+    print("llms.txt (title, summary, link sections, every documentation page), the IndexNow key "
+          "file, changed pages and what IndexNow gets  OK")
 
 
 def test_documented_commands():
+    guides = [("docs", "user-guide", f)
+              for f in os.listdir(os.path.join(ROOT, "docs", "user-guide"))]
+    guides += [("docs", "tr", "kilavuz", f)
+               for f in os.listdir(os.path.join(ROOT, "docs", "tr", "kilavuz"))]
     documented = "\n".join(text(*p) for p in (
-        ("README.md",), ("README.en.md",), ("docs", "GUIDE.md"), ("docs", "DOCKER.md"),
-        ("docs", "WINDOWS.md"), ("docs", "tr", "REHBER.md")))
+        ("README.md",), ("README.tr.md",), ("docs", "DOCKER.md"), ("docs", "WINDOWS.md"),
+        *guides))
     lines = {ln.split("#", 1)[0].strip() if not ln.lstrip().startswith("#") else ln.strip()
              for ln in documented.splitlines()}
     lines |= {ln.strip() for ln in documented.splitlines()}
-    for ch in bs.channels(VERSION):
-        shown = [ln for _, lines in bs.blocks(ch) for ln in lines]
-        for line in shown + ch.get("commands_windows", []):
-            line = line.replace(f":{VERSION}", ":latest").strip()
-            if line.startswith("# "):
-                continue
-            assert line in lines or any(line in d for d in lines), \
-                f"{ch['id']}: `{line}` isn't in the READMEs or the guides"
+    for pf in bs.platforms(VERSION):
+        for _block, shown in pf["blocks"]:
+            for line in shown:
+                line = line.replace(f":{VERSION}", ":latest").strip()
+                if line.startswith("# "):
+                    continue
+                assert line in lines or any(line in d for d in lines), \
+                    f"{pf['id']}: `{line}` isn't in the READMEs or the guides"
         for lang in bs.LANGUAGES:
-            path = ch["doc"][lang].split("#", 1)[0]
+            path = pf["doc"][lang].split("#", 1)[0]
             assert os.path.exists(os.path.join(ROOT, "docs", path)), path
     for family in ("apt", "dnf", "zypper"):
-        apt_dnf = [c for c in bs.channels(VERSION) if c["id"] in ("apt", "dnf")]
-        assert any(set(pr.commands(family)) <= set(lines) for c in apt_dnf
-                   for _, lines in bs.blocks(c)), family
+        repos = [p for p in bs.platforms(VERSION) if p["id"] in ("debian", "fedora")]
+        assert any(set(pr.commands(family)) <= set(shown) for p in repos
+                   for _, shown in p["blocks"]), family
     print("the install tabs give the commands the READMEs and guides give  OK")
 
 
@@ -169,24 +295,33 @@ def test_docs_site():
     for check in ("anchors", "unrecognized_links", "omitted_files"):
         assert re.search(rf"^  {check}: warn$", cfg, re.M), check
     assert re.search(r"^    omitted_files: warn\b", cfg, re.M), "every guide in the nav"
+    stubs = ("GUIDE.md", "tr/REHBER.md")  # the one-page guides: index pages of their headings
     guides = sorted(
         [f for f in os.listdir(os.path.join(ROOT, "docs"))
-         if f.endswith(".md") and f != "README.md"]
+         if f.endswith(".md") and f not in ("README.md", *stubs)]
         + [f"maintainers/{f}" for f in os.listdir(os.path.join(ROOT, "docs", "maintainers"))
            if f.endswith(".md")]
     )
+    pages = sorted(f"{d}/{f}" for d in ("user-guide", "use-cases", "tr/kilavuz", "tr/use-cases")
+                   for f in os.listdir(os.path.join(ROOT, "docs", *d.split("/")))
+                   if f.endswith(".md"))
     nav = cfg.split("\nnav:\n", 1)[1]
-    for name in guides:
-        assert f": {name}\n" in nav, f"docs/{name} is not in mkdocs.yml's nav"
-    assert ": tr/REHBER.md\n" in nav
+    for name in guides + pages:
+        listed_in_nav = f": {name}\n" in nav or name.endswith("/index.md") and f"- {name}\n" in nav
+        assert listed_in_nav, f"docs/{name} is not in mkdocs.yml's nav"
+    for stub in stubs:
+        assert f"\n  /{stub}\n" in cfg.split("\nnot_in_nav: |", 1)[1].split("\n\n")[0] + "\n", stub
+        assert stub not in nav, f"{stub} is an index of the old headings, not in the nav"
     hooks = ast.parse(text("website", "docs_hooks.py"))
     listed = next(ast.literal_eval(n.value) for n in hooks.body if isinstance(n, ast.Assign)
                   and getattr(n.targets[0], "id", "") == "GUIDES")
-    assert sorted(g[0] for g in listed) == guides, "every guide on the start page"
+    assert sorted(g[0] for g in listed) == sorted(
+        guides + ["user-guide/index.md", "use-cases/index.md"]), "every guide on the start page"
     # links that leave docs/ go to GitHub (the hook's function, without MkDocs)
     ns: dict = {"__file__": os.path.join(ROOT, "website", "docs_hooks.py"), "__name__": "hooks"}
     src = text("website", "docs_hooks.py").replace(
-        "from mkdocs.structure.files import File, Files", "File = Files = object")
+        "from mkdocs.structure.files import File, Files", "File = Files = object").replace(
+        "from mkdocs.exceptions import PluginError", "PluginError = Exception")
     exec(compile(src, "docs_hooks.py", "exec"), ns)
     gl = ns["github_link"]
     repo = f"https://github.com/{pr.REPOSITORY}"
@@ -197,14 +332,92 @@ def test_docs_site():
     for internal in ("GUIDE.md#a", "../DOCKER.md", "screenshots/02-dashboard.png", "#x",
                      "https://example.org/", "mailto:a@b"):
         assert gl(internal, "tr/REHBER.md" if internal.startswith("..") else "GUIDE.md") is None
-    # the Turkish pages as lang="tr"
+    # the Turkish pages as lang="tr"; hreflang twins, the Markdown copy, the old guides
     from types import SimpleNamespace
-    html = '<!doctype html>\n<html lang="en" class="no-js">'
-    for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en")):
+    site = "https://haliskilic.github.io/ser2netweb/docs/"
+    config = {"site_url": site, "docs_dir": os.path.join(ROOT, "docs")}
+    html = ('<!doctype html>\n<html lang="en" class="no-js"><head></head><body>'
+            '<div class="md-search" data-md-component="search" role="dialog"></div></body>')
+    out = {}
+    for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en"),
+                      ("user-guide/install.md", "en"), ("tr/use-cases/index.md", "tr"),
+                      ("CAN.md", "en")):
         page = SimpleNamespace(file=SimpleNamespace(src_uri=uri))
-        assert f'<html lang="{lang}"' in ns["on_post_page"](html, page, None), uri
+        out[uri] = ns["on_post_page"](html, page, config)
+        assert f'<html lang="{lang}"' in out[uri], uri
+    # no <link rel="alternate"> in a page: the theme's script would fetch a sitemap.xml next
+    # to each one; the twins are in the sitemap
+    assert not any('rel="alternate"' in o for o in out.values())
+    xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/'
+           'schemas/sitemap/0.9">' + "".join(
+               f"\n    <url>\n         <loc>{site}{u}</loc>\n         <lastmod>2026-12-21</lastmod>"
+               "\n    </url>" for u in ("", "GUIDE/", "user-guide/install/", "tr/kilavuz/install/",
+                                      "tr/use-cases/", "CAN/", "tr/REHBER/")) + "\n</urlset>")
+    got = ns["sitemap"](xml, site, True)
+    assert "GUIDE/" not in got and "REHBER/" not in got and got.count("<url>") == 5, got
+    assert 'xmlns:xhtml="http://www.w3.org/1999/xhtml"' in got
+    install = got.split(f"<loc>{site}user-guide/install/</loc>")[1].split("</url>")[0]
+    assert f'hreflang="tr" href="{site}tr/kilavuz/install/"' in install, install
+    assert f'hreflang="x-default" href="{site}user-guide/install/"' in install
+    uc = got.split(f"<loc>{site}tr/use-cases/</loc>")[1].split("</url>")[0]
+    assert f'hreflang="en" href="{site}use-cases/"' in uc, uc
+    can = got.split(f"<loc>{site}CAN/</loc>")[1].split("</url>")[0]
+    assert "hreflang" not in can and "<lastmod>2026-12-21</lastmod>" in can
+    assert f'hreflang="tr" href="{site}tr/"' in got.split(f"<loc>{site}</loc>")[1].split("</url>")[0]
+    assert "<lastmod>" not in ns["sitemap"](xml, site, False), "no dates in a shallow clone"
+    for uri, script in (("GUIDE.md", "../assets/guide-redirect.js"),
+                        ("tr/REHBER.md", "../../assets/guide-redirect.js")):
+        assert '<meta name="robots" content="noindex">' in out[uri], uri
+        assert f'<script src="{script}" data-guide="{"tr" if "tr/" in uri else "en"}">' in out[uri]
+    assert "noindex" not in out["user-guide/install.md"] and "guide-redirect" not in out["CAN.md"]
+    # the search dialog has a name, in the page's language
+    assert 'role="dialog" aria-label="Search"' in out["user-guide/install.md"]
+    assert 'role="dialog" aria-label="Arama"' in out["tr/use-cases/index.md"]
+    # first-party CSS for the theme (contrast of code comments, underlined links), nothing
+    # loaded from elsewhere; only the open section in each page's navigation
+    assert re.search(r"(?m)^extra_css:\n  - assets/docs\.css$", cfg), "extra_css"
+    css = text("website", "docs.css")
+    assert "url(" not in css and "@import" not in css and "--md-code-hl-comment-color" in css
+    assert re.search(r"(?m)^    - navigation\.prune$", cfg), "navigation.prune"
+    assert not re.search(r"(?m)^    - navigation\.instant", cfg), "no instant navigation"
+    # the addresses: directory URLs, relative to the page
+    assert ns["page_url"]("user-guide/index.md") == "user-guide/"
+    assert ns["page_url"]("index.md") == ""
+    assert ns["page_url"]("user-guide/install.md#docker") == "user-guide/install/#docker"
+    assert ns["relative"]("user-guide/install.md#docker", "GUIDE.md") == \
+        "../user-guide/install/#docker"
+    assert ns["relative"]("tr/kilavuz/index.md", "tr/REHBER.md") == "../kilavuz/"
+    js = ns["redirect_script"](ns["load_redirects"]())
+    assert '"install--run": "../user-guide/install/"' in js and '"": "../kilavuz/"' in js
+    assert '"güvenlik": "../kilavuz/security/"' in js and "location.replace" in js
+    assert ns["twin"]("user-guide/x.md") == ("user-guide/x.md", "tr/kilavuz/x.md")
+    assert ns["twin"]("tr/use-cases/y.md") == ("use-cases/y.md", "tr/use-cases/y.md")
+    assert ns["twin"]("CAN.md") is None
+    # images: their size, lazily loaded past the top of the page
+    article = ('<article><img alt="a" src="../screenshots/02-dashboard.png" />' + "x" * 5000
+               + '<img alt="b" src="../screenshots/05-console.png" /></article>')
+    fixed = ns["images"](article, "user-guide/index.md", config["docs_dir"])
+    assert fixed.count('width="') == 2 and fixed.count('loading="lazy"') == 1, fixed[:300]
+    # (src relative to the page's address: user-guide/archives/ for user-guide/archives.md)
+    fixed = ns["images"]('<article><img alt="c" src="../../screenshots/11-archive.png" /></article>',
+                         "user-guide/archives.md", config["docs_dir"])
+    assert 'width="' in fixed and "loading" not in fixed, fixed
+    # llms-full.txt: the English pages in the navigation's order, absolute links
+    md = {"index.md": "# Docs\n\n[guide](user-guide/index.md#start-here)\n",
+          "user-guide/install.md": "---\ntitle: x\n---\n\n**🌐 [Türkçe](../tr/kilavuz/install.md) · "
+                              "[English](install.md)**\n\n# Install\n\n[CAN](../CAN.md#a) "
+                              "![s](../screenshots/x.png) [here](#b)\n",
+          "tr/index.md": "# Belgeler\n", "GUIDE.md": "# Old\n"}
+    full = ns["llms_full"](["index.md", "user-guide/install.md", "tr/index.md", "GUIDE.md"], md,
+                           site)
+    assert full.index(f"Source: {site}\n") < full.index(f"Source: {site}user-guide/install/\n")
+    assert f"[guide]({site}user-guide/#start-here)" in full and f"[CAN]({site}CAN/#a)" in full
+    assert f"({site}screenshots/x.png)" in full and f"[here]({site}user-guide/install/#b)" in full
+    assert "Belgeler" not in full and "# Old" not in full and "Türkçe](" not in full
+    assert "title: x" not in full
     print("documentation site: every guide in the nav and on the start page, no web fonts, "
-          "links out of docs/ to GitHub, the Turkish pages lang=tr  OK")
+          "links out of docs/ to GitHub, the Turkish pages lang=tr, hreflang twins in the "
+          "sitemap, the old guides' redirects, image sizes, llms-full.txt  OK")
 
 
 REPO_MARKERS = ("deb/dists/stable/InRelease", "deb/dists/stable/Release",
@@ -306,6 +519,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         web = built(tmp)
         test_landing(web)
+        test_verification()
+        test_llms_and_indexnow(web)
         test_documented_commands()
         test_docs_site()
         test_merge(tmp, web)
