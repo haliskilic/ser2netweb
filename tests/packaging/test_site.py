@@ -370,6 +370,15 @@ def test_docs_site():
         assert '<meta name="robots" content="noindex">' in out[uri], uri
         assert f'<script src="{script}" data-guide="{"tr" if "tr/" in uri else "en"}">' in out[uri]
     assert "noindex" not in out["user-guide/install.md"] and "guide-redirect" not in out["CAN.md"]
+    # a topic guide without front matter gets its start page line as its description
+    from types import SimpleNamespace as NS
+    for uri, meta in (("CAN.md", {}), ("user-guide/install.md", {"description": "own"})):
+        pg = NS(file=NS(src_uri=uri, generated_by=None), meta=dict(meta), update_date="")
+        ns["on_config"]({})
+        ns["on_page_markdown"]("# T\n", pg, config, None)
+        want = meta.get("description") or ("CAN buses (ser2netweb): USB-CAN adapters shared over "
+                                           "the network, the client, bench results.")
+        assert pg.meta["description"] == want, pg.meta
     # the search dialog has a name, in the page's language
     assert 'role="dialog" aria-label="Search"' in out["user-guide/install.md"]
     assert 'role="dialog" aria-label="Arama"' in out["tr/use-cases/index.md"]
