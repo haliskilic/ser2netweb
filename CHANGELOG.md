@@ -6,6 +6,76 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.9.0] — 2026-12-21
+### Added
+- **Change history: a mapping's bootloader is part of the mapping** (#257). Its board
+  settings and default environment show under it in a comparison (`bootloader.type`,
+  `bootloader.options.…`, `bootloader.default.…`; the secrets as one masked value), and a
+  version that changed only them is in the mapping's own history ("its bootloader
+  changed"). An admin's *Restore as it was* puts them back too, each on its own and saved at
+  once: never with the version's secrets (the current ones stay; those the version had set
+  that are empty now are named), a default environment checked as when it is saved (left,
+  with the reason, when it no longer fits), a webhook reset without its URLs back as none.
+  An operator's restore leaves the bootloader as it is and the page says so; viewers see
+  nothing of a mapping's bootloader. REST (feature `change-history-bootloader`):
+  `only_bootloader` in `GET /config/versions`, `bootloader.*` fields in `GET /config/diff`,
+  `bootloader` and `bootloader_*` in `POST /config/restore`.
+- **Mappings export and import carry each mapping's bootloader** (#258): the export holds
+  its board settings (never the secret fields), its default environment and the profiles
+  those name. An admin's import of an export, a config.json or a backup's *Only its
+  mappings* takes the file's bootloaders as they are under each mapping's id — a mapping
+  the file has none for gets none, as *Restore as it was* does —, while a file that says
+  nothing about bootloaders (an older export) leaves them as they are. An updated mapping
+  keeps its own secret fields, an existing profile of the same name is never overwritten,
+  and a part of the file that can't be used leaves what is stored. The preview shows each
+  mapping's bootloader after the import and the secret fields still to fill in; an
+  operator's import leaves the bootloaders as they are. REST: `POST /api/v1/import` takes
+  them with an admin token; each row has `bootloader` (`type`, `profile`, `from`,
+  `left_out`, `changed`, `secrets_missing`), the answer `bootloaders` and
+  `bootloaders_left_out` (feature `import-bootloader`).
+- **Keep a configuration version** (#259): an admin keeps a version for good with a note
+  (Change history: *Keep…* on its row, *Edit note…*, *Stop keeping*; `PUT` / `DELETE
+  /api/v1/config/versions/{version}/keep`). A kept version is never deleted by the limit of
+  50 backups or by *Retention* and doesn't count toward them; at most 10 are kept. Everyone
+  who sees the versions sees the mark and the note, operators and admins also who kept it
+  and when. Audited as `config_version_keep` / `config_version_release`; feature
+  `config-keep`, `kept` in `GET /config/versions`.
+
+### Changed
+- Settings → *Configuration backups* marks the kept versions: a kept one can't be deleted
+  until it is no longer kept, *Delete all backups* leaves the kept ones, and *Remove it from
+  the backups* also takes a deleted account's name out of who kept a version. While
+  `backups/kept.json` can't be read, no configuration backup is pruned or deleted (admins
+  are told on both pages; `GET /config/versions` answers `"kept_unreadable": true`), so the
+  backups grow until it is fixed or removed. Starting or stopping a mapping right after the
+  newest version was kept writes a version of its own instead of updating the kept one.
+- Change history labels the `bootenv` settings section "Bootloader profiles"; it holds only
+  the profiles and the reset queue.
+- A version written before 3.8.0 is compared with the bootloader settings its 3.8.0 upgrade
+  gave the mappings (the upgrade's own start-up save, else the bootloader use recorded
+  before the next version), so the upgrade no longer shows every board as added and
+  snapshots or jobs pruned later change nothing.
+- The import preview lists a mapping that is unchanged except for its bootloader as
+  updated; the preview and a REST dry run check the regular expressions of what the import
+  would write and say when it would be refused.
+- **Going back to 3.8.0 or 3.7.2:** they ignore `backups/kept.json` and prune kept versions
+  like any other; they import a 3.9.0 export without its bootloaders.
+- REST API 1.12.0.
+
+### Fixed
+- Change history: restoring a deleted mapping brought it back without its bootloader (type
+  none); restoring an existing one left its board as it was (#257).
+- Exporting mappings and importing them on another node, or restoring only a backup's
+  mappings, dropped their bootloader settings and default environments (#258).
+- Change history: a secret object with nothing set showed as set; a viewer was told of a
+  hidden settings section with no real difference.
+- An import preview made by an admin and applied after the account lost the admin role
+  imported CAN buses (and now would have imported bootloaders).
+- A configuration backups folder that can't be listed for a moment emptied
+  `backups/authors.json`; a deeply nested `authors.json` or backup file broke a save, the
+  Settings page or a backup restore.
+- Tests: a CAN Sparkplug test took a late report for the answer to a refused command.
+
 ## [3.8.0] — 2026-12-20
 ### Added
 - **Bootloader environment (Preview): each mapping has its own bootloader settings** (#251,
@@ -2569,7 +2639,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.8.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.9.0...HEAD
+[3.9.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.9.0
 [3.8.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.8.0
 [3.7.2]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.2
 [3.7.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.7.1
