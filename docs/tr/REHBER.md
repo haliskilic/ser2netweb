@@ -6,7 +6,7 @@
 
 ser2netweb hakkında her şey tek yerde: her özelliğin ayrıntısı, kurmanın ve çalıştırmanın
 bütün yolları, web arayüzü, REST API, güvenlik, servis olarak çalıştırma ve tuttuğu
-dosyalar. Kısa tanıtım [README](../../README.md)'dedir. Bu rehberin bağlantı verdiği konu
+dosyalar. Kısa tanıtım [README](../../README.tr.md)'dedir. Bu rehberin bağlantı verdiği konu
 rehberleri (İngilizce) daha derine iner: [CAN hatları](../CAN.md), [Docker](../DOCKER.md),
 [Windows](../WINDOWS.md), [paket depoları](../PACKAGES.md),
 [Linux seri portları](../LINUX-SERIAL.md),

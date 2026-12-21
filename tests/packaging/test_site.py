@@ -136,7 +136,7 @@ def test_landing(out):
 
 def test_documented_commands():
     documented = "\n".join(text(*p) for p in (
-        ("README.md",), ("README.en.md",), ("docs", "GUIDE.md"), ("docs", "DOCKER.md"),
+        ("README.md",), ("README.tr.md",), ("docs", "GUIDE.md"), ("docs", "DOCKER.md"),
         ("docs", "WINDOWS.md"), ("docs", "tr", "REHBER.md")))
     lines = {ln.split("#", 1)[0].strip() if not ln.lstrip().startswith("#") else ln.strip()
              for ln in documented.splitlines()}

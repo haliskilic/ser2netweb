@@ -183,7 +183,7 @@ def test_documented_commands():
             assert want in blocks, f"docs/PACKAGES.md has no block of {family} {part}: {want}"
     assert pr.FINGERPRINT in doc and pr.spaced(pr.FINGERPRINT) in doc
     assert pr.KEY_EXPIRES in doc
-    for readme in ("README.md", "README.en.md"):
+    for readme in ("README.md", "README.tr.md"):
         body = text(readme)
         for family in ("apt", "dnf"):
             for line in pr.commands(family):

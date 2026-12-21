@@ -3,7 +3,9 @@
   * every command-line option (ser2netweb/cli.py; but the hidden --service) is in both
     guides (docs/GUIDE.md and docs/tr/REHBER.md);
   * every guide in docs/ and docs/maintainers/ (plus docs/tr/REHBER.md) is linked from the
-    documentation index (docs/README.md), and both READMEs link the index and the guide;
+    documentation index (docs/README.md), and both READMEs (README.md in English,
+    README.tr.md in Turkish) link the index, their guide and each other; README.en.md, the
+    English README up to 3.9.0 (PyPI and older links point to it), leads to README.md;
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
     (#anchor) to a heading that file has (GitHub's anchors).
@@ -22,7 +24,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._server import ROOT
 
-READMES = ("README.md", "README.en.md")
+READMES = ("README.md", "README.tr.md", "README.en.md")
 DOCS = sorted(
     os.path.relpath(p, ROOT).replace(os.sep, "/")
     for pattern in (("docs", "*.md"), ("docs", "maintainers", "*.md"))
@@ -85,10 +87,15 @@ def test_guides_linked():
     indexed = [d for d in [*DOCS, *TR_DOCS] if d != "docs/README.md"]
     missing = [d for d in indexed if f"]({d.removeprefix('docs/')}" not in index]
     assert not missing, f"docs/README.md links no {missing}"
-    for readme, guide in (("README.md", "docs/tr/REHBER.md"), ("README.en.md", "docs/GUIDE.md")):
+    for readme, guide, other in (("README.md", "docs/GUIDE.md", "README.tr.md"),
+                                 ("README.tr.md", "docs/tr/REHBER.md", "README.md")):
         text = read(readme)
         assert "](docs/README.md" in text, f"{readme} doesn't link docs/README.md"
         assert f"]({guide}" in text, f"{readme} doesn't link {guide}"
+        assert f"]({other})" in text.split("\n", 1)[0], f"{readme}: no link to {other} on top"
+        assert "](https://haliskilic.github.io/ser2netweb/" in text, f"{readme}: no link to the site"
+    stub = read("README.en.md")
+    assert "](README.md)" in stub and len(stub.splitlines()) <= 5, "README.en.md: a stub to README.md"
     print(f"docs/README.md links every guide ({len(indexed)}); both READMEs link it  OK")
 
 

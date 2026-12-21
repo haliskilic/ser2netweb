@@ -6,7 +6,7 @@
 
 Everything about ser2netweb in one place: every feature in detail, every way to install and
 run it, the web UI, the REST API, security, running it as a service and the files it keeps.
-The [README](../README.en.md) is the short introduction. The topic guides next to this one
+The [README](../README.md) is the short introduction. The topic guides next to this one
 go deeper where this guide links to them: [CAN buses](CAN.md), [Docker](DOCKER.md),
 [Windows](WINDOWS.md), [package repositories](PACKAGES.md),
 [Linux serial ports](LINUX-SERIAL.md), [MQTT, Modbus and Sparkplug B](MODBUS-MQTT.md),
