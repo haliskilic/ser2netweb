@@ -1226,9 +1226,10 @@ var panelFocus = (function () {
 // 9) (UI prototype) A row's "More ▾" menu ([data-menu]: a button and a list of items): the
 //    button opens it (Enter, Space, ↓ or a click: the first item takes the focus; ↑: the
 //    last), ↑ ↓ Home End move in it, Escape closes it and gives the focus back to the button,
-//    Tab, a click elsewhere, a scroll or choosing an item close it. The list is placed in
-//    the window under the button (above it near the bottom), so a table that scrolls
-//    sideways doesn't cut it; while it is open the table is not refreshed (1d).
+//    Tab, a click elsewhere or choosing an item close it. The list is placed in the window
+//    under the button (above it near the bottom), so a table that scrolls sideways doesn't
+//    cut it, and follows the button when the page scrolls or moves; while it is open the
+//    table is not refreshed (1d).
 var rowMenu = (function () {
   var open = null;
   function items(list) {
@@ -1301,7 +1302,6 @@ var rowMenu = (function () {
     }
   });
   window.addEventListener("resize", function () { close(false); });
-  window.addEventListener("scroll", function () { close(false); }, true);
   document.addEventListener("htmx:afterSwap", function () {
     if (open && !document.contains(open.toggle)) open = null;
   });
