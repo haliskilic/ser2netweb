@@ -115,7 +115,7 @@ def guide_redirects() -> dict[str, dict[str, str]]:
 
 def doc_url(target: str) -> str:
     """docs/ file (with #anchor) -> its address on the documentation site (MkDocs'
-    directory URLs: CAN.md -> docs/CAN/, guide/index.md -> docs/guide/), relative to the
+    directory URLs: CAN.md -> docs/CAN/, user-guide/index.md -> docs/user-guide/), relative to the
     site's root. A section of the one-page guide (GUIDE.md#usage, tr/REHBER.md#kullanım) is
     the topic page it is on now (website/guide-redirects.json)."""
     path, sep, anchor = target.partition("#")
@@ -497,7 +497,11 @@ def llms_txt(texts: dict, version: str) -> str:
     ]
     for _uid, title, text, target, _link in t["use_cases"]:
         lines.append(f"- [{title}]({SITE_URL}{doc_url(target)}): {text.replace('`', '')}")
-    lines += ["", "## Documentation", ""]
+    lines += ["", "## Documentation", "",
+              "Every page of the documentation is also served as Markdown at the path of its "
+              f"source: {SITE_URL}docs/user-guide/install.md for "
+              f"{SITE_URL}docs/user-guide/install/, {SITE_URL}docs/user-guide/index.md for "
+              f"{SITE_URL}docs/user-guide/.", ""]
     for name, title, text in doc_pages():
         lines.append(f"- [{title}]({SITE_URL}{doc_url(name)}): {text}")
     lines += ["", "## Türkçe", "",
@@ -505,6 +509,8 @@ def llms_txt(texts: dict, version: str) -> str:
               f"- [Rehber]({SITE_URL}{doc_url(GUIDE['tr'])}): özellikler, kurulum, kullanım "
               "(Türkçe kullanıcı rehberi)",
               "", "## Optional", "",
+              f"- [Full documentation in one file]({SITE_URL}llms-full.txt): every English page "
+              "of the documentation, in the order of its navigation, each with its address",
               f"- [Source code]({GITHUB}): the repository on GitHub",
               f"- [Changelog]({GITHUB}/blob/main/CHANGELOG.md): every release's changes",
               "- [PyPI](https://pypi.org/project/ser2netweb/): the Python package",

@@ -18,8 +18,8 @@ from .. import SOURCE_URL, layout
 from ..i18n import _
 
 DOCKER = "docker"
-# the user guide's pages (docs/guide/)
-GUIDE = f"{SOURCE_URL}/blob/main/docs/guide"
+# the user guide's pages (docs/user-guide/)
+GUIDE = f"{SOURCE_URL}/blob/main/docs/user-guide"
 _IMAGE = "ghcr.io/haliskilic/ser2netweb"
 # where ser2netweb-install.sh puts the Linux binary (the package's is layout.PACKAGE_EXECUTABLE)
 INSTALL_SCRIPT_EXECUTABLE = "/usr/local/bin/ser2netweb"
@@ -90,7 +90,8 @@ def asset_key(kind: str, *, platform: str = sys.platform, machine: Optional[str]
 @dataclasses.dataclass
 class HowTo:
     """How to update: `steps` say what to do (sentences), `commands` are the lines to run
-    (none when there is nothing to type), `guide` the part of the user guide (docs/guide/) about it."""
+    (none when there is nothing to type), `guide` the part of the user guide
+    (docs/user-guide/) about it."""
     kind: str
     label: str
     steps: list[str]

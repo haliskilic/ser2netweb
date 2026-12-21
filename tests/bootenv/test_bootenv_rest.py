@@ -702,11 +702,11 @@ def _checks(a, sims):
     # (a preview: the badge, the note and the guide's section, in the page's language)
     assert "data-be-preview" in page and ">Preview<" in page, page[:2000]
     assert "validated on U-Boot in QEMU; real boards pending" in page
-    assert "/blob/main/docs/guide/bootloader.md" in page
+    assert "/blob/main/docs/user-guide/bootloader.md" in page
     st, h, page = a.call("GET", "/settings", headers={
         **ui_op.headers, "Cookie": ui_op.headers["Cookie"].replace("ser2net_lang=en",
                                                                     "ser2net_lang=tr")})
-    assert ">Önizleme<" in page and "/blob/main/docs/tr/rehber/bootloader.md" in page, page[:2000]
+    assert ">Önizleme<" in page and "/blob/main/docs/tr/kilavuz/bootloader.md" in page, page[:2000]
     assert "Önyükleyici profilleri" in page
     st, h, page = a.call("GET", "/settings", headers=ui_view.headers)
     assert st == 200 and "bootloader-profiles" not in page and "bootenv.js" not in page

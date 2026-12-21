@@ -71,14 +71,14 @@ kimin kullandığı kayıt altında kalır.
 - **Önyükleyici ortamı** (bir kartın U-Boot ortamını konsolu üzerinden okumak ve yazmak)
   **Önizleme**'dir: Debian'ın U-Boot sürümleriyle QEMU'da ve bir simülatörde denendi, gerçek
   kartlarda ve üretici U-Boot'larında henüz denenmedi; bir admin ayarlayana kadar otomatik
-  reset kapalıdır ([Önyükleyici ortamı](../rehber/bootloader.md)).
+  reset kapalıdır ([Önyükleyici ortamı](../kilavuz/bootloader.md)).
 
 ## Başvuru
 
-- [Kullanım](../rehber/usage.md) · [Özellikler: seri port ve ağ](../rehber/features.md#seri-port-ve-ağ)
-- [Konsol komutları ve diziler](../rehber/console.md) ·
-  [Trafik içeriği uyarıları](../rehber/content-alerts.md)
-- [Seri ve ağ hatlarının trafik geçmişi](../rehber/line-history.md) ·
-  [Trafik geçmişi](../rehber/traffic-history.md#geçmiş-sekmesi)
-- [Güvenlik](../rehber/security.md) · İngilizce:
+- [Kullanım](../kilavuz/usage.md) · [Özellikler: seri port ve ağ](../kilavuz/features.md#seri-port-ve-ağ)
+- [Konsol komutları ve diziler](../kilavuz/console.md) ·
+  [Trafik içeriği uyarıları](../kilavuz/content-alerts.md)
+- [Seri ve ağ hatlarının trafik geçmişi](../kilavuz/line-history.md) ·
+  [Trafik geçmişi](../kilavuz/traffic-history.md#geçmiş-sekmesi)
+- [Güvenlik](../kilavuz/security.md) · İngilizce:
   [Linux'ta seri portlar](../../LINUX-SERIAL.md#device-names)

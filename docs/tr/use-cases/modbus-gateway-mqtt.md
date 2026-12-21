@@ -28,7 +28,7 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
 1. **Ağ geçidini ekleyin:** **+ Eşleme ekle**, **Seri ↔ Ağ**, seri port ve hattın
    ayarları, ağ modu `server`, protokol **`modbus`**, bir TCP portu. Modbus/TCP'nin alışılmış
    portu 502, 1024'ün altındadır: Linux'ta `CAP_NET_BIND_SERVICE` yetkisini ister
-   ([1024 altı portlar](../rehber/service.md#1024-altı-portlar)); ya da `1502` gibi bir port
+   ([1024 altı portlar](../kilavuz/service.md#1024-altı-portlar)); ya da `1502` gibi bir port
    kullanın.
 2. **Seçenekler:** **Yanıt süresi (sn)** (varsayılan 1 sn, 0,01–60 sn; istek hatta
    gittiğinde başlar). İsteğe bağlı **Birim yönlendirme**: `255=1, 0=1`, bir master'ın birim
@@ -105,9 +105,9 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## Başvuru
 
-- [Modbus ve MQTT](../rehber/modbus-mqtt.md) · İngilizce:
+- [Modbus ve MQTT](../kilavuz/modbus-mqtt.md) · İngilizce:
   [MQTT, Modbus, Sparkplug B](../../MODBUS-MQTT.md)
   ([Modbus noktaları](../../MODBUS-MQTT.md#modbus-points), [Yazmalar](../../MODBUS-MQTT.md#writes),
   [Sparkplug B](../../MODBUS-MQTT.md#sparkplug-b), [Sınırlar](../../MODBUS-MQTT.md#limits))
-- [REST API](../rehber/rest-api.md) · [Güvenlik](../rehber/security.md) ·
-  [Servis olarak çalıştırma](../rehber/service.md#1024-altı-portlar)
+- [REST API](../kilavuz/rest-api.md) · [Güvenlik](../kilavuz/security.md) ·
+  [Servis olarak çalıştırma](../kilavuz/service.md#1024-altı-portlar)

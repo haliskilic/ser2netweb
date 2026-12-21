@@ -92,11 +92,11 @@ da standart ağ servisleriyle.
 
 ## Başvuru
 
-- [CAN hatları (rehber)](../rehber/can.md) · İngilizce: [CAN buses](../../CAN.md):
+- [CAN hatları (rehber)](../kilavuz/can.md) · İngilizce: [CAN buses](../../CAN.md):
   [Requirements](../../CAN.md#requirements), [Setting up a bus](../../CAN.md#setting-up-a-bus),
   [Shared and exclusive mode](../../CAN.md#from-developer-pcs-shared-and-exclusive-mode),
   [Access tokens](../../CAN.md#access-tokens), [Client recipes](../../CAN.md#client-recipes),
   [Network services](../../CAN.md#network-services), [Troubleshooting](../../CAN.md#troubleshooting)
-- [Canlı ve varsayılan ayarlar](../rehber/live-settings.md) ·
-  [Trafik geçmişi](../rehber/traffic-history.md) · [Windows](../../WINDOWS.md#can-buses)
+- [Canlı ve varsayılan ayarlar](../kilavuz/live-settings.md) ·
+  [Trafik geçmişi](../kilavuz/traffic-history.md) · [Windows](../../WINDOWS.md#can-buses)
   (İngilizce)

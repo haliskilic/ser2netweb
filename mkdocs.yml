@@ -5,8 +5,8 @@
 # the tools are pinned in requirements/docs.txt, not in the application's requirements.
 # website/docs_hooks.py adds the two start pages, points links to files outside docs/ at
 # GitHub, sends the one-page guide's old links (GUIDE.md, tr/REHBER.md: index pages of their old
-# headings, website/guide-redirects.json) on to the topic pages of docs/guide/ and
-# docs/tr/rehber/, and writes a Markdown copy of every page (at its source's path) and
+# headings, website/guide-redirects.json) on to the topic pages of docs/user-guide/ and
+# docs/tr/kilavuz/, and writes a Markdown copy of every page (at its source's path) and
 # llms-full.txt. Nothing is loaded from another site: no web fonts (font: false), no repo_url (its
 # star counter would ask api.github.com), no analytics. English and Turkish: the sections of
 # the navigation and the start pages (no header language selector, which would fetch a
@@ -115,29 +115,29 @@ nav:
   - Overview: index.md
   - English:
       - Guide:
-          - guide/index.md
-          - Features: guide/features.md
-          - Modbus and MQTT: guide/modbus-mqtt.md
-          - Install & run: guide/install.md
-          - Command line: guide/command-line.md
-          - Usage: guide/usage.md
-          - Live and default settings: guide/live-settings.md
-          - Line traffic history: guide/line-history.md
-          - Console commands: guide/console.md
-          - Change history: guide/change-history.md
-          - Content alerts: guide/content-alerts.md
-          - Bootloader environment: guide/bootloader.md
-          - CAN overview: guide/can.md
-          - Traffic history: guide/traffic-history.md
-          - Archive destinations: guide/archives.md
-          - REST API: guide/rest-api.md
-          - Security: guide/security.md
-          - LAN cluster: guide/cluster.md
-          - Run as a service: guide/service.md
-          - Updates: guide/updates.md
-          - Automatic and fleet updates: guide/fleet-updates.md
-          - Configuration & state files: guide/configuration.md
-          - License: guide/license.md
+          - user-guide/index.md
+          - Features: user-guide/features.md
+          - Modbus and MQTT: user-guide/modbus-mqtt.md
+          - Install & run: user-guide/install.md
+          - Command line: user-guide/command-line.md
+          - Usage: user-guide/usage.md
+          - Live and default settings: user-guide/live-settings.md
+          - Line traffic history: user-guide/line-history.md
+          - Console commands: user-guide/console.md
+          - Change history: user-guide/change-history.md
+          - Content alerts: user-guide/content-alerts.md
+          - Bootloader environment: user-guide/bootloader.md
+          - CAN overview: user-guide/can.md
+          - Traffic history: user-guide/traffic-history.md
+          - Archive destinations: user-guide/archives.md
+          - REST API: user-guide/rest-api.md
+          - Security: user-guide/security.md
+          - LAN cluster: user-guide/cluster.md
+          - Run as a service: user-guide/service.md
+          - Updates: user-guide/updates.md
+          - Automatic and fleet updates: user-guide/fleet-updates.md
+          - Configuration & state files: user-guide/configuration.md
+          - License: user-guide/license.md
       - Use cases:
           - use-cases/index.md
           - Share a USB serial device: use-cases/share-serial-port.md
@@ -162,29 +162,29 @@ nav:
   - Türkçe:
       - tr/index.md
       - Rehber:
-          - tr/rehber/index.md
-          - Özellikler: tr/rehber/features.md
-          - Modbus ve MQTT: tr/rehber/modbus-mqtt.md
-          - Kurulum & Çalıştırma: tr/rehber/install.md
-          - Komut satırı: tr/rehber/command-line.md
-          - Kullanım: tr/rehber/usage.md
-          - Canlı ve varsayılan ayarlar: tr/rehber/live-settings.md
-          - Hatların trafik geçmişi: tr/rehber/line-history.md
-          - Konsol komutları: tr/rehber/console.md
-          - Değişiklik geçmişi: tr/rehber/change-history.md
-          - Trafik içeriği uyarıları: tr/rehber/content-alerts.md
-          - Önyükleyici ortamı: tr/rehber/bootloader.md
-          - CAN hatlarına genel bakış: tr/rehber/can.md
-          - Trafik geçmişi: tr/rehber/traffic-history.md
-          - Arşiv hedefleri: tr/rehber/archives.md
-          - REST API: tr/rehber/rest-api.md
-          - Güvenlik: tr/rehber/security.md
-          - LAN cluster: tr/rehber/cluster.md
-          - Servis olarak çalıştırma: tr/rehber/service.md
-          - Güncellemeler: tr/rehber/updates.md
-          - Otomatik ve filo güncellemeleri: tr/rehber/fleet-updates.md
-          - Yapılandırma & durum dosyaları: tr/rehber/configuration.md
-          - Lisans: tr/rehber/license.md
+          - tr/kilavuz/index.md
+          - Özellikler: tr/kilavuz/features.md
+          - Modbus ve MQTT: tr/kilavuz/modbus-mqtt.md
+          - Kurulum & Çalıştırma: tr/kilavuz/install.md
+          - Komut satırı: tr/kilavuz/command-line.md
+          - Kullanım: tr/kilavuz/usage.md
+          - Canlı ve varsayılan ayarlar: tr/kilavuz/live-settings.md
+          - Hatların trafik geçmişi: tr/kilavuz/line-history.md
+          - Konsol komutları: tr/kilavuz/console.md
+          - Değişiklik geçmişi: tr/kilavuz/change-history.md
+          - Trafik içeriği uyarıları: tr/kilavuz/content-alerts.md
+          - Önyükleyici ortamı: tr/kilavuz/bootloader.md
+          - CAN hatlarına genel bakış: tr/kilavuz/can.md
+          - Trafik geçmişi: tr/kilavuz/traffic-history.md
+          - Arşiv hedefleri: tr/kilavuz/archives.md
+          - REST API: tr/kilavuz/rest-api.md
+          - Güvenlik: tr/kilavuz/security.md
+          - LAN cluster: tr/kilavuz/cluster.md
+          - Servis olarak çalıştırma: tr/kilavuz/service.md
+          - Güncellemeler: tr/kilavuz/updates.md
+          - Otomatik ve filo güncellemeleri: tr/kilavuz/fleet-updates.md
+          - Yapılandırma & durum dosyaları: tr/kilavuz/configuration.md
+          - Lisans: tr/kilavuz/license.md
       - Kullanım örnekleri:
           - tr/use-cases/index.md
           - USB seri cihazı paylaşma: tr/use-cases/share-serial-port.md

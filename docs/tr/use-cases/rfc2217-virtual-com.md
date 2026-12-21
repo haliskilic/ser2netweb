@@ -91,6 +91,6 @@ ulaşır.
 - İngilizce: [Sanal COM portları](../../VIRTUAL-COM.md) ·
   [Hangi protokol?](../../VIRTUAL-COM.md#which-protocol) ·
   [İki makineyi eşleştirmek](../../VIRTUAL-COM.md#pairing-two-machines-no-client-driver-at-all)
-- [Özellikler: seri port ve ağ](../rehber/features.md#seri-port-ve-ağ) ·
-  [Kullanım](../rehber/usage.md) · [Güvenlik](../rehber/security.md)
+- [Özellikler: seri port ve ağ](../kilavuz/features.md#seri-port-ve-ağ) ·
+  [Kullanım](../kilavuz/usage.md) · [Güvenlik](../kilavuz/security.md)
 - [USB seri cihazı ağda paylaşma](share-serial-port.md)

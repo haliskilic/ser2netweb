@@ -1,14 +1,14 @@
 """The READMEs and docs/ point at what exists.
 
   * every command-line option (ser2netweb/cli.py; but the hidden --service) is in both
-    guides' command-line page (docs/guide/command-line.md, docs/tr/rehber/command-line.md);
+    guides' command-line page (docs/user-guide/command-line.md, docs/tr/kilavuz/command-line.md);
   * every guide in docs/ and docs/maintainers/ (plus docs/tr/REHBER.md, the start pages of
     the guide and the use cases in both languages) is linked from the documentation index
     (docs/README.md), and both READMEs (README.md in English, README.tr.md in Turkish) link
     the index, their guide and each other; README.en.md, the English README up to 3.9.0
     (PyPI and older links point to it), leads to README.md; the user guide's pages
-    (docs/guide/) and the use cases (docs/use-cases/) have Turkish twins of the same names
-    (docs/tr/rehber/, docs/tr/use-cases/), each linked from its start page;
+    (docs/user-guide/) and the use cases (docs/use-cases/) have Turkish twins of the same names
+    (docs/tr/kilavuz/, docs/tr/use-cases/), each linked from its start page;
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
     (#anchor) to a heading that file has (GitHub's anchors).
@@ -36,7 +36,7 @@ DOCS = sorted(
 TR_DOCS = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
                  for p in glob.glob(os.path.join(ROOT, "docs", "tr", "*.md")))
 # the user guide and the use cases, one topic per page, each English page with a Turkish twin
-TOPICS = {"docs/guide": "docs/tr/rehber", "docs/use-cases": "docs/tr/use-cases"}
+TOPICS = {"docs/user-guide": "docs/tr/kilavuz", "docs/use-cases": "docs/tr/use-cases"}
 PAGES = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
                for folder in (*TOPICS, *TOPICS.values())
                for p in glob.glob(os.path.join(ROOT, *folder.split("/"), "*.md")))
@@ -83,7 +83,7 @@ def anchors(markdown: str) -> set[str]:
 def test_cli_options():
     opts = cli_options()
     assert "--data-dir" in opts and "--reload" in opts and "--service" not in opts, opts
-    for guide in ("docs/guide/command-line.md", "docs/tr/rehber/command-line.md"):
+    for guide in ("docs/user-guide/command-line.md", "docs/tr/kilavuz/command-line.md"):
         text = read(guide)
         missing = [o for o in opts if not re.search(re.escape(o) + r"(?![a-z-])", text)]
         assert not missing, f"{guide} doesn't name the command-line options {missing}"
@@ -98,8 +98,8 @@ def test_guides_linked():
     missing = [d for d in indexed if f"]({d.removeprefix('docs/')}" not in index]
     assert not missing, f"docs/README.md links no {missing}"
     for readme, guides, other in (
-            ("README.md", ("docs/GUIDE.md", "docs/guide/"), "README.tr.md"),
-            ("README.tr.md", ("docs/tr/REHBER.md", "docs/tr/rehber/"), "README.md")):
+            ("README.md", ("docs/GUIDE.md", "docs/user-guide/"), "README.tr.md"),
+            ("README.tr.md", ("docs/tr/REHBER.md", "docs/tr/kilavuz/"), "README.md")):
         text = read(readme)
         assert "](docs/README.md" in text, f"{readme} doesn't link docs/README.md"
         assert any(f"]({g}" in text for g in guides), f"{readme} doesn't link {guides[-1]}"

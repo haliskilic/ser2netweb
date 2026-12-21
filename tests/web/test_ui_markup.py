@@ -1812,7 +1812,7 @@ def test_bootenv_pane():
     # a preview (3.6.0): Settings and the pane carry the badge and the note to the guide
     texts = json.loads(html.unescape(texts.group(1)))
     assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
-        "/docs/guide/bootloader.md"), texts
+        "/docs/user-guide/bootloader.md"), texts
     assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
     assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
     # every text the script names is on the page (t("key"); "state_" + … and the like are

@@ -87,10 +87,10 @@ or through standard network services.
 
 ## Reference
 
-- [CAN buses (guide)](../guide/can.md) · [CAN buses (full guide)](../CAN.md):
+- [CAN buses (guide)](../user-guide/can.md) · [CAN buses (full guide)](../CAN.md):
   [Requirements](../CAN.md#requirements), [Setting up a bus](../CAN.md#setting-up-a-bus),
   [Shared and exclusive mode](../CAN.md#from-developer-pcs-shared-and-exclusive-mode),
   [Access tokens](../CAN.md#access-tokens), [Client recipes](../CAN.md#client-recipes),
   [Network services](../CAN.md#network-services), [Troubleshooting](../CAN.md#troubleshooting)
-- [Live and default settings](../guide/live-settings.md) ·
-  [Traffic history](../guide/traffic-history.md) · [Windows](../WINDOWS.md#can-buses)
+- [Live and default settings](../user-guide/live-settings.md) ·
+  [Traffic history](../user-guide/traffic-history.md) · [Windows](../WINDOWS.md#can-buses)

@@ -265,7 +265,7 @@ the notifications).
 reuse the certificate); Docker: `docker compose down -v`. The copies outside it (above: the
 journal, the container log, the Windows event log) go by their own rules. Deleting only `config.json` is not
 enough: the audit log and the backups stay, and the next admin sees them. See the guide's
-[*Configuration & state files*](guide/configuration.md).
+[*Configuration & state files*](user-guide/configuration.md).
 
 ### For your records (VERBIS, record of processing)
 
@@ -548,7 +548,7 @@ kullanıcı adlarını da kaldırır (`audit.log*`'da `login_failed`, `all.log*`
 journal, container log'u, Windows olay günlüğü) kendi kurallarıyla gider. Yalnızca
 `config.json`'u silmek yetmez:
 denetim kaydı ve yedekler kalır ve sonraki admin onları görür. Rehberin
-[*Yapılandırma & durum dosyaları*](tr/rehber/configuration.md) bölümüne bakın.
+[*Yapılandırma & durum dosyaları*](tr/kilavuz/configuration.md) bölümüne bakın.
 
 ### Kayıtlarınız için (VERBIS, işleme kaydı)
 

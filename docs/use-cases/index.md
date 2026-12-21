@@ -8,7 +8,7 @@ description: "Step-by-step ser2netweb set-ups: share a USB serial device, RFC 22
 # Use cases
 
 Complete set-ups, each from the prerequisites to a check that it works, with its limits and
-links into the [guide](../guide/index.md).
+links into the [guide](../user-guide/index.md).
 
 - [Share a USB serial device over the network](share-serial-port.md): a device on a
   USB-serial adapter of a Windows or Linux computer becomes a TCP port for other computers.

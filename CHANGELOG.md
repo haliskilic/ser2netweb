@@ -448,7 +448,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   run` or a unit override keeps its own limit until changed.
 
 ### Added
-- **Traffic history** (#191, [guide](docs/guide/traffic-history.md)): every mapping and CAN
+- **Traffic history** (#191, [guide](docs/user-guide/traffic-history.md)): every mapping and CAN
   bus records its sessions (who, how they acted, from where, when, how much, why they ended),
   its traffic as it went, in ms with the session that sent it, and its line events (the port
   opened or failed, a setting changed and by whom, a client refused or kicked, a live change,
@@ -460,7 +460,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   never holds up a bridge: the capture points hand the traffic over in batches, and a history
   that can't be written (a full disk, a write error) pauses, notified as *history_paused*,
   while the line goes on.
-- **Traffic history: the History tab** (#191, [guide](docs/guide/traffic-history.md)): a
+- **Traffic history: the History tab** (#191, [guide](docs/user-guide/traffic-history.md)): a
   mapping's row in the dashboard (**History**), a CAN bus's page (the **History** tab) and
   `/history/<line>` show the line's sessions (who, from where, when, how long, how much, why
   it ended) and its events: the time in ms (local or UTC), the session, the direction, the
@@ -515,7 +515,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   admins, a viewer's session lists in places of their own, all the calls of one History:
   read token 4 reads and 2 downloads in all, a client that takes less than 1 KB/s for a
   minute cut off); reading never cuts a line's blocks short.
-- **Replay as a virtual device** (#205, [guide](docs/guide/line-history.md#replay-as-a-virtual-device)): a
+- **Replay as a virtual device** (#205, [guide](docs/user-guide/line-history.md#replay-as-a-virtual-device)): a
   time range or a session of a mapping's history is played back on a temporary TCP port
   where ser2netweb answers as the recorded device, to try a client program or a SCADA
   configuration without the device; nothing is sent to the serial port. *Timed* sends the
@@ -539,7 +539,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   REST: `POST /api/v1/can/buses/{id}/replays/history` and `GET
   .../replays/history/preview` (operator tokens).
 - **Traffic history across the cluster and the fleet** (#204,
-  [guide](docs/guide/traffic-history.md#other-nodes-and-all-history)): a cluster node's line opens
+  [guide](docs/user-guide/traffic-history.md#other-nodes-and-all-history)): a cluster node's line opens
   its History tab from any node (**History** in the cluster panel), with its sessions, events,
   chain check and downloads, asked with signed cluster requests that carry the acting user
   and role - the owning node applies its own rules (a viewer gets no traffic there either)
@@ -575,7 +575,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   *history_paused*, *history_gap* and *history_broken* (each line's hash chain is checked
   daily), off for every notification setting until ticked.
 - **Traffic history: archive destinations** (#197,
-  [guide](docs/guide/archives.md), admins): *Settings → Traffic history →
+  [guide](docs/user-guide/archives.md), admins): *Settings → Traffic history →
   Archive destinations* sends each line's history elsewhere, file after file — a folder
   (also a mounted SMB / NFS share, or on Windows a UNC path with *Authenticate as the service
   account*), SFTP (the host key pinned once an admin confirms its fingerprint; off the event
@@ -616,7 +616,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   and `"ser2netweb[smb]"` (smbprotocol), both in `[all]`; the standalone executables and the
   Docker image bundle them. A destination kind whose package is missing is shown as
   unavailable with the command that installs it.
-- **Change history** (#192, [guide](docs/guide/change-history.md)): every version of
+- **Change history** (#192, [guide](docs/user-guide/change-history.md)): every version of
   `config.json` the backups keep (the newest 50) is listed with when, which release wrote it,
   who (the account and how: web UI, REST API token, cluster node, command line, SIGHUP,
   ser2netweb itself, or edited outside it) and what changed from the version before; any two
@@ -629,7 +629,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   `change-history`): `GET /api/v1/config/versions`, `GET /api/v1/config/diff`, `POST
   /api/v1/config/restore`. Who wrote each backup is kept in `backups/authors.json`.
 - **Console commands, sequences and XMODEM/YMODEM file sending** (#199,
-  [guide](docs/guide/console.md)): next to a mapping's console, a
+  [guide](docs/user-guide/console.md)): next to a mapping's console, a
   *Commands* panel keeps saved commands and sequences in three lists — shared (admins edit),
   this mapping's (operators edit) and the account's own — in `config.json`
   (`console_library`, written at once, not a live setting). A command sends text, hex bytes
@@ -653,7 +653,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   60 s). Viewers have no commands, as they can't type to a device. Regular expressions are
   compiled and run in a separate worker process with a time limit (a too slow or invalid one
   is refused when saved, or fails its step), never in ser2netweb's own process.
-- **Notifications on traffic content** (#194, [guide](docs/guide/content-alerts.md)): a
+- **Notifications on traffic content** (#194, [guide](docs/user-guide/content-alerts.md)): a
   mapping can have up to 20 content rules (the mapping form's *Content alerts*,
   `options.content_rules` in the REST API) — a text, a regular expression or hex bytes in
   what the device sends, what is sent to it, or both, each with a name, the least time
@@ -691,7 +691,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   feature `content-alerts`; `config.json` changes only for a mapping that has rules (a
   release before 3.6.0 drops them).
 - **Bootloader resets by webhook in one or two steps, through a queue per PDU** (#221,
-  [guide](docs/guide/bootloader.md)): a profile's webhook reset is one request
+  [guide](docs/user-guide/bootloader.md)): a profile's webhook reset is one request
   (a PDU's power-cycle call) or two — power off, a wait (`off_s`, default 5 s), power on —
   each with its own URL (a secret), method and body, the parameters an admin's only. Every
   request waits in a queue per target (scheme, host, port): one at a time and a second apart
@@ -710,7 +710,7 @@ Also new: the change history of the configuration with a restore of one mapping 
   outlet for its whole run (one board, two consoles). Every request is audited. Command and
   DTR / RTS resets are unchanged.
 - **Bootloader environment management for U-Boot and other bootloaders (preview)** (#201,
-  [guide](docs/guide/bootloader.md)): from a mapping's console (*Bootloader…*)
+  [guide](docs/user-guide/bootloader.md)): from a mapping's console (*Bootloader…*)
   and the new *Bootloader* page, a board's environment is read (kept as a snapshot with the
   board's identity), compared with a profile, another snapshot or the mapping's **default
   environment**, and written: profiles with parameters (`{ipaddr}`), applied in merge, exact
@@ -834,7 +834,7 @@ or older drops the update ring's settings, the remote nodes and the tokens with 
 its first save of `config.json`, so those tokens stop working there.
 
 ### Added
-- **Update rings** (#182, [guide](docs/guide/fleet-updates.md#update-rings)): in a LAN cluster, nodes in
+- **Update rings** (#182, [guide](docs/user-guide/fleet-updates.md#update-rings)): in a LAN cluster, nodes in
   the *early* ring take a release as before; a node in the *main* ring (the default)
   installs it by itself (the mode *Automatic*) only once every early-ring node heard from
   in the last day runs it, or a newer one, well (its check of itself passed, or it was
@@ -867,7 +867,7 @@ its first save of `config.json`, so those tokens stop working there.
   hour while a release is offered. The two settings are written to `config.json` only when
   they are not the default; a release before 3.5.0 ignores them (and leaves them out when it
   saves).
-- **Fleet updates** (#183, [guide](docs/guide/fleet-updates.md#fleet-updates)): a page in every ser2netweb
+- **Fleet updates** (#183, [guide](docs/user-guide/fleet-updates.md#fleet-updates)): a page in every ser2netweb
   (the top bar's *Fleet updates*, admins only) with this node, the LAN cluster's nodes and
   **remote nodes** added by their address and a REST API token this node keeps: each one's
   version, installation (and whether it updates itself), what its update check found, its
@@ -1004,9 +1004,9 @@ accounts' access tokens stay on.
   starts that did not finish that check, installs that copy again
   (`pip install --force-reinstall --no-deps --no-index`) and says so (*rolled back*,
   `update_failed`); the version before runs from the next restart. The copy stays until the
-  next update, for going back by hand ([guide](docs/guide/updates.md)).
+  next update, for going back by hand ([guide](docs/user-guide/updates.md)).
 - **A switch for the accounts' access tokens** (Settings → *Access tokens*, for admins;
-  `personal_tokens_enabled` in `config.json`, [guide](docs/guide/rest-api.md)): off, no
+  `personal_tokens_enabled` in `config.json`, [guide](docs/user-guide/rest-api.md)): off, no
   account can make a personal access token, and the ones there are refused with 401
   (`personal access tokens are switched off`), an open CAN stream's too, until it is on
   again; they are kept, not deleted. A CAN adapter lent over USB/IP with such a token goes
@@ -1100,7 +1100,7 @@ written only once it differs from it. The first check comes 15 to 45 minutes aft
 start.
 
 ### Added
-- **Updates** (Settings → *Updates*, `updates` in `config.json`, [guide](docs/guide/updates.md)):
+- **Updates** (Settings → *Updates*, `updates` in `config.json`, [guide](docs/user-guide/updates.md)):
   a check for a new release every 24 hours (`check_every_h`, 1–168, with jitter, GitHub's
   ETag and rate limit respected), from GitHub, a folder that holds a release (a network share
   for machines without internet access), a web server with the same files, or another
@@ -1115,7 +1115,7 @@ start.
   checkout); a pre-release or an older version is never offered; one whose files don't
   match is refused and logged as a warning. Modes *Off*, *Notify* (the default),
   *Download* and *Automatic* (below).
-- **Installing an update with one click** ([guide](docs/guide/updates.md)): where the
+- **Installing an update with one click** ([guide](docs/user-guide/updates.md)): where the
   installation can replace its own program (the Windows exe and service, the Linux binary,
   a pip / pipx environment), admins get *Install X.Y.Z…* in the dashboard's banner and in
   Settings → *Updates*. A step before it lists what the installation would interrupt (a
@@ -1134,21 +1134,21 @@ start.
   release; a version whose installation failed is not downloaded again by itself. The mode
   *Download* fetches and verifies a release as soon as it is found; other kinds of
   installation keep the command for their own tool.
-- **The Windows service updates itself** ([guide](docs/guide/updates.md)):
+- **The Windows service updates itself** ([guide](docs/user-guide/updates.md)):
   the staged exe runs as a separate installer that stops the service, puts itself in place
   of the service's exe in `%ProgramFiles%\ser2netweb`, starts the service and waits up to
   two minutes for the new version's check of itself; a version that does not start or
   reports a problem is replaced by the one before, which is kept as
   `ser2netweb.exe.previous`. Its log is `updates\update.log` in the data folder. An exe run
   by hand replaces its own file and runs the new version from its next start.
-- **The Linux binary updates itself** ([guide](docs/guide/updates.md#linux-binary-the-updater)):
+- **The Linux binary updates itself** ([guide](docs/user-guide/updates.md#linux-binary-the-updater)):
   `ser2netweb-install.sh` adds `ser2netweb-update.path` and `ser2netweb-update.service`, a
   root updater the service account can only ask: it takes nothing from the data folder on
   trust, verifies the release itself from GitHub (or from a folder or web server named in
   root's `/etc/ser2netweb/update-trust.json`, written with `--update-source`), keeps
   `/usr/local/bin/ser2netweb.previous`, restarts the service and its helper and goes back
   when the new version does not check out. `--no-self-update` leaves the updater out.
-- **Automatic installs** ([guide](docs/guide/fleet-updates.md#automatic-installs)): the mode *Automatic*
+- **Automatic installs** ([guide](docs/user-guide/fleet-updates.md#automatic-installs)): the mode *Automatic*
   installs by itself a patch release this node verified itself (GitHub's attestations, or a
   folder's, web server's or cluster node's release this node compared with GitHub's itself;
   never one that rests on a relay's vouch alone), on the Windows service and on the Linux
@@ -1179,7 +1179,7 @@ start.
 - The LAN cluster's nodes say whether they check for updates and what they found (the cap
   `updates`, `updates` in `/api/cluster/local`); the dashboard's cluster panel lists each
   node's version and update state.
-- **Updates through the LAN cluster** ([guide](docs/guide/updates.md): *From another cluster
+- **Updates through the LAN cluster** ([guide](docs/user-guide/updates.md): *From another cluster
   node*): a node in the mode *Download* that reaches GitHub, a folder or a web server also
   downloads the files of the release it verified that the other nodes' installations take
   (each node now says in `/api/cluster/local` which file it takes and its installer's kind),
@@ -1192,7 +1192,7 @@ start.
   GitHub vouches for it, and without one it is *not verified* (an admin's approval). The
   Linux binary's installer, which root runs, trusts no node: it installs such a release only
   when a source it trusts has the same, and Settings → *Updates* says so.
-- **Updating the cluster** ([guide](docs/guide/updates.md#updating-the-cluster)): from one node an
+- **Updating the cluster** ([guide](docs/user-guide/updates.md#updating-the-cluster)): from one node an
   admin has a release installed on other cluster nodes, one after another (the cluster
   panel's *Update nodes…*, `POST /api/v1/updates/rollout`): the node chosen first alone,
   then the others one to five at a time, this node last; a node that fails, is rolled back
@@ -1223,8 +1223,8 @@ start.
 ### Changed
 - **Documentation:** the READMEs are a short front page now (what ser2netweb is, every
   feature in a line, installing, a quick start, examples); the details they had moved to the
-  guide [`docs/GUIDE.md`](docs/guide/index.md) and its Turkish twin
-  [`docs/tr/REHBER.md`](docs/tr/rehber/index.md), with the features grouped by topic and
+  guide [`docs/GUIDE.md`](docs/user-guide/index.md) and its Turkish twin
+  [`docs/tr/REHBER.md`](docs/tr/kilavuz/index.md), with the features grouped by topic and
   *Upgrading from 2.9.x* and *Ports below 1024* as sections of their own. Messages and
   comments that named a README section ("README: Ports below 1024", …) name the guide's. The
   guide also corrects what a source install does on an out-of-date `lib/`: it starts and

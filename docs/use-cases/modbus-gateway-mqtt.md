@@ -27,7 +27,7 @@ same gateway polls chosen registers and publishes them to an MQTT broker.
 1. **Add the gateway:** **+ Add mapping**, **Serial ↔ Network**, the serial port and the
    line's parameters, network mode `server`, protocol **`modbus`**, a TCP port. Modbus/TCP's
    usual port 502 is below 1024: on Linux it needs the `CAP_NET_BIND_SERVICE` capability
-   ([Ports below 1024](../guide/service.md#ports-below-1024)), or use a port such as `1502`.
+   ([Ports below 1024](../user-guide/service.md#ports-below-1024)), or use a port such as `1502`.
 2. **Options:** the **Response timeout** (1 s by default, 0.01–60 s; it starts once the
    request has gone out on the line). Optional **Unit map**: `255=1, 0=1` sends a master's
    requests for unit 255 and unit 0 to RTU unit 1.
@@ -98,8 +98,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## Reference
 
-- [Modbus and MQTT](../guide/modbus-mqtt.md) · [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md)
+- [Modbus and MQTT](../user-guide/modbus-mqtt.md) · [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md)
   ([Modbus points](../MODBUS-MQTT.md#modbus-points), [Writes](../MODBUS-MQTT.md#writes),
   [Sparkplug B](../MODBUS-MQTT.md#sparkplug-b), [Limits](../MODBUS-MQTT.md#limits))
-- [REST API](../guide/rest-api.md) · [Security](../guide/security.md) ·
-  [Run as a service](../guide/service.md#ports-below-1024)
+- [REST API](../user-guide/rest-api.md) · [Security](../user-guide/security.md) ·
+  [Run as a service](../user-guide/service.md#ports-below-1024)

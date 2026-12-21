@@ -1202,7 +1202,7 @@
     boards, admins edit them; a board's snapshots and jobs are on its console's bootloader
     pane. static/bootenv.js fills it through /api/bootenv (routes/bootenv.py). #}
 <section class="panel panel-narrow" id="bootloader-profiles" data-bootenv-settings data-admin="{{ '1' if is_admin else '0' }}">
-  {%- set be_guide = source_url ~ "/blob/main/docs/" ~ ("tr/rehber/bootloader.md" if request.state.lang == "tr" else "guide/bootloader.md") %}
+  {%- set be_guide = source_url ~ "/blob/main/docs/" ~ ("tr/kilavuz/bootloader.md" if request.state.lang == "tr" else "user-guide/bootloader.md") %}
   <div class="panel-head">
     <h2>{{ _("Bootloader profiles") }} <span class="tag tag-warn be-preview" data-be-preview>{{ _("Preview") }}</span></h2>
     {% if is_admin %}<div class="actions"><button type="button" class="btn sm primary" data-be-new>{{ _("New profile…") }}</button></div>{% endif %}

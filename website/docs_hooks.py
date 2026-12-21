@@ -8,7 +8,7 @@ them and their anchors (strict: a broken one fails the build). The two start pag
 icon comes from packaging/, so docs/ holds nothing for the site alone. The pages under
 tr/ are marked lang="tr".
 
-The user guide is a set of topic pages (docs/guide/, docs/tr/rehber/). The one-page guides
+The user guide is a set of topic pages (docs/user-guide/, docs/tr/kilavuz/). The one-page guides
 they came from, docs/GUIDE.md and docs/tr/REHBER.md, stay as index pages with every old
 heading (so its id) and a link to the section's new place; on the site they are noindex, out
 of the search and the sitemap, and a first-party script (assets/guide-redirect.js, made here
@@ -17,8 +17,8 @@ the anchors of headings renamed before 3.9.0). Every heading id of those two pag
 key of the map: the build fails otherwise.
 
 For scripts and AI assistants every page is also served as Markdown at the path of its source
-in docs/ (/docs/guide/install/ -> /docs/guide/install.md, /docs/guide/ ->
-/docs/guide/index.md; the start pages say so), and llms-full.txt holds every English page in
+in docs/ (/docs/user-guide/install/ -> /docs/user-guide/install.md, /docs/user-guide/ ->
+/docs/user-guide/index.md; the start pages say so), and llms-full.txt holds every English page in
 the order of the navigation, each under its title with its address (tools/build/build_site.py
 moves it to the site's root). A guide or use-case page and its Turkish twin name each other
 with hreflang in the sitemap, not in the page: the theme's script fetches a sitemap.xml next
@@ -49,16 +49,16 @@ LLMS_FULL = "llms-full.txt"
 # the one-page guides, kept as index pages of their old headings: their language
 STUBS = {"GUIDE.md": "en", "tr/REHBER.md": "tr"}
 # English folder -> Turkish folder of pages that have a twin under the same name
-TWINS = (("guide/", "tr/rehber/"), ("use-cases/", "tr/use-cases/"))
+TWINS = (("user-guide/", "tr/kilavuz/"), ("use-cases/", "tr/use-cases/"))
 # an image this far into the page's text (characters of HTML) or further loads lazily
 EAGER = 4000
 
 # (file, English title, English description); the Turkish start page lists the Turkish
 # guide and use cases first, then the English pages with the same titles
 GUIDES = (
-    ("guide/index.md", "Guide", "Everything, one topic per page: features, installing on every "
-                                "platform, the web UI, the REST API, the cluster, security, "
-                                "updates, history"),
+    ("user-guide/index.md", "Guide", "Everything, one topic per page: features, installing on "
+                                     "every platform, the web UI, the REST API, the cluster, "
+                                     "security, updates, history"),
     ("use-cases/index.md", "Use cases", "Complete set-ups step by step: a USB serial device on "
                                         "the network, RFC 2217, a Modbus gateway with MQTT, a "
                                         "console server, CAN over Ethernet"),
@@ -77,7 +77,7 @@ GUIDES = (
     ("maintainers/PACKAGING.md", "Packaging", "For distribution packagers"),
     ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable"),
 )
-TRANSLATED = ("guide/index.md", "use-cases/index.md")
+TRANSLATED = ("user-guide/index.md", "use-cases/index.md")
 
 EN_START = """\
 ---
@@ -91,13 +91,13 @@ Serial ports and CAN buses on the network, managed from a web page.
 [Project page]({home}) · [Releases]({repo}/releases) · [Source code]({repo}) ·
 [Türkçe](tr/index.md)
 
-New here? Start with the guide's [reading path](guide/index.md#start-here).
+New here? Start with the guide's [reading path](user-guide/index.md#start-here).
 
 {items}
 
 **For scripts and AI assistants:** every page is also served as Markdown at the path of its
-source file (<{site}guide/install.md> for <{site}guide/install/>), and every English page is in
-one file: [llms-full.txt]({home}llms-full.txt).
+source file (<{site}user-guide/install.md> for <{site}user-guide/install/>), and every
+English page is in one file: [llms-full.txt]({home}llms-full.txt).
 """
 
 TR_START = """\
@@ -112,9 +112,9 @@ Seri portlar ve CAN hatları ağda, bir web sayfasından yönetilir.
 [Proje sayfası]({home}tr/) · [Sürümler]({repo}/releases) · [Kaynak kod]({repo}) ·
 [English](../index.md)
 
-Yeni misiniz? Rehberin [okuma sırasıyla](rehber/index.md#buradan-başlayın) başlayın.
+Yeni misiniz? Rehberin [okuma sırasıyla](kilavuz/index.md#buradan-başlayın) başlayın.
 
-- **[Rehber](rehber/index.md)**: her konu bir sayfada: özellikler, her platformda kurulum, web
+- **[Rehber](kilavuz/index.md)**: her konu bir sayfada: özellikler, her platformda kurulum, web
   arayüzü, REST API, cluster, güvenlik, güncellemeler, geçmiş (Türkçe)
 - **[Kullanım örnekleri](use-cases/index.md)**: adım adım eksiksiz kurulumlar: ağda bir USB
   seri cihaz, RFC 2217, MQTT ile Modbus ağ geçidi, konsol sunucusu, Ethernet üzerinden CAN
@@ -125,7 +125,7 @@ Diğer sayfalar İngilizcedir:
 {items}
 
 **Betikler ve yapay zekâ asistanları için:** her sayfa, kaynak dosyasının yolunda Markdown
-olarak da sunulur (<{site}tr/rehber/install/> için <{site}tr/rehber/install.md>); İngilizce
+olarak da sunulur (<{site}tr/kilavuz/install/> için <{site}tr/kilavuz/install.md>); İngilizce
 sayfaların hepsi tek dosyada: [llms-full.txt]({home}llms-full.txt).
 """
 
@@ -145,7 +145,8 @@ def _items(prefix: str, skip: tuple = ()) -> str:
 
 
 def load_redirects() -> dict:
-    """website/guide-redirects.json: {"GUIDE.md": {anchor: "guide/x.md#y"}, "tr/REHBER.md": …}"""
+    """website/guide-redirects.json: {"GUIDE.md": {anchor: "user-guide/x.md#y"},
+    "tr/REHBER.md": …}"""
     with open(REDIRECTS, encoding="utf-8") as fh:
         data = json.load(fh)
     return {k: v for k, v in data.items() if k in STUBS}
@@ -153,7 +154,7 @@ def load_redirects() -> dict:
 
 def page_url(src: str) -> str:
     """A docs/ file's address on the site, relative to /docs/ (directory URLs):
-    guide/index.md -> guide/, guide/x.md -> guide/x/, index.md -> ""."""
+    user-guide/index.md -> user-guide/, user-guide/x.md -> user-guide/x/, index.md -> ""."""
     path, sep, anchor = src.partition("#")
     stem = path[:-len(".md")]
     if stem == "index" or stem.endswith("/index"):
@@ -256,7 +257,7 @@ def images(html: str, page_uri: str, docs_dir: str) -> str:
         src = re.search(r'\bsrc="([^"]+)"', attrs)
         extra = ""
         if src and "width=" not in attrs and not SCHEME.match(src.group(1)):
-            # (relative to the page's address, guide/x/ for guide/x.md)
+            # (relative to the page's address, user-guide/x/ for user-guide/x.md)
             path = posixpath.normpath(posixpath.join(page_url(page_uri), src.group(1)))
             size = png_size(os.path.join(docs_dir, *path.split("/")))
             if size:
@@ -421,7 +422,7 @@ def llms_full(pages: list[str], markdown: dict[str, str], site: str) -> str:
              "> ser2netweb: serial ports and CAN buses on the network, managed from a web page. "
              f"Every English page of {site} in one file, in the order of the site's navigation: "
              "each page starts with its title and its address. Each page alone, as Markdown: "
-             f"the path of its source under {site} ({site}guide/install.md). Turkish pages: "
+             f"the path of its source under {site} ({site}user-guide/install.md). Turkish pages: "
              f"{site}tr/.\n"]
     for src in pages:
         if src.startswith("tr/") or src in STUBS or src not in markdown:

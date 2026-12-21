@@ -14,7 +14,7 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
 
 - Adaptörün takılı olduğu bir bilgisayar: Windows 10/11 ya da Windows Server 2016 veya
   daha yenisi (x64), veya Linux — bu sayfa Debian, Ubuntu ya da 64-bit Raspberry Pi OS'u
-  kullanır; diğer sistemler [Kurulum & Çalıştırma](../rehber/install.md) sayfasında.
+  kullanır; diğer sistemler [Kurulum & Çalıştırma](../kilavuz/install.md) sayfasında.
 - Cihazın seri ayarları: baud hızı, veri bitleri, parity, stop bitleri, akış denetimi.
 - Linux: ser2netweb'in çalıştığı hesap seri cihazların grubunda olmalı (Debian, Ubuntu,
   Raspberry Pi OS, Fedora, RHEL ve openSUSE'de `dialout`; Arch, Manjaro ve EndeavourOS'ta
@@ -94,18 +94,18 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
   (`/dev/serial/by-path`).
 - **Porttaki başka programlar (Linux):** port kilidi aynı yolla kilitleyen programları
   dışarıda tutar; giriş ekranını, ModemManager'ı ya da kilit kullanmayan programları tutmaz
-  (bkz. [Başka programlarla paylaşılan seri portlar](../rehber/usage.md#başka-programlarla-paylaşılan-seri-portlar-linux)).
+  (bkz. [Başka programlarla paylaşılan seri portlar](../kilavuz/usage.md#başka-programlarla-paylaşılan-seri-portlar-linux)).
 - Snap yalnızca USB seri adaptörlere ulaşır.
 
 ## Başvuru
 
-- [Kurulum & Çalıştırma](../rehber/install.md) ·
-  [Windows paket yöneticileri](../rehber/install.md#windows-paket-yöneticileri-winget-scoop-chocolatey) ·
-  [Paket depoları](../rehber/install.md#paket-depoları-apt-dnf-zypper) ·
-  [Gereklilikler](../rehber/install.md#gereklilikler)
-- [Kullanım](../rehber/usage.md) · [Özellikler: seri port ve ağ](../rehber/features.md#seri-port-ve-ağ) ·
-  [Canlı ve varsayılan ayarlar](../rehber/live-settings.md)
-- [Güvenlik](../rehber/security.md) · [Servis olarak çalıştırma](../rehber/service.md) ·
-  [Trafik geçmişi](../rehber/traffic-history.md)
+- [Kurulum & Çalıştırma](../kilavuz/install.md) ·
+  [Windows paket yöneticileri](../kilavuz/install.md#windows-paket-yöneticileri-winget-scoop-chocolatey) ·
+  [Paket depoları](../kilavuz/install.md#paket-depoları-apt-dnf-zypper) ·
+  [Gereklilikler](../kilavuz/install.md#gereklilikler)
+- [Kullanım](../kilavuz/usage.md) · [Özellikler: seri port ve ağ](../kilavuz/features.md#seri-port-ve-ağ) ·
+  [Canlı ve varsayılan ayarlar](../kilavuz/live-settings.md)
+- [Güvenlik](../kilavuz/security.md) · [Servis olarak çalıştırma](../kilavuz/service.md) ·
+  [Trafik geçmişi](../kilavuz/traffic-history.md)
 - İngilizce: [Windows](../../WINDOWS.md) ([Windows Firewall](../../WINDOWS.md#windows-firewall)) ·
   [Linux'ta seri portlar](../../LINUX-SERIAL.md) · [Sanal COM portları](../../VIRTUAL-COM.md)

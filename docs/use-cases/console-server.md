@@ -68,13 +68,13 @@ from the browser — with a record of who used them.
 - The **bootloader environment** (reading and writing a board's U-Boot environment through
   its console) is a **Preview**: tested with Debian's U-Boot builds in QEMU and a simulator,
   not yet on real boards and vendor U-Boots; automatic resets are off until an admin sets
-  one ([Bootloader environment](../guide/bootloader.md)).
+  one ([Bootloader environment](../user-guide/bootloader.md)).
 
 ## Reference
 
-- [Usage](../guide/usage.md) · [Features: serial and network](../guide/features.md#serial-and-network)
-- [Console commands and sequences](../guide/console.md) ·
-  [Content alerts](../guide/content-alerts.md)
-- [Traffic history of serial and network lines](../guide/line-history.md) ·
-  [Traffic history](../guide/traffic-history.md#the-history-tab)
-- [Security](../guide/security.md) · [Serial ports on Linux](../LINUX-SERIAL.md#device-names)
+- [Usage](../user-guide/usage.md) · [Features: serial and network](../user-guide/features.md#serial-and-network)
+- [Console commands and sequences](../user-guide/console.md) ·
+  [Content alerts](../user-guide/content-alerts.md)
+- [Traffic history of serial and network lines](../user-guide/line-history.md) ·
+  [Traffic history](../user-guide/traffic-history.md#the-history-tab)
+- [Security](../user-guide/security.md) · [Serial ports on Linux](../LINUX-SERIAL.md#device-names)

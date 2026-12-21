@@ -1,7 +1,7 @@
 """The one-page guide's old links still land (website/guide-redirects.json).
 
 The user guide was one page (docs/GUIDE.md, docs/tr/REHBER.md) up to 3.9.0 and is a set of
-topic pages now (docs/guide/, docs/tr/rehber/). Links to its sections are everywhere: in
+topic pages now (docs/user-guide/, docs/tr/kilavuz/). Links to its sections are everywhere: in
 release notes, issues, other sites, installed systems' log messages. So:
 
   * docs/GUIDE.md and docs/tr/REHBER.md keep every heading of the 3.9.0 guide (68 each, the
@@ -37,7 +37,7 @@ from tests.packaging.test_docs import anchors, read
 
 import build_site as bs
 
-STUBS = {"GUIDE.md": "docs/guide/", "tr/REHBER.md": "docs/tr/rehber/"}
+STUBS = {"GUIDE.md": "docs/user-guide/", "tr/REHBER.md": "docs/tr/kilavuz/"}
 # a link into the one-page guide: GitHub's file (any path before it) or the site's page
 GUIDE_LINK = re.compile(r"(?:(?<![\w.-])|/)(GUIDE|REHBER)(?:\.md#|/#)([^\s)\"'`<>\]]+)")
 SCANNED = (".md", ".py", ".html", ".json", ".js", ".sh", ".yml", ".yaml", ".service", ".txt",

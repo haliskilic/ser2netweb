@@ -14,7 +14,7 @@ that programs on other computers connect to.
 
 - A computer with the adapter plugged in: Windows 10/11 or Windows Server 2016 or newer
   (x64), or Linux — this page uses Debian, Ubuntu or 64-bit Raspberry Pi OS; the other
-  systems are in [Install & run](../guide/install.md).
+  systems are in [Install & run](../user-guide/install.md).
 - The device's serial settings: baud rate, data bits, parity, stop bits, flow control.
 - Linux: the account ser2netweb runs as must be in the serial devices' group (`dialout` on
   Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL and openSUSE; `uucp` on Arch, Manjaro and
@@ -93,18 +93,18 @@ that programs on other computers connect to.
   and one USB identity: bind those by USB socket (`/dev/serial/by-path`).
 - **Other programs on the port (Linux):** the port lock keeps out programs that lock the
   same way, not a login prompt, ModemManager or programs that use no lock (see
-  [Serial ports shared with other programs](../guide/usage.md#serial-ports-shared-with-other-programs-linux)).
+  [Serial ports shared with other programs](../user-guide/usage.md#serial-ports-shared-with-other-programs-linux)).
 - The snap reaches USB serial adapters only.
 
 ## Reference
 
-- [Install & run](../guide/install.md) ·
-  [Windows package managers](../guide/install.md#windows-package-managers-winget-scoop-chocolatey) ·
-  [Package repositories](../guide/install.md#package-repositories-apt-dnf-zypper) ·
-  [Requirements](../guide/install.md#requirements)
-- [Usage](../guide/usage.md) · [Features: serial and network](../guide/features.md#serial-and-network) ·
-  [Live and default settings](../guide/live-settings.md)
-- [Security](../guide/security.md) · [Run as a service](../guide/service.md) ·
-  [Traffic history](../guide/traffic-history.md)
+- [Install & run](../user-guide/install.md) ·
+  [Windows package managers](../user-guide/install.md#windows-package-managers-winget-scoop-chocolatey) ·
+  [Package repositories](../user-guide/install.md#package-repositories-apt-dnf-zypper) ·
+  [Requirements](../user-guide/install.md#requirements)
+- [Usage](../user-guide/usage.md) · [Features: serial and network](../user-guide/features.md#serial-and-network) ·
+  [Live and default settings](../user-guide/live-settings.md)
+- [Security](../user-guide/security.md) · [Run as a service](../user-guide/service.md) ·
+  [Traffic history](../user-guide/traffic-history.md)
 - [Windows](../WINDOWS.md) ([Windows Firewall](../WINDOWS.md#windows-firewall)) ·
   [Serial ports on Linux](../LINUX-SERIAL.md) · [Virtual COM ports](../VIRTUAL-COM.md)

@@ -8,7 +8,7 @@ description: "Adım adım ser2netweb kurulumları: USB seri cihaz paylaşma, san
 # Kullanım örnekleri
 
 Gerekenlerden çalıştığının denetimine kadar eksiksiz kurulumlar; her birinin sınırları ve
-[rehbere](../rehber/index.md) bağlantıları ile.
+[rehbere](../kilavuz/index.md) bağlantıları ile.
 
 - [USB seri cihazı ağda paylaşma](share-serial-port.md): bir Windows ya da Linux
   bilgisayarın USB-seri adaptörüne bağlı cihaz, diğer bilgisayarlar için bir TCP portu olur.

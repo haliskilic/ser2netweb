@@ -89,6 +89,6 @@ device.
 - [Virtual COM ports](../VIRTUAL-COM.md) ·
   [Which protocol?](../VIRTUAL-COM.md#which-protocol) ·
   [Pairing two machines](../VIRTUAL-COM.md#pairing-two-machines-no-client-driver-at-all)
-- [Features: serial and network](../guide/features.md#serial-and-network) ·
-  [Usage](../guide/usage.md) · [Security](../guide/security.md)
+- [Features: serial and network](../user-guide/features.md#serial-and-network) ·
+  [Usage](../user-guide/usage.md) · [Security](../user-guide/security.md)
 - [Share a USB serial device over the network](share-serial-port.md)
