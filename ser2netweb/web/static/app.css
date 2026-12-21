@@ -702,6 +702,7 @@ tr.live-removed td { color: var(--muted); }
 tr.live-removed td.col-name > span:first-child { text-decoration: line-through; }
 .live-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .live-banner > p { flex: 1 1 18rem; min-width: 0; margin: 0; }
+.live-banner > .btn-group { flex-wrap: wrap; }   /* (two long Turkish buttons on a phone) */
 .live-box p { margin: 0 0 8px; }
 .live-box table.grid { margin-bottom: 8px; color: var(--text); }
 .live-box table.grid caption { text-align: left; font-size: var(--fs-xs); color: var(--muted); padding-bottom: 4px; }
