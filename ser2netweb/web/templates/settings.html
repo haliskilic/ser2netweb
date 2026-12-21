@@ -528,7 +528,7 @@
       <label>Client secret <input type="password" name="oidc_client_secret" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if oidc.client_secret %}{{ unchanged }}{% endif %}"></label>
     </div>
     <div class="grid2">
-      <label>Redirect URI <span class="muted">({{ _("Empty: chosen automatically.") }})</span><input type="text" name="oidc_redirect_uri" value="{{ oidc.redirect_uri }}" placeholder="{{ _('auto from request') }}"></label>
+      <label>Redirect URI <span class="muted">({{ _("blank = auto") }})</span><input type="text" name="oidc_redirect_uri" value="{{ oidc.redirect_uri }}" placeholder="{{ _('auto from request') }}"></label>
       <label>Scopes <input type="text" name="oidc_scopes" value="{{ oidc.scopes }}" placeholder="openid email profile"></label>
     </div>
     <div class="grid2">
@@ -577,7 +577,7 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <input type="hidden" name="cluster_form" value="2">
     <label class="chk"><input type="checkbox" name="enabled" {% if cluster.enabled %}checked{% endif %}> {{ _("Enable LAN cluster") }}</label>
-    <label>{{ _("Shared cluster key") }} <span class="muted">({{ _("the same on every node") }}{% if cluster_key_set %}; {{ _("Empty: unchanged.") }}{% endif %})</span>
+    <label>{{ _("Shared cluster key") }} <span class="muted">({{ _("the same on every node") }}{% if cluster_key_set %}; {{ _("blank = unchanged") }}{% endif %})</span>
       <input type="password" name="key" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if cluster_key_set %}{{ unchanged }}{% else %}{{ _('a long random string — or use “Generate a new key and save”') }}{% endif %}"></label>
     {% if cluster_key_set %}
     <label class="chk"><input type="checkbox" name="keep_old_key"{% if not sc or sc.keep_old_key %} checked{% endif %}> {{ _("When the key changes, keep accepting the current one for 7 days, until every node has the new one (untick it if the key leaked)") }}</label>
@@ -726,7 +726,7 @@
     <fieldset>
       <legend>Webhook</legend>
       <div class="grid2">
-        <label>URL <span class="muted">({{ _("kept secret") }}{% if notify.webhook_url %}; {{ _("Empty: unchanged.") }}{% endif %})</span>
+        <label>URL <span class="muted">({{ _("kept secret") }}{% if notify.webhook_url %}; {{ _("blank = unchanged") }}{% endif %})</span>
           <input type="url" name="notify_webhook_url" autocomplete="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if notify.webhook_url %}{{ unchanged }}{% else %}https://hooks.slack.com/services/…{% endif %}"></label>
         <label>{{ _("Format") }}
           <select name="notify_webhook_format">
@@ -986,7 +986,7 @@
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label>{{ _("Certificate path") }} <input type="text" name="tls_cert" value="{{ admin.tls_cert }}" placeholder="/path/cert.pem"></label>
     <label>{{ _("Key path") }} <input type="text" name="tls_key" value="{{ admin.tls_key }}" placeholder="/path/key.pem"></label>
-    <label>{{ _("Key password") }} <span class="muted">({{ _("Only for an encrypted key.") }})</span>
+    <label>{{ _("Key password") }} <span class="muted">({{ _("only for an encrypted key") }})</span>
       <input type="password" name="tls_key_password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if admin.tls_key_password %}{{ unchanged }}{% else %}{{ _('optional') }}{% endif %}"></label>
     {% if admin.tls_key_password %}<label class="chk"><input type="checkbox" name="tls_key_password_clear"> {{ _("Remove the stored password") }}</label>{% endif %}
     <label>{{ _("HSTS max-age (seconds)") }} <span class="muted">({{ _("31536000 = one year, the default · 0 = off · applies at once") }})</span>
@@ -1008,7 +1008,7 @@
       <p class="muted">{{ _('PEM files, up to %(kb)s KB each (the certificate file may hold its chain). They are checked first (the key must be the certificate’s), then kept in the data folder’s <span class="mono">tls/</span>, private to ser2netweb, and set above; the paths of files already on the server keep working as before.', kb=tls_upload_kb) }}</p>
       <label>{{ _("Certificate file") }} <input type="file" name="cert_file" accept=".pem,.crt,.cer,.cert,.txt" required></label>
       <label>{{ _("Key file") }} <input type="file" name="key_file" accept=".pem,.key,.txt" required></label>
-      <label>{{ _("Key password") }} <span class="muted">({{ _("Only for an encrypted key.") }})</span>
+      <label>{{ _("Key password") }} <span class="muted">({{ _("only for an encrypted key") }})</span>
         <input type="password" name="tls_key_password" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{{ _('optional') }}"></label>
       <button class="btn" type="submit">{{ _("Upload and use") }}</button>
     </form>

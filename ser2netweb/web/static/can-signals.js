@@ -33,7 +33,8 @@
   // with round joins, an 8px end dot ringed in the surface colour, hairline grid lines at the
   // top, middle and bottom in --grid; text in the text colours, never the series colour.
   // A crosshair finds the nearest sample under the pointer — or the keyboard: ← → move it,
-  // Home / End jump, Escape hides it — with a readout of the value and how long ago it was.
+  // Home / End jump, Escape hides it — with a readout of the value and how long ago it was;
+  // for screen readers the plot is a slider over its samples, its value text the readout.
   // The colours are read at every draw: the plots follow a theme change at once.
   function cssVar(name, fallback) {
     var v = getComputedStyle(document.documentElement).getPropertyValue(name);
@@ -120,8 +121,8 @@
     var secs = t("plot_span", "{0} s", (S.span / 1000).toFixed(S.span < 10000 ? 1 : 0));
     g.fillText(secs, S.right - g.measureText(secs).width, S.bottom + 14);
     // the crosshair (pointer or keyboard) and the newest value's dot
-    var i = canvas._hover;
-    if (i !== null && i !== undefined && pts[i]) {
+    var i = held(canvas);
+    if (i !== null && pts[i]) {
       var cx = Math.round(S.x(pts[i][0])) + 0.5;
       g.strokeStyle = cross;
       g.lineWidth = 1;
@@ -133,16 +134,43 @@
     if (i !== pts.length - 1) dot(pts[pts.length - 1], line);
     readout(canvas, S);
   }
-  // the readout next to the crosshair: the value (strong), then how long before the newest
+  // the sample the crosshair is on: what is held is a time (the pointer's, or where the
+  // keyboard went) or "the latest", so it stays on that sample while new values come in
+  function held(canvas) {
+    var d = canvas._data, h = canvas._held;
+    if (!h || !d || !d.pts.length) return null;
+    if (h.latest) return d.pts.length - 1;
+    var best = 0;
+    for (var i = 1; i < d.pts.length; i++)
+      if (Math.abs(d.pts[i][0] - h.t) < Math.abs(d.pts[best][0] - h.t)) best = i;
+    return best;
+  }
+  function hold(canvas, i) {
+    var d = canvas._data;
+    canvas._held = i === null || !d || !d.pts[i] ? null
+      : i === d.pts.length - 1 ? {latest: true} : {t: d.pts[i][0]};
+  }
+  function readoutText(d, i) {
+    var p = d.pts[i], last = d.pts[d.pts.length - 1], ago = (last[0] - p[0]) / 1000;
+    return [shown(p[1]) + (d.unit ? " " + d.unit : ""),
+            ago < 0.05 ? t("plot_latest", "latest")
+              : t("plot_ago", "{0} s before the latest", ago.toFixed(ago < 10 ? 1 : 0))];
+  }
+  // the readout next to the crosshair: the value (strong), then how long before the newest;
+  // the plot, a slider over the samples for the keyboard, says the same (aria-valuetext)
   function readout(canvas, S) {
-    var tip = canvas._tip, d = canvas._data, i = canvas._hover;
+    var tip = canvas._tip, d = canvas._data, i = held(canvas);
+    if (d && d.pts.length) {
+      var at = i === null ? d.pts.length - 1 : i, said = readoutText(d, at);
+      canvas.setAttribute("aria-valuemax", String(d.pts.length - 1));
+      canvas.setAttribute("aria-valuenow", String(at));
+      canvas.setAttribute("aria-valuetext", said[0] + ", " + said[1]);
+    }
     if (!tip) return;
-    if (i === null || i === undefined || !d || !d.pts[i]) { tip.hidden = true; return; }
-    var p = d.pts[i], last = d.pts[d.pts.length - 1];
-    tip.firstChild.textContent = shown(p[1]) + (d.unit ? " " + d.unit : "");
-    var ago = (last[0] - p[0]) / 1000;
-    tip.lastChild.textContent = ago < 0.05 ? t("plot_latest", "latest")
-      : t("plot_ago", "{0} s before the latest", ago.toFixed(ago < 10 ? 1 : 0));
+    if (i === null) { tip.hidden = true; return; }
+    var p = d.pts[i], text = readoutText(d, i);
+    tip.firstChild.textContent = text[0];
+    tip.lastChild.textContent = text[1];
     tip.hidden = false;
     var box = canvas.parentNode, x = S.x(p[0]) + canvas.offsetLeft, y = S.y(p[1]) + canvas.offsetTop;
     var tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -170,35 +198,30 @@
     tip.hidden = true;
     tip.setAttribute("aria-hidden", "true");
     box.appendChild(tip);
-    // what the keyboard moved to, for screen readers (the pointer's moves are not read)
-    var said = el("span", "visually-hidden", "");
-    said.setAttribute("aria-live", "polite");
-    box.appendChild(said);
     canvas._tip = tip;
-    canvas._hover = null;
+    canvas._held = null;
     canvas.tabIndex = 0;
-    function set(i, speak) {
-      canvas._hover = i;
+    canvas.setAttribute("aria-valuemin", "0");
+    function set(i) {
+      hold(canvas, i);
       draw(canvas);
-      if (speak && i !== null && canvas._tip && !canvas._tip.hidden)
-        said.textContent = tip.firstChild.textContent + ", " + tip.lastChild.textContent;
     }
-    canvas.addEventListener("pointermove", function (e) { set(nearest(canvas, e.clientX), false); });
-    canvas.addEventListener("pointerleave", function () { if (document.activeElement !== canvas) set(null, false); });
+    canvas.addEventListener("pointermove", function (e) { set(nearest(canvas, e.clientX)); });
+    canvas.addEventListener("pointerleave", function () { if (document.activeElement !== canvas) set(null); });
     canvas.addEventListener("focus", function () {
       var d = canvas._data;
-      if (d && d.pts.length && canvas._hover === null) set(d.pts.length - 1, true);
+      if (d && d.pts.length && !canvas._held) set(d.pts.length - 1);
     });
-    canvas.addEventListener("blur", function () { set(null, false); });
+    canvas.addEventListener("blur", function () { set(null); });
     canvas.addEventListener("keydown", function (e) {
-      var d = canvas._data, n = d ? d.pts.length : 0, i = canvas._hover;
+      var d = canvas._data, n = d ? d.pts.length : 0, i = held(canvas);
       if (!n) return;
-      if (i === null || i === undefined) i = n - 1;
+      if (i === null) i = n - 1;
       var j = e.key === "ArrowLeft" ? i - 1 : e.key === "ArrowRight" ? i + 1
             : e.key === "Home" ? 0 : e.key === "End" ? n - 1 : e.key === "Escape" ? null : -2;
       if (j === -2) return;
       e.preventDefault();
-      set(j === null ? null : Math.max(0, Math.min(n - 1, j)), true);
+      set(j === null ? null : Math.max(0, Math.min(n - 1, j)));
     });
   }
   // a theme change redraws every plot in the new colours
@@ -305,7 +328,7 @@
       x.addEventListener("click", function () { dropPlot(k); });
       head.appendChild(x);
       c.appendChild(head);
-      cv.setAttribute("role", "img");
+      cv.setAttribute("role", "slider");   // (its samples, by the keyboard: hoverable)
       cv.setAttribute("aria-label", t("plot_of", "Recent values of {0}", m + "." + s));
       c.appendChild(cv);
       hoverable(cv, c);

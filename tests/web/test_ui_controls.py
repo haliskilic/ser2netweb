@@ -288,9 +288,9 @@ def check_plot(page, base, bad):
     page.keyboard.press("ArrowLeft")
     if "before the latest" not in tip.text_content():
         bad.append(f"plot: ← does not go back ({tip.text_content()!r})")
-    said = page.text_content(".sig-plot [aria-live]")
-    if "km/h" not in (said or ""):
-        bad.append(f"plot: the keyboard's readout is not said ({said!r})")
+    said = cv.get_attribute("aria-valuetext") or ""
+    if cv.get_attribute("role") != "slider" or "km/h" not in said or "before the latest" not in said:
+        bad.append(f"plot: not a slider saying the readout ({cv.get_attribute('role')}, {said!r})")
     page.keyboard.press("End")
     if "latest" not in tip.text_content() or "before" in tip.text_content():
         bad.append(f"plot: End does not go to the latest ({tip.text_content()!r})")

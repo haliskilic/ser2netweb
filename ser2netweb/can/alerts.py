@@ -383,6 +383,11 @@ class AlertEngine:
         if self.signals is not None:
             self.signals.remove_listener(self._on_updates)
 
+    def active_count(self) -> int:
+        """How many of the rules are raised now (the dashboard's summary, 3.10.0)."""
+        with self._lock:
+            return sum(1 for st in self._rules.values() if st.active)
+
     def snapshot(self) -> dict[str, Any]:
         """JSON-ready: per rule its state (active, since, what was measured last, the
         reports sent)."""

@@ -902,6 +902,10 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 .form-bar .hint { flex: 1 1 16rem; min-width: 0; margin: 0; }
 @media (min-width: 721px) {
   .form-bar { position: sticky; bottom: 0; }
+  /* (a field the keyboard or the browser's check moves to is scrolled into view above the
+     bar, not under it: WCAG 2.4.11) */
+  .mapping-form input, .mapping-form select, .mapping-form textarea, .mapping-form button,
+  .mapping-form summary, .mapping-form a { scroll-margin-bottom: 104px; }
 }
 @media (min-width: 1100px) {
   .form-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 0 28px; }
@@ -952,9 +956,6 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 }
 .sig-tip-v { display: block; font-size: var(--fs-sm); font-weight: 650; color: var(--text); font-variant-numeric: tabular-nums; }
 .sig-tip-t { display: block; color: var(--muted); font-variant-numeric: tabular-nums; }
-/* read by screen readers, not shown (the plot's readout reached by the keyboard) */
-.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
 @media (min-width: 941px) and (max-width: 1279px) {
   table.grid .path { max-width: 7rem; }

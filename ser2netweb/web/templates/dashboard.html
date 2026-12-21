@@ -120,9 +120,11 @@
 {% if cluster_on %}
 {#- folds away (app.js keeps the choice in this browser); folded, it is not refreshed #}
 <section class="panel panel-fold" id="cluster-panel">
-  <details data-fold="cluster" open>
+  {#- (the panel is named by its heading also where a screen reader reads the summary, its
+      fold button, as one: aria-labelledby) #}
+  <details data-fold="cluster" open aria-labelledby="cluster-title">
     <summary class="panel-head">
-      <h2><span class="fold-caret" aria-hidden="true"></span>{{ _("LAN cluster") }}</h2>
+      <h2 id="cluster-title"><span class="fold-caret" aria-hidden="true"></span>{{ _("LAN cluster") }}</h2>
       <span class="muted">{{ _("Every node on the LAN, found automatically; each row shows its host.") }}</span>
     </summary>
     <div id="cluster" hx-get="{{ base }}/api/cluster/status" hx-trigger="load, every 5s, refreshCluster from:body" hx-swap="innerHTML">

@@ -65,9 +65,14 @@ def test_summary_strip():
         assert b.attrs.get("data-filter-set") == b.attrs["id"][4:], b.attrs
         assert b.attrs.get("aria-pressed") == "false" and b.attrs.get("type") == "button"
     counts = dict(re.findall(r'id="sum-(\w+)".*?<span class="sum-n">([^<]*)</span>', out))
-    # m1 running (2 clients, MQTT down: an alert), m2 disabled (stopped), m3 error
+    # m1 running (2 clients: 1 mapping with clients; MQTT down: an alert), m2 disabled
+    # (stopped), m3 error
     assert counts == {"running": "1", "stopped": "1", "problem": "1", "alert": "1",
-                      "clients": "2", "can": "2/3"}, counts
+                      "clients": "1", "can": "2/3"}, counts
+    # a row is counted as its filter sees it: a connect-out mapping whose link is down is
+    # "with a problem", not running
+    down = table({"m2": {"state": "running", "link": "down", "link_error": "refused"}})
+    assert dict(re.findall(r'id="sum-(\w+)".*?<span class="sum-n">([^<]*)</span>', down))["running"] == "0"
     can = next(n for n in strip.walk() if n.attrs.get("id") == "sum-can")
     assert can.tag == "a" and can.attrs.get("href") == "/can" and "has" in can.classes(), can.attrs
     assert "1 alert" in out[out.index('id="sum-can"'):out.index("</a>", out.index('id="sum-can"'))]
