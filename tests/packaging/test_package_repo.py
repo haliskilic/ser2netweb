@@ -8,7 +8,8 @@
   /usr/share/keyrings), ser2netweb.repo (repo_gpgcheck=1 and gpgcheck=1, with the reason);
   the committed key packaging/linux/ser2netweb-archive-keyring.asc is the documented one (its
   fingerprint and expiry, read from its packets);
-* the commands: docs/PACKAGES.md, both READMEs and the instructions page packages/index.html
+* the commands: docs/PACKAGES.md and its Turkish twin, both READMEs (each linking the page in
+  its language) and the instructions page packages/index.html
   give the tool's commands (the ones tests/package_repo_smoke.sh runs in containers), with
   the fingerprint; the page links the files at the site's root, where they stay;
 * `verify` finds a Packages, Release, repomd.xml or primary that doesn't match its files
@@ -175,21 +176,24 @@ def _blocks(markdown: str) -> list[list[str]]:
 
 
 def test_documented_commands():
-    doc = text(os.path.join("docs", "PACKAGES.md"))
-    blocks = _blocks(doc)
-    for family in pr.COMMANDS:
-        for part in ("install", "update", "remove"):
-            want = pr.commands(family, part)
-            assert want in blocks, f"docs/PACKAGES.md has no block of {family} {part}: {want}"
-    assert pr.FINGERPRINT in doc and pr.spaced(pr.FINGERPRINT) in doc
-    assert pr.KEY_EXPIRES in doc
-    for readme in ("README.md", "README.tr.md"):
+    # the page in English and its Turkish twin give the same commands
+    for page in (os.path.join("docs", "PACKAGES.md"), os.path.join("docs", "tr", "PACKAGES.md")):
+        doc = text(page)
+        blocks = _blocks(doc)
+        for family in pr.COMMANDS:
+            for part in ("install", "update", "remove"):
+                want = pr.commands(family, part)
+                assert want in blocks, f"{page} has no block of {family} {part}: {want}"
+        assert pr.FINGERPRINT in doc and pr.spaced(pr.FINGERPRINT) in doc, page
+        assert pr.KEY_EXPIRES in doc, page
+    # each README links the page in its own language
+    for readme, page in (("README.md", "docs/PACKAGES.md"), ("README.tr.md", "docs/tr/PACKAGES.md")):
         body = text(readme)
         for family in ("apt", "dnf"):
             for line in pr.commands(family):
                 assert line in body, f"{readme} doesn't give `{line}`"
         assert pr.spaced(pr.FINGERPRINT) in body, readme
-        assert "](docs/PACKAGES.md" in body, readme
+        assert f"]({page}" in body, f"{readme} doesn't link {page}"
     page = pr.index_html([{"version": "3.0.1"}, {"version": "3.0.0"}])
     for family in pr.COMMANDS:
         for part in ("install", "update", "remove"):
@@ -207,7 +211,7 @@ def test_documented_commands():
     batch = pr.commands("zypper", base="http://127.0.0.1:1/good", batch=True, root=True)
     assert batch[1] == "zypper --non-interactive addrepo http://127.0.0.1:1/good/ser2netweb.repo"
     assert pr.commands("apt", batch=True)[-1] == "sudo apt install -y ser2netweb"
-    print("docs/PACKAGES.md, both READMEs and packages/index.html give the tested commands  OK")
+    print("docs/PACKAGES.md (+ tr/), both READMEs and packages/index.html give the tested commands  OK")
 
 
 # --- verify on small trees -------------------------------------------------------------------
