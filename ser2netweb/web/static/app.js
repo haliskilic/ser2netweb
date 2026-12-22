@@ -1508,3 +1508,180 @@ var panelFocus = (function () {
     document.querySelectorAll("[data-ev-group]").forEach(syncGroup);
   });
 })();
+
+// 13) (3.11.0) Settings: the index of its sections ([data-settings-index]: the server lists
+//     the sections this user sees). From 1100 px on it stands open beside them (its summary
+//     hidden by the CSS), at most as tall as the window from where it starts - below the top
+//     bar at the top of the page, 16 px from the top once it stays in view, above the end of
+//     the sections at the end of the page - so all its links can be reached (the rest
+//     scrolls inside it; at its end the wheel scrolls the page); in a narrower window it is
+//     the folded "On this page" above them. A link scrolls to its section, gives the
+//     section's heading the focus and puts the section in the address (a reload, a link to
+//     send). The link of the section being read is marked (aria-current) and follows the
+//     scrolling - worked out when a section crosses the line at a third of the window or the
+//     end of the page comes into view (IntersectionObserver), not at every scroll event.
+//     The section a link or the address (#section, at load too) leads to stays marked until
+//     the user scrolls (wheel, touch, scroll keys), it moves a third of the window from
+//     where it was put (its own place in the window, not scrollY: content filled in above it
+//     after the load, which the browser keeps it in place for, doesn't count), it is out of
+//     view or the focus goes into another section: a short one, or one near the end, may
+//     not reach the line. A /settings#section link is the browser's as before, and a form's
+//     message keeps the focus (2d).
+(function () {
+  var WIDE = "(min-width: 1100px)", LINE = 0.35;   // (the observer's band: its top 35 %)
+  var SCROLL_KEYS = /^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/;
+  function init() {
+    var nav = document.querySelector("[data-settings-index]");
+    if (!nav) return;
+    var toc = nav.querySelector("details");
+    var links = Array.prototype.slice.call(nav.querySelectorAll("a[href^='#']"));
+    var sections = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); })
+                        .filter(Boolean);
+    var mq = window.matchMedia ? window.matchMedia(WIDE) : null;
+    var wide = function () { return !!(mq && mq.matches); };
+
+    // (where it starts: the top of its column, or 16 px once it stays in view; where it
+    // ends: 16 px above the window's bottom, or the column's end, which pushes it up)
+    var column = nav.parentElement, fitted = "";
+    function fitHeight() {
+      if (!wide() && !fitted) return;
+      var h = "";
+      if (wide()) {
+        var box = column.getBoundingClientRect(), top = Math.max(box.top, 16);
+        h = Math.max(120, Math.floor(Math.min(window.innerHeight - 16, box.bottom) - top)) + "px";
+      }
+      if (h !== fitted) { nav.style.maxHeight = h; fitted = h; }
+    }
+    function fit() {
+      if (toc) toc.open = wide();
+      fitHeight();
+    }
+    fit();
+    if (mq && mq.addEventListener) mq.addEventListener("change", fit);
+    else if (mq && mq.addListener) mq.addListener(fit);
+
+    var current = null, chosen = null, chosenTop = null;
+    // (the browser has scrolled to the address's #section by the time the page has loaded)
+    var settled = document.readyState === "complete";
+    function mark(sec) {
+      if (sec === current) return;
+      current = sec;
+      var link = null;
+      links.forEach(function (a) {
+        if (sec && a.getAttribute("href") === "#" + sec.id) { a.setAttribute("aria-current", "true"); link = a; }
+        else a.removeAttribute("aria-current");
+      });
+      // (an index taller than the window scrolls inside itself: the marked link in view)
+      if (link && nav.scrollHeight > nav.clientHeight + 1) {
+        var r = link.getBoundingClientRect(), box = nav.getBoundingClientRect();
+        if (r.top < box.top) nav.scrollTop -= box.top - r.top + 8;
+        else if (r.bottom > box.bottom) nav.scrollTop += r.bottom - box.bottom + 8;
+      }
+    }
+    // (is the section a link or the address led to still the one being read?)
+    function holds() {
+      if (!chosen) return false;
+      if (!settled) return true;
+      var c = chosen.getBoundingClientRect(), h = window.innerHeight;
+      if (chosenTop === null) chosenTop = c.top;   // (where the browser's scroll put it)
+      if (Math.abs(c.top - chosenTop) <= h / 3 && c.bottom > 0 && c.top < h) return true;
+      chosen = null;
+      return false;
+    }
+    function reading() {
+      if (holds()) return chosen;
+      if (!sections.length) return null;
+      var doc = document.documentElement;
+      if (window.scrollY > 0 && window.innerHeight + window.scrollY >= doc.scrollHeight - 2)
+        return sections[sections.length - 1];   // scrolled to the end: the last one
+      var line = window.innerHeight * LINE + 1, pick = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= line) pick = sections[i]; else break;
+      }
+      return pick;
+    }
+    var pending = false;
+    function update() {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(function () { pending = false; mark(reading()); });
+    }
+    function choose(sec) {
+      chosen = sec;
+      chosenTop = settled ? sec.getBoundingClientRect().top : null;
+      mark(sec);
+    }
+    function fromAddress() {
+      var id = location.hash.slice(1);
+      try { id = decodeURIComponent(id); } catch (err) {}
+      var sec = id ? document.getElementById(id) : null;
+      if (sec && sections.indexOf(sec) >= 0) choose(sec);
+    }
+    function released(e) {
+      if (!chosen) return;
+      if (e.type === "wheel" && nav.contains(e.target)) {   // (scrolling the index, not the page)
+        var room = e.deltaY > 0 ? nav.scrollHeight - nav.clientHeight - nav.scrollTop : nav.scrollTop;
+        if (room > 1) return;
+      }
+      if (e.type === "keydown") {
+        var t = e.target;
+        if (!SCROLL_KEYS.test(e.key) || (t && t.closest && t.closest("input, textarea, select, [contenteditable]")))
+          return;
+      }
+      chosen = null;
+      update();
+    }
+    ["wheel", "touchmove", "keydown"].forEach(function (type) {
+      window.addEventListener(type, released, { passive: true, capture: true });
+    });
+    document.addEventListener("focusin", function (e) {
+      var sec = chosen && e.target.closest ? e.target.closest("section") : null;
+      if (sec && sec !== chosen && sections.indexOf(sec) >= 0) { chosen = null; update(); }
+    });
+    // (while the page scrolls, once a frame: the index's height; a scrollbar dragged, a
+    // middle-click scroll or the focus moved far away end the hold too)
+    var ticking = false;
+    function scrolled() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        fitHeight();
+        if (chosen && settled && !holds()) update();
+      });
+    }
+    window.addEventListener("scroll", scrolled, { passive: true });
+    window.addEventListener("resize", scrolled);
+    if (!settled) {
+      window.addEventListener("load", function () { setTimeout(function () { settled = true; update(); }, 0); });
+    }
+    if ("IntersectionObserver" in window) {
+      var band = new IntersectionObserver(update, { rootMargin: "0px 0px -65% 0px" });
+      sections.forEach(function (s) { band.observe(s); });
+      var end = document.querySelector(".site-footer") || sections[sections.length - 1];
+      if (end) new IntersectionObserver(update, { threshold: 1 }).observe(end);
+    }
+    fromAddress();
+    window.addEventListener("hashchange", fromAddress);
+    update();
+
+    nav.addEventListener("click", function (e) {
+      var a = e.target.closest ? e.target.closest("a[href^='#']") : null;
+      if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      var sec = document.getElementById(a.getAttribute("href").slice(1));
+      if (!sec) return;
+      e.preventDefault();
+      sec.scrollIntoView({ block: "start" });
+      var head = sec.querySelector("h2");
+      if (head) {
+        if (!head.hasAttribute("tabindex")) head.setAttribute("tabindex", "-1");
+        head.focus({ preventScroll: true });
+      }
+      choose(sec);
+      if (window.history && history.replaceState) {
+        try { history.replaceState(history.state, "", "#" + sec.id); } catch (err) {}
+      }
+    });
+  }
+  document.addEventListener("DOMContentLoaded", init);
+})();

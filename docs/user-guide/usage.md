@@ -83,7 +83,9 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   (`options.trace_until` in `config.json`), so a restart neither loses nor prolongs it. A
   mapping whose *Trace file name* is set is traced all the time and is never turned off
   by this. Starts, stops and the automatic end are in the audit log.
-- **Settings:** change password, **two-factor sign-in**, **web UI access** (login required /
+- **Settings** (an index of the sections your role sees stands beside them on a wide screen
+  and marks the one you are reading; in a narrower window it is folded under *On this page*
+  at the top): change password, **two-factor sign-in**, **web UI access** (login required /
   open access with a role), admin TLS (provide paths, upload the files or generate self-signed; a previous
   generated pair is kept as `*.bak`; new connections get it at once, no restart),
   generate/revoke **REST API tokens** or change the first token's role only (a one-time
