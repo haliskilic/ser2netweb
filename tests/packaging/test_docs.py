@@ -9,6 +9,13 @@
     (PyPI and older links point to it), leads to README.md; the user guide's pages
     (docs/user-guide/) and the use cases (docs/use-cases/) have Turkish twins of the same names
     (docs/tr/kilavuz/, docs/tr/use-cases/), each linked from its start page;
+  * every page of the documentation site has a Turkish twin of the same name (docs/X.md:
+    docs/tr/X.md, docs/maintainers/X.md: docs/tr/maintainers/X.md, the guide's pages and the
+    use cases as above) and no Turkish page is without its English one; each pair has the same
+    shape (front matter or none, the headings' levels in order, each code block's language and
+    number of lines, each table's columns and rows: a section or a table row left out fails),
+    opens with a language line linking the other page, and links the pages of its own
+    language (the Turkish page the Turkish twins);
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
     (#anchor) to a heading that file has (GitHub's anchors).
@@ -33,8 +40,12 @@ DOCS = sorted(
     for pattern in (("docs", "*.md"), ("docs", "maintainers", "*.md"))
     for p in glob.glob(os.path.join(ROOT, *pattern))
 )
-TR_DOCS = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
-                 for p in glob.glob(os.path.join(ROOT, "docs", "tr", "*.md")))
+# the topic guides' Turkish twins (and docs/tr/REHBER.md)
+TR_DOCS = sorted(
+    os.path.relpath(p, ROOT).replace(os.sep, "/")
+    for pattern in (("docs", "tr", "*.md"), ("docs", "tr", "maintainers", "*.md"))
+    for p in glob.glob(os.path.join(ROOT, *pattern))
+)
 # the user guide and the use cases, one topic per page, each English page with a Turkish twin
 TOPICS = {"docs/user-guide": "docs/tr/kilavuz", "docs/use-cases": "docs/tr/use-cases"}
 PAGES = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
@@ -43,6 +54,15 @@ PAGES = sorted(os.path.relpath(p, ROOT).replace(os.sep, "/")
 CHECKED = [*READMES, *DOCS, *TR_DOCS, *PAGES, "CONTRIBUTING.md", "SECURITY.md", "ROADMAP.md"]
 # [text](target): the target up to a space or the closing parenthesis
 LINK = re.compile(r"\]\(([^)\s]+)\)")
+# English folder -> the folder of its pages' Turkish twins (website/docs_hooks.py's TWINS; the
+# start pages /docs/ and /docs/tr/ are made from one list: tests/packaging/test_site.py)
+TWIN_FOLDERS = {"docs": "docs/tr", "docs/maintainers": "docs/tr/maintainers", **TOPICS}
+# no page of the site (GitHub's index of docs/), or no twin (the one-page guides' index pages,
+# each with its own headings: tests/packaging/test_guide_redirects.py)
+UNPAIRED = {"docs/README.md", "docs/GUIDE.md", "docs/tr/REHBER.md"}
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$")
+LANG_LINE = re.compile(r"^\*\*🌐 \[Türkçe\]\(([^)]+)\) · \[English\]\(([^)]+)\)\*\*$")
 
 
 def read(rel: str) -> str:
@@ -138,10 +158,120 @@ def test_links():
     print(f"every relative link in {len(CHECKED)} files leads somewhere  OK")
 
 
+def twin_pairs() -> tuple[list[tuple[str, str]], list[str]]:
+    """(English page, its Turkish twin) of every page of the documentation site in TWIN_FOLDERS,
+    and the Turkish pages there without an English one."""
+    pairs, turkish = [], set()
+    for en, tr in TWIN_FOLDERS.items():
+        for folder, out in ((en, None), (tr, turkish)):
+            for p in glob.glob(os.path.join(ROOT, *folder.split("/"), "*.md")):
+                rel = os.path.relpath(p, ROOT).replace(os.sep, "/")
+                if rel in UNPAIRED:
+                    continue
+                if out is None:
+                    pairs.append((rel, f"{tr}/{os.path.basename(p)}"))
+                else:
+                    out.add(rel)
+    orphans = sorted(turkish - {t for _e, t in pairs})
+    return sorted(pairs), orphans
+
+
+def structure(text: str) -> dict:
+    """A page's shape: its front matter or none, its headings' levels (with their text, for the
+    message), each code block's language and number of lines, each table's columns and rows."""
+    lines = text.splitlines()
+    out: dict = {"front matter": bool(lines) and lines[0] == "---", "headings": [],
+                 "code blocks": [], "tables": []}
+    fence, size, kind, i = None, 0, "", 0
+    while i < len(lines):
+        line = lines[i]
+        m = FENCE.match(line)
+        if fence is None and m:
+            fence, size, kind = m.group(1), 0, m.group(2).strip()
+        elif fence is not None and m and m.group(1)[0] == fence[0] \
+                and len(m.group(1)) >= len(fence) and not m.group(2).strip():
+            out["code blocks"].append((kind, size))
+            fence = None
+        elif fence is not None:
+            size += 1
+        elif re.match(r"#{1,6} ", line):
+            level = len(line) - len(line.lstrip("#"))
+            out["headings"].append((level, line.lstrip("#").strip()))
+        elif TABLE_RULE.match(line) and i and "|" in lines[i - 1]:
+            columns = len(line.strip().strip("|").split("|"))
+            rows = 0
+            while i + 1 < len(lines) and lines[i + 1].strip() and "|" in lines[i + 1]:
+                rows, i = rows + 1, i + 1
+            out["tables"].append((columns, rows))
+        i += 1
+    return out
+
+
+def first_difference(en: list, tr: list, key=lambda x: x) -> str:
+    """Where two lists part (compared by key): the first item that differs, or the one past
+    the end of the shorter list."""
+    i = next((i for i, (a, b) in enumerate(zip(en, tr)) if key(a) != key(b)),
+             min(len(en), len(tr)))
+    return f"#{i + 1}: {en[i] if len(en) > i else 'none'} vs {tr[i] if len(tr) > i else 'none'}"
+
+
+def test_twins():
+    pairs, orphans = twin_pairs()
+    missing = [tr for _en, tr in pairs if not os.path.exists(os.path.join(ROOT, tr))]
+    assert not missing, f"no Turkish twin: {missing}"
+    assert not orphans, f"Turkish pages without an English one: {orphans}"
+    for en, tr in pairs:
+        shape = {lang: structure(read(path)) for lang, path in (("en", en), ("tr", tr))}
+        for key, unit in (("front matter", ""), ("headings", " (level, text)"),
+                          ("code blocks", " (language, lines)"), ("tables", " (columns, rows)")):
+            a, b = shape["en"][key], shape["tr"][key]
+            if key == "headings":  # (their levels in order; the text is translated)
+                levels = [[n for n, _t in h] for h in (a, b)]
+                count = " ".join(f"h{n}: {levels[0].count(n)} vs {levels[1].count(n)}"
+                                 for n in sorted(set(levels[0]) | set(levels[1]))
+                                 if levels[0].count(n) != levels[1].count(n))
+                assert levels[0] == levels[1], f"{tr} ≠ {en}: headings {count or 'in order'}, " \
+                    f"first apart {first_difference(a, b, lambda h: h[0])}"
+            else:
+                assert a == b, f"{tr} ≠ {en}: {key}{unit} " + (
+                    f"{a} vs {b}" if key == "front matter" else first_difference(a, b))
+        # each page opens with the line that links the other ("🌐 Türkçe · English")
+        for page in (en, tr):
+            line = next((ln for ln in read(page).splitlines() if ln.startswith("**🌐")), "")
+            m = LANG_LINE.match(line)
+            assert m, f"{page}: no language line **🌐 [Türkçe](…) · [English](…)**"
+            base = os.path.dirname(page)
+            got = tuple(os.path.normpath(os.path.join(base, t)).replace(os.sep, "/")
+                        for t in m.groups())
+            assert got == (tr, en), f"{page}: its language line links {got}, not {(tr, en)}"
+    # a page links the pages of its own language (but in its language line)
+    crossing = []
+    for en, tr in pairs:
+        for page, other in ((en, "docs/tr/"), (tr, None)):
+            base = os.path.dirname(page)
+            for n, line in enumerate(read(page).splitlines(), 1):
+                if line.startswith("**🌐"):
+                    continue
+                for target in LINK.findall(line):
+                    path = target.partition("#")[0]
+                    if re.match(r"[a-z]+:", target) or not path.endswith(".md"):
+                        continue
+                    dest = os.path.normpath(os.path.join(base, path)).replace(os.sep, "/")
+                    if not dest.startswith("docs/") or dest in UNPAIRED:
+                        continue
+                    if (dest.startswith(other) if other else not dest.startswith("docs/tr/")):
+                        crossing.append(f"{page}:{n}: {target}")
+    assert not crossing, "links to a page in the other language:\n  " + "\n  ".join(crossing)
+    print(f"every page of the documentation has its Turkish twin ({len(pairs)} pairs): the same "
+          "headings, code blocks and tables, linked to each other, each linking its own "
+          "language's pages  OK")
+
+
 def main():
     test_cli_options()
     test_guides_linked()
     test_links()
+    test_twins()
     print("\nPASS: the READMEs and docs/ point at what exists")
 
 

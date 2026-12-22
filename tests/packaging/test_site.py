@@ -15,12 +15,13 @@ network; CI's job "website" builds the documentation too and checks every link.
   network;
 * the documentation site: every guide in docs/ is in mkdocs.yml's nav and on its start page
   (website/docs_hooks.py), both in the same groups by the reader's intent and in the same
-  order (the Turkish ones: the Turkish pages first, then the English ones, marked), no web
+  order, the Turkish ones with every page's Turkish twin and nothing in English, no web
   fonts or repo_url (whose star counter asks api.github.com), links that leave docs/ go to
   GitHub; the one-page guides' old addresses go on to the topic
-  pages (the landing page's links too: website/guide-redirects.json), a page and its Turkish
-  twin name each other (hreflang, in the sitemap), llms-full.txt has the English pages in the
-  navigation's order with their addresses;
+  pages (the landing page's links too: website/guide-redirects.json), and so do the old
+  anchors of the Turkish half of docs/PRIVACY.md (in both languages up to 3.10.0), a page and
+  its Turkish twin name each other (hreflang, in the sitemap), llms-full.txt has the English
+  pages in the navigation's order with their addresses;
 * `merge`: the website goes around a package repository tree without touching it, and is
   refused when a file would take a repository path or one that is there already;
 * `check` finds a broken link, a missing #anchor and a script or stylesheet from another
@@ -160,7 +161,18 @@ def test_landing(out):
             assert link.strip().lower() not in ("more", "details", "here", "ayrıntılar", "daha fazla"), link
     count = {lang: len(re.findall(r"<li><h3><a ", page)) for lang, page in (("en", en), ("tr", tr))}
     assert count["en"] == count["tr"] == 9, count
-    assert 'href="docs/MONITORING/"' in en and 'href="../docs/MONITORING/"' in tr
+    assert 'href="docs/MONITORING/"' in en and 'href="../docs/tr/MONITORING/"' in tr
+    # the Turkish page links the Turkish twin of each topic guide the English one links
+    for key, i in (("use_cases", 3), ("features", 2), ("limits", 2), ("faq", 2)):
+        for en_item, tr_item in zip(texts["en"][key], texts["tr"][key]):
+            target = en_item[i].partition("#")[0]
+            if target.endswith(".md") and "/" not in target and target != "GUIDE.md":
+                assert tr_item[i].partition("#")[0] == f"tr/{target}", (key, tr_item[i])
+    for pf in bs.platforms(VERSION):
+        if not pf["doc"]["en"].startswith("GUIDE.md"):
+            assert pf["doc"]["tr"] == f"tr/{pf['doc']['en']}", pf["doc"]
+    assert 'href="docs/PRIVACY/"' in en and 'href="../docs/tr/PRIVACY/"' in tr
+    assert "(İngilizce)" not in tr, "no page in English from the Turkish page"
     for kind in ('<div class="qa">', "<dt>", '<th scope="row">', '<th scope="col">'):
         assert en.count(kind) == tr.count(kind) > 0, kind
     assert 'id="screenshots"' in en and 'id="screenshots"' in tr
@@ -322,6 +334,17 @@ def test_documented_commands():
     print("the install tabs give the commands the READMEs and guides give  OK")
 
 
+# English folder -> the folder of its pages' Turkish twins (website/docs_hooks.py's TWINS)
+TWIN_FOLDERS = {"user-guide": "tr/kilavuz", "use-cases": "tr/use-cases",
+                "maintainers": "tr/maintainers", "": "tr"}
+
+
+def turkish(name):
+    """The Turkish twin of a page of docs/."""
+    folder, _sep, rest = name.rpartition("/")
+    return f"{TWIN_FOLDERS[folder]}/{rest}"
+
+
 def nav_pages(nav):
     """mkdocs.yml's nav as (its top section, the group in it, the page's title, file), in its
     order; a section's index page has the section's title."""
@@ -357,9 +380,10 @@ def test_docs_site():
         + [f"maintainers/{f}" for f in os.listdir(os.path.join(ROOT, "docs", "maintainers"))
            if f.endswith(".md")]
     )
-    pages = sorted(f"{d}/{f}" for d in ("user-guide", "use-cases", "tr/kilavuz", "tr/use-cases")
+    pages = sorted(f"{d}/{f}" for d in ("user-guide", "use-cases", "tr/kilavuz", "tr/use-cases",
+                                        "tr", "tr/maintainers")
                    for f in os.listdir(os.path.join(ROOT, "docs", *d.split("/")))
-                   if f.endswith(".md"))
+                   if f.endswith(".md") and f"{d}/{f}" not in stubs)
     nav = cfg.split("\nnav:\n", 1)[1]
     for name in guides + pages:
         listed_in_nav = f": {name}\n" in nav or name.endswith("/index.md") and f"- {name}\n" in nav
@@ -374,23 +398,20 @@ def test_docs_site():
     english = [p for p in pages if not p.startswith("tr/")]
     assert sorted(listed) == sorted(guides + english), \
         f"not once in the start page's groups: {set(listed) ^ set(guides + english)}"
-    # the navigation: the start page's groups in its order, with its titles (the Turkish
-    # section: the twins; the hooks add the pages in English)
+    # the navigation: the start page's groups in its order, with its titles; the Turkish
+    # section the same with the Turkish titles and the twins, nothing else
     tree = nav_pages(nav)
     want = [("English", en, title, name) for en, _tr, group in groups
             for name, title, *_ in group]
     assert [t for t in tree if t[0] == "English"] == want, "mkdocs.yml's English nav: GROUPS"
-    twins = {"user-guide": "tr/kilavuz", "use-cases": "tr/use-cases"}
-    want = [("Türkçe", tr, tr_title, f"{twins[folder]}/{rest}")
-            for _en, tr, group in groups for name, _t, _x, tr_title, _tx in group
-            for folder, _sep, rest in [name.partition("/")] if folder in twins]
+    want = [("Türkçe", tr, tr_title, turkish(name))
+            for _en, tr, group in groups for name, _t, _x, tr_title, _tx in group]
     assert [t for t in tree if t[0] == "Türkçe" and t[3] != "tr/index.md"] == want, \
         "mkdocs.yml's Turkish nav: the twins of GROUPS"
     # links that leave docs/ go to GitHub (the hook's function, without MkDocs)
     ns: dict = {"__file__": os.path.join(ROOT, "website", "docs_hooks.py"), "__name__": "hooks"}
     src = text("website", "docs_hooks.py").replace(
         "from mkdocs.structure.files import File, Files", "File = Files = object").replace(
-        "from mkdocs.structure.nav import Link, Section", "Link = Section = None").replace(
         "from mkdocs.exceptions import PluginError", "PluginError = Exception")
     exec(compile(src, "docs_hooks.py", "exec"), ns)
     gl = ns["github_link"]
@@ -411,7 +432,8 @@ def test_docs_site():
     out = {}
     for uri, lang in (("tr/REHBER.md", "tr"), ("tr/index.md", "tr"), ("GUIDE.md", "en"),
                       ("user-guide/install.md", "en"), ("tr/use-cases/index.md", "tr"),
-                      ("CAN.md", "en")):
+                      ("CAN.md", "en"), ("tr/CAN.md", "tr"), ("tr/maintainers/SIGNING.md", "tr"),
+                      ("PRIVACY.md", "en")):
         page = SimpleNamespace(file=SimpleNamespace(src_uri=uri))
         out[uri] = ns["on_post_page"](html, page, config)
         assert f'<html lang="{lang}"' in out[uri], uri
@@ -421,68 +443,77 @@ def test_docs_site():
     xml = ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/'
            'schemas/sitemap/0.9">' + "".join(
                f"\n    <url>\n         <loc>{site}{u}</loc>\n         <lastmod>2026-12-21</lastmod>"
-               "\n    </url>" for u in ("", "GUIDE/", "user-guide/install/", "tr/kilavuz/install/",
-                                      "tr/use-cases/", "CAN/", "tr/REHBER/")) + "\n</urlset>")
-    got = ns["sitemap"](xml, site, True)
-    assert "GUIDE/" not in got and "REHBER/" not in got and got.count("<url>") == 5, got
+               "\n    </url>" for u in ("", "tr/", "GUIDE/", "user-guide/install/",
+                                      "tr/kilavuz/install/", "use-cases/", "tr/use-cases/", "CAN/",
+                                      "tr/CAN/", "maintainers/SIGNING/",
+                                      "tr/maintainers/SIGNING/", "DOCKER/", "tr/REHBER/"))
+           + "\n</urlset>")
+    nav_srcs = ["index.md", "tr/index.md", "user-guide/install.md", "tr/kilavuz/install.md",
+                "use-cases/index.md", "tr/use-cases/index.md", "CAN.md", "tr/CAN.md",
+                "maintainers/SIGNING.md", "tr/maintainers/SIGNING.md", "DOCKER.md"]
+    got = ns["sitemap"](xml, site, True, nav_srcs)
+    assert "GUIDE/" not in got and "REHBER/" not in got and got.count("<url>") == 11, got
     assert 'xmlns:xhtml="http://www.w3.org/1999/xhtml"' in got
-    install = got.split(f"<loc>{site}user-guide/install/</loc>")[1].split("</url>")[0]
-    assert f'hreflang="tr" href="{site}tr/kilavuz/install/"' in install, install
-    assert f'hreflang="x-default" href="{site}user-guide/install/"' in install
-    uc = got.split(f"<loc>{site}tr/use-cases/</loc>")[1].split("</url>")[0]
-    assert f'hreflang="en" href="{site}use-cases/"' in uc, uc
-    can = got.split(f"<loc>{site}CAN/</loc>")[1].split("</url>")[0]
-    assert "hreflang" not in can and "<lastmod>2026-12-21</lastmod>" in can
-    assert f'hreflang="tr" href="{site}tr/"' in got.split(f"<loc>{site}</loc>")[1].split("</url>")[0]
-    assert "<lastmod>" not in ns["sitemap"](xml, site, False), "no dates in a shallow clone"
+
+    def alternates(loc):
+        block = got.split(f"<loc>{site}{loc}</loc>")[1].split("</url>")[0]
+        return dict(re.findall(r'hreflang="([^"]+)" href="([^"]+)"', block))
+
+    for en, tr in (("", "tr/"), ("user-guide/install/", "tr/kilavuz/install/"),
+                   ("use-cases/", "tr/use-cases/"), ("CAN/", "tr/CAN/"),
+                   ("maintainers/SIGNING/", "tr/maintainers/SIGNING/")):
+        want = {"en": site + en, "tr": site + tr, "x-default": site + en}
+        assert alternates(en) == alternates(tr) == want, (en, alternates(en), alternates(tr))
+    assert alternates("DOCKER/") == {}, "no hreflang to a twin the sitemap doesn't have"
+    assert "<lastmod>2026-12-21</lastmod>" in got.split(f"<loc>{site}CAN/</loc>")[1]
+    assert "<lastmod>" not in ns["sitemap"](xml, site, False, nav_srcs), \
+        "no dates in a shallow clone"
     for uri, script in (("GUIDE.md", "../assets/guide-redirect.js"),
                         ("tr/REHBER.md", "../../assets/guide-redirect.js")):
         assert '<meta name="robots" content="noindex">' in out[uri], uri
         assert f'<script src="{script}" data-guide="{"tr" if "tr/" in uri else "en"}">' in out[uri]
     assert "noindex" not in out["user-guide/install.md"] and "guide-redirect" not in out["CAN.md"]
-    # a topic guide without front matter gets its start page line as its description
+    # PRIVACY.md was in both languages up to 3.10.0: its Turkish half's anchors go on to its twin
+    assert '<script src="../assets/guide-redirect.js" data-guide="PRIVACY.md">' in out["PRIVACY.md"]
+    assert "noindex" not in out["PRIVACY.md"] and "guide-redirect" not in out["tr/CAN.md"]
+    # a topic guide without front matter gets its start page line as its description, in
+    # its language
     from types import SimpleNamespace as NS
-    for uri, meta in (("CAN.md", {}), ("user-guide/install.md", {"description": "own"})):
+    for uri, meta, want in (
+            ("CAN.md", {}, "CAN buses in depth (ser2netweb): Setting up a bus, the developer-PC "
+                           "client, network protocols, bench results."),
+            ("tr/CAN.md", {}, "CAN hatları: ayrıntılı rehber (ser2netweb): Hat kurulumu, "
+                              "geliştirici PC'leri için istemci, ağ protokolleri, test sonuçları."),
+            ("tr/maintainers/SIGNING.md", {}, "Kod imzalama (ser2netweb): Windows'un "
+                                              "çalıştırılabilir dosyasını imzalama."),
+            ("user-guide/install.md", {"description": "own"}, "own")):
         pg = NS(file=NS(src_uri=uri, generated_by=None), meta=dict(meta), update_date="")
         ns["on_config"]({})
         ns["on_page_markdown"]("# T\n", pg, config, None)
-        want = meta.get("description") or ("CAN buses in depth (ser2netweb): Setting up a bus, "
-                                           "the developer-PC client, network protocols, bench "
-                                           "results.")
         assert pg.meta["description"] == want, pg.meta
     # the start pages: the groups as headings in GROUPS' order, the changelog next to the
-    # releases; the Turkish one links the Turkish pages first in each group, then the pages
-    # in English only, marked so (the one in both languages at its Turkish half)
+    # releases; the Turkish one has every page's Turkish twin in the English one's order,
+    # with its Turkish title, and nothing in English
     for lang, start, heads in (("en", ns["EN_START"], [g[0] for g in groups]),
                                ("tr", ns["TR_START"], [g[1] for g in groups])):
         body = ns["start_groups"](lang)
         assert re.findall(r"(?m)^## (.+)$", body) == heads, (lang, heads)
         assert "/releases) · [" in start and "/blob/main/CHANGELOG.md) ·" in start, lang
     en_body, tr_body = ns["start_groups"]("en"), ns["start_groups"]("tr")
+    assert "İngilizce" not in tr_body and "yalnızca İngilizce" not in ns["TR_START"], \
+        "the Turkish start page lists Turkish pages only"
     assert "- **[Docker](DOCKER.md)**: The image" in en_body
     assert "    - [Console server](use-cases/console-server.md): " in en_body, "use cases nested"
-    assert "- **[Docker](../DOCKER.md)** (İngilizce): " in tr_body
+    assert "- **[Docker](DOCKER.md)**: İmaj" in tr_body
     assert "- **[Kurulum & Çalıştırma](kilavuz/install.md)**: " in tr_body
-    assert "- **[Kişisel veriler](../PRIVACY.md#türkçe)**: " in tr_body
-    install = tr_body.split("## Kurulum ve platformlar", 1)[1].split("\n## ", 1)[0]
-    assert install.index("kilavuz/service.md") < install.index("../DOCKER.md"), install
-    # the navigation's Turkish groups get the pages in English as links, For packagers too
-    class Item(SimpleNamespace):
-        pass
-
-    def section(title, children):
-        return Item(title=title, children=children, is_section=True, parent=None)
-
-    ns["Section"] = section
-    ns["Link"] = lambda title, url: Item(title=title, url=url, is_section=False, parent=None)
-    index = Item(title=None, is_section=False)
-    tr_nav = section("Türkçe", [index] + [section(g[1], []) for g in groups[:-1]])
-    ns["turkish_nav"](Item(items=[section("English", []), tr_nav]))
-    assert [c.title for c in tr_nav.children] == [None] + [g[1] for g in groups]
-    links = {c.title: c.url for g in tr_nav.children[1:] for c in g.children}
-    assert links["Docker (İngilizce)"] == "DOCKER/" and links["Kişisel veriler"] == "PRIVACY/#türkçe"
-    assert links["Kod imzalama (İngilizce)"] == "maintainers/SIGNING/", links
-    assert all(c.parent is g for g in tr_nav.children[1:] for c in g.children)
+    assert "- **[Kişisel veriler](PRIVACY.md)**: " in tr_body
+    assert "    - [Konsol sunucusu](use-cases/console-server.md): " in tr_body
+    links = [re.findall(r"\]\(([^)]+)\)", body) for body in (en_body, tr_body)]
+    assert [f"tr/{t}" for t in links[1]] == [turkish(t) for t in links[0]], links
+    with_titles = re.findall(r"\[([^]]+)\]\(([^)]+)\)(?:\*\*)?: (.*)$", tr_body, re.M)
+    assert [(t, f"tr/{target}", x) for t, target, x in with_titles] == \
+        [(tr_title, turkish(name), tr_text)
+         for _en, _tr, group in groups for name, _t, _x, tr_title, tr_text in group]
     # the search dialog has a name, in the page's language
     assert 'role="dialog" aria-label="Search"' in out["user-guide/install.md"]
     assert 'role="dialog" aria-label="Arama"' in out["tr/use-cases/index.md"]
@@ -503,9 +534,20 @@ def test_docs_site():
     js = ns["redirect_script"](ns["load_redirects"]())
     assert '"install--run": "../user-guide/install/"' in js and '"": "../kilavuz/"' in js
     assert '"güvenlik": "../kilavuz/security/"' in js and "location.replace" in js
-    assert ns["twin"]("user-guide/x.md") == ("user-guide/x.md", "tr/kilavuz/x.md")
-    assert ns["twin"]("tr/use-cases/y.md") == ("use-cases/y.md", "tr/use-cases/y.md")
-    assert ns["twin"]("CAN.md") is None
+    privacy = json.loads(re.search(r"var maps = (\{.*?\});\n", js, re.S).group(1))["PRIVACY.md"]
+    assert privacy["türkçe"] == "../tr/PRIVACY/", privacy
+    assert privacy["host-dışına-neler-çıkar"] == "../tr/PRIVACY/#host-dışına-neler-çıkar"
+    assert len(privacy) == 7 and "what-leaves-the-host" not in privacy, privacy
+    for page, pair in (("user-guide/x.md", ("user-guide/x.md", "tr/kilavuz/x.md")),
+                       ("tr/use-cases/y.md", ("use-cases/y.md", "tr/use-cases/y.md")),
+                       ("CAN.md", ("CAN.md", "tr/CAN.md")), ("tr/CAN.md", ("CAN.md", "tr/CAN.md")),
+                       ("tr/maintainers/SIGNING.md",
+                        ("maintainers/SIGNING.md", "tr/maintainers/SIGNING.md")),
+                       ("index.md", ("index.md", "tr/index.md")),
+                       ("tr/index.md", ("index.md", "tr/index.md")),
+                       ("GUIDE.md", None), ("tr/REHBER.md", None), ("screenshots/x.png", None),
+                       ("tr/kilavuz/sub/z.md", None)):
+        assert ns["twin"](page) == pair, (page, ns["twin"](page))
     # images: their size, lazily loaded past the top of the page
     article = ('<article><img alt="a" src="../screenshots/02-dashboard.png" />' + "x" * 5000
                + '<img alt="b" src="../screenshots/05-console.png" /></article>')

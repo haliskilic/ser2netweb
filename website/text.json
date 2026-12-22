@@ -225,19 +225,19 @@
       ["modbus-gateway", "Modbus RTU'dan Modbus TCP'ye ağ geçidi ve MQTT", "Birden çok Modbus/TCP master tek bir RS-485 hattını paylaşır; Modbus noktaları ve seri satırlar bir MQTT broker'ına ya da Sparkplug B host'una gider.", "tr/use-cases/modbus-gateway-mqtt.md", "MQTT ile Modbus ağ geçidi, adım adım"],
       ["console-server", "Switch, router ve kartlar için konsol sunucusu", "Her konsol portu tarayıcıda bir terminalde: hex görünümü, kayıtlı komutlar ve XMODEM / YMODEM, her oturumun aranabilir geçmişi ve U-Boot ortam araçları (Önizleme).", "tr/use-cases/console-server.md", "Konsol sunucusu, adım adım"],
       ["can-over-ethernet", "Ethernet üzerinden CAN hattı", "Laboratuvardaki bir USB-CAN adaptörü geliştirici PC'leriyle paylaşılır: canlı trace, gönderme kilidi, DBC sinyalleri, kayıtlar ve bir python-can istemcisi.", "tr/use-cases/can-over-ethernet.md", "Ethernet üzerinden CAN hattı, adım adım"],
-      ["from-ser2net", "Klasik ser2net'ten geçiş", "`ser2net.yaml` ya da `ser2net.conf` dosyasını önizlemeyle içe aktarın: her bağlantı web arayüzünden yönettiğiniz bir eşleme olur.", "tr/REHBER.md#klasik-ser2netten-geçiş", "Klasik ser2net'ten geçiş"]
+      ["from-ser2net", "Klasik ser2net'ten geçiş", "`ser2net.yaml` ya da `ser2net.conf` dosyasını önizlemeyle içe aktarın: her bağlantı web arayüzünden yönettiğiniz bir eşleme olur.", "tr/MIGRATING-FROM-SER2NET.md", "Klasik ser2net'ten geçiş"]
     ],
     "features_title": "Özellikler",
     "features": [
       ["Seri ↔ ağ", "TCP sunucu ya da istemci (yedek hedefli), UDP ve seri↔seri; raw, telnet, RFC 2217; eşleme başına TLS; her baud hızı, RS-485.", "tr/REHBER.md#seri-port-ve-ağ"],
       ["Web arayüzü", "Bütün eşlemeler tek ekranda: canlı durum, arama ve toplu işlemler; tarayıcıda hex görünümlü seri konsol; Türkçe ve İngilizce.", "tr/REHBER.md#web-arayüzü"],
       ["Trafik geçmişi", "Her hat oturumlarının ve baytlarının dairesel, özet zincirli kaydını tutar: arayın, dışa aktarın (pcapng, CSV, candump), sanal cihaz olarak oynatın.", "tr/REHBER.md#trafik-geçmişi"],
-      ["CAN hatları", "Ağ üzerinden paylaşılan SocketCAN ve Kvaser adaptörleri: canlı trace, gönderme kilidi, DBC sinyalleri, kayıt, oynatma ve geliştirici PC'leri için bir istemci.", "tr/REHBER.md#can-hatları"],
+      ["CAN hatları", "Ağ üzerinden paylaşılan SocketCAN ve Kvaser adaptörleri: canlı trace, gönderme kilidi, DBC sinyalleri, kayıt, oynatma ve geliştirici PC'leri için bir istemci.", "tr/CAN.md"],
       ["Modbus ve MQTT", "Tek RTU hattında birden çok Modbus/TCP master; MQTT'ye ya da Sparkplug B edge düğümü olarak yayımlanan Modbus noktaları; MQTT'de seri satırlar.", "tr/REHBER.md#modbus-ve-mqtt"],
       ["Güvenlik ve hesaplar", "Varsayılan olarak 127.0.0.1; scrypt parolalar, iki adımlı giriş, roller, LDAP / Active Directory ve OIDC, TLS, denetim kaydı.", "tr/REHBER.md#güvenlik-ve-hesaplar"],
       ["REST API ve LAN cluster", "Yetki alanlı token'larla ve OpenAPI ile /api/v1'de JSON; aynı LAN'daki düğümler birbirini bulur ve bütün eşlemeleri tek tabloda gösterir.", "tr/REHBER.md#rest-api-ve-lan-cluster"],
       ["Güncellemeler ve filolar", "Günde bir kez yeni sürüm denetimi; yeni sürüm tek tıkla kurulur (önce sürümün sağlama değerleri ve GitHub onaylarıyla karşılaştırılır); çok düğüm için güncelleme halkaları.", "tr/REHBER.md#güncellemeler"],
-      ["İzleme ve Syslog", "Grafana panosu ve uyarı kurallarıyla Prometheus metrikleri; UDP, TCP ya da TLS üzerinden RFC 5424 Syslog.", "MONITORING.md"]
+      ["İzleme ve Syslog", "Grafana panosu ve uyarı kurallarıyla Prometheus metrikleri; UDP, TCP ya da TLS üzerinden RFC 5424 Syslog.", "tr/MONITORING.md"]
     ],
     "screenshots_title": "Ekran görüntüleri",
     "screenshots_intro": "Açık ve koyu tema, tarayıcı eklentisi gerekmez. Tam boyut görmek için bir ekran seçin.",
@@ -267,19 +267,19 @@
     "compare_note": "ser2net, socat, com0com ve hub4com başka geliştiricilerin ayrı projeleridir; yukarıdaki bilgiler kendi sayfalarından alındı. Bir hata gördüyseniz GitHub'da bir issue açın.",
     "limits_title": "Ne değildir, neye ihtiyaç duyar",
     "limits": [
-      ["Klasik ser2net değildir", "ser2netweb (2.9.x'e kadar adı ser2net'ti) bağımsız bir Python projesidir; Corey Minyard'ın ser2net'iyle bağlantısı yoktur ve ondan türetilmemiştir. O servisin yapılandırma dosyalarını içe aktarabilir.", "tr/REHBER.md#klasik-ser2netten-geçiş", "Klasik ser2net'ten geçiş"],
-      ["COM port sürücüsü değildir", "Portları ağ üzerinden sunar. Yalnızca yerel bir COM ya da tty portu açabilen bir program istemcide bir araca ihtiyaç duyar: Windows'ta com0com + hub4com, Linux'ta ttynvt ya da socat.", "VIRTUAL-COM.md", "Sanal COM portları (İngilizce)"],
+      ["Klasik ser2net değildir", "ser2netweb (2.9.x'e kadar adı ser2net'ti) bağımsız bir Python projesidir; Corey Minyard'ın ser2net'iyle bağlantısı yoktur ve ondan türetilmemiştir. O servisin yapılandırma dosyalarını içe aktarabilir.", "tr/MIGRATING-FROM-SER2NET.md", "Klasik ser2net'ten geçiş"],
+      ["COM port sürücüsü değildir", "Portları ağ üzerinden sunar. Yalnızca yerel bir COM ya da tty portu açabilen bir program istemcide bir araca ihtiyaç duyar: Windows'ta com0com + hub4com, Linux'ta ttynvt ya da socat.", "tr/VIRTUAL-COM.md", "Sanal COM portları"],
       ["Önizleme özellikleri", "Önyükleyici ortamı (U-Boot) 3.6.0'dan beri Önizleme: QEMU'da ve bir simülatörde test edildi, gerçek kartlarda henüz değil; otomatik reset bir admin ayarlayana kadar kapalı kalır.", "tr/REHBER.md#önyükleyici-ortamı", "Önyükleyici ortamı"],
       ["Gereklilikler", "Windows 10/11 ya da Server 2016+ (x64); x86_64 ya da arm64 Linux (çalıştırılabilirler glibc 2.28 ya da daha yenisini ister; Docker'da arm/v7 de var); macOS'ta Homebrew ya da pip. Python 3.10+ yalnızca pip ve kaynak kurulumları için gerekir. Linux'ta hesabın seri portların grubunda (dialout ya da uucp) olması gerekir.", "tr/REHBER.md#gereklilikler", "Gereklilikler"],
-      ["CAN adaptörleri", "Linux'ta SocketCAN adaptörleri; Windows'ta Kvaser'ın CANlib sürücüleriyle Kvaser adaptörleri; diğer adaptörler python-can ile.", "tr/REHBER.md#can-hatları", "CAN hatları"],
-      ["Bilgisayardan dışarı ne gider", "Web arayüzü siz bir adres seçene kadar 127.0.0.1'de dinler; bir ağ adresinde TLS'i açın. Günlük güncelleme denetimi GitHub'a son sürümü sorar (sürüm ya da kimlik göndermez) ve kapatılabilir; siz ayarlamadıkça başka hiçbir şey bilgisayardan çıkmaz.", "PRIVACY.md", "Kişisel veriler"]
+      ["CAN adaptörleri", "Linux'ta SocketCAN adaptörleri; Windows'ta Kvaser'ın CANlib sürücüleriyle Kvaser adaptörleri; diğer adaptörler python-can ile.", "tr/CAN.md#gereklilikler", "CAN gereklilikleri"],
+      ["Bilgisayardan dışarı ne gider", "Web arayüzü siz bir adres seçene kadar 127.0.0.1'de dinler; bir ağ adresinde TLS'i açın. Günlük güncelleme denetimi GitHub'a son sürümü sorar (sürüm ya da kimlik göndermez) ve kapatılabilir; siz ayarlamadıkça başka hiçbir şey bilgisayardan çıkmaz.", "tr/PRIVACY.md", "Kişisel veriler"]
     ],
     "faq_title": "Sık sorulan sorular",
     "faq": [
       ["ser2netweb ücretsiz mi?", "Evet. GNU AGPL-3.0 ile açık kaynaktır; AGPL'nin yükümlülüklerini üstlenemeyen kapalı kaynak ürünler, cihazlar ve SaaS için ticari lisans da vardır. CAN istemcisi ser2netweb-can MIT lisanslıdır.", "", ""],
-      ["Programlarım seri porta nasıl erişir?", "TCP üzerinden: raw soket, telnet ya da RFC 2217 (pySerial: `rfc2217://HOST:4001`); Modbus/TCP master'ları Modbus ağ geçidi modundaki bir eşlemeyle konuşur. Yalnızca yerel COM portu açan bir program istemcide bir sanal COM portuna ihtiyaç duyar.", "VIRTUAL-COM.md", "Sanal COM portları (İngilizce)"],
-      ["Raspberry Pi'de çalışır mı?", "Evet: 64 bit Raspberry Pi OS'ta APT deposundan ya da arm64 çalıştırılabiliriyle; 32 bit Raspberry Pi OS'ta Docker imajıyla (arm/v7) ya da kaynaktan.", "LINUX-SERIAL.md", "Linux'ta seri portlar (İngilizce)"],
-      ["ser2net yapılandırmamı içe aktarabilir miyim?", "Evet. Ayarlar → Eşlemeleri dışa / içe aktar, `ser2net.yaml` (4.x) ve `ser2net.conf` (3.x) dosyalarını okur ve hiçbir şey değişmeden önce her bağlantıyı bir eşleme olarak gösterir.", "tr/REHBER.md#klasik-ser2netten-geçiş", "Klasik ser2net'ten geçiş"],
+      ["Programlarım seri porta nasıl erişir?", "TCP üzerinden: raw soket, telnet ya da RFC 2217 (pySerial: `rfc2217://HOST:4001`); Modbus/TCP master'ları Modbus ağ geçidi modundaki bir eşlemeyle konuşur. Yalnızca yerel COM portu açan bir program istemcide bir sanal COM portuna ihtiyaç duyar.", "tr/VIRTUAL-COM.md", "Sanal COM portları"],
+      ["Raspberry Pi'de çalışır mı?", "Evet: 64 bit Raspberry Pi OS'ta APT deposundan ya da arm64 çalıştırılabiliriyle; 32 bit Raspberry Pi OS'ta Docker imajıyla (arm/v7) ya da kaynaktan.", "tr/LINUX-SERIAL.md", "Linux'ta seri portlar"],
+      ["ser2net yapılandırmamı içe aktarabilir miyim?", "Evet. Ayarlar → Eşlemeleri dışa / içe aktar, `ser2net.yaml` (4.x) ve `ser2net.conf` (3.x) dosyalarını okur ve hiçbir şey değişmeden önce her bağlantıyı bir eşleme olarak gösterir.", "tr/MIGRATING-FROM-SER2NET.md", "Klasik ser2net'ten geçiş"],
       ["Ağa açmak güvenli mi?", "127.0.0.1'de başlar. Bir ağ adresi seçmeden önce web arayüzü ve eşlemeler için TLS'i, rollü hesapları ve iki adımlı girişi, her eşlemenin izin verilen istemci adreslerini ayarlayın. Bir LAN kümesinin düğümleri birbirine cluster anahtarıyla güvenir: uzun ve rastgele bir anahtar kullanın.", "tr/REHBER.md#güvenlik", "Güvenlik"],
       ["İnternet olmadan çalışır mı?", "Evet. Hesap ya da bulut servisi gerektirmez, güncelleme denetimi isteğe bağlıdır ve kaynak kurulumu bağımlılıklarını yanındaki wheel'lerden çevrimdışı kurar.", "tr/REHBER.md#offline-kurulum-internetsiz-makine", "Offline kurulum"]
     ],
