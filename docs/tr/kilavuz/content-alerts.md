@@ -78,7 +78,7 @@ vardır ([CAN hatları](can.md)).
   **İçerik kuralı kapatıldı** (`content_rule_off`; *Trafik içeriği eşleşti* işaretli olan
   yerlere de gönderilir) bildirimi kuralı ve nedeni verir. Linux ve macOS'ta bir işlemci
   süresi zamanlayıcısı böyle bir aramayı 100 ms'de durdurur ve yalnızca bu sayılır: meşgul
-  ya da uyku kipine geçmiş bir makinenin beklettiği süreç kuralın suçu değildir (toplu işi
+  ya da uyku moduna geçmiş bir makinenin beklettiği süreç kuralın suçu değildir (toplu işi
   yeni bir süreçte bir kez daha denenir, sonra atlanır ve log bunu söyler). Böyle bir
   zamanlayıcının olmadığı yerde (Windows) 5 saniye boyunca yanıt vermeyen bir arama süreci
   sonlandırır; kural yeni bir süreçte bir kez daha denenir ve süreç işlemciyi meşgul ederken
