@@ -111,12 +111,12 @@ package() {
   install -Dm644 ../ser2netweb.tmpfiles "$pkgdir/usr/lib/tmpfiles.d/ser2netweb.conf"
   install -Dm644 -t "$pkgdir/usr/share/licenses/$pkgname" \
     LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
+  # the documentation, laid out as in docs/ so that the pages' links work: GUIDE.md and the
+  # topic guides, user-guide/, use-cases/, maintainers/, and tr/ (REHBER.md and the topic
+  # guides in Turkish, kilavuz/, use-cases/, maintainers/)
   install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname" README.md README.tr.md CHANGELOG.md \
-    docs/GUIDE.md
-  # the guide and the use cases laid out as in docs/, so that their links work
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/user-guide" docs/user-guide/*.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/use-cases" docs/use-cases/*.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/tr" docs/tr/REHBER.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/tr/kilavuz" docs/tr/kilavuz/*.md
-  install -Dm644 -t "$pkgdir/usr/share/doc/$pkgname/tr/use-cases" docs/tr/use-cases/*.md
+    docs/GUIDE.md docs/CAN.md docs/DOCKER.md docs/LINUX-SERIAL.md \
+    docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md docs/MONITORING.md docs/PACKAGES.md \
+    docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md docs/VIRTUAL-COM.md docs/WINDOWS.md
+  cp -r docs/user-guide docs/use-cases docs/maintainers docs/tr "$pkgdir/usr/share/doc/$pkgname/"
 }

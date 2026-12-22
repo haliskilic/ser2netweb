@@ -166,9 +166,10 @@ done
 %license %{python3_sitelib}/ser2netweb-%{version}.dist-info/licenses/
 %endif
 %doc README.md README.tr.md CHANGELOG.md SECURITY.md
-%doc docs/GUIDE.md docs/user-guide docs/use-cases docs/tr
-%doc docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md
-%doc docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md
+%doc docs/GUIDE.md docs/user-guide docs/use-cases docs/maintainers docs/tr
+%doc docs/CAN.md docs/DOCKER.md docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md
+%doc docs/MODBUS-MQTT.md docs/MONITORING.md docs/PACKAGES.md docs/PRIVACY.md
+%doc docs/REVERSE-PROXY.md docs/SSO.md docs/VIRTUAL-COM.md docs/WINDOWS.md
 %{_bindir}/ser2netweb
 %{_unitdir}/ser2netweb.service
 %{_sysusersdir}/ser2netweb.conf

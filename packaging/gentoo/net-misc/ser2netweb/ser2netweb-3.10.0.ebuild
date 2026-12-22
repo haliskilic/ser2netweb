@@ -66,9 +66,14 @@ python_install_all() {
 	newinitd "${FILESDIR}/${PN}.initd" "${PN}"
 	newconfd "${FILESDIR}/${PN}.confd" "${PN}"
 	systemd_dounit "${FILESDIR}/${PN}.service"
-	dodoc NOTICE THIRD-PARTY-NOTICES.md docs/GUIDE.md
-	# the guide and the use cases laid out as in docs/ (tr/: REHBER.md, kilavuz/, use-cases/)
-	dodoc -r docs/user-guide docs/use-cases docs/tr
+	dodoc NOTICE THIRD-PARTY-NOTICES.md
+	# the documentation, laid out as in docs/ so that the pages' links work: GUIDE.md and the
+	# topic guides, user-guide/, use-cases/, maintainers/, and tr/ (REHBER.md and the topic
+	# guides in Turkish, kilavuz/, use-cases/, maintainers/)
+	dodoc docs/GUIDE.md docs/CAN.md docs/DOCKER.md docs/LINUX-SERIAL.md \
+		docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md docs/MONITORING.md docs/PACKAGES.md \
+		docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md docs/VIRTUAL-COM.md docs/WINDOWS.md
+	dodoc -r docs/user-guide docs/use-cases docs/maintainers docs/tr
 }
 
 pkg_postinst() {
