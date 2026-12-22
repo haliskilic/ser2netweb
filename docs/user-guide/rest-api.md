@@ -149,9 +149,11 @@ start, the calls that need the databases wait up to 10 s until they are read: th
 list, `GET .../signals`, `.../signals/messages`, `.../signals/decode`, `.../signals/send`, `GET
 .../restbus` and its `start`, `values` and `send`, a capture or timeline with a signal trigger;
 the simulation's `stop` and `reset` and `.../signals/history` never wait), `DELETE
-.../databases/{name}` (detaches the file and deletes it once a reading of it under way has
-ended, 10 s at most; it stays, `"kept": true`, while the bus's default still attaches it),
-`GET .../signals` (the decoded values), `.../signals/history`,
+.../databases/{name}` (detaches the file and deletes it once a reading under way has ended:
+at most 10 s, and 2 s more while another program holds the file open; it stays,
+`"kept": true`, while the bus's default attaches it or the bus attaches it again meanwhile;
+a file that can't be deleted answers `500` `save_failed`, detached all the same), `GET
+.../signals` (the decoded values), `.../signals/history`,
 `.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
 {"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
 `GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT

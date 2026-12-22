@@ -2565,6 +2565,7 @@
   "No setting gives this bit rate.": "Bu bit hızını veren ayar yok.",
   "No signal matches the filter.": "Filtreye uyan sinyal yok.",
   "No such database file.": "Böyle bir veritabanı dosyası yok.",
+  "The database file {0} is detached but could not be deleted: {1}. Try again in a moment.": "{0} veritabanı dosyası ayrıldı ama silinemedi: {1}. Biraz sonra yeniden dene.",
   "No such job (finished jobs are kept for an hour).": "Böyle bir iş yok (biten işler bir saat saklanır).",
   "Nodes the rest-bus simulation plays": "Rest-bus simülasyonunun oynadığı düğümler",
   "Nodes to play": "Oynanacak düğümler",

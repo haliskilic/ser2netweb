@@ -406,15 +406,11 @@ def _databases(state: AppState, bus_id: str) -> set[str]:
 
 
 def remove_database_file(signals: Any, store: Any, name: str) -> bool:
-    """Deletes a database file of a CAN bus (blocking: a worker thread), as a DELETE of it
-    and a live change that leaves neither layer attaching it do: through the running bus's
-    signals (BusSignals), else its `store` (DatabaseStore). The signals may still be reading
-    it (a reload after it was attached, by an upload or a PATCH, in a parser process): that
-    is waited for first (at most DB_LOAD_WAIT_S), and a file another handle still has open
-    (Windows: PermissionError, a sharing violation) is tried again for DB_BUSY_RETRY_S.
-    Whether it was there."""
-    if signals is not None:
-        signals.wait_loaded(DB_LOAD_WAIT_S)
+    """Deletes a database file of a CAN bus (blocking: a worker thread) through the running
+    bus's signals (BusSignals), else its `store` (DatabaseStore); a file another handle
+    still has open (Windows: PermissionError, a sharing violation) is tried again for
+    DB_BUSY_RETRY_S, then the error goes on. Whether it was there. (delete_database_files
+    waits for a reading of it first.)"""
     end = time.monotonic() + DB_BUSY_RETRY_S
     while True:
         try:
@@ -427,23 +423,47 @@ def remove_database_file(signals: Any, store: Any, name: str) -> bool:
             time.sleep(0.05)
 
 
-async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> None:
-    """Delete these database files of a CAN bus (neither layer attaches them any more), as
-    a DELETE of them does (remove_database_file: a reading under way waited for, a file
-    still held open tried again). Logged when one can't be deleted."""
-    if not names:
-        return
-    extras = state.can.extras(bus_id)
-    signals = getattr(extras, "signals", None)
+def _signals(state: AppState, bus_id: str) -> Any:
+    return getattr(state.can.extras(bus_id), "signals", None)
+
+
+async def delete_database_files(state: AppState, bus_id: str,
+                                names: set[str]) -> dict[str, Optional[bool]]:
+    """Deletes these database files of a CAN bus, as a DELETE of one and a live change that
+    leaves neither layer attaching them do. The bus's signals may still be reading one (a
+    reload after it was attached, by an upload or a PATCH, in a parser process): that is
+    waited for first (at most DB_LOAD_WAIT_S); a file either layer attaches by then (again:
+    a PATCH or a save as default meanwhile) stays. Then remove_database_file (a file still
+    held open tried again). Per name: whether it was there, None for one that stays. Raises
+    OSError when one can't be deleted (ValueError: a bus id that is none)."""
+    signals = _signals(state, bus_id)
+    if signals is not None:
+        await asyncio.to_thread(signals.wait_loaded, DB_LOAD_WAIT_S)
+        signals = _signals(state, bus_id)   # (the bus's now: it may have started afresh)
+    attached = _databases(state, bus_id)
+    out: dict[str, Optional[bool]] = dict.fromkeys(names & attached)
+    todo = sorted(names - attached)
 
     def remove() -> None:
         from .can.signals import DatabaseStore
         store = None if signals is not None else DatabaseStore(state.can.db_folder(bus_id))
-        for name in sorted(names):
-            remove_database_file(signals, store, name)
+        for name in todo:
+            out[name] = remove_database_file(signals, store, name)
 
-    try:
+    if todo:
         await asyncio.to_thread(remove)
+    return out
+
+
+async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> None:
+    """Delete these database files of a CAN bus (neither layer attaches them any more), as
+    a DELETE of them does (delete_database_files: a reading under way waited for, one
+    attached again by then kept, a file still held open tried again). Logged when one
+    can't be deleted."""
+    if not names:
+        return
+    try:
+        await delete_database_files(state, bus_id, names)
     except (OSError, ValueError) as e:
         state.log(f"[{bus_id}] database files {', '.join(sorted(names))} not deleted: {e}")
 

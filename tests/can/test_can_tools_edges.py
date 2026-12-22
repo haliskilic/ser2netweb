@@ -28,6 +28,9 @@ run, "off" is switched off):
     takes the bus's extras as they are after the wait;
   * (#281) a database file deleted right after its attach by a PATCH goes once the bus has
     read it, not while it reads it; one held open for a moment (Windows) is tried again;
+    one attached again by a PATCH while the DELETE waits stays (`kept`); one held open
+    past the retries answers 500 save_failed (REST and the page's text), detached all the
+    same, and goes with the next DELETE;
   * a tool form's field type from a job parameter's type hint (can_toolspec.py): an
     optional one (X | None) is an X field; a union of types, a dict or a list of other
     items is a JSON field.
@@ -49,6 +52,7 @@ from tests._can_db import DBC
 from tests._can_server import ADMIN_T, LAB, OFF, OP_T, VIEW_T
 from tests.can.test_can_routes_edges import Lab, LabBackend, Refusing, _answer
 
+from ser2netweb import live
 from ser2netweb.can.config import DATABASES_MAX
 from ser2netweb.config import ConfigError
 from ser2netweb.web.routes import can_tools
@@ -541,8 +545,71 @@ def test_delete_waits_for_the_reading(lab: Lab):
         sg.DatabaseStore.remove = real_remove
     assert st == 200 and refused == ["del.dbc"] * 2, (st, str(ans)[:200], refused)
     assert not os.path.exists(path), "held for a moment: deleted all the same"
+
+    # attached again by a PATCH while the DELETE waits for the reading: the file stays
+    async def call(method, path, body=None):
+        st, _h, text = await lab.app._call(
+            method, f"/api/v1/can{path}", None, {"Authorization": f"Bearer {ADMIN_T}"},
+            "127.0.0.1", "127.0.0.1:8080", body)
+        return st, _answer(text)
+
+    async def attached_meanwhile():
+        delete = asyncio.ensure_future(call("DELETE", f"/buses/{LAB}/databases/del.dbc"))
+        while not waiting.is_set():
+            assert not delete.done(), ("the DELETE did not wait", delete.result())
+            await asyncio.sleep(0.01)
+        patched = await call("PATCH", f"/buses/{LAB}", {"signals": {"databases": ["del.dbc"]}})
+        gate.set()
+        return await delete, patched
+
+    put()
+    events.clear()
+    gate.clear()
+    waiting, real_wait = threading.Event(), sig.wait_loaded
+
+    def wait_spy(*a, **k):
+        waiting.set()
+        return real_wait(*a, **k)
+    sg.DatabaseStore.load, sg.DatabaseStore.remove = held_load, removed
+    try:
+        st, ans = lab.api("PATCH", f"/buses/{LAB}", {"signals": {"databases": ["del.dbc"]}},
+                          token=ADMIN_T)
+        assert st == 200 and sig.reading, ans
+        sig.wait_loaded = wait_spy
+        (st, ans), (pst, pans) = lab.run(attached_meanwhile())
+    finally:
+        sg.DatabaseStore.load, sg.DatabaseStore.remove = real_load, real_remove
+        sig.__dict__.pop("wait_loaded", None)
+        gate.set()
+    assert sig.wait_loaded(10)
+    assert pst == 200, (pst, pans)
+    assert st == 200 and ans.get("kept") is True, ("attached again: not kept", st, ans)
+    assert os.path.exists(path) and "removed del.dbc" not in events, events
+    assert "del.dbc" in lab.state.config.get_can_bus(LAB).signals.databases
+    # held open past the retries: 500 save_failed (REST, the page's text), detached all the
+    # same; the next DELETE, once the file is free, deletes it
+    busy = live.DB_BUSY_RETRY_S
+
+    def always_held(store, name):
+        raise PermissionError(13, "The process cannot access the file because it is being "
+                                  "used by another process", name)
+    sg.DatabaseStore.remove, live.DB_BUSY_RETRY_S = always_held, 0.2
+    try:
+        st, ans = lab.api("DELETE", f"/buses/{LAB}/databases/del.dbc", token=ADMIN_T)
+        ust, uans = lab.ui("DELETE", f"/buses/{LAB}/databases/del.dbc", user="admin")
+    finally:
+        sg.DatabaseStore.remove, live.DB_BUSY_RETRY_S = real_remove, busy
+    assert st == 500 and ans["error"] == "save_failed", (st, str(ans)[:200])
+    assert "could not be deleted" in ans["detail"] and "DELETE it again" in ans["detail"], ans
+    assert ust == 500 and uans["error"] == "save_failed" and uans["detail"].startswith(
+        "The database file del.dbc is detached but could not be deleted"), (ust, uans)
+    assert os.path.exists(path), "not deleted"
+    assert "del.dbc" not in lab.state.config.get_can_bus(LAB).signals.databases, "attached"
+    st, ans = lab.api("DELETE", f"/buses/{LAB}/databases/del.dbc", token=ADMIN_T)
+    assert st == 200 and ans["deleted"] == "del.dbc" and not os.path.exists(path), (st, ans)
     print("(#281) a database file deleted right after its attach by PATCH: the reading of it "
-          "ends first; one held open for a moment is tried again  OK")
+          "ends first; one held open for a moment is tried again; one attached again "
+          "meanwhile stays (kept); one held open past the retries: 500 save_failed  OK")
 
 
 async def _settled_again():
