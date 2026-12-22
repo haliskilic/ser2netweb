@@ -33,8 +33,9 @@ tests/test_ui_layout.py):
     back to the row's More;
   * (3.11.0, #277) the serial + CAN timeline's list of cards, drawn again whenever its
     counts change: a press on a card's button across a redraw acts when released (the card
-    is kept while the pointer is pressed), and the focus on a card's button stays on it
-    (the same id) once the card is drawn again, so Enter acts;
+    is kept while the pointer is pressed, or while Space is held on the button: Space
+    clicks on its release), and the focus on a card's button stays on it (the same id)
+    once the card is drawn again, so Enter acts;
   * (3.11.0) the rows of what was deleted live (a mapping, a CAN bus, a peer's mapping) keep
     their two buttons on one line from 1100 px, in English and Turkish, the page not
     scrolling sideways (test_ui_layout.py's ROW_LINES_JS and CHECK_JS).
@@ -546,7 +547,8 @@ def check_cluster_menu(page, base, bad):
 def check_card_list(page, base, bad):
     """(#277) The serial + CAN timeline's list of cards (can-record.js; a running one is
     drawn again whenever its counts change, every 3 s): a card is kept while a pointer is
-    pressed on its button, so the button acts when released; once drawn again, the keyboard
+    pressed on its button or Space is held on it, so the button acts when released (Space
+    clicks on its release); once drawn again, the keyboard
     focus that was on a card's button is on the new one (the same id). Its answers are given
     changed counts by the test, so every refresh would draw the cards again."""
     page.goto(f"{base}/can/timeline")
@@ -597,13 +599,27 @@ def check_card_list(page, base, bad):
         title = "id => (document.querySelector('[data-tl-title]') || {}).textContent.includes(id)"
         if not until(page, title, 10000, second):
             bad.append("card list: the newest timeline is not the one shown")
-        page.evaluate("id => { window.__btn = document.getElementById(id); }", f"tl-{first}-show")
-        box = page.locator(f"#tl-{first}-show").bounding_box()
+        # (the button pressed is the one the pointerdown reached: the list may be drawn
+        # again between finding the button and pressing it, by the test's own new counts)
+        page.evaluate("() => { window.__btn = null; document.addEventListener('pointerdown', e => {"
+                      " window.__btn = e.target.closest('button'); }, {capture: true, once: true}); }")
+        box = None
+        for _ in range(40):
+            box = page.locator(f"#tl-{first}-show").bounding_box()
+            if box:
+                break
+            page.wait_for_timeout(50)
+        if not box:
+            bad.append("card list: the first timeline's Show has no place on the page")
+            return
         page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
         page.mouse.down()
+        pressed = page.evaluate("() => window.__btn && window.__btn.id")
         drawn = refreshes(1)
         kept = page.evaluate("() => document.contains(window.__btn)")
         page.mouse.up()
+        if pressed != f"tl-{first}-show":
+            bad.append(f"card list: the pointer pressed {pressed!r}, not the first timeline's Show")
         if not drawn:
             bad.append("card list: no refresh came while the pointer was pressed")
         if not kept:
@@ -615,6 +631,21 @@ def check_card_list(page, base, bad):
             bad.append("card list: its card was not drawn again after the release")
         if active(page) != f"tl-{first}-show":
             bad.append(f"card list: a redraw took the focus from the button clicked ({active(page)})")
+        # Space held on a card's button across a refresh (it clicks on its release): the
+        # card is kept while it is held, and it acts (on the timeline not shown now)
+        other = second if page.evaluate(title, first) else first
+        page.focus(f"#tl-{other}-show")
+        page.evaluate("id => { window.__key = document.getElementById(id); }", f"tl-{other}-show")
+        page.keyboard.down(" ")
+        drawn = refreshes(1)
+        kept = page.evaluate("() => document.contains(window.__key)")
+        page.keyboard.up(" ")
+        if not drawn:
+            bad.append("card list: no refresh came while Space was held")
+        if not kept:
+            bad.append("card list: the card was drawn again while Space was held on its button")
+        if not until(page, title, 5000, other):
+            bad.append("card list: Space held across a refresh did not act")
         # the keyboard: the focus stays on a card's button through a redraw, and Enter acts
         # (on the timeline not shown now)
         other = second if page.evaluate(title, first) else first
@@ -629,7 +660,8 @@ def check_card_list(page, base, bad):
             bad.append("card list: Enter on the button after a redraw did not act")
     finally:
         page.remove_listener("response", seen)
-        page.unroute("**/api/can/timelines", bump)
+        # (its route only; an answer it is changing then is let go quietly)
+        page.unroute_all(behavior="ignoreErrors")
         for tid in ids:
             page.request.post(f"{base}/api/can/timelines/{tid}/stop", headers={"X-CSRF-Token": token})
 

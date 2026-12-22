@@ -98,9 +98,9 @@ var CAN = (function () {
   }
   // (3.11.0) a list that draws itself again (its cards or rows, every few seconds while
   // what they show changes) does as the dashboard's tables (app.js 1d): `draw` is not
-  // called while a pointer is pressed in `box` or text in it is selected (app.js busyIn),
-  // since a click whose press and release straddled a redraw was lost, and so was the
-  // selection; the next refresh draws it. When it is drawn, the keyboard focus that was
+  // called while a pointer is pressed in `box`, Space or Enter is held on a control in it,
+  // or text in it is selected (app.js busyIn), since a click whose press and release
+  // straddled a redraw was lost, and so was the selection; the next refresh draws it. When it is drawn, the keyboard focus that was
   // in it goes to the control with the same id, as htmx does after a swap. False: kept.
   function redraw(box, draw) {
     if (box && typeof busyIn === "function" && busyIn(box)) return false;
