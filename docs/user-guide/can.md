@@ -1,13 +1,13 @@
 ---
-title: "CAN buses: USB-CAN adapters on the network"
+title: "CAN buses overview: USB-CAN adapters on the network"
 description: "A USB-CAN adapter (SocketCAN on Linux, Kvaser CANlib on Windows) shared over the network as a CAN bus: live trace, sending, bit timing, DBC signals, recordings."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/can.md) · [English](can.md)**
 
-# CAN buses
+# CAN buses: overview
 
-A USB-CAN adapter on the computer that runs ser2netweb, shared over the network as a CAN bus. The full guide is [CAN buses](../CAN.md).
+This page is the overview of CAN buses: a USB-CAN adapter on the computer that runs ser2netweb, shared over the network. Setting up a bus, the developer-PC client, the network protocols and the bench results are in [CAN buses in depth](../CAN.md).
 
 A USB-CAN adapter on the computer that runs ser2netweb (on Linux a Kvaser Leaf v3 or any
 other SocketCAN adapter; on Windows a Kvaser through CANlib, or another adapter python-can

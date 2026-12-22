@@ -1,4 +1,7 @@
-# CAN buses
+# CAN buses in depth
+
+The full guide to CAN buses; the user guide's [CAN buses: overview](user-guide/can.md) is the
+short tour.
 
 A **CAN bus** in ser2netweb is a USB-CAN adapter (a Kvaser Leaf v3, any SocketCAN adapter, or
 an adapter python-can knows) plugged into the computer that runs ser2netweb, opened by

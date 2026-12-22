@@ -1,13 +1,13 @@
 ---
-title: "Modbus RTU↔TCP ağ geçidi ve MQTT"
+title: "Modbus RTU↔TCP ağ geçidi ve MQTT: genel bakış"
 description: "Modbus ağ geçidi (tek RTU hattında birden çok Modbus/TCP master), MQTT'de ve Sparkplug B'de Modbus noktaları, MQTT'de seri satırlar: ser2netweb nasıl davranır."
 ---
 
 **🌐 [Türkçe](modbus-mqtt.md) · [English](../../user-guide/modbus-mqtt.md)**
 
-# Modbus ve MQTT
+# Modbus ve MQTT: genel bakış
 
-Modbus RTU↔TCP ağ geçidinin, Modbus noktalarının, MQTT'nin ve Sparkplug B'nin nasıl davrandığı. Nokta nokta neyin yayımlanıp neyin kabul edildiği [MQTT, Modbus, Sparkplug B](../../MODBUS-MQTT.md) sayfasındadır (İngilizce).
+Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktalarının, MQTT'nin ve Sparkplug B'nin nasıl davrandığı. Nokta nokta neyin yayımlanıp neyin kabul edildiği [MQTT, Modbus, Sparkplug B: reference](../../MODBUS-MQTT.md) sayfasındadır (İngilizce).
 
 - **Modbus ağ geçidi:** Modbus/TCP master'larını seri Modbus/RTU slave'lere köprüler —
   çoklu master, paylaşımlı bus'ta transaction serileştirme + transaction-id koruması,
