@@ -521,21 +521,36 @@ def live_checks(page, bad, active, row_button, press):
         if page.evaluate(same):
             bad(f"the table was not refreshed after {what} ended")
 
-    # the log (History's Log tab) keeps its lines while scrolled down to older ones
+    # the log (History's Log tab) keeps its lines while scrolled down to older ones, and
+    # shows the new ones again from its next refresh once back at the newest. That comes
+    # every 5 s, and a busy machine answers it late: waited for (a refresh's answer while
+    # scrolled down, the swap after), not a fixed time
+    def waited(js, ms=20000):
+        try:
+            page.wait_for_function(js, timeout=ms)
+            return True
+        except Exception:
+            return False
+
     press(row_button("short", "history"))
     page.wait_for_selector("#form-panel #mh-tab-log")
     page.click("#mh-tab-log")
     page.wait_for_selector("#form-panel #mh-log .logbox")
     box = "document.querySelector('#form-panel #mh-log .logbox')"
     page.evaluate(f"(() => {{ const b = {box}; b.style.maxHeight = '30px'; b.scrollTop = 20;"
-                  f" window.__log = b; document.querySelector('#mh-log [data-hash]')"
+                  f" window.__log = b; window.__logAnswers = 0;"
+                  f" document.addEventListener('htmx:afterRequest', e => {{"
+                  f" const d = e.detail, p = (d.pathInfo || {{}}).requestPath"
+                  f" || (d.requestConfig || {{}}).path || '';"
+                  f" if (/\\/log\\b/.test(p) && d.xhr && d.xhr.status === 200) window.__logAnswers++; }});"
+                  f" document.querySelector('#mh-log [data-hash]')"
                   f".setAttribute('data-hash', 'old'); }})()")
-    page.wait_for_timeout(5600)
-    if page.evaluate(f"{box} !== window.__log"):
+    if not waited("() => window.__logAnswers > 0"):
+        bad("the log panel's refresh got no answer in 20 s")
+    elif page.evaluate(f"{box} !== window.__log"):
         bad("the log panel was refreshed while scrolled down")
     page.evaluate(f"{box}.scrollTop = 0")
-    page.wait_for_timeout(5600)
-    if page.evaluate(f"{box} === window.__log"):
+    if not waited(f"() => (b => !!b && b !== window.__log)({box})"):
         bad("the log panel was not refreshed once scrolled back to the newest lines")
     page.click("#history-close")
 
