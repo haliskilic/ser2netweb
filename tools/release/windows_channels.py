@@ -39,6 +39,7 @@ DISAMBIGUATION = "ser2netweb is an independent project, unrelated to Corey Minya
 SUMMARY = ("Serial-to-network bridge with a web UI: raw TCP, telnet, RFC 2217, UDP, Modbus "
            "gateway, MQTT")
 WINDOWS_GUIDE = f"{HOMEPAGE}/blob/main/docs/WINDOWS.md"
+WINDOWS_GUIDE_TR = f"{HOMEPAGE}/blob/main/docs/tr/WINDOWS.md"  # its Turkish twin (tr-TR locale)
 _TAG = re.compile(r"v(\d+\.\d+\.\d+)")  # a release (no pre-release: no package manager track)
 
 SCOOP_MANIFEST = os.path.join(ROOT, "packaging", "scoop", "ser2netweb.json")

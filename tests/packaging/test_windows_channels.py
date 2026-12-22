@@ -120,6 +120,11 @@ def test_winget_manifests():
     assert en["License"] == tr["License"] == "AGPL-3.0-only"
     assert wc.DISAMBIGUATION in en["Description"], en["Description"]
     assert "Corey Minyard'ın ser2net'iyle bir bağlantısı yoktur" in tr["Description"]
+    # each language's notes and documentation link name its own Windows guide
+    assert [d["DocumentUrl"] for d in en["Documentations"]][0] == wc.WINDOWS_GUIDE
+    assert tr["Documentations"] == [{"DocumentLabel": "Windows rehberi",
+                                     "DocumentUrl": wc.WINDOWS_GUIDE_TR}], tr["Documentations"]
+    assert wc.WINDOWS_GUIDE_TR in tr["InstallationNotes"] and wc.WINDOWS_GUIDE in en["InstallationNotes"]
     assert en["ReleaseNotesUrl"] == f"{wc.HOMEPAGE}/releases/tag/{tag}"
     tags = en["Tags"]
     assert len(tags) <= 16 and len(set(tags)) == len(tags), tags
