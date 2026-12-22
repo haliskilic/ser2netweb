@@ -973,10 +973,11 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 .settings-body > section { scroll-margin-top: var(--sp-3); }
 @media (min-width: 1100px) {
   .settings-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 0 28px; align-items: start; }
-  /* (as tall as the window at most: the rest of a long index scrolls inside it) */
+  /* (as tall as the window at most: the rest of a long index scrolls inside it, and at its
+     end the wheel scrolls the page; app.js fits it below the top bar at the top of the page) */
   .settings-index {
     position: sticky; top: 16px; max-width: none; max-height: calc(100vh - 32px); margin: 0;
-    overflow-y: auto; overscroll-behavior: contain; padding-right: 12px; border-right: 1px solid var(--border);
+    overflow-y: auto; padding-right: 12px; border-right: 1px solid var(--border);
   }
   .settings-toc { background: none; border: 0; border-radius: 0; }
   .settings-toc > summary { display: none; }

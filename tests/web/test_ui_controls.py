@@ -19,10 +19,14 @@ tests/test_ui_layout.py):
   * Settings → Notifications: an area's All box ticks and unticks its events, and is half
     ticked while only some are;
   * (3.11.0) Settings' index: a link per section in page order (an admin's, a viewer's); from
-    1100 px open beside the sections and in view while the page scrolls; a link (clicked or
-    by the keyboard) scrolls to its section, focuses its heading, marks itself and puts the
-    section in the address; the mark follows the scrolling, to the last section at the end;
-    folded above the sections at 390 px; no layout width scrolls sideways;
+    1100 px open beside the sections and in view while the page scrolls, its last link
+    reachable at the top of the page and the wheel over it scrolling the page at its end; a
+    link (clicked or by the keyboard) scrolls to its section, focuses its heading, marks
+    itself and puts the section in the address; a short section, or one near the end, stays
+    marked after a click or a /settings#section address until the user scrolls; the mark
+    follows the scrolling, to the last section at the end; folded above the sections at
+    390 px and when the window is made narrower (open again when wider); no layout width
+    scrolls sideways;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
     time follow the pointer and the keyboard (← → Home End, Escape hides it), and the plot
     is drawn again in the other theme's colours;
@@ -269,6 +273,7 @@ SETTINGS_JS = r"""() => {
           links: [...nav.querySelectorAll('a')].map(at),
           current: [...nav.querySelectorAll('a[aria-current]')].map(at),
           currentBox: cur && box(cur), open: nav.querySelector('details').open,
+          summaryShown: nav.querySelector('summary').checkVisibility(),
           linksShown: [...nav.querySelectorAll('a')].some(a => a.checkVisibility()),
           nav: box(nav), first: box(document.querySelector('section.panel')),
           account: box(document.getElementById('account')),
@@ -290,14 +295,19 @@ def check_settings_index(browser, page, base, bad):
                            "a[aria-current]'); return a.length === 1 && a[0].hash === '#' + id; }",
                      5000, sid)
 
+    def settle():   # (a few frames: the observers' answers and the marks they set are in)
+        page.evaluate("() => new Promise(done => { let n = 0; const f = () => ++n < 4 ? "
+                      "requestAnimationFrame(f) : setTimeout(done, 250); requestAnimationFrame(f); })")
+
     def follow(sid, how):
+        settle()
         st = state()
         top = page.evaluate("id => document.getElementById(id).getBoundingClientRect().top", sid)
         if st["focus"] != f"H2#{sid}" or st["tabindex"] != "-1" or not 0 <= top <= 40:
             bad.append(f"settings index: {how} #{sid}: focus {st['focus']} (tabindex "
                        f"{st['tabindex']}), the section at {top:.0f} px")
-        if st["hash"] != f"#{sid}" or not marked(sid):
-            bad.append(f"settings index: {how} #{sid}: address {st['hash']}, marked {state()['current']}")
+        if st["hash"] != f"#{sid}" or st["current"] != [sid]:
+            bad.append(f"settings index: {how} #{sid}: address {st['hash']}, marked {st['current']}")
 
     nav = "[data-settings-index]"
     page.set_viewport_size({"width": 1280, "height": 900})
@@ -320,6 +330,36 @@ def check_settings_index(browser, page, base, bad):
     page.focus(f"{nav} a[href='#users']")
     page.keyboard.press("Enter")
     follow("users", "Enter on")
+    # a short section (the next one's top near the line), one near the end: it stays marked
+    for sid in ("audit-log", "change-history"):
+        page.click(f"{nav} a[href='#{sid}']")
+        follow(sid, "a click on")
+    # ... also when the address names it as the page loads, until the user scrolls
+    for sid in ("change-history", "audit-log"):
+        page.goto("about:blank")
+        page.goto(f"{base}/settings#{sid}")
+        page.wait_for_selector("section.panel")
+        settle()
+        if state()["current"] != [sid]:
+            bad.append(f"settings index: /settings#{sid} marks {state()['current']}")
+    page.mouse.move(700, 450)   # (over the sections)
+    for _ in range(4):
+        page.mouse.wheel(0, 300)
+    if not until(page, "() => !document.querySelector(\"[data-settings-index] a[href='#audit-log']\")"
+                       ".hasAttribute('aria-current')", 5000):
+        bad.append(f"settings index: scrolled away from #audit-log, {state()['current']} marked")
+    # the window made narrower and wider again: the fold closes, then opens beside them again
+    page.set_viewport_size({"width": 1000, "height": 900})
+    settle()
+    st = state()
+    if st["open"] or not st["summaryShown"]:
+        bad.append(f"settings index: made 1000 px wide, open {st['open']}, summary shown {st['summaryShown']}")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    settle()
+    st = state()
+    if not st["open"] or st["summaryShown"] or st["position"] != "sticky":
+        bad.append(f"settings index: made 1280 px wide again, open {st['open']}, summary shown "
+                   f"{st['summaryShown']}, {st['position']}")
     page.evaluate("() => document.getElementById('tls').scrollIntoView()")
     if not marked("tls"):
         bad.append(f"settings index: scrolled to #tls, {state()['current']} marked")
@@ -330,6 +370,25 @@ def check_settings_index(browser, page, base, bad):
     if st["currentBox"] and not st["nav"]["top"] - 1 <= st["currentBox"]["top"] <= \
             st["currentBox"]["bottom"] <= st["nav"]["bottom"] + 1:
         bad.append(f"settings index: the marked link {st['currentBox']} is out of its view {st['nav']}")
+    # a short window, the page at the top (the index below the top bar): its last link can
+    # be brought into the window by scrolling the index; at its end the wheel scrolls the page
+    page.set_viewport_size({"width": 1280, "height": 780})
+    page.goto(f"{base}/settings")
+    page.wait_for_selector("section.panel")
+    settle()
+    end = page.evaluate("""() => { const nav = document.querySelector('[data-settings-index]');
+      nav.scrollTop = nav.scrollHeight; const a = [...nav.querySelectorAll('a')].pop();
+      const r = a.getBoundingClientRect(), b = nav.getBoundingClientRect();
+      return {y: window.scrollY, link: [Math.round(r.top), Math.round(r.bottom)],
+              nav: [Math.round(b.top), Math.round(b.bottom)], window: window.innerHeight}; }""")
+    if end["y"] != 0 or end["link"][1] > end["window"] or not \
+            end["nav"][0] - 1 <= end["link"][0] <= end["link"][1] <= end["nav"][1] + 1:
+        bad.append(f"settings index at 1280x780, page at the top: its last link can't be reached {end}")
+    box = page.locator(nav).bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.wheel(0, 300)
+    if not until(page, "() => window.scrollY > 0", 5000):
+        bad.append("settings index: the wheel over it, at its end, does not scroll the page")
     # a narrow window: folded above the sections; opened, a link leads to its section
     page.set_viewport_size({"width": 390, "height": 900})
     page.goto(f"{base}/settings")
@@ -518,8 +577,9 @@ def main():
                   flush=True)
             n = len(bad)
             check_settings_index(browser, page, srv.base, bad)
-            print("Settings' index: links, sticky, focus, marked section, folded on a phone: "
-                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            print("Settings' index: links, sticky, last link reachable at the top, wheel to the page, "
+                  "focus, marked section (clicks, short ones, addresses, scrolling), folded on a phone "
+                  "and when made narrower: " + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
             check_plot(page, srv.base, bad)
             print("signal plot: readout by pointer and keyboard, theme: "
