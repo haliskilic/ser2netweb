@@ -8,11 +8,12 @@
     root with CAP_NET_ADMIN only, nothing else changed;
   * packaging/linux/nfpm.yaml installs exactly the executable, those units, the sysusers.d and
     tmpfiles.d entries (the account ser2netweb with its home /var/lib/ser2netweb, the folder
-    0700 and the account's), the licences, the user guide and the use cases (laid out as in
-    docs/ so that their links work: GUIDE.md, user-guide/, use-cases/, tr/REHBER.md,
-    tr/kilavuz/, tr/use-cases/) in /usr/share/doc/ser2netweb and the examples of
-    packaging/can/ in its examples/ (the helper's allow-list, systemd-networkd's settings of
-    a CAN interface), takes its version
+    0700 and the account's), the licences, the documentation (every page of docs/ but its
+    README.md, in English and in Turkish, laid out as in docs/ so that their links work:
+    GUIDE.md and the topic guides, user-guide/, use-cases/, maintainers/, and in tr/
+    REHBER.md and the topic guides, kilavuz/, use-cases/, maintainers/) in
+    /usr/share/doc/ser2netweb and the examples of packaging/can/ in its examples/ (the
+    helper's allow-list, systemd-networkd's settings of a CAN interface), takes its version
     from ser2netweb/__init__.py, and names no other package (no Provides, Conflicts,
     Replaces, Breaks: the classic ser2net daemon's package is unrelated);
   * the file names are the formats' own, with the version as tagged (no "~");
@@ -59,15 +60,15 @@ WANT_FILES = {
     "/usr/lib/sysusers.d/ser2netweb.conf", "/usr/lib/tmpfiles.d/ser2netweb.conf",
     *(f"/usr/share/doc/ser2netweb/{n}" for n in (
         "LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md",
-        "THIRD-PARTY-LICENSES.txt", "GUIDE.md", "tr/REHBER.md"))}
-# the user guide's topic pages and the use cases, offline, in the folders docs/ has them in
-# (their relative links work): next to GUIDE.md and tr/REHBER.md, which link to them
-GUIDE_FOLDERS = {f"docs/{d}": d for d in ("user-guide", "use-cases", "tr/kilavuz",
-                                         "tr/use-cases")}
-WANT_FILES |= {f"/usr/share/doc/ser2netweb/{dst}/{name}"
-               for src, dst in GUIDE_FOLDERS.items()
-               for name in os.listdir(os.path.join(ROOT, *src.split("/")))
-               if name.endswith(".md")}
+        "THIRD-PARTY-LICENSES.txt"))}
+# the documentation, offline, laid out as docs/ has it (the pages' relative links work): every
+# page of docs/ but README.md (the folder's index on GitHub), in English and in Turkish
+DOCS = sorted(os.path.relpath(os.path.join(folder, name), os.path.join(ROOT, "docs"))
+              .replace(os.sep, "/")
+              for folder, _, names in os.walk(os.path.join(ROOT, "docs"))
+              for name in names if name.endswith(".md") and
+              (folder, name) != (os.path.join(ROOT, "docs"), "README.md"))
+WANT_FILES |= {f"/usr/share/doc/ser2netweb/{page}" for page in DOCS}
 
 
 def read(*parts):
@@ -159,6 +160,24 @@ def _config():
     return text, keys, entries
 
 
+def _is_glob(src):
+    return re.search(r"[*?\[]|(?<!\$)\{", src) is not None  # (not ${VARIABLE})
+
+
+def _globbed(pattern):
+    """The files an nfpm glob names (its {a,b,...} alternatives too, which glob.glob lacks;
+    each of them has to name a file)."""
+    m = re.search(r"\{([^{}]*)\}", pattern)
+    if not m:
+        return glob.glob(os.path.join(ROOT, pattern))
+    found = []
+    for alt in m.group(1).split(","):
+        each = _globbed(pattern[:m.start()] + alt + pattern[m.end():])
+        assert each, f"no file for {alt} in {pattern}"
+        found += each
+    return found
+
+
 def test_config():
     text, keys, entries = _config()
     assert re.search(r"(?m)^name: ser2netweb$", text)
@@ -171,18 +190,28 @@ def test_config():
     assert not re.search(r"(?mi)^\s*-\s*ser2net\b(?!web)", text), "no other package by name"
     dsts = set()
     for e in entries:  # (a glob's files go into its dst folder: nfpm keeps their names)
-        if "*" in e["src"]:
-            found = glob.glob(os.path.join(ROOT, e["src"]))
+        if _is_glob(e["src"]):
+            found = _globbed(e["src"])
             assert found and e["dst"].endswith("/"), e
             dsts |= {e["dst"] + os.path.basename(f) for f in found}
         else:
             dsts.add(e["dst"])
-    assert dsts == WANT_FILES | {"/usr/share/doc/ser2netweb/copyright"}, sorted(dsts)
-    assert {e["src"]: e["dst"] for e in entries if "*" in e["src"]} == {
-        f"{src}/*.md": f"/usr/share/doc/ser2netweb/{dst}/" for src, dst in GUIDE_FOLDERS.items()}
+    want = WANT_FILES | {"/usr/share/doc/ser2netweb/copyright"}
+    assert dsts == want, f"not as wanted: {sorted(dsts ^ want)}"
+    # the documentation's globs, each folder of docs/ into its place
+    docs = {e["src"]: e["dst"] for e in entries if e["src"].startswith("docs/")}
+    for src, dst in docs.items():
+        assert _is_glob(src) and src.endswith(".md"), f"docs/: a glob of its pages ({src})"
+        folder = src.rsplit("/", 1)[0].removeprefix("docs")
+        assert dst == f"/usr/share/doc/ser2netweb{folder}/", (src, dst)
+    for page in ("GUIDE.md", "CAN.md", "user-guide/index.md", "use-cases/index.md",
+                 "maintainers/PACKAGING.md", "tr/REHBER.md", "tr/CAN.md", "tr/kilavuz/index.md",
+                 "tr/use-cases/index.md", "tr/maintainers/PACKAGING.md"):
+        assert page in DOCS, page
+    assert "README.md" not in DOCS and not any(p.startswith("screenshots/") for p in DOCS)
     for e in entries:
         src = e["src"]
-        if "*" in src:
+        if _is_glob(src):
             continue
         if src.startswith("${"):
             assert e.get("expand") == "true", e
@@ -203,7 +232,8 @@ def test_config():
         "packaging/can/helper.json", "packaging/can/80-can.network",
         "packaging/can/helper-usbip.conf"}
     print("nfpm.yaml: the executable, the units, sysusers.d / tmpfiles.d, the licences, the "
-          "CAN examples; no other package named  OK")
+          f"documentation ({len(DOCS)} pages of docs/, as laid out there), the CAN examples; "
+          "no other package named  OK")
 
 
 def test_names():
@@ -327,7 +357,8 @@ def test_build_with_nfpm():
             files = {ln.split()[-1].lstrip(".") for ln in subprocess.run(
                 ["dpkg-deb", "-c", deb], capture_output=True, text=True, check=True).stdout
                 .splitlines() if not ln.startswith("d")}
-            assert files == WANT_FILES | {"/usr/share/doc/ser2netweb/copyright"}, sorted(files)
+            want = WANT_FILES | {"/usr/share/doc/ser2netweb/copyright"}
+            assert files == want, f"the .deb's files: {sorted(files ^ want)}"
             fields = subprocess.run(["dpkg-deb", "-f", deb], capture_output=True, text=True,
                                     check=True).stdout
             assert f"\nVersion: {version.replace('-', '~')}\n" in fields, fields

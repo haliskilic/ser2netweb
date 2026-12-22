@@ -95,7 +95,10 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
         /usr/share/doc/ser2netweb/user-guide/index.md \
         /usr/share/doc/ser2netweb/tr/kilavuz/index.md \
         /usr/share/doc/ser2netweb/use-cases/index.md \
-        /usr/share/doc/ser2netweb/tr/use-cases/index.md; do
+        /usr/share/doc/ser2netweb/tr/use-cases/index.md \
+        /usr/share/doc/ser2netweb/CAN.md /usr/share/doc/ser2netweb/tr/CAN.md \
+        /usr/share/doc/ser2netweb/maintainers/PACKAGING.md \
+        /usr/share/doc/ser2netweb/tr/maintainers/PACKAGING.md; do
         echo "$listed" | grep -qxF "$f" || fail "the package has no $f"
         if [ -n "$docs_installed" ]; then
             [ -f "$f" ] || fail "missing: $f"
