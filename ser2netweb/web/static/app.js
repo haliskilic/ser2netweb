@@ -150,17 +150,29 @@ document.addEventListener("htmx:afterRequest", function (e) {
 //     (refreshMappings) is shown all the same. A refresh not shown keeps the panel's old
 //     hash, so the next one brings the news.
 //     (For 15 seconds at most: a selection left behind, or a release the page never saw,
-//     must not keep a panel out of date.)
-var pressed = null, heldAt = 0;
+//     must not keep a panel out of date; the window losing the focus ends a press too.)
+//     Space held down on the focused control is a press too, until it is let go (Space
+//     clicks on its release: a redraw in between lost it; Enter acts as it goes down, so
+//     holding it holds nothing, not even the refresh its action asks for). The CAN pages'
+//     lists that draw themselves again hold the same way (can.js CAN.redraw).
+var pressed = null, keyed = null, keyHeld = "", heldAt = 0;
 document.addEventListener("pointerdown", function (e) { pressed = e.target; heldAt = Date.now(); }, true);
 document.addEventListener("pointerup", function () { pressed = null; }, true);
 document.addEventListener("pointercancel", function () { pressed = null; }, true);
+document.addEventListener("keydown", function (e) {
+  if (e.key !== " ") return;
+  keyed = e.target;
+  keyHeld = e.key;
+  heldAt = Date.now();
+}, true);
+document.addEventListener("keyup", function (e) { if (e.key === keyHeld) keyed = null; }, true);
+window.addEventListener("blur", function () { pressed = keyed = null; });
 document.addEventListener("selectionchange", function () { heldAt = Date.now(); });
 function busyIn(el) {
   if (Date.now() - heldAt > 15000) return false;
   // (3.10.0) a row menu open in it (opened within the 15 seconds: opening one holds too)
   if (el.querySelector && el.querySelector('[data-menu-toggle][aria-expanded="true"]')) return true;
-  if (pressed && el.contains(pressed)) return true;
+  if ((pressed && el.contains(pressed)) || (keyed && el.contains(keyed))) return true;
   var sel = window.getSelection ? window.getSelection() : null;
   return !!(sel && !sel.isCollapsed && sel.rangeCount &&
             el.contains(sel.getRangeAt(0).commonAncestorContainer));

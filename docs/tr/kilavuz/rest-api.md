@@ -148,8 +148,15 @@ adına, hattın gönderme kurallarından geçerek çalışan işler: `POST .../j
 `timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs`
 parametrelerini listeler), `GET .../jobs/{job}`, `DELETE` iptal eder,
 `.../result?format=json|csv`; veritabanları: `PUT .../databases/{ad}` (gövde olarak bir DBC,
-ARXML, KCD ya da SYM dosyası, en çok 16 MB, admin token'ı), `GET .../signals` (çözülen
-değerler), `.../signals/history`, `.../signals/decode?id=123&data=0102`, `POST
+ARXML, KCD ya da SYM dosyası, en çok 16 MB, admin token'ı; çalışan hat dosyayı okuyunca yanıt
+verir, ama en çok 10 saniye bekler: o sürede okunmayan dosya şimdilik `"loaded": false`
+görünür; yüklemeden, bağlamadan ya da hat başladıktan hemen sonra veritabanlarını isteyen
+çağrılar onlar okunana kadar en çok 10 saniye bekler: veritabanı listesi, `GET .../signals`,
+`.../signals/messages`, `.../signals/decode`, `.../signals/send`, `GET .../restbus` ile
+`start`, `values` ve `send`, sinyal tetikleyicili bir yakalama ya da zaman çizelgesi;
+simülasyonun `stop` ve `reset` çağrıları ile `.../signals/history` hiç beklemez), `GET
+.../signals` (çözülen değerler), `.../signals/history`,
+`.../signals/decode?id=123&data=0102`, `POST
 .../signals/send {"message": "Engine", "values": {"Speed": 50}}` (`signals.e2e`'deki
 sayaçlar ve sağlama toplamları doldurulur); rest-bus simülasyonu: `GET .../restbus`, `POST
 .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT .../restbus/values {"message",

@@ -63,28 +63,32 @@
     b.addEventListener("click", function () { fn(b); });
     return b;
   }
-  // a list of cards kept by key: redrawn only when a card's JSON changed
+  // a list of cards kept by key: redrawn only when a card's JSON changed, and not while a
+  // pointer is pressed in the list or text in it is selected (CAN.redraw: a click on a
+  // card's button whose release came after a redraw of its counts was lost)
   function Cards(box, empty) {
     var cards = {};
     return function (items, make) {
-      if (!items.length) { box.textContent = ""; box.appendChild(el("p", "muted", empty)); cards = {}; return; }
-      var p = box.querySelector("p.muted");
-      if (p && p.parentNode === box) box.removeChild(p);
-      var keep = {};
-      items.forEach(function (it, i) {
-        var key = JSON.stringify(it), c = cards[it.id];
-        keep[it.id] = true;
-        if (!c || c._key !== key) {
-          var made = make(it);
-          made._key = key;
-          made.setAttribute("data-card", it.id);
-          if (c && c.parentNode === box) box.replaceChild(made, c);
-          c = cards[it.id] = made;
-        }
-        if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
-      });
-      Array.prototype.slice.call(box.querySelectorAll("[data-card]")).forEach(function (c) {
-        if (!keep[c.getAttribute("data-card")]) { box.removeChild(c); delete cards[c.getAttribute("data-card")]; }
+      return CAN.redraw(box, function () {
+        if (!items.length) { box.textContent = ""; box.appendChild(el("p", "muted", empty)); cards = {}; return; }
+        var p = box.querySelector("p.muted");
+        if (p && p.parentNode === box) box.removeChild(p);
+        var keep = {};
+        items.forEach(function (it, i) {
+          var key = JSON.stringify(it), c = cards[it.id];
+          keep[it.id] = true;
+          if (!c || c._key !== key) {
+            var made = make(it);
+            made._key = key;
+            made.setAttribute("data-card", it.id);
+            if (c && c.parentNode === box) box.replaceChild(made, c);
+            c = cards[it.id] = made;
+          }
+          if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
+        });
+        Array.prototype.slice.call(box.querySelectorAll("[data-card]")).forEach(function (c) {
+          if (!keep[c.getAttribute("data-card")]) { box.removeChild(c); delete cards[c.getAttribute("data-card")]; }
+        });
       });
     };
   }
@@ -128,9 +132,10 @@
     function row(f) {
       var tr = el("tr"), name = el("td", "mono rec-name");
       name.setAttribute("data-label", t("rec_file", "File"));
-      var a = el("a", "", f.name);
+      var a = el("a", "", f.name), rid = "rec-" + encodeURIComponent(f.name);
       a.href = CAN.base() + "/api/can" + busPath(page) + "/recordings/" + encodeURIComponent(f.name);
       a.setAttribute("download", "");
+      a.id = rid + "-file";
       name.appendChild(a);
       if (f.writing) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "tag tag-ok", t("rec_writing", "being written"))); }
       if (f.replaying) { name.appendChild(document.createTextNode(" ")); name.appendChild(el("span", "tag tag-warn", t("rec_replaying", "being replayed"))); }
@@ -140,11 +145,12 @@
       cells.forEach(function (c) { var td = el("td", "", c[1]); td.setAttribute("data-label", c[0]); tr.appendChild(td); });
       var acts = el("td", "col-actions"), wrap = el("div", "row-actions");
       var dl = el("a", "btn sm", t("rec_download", "Download"));
+      dl.id = rid + "-download";
       dl.href = a.href;
       dl.setAttribute("download", "");
       dl.setAttribute("aria-label", t("rec_download_named", "Download {0}", f.name));
       wrap.appendChild(dl);
-      if (operate && !f.writing && !f.replaying) wrap.appendChild(button(t("rec_delete", "Delete"), "danger", "", function (b) {
+      if (operate && !f.writing && !f.replaying) wrap.appendChild(button(t("rec_delete", "Delete"), "danger", rid + "-delete", function (b) {
         if (!window.confirm(t("rec_q_delete", "Delete {0}?", f.name))) return;
         busy(b, true);
         api("DELETE", busPath(page) + "/recordings/" + encodeURIComponent(f.name)).then(function (res) {
@@ -201,8 +207,8 @@
         CAN.banner(note, "", "");
         var key = JSON.stringify(res.data);
         if (key === last) return;
-        last = key;
-        render(res.data);
+        // (a file's size grows while it is written: not under a pressed pointer, CAN.redraw)
+        if (CAN.redraw(body, function () { render(res.data); })) last = key;
       });
     };
     var all = panel.querySelector("[data-rec-delete-all]");
@@ -341,11 +347,12 @@
     }
     return t("cap_t_external", "by hand (Trigger now)");
   }
-  function fileLinks(page, files) {
+  function fileLinks(page, files, prefix) {
     var box = el("div", "rec-files");
     (files || []).forEach(function (name, i) {
       if (i) box.appendChild(document.createTextNode(" "));
       var a = el("a", "mono", name);
+      a.id = prefix + "-file-" + i;
       a.href = CAN.base() + "/api/can" + busPath(page) + "/recordings/" + encodeURIComponent(name);
       a.setAttribute("download", "");
       box.appendChild(a);
@@ -380,7 +387,7 @@
            (r.paused ? " " + t("rec_trace_paused", "Paused: the disk is almost full.") : ""));
       if (r.end_reason) line(t("cap_end", "Ended: {0}", r.end_reason));
       c.appendChild(lines);
-      if (r.files && r.files.length) c.appendChild(fileLinks(page, r.files));
+      if (r.files && r.files.length) c.appendChild(fileLinks(page, r.files, "cap-" + j.id));
       if (j.error) c.appendChild(el("div", "banner error", j.error.detail || j.error.code));
       if (running && mine(j, page) && page.getAttribute("data-can-operate") === "1") {
         var acts = el("div", "row-actions start");

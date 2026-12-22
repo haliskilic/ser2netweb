@@ -345,8 +345,13 @@
       var r = rows[k];
       if (r) r._plot.checked = false;
     }
+    // (one request of a plot at a time: one that answers late, a slow server, does not
+    // pile up its 1-s refreshes on the browser's few connections to the server)
     function loadPlot(p) {
+      if (p.inFlight) return;
+      p.inFlight = true;
       api("GET", bus(page) + "/signals/history?message=" + encodeURIComponent(p.m) + "&signal=" + encodeURIComponent(p.s)).then(function (res) {
+        p.inFlight = false;
         if (!res.ok || !plots[key(p.m, p.s)]) return;
         p.ts = res.data.t_ms || [];
         p.vs = res.data.values || [];
@@ -532,26 +537,30 @@
     var msgsBox = panel.querySelector("[data-rb-msgs]"), inFlight = false, lastNodes = "", cards = {};
     var start = panel.querySelector("[data-rb-start]"), stop = panel.querySelector("[data-rb-stop]");
     var reset = panel.querySelector("[data-rb-reset]");
+    // (drawn again when the databases' nodes change: not under a pressed pointer or a
+    // selection, CAN.redraw)
     function nodes(d) {
       var avail = d.available || [], key = JSON.stringify(avail) + (d.running ? JSON.stringify(d.nodes) : "");
       if (key === lastNodes) return;
-      lastNodes = key;
-      var wanted = {};
-      Array.prototype.forEach.call(nodesBox.querySelectorAll("input:checked"), function (i) { wanted[i.value] = true; });
-      (d.nodes || []).forEach(function (n) { wanted[n] = true; });
-      Array.prototype.slice.call(nodesBox.querySelectorAll("label, p")).forEach(function (x) { nodesBox.removeChild(x); });
-      if (!avail.length) { nodesBox.appendChild(el("p", "muted", t("rb_no_nodes", "The attached databases name no node that sends."))); return; }
-      avail.forEach(function (n) {
-        var label = el("label", "chk"), box = el("input");
-        box.type = "checkbox";
-        box.value = n.name;
-        box.checked = !!wanted[n.name];
-        box.disabled = !n.messages;
-        box.id = "rb-node-" + n.name.replace(/[^A-Za-z0-9_-]/g, "_");
-        label.appendChild(box);
-        label.appendChild(document.createTextNode(" " + n.name + " "));
-        label.appendChild(el("span", "muted", tn("rb_msgs", "({0} message, {1} cyclic)", "({0} messages, {1} cyclic)", n.messages, n.messages, n.cyclic)));
-        nodesBox.appendChild(label);
+      CAN.redraw(nodesBox, function () {
+        lastNodes = key;
+        var wanted = {};
+        Array.prototype.forEach.call(nodesBox.querySelectorAll("input:checked"), function (i) { wanted[i.value] = true; });
+        (d.nodes || []).forEach(function (n) { wanted[n] = true; });
+        Array.prototype.slice.call(nodesBox.querySelectorAll("label, p")).forEach(function (x) { nodesBox.removeChild(x); });
+        if (!avail.length) { nodesBox.appendChild(el("p", "muted", t("rb_no_nodes", "The attached databases name no node that sends."))); return; }
+        avail.forEach(function (n) {
+          var label = el("label", "chk"), box = el("input");
+          box.type = "checkbox";
+          box.value = n.name;
+          box.checked = !!wanted[n.name];
+          box.disabled = !n.messages;
+          box.id = "rb-node-" + n.name.replace(/[^A-Za-z0-9_-]/g, "_");
+          label.appendChild(box);
+          label.appendChild(document.createTextNode(" " + n.name + " "));
+          label.appendChild(el("span", "muted", tn("rb_msgs", "({0} message, {1} cyclic)", "({0} messages, {1} cyclic)", n.messages, n.messages, n.cyclic)));
+          nodesBox.appendChild(label);
+        });
       });
     }
     function setValue(m, s, input) {

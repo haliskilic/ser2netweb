@@ -28,9 +28,17 @@ zero), after the 16-bit data id when the rule has one. More methods: register_ch
 
 Threads: the decoder, and a short-lived loader while databases are (re)read. Everything
 public is thread-safe; ``put_database`` and ``wait_loaded`` block (a parser process): call
-them from a worker thread, not the event loop."""
+them from a worker thread, not the event loop.
+
+Reading. The databases are read in the background after what asked for it has been
+answered (an upload, an attach or detach, the bus's start), while the index the bus decodes
+with is the one before. A caller that needs them waits for the reading under way first, at
+most LOAD_WAIT_S, then goes on with what there is (the refusals stay as they were when no
+database is attached or its reading failed): ``wait_loaded`` in a worker thread,
+``loaded`` on the event loop (it holds no thread while it waits)."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import hashlib
 import json
@@ -43,6 +51,7 @@ from array import array
 from collections import deque
 from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Union
 
+from ..asyncwait import wait_for
 from .config import CanBusConfig, CanSignalsConfig, E2eRule, valid_db_name
 from .decode import dbc
 from .decode.dbc import Database, EncodeError, MessageDef, SignalDef
@@ -58,6 +67,9 @@ QUEUE_FRAMES = 50_000            # frames waiting to be decoded
 HISTORY_BUDGET = 500_000         # history values per bus (8 MB)
 CHUNK = 512                      # frames decoded per hold of the lock
 USER = "signals"                 # the user of the decoding session
+# how long a call that needs the databases waits for a reading under way (a file read
+# again after an upload is its stored model: quick; one parsed afresh takes longer)
+LOAD_WAIT_S = 10.0
 
 SignalValue = tuple[SignalDef, Union[int, float], Union[int, float]]   # (signal, raw, physical)
 
@@ -569,7 +581,7 @@ class BusSignals:
         self._loader_lock = threading.Lock()
         self._loading: Optional[threading.Thread] = None
         self._load_again = False
-        self._loaded = threading.Event()
+        self._waiters: list[Callable[[], None]] = []   # called once the reading ends
         self._generation = 0                   # index swaps
         self._extra: list[tuple[str, Database]] = []   # attach_models()
         self._cap = max(10, self.cfg.history)  # history values per signal
@@ -608,7 +620,6 @@ class BusSignals:
     def reload(self) -> None:
         """Reads the attached databases again (in the background)."""
         with self._loader_lock:
-            self._loaded.clear()
             # (_loading is cleared under this lock once the loader takes no more work; a
             # thread that is still alive after that would not see _load_again)
             if self._loading is not None:
@@ -618,9 +629,58 @@ class BusSignals:
                                              name=f"can-db-{self.hub.bus.label()}", daemon=True)
             self._loading.start()
 
+    @property
+    def reading(self) -> bool:
+        """Whether the databases are being read now (reload(): until the loader ends)."""
+        return self._loading is not None
+
+    def _wait_for(self, wake: Callable[[], None]) -> Optional[bool]:
+        """`wake` is called once the reading under way ends; None when it is kept, else
+        the answer at once: True (none under way), False (this is the loader's own
+        thread, an index listener: it would wait for itself)."""
+        with self._loader_lock:
+            if self._loading is None:
+                return True
+            if self._loading is threading.current_thread():
+                return False
+            self._waiters.append(wake)
+            return None
+
+    def _forget(self, wake: Callable[[], None]) -> None:
+        with self._loader_lock, contextlib.suppress(ValueError):
+            self._waiters.remove(wake)
+
     def wait_loaded(self, timeout: float = 30.0) -> bool:
-        """Waits until the databases are read (blocking)."""
-        return self._loaded.wait(timeout)
+        """Waits (blocking, at most `timeout` s) while the databases are being read:
+        True once no reading is under way (it ended, or failed), False after `timeout`."""
+        done = threading.Event()
+        now = self._wait_for(done.set)
+        if now is not None:
+            return now
+        try:
+            return done.wait(timeout)
+        finally:
+            self._forget(done.set)
+
+    async def loaded(self, timeout: Optional[float] = None) -> bool:
+        """wait_loaded() on the event loop, holding no thread while it waits (default:
+        at most LOAD_WAIT_S): what a request that needs the databases awaits first."""
+        loop = asyncio.get_running_loop()
+        done = asyncio.Event()
+
+        def wake() -> None:
+            with contextlib.suppress(RuntimeError):   # (the loop has closed meanwhile)
+                loop.call_soon_threadsafe(done.set)
+        now = self._wait_for(wake)
+        if now is not None:
+            return now
+        try:
+            await wait_for(done.wait(), LOAD_WAIT_S if timeout is None else timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+        finally:
+            self._forget(wake)
 
     def attach_models(self, models: list[tuple[str, Database]]) -> None:
         """Databases from elsewhere (tests, a caller that keeps its own), after the
@@ -687,13 +747,14 @@ class BusSignals:
 
     def _load_loop(self) -> None:
         me = threading.current_thread()
+        waiters: list[Callable[[], None]] = []
         try:
             while True:
                 self._load_once()
                 with self._loader_lock:
                     if not self._load_again:
                         self._loading = None
-                        self._loaded.set()
+                        waiters, self._waiters = self._waiters, []
                         return
                     self._load_again = False
         finally:
@@ -701,6 +762,13 @@ class BusSignals:
                 if self._loading is me:          # (it failed: the next reload starts anew)
                     self._loading = None
                     self._load_again = False
+                    waiters, self._waiters = self._waiters, []
+            for wake in waiters:   # (they go on with what there is)
+                try:
+                    wake()
+                except Exception:
+                    self.log.exception("CAN bus %s: waking a caller after the databases "
+                                       "were read failed", self.hub.bus.label())
 
     def _load_once(self) -> None:
         loaded: list[tuple[str, Database]] = []
