@@ -98,10 +98,25 @@ class Instance:
 
     def _run(self):
         while not self._stop.wait(0.05):
+            if not self._waiting():
+                continue
+            # (taken 0.1 s after it is seen, as a running instance's slower polls do: one
+            # taken in the instant it was posted was answered "expired" on a Windows runner,
+            # whose precise wall clock (Python 3.13+) can step back a little, so that the
+            # request seemed to come from the future)
+            if self._stop.wait(0.1):
+                return
             for rid, request in accounts.take_requests(self.d):
                 self.taken.append(request)
                 ok, message = self.answer(request) if request is not None else (False, "expired")
                 accounts.answer(self.d, rid, ok, message)
+
+    def _waiting(self):
+        try:
+            return any(n.endswith(".req")
+                       for n in os.listdir(os.path.join(self.d, accounts.REQUEST_DIR)))
+        except OSError:
+            return False
 
     def close(self):
         self._stop.set()
