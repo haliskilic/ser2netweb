@@ -25,7 +25,11 @@ geçmişi ve günlüğü (**Günlük** sekmesi, 3.8.0); sekmeler **Canlı**, **K
 çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
-tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler. Bir
+tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler. Form,
+bir eşlemeninki gibi temel ayarlarla başlar (ad, adaptör, bit zamanlaması, *Dinle ya da hatta katıl*);
+geri kalanı katlanmış bölümlerdedir — **Gönderme**, **Ağ servisleri**, **Ödünç**,
+**Sinyaller**, **Alarmlar**, **MQTT**, **Kayıt** —; her birinde ayarlarından kaçının yeni
+bir hattınkinden farklı olduğunu gösteren, *2 değişiklik* gibi bir etiket vardır (3.11.0). Bir
 hattın değişiklikleri (formu, başlatma ve durdurma, sayfasında ayarlanan adaptör ayarları)
 varsayılan olarak kaydedilene kadar bir eşlemeninki gibi canlıdır
 ([Canlı ve varsayılan ayarlar](live-settings.md)).
@@ -40,6 +44,13 @@ boşluk olarak sayılır. Geçmişin bir zaman aralığı ya da tek bir oturumu,
 oynatılmasıyla aynı oynatma, gönderim kuralları ve kilitlerle, operatör olarak **hatta
 yeniden oynatılabilir** (Oynatma sekmesinde *Geçmişten oynat…*):
 [`docs/tr/CAN.md`](../CAN.md#trafik-geçmişi).
+
+**Liste** (üst çubukta **CAN**) her hattı panodaki bir eşleme gibi bir satırda gösterir
+(3.11.0): satırda **Başlat** ya da **Durdur** (operatörler) ve **Aç**, bir de **Diğer**:
+**Yeniden başlat** (operatörler), **Düzenle**, **Varsayılan olarak kaydet** ile
+**Varsayılana dön** (canlı değişikliği olan bir hatta) ve ayrı duran **Sil**'i (yöneticiler)
+içeren bir menü. Salt okunur kullanıcılar (viewer) yalnızca **Aç**'ı görür. Klavyeden Enter, Boşluk ya da ↓
+menüyü açar, ↑ ↓ Home End menüde gezinir, Escape kapatır.
 
 Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
 kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut

@@ -818,13 +818,18 @@ a.sum:hover { text-decoration: none; }
 .sum-can.has .sum-glyph { color: var(--warn); }
 .sum:not(.has) .sum-n { color: var(--muted); }
 
-/* a row: the name first, machine text as chips, the buttons on one line */
+/* a row: the name first, machine text as chips, the buttons on one line (table.action-rows:
+   the dashboard's mappings, the CAN buses' list, the LAN cluster's peers) */
 .row-name { font-weight: 600; }
-table.mappings .row-actions .btn.quiet { padding: 0 8px; }
+table.action-rows .row-actions .btn.quiet { padding: 0 8px; }
 @media (min-width: 1100px) {
   table.mappings .peer { overflow-wrap: normal; }   /* (an address breaks at its spaces only) */
-  table.mappings .col-actions { width: 1%; }
-  table.mappings .row-actions { flex-wrap: nowrap; align-items: center; }
+  table.action-rows .col-actions { width: 1%; }
+  table.action-rows .row-actions { flex-wrap: nowrap; align-items: center; }
+  /* (a row deleted live: its Save as default and Back to default side by side, whole: the
+     column is only as wide as the widest row's buttons) */
+  table.action-rows .row-actions .btn-group { flex-wrap: nowrap; }
+  table.action-rows .row-actions .live-actions .btn { white-space: nowrap; }
 }
 /* More ▾: a button and its list (app.js places the list under the button, in the window,
    so a table that scrolls doesn't cut it) */
@@ -841,7 +846,8 @@ table.mappings .row-actions .btn.quiet { padding: 0 8px; }
   border-radius: var(--r-tag); background: none; color: var(--text); font-family: inherit;
   font-size: var(--fs-ui); cursor: pointer; white-space: nowrap;
 }
-.menu-item:hover { background: var(--panel2); }
+a.menu-item { display: flex; align-items: center; }   /* (an item that goes to a page) */
+.menu-item:hover { background: var(--panel2); text-decoration: none; }
 .menu-item:focus-visible { background: var(--panel2); outline-offset: -2px; }
 .menu-item.danger { color: var(--err); }
 .menu-item.danger:hover { background: var(--danger-tint); }
@@ -859,10 +865,10 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
   .fold-caret::before, .fsec-caret::before { transition: transform .12s ease-out; }
 }
 
-/* ---- the mapping form (3.10.0) ------------------------------------------------------- */
+/* ---- the mapping form (3.10.0) and a CAN bus's (3.11.0): form[data-sections] --------- */
 /* essentials first; the rest in folded sections, each with what is in it and how many of
-   its settings differ from a new mapping's; an index beside them on a wide screen; the
-   buttons in a bar at the bottom of the window */
+   its settings differ from a new mapping's / bus's; an index beside them on a wide screen;
+   the buttons in a bar at the bottom of the window */
 .form-layout { display: block; }
 .form-index { display: none; }
 .fsec { border-top: 1px solid var(--border); min-width: 0; }
@@ -886,6 +892,10 @@ details[open] > summary .fold-caret::before, details[open] > summary .fsec-caret
   justify-self: end; font-size: var(--fs-xs); font-weight: 600; white-space: nowrap;
   padding: 1px 8px; border-radius: var(--r-chip); color: var(--info); background: rgba(47,129,247,.16);
 }
+/* (a group of radios among the essentials, the CAN form's "On the bus": its legend is a
+   heading like the others, no box) */
+.fsec-set { border: 0; border-radius: 0; padding: 0; margin: 0; }
+.fsec-set > legend.fsec-sub { padding: 0; }
 .sub-fold { margin: 0 0 var(--sp-3); }
 .sub-fold > summary { color: var(--text); font-size: var(--fs-ui); padding: 4px 0; }
 .chk-text { display: block; min-width: 0; }
@@ -900,12 +910,23 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
   background: var(--panel2); border-top: 1px solid var(--border); border-radius: 0 0 var(--r-box) var(--r-box);
 }
 .form-bar .hint { flex: 1 1 16rem; min-width: 0; margin: 0; }
+/* (Delete in a CAN bus's bar: last, apart from the others) */
+.form-bar .bar-apart { margin-left: auto; }
+/* (the CAN form is a page's panel, 20 px of padding where #form-panel has 16) */
+.can-form-page .form-bar { margin: var(--sp-4) -20px -20px; padding: 12px 20px;
+  border-radius: 0 0 var(--r-panel) var(--r-panel); }
 @media (min-width: 721px) {
   .form-bar { position: sticky; bottom: 0; }
   /* (a field the keyboard or the browser's check moves to is scrolled into view above the
-     bar, not under it: WCAG 2.4.11) */
-  .mapping-form input, .mapping-form select, .mapping-form textarea, .mapping-form button,
-  .mapping-form summary, .mapping-form a { scroll-margin-bottom: 104px; }
+     bar, not under it: WCAG 2.4.11. The page says what the bar covers: a browser scrolls no
+     field whose caret it already sees, also under the bar (a textarea). Without :has(),
+     each field's scroll margin, for the fields it does scroll to. Only while the focus is in
+     the form: elsewhere on the page, a row's menu say, nothing is under the bar.) */
+  html:has(form[data-sections]:focus-within .form-bar) { scroll-padding-bottom: 104px; }
+  @supports not selector(:has(*)) {
+    form[data-sections] input, form[data-sections] select, form[data-sections] textarea,
+    form[data-sections] button, form[data-sections] summary, form[data-sections] a { scroll-margin-bottom: 104px; }
+  }
 }
 @media (min-width: 1100px) {
   .form-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 0 28px; }
@@ -946,6 +967,48 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 .ev-tail { border-top: 1px solid var(--border); padding-top: 12px; margin-top: 4px; }
 .ev-tail > label:not(.chk) { max-width: 16rem; }
 
+/* ---- Settings: the index of its sections (3.11.0) ------------------------------------- */
+/* (settings.html, app.js 13) folded at the top ("On this page") in a narrower window; from
+   1100 px on beside the sections, in view while the page scrolls, with the mapping form's
+   index's look (the section being read marked); the panels keep their widths */
+.settings-index { max-width: 520px; margin-bottom: var(--sp-5); }
+.settings-toc { background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-panel); }
+.settings-toc > summary {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 16px; list-style: none;
+  cursor: pointer; font-weight: 600; font-size: var(--fs-ui); border-radius: var(--r-panel);
+}
+.settings-toc > summary::-webkit-details-marker { display: none; }
+.settings-toc > summary:hover { background: var(--tint-hover); }
+.settings-toc[open] > summary { border-radius: var(--r-panel) var(--r-panel) 0 0; }
+.settings-toc-groups { columns: 2 13rem; column-gap: var(--sp-4); padding: 0 8px 12px; }
+.si-group { break-inside: avoid; padding-top: var(--sp-3); }
+.si-k { display: block; padding: 0 10px 2px; font-size: var(--fs-xs); font-weight: 600; color: var(--muted); }
+.si-group ul { list-style: none; margin: 0; padding: 0; }
+.settings-index a {
+  display: block; padding: 6px 10px; border-radius: var(--r-tag); color: var(--text);
+  font-size: var(--fs-ui); text-decoration: none;
+}
+.settings-index a:hover { background: var(--tint-hover); }
+.settings-index a[aria-current="true"] { background: var(--tint-hover); box-shadow: inset 2px 0 0 var(--accent); }
+.settings-index a:focus-visible { outline-offset: -2px; }   /* (not cut off by the index's edge) */
+.settings-body > section { scroll-margin-top: var(--sp-3); }
+@media (min-width: 1100px) {
+  .settings-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 0 28px; align-items: start; }
+  /* (as tall as the window at most: the rest of a long index scrolls inside it, and at its
+     end the wheel scrolls the page; app.js fits it below the top bar at the top of the page) */
+  .settings-index {
+    position: sticky; top: 16px; max-width: none; max-height: calc(100vh - 32px); margin: 0;
+    overflow-y: auto; padding-right: 12px; border-right: 1px solid var(--border);
+  }
+  .settings-toc { background: none; border: 0; border-radius: 0; }
+  .settings-toc > summary { display: none; }
+  .settings-toc-groups { columns: auto; padding: 0; }
+  .si-group { padding-top: 0; }
+  .si-group + .si-group { margin-top: var(--sp-3); }
+  .settings-index a { color: var(--muted); }
+  .settings-index a:hover, .settings-index a[aria-current="true"] { color: var(--text); }
+}
+
 /* ---- the signal plots' readout (3.10.0) ----------------------------------------------- */
 .sig-plot { position: relative; }
 .sig-canvas:focus-visible { outline-offset: 1px; }
@@ -967,7 +1030,9 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
   .grid4 { grid-template-columns: 1fr 1fr; }
   .span2 { grid-column: auto; }
   .form-bar { margin: var(--sp-4) -12px -12px; padding: 10px 12px; }
+  .can-form-page .form-bar { margin: var(--sp-4) -14px -14px; padding: 10px 14px; }
   .fsec-head { grid-template-columns: 1.2em minmax(0, 1fr) auto; }
+  .fsec-title { white-space: normal; overflow-wrap: anywhere; }   /* (beside its badge, not over it) */
   .fsec-what { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
   .fsec-body { padding-left: 4px; }
   /* (two counts to a line, each its number over its words) */

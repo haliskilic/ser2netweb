@@ -49,6 +49,8 @@ from .web import auth
 REQUEST_DIR = "admin-requests"     # in the data directory
 POLL_S = 1.0                       # how often a running instance looks for requests
 REQUEST_MAX_AGE_S = 120.0          # an older request is answered "expired", not applied
+REQUEST_CLOCK_SLACK_S = 30.0       # a request "from the future" by this much is still fresh:
+                                   # the wall clock may step back between post and take (NTP)
 WAIT_RUNNING_S = 20.0              # an instance runs: wait this long for it to take it
 WAIT_STOPPED_S = 3.0               # no lock, no /healthz: still wait a moment (another container?)
 WAIT_ANSWER_S = 30.0               # taken: wait this long for its answer
@@ -242,7 +244,7 @@ def take_requests(data_dir: str) -> list[tuple[str, Optional[dict]]]:
             request, age = None, 0.0
         with contextlib.suppress(OSError):
             os.remove(work)
-        if not isinstance(request, dict) or not 0 <= age <= REQUEST_MAX_AGE_S:
+        if not isinstance(request, dict) or not -REQUEST_CLOCK_SLACK_S <= age <= REQUEST_MAX_AGE_S:
             request = None
         taken.append((request_id, request))
     return taken

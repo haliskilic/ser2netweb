@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from starlette.responses import JSONResponse, Response
 
+from ... import live
 from ...can.config import DATABASES_MAX, DB_EXTENSIONS, valid_db_name
 from ...can.frame import CAN_RTR_FLAG, fmt_id, parse_id
 from ...i18n import _
@@ -175,6 +176,24 @@ class CanToolCalls(CanCalls):
 
     def _extras(self, bus: CanBusConfig) -> Any:
         return self.state.can.extras(bus.id)
+
+    async def _settled(self, bus: CanBusConfig, wait: bool = True) -> Any:
+        """The bus's extras (None while it does not run), with `wait` once a reading of
+        its databases that is under way has ended (BusSignals.loaded: at most
+        signals.LOAD_WAIT_S, then with what there is). They are read after the request
+        that asked for it was answered (an upload, an attach or detach, the bus's start):
+        a call that needs what they define (the simulation's start, values, sends and
+        nodes, the messages, a decode, a send by signal values, the database list) waits
+        for them, and is refused as before only when no database is attached or its
+        reading failed; one that does not (the simulation's stop and reset, a plot's
+        history) goes on at once. Looked up again after the wait: the bus may have been
+        started afresh meanwhile."""
+        extras = self._extras(bus)
+        sig = getattr(extras, "signals", None)
+        if not wait or sig is None:
+            return extras
+        await sig.loaded()   # (past LOAD_WAIT_S: answered with what there is)
+        return self._extras(bus)
 
     # ------------------------------------------------------------ diagnosis, health
     async def diagnosis(self, request: Request, c: Caller) -> Response:
@@ -434,7 +453,11 @@ class CanToolCalls(CanCalls):
                         "error": "" if info else "the file is not there"})
         return out
 
-    def _db_view(self, bus: CanBusConfig, dbs: list[dict[str, Any]]) -> dict[str, Any]:
+    async def _db_view(self, bus: CanBusConfig) -> dict[str, Any]:
+        """The answer of the database calls: the files as they are once a reading under
+        way has ended (an upload's answer says its file is loaded)."""
+        await self._settled(bus)
+        dbs = await asyncio.to_thread(self._db_list, bus)
         return {"id": bus.id, "databases": dbs, "max_bytes": DB_UPLOAD_MAX,
                 "max_files": DATABASES_MAX, "extensions": list(DB_EXTENSIONS)}
 
@@ -443,7 +466,7 @@ class CanToolCalls(CanCalls):
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        return JSONResponse(self._db_view(bus, await asyncio.to_thread(self._db_list, bus)))
+        return JSONResponse(await self._db_view(bus))
 
     async def database_put(self, request: Request, c: Caller) -> Response:
         """PUT .../databases/{name}(?attach=false): stores a database file (the body; DBC,
@@ -504,7 +527,7 @@ class CanToolCalls(CanCalls):
         detail = f"{bus.label()}: {name} ({len(data)} bytes)"
         self._log(c, f"CAN database stored: {detail}")
         self._audit(c, "can_database_put", f"{detail} (live)")
-        view = self._db_view(bus, await asyncio.to_thread(self._db_list, bus))
+        view = await self._db_view(bus)
         view["database"] = dict(desc, attached=name in bus.signals.databases)
         return JSONResponse(view, status_code=201 if new else 200)
 
@@ -512,7 +535,10 @@ class CanToolCalls(CanCalls):
         """DELETE .../databases/{name}: detaches a database file from the bus and deletes
         it. The detach is live (ser2netweb/live.py): while the bus's default (config.json)
         still attaches the file, it stays (the answer says `kept`), and it is deleted once
-        neither attaches it (live.save_default)."""
+        neither attaches it (live.save_default). A reading of it under way (right after
+        an attach) is waited for before the file goes, and a layer that attaches it again
+        by then keeps it (live.delete_database_files); one that can't be deleted (held
+        open past the retries) answers 500 save_failed, detached all the same."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -538,33 +564,48 @@ class CanToolCalls(CanCalls):
         default = self.state.saved.get_can_bus(bus.id)
         if default is not None and name in default.signals.databases:
             # (a revert puts it back: the file stays while the default attaches it)
-            detail = f"{bus.label()}: {name} (detached live; the file stays for the default)"
-            self._log(c, f"CAN database detached: {detail}")
-            self._audit(c, "can_database_delete", detail)
-            view = self._db_view(bus, await asyncio.to_thread(self._db_list, bus))
-            view["deleted"], view["kept"] = name, True
-            return JSONResponse(view)
-        extras = self._extras(bus)
-
-        def remove() -> bool:
-            if extras is not None and extras.signals is not None:
-                return bool(extras.signals.remove_database(name))
-            return bool(self._store(bus).remove(name))
-
-        gone = await asyncio.to_thread(remove)
+            return await self._db_kept(c, bus, name, "detached",
+                                       "detached live; the file stays for the default")
+        # (a reading of the file under way, after its attach by an upload or a PATCH, is
+        # waited for first, and a layer that attaches it again by then keeps it; a file
+        # still held open is tried again: as a live change that leaves neither layer
+        # attaching it deletes it)
+        try:
+            gone = (await live.delete_database_files(self.state, bus.id, {name}))[name]
+        except (OSError, ValueError) as e:
+            self._log(c, f"CAN database not deleted: {bus.label()}: {name}: {e}")
+            return _error(500, "save_failed", (
+                f"{name} is detached but could not be deleted: {e} (DELETE it again)"
+                if c.rest else _("The database file {0} is detached but could not be "
+                                 "deleted: {1}. Try again in a moment.").format(name, e)))
+        bus = self.state.config.get_can_bus(bus.id) or bus
+        if gone is None:
+            return await self._db_kept(c, bus, name, "kept",
+                                       "attached again meanwhile: the file stays")
         if not gone and not attached:
             return _error(404, "not_found", "no such database file" if c.rest
                           else _("No such database file."))
         detail = f"{bus.label()}: {name}"
         self._log(c, f"CAN database removed: {detail}")
         self._audit(c, "can_database_delete", f"{detail} (live)")
-        view = self._db_view(bus, await asyncio.to_thread(self._db_list, bus))
+        view = await self._db_view(bus)
         view["deleted"] = name
         return JSONResponse(view)
 
+    async def _db_kept(self, c: Caller, bus: CanBusConfig, name: str, what: str,
+                       why: str) -> Response:
+        """A DELETE's answer when the file stays (a layer attaches it): `kept`."""
+        detail = f"{bus.label()}: {name} ({why})"
+        self._log(c, f"CAN database {what}: {detail}")
+        self._audit(c, "can_database_delete", detail)
+        view = await self._db_view(bus)
+        view["deleted"], view["kept"] = name, True
+        return JSONResponse(view)
+
     # ------------------------------------------------------------ signals
-    def _signals(self, bus: CanBusConfig) -> Any:
-        extras = self._extras(bus)
+    async def _signals(self, bus: CanBusConfig, wait: bool = True) -> Any:
+        """The bus's signals (BusSignals; None while it does not run), read (_settled)."""
+        extras = await self._settled(bus, wait)
         return extras.signals if extras is not None else None
 
     async def signals(self, request: Request, c: Caller) -> Response:
@@ -573,7 +614,7 @@ class CanToolCalls(CanCalls):
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        sig = self._signals(bus)
+        sig = await self._signals(bus)
         if sig is None:
             dbs = await asyncio.to_thread(self._db_list, bus)
             return JSONResponse({"id": bus.id, "databases": dbs, "messages": [],
@@ -590,7 +631,7 @@ class CanToolCalls(CanCalls):
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        sig = self._signals(bus)
+        sig = await self._signals(bus)
         if sig is None:
             return JSONResponse({"id": bus.id, "messages": [], "nodes": [], "running": False})
         return JSONResponse({"id": bus.id, **await asyncio.to_thread(_messages, sig),
@@ -603,7 +644,7 @@ class CanToolCalls(CanCalls):
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        sig = self._signals(bus)
+        sig = await self._signals(bus, wait=False)   # (a plot's: polled, no new index)
         if sig is None:
             return _stopped(c)
         q = request.query_params
@@ -632,7 +673,7 @@ class CanToolCalls(CanCalls):
         except ValueError:
             return _error(400, "invalid_parameter", "id: \"123\" or \"18DAF110x\"; data: hex"
                           if c.rest else _("A frame is its identifier and its data in hex."))
-        sig = self._signals(bus)
+        sig = await self._signals(bus)
         msg = sig.index.find(can_id) if sig is not None else None
         if msg is None or can_id & CAN_RTR_FLAG:
             return JSONResponse({"id": bus.id, "frame_id": fmt_id(can_id), "message": None,
@@ -667,7 +708,8 @@ class CanToolCalls(CanCalls):
             return _error(400, "validation", "{\"message\": name, \"values\": {signal: value},"
                           " \"base\": \"start\" | \"last\", \"e2e\": true}" if c.rest
                           else _("Name the message and give the signals’ values."))
-        hub, sig = self._hub(bus), self._signals(bus)
+        sig = await self._signals(bus)
+        hub = self._hub(bus)
         if hub is None or sig is None:
             return _stopped(c)
         try:
@@ -692,8 +734,10 @@ class CanToolCalls(CanCalls):
         return JSONResponse(out)
 
     # ------------------------------------------------------------ rest-bus simulation
-    def _restbus(self, bus: CanBusConfig) -> Any:
-        extras = self._extras(bus)
+    async def _restbus(self, bus: CanBusConfig, wait: bool = True) -> Any:
+        """The bus's rest-bus simulation (None while it does not run), its databases read
+        (_settled)."""
+        extras = await self._settled(bus, wait)
         return extras.restbus if extras is not None else None
 
     async def restbus(self, request: Request, c: Caller) -> Response:
@@ -702,7 +746,7 @@ class CanToolCalls(CanCalls):
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        rb = self._restbus(bus)
+        rb = await self._restbus(bus)
         if rb is None:
             return JSONResponse({"id": bus.id, "running": False, "user": "", "nodes": [],
                                  "messages": [], "skipped": [], "error": "",
@@ -722,7 +766,9 @@ class CanToolCalls(CanCalls):
             body, bad = await _json_body(request)
             if bad is not None or (bad := _object(body)) is not None:
                 return bad
-        rb = self._restbus(bus)
+        # (start, values and send need what the databases define; stop and reset don't:
+        # stopping a simulation that sends is never held up by a reading)
+        rb = await self._restbus(bus, wait=what in ("start", "values", "send"))
         if rb is None:
             return _stopped(c)
         extra: dict[str, Any] = {}

@@ -8,6 +8,22 @@
   {%- else -%}{{ s }}{%- endif -%}
 {%- endmacro %}
 
+{#- a row's "More ▾" menu (3.10.0; app.js section 9 opens it): its button {rid}-more and its
+    list {rid}-menu, described by the row's name {rid}-name. The items are the caller's, in
+    {% call row_menu(rid, more) %}…{% endcall %}: <button type="button" role="menuitem"
+    tabindex="-1" class="menu-item"> (an <a href> the same way where an item goes to a page),
+    <div role="separator" class="menu-sep"> between groups, Delete last in the danger role.
+    `more` is the button's text, "More" translated once per table. The dashboard's mappings,
+    the CAN buses' list and the LAN cluster's peers (3.11.0). #}
+{% macro row_menu(rid, more) -%}
+<div class="menu" data-menu>
+  <button type="button" class="btn sm quiet menu-toggle" id="{{ rid }}-more" aria-haspopup="menu" aria-expanded="false" aria-controls="{{ rid }}-menu" aria-describedby="{{ rid }}-name" data-menu-toggle>{{ more }}<span class="caret" aria-hidden="true">▾</span></button>
+  <div class="menu-list" id="{{ rid }}-menu" role="menu" aria-labelledby="{{ rid }}-more" hidden>
+    {{- caller() }}
+  </div>
+</div>
+{%- endmacro %}
+
 {% macro lang_switch(request, lang, here=none) -%}
 {#- back to this page: its path (without the base path) and query (the sign-in page's
     ?next=, the audit log's filters) - or `here`, the address that a page sent as the
@@ -61,4 +77,16 @@
   {%- elif u.state == 'rejected' -%}<span class="state state-error">{{ _("%(version)s refused: its files don’t match", version=u.latest) }}</span>
   {%- elif u.state == 'failed' -%}<span class="state state-error">{{ _("check failed") }}</span>
   {%- else -%}{{ u.state }}{%- endif -%}
+{%- endmacro %}
+
+{#- the head of a folded section of a form (<details class="fsec"> in a form[data-sections]:
+    the mapping form, a CAN bus's form): its title, what is in it (a short line) and the
+    "N changed" badge static/app.js fills #}
+{% macro fsec_head(title, what) -%}
+    <summary class="fsec-head">
+      <span class="fsec-caret" aria-hidden="true"></span>
+      <span class="fsec-title">{{ title }}</span>
+      <span class="fsec-what">{{ what }}</span>
+      <span class="badge-changed" data-changed hidden></span>
+    </summary>
 {%- endmacro %}

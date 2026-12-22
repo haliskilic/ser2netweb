@@ -1,15 +1,22 @@
 {% extends "_shell.html" %}
-{% from "_macros.html" import bitrate %}
 {#- The form of a CAN bus (admins). static/can.js sends it as JSON: POST /api/can/buses for
     a new bus, a merge patch (PATCH /api/can/buses/{id}) of the fields shown for an
     existing one, so what the form doesn't show (the periodic list, python-can's extra
     arguments, ...) stays as it is. Every field carries its place in the bus's JSON
-    (data-k) and its type (data-t); a field in a hidden block is disabled and left out. #}
+    (data-k) and its type (data-t); a field in a hidden block is disabled and left out.
+    (3.11.0) Laid out as the mapping form: the essentials first (name, the adapter, the bit
+    timing, listening or taking part), the rest folded (<details class="fsec">), each
+    saying how many of its settings differ from a new bus's ("2 changed": app.js, by name -
+    a field's name is its data-k - against can_pages.can_form_defaults), a section index
+    beside them on wide screens and the buttons in a bar that stays in view. A folded
+    section's fields are sent all the same (only a disabled field is left out). #}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("New CAN bus") if is_new else _("Edit CAN bus") }} — ser2netweb{% endblock %}
 {% block head %}
   <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
 {% endblock %}
 {% block main %}
+{#- (imported in the block: can_pages.can_form_defaults renders it alone) #}
+{% from "_macros.html" import bitrate, fsec_head %}
 {% include "_can_texts.html" %}
 {% set b = bus.bus %}
 {% set mode = none if is_new else b.listen_only %}
@@ -23,13 +30,13 @@
 <input type="text" name="{{ key }}" data-k="{{ key }}" data-t="list" value="{{ values|join(' ') }}" placeholder="{{ _('e.g. %(example)s', example='192.168.1.0/24') }}" autocapitalize="none" autocorrect="off" spellcheck="false">
 {%- endmacro %}
 {% macro check(key, value, label, hint='') -%}
-<label class="chk"><input type="checkbox" name="{{ key }}" data-k="{{ key }}" data-t="bool"{% if value is sameas true %} checked{% endif %}> {{ label }}{% if hint %} <span class="muted">({{ hint }})</span>{% endif %}</label>
+<label class="chk"><input type="checkbox" name="{{ key }}" data-k="{{ key }}" data-t="bool"{% if value is sameas true %} checked{% endif %}> {% if hint %}<span class="chk-text">{{ label }}<span class="hint">{{ hint }}</span></span>{% else %}{{ label }}{% endif %}</label>
 {%- endmacro %}
 {#- a mode the adapter may lack (data-cap: its name in the adapter's caps): greyed out where
     it lacks it, unless it is on (then it can be switched off) #}
 {% macro mode_check(key, value, cap, label, hint) -%}
 {% set lacks = not offered[cap] %}
-<label class="chk"><input type="checkbox" name="{{ key }}" data-k="{{ key }}" data-t="bool" data-cap="{{ cap }}"{% if value is sameas true %} checked{% endif %}{% if lacks and value is not sameas true %} disabled{% endif %}> {{ label }} <span class="muted">({{ hint }}<span data-cap-note{% if not lacks %} hidden{% endif %}>; {{ _("this adapter’s driver does not offer it") }}</span>)</span></label>
+<label class="chk"><input type="checkbox" name="{{ key }}" data-k="{{ key }}" data-t="bool" data-cap="{{ cap }}"{% if value is sameas true %} checked{% endif %}{% if lacks and value is not sameas true %} disabled{% endif %}> <span class="chk-text">{{ label }}<span class="hint">{{ hint }}<span data-cap-note{% if not lacks %} hidden{% endif %}>; {{ _("this adapter’s driver does not offer it") }}</span></span></span></label>
 {%- endmacro %}
 {% macro rate_select(key, value, choices, custom, min, max) -%}
 <select name="{{ key }}" data-k="{{ key }}" data-t="int" data-custom="{{ custom }}">
@@ -94,23 +101,30 @@
 </div>
 {%- endmacro %}
 <section class="panel can-form-page">
-<form class="mform can-form" id="can-form" data-can-form="{{ 'new' if is_new else 'edit' }}"{% if not is_new %} data-bid="{{ bus.id }}"{% endif %} data-name="{{ bus.name }}">
+<form class="mform can-form" id="can-form" data-can-form="{{ 'new' if is_new else 'edit' }}"{% if not is_new %} data-bid="{{ bus.id }}"{% endif %} data-name="{{ bus.name }}" data-sections data-defaults="{{ (form_defaults or {}) | tojson | forceescape }}">
   <div class="form-head">
     <h3 id="panel-title" tabindex="-1">{{ _("New CAN bus") if is_new else _("Edit CAN bus") }}{% if not is_new %} — {{ bus.label()|softbreak }}{% endif %}</h3>
-    <a class="btn sm" id="can-form-cancel" href="{{ base }}/can{% if not is_new %}/{{ bus.id }}{% endif %}">{{ _("Cancel") }}</a>
+    <a class="btn sm quiet" id="can-form-cancel" href="{{ base }}/can{% if not is_new %}/{{ bus.id }}{% endif %}">{{ _("Cancel") }}</a>
   </div>
   {#- what the save said (refused: why; saved with warnings: those), filled by can.js #}
   <div data-form-msg></div>
   {#- its live change (ser2netweb/live.py): the differences from the default #}
   {% if live_box %}{% set can_bid, live_name, live_buttons = bus.id, bus.label(), is_admin %}{% include "_live_box.html" %}{% endif %}
 
-  <div class="grid3">
-    <label>{{ _("Name") }} {{ text("name", bus.name, _('e.g. %(example)s', example='lab-can'), required=true, maxlength=64) }}</label>
-    <label class="chk chk-pad"><input type="checkbox" name="enabled" data-k="enabled" data-t="bool"{% if bus.enabled is sameas true %} checked{% endif %}> {{ _("Enabled") }} <span class="muted">({{ _("the bus starts when it is applied") }})</span></label>
-  </div>
+  <div class="form-layout">
+  {#- the section index (wide screens): a link per section, with its "N changed"; app.js
+      opens a folded one when its link is followed, and hides the link of Lending where it
+      doesn't apply (the simulated bus, python-can) #}
+  <nav class="form-index" aria-label="{{ _('Sections of the form') }}" data-form-index></nav>
+  <div class="form-body">
 
-  <fieldset>
-    <legend>{{ _("Adapter") }}</legend>
+  <section class="fsec fsec-open" id="cf-basics" data-index-title="{{ _('Essentials') }}">
+    <div class="grid3">
+      <label>{{ _("Name") }} {{ text("name", bus.name, _('e.g. %(example)s', example='lab-can'), required=true, maxlength=64) }}</label>
+      <label class="chk chk-pad"><input type="checkbox" name="enabled" data-k="enabled" data-t="bool"{% if bus.enabled is sameas true %} checked{% endif %}> <span class="chk-text">{{ _("Enabled") }}<span class="hint">{{ _("the bus starts when it is applied") }}</span></span></label>
+    </div>
+
+    <h4 class="fsec-sub">{{ _("Adapter") }}</h4>
     <div class="port-row">
       <label>{{ _("Adapters on this computer") }}
         <select id="can-adapter-pick" data-adapter-pick>
@@ -132,18 +146,16 @@
       <label data-show-when="adapter.backend=sim">{{ _("Simulated bus name") }} <input type="text" name="adapter.channel" data-k="adapter.channel" data-t="text" value="{{ bus.adapter.channel }}" placeholder="sim0" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
     </div>
     <div class="grid2" data-show-when="adapter.backend=socketcan{{ ',auto' if auto_is == 'socketcan' }}">
-      <label>{{ _("USB serial number") }} <span class="muted">({{ _("optional: finds the adapter whatever it is named now") }})</span> {{ text("adapter.match.serial", bus.adapter.match.serial) }}</label>
-      <label>{{ _("USB port") }} <span class="muted">({{ _("optional: the USB socket it is plugged into") }})</span> {{ text("adapter.match.usb_path", bus.adapter.match.usb_path, _('e.g. %(example)s', example='1-2.3')) }}</label>
+      <label>{{ _("USB serial number") }} {{ text("adapter.match.serial", bus.adapter.match.serial) }}<span class="hint">{{ _("optional: finds the adapter whatever it is named now") }}</span></label>
+      <label>{{ _("USB port") }} {{ text("adapter.match.usb_path", bus.adapter.match.usb_path, _('e.g. %(example)s', example='1-2.3')) }}<span class="hint">{{ _("optional: the USB socket it is plugged into") }}</span></label>
     </div>
     <div class="grid3" data-show-when="adapter.backend=pythoncan{{ ',auto' if auto_is == 'pythoncan' }}">
       <label>{{ _("python-can interface") }} {{ text("adapter.pythoncan.interface", bus.adapter.pythoncan.interface, 'kvaser') }}</label>
       <label>{{ _("Channel") }} {{ text("adapter.pythoncan.channel", bus.adapter.pythoncan.channel, '0') }}</label>
-      <label>{{ _("Serial number") }} <span class="muted">({{ _("optional") }})</span> <input type="text" name="adapter.match.serial" data-k="adapter.match.serial" data-t="text" value="{{ bus.adapter.match.serial }}" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+      <label>{{ _("Serial number") }} <input type="text" name="adapter.match.serial" data-k="adapter.match.serial" data-t="text" value="{{ bus.adapter.match.serial }}" autocapitalize="none" autocorrect="off" spellcheck="false"><span class="hint">{{ _("optional") }}</span></label>
     </div>
-  </fieldset>
 
-  <fieldset>
-    <legend>{{ _("Bit timing") }}</legend>
+    <h4 class="fsec-sub">{{ _("Bit timing") }}</h4>
     <div class="grid3">
       <label>{{ _("Bit rate") }} {{ rate_select("bus.bitrate", b.bitrate, bitrates, "bitrate_custom", 5000, 1000000) }}</label>
       <label>{{ _("Frames") }}
@@ -155,13 +167,13 @@
       <label data-show-when="bus.fd=true">{{ _("Data bit rate") }} {{ rate_select("bus.data_bitrate", b.data_bitrate, data_bitrates, "data_bitrate_custom", 5000, 15000000) }}</label>
     </div>
     <div class="grid3">
-      <label>{{ _("Restart after bus-off (ms)") }} <span class="muted">({{ _("0 = only by hand") }})</span> {{ num("bus.restart_ms", b.restart_ms, 0, 60000) }}</label>
+      <label>{{ _("Restart after bus-off (ms)") }} {{ num("bus.restart_ms", b.restart_ms, 0, 60000) }}<span class="hint">{{ _("0 = only by hand") }}</span></label>
     </div>
-    <details class="mb-sm"{% if b.sample_point or b.sjw or b.tq or b.data_tq or b.data_sample_point or b.data_sjw or b.one_shot or not b.manage or not b.berr_reporting or b.cc_len8_dlc or b.loopback or b.presume_ack or b.triple_sampling or b.fd_non_iso or b.tdc_mode %} open{% endif %}>
+    <details class="sub-fold"{% if b.sample_point or b.sjw or b.tq or b.data_tq or b.data_sample_point or b.data_sjw or b.one_shot or not b.manage or not b.berr_reporting or b.cc_len8_dlc or b.loopback or b.presume_ack or b.triple_sampling or b.fd_non_iso or b.tdc_mode %} open{% endif %}>
       <summary>{{ _("Advanced bit timing") }}</summary>
-      <p class="muted mb-sm">{{ _("0 leaves a value to the adapter, which picks it for the bit rate. Explicit segments (a time quantum in ns and the segments in quanta) are for driver tests: with them the bit rate is what they make.") }}</p>
+      <p class="hint mb-sm">{{ _("0 leaves a value to the adapter, which picks it for the bit rate. Explicit segments (a time quantum in ns and the segments in quanta) are for driver tests: with them the bit rate is what they make.") }}</p>
       <div class="grid3">
-        <label>{{ _("Sample point") }} <span class="muted">(0.5–0.95)</span> {{ num("bus.sample_point", b.sample_point, 0, 0.95, 'any', t='float') }}</label>
+        <label>{{ _("Sample point") }} {{ num("bus.sample_point", b.sample_point, 0, 0.95, 'any', t='float') }}<span class="hint">0.5–0.95</span></label>
         <label>{{ _("Jump width (SJW)") }} {{ num("bus.sjw", b.sjw, 0, 128) }}</label>
         <label class="chk chk-pad"><input type="checkbox" name="bus.manage" data-k="bus.manage" data-t="bool"{% if b.manage %} checked{% endif %}> {{ _("Set the adapter’s bit timing and modes") }}</label>
       </div>
@@ -183,8 +195,8 @@
       </div>
       {{ mode_check("bus.one_shot", b.one_shot, "one-shot", _("One shot"), _("a frame nobody acknowledges is not tried again")) }}
       {{ check("bus.berr_reporting", b.berr_reporting, _("Report every bus error"), _("not only the changes of the error state")) }}
-      <h4 class="mt-sm mb-sm">{{ _("Modes for driver tests") }}</h4>
-      <p class="muted mb-sm">{{ _("For a device whose CAN driver is under test: the adapter matches what the device runs, or provokes its corner cases. Off means not asked for. An adapter that lacks one refuses it with the reason when the bus starts (the status says so).") }}</p>
+      <h4 class="fsec-sub">{{ _("Modes for driver tests") }}</h4>
+      <p class="hint mb-sm">{{ _("For a device whose CAN driver is under test: the adapter matches what the device runs, or provokes its corner cases. Off means not asked for. An adapter that lacks one refuses it with the reason when the bus starts (the status says so).") }}</p>
       {{ mode_check("bus.cc_len8_dlc", b.cc_len8_dlc, "cc-len8-dlc", _("Classic DLC 9 to 15"), _("a classic frame of 8 bytes may carry a DLC of 9 to 15, received and sent as such")) }}
       {{ mode_check("bus.loopback", b.loopback, "loopback", _("Loopback"), _("what the adapter sends comes back to it, and nothing goes onto the bus")) }}
       {{ mode_check("bus.presume_ack", b.presume_ack, "presume-ack", _("Presume acknowledgement"), _("a frame nobody acknowledges counts as sent: a lone node keeps going")) }}
@@ -198,228 +210,246 @@
             <option value="{{ value }}"{% if b.tdc_mode == value %} selected{% endif %}{% if value != "off" %} data-cap="tdc-{{ value }}"{% if not offered["tdc-" ~ value] and b.tdc_mode != value %} disabled{% endif %}{% endif %}>{{ label }}</option>
             {% endfor %}
           </select></label>
-        <label data-show-when="bus.tdc_mode=manual">tdcv <span class="muted">({{ _("the delay, in CAN clock periods") }})</span> {{ num("bus.tdcv", b.tdcv, 0, 127) }}</label>
-        <label data-show-when="bus.tdc_mode=auto,manual">tdco <span class="muted">({{ _("the offset of the secondary sample point, in CAN clock periods: the Bit timing tab suggests it; 0 in auto mode: the driver computes it") }})</span> {{ num("bus.tdco", b.tdco, 0, 127) }}</label>
-        <label data-show-when="bus.tdc_mode=auto,manual">tdcf <span class="muted">({{ _("the filter window, in CAN clock periods; 0: not set") }})</span> {{ num("bus.tdcf", b.tdcf, 0, 127) }}</label>
+        <label data-show-when="bus.tdc_mode=manual">tdcv {{ num("bus.tdcv", b.tdcv, 0, 127) }}<span class="hint">{{ _("the delay, in CAN clock periods") }}</span></label>
+        <label data-show-when="bus.tdc_mode=auto,manual">tdco {{ num("bus.tdco", b.tdco, 0, 127) }}<span class="hint">{{ _("the offset of the secondary sample point, in CAN clock periods: the Bit timing tab suggests it; 0 in auto mode: the driver computes it") }}</span></label>
+        <label data-show-when="bus.tdc_mode=auto,manual">tdcf {{ num("bus.tdcf", b.tdcf, 0, 127) }}<span class="hint">{{ _("the filter window, in CAN clock periods; 0: not set") }}</span></label>
       </div>
     </details>
-  </fieldset>
 
-  <fieldset class="can-mode">
-    <legend>{{ _("On the bus") }}</legend>
-    <label class="radio-choice"><input type="radio" name="bus.listen_only" data-k="bus.listen_only" data-t="bool" value="true" required{% if mode is sameas true %} checked{% endif %}>
-      <span><strong>{{ _("Listen only — the adapter never acknowledges and never sends") }}</strong>
-      <span class="sub">{{ _("Safe on any bus: the other nodes don’t notice it. Frames can’t be sent.") }}</span></span></label>
-    <label class="radio-choice"><input type="radio" name="bus.listen_only" data-k="bus.listen_only" data-t="bool" value="false" required{% if mode is sameas false %} checked{% endif %}>
-      <span><strong>{{ _("Take part in the bus — acknowledges every frame and may send") }}</strong>
-      <span class="sub">{{ _("A node like any other: it acknowledges what it receives, sends error frames, and may send frames when transmission is on.") }}</span></span></label>
-    <p class="sub mb-sm">{{ _("A device alone on the bus with the adapter sees its frames acknowledged only when the adapter takes part: while it listens only, that device sends each frame again and again and goes error passive.") }}</p>
-  </fieldset>
+    {#- (a group of two radios: a fieldset, its legend a heading like the others) #}
+    <fieldset class="fsec-set can-mode">
+      <legend class="fsec-sub">{{ _("Listen or take part") }}</legend>
+      <label class="radio-choice"><input type="radio" name="bus.listen_only" data-k="bus.listen_only" data-t="bool" value="true" required{% if mode is sameas true %} checked{% endif %}>
+        <span><strong>{{ _("Listen only — the adapter never acknowledges and never sends") }}</strong>
+        <span class="sub">{{ _("Safe on any bus: the other nodes don’t notice it. Frames can’t be sent.") }}</span></span></label>
+      <label class="radio-choice"><input type="radio" name="bus.listen_only" data-k="bus.listen_only" data-t="bool" value="false" required{% if mode is sameas false %} checked{% endif %}>
+        <span><strong>{{ _("Take part in the bus — acknowledges every frame and may send") }}</strong>
+        <span class="sub">{{ _("A node like any other: it acknowledges what it receives, sends error frames, and may send frames when transmission is on.") }}</span></span></label>
+      <p class="hint mb-sm">{{ _("A device alone on the bus with the adapter sees its frames acknowledged only when the adapter takes part: while it listens only, that device sends each frame again and again and goes error passive.") }}</p>
+    </fieldset>
+  </section>
 
-  <fieldset>
-    <legend>{{ _("Transmission") }}</legend>
-    {{ check("tx.enabled", bus.tx.enabled, _("Frames may be sent"), _("by operators on the bus page, by clients of the REST API and the stream, and by the network services that may send")) }}
-    <div class="grid3">
-      <label>{{ _("Identifiers that may be sent") }} <span class="muted">({{ _("blank = all; hex, ranges, x for 29-bit") }})</span> {{ text("tx.allow_ids", bus.tx.allow_ids, _('e.g. %(example)s', example='100-1FF, 7DF, 18DA0000x-18DAFFFFx')) }}</label>
-      <label>{{ _("Rate limit (frames/s per client)") }} <span class="muted">({{ _("0 = none") }})</span> {{ num("tx.rate_limit", bus.tx.rate_limit, 0, 100000) }}</label>
-      <label class="chk chk-pad"><input type="checkbox" name="tx.operators_may_configure" data-k="tx.operators_may_configure" data-t="bool"{% if bus.tx.operators_may_configure %} checked{% endif %}> {{ _("Operators may change the bit timing") }}</label>
-    </div>
-    <details class="mb-sm">
-      <summary>{{ _("More transmission settings") }}</summary>
+  <details class="fsec" id="cf-tx" data-index-title="{{ _('Transmission') }}">
+    {{ fsec_head(_("Transmission"), _("Whether and which frames may be sent, rate limit, transmit queue, locks")) }}
+    <div class="fsec-body">
+      {{ check("tx.enabled", bus.tx.enabled, _("Frames may be sent"), _("by operators on the bus page, by clients of the REST API and the stream, and by the network services that may send")) }}
       <div class="grid3">
-        <label>{{ _("Give a frame up after (ms)") }} {{ num("tx.max_age_ms", bus.tx.max_age_ms, 10, 600000) }}</label>
-        <label>{{ _("Frames in the adapter at a time") }} {{ num("tx.window", bus.tx.window, 1, 8) }}</label>
-        <label>{{ _("Stuck after (ms) without an echo") }} {{ num("tx.stuck_ms", bus.tx.stuck_ms, 50, 60000) }}</label>
-        <label>{{ _("Frames a client may have waiting") }} {{ num("tx.session_queue", bus.tx.session_queue, 1, 100000) }}</label>
-        <label>{{ _("Hold periodic frames above this bus load (in percent)") }} <span class="muted">({{ _("0 = never") }})</span> {{ num("tx.max_load_percent", bus.tx.max_load_percent, 0, 100, 'any', t='float') }}</label>
-        <label>{{ _("Longest lock (minutes)") }} {{ num("locks.max_minutes", bus.locks.max_minutes, 1, 1440) }}</label>
+        <label>{{ _("Identifiers that may be sent") }} {{ text("tx.allow_ids", bus.tx.allow_ids, _('e.g. %(example)s', example='100-1FF, 7DF, 18DA0000x-18DAFFFFx')) }}<span class="hint">{{ _("blank = all; hex, ranges, x for 29-bit") }}</span></label>
+        <label>{{ _("Rate limit (frames/s per client)") }} {{ num("tx.rate_limit", bus.tx.rate_limit, 0, 100000) }}<span class="hint">{{ _("0 = none") }}</span></label>
+        <label class="chk chk-pad"><input type="checkbox" name="tx.operators_may_configure" data-k="tx.operators_may_configure" data-t="bool"{% if bus.tx.operators_may_configure %} checked{% endif %}> {{ _("Operators may change the bit timing") }}</label>
       </div>
-    </details>
-  </fieldset>
+      <details class="sub-fold">
+        <summary>{{ _("More transmission settings") }}</summary>
+        <div class="grid3">
+          <label>{{ _("Give a frame up after (ms)") }} {{ num("tx.max_age_ms", bus.tx.max_age_ms, 10, 600000) }}</label>
+          <label>{{ _("Frames in the adapter at a time") }} {{ num("tx.window", bus.tx.window, 1, 8) }}</label>
+          <label>{{ _("Stuck after (ms) without an echo") }} {{ num("tx.stuck_ms", bus.tx.stuck_ms, 50, 60000) }}</label>
+          <label>{{ _("Frames a client may have waiting") }} {{ num("tx.session_queue", bus.tx.session_queue, 1, 100000) }}</label>
+          <label>{{ _("Hold periodic frames above this bus load (in percent)") }} {{ num("tx.max_load_percent", bus.tx.max_load_percent, 0, 100, 'any', t='float') }}<span class="hint">{{ _("0 = never") }}</span></label>
+          <label>{{ _("Longest lock (minutes)") }} {{ num("locks.max_minutes", bus.locks.max_minutes, 1, 1440) }}</label>
+        </div>
+      </details>
+    </div>
+  </details>
 
-  <fieldset>
-    <legend>{{ _("Network services") }}</legend>
-    <p class="sub mb-sm">{{ _("Each one serves this bus to programs on other computers in a protocol they speak. They are plain TCP or UDP, with no password: keep them on 127.0.0.1 (an SSH tunnel) or name the client addresses that may connect. The ser2netweb-can client and python-can’s ser2netweb interface need none of them (they use this server’s own address and an access token).") }}</p>
-    {% set recipes = {
-      'socketcand': _('python-can (interface="socketcand", host, port, channel = the bus’s name), SavvyCAN and Kayak connect to it.'),
-      'slcan': _('python-can (interface="slcan", channel="socket://HOST:PORT") and other programs that speak the Lawicel protocol over TCP.'),
-      'cannelloni': _('cannelloni on a Linux PC bridges the bus to a SocketCAN interface there (vcan0), over UDP with the PC’s IP:port below, or over TCP.'),
-      'pcap': _('Wireshark reads the frames live: nc HOST PORT | wireshark -k -i -. Read only. Port 0: no listener; the same stream comes with an access token from /api/v1/can/buses/ID/pcap.'),
-    } %}
-    {% for name in service_names %}
-    {% set s = bus.services[name] %}
-    {% set p = 'services.' ~ name ~ '.' %}
-    <details class="can-service mb-sm"{% if s.enabled %} open{% endif %}>
-      <summary>{{ name }}{% if s.enabled %} <span class="tag tag-ok">{{ _("on") }}</span>{% endif %}</summary>
-      <p class="sub mb-sm">{{ recipes[name] }}</p>
-      {{ check(p ~ 'enabled', s.enabled, _("On")) }}
+  <details class="fsec" id="cf-services" data-index-title="{{ _('Network services') }}">
+    {{ fsec_head(_("Network services"), _("socketcand, SLCAN, cannelloni and pcap for programs on other computers")) }}
+    <div class="fsec-body">
+      <p class="hint mb-sm">{{ _("Each one serves this bus to programs on other computers in a protocol they speak. They are plain TCP or UDP, with no password: keep them on 127.0.0.1 (an SSH tunnel) or name the client addresses that may connect. The ser2netweb-can client and python-can’s ser2netweb interface need none of them (they use this server’s own address and an access token).") }}</p>
+      {% set recipes = {
+        'socketcand': _('python-can (interface="socketcand", host, port, channel = the bus’s name), SavvyCAN and Kayak connect to it.'),
+        'slcan': _('python-can (interface="slcan", channel="socket://HOST:PORT") and other programs that speak the Lawicel protocol over TCP.'),
+        'cannelloni': _('cannelloni on a Linux PC bridges the bus to a SocketCAN interface there (vcan0), over UDP with the PC’s IP:port below, or over TCP.'),
+        'pcap': _('Wireshark reads the frames live: nc HOST PORT | wireshark -k -i -. Read only. Port 0: no listener; the same stream comes with an access token from /api/v1/can/buses/ID/pcap.'),
+      } %}
+      {% for name in service_names %}
+      {% set s = bus.services[name] %}
+      {% set p = 'services.' ~ name ~ '.' %}
+      <details class="sub-fold can-service"{% if s.enabled %} open{% endif %}>
+        <summary>{{ name }}{% if s.enabled %} <span class="tag tag-ok">{{ _("on") }}</span>{% endif %}</summary>
+        <p class="hint mb-sm">{{ recipes[name] }}</p>
+        {{ check(p ~ 'enabled', s.enabled, _("On")) }}
+        <div class="grid3">
+          <label>{{ _("Address to listen on") }} {{ text(p ~ 'bind_ip', s.bind_ip, '127.0.0.1') }}</label>
+          <label>{{ _("Port") }} {{ num(p ~ 'port', s.port, 0 if name == 'pcap' else 1, 65535) }}</label>
+          <label>{{ _("Clients at most") }} {{ num(p ~ 'max_clients', s.max_clients, 1, 64) }}</label>
+        </div>
+        <label>{{ _("Allowed client IPs / CIDRs") }} {{ ips(p ~ 'allowed_client_ips', s.allowed_client_ips) }}<span class="hint">{{ _("blank = any") }}</span></label>
+        {% if name != 'pcap' %}{{ check(p ~ 'tx', s.tx, _("Clients may send"), _("needs transmission on for the bus too")) }}{% endif %}
+        {% if name == 'socketcand' %}{{ check(p ~ 'beacon', s.beacon, _("Announce the bus on the LAN"), _("a UDP beacon on port 42000 that SavvyCAN and Kayak list")) }}{% endif %}
+        {% if name == 'cannelloni' %}
+        <div class="grid3">
+          <label class="chk chk-pad"><input type="checkbox" name="{{ p }}udp" data-k="{{ p }}udp" data-t="bool"{% if s.udp %} checked{% endif %}> UDP</label>
+          <label class="chk chk-pad"><input type="checkbox" name="{{ p }}tcp" data-k="{{ p }}tcp" data-t="bool"{% if s.tcp %} checked{% endif %}> {{ _("TCP (one client)") }}</label>
+          <label>{{ _("The PC’s IP:port (UDP)") }} {{ text(p ~ 'peer', s.peer, _('e.g. %(example)s', example='192.168.1.20:20000')) }}</label>
+        </div>
+        {% endif %}
+      </details>
+      {% endfor %}
+    </div>
+  </details>
+
+  <details class="fsec" id="cf-lend" data-show-when="adapter.backend=socketcan{{ ',auto' if auto_is == 'socketcan' }}" data-index-title="{{ _('Lending') }}">
+    {{ fsec_head(_("Lending the adapter (USB/IP)"), _("The USB adapter itself, to one PC for a while")) }}
+    <div class="fsec-body">
+      <p class="hint mb-sm">{{ _("An operator can lend the USB adapter itself to one PC for a while: it then shows up there as if it were plugged in (vendor tools, firmware flashers), and the bus is not shared meanwhile. Needs Linux, the ser2netweb helper and the usbip-host kernel module here; usbip (Linux) or usbip-win2 (Windows) on the PC.") }}</p>
+      {{ check("lend.enabled", bus.lend.enabled, _("May be lent")) }}
       <div class="grid3">
-        <label>{{ _("Address to listen on") }} {{ text(p ~ 'bind_ip', s.bind_ip, '127.0.0.1') }}</label>
-        <label>{{ _("Port") }} {{ num(p ~ 'port', s.port, 0 if name == 'pcap' else 1, 65535) }}</label>
-        <label>{{ _("Clients at most") }} {{ num(p ~ 'max_clients', s.max_clients, 1, 64) }}</label>
+        <label>{{ _("Address to listen on") }} {{ text("lend.bind_ip", bus.lend.bind_ip, '0.0.0.0') }}</label>
+        <label>{{ _("Port") }} {{ num("lend.port", bus.lend.port, 1, 65535) }}</label>
+        <label>{{ _("Longest lease (minutes)") }} {{ num("lend.max_minutes", bus.lend.max_minutes, 1, 1440) }}</label>
       </div>
-      <label>{{ _("Allowed client IPs / CIDRs") }} <span class="muted">({{ _("blank = any") }})</span> {{ ips(p ~ 'allowed_client_ips', s.allowed_client_ips) }}</label>
-      {% if name != 'pcap' %}{{ check(p ~ 'tx', s.tx, _("Clients may send"), _("needs transmission on for the bus too")) }}{% endif %}
-      {% if name == 'socketcand' %}{{ check(p ~ 'beacon', s.beacon, _("Announce the bus on the LAN"), _("a UDP beacon on port 42000 that SavvyCAN and Kayak list")) }}{% endif %}
-      {% if name == 'cannelloni' %}
+      <label>{{ _("Allowed client IPs / CIDRs") }} {{ ips("lend.allowed_client_ips", bus.lend.allowed_client_ips) }}<span class="hint">{{ _("blank = any") }}</span></label>
+      <details class="sub-fold">
+        <summary>{{ _("More lending settings") }}</summary>
+        <label>{{ _("A PC may attach again within (s)") }} {{ num("lend.reattach_seconds", bus.lend.reattach_seconds, 0, 3600) }}<span class="hint">{{ _("after it went away; then the lease ends") }}</span></label>
+        {{ check("lend.require_lease", bus.lend.require_lease, _("Only with a lease taken on the bus page"), _("off: an allowed PC may attach the adapter whenever it is free")) }}
+      </details>
+    </div>
+  </details>
+
+  <details class="fsec" id="cf-signals" data-index-title="{{ _('Signals') }}">
+    {{ fsec_head(_("Signals"), _("Plots, the rest-bus simulation, rolling counters and checksums")) }}
+    <div class="fsec-body">
+      <p class="hint mb-sm">{{ _("The databases themselves are uploaded on the bus’s page (Signals). Here: how they are used.") }}</p>
       <div class="grid3">
-        <label class="chk chk-pad"><input type="checkbox" name="{{ p }}udp" data-k="{{ p }}udp" data-t="bool"{% if s.udp %} checked{% endif %}> UDP</label>
-        <label class="chk chk-pad"><input type="checkbox" name="{{ p }}tcp" data-k="{{ p }}tcp" data-t="bool"{% if s.tcp %} checked{% endif %}> {{ _("TCP (one client)") }}</label>
-        <label>{{ _("The PC’s IP:port (UDP)") }} {{ text(p ~ 'peer', s.peer, _('e.g. %(example)s', example='192.168.1.20:20000')) }}</label>
+        <label>{{ _("Values kept per signal for plots") }} {{ num("signals.history", bus.signals.history, 10, 10000) }}</label>
+        <label>{{ _("At most one value per (ms)") }} {{ num("signals.sample_ms", bus.signals.sample_ms, 0, 60000) }}<span class="hint">{{ _("0 = every frame") }}</span></label>
       </div>
-      {% endif %}
-    </details>
-    {% endfor %}
-  </fieldset>
+      <div class="grid2">
+        <label>{{ _("Nodes the rest-bus simulation plays") }}
+          <input type="text" name="signals.simulate" data-k="signals.simulate" data-t="list" value="{{ bus.signals.simulate|join(' ') }}" placeholder="{{ _('e.g. %(example)s', example='GW BMS') }}" autocapitalize="none" autocorrect="off" spellcheck="false"><span class="hint">{{ _("names from the database, separated by spaces") }}</span></label>
+        {{ check("signals.autostart", bus.signals.autostart, _("Start the simulation with the bus"), _("while it may transmit, as the user “restbus”")) }}
+      </div>
+      <h4 class="fsec-sub">{{ _("Rolling counters and checksums") }}</h4>
+      <p class="hint mb-sm">{{ _("Filled in by the server in every frame of the message it sends (by signal values, the simulation): the counter steps, the checksum covers the other bytes (after the data id, when there is one).") }}</p>
+      <div class="list-editor" data-list="signals.e2e" data-list-name="e2e">
+        {% for r in bus.signals.e2e %}{{ e2e_row(r) }}{% endfor %}
+        <template data-row-template>{{ e2e_row(none) }}</template>
+        <button type="button" class="btn sm" data-row-add>{{ _("Add a rule") }}</button>
+      </div>
+    </div>
+  </details>
 
-  <fieldset data-show-when="adapter.backend=socketcan{{ ',auto' if auto_is == 'socketcan' }}">
-    <legend>{{ _("Lending the adapter (USB/IP)") }}</legend>
-    <p class="sub mb-sm">{{ _("An operator can lend the USB adapter itself to one PC for a while: it then shows up there as if it were plugged in (vendor tools, firmware flashers), and the bus is not shared meanwhile. Needs Linux, the ser2netweb helper and the usbip-host kernel module here; usbip (Linux) or usbip-win2 (Windows) on the PC.") }}</p>
-    {{ check("lend.enabled", bus.lend.enabled, _("May be lent")) }}
-    <div class="grid3">
-      <label>{{ _("Address to listen on") }} {{ text("lend.bind_ip", bus.lend.bind_ip, '0.0.0.0') }}</label>
-      <label>{{ _("Port") }} {{ num("lend.port", bus.lend.port, 1, 65535) }}</label>
-      <label>{{ _("Longest lease (minutes)") }} {{ num("lend.max_minutes", bus.lend.max_minutes, 1, 1440) }}</label>
+  <details class="fsec" id="cf-alerts" data-index-title="{{ _('Alerts') }}">
+    {{ fsec_head(_("Alerts"), _("Rules checked while the bus runs, sent through the notifications")) }}
+    <div class="fsec-body">
+      <p class="hint mb-sm">{{ _("Rules that are checked all the time while the bus runs; when one holds, it is written to the bus’s log and sent through the notifications (Settings → Notifications: “CAN bus alert”).") }}</p>
+      <div class="grid3">
+        {{ check("alerts.enabled", bus.alerts.enabled, _("Alerts on")) }}
+        <label>{{ _("Notifications per minute at most") }} {{ num("alerts.max_per_minute", bus.alerts.max_per_minute, 1, 600) }}</label>
+      </div>
+      <div class="list-editor" data-list="alerts.rules" data-list-name="rule">
+        {% for r in bus.alerts.rules %}{{ alert_row(r) }}{% endfor %}
+        <template data-row-template>{{ alert_row(none) }}</template>
+        <button type="button" class="btn sm" data-row-add>{{ _("Add an alert") }}</button>
+      </div>
     </div>
-    <label>{{ _("Allowed client IPs / CIDRs") }} <span class="muted">({{ _("blank = any") }})</span> {{ ips("lend.allowed_client_ips", bus.lend.allowed_client_ips) }}</label>
-    <details class="mb-sm">
-      <summary>{{ _("More lending settings") }}</summary>
-      <label>{{ _("A PC may attach again within (s)") }} <span class="muted">({{ _("after it went away; then the lease ends") }})</span> {{ num("lend.reattach_seconds", bus.lend.reattach_seconds, 0, 3600) }}</label>
-      {{ check("lend.require_lease", bus.lend.require_lease, _("Only with a lease taken on the bus page"), _("off: an allowed PC may attach the adapter whenever it is free")) }}
-    </details>
-  </fieldset>
+  </details>
 
+  <details class="fsec" id="cf-mqtt" data-index-title="MQTT">
+    {{ fsec_head("MQTT", _("Frames, signals and the bus’s state to a broker, frames to send from it; needs paho-mqtt")) }}
+    <div class="fsec-body">
+      {{ check("mqtt.enabled", bus.mqtt.enabled, _("Publish this bus to MQTT")) }}
+      <div class="grid3">
+        <label>{{ _("Broker host") }} {{ text("mqtt.host", bus.mqtt.host, _('e.g. %(example)s', example='192.168.1.5')) }}</label>
+        <label>{{ _("Port") }} {{ num("mqtt.port", bus.mqtt.port, 1, 65535) }}</label>
+        <label>QoS
+          <select name="mqtt.qos" data-k="mqtt.qos" data-t="int">{% for q in [0, 1, 2] %}<option value="{{ q }}"{% if q == bus.mqtt.qos %} selected{% endif %}>{{ q }}</option>{% endfor %}</select></label>
+      </div>
+      <div class="grid3">
+        <label>{{ _("Base topic") }} {{ text("mqtt.base_topic", bus.mqtt.base_topic, _('e.g. %(example)s', example='lab/can0')) }}<span class="hint">{{ _("status at &lt;topic&gt;/status, the bus at &lt;topic&gt;/bus") }}</span></label>
+        <label>{{ _("Client ID") }} {{ text("mqtt.client_id", bus.mqtt.client_id) }}<span class="hint">{{ _("blank = auto") }}</span></label>
+        <label>{{ _("MQTT version") }}
+          <select name="mqtt.protocol" data-k="mqtt.protocol" data-t="text">
+            <option value="3.1.1"{% if bus.mqtt.protocol != '5' %} selected{% endif %}>3.1.1</option>
+            <option value="5"{% if bus.mqtt.protocol == '5' %} selected{% endif %}>5</option>
+          </select></label>
+      </div>
+      <div class="grid3" data-show-when="mqtt.protocol=5">
+        {{ check("mqtt.clean_start", bus.mqtt.clean_start, _("Clean start")) }}
+        <label>{{ _("Session expiry (s)") }} {{ num("mqtt.session_expiry_s", bus.mqtt.session_expiry_s, 0, 4294967295) }}</label>
+        <label>{{ _("Message expiry of retained data (s)") }} {{ num("mqtt.message_expiry_s", bus.mqtt.message_expiry_s, 0, 4294967295) }}</label>
+      </div>
+      <div class="grid3">
+        <label>{{ _("Username") }} <input type="text" name="mqtt.username" data-k="mqtt.username" data-t="text" value="{{ bus.mqtt.username }}" placeholder="{{ _('optional') }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        {#- write-only: the stored password is never in the page; blank keeps it #}
+        <label>{{ _("Password") }}
+          <input type="password" name="mqtt.password" data-k="mqtt.password" data-t="text" data-secret value="" placeholder="{{ _('•••••• (unchanged)') if bus.mqtt.password else _('optional') }}" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore>{% if bus.mqtt.password %}<span class="hint">{{ _("blank = unchanged") }}</span>{% endif %}</label>
+        {{ check("mqtt.tls", bus.mqtt.tls, "TLS") }}
+      </div>
+      {% if bus.mqtt.password %}<label class="chk"><input type="checkbox" data-secret-clear="mqtt.password"> {{ _("Remove the stored password") }}</label>{% endif %}
+      <div class="grid3">
+        <label>{{ _("CA certificate file") }} {{ text("mqtt.ca_file", bus.mqtt.ca_file, _('e.g. %(example)s', example='/data/certs/broker-ca.pem')) }}<span class="hint">{{ _("TLS; blank = the system’s CAs") }}</span></label>
+        <label>{{ _("Client certificate file") }} {{ text("mqtt.client_cert", bus.mqtt.client_cert) }}</label>
+        <label>{{ _("Client key file") }} {{ text("mqtt.client_key", bus.mqtt.client_key) }}</label>
+      </div>
+      <div class="grid3">
+        <label>{{ _("Client key password") }}
+          <input type="password" name="mqtt.client_key_password" data-k="mqtt.client_key_password" data-t="text" data-secret value="" placeholder="{{ _('•••••• (unchanged)') if bus.mqtt.client_key_password else _('optional') }}" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore>{% if bus.mqtt.client_key_password %}<span class="hint">{{ _("blank = unchanged") }}</span>{% endif %}</label>
+        {% if bus.mqtt.client_key_password %}<label class="chk chk-pad"><input type="checkbox" data-secret-clear="mqtt.client_key_password"> {{ _("Remove the stored password") }}</label>{% endif %}
+        {{ check("mqtt.tls_check_hostname", bus.mqtt.tls_check_hostname, _("Check the broker’s host name")) }}
+      </div>
+      <h4 class="fsec-sub">{{ _("What is published") }}</h4>
+      <div class="grid3">
+        <label>{{ _("Frames") }}
+          <select name="mqtt.frames" data-k="mqtt.frames" data-t="text">
+            {% for k, label in [('off', _('none')), ('json', _('each frame on &lt;topic&gt;/frames/&lt;id&gt;')), ('batch', _('in batches on &lt;topic&gt;/frames'))] %}<option value="{{ k }}"{% if bus.mqtt.frames == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select></label>
+        <label>{{ _("Only these identifiers") }} {{ text("mqtt.frame_ids", bus.mqtt.frame_ids) }}<span class="hint">{{ _("blank = all; hex, ranges, x for 29-bit") }}</span></label>
+        <label>{{ _("Batch every (ms)") }} {{ num("mqtt.batch_ms", bus.mqtt.batch_ms, 10, 60000) }}</label>
+      </div>
+      <div class="grid3">
+        {{ check("mqtt.signals", bus.mqtt.signals, _("Decoded signals on &lt;topic&gt;/signals/&lt;message&gt;/&lt;signal&gt;")) }}
+        <label>{{ _("Signal values as") }}
+          <select name="mqtt.value_format" data-k="mqtt.value_format" data-t="text">
+            {% for k, label in [('text', _('text')), ('json', 'JSON')] %}<option value="{{ k }}"{% if bus.mqtt.value_format == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select></label>
+        <label>{{ _("A message’s values at most once per (ms)") }} {{ num("mqtt.signals_ms", bus.mqtt.signals_ms, 0, 3600000) }}</label>
+      </div>
+      <div class="grid3">
+        {{ check("mqtt.retain", bus.mqtt.retain, _("Retain the signal values")) }}
+        {{ check("mqtt.status", bus.mqtt.status, _("The bus’s state on &lt;topic&gt;/bus")) }}
+        <label>{{ _("… at least every (s)") }} {{ num("mqtt.status_s", bus.mqtt.status_s, 1, 86400) }}</label>
+      </div>
+      {{ check("mqtt.commands", bus.mqtt.commands, _("Send the frames that come on &lt;topic&gt;/send"), _("through the bus’s transmit policy; the answer on &lt;topic&gt;/send/result")) }}
+      <div class="grid3">
+        <label>{{ _("Payload format") }}
+          <select name="mqtt.payload_format" data-k="mqtt.payload_format" data-t="text">
+            <option value="plain"{% if bus.mqtt.payload_format == 'plain' %} selected{% endif %}>{{ _("Plain topics") }}</option>
+            <option value="sparkplug_b"{% if bus.mqtt.payload_format == 'sparkplug_b' %} selected{% endif %}>{{ _("Sparkplug B (edge node)") }}</option>
+          </select></label>
+      </div>
+      <div class="grid3" data-show-when="mqtt.payload_format=sparkplug_b">
+        <label>{{ _("Sparkplug group ID") }} {{ text("mqtt.sparkplug_group_id", bus.mqtt.sparkplug_group_id, 'ser2netweb') }}</label>
+        <label>{{ _("Sparkplug edge node ID") }} {{ text("mqtt.sparkplug_node_id", bus.mqtt.sparkplug_node_id) }}<span class="hint">{{ _("blank = the bus’s name") }}</span></label>
+        <label>{{ _("Sparkplug primary host ID") }} {{ text("mqtt.sparkplug_primary_host_id", bus.mqtt.sparkplug_primary_host_id) }}<span class="hint">{{ _("optional") }}</span></label>
+      </div>
+    </div>
+  </details>
 
-  <fieldset>
-    <legend>{{ _("Signals") }}</legend>
-    <p class="sub mb-sm">{{ _("The databases themselves are uploaded on the bus’s page (Signals). Here: how they are used.") }}</p>
-    <div class="grid3">
-      <label>{{ _("Values kept per signal for plots") }} {{ num("signals.history", bus.signals.history, 10, 10000) }}</label>
-      <label>{{ _("At most one value per (ms)") }} <span class="muted">({{ _("0 = every frame") }})</span> {{ num("signals.sample_ms", bus.signals.sample_ms, 0, 60000) }}</label>
+  <details class="fsec" id="cf-record" data-index-title="{{ _('Recording') }}">
+    {{ fsec_head(_("Recording"), _("Recent frames kept for the trace; notes")) }}
+    <div class="fsec-body">
+      <div class="grid3">
+        <label>{{ _("Recent frames kept") }} {{ num("record.ring_frames", bus.record.ring_frames, 1000, 2000000) }}<span class="hint">{{ _("for the trace and its download") }}</span></label>
+      </div>
+      <label>{{ _("Notes") }}
+        <textarea name="notes" data-k="notes" data-t="text" rows="2">{{ bus.notes }}</textarea></label>
     </div>
-    <div class="grid2">
-      <label>{{ _("Nodes the rest-bus simulation plays") }} <span class="muted">({{ _("names from the database, separated by spaces") }})</span>
-        <input type="text" name="signals.simulate" data-k="signals.simulate" data-t="list" value="{{ bus.signals.simulate|join(' ') }}" placeholder="{{ _('e.g. %(example)s', example='GW BMS') }}" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
-      {{ check("signals.autostart", bus.signals.autostart, _("Start the simulation with the bus"), _("while it may transmit, as the user “restbus”")) }}
-    </div>
-    <h4 class="mb-sm">{{ _("Rolling counters and checksums") }}</h4>
-    <p class="sub mb-sm">{{ _("Filled in by the server in every frame of the message it sends (by signal values, the simulation): the counter steps, the checksum covers the other bytes (after the data id, when there is one).") }}</p>
-    <div class="list-editor" data-list="signals.e2e" data-list-name="e2e">
-      {% for r in bus.signals.e2e %}{{ e2e_row(r) }}{% endfor %}
-      <template data-row-template>{{ e2e_row(none) }}</template>
-      <button type="button" class="btn sm" data-row-add>{{ _("Add a rule") }}</button>
-    </div>
-  </fieldset>
+  </details>
 
-  <fieldset>
-    <legend>{{ _("Alerts") }}</legend>
-    <p class="sub mb-sm">{{ _("Rules that are checked all the time while the bus runs; when one holds, it is written to the bus’s log and sent through the notifications (Settings → Notifications: “CAN bus alert”).") }}</p>
-    <div class="grid3">
-      {{ check("alerts.enabled", bus.alerts.enabled, _("Alerts on")) }}
-      <label>{{ _("Notifications per minute at most") }} {{ num("alerts.max_per_minute", bus.alerts.max_per_minute, 1, 600) }}</label>
-    </div>
-    <div class="list-editor" data-list="alerts.rules" data-list-name="rule">
-      {% for r in bus.alerts.rules %}{{ alert_row(r) }}{% endfor %}
-      <template data-row-template>{{ alert_row(none) }}</template>
-      <button type="button" class="btn sm" data-row-add>{{ _("Add an alert") }}</button>
-    </div>
-  </fieldset>
-
-  <fieldset>
-    <legend>MQTT <span class="muted">({{ _("frames, signals and the bus’s state → broker; frames to send ← broker; needs paho-mqtt") }})</span></legend>
-    {{ check("mqtt.enabled", bus.mqtt.enabled, _("Publish this bus to MQTT")) }}
-    <div class="grid3">
-      <label>{{ _("Broker host") }} {{ text("mqtt.host", bus.mqtt.host, _('e.g. %(example)s', example='192.168.1.5')) }}</label>
-      <label>{{ _("Port") }} {{ num("mqtt.port", bus.mqtt.port, 1, 65535) }}</label>
-      <label>QoS
-        <select name="mqtt.qos" data-k="mqtt.qos" data-t="int">{% for q in [0, 1, 2] %}<option value="{{ q }}"{% if q == bus.mqtt.qos %} selected{% endif %}>{{ q }}</option>{% endfor %}</select></label>
-    </div>
-    <div class="grid3">
-      <label>{{ _("Base topic") }} <span class="muted">({{ _("status at &lt;topic&gt;/status, the bus at &lt;topic&gt;/bus") }})</span> {{ text("mqtt.base_topic", bus.mqtt.base_topic, _('e.g. %(example)s', example='lab/can0')) }}</label>
-      <label>{{ _("Client ID") }} <span class="muted">({{ _("blank = auto") }})</span> {{ text("mqtt.client_id", bus.mqtt.client_id) }}</label>
-      <label>{{ _("MQTT version") }}
-        <select name="mqtt.protocol" data-k="mqtt.protocol" data-t="text">
-          <option value="3.1.1"{% if bus.mqtt.protocol != '5' %} selected{% endif %}>3.1.1</option>
-          <option value="5"{% if bus.mqtt.protocol == '5' %} selected{% endif %}>5</option>
-        </select></label>
-    </div>
-    <div class="grid3" data-show-when="mqtt.protocol=5">
-      {{ check("mqtt.clean_start", bus.mqtt.clean_start, _("Clean start")) }}
-      <label>{{ _("Session expiry (s)") }} {{ num("mqtt.session_expiry_s", bus.mqtt.session_expiry_s, 0, 4294967295) }}</label>
-      <label>{{ _("Message expiry of retained data (s)") }} {{ num("mqtt.message_expiry_s", bus.mqtt.message_expiry_s, 0, 4294967295) }}</label>
-    </div>
-    <div class="grid3">
-      <label>{{ _("Username") }} <input type="text" name="mqtt.username" data-k="mqtt.username" data-t="text" value="{{ bus.mqtt.username }}" placeholder="{{ _('optional') }}" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
-      {#- write-only: the stored password is never in the page; blank keeps it #}
-      <label>{{ _("Password") }}{% if bus.mqtt.password %} <span class="muted">({{ _("blank = unchanged") }})</span>{% endif %}
-        <input type="password" name="mqtt.password" data-k="mqtt.password" data-t="text" data-secret value="" placeholder="{{ _('•••••• (unchanged)') if bus.mqtt.password else _('optional') }}" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore></label>
-      {{ check("mqtt.tls", bus.mqtt.tls, "TLS") }}
-    </div>
-    {% if bus.mqtt.password %}<label class="chk"><input type="checkbox" data-secret-clear="mqtt.password"> {{ _("Remove the stored password") }}</label>{% endif %}
-    <div class="grid3">
-      <label>{{ _("CA certificate file") }} <span class="muted">({{ _("TLS; blank = the system’s CAs") }})</span> {{ text("mqtt.ca_file", bus.mqtt.ca_file, _('e.g. %(example)s', example='/data/certs/broker-ca.pem')) }}</label>
-      <label>{{ _("Client certificate file") }} {{ text("mqtt.client_cert", bus.mqtt.client_cert) }}</label>
-      <label>{{ _("Client key file") }} {{ text("mqtt.client_key", bus.mqtt.client_key) }}</label>
-    </div>
-    <div class="grid3">
-      <label>{{ _("Client key password") }}{% if bus.mqtt.client_key_password %} <span class="muted">({{ _("blank = unchanged") }})</span>{% endif %}
-        <input type="password" name="mqtt.client_key_password" data-k="mqtt.client_key_password" data-t="text" data-secret value="" placeholder="{{ _('•••••• (unchanged)') if bus.mqtt.client_key_password else _('optional') }}" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore></label>
-      {% if bus.mqtt.client_key_password %}<label class="chk chk-pad"><input type="checkbox" data-secret-clear="mqtt.client_key_password"> {{ _("Remove the stored password") }}</label>{% endif %}
-      {{ check("mqtt.tls_check_hostname", bus.mqtt.tls_check_hostname, _("Check the broker’s host name")) }}
-    </div>
-    <h4 class="mb-sm">{{ _("What is published") }}</h4>
-    <div class="grid3">
-      <label>{{ _("Frames") }}
-        <select name="mqtt.frames" data-k="mqtt.frames" data-t="text">
-          {% for k, label in [('off', _('none')), ('json', _('each frame on &lt;topic&gt;/frames/&lt;id&gt;')), ('batch', _('in batches on &lt;topic&gt;/frames'))] %}<option value="{{ k }}"{% if bus.mqtt.frames == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select></label>
-      <label>{{ _("Only these identifiers") }} <span class="muted">({{ _("blank = all; hex, ranges, x for 29-bit") }})</span> {{ text("mqtt.frame_ids", bus.mqtt.frame_ids) }}</label>
-      <label>{{ _("Batch every (ms)") }} {{ num("mqtt.batch_ms", bus.mqtt.batch_ms, 10, 60000) }}</label>
-    </div>
-    <div class="grid3">
-      {{ check("mqtt.signals", bus.mqtt.signals, _("Decoded signals on &lt;topic&gt;/signals/&lt;message&gt;/&lt;signal&gt;")) }}
-      <label>{{ _("Signal values as") }}
-        <select name="mqtt.value_format" data-k="mqtt.value_format" data-t="text">
-          {% for k, label in [('text', _('text')), ('json', 'JSON')] %}<option value="{{ k }}"{% if bus.mqtt.value_format == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select></label>
-      <label>{{ _("A message’s values at most once per (ms)") }} {{ num("mqtt.signals_ms", bus.mqtt.signals_ms, 0, 3600000) }}</label>
-    </div>
-    <div class="grid3">
-      {{ check("mqtt.retain", bus.mqtt.retain, _("Retain the signal values")) }}
-      {{ check("mqtt.status", bus.mqtt.status, _("The bus’s state on &lt;topic&gt;/bus")) }}
-      <label>{{ _("… at least every (s)") }} {{ num("mqtt.status_s", bus.mqtt.status_s, 1, 86400) }}</label>
-    </div>
-    {{ check("mqtt.commands", bus.mqtt.commands, _("Send the frames that come on &lt;topic&gt;/send"), _("through the bus’s transmit policy; the answer on &lt;topic&gt;/send/result")) }}
-    <div class="grid3">
-      <label>{{ _("Payload format") }}
-        <select name="mqtt.payload_format" data-k="mqtt.payload_format" data-t="text">
-          <option value="plain"{% if bus.mqtt.payload_format == 'plain' %} selected{% endif %}>{{ _("Plain topics") }}</option>
-          <option value="sparkplug_b"{% if bus.mqtt.payload_format == 'sparkplug_b' %} selected{% endif %}>{{ _("Sparkplug B (edge node)") }}</option>
-        </select></label>
-    </div>
-    <div class="grid3" data-show-when="mqtt.payload_format=sparkplug_b">
-      <label>{{ _("Sparkplug group ID") }} {{ text("mqtt.sparkplug_group_id", bus.mqtt.sparkplug_group_id, 'ser2netweb') }}</label>
-      <label>{{ _("Sparkplug edge node ID") }} <span class="muted">({{ _("blank = the bus’s name") }})</span> {{ text("mqtt.sparkplug_node_id", bus.mqtt.sparkplug_node_id) }}</label>
-      <label>{{ _("Sparkplug primary host ID") }} <span class="muted">({{ _("optional") }})</span> {{ text("mqtt.sparkplug_primary_host_id", bus.mqtt.sparkplug_primary_host_id) }}</label>
-    </div>
-  </fieldset>
-
-  <fieldset>
-    <legend>{{ _("Recording") }}</legend>
-    <div class="grid3">
-      <label>{{ _("Recent frames kept") }} <span class="muted">({{ _("for the trace and its download") }})</span> {{ num("record.ring_frames", bus.record.ring_frames, 1000, 2000000) }}</label>
-    </div>
-    <label>{{ _("Notes") }}
-      <textarea name="notes" data-k="notes" data-t="text" rows="2">{{ bus.notes }}</textarea></label>
-  </fieldset>
+  </div>{#- .form-body #}
+  </div>{#- .form-layout #}
 
   {#- Apply: live (ser2netweb/live.py), a restart runs the default; the second button saves
-      it as default too (can.js) #}
-  <div class="form-actions">
+      it as default too (can.js). The bar stays at the bottom of the window while the form
+      is longer than it; Delete (an existing bus) is last, apart from the others. #}
+  <div class="form-actions form-bar">
     <button type="submit" class="btn primary" id="can-form-save">{{ _("Create CAN bus") if is_new else _("Apply") }}</button>
     <button type="submit" class="btn" id="can-form-save-default" data-save-default>{{ _("Create and save as default") if is_new else _("Apply and save as default") }}</button>
-    <a class="btn" href="{{ base }}/can{% if not is_new %}/{{ bus.id }}{% endif %}">{{ _("Cancel") }}</a>
-    {% if not is_new %}<button type="button" class="btn danger" id="can-form-delete" data-can-action="delete" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-after="list">{{ _("Delete") }}</button>{% endif %}
+    <a class="btn quiet" href="{{ base }}/can{% if not is_new %}/{{ bus.id }}{% endif %}">{{ _("Cancel") }}</a>
+    {% if not is_new %}<button type="button" class="btn danger bar-apart" id="can-form-delete" data-can-action="delete" data-bid="{{ bus.id }}" data-name="{{ bus.label() }}" data-after="list">{{ _("Delete") }}</button>{% endif %}
   </div>
 </form>
 </section>

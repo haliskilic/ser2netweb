@@ -6,6 +6,89 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.11.0] — 2026-12-23
+### Added
+- **Settings: an index of its sections** (#271): beside them on a wide screen (1100 px and
+  wider), in view while the page scrolls and marking the section you are reading; folded
+  under *On this page* at the top in a narrower window. It lists only the sections your
+  role sees, in six groups, and a link like `/settings#notifications` marks its section.
+- **Every documentation page in English and Turkish** (#278): the 13 topic guides that were
+  English only (CAN in depth, Docker, Windows, the package repositories, serial ports on
+  Linux, virtual COM ports, moving from ser2net, the MQTT / Modbus / Sparkplug B reference,
+  LDAP / AD and OIDC, reverse proxy, monitoring, packaging, code signing) have Turkish twins
+  under `docs/tr/`, with the same sections. On the site the Turkish navigation and start
+  page list only Turkish pages, and each pair is named for search engines (hreflang).
+- **Two guide pages, in English and Turkish** (#283): *Upgrading* — what the first start of
+  each release changes, REST API compatibility (with a measured run of 3.6.1's REST calls
+  against today's: only bootloader jobs on a mapping without bootloader settings answer
+  differently since 3.8.0), the web UI's changes, going back step by step, clusters with
+  mixed versions — and *Troubleshooting*, 19 common questions with short answers and links.
+
+### Changed
+- **The CAN bus form** (new and edit, #270) is laid out like the mapping form: the
+  essentials first (name, adapter, bit timing, listening or taking part), the other
+  settings in folded sections with a line saying what is in them and an "N changed" badge,
+  a section index beside the form on a wide screen, hints under their fields, and the
+  buttons in a bar that stays at the bottom of the window, with *Delete* last and apart.
+  The settings it sends are unchanged.
+- **The CAN buses' list and the LAN cluster panel's peer rows** follow the dashboard's row
+  (#272): the state action (*Start* / *Stop*) and *Open* (a CAN bus) or *History* (a peer's
+  mapping) on the row; *Restart*, *Edit*, *Save as default* / *Back to default* and, set
+  apart, *Delete* (CAN buses) in the row's *More* menu, by mouse or keyboard. A list isn't
+  refreshed while a menu is open, and a row's buttons stay on one line from 1100 px.
+  *+ Add CAN bus* is now *Add CAN bus*.
+- The CAN bus form's and the bus page's choice between listening and taking part is
+  labelled *Listen or take part* (Turkish *Dinle ya da hatta katıl*); *On the bus* stays
+  the header's bus state. Turkish: the CAN FD data phase is "veri evresi" and arbitration
+  "tahkim" throughout.
+- **The documentation site** (#273) groups its start pages and navigation by what the
+  reader wants to do (get started, install, use, integrate, secure and run, packaging);
+  the overview and the reference of CAN and of MQTT / Modbus say which is which.
+  `docs/PRIVACY.md` is English only and the Turkish text is `docs/tr/PRIVACY.md` (old
+  `#türkçe` links on the site go there) (#278). The Turkish web UI's help texts and the
+  Turkish winget manifest name the Turkish guides.
+- **The .deb / .rpm install every documentation page**: under `/usr/share/doc/ser2netweb/`
+  the topic guides (`CAN.md`, `DOCKER.md`, …) and `maintainers/` join the guide and the use
+  cases, with the Turkish twins of all of them in `tr/`, laid out as in `docs/` so the links
+  between the pages work offline (88 pages, 1.7 MB; no screenshots).
+- Turkish: "mode" is "mod" throughout the web UI and the guide (was "kip" in places) (#283).
+- **Going back to 3.10.0:** nothing in the configuration or the data changed.
+
+### Fixed
+- **Account commands across a clock step** (#269): a command handed to the running
+  instance (`--set-password`, `--sign-out-all`, …) was answered "expired" when the wall
+  clock stepped back a little between the command and the instance (an NTP correction;
+  Windows' precise clock on Python 3.13+). A request up to 30 s from the future is fresh.
+- **CAN: requests right after a database upload** (#276): starting the rest-bus
+  simulation, setting its values, its node list, the message list, sending by signal
+  values, decoding a frame and a capture with a signal trigger were answered as if no
+  database were attached while the bus was still reading the file. They wait until it has
+  been read (10 s at most); the simulation's *Stop* and *Reset* and the plots never wait.
+  An upload answers once the running bus has read the file.
+- **CAN pages: a click in a list that redraws itself** (#277) — timelines, captures,
+  replays, tool jobs, recordings, periodic frames, the lending commands, the simulation's
+  nodes — was lost when the list redrew between press and release (also with *Space* held
+  on the button); selected text in it stays, and the keyboard focus stays on its button.
+- **CAN over MQTT: commands right after a database upload** (#280): an MQTT command or a
+  Sparkplug B DCMD that names a message, sent right after a database upload, an attach or the
+  bus's start, was refused as if no database were attached. It waits up to 10 s for the
+  databases to be read; commands that come after it wait behind it and go out in the order
+  they came, without holding up the server when the reading ends. A command too large to be
+  read is refused at once, and one still waiting when the bridge restarts is told why.
+- **CAN: deleting a database right after attaching it** (#281): a `DELETE` of a database file
+  right after an attach by `PATCH` removed the file while the bus was reading it (on Windows
+  the delete or the reading could fail). It waits for the reading (10 s at most, plus 2 s
+  while another program holds the file), keeps a file attached again meanwhile, and answers
+  `save_failed` instead of a bare error when the file can't be deleted.
+- **CAN: end-to-end (E2E) rules** changed while a bus reads its databases again were built
+  from the previous databases until the next reading; they are built from the new ones
+  (#282).
+- **CAN: a Sparkplug B bridge started while the bus read its databases** could stay without
+  devices until the next reading.
+- Documentation: `docs/CAN.md`'s contents list names every section and its Recording REST
+  paths carry `/api/v1`; the monitoring guide names *Settings → REST API token → More
+  tokens*; the packaging notes say the recipes build the current release.
+
 ## [3.10.0] — 2026-12-22
 ### Added
 - **A website for first-time users** (#263, [haliskilic.github.io/ser2netweb](https://haliskilic.github.io/ser2netweb/)):
@@ -2705,7 +2788,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.10.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.11.0...HEAD
+[3.11.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.11.0
 [3.10.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.10.0
 [3.9.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.9.0
 [3.8.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.8.0

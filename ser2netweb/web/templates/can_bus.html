@@ -420,7 +420,7 @@
         <label data-show-when="fd=true">{{ _("Data sample point") }} <input type="number" name="data_sample_point" data-s="data_sample_point" min="0" max="0.95" step="any" value="{{ live.data_sample_point }}"></label>
         <label>{{ _("Restart after bus-off (ms)") }} <input type="number" name="restart_ms" data-s="restart_ms" min="0" max="60000" value="{{ live.restart_ms }}"></label>
       </div>
-      <label>{{ _("On the bus") }}
+      <label>{{ _("Listen or take part") }}
         <select name="listen_only" data-s="listen_only">
           <option value="true"{% if live.listen_only %} selected{% endif %}>{{ _("Listen only — the adapter never acknowledges and never sends") }}</option>
           <option value="false"{% if not live.listen_only %} selected{% endif %}>{{ _("Take part in the bus — acknowledges every frame and may send") }}</option>

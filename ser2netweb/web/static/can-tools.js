@@ -57,8 +57,10 @@
         if (!res.ok) { if (res.status !== 401) CAN.banner(box, "error", CAN.failText(res)); last = ""; return; }
         var text = JSON.stringify(res.data.findings);
         if (text === last) return;
-        last = text;
-        renderFindings(box, res.data.findings || [], t("diag_none", "Nothing looks wrong on this bus."));
+        // (not under a pressed pointer or a selection: CAN.redraw)
+        if (CAN.redraw(box, function () {
+          renderFindings(box, res.data.findings || [], t("diag_none", "Nothing looks wrong on this bus."));
+        })) last = text;
       });
     }
     CAN.whileShown(panel, "diagnosis", 3000, load);
@@ -452,8 +454,9 @@
         acts.appendChild(a);
       });
       c.appendChild(acts);
-      var det = el("details", "job-details");
-      det.appendChild(el("summary", "", t("job_details", "Result in detail")));
+      var det = el("details", "job-details"), sum = el("summary", "", t("job_details", "Result in detail"));
+      sum.id = "job-" + j.id + "-details";
+      det.appendChild(sum);
       det.open = !!open[j.id];
       det.addEventListener("toggle", function () { open[j.id] = det.open; });
       det.appendChild(resultTables(j));
@@ -463,30 +466,34 @@
       c.appendChild(det);
       return c;
     }
+    // (a running job's card is drawn again as its progress moves: not under a pressed
+    // pointer or a selection, CAN.redraw)
     function render(box, jobs, empty) {
       if (!box) return;
-      var keep = {};
-      if (!jobs.length) {
-        box.textContent = "";
-        box.appendChild(el("p", "muted", empty));
-        return;
-      }
-      var p = box.querySelector("p.muted");
-      if (p && p.parentNode === box) box.removeChild(p);
-      jobs.forEach(function (j, i) {
-        var key = JSON.stringify(j), c = cards[box === self.scan ? "s" + j.id : j.id];
-        keep[j.id] = true;
-        if (!c || c._key !== key) {
-          var made = card(j);
-          made._key = key;
-          if (c && c.parentNode === box) box.replaceChild(made, c);
-          c = made;
-          cards[box === self.scan ? "s" + j.id : j.id] = c;
+      CAN.redraw(box, function () {
+        var keep = {};
+        if (!jobs.length) {
+          box.textContent = "";
+          box.appendChild(el("p", "muted", empty));
+          return;
         }
-        if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
-      });
-      Array.prototype.slice.call(box.querySelectorAll("[data-job]")).forEach(function (c) {
-        if (!keep[c.getAttribute("data-job")]) box.removeChild(c);
+        var p = box.querySelector("p.muted");
+        if (p && p.parentNode === box) box.removeChild(p);
+        jobs.forEach(function (j, i) {
+          var key = JSON.stringify(j), c = cards[box === self.scan ? "s" + j.id : j.id];
+          keep[j.id] = true;
+          if (!c || c._key !== key) {
+            var made = card(j);
+            made._key = key;
+            if (c && c.parentNode === box) box.replaceChild(made, c);
+            c = made;
+            cards[box === self.scan ? "s" + j.id : j.id] = c;
+          }
+          if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
+        });
+        Array.prototype.slice.call(box.querySelectorAll("[data-job]")).forEach(function (c) {
+          if (!keep[c.getAttribute("data-job")]) box.removeChild(c);
+        });
       });
     }
     this.refresh = function () {

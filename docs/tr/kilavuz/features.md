@@ -413,8 +413,9 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   her tarayıcı hatırlar, katlı panel yenilenmez); her satır hangi bilgisayara ait olduğunu
   (ad + IP) ve her düğümün
   **sağlığını** (uptime · sürüm · çalışan/toplam) belirtir. Operatörler bu ekrandan
-  başka bir host'un eşlemelerini **uzaktan başlat/durdur/yeniden başlat ve düzenle** edebilir.
-  Broadcast'in ulaşmadığı yönlendirilmiş/L3 ağlar için **manuel peer** (host:port)
+  başka bir host'un eşlemelerini **uzaktan başlat/durdur/yeniden başlat ve düzenle** edebilir
+  (3.11.0: panodaki gibi satırda **Başlat** ya da **Durdur** ve **Geçmiş**, gerisi satırın
+  **Diğer** menüsünde). Broadcast'in ulaşmadığı yönlendirilmiş/L3 ağlar için **manuel peer** (host:port)
   eklenebilir. Güven = her düğümde **aynı paylaşılan anahtar** (Türkçe harfler dahil her
   karakter olabilir; kullanılmadan önce Unicode NFKC ile normalleştirilir, başka bir sistemde
   yazılan ya da yapıştırılan aynı anahtar da eşleşir); varsayılan kapalı, Ayarlar → LAN

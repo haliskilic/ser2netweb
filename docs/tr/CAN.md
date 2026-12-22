@@ -148,9 +148,17 @@ söyler.
 
 ## Hat kurulumu
 
-**CAN → + CAN hattı ekle** (yöneticiler). Form:
+**CAN → CAN hattı ekle** (yöneticiler). Form:
 
 ![Bir CAN hattının formu: adaptör ve bit zamanlaması, sürücü testleri için modlar ve TDC ile](../screenshots/tr/can-07-bus-form.png)
+
+Form temel ayarlarla başlar (ad, **Etkin**, adaptör, bit zamanlaması ve *Dinle ya da hatta
+katıl*); diğer kısımlar katlanmış bölümlerdir: her birinde içinde ne olduğunu söyleyen bir
+satır ve *2 değişti* gibi bir sayaç vardır, yani ayarlarından kaçının yeni bir hattınkinden
+farklı olduğu. *Ödünç* yalnızca bir SocketCAN adaptöründe görünür; tarayıcının geçersiz
+bulduğu bir alan kendi bölümünü açar. 1100 px ya da daha geniş bir ekranda formun yanındaki
+bir içindekiler listesi her bölüme götürür; 721 px'ten itibaren düğmeler pencerenin altında
+kalır (3.11.0).
 
 - **Adaptör.** *Bu bilgisayardaki adaptörler* şu an takılı olanları listeler (Linux: marka,
   sürücü ve USB seri numarasıyla CAN arayüzleri; Windows: CANlib kanalları; her zaman
@@ -198,7 +206,7 @@ söyler.
   belirtmedikçe, modun alamayacağı değerleri (sürücünün seçimi ve off için `tdcv`, `tdco` ve
   `tdcf`; auto için `tdcv`) geri alır (form ve Ayarlar sekmesi, bir PATCH,
   `PUT .../settings`, akış).
-- **Hattaki durum** — en önemli seçim; form birini seçtirir:
+- **Dinle ya da hatta katıl** — en önemli seçim; form birini seçtirir:
   - **Sadece dinle** — adaptör hiç onay vermez ve hiç göndermez. Her hatta güvenlidir: diğer
     düğümler onu fark etmez. Hiçbir şey gönderilemez.
   - **Hatta katıl** — aldığı her çerçeveyi onaylar, hata çerçeveleri gönderir ve gönderme
@@ -373,10 +381,11 @@ fazlası: [DOCKER.md](DOCKER.md#can-hatları).
 ## Sayfalar
 
 Üst çubukta **CAN**: durumları, adaptörleri, bit hızı ve modları, saniyedeki çerçeve sayısı
-ve yükü, sayaçlarıyla hata durumu ve istemcileriyle hatlar; Başlat / Durdur / Yeniden başlat
-(operatörler), Düzenle / Sil (yöneticiler); canlı değişikliği olan bir hattın etiketi vardır
-(yöneticiler için *Varsayılan olarak kaydet* ve *Varsayılana dön* ile) ve bir uyarı hatların
-canlı değişikliklerini sayar. Bir hattın sayfası onun **Değişiklik geçmişi**ne bağlantı
+ve yükü, sayaçlarıyla hata durumu ve istemcileriyle hatlar; satırda Başlat / Durdur
+(operatörler) ve Aç, bir de **Diğer** menüsünde Yeniden başlat (operatörler), Düzenle ve Sil
+(yöneticiler; 3.11.0, panodaki bir eşlemenin satırı gibi); canlı değişikliği olan bir hattın
+etiketi vardır (yöneticiler için menüde *Varsayılan olarak kaydet* ve *Varsayılana dön* ile)
+ve bir uyarı hatların canlı değişikliklerini sayar. Bir hattın sayfası onun **Değişiklik geçmişi**ne bağlantı
 verir: yapılandırmanın onu değiştiren sürümleri, farklar ve *O hâline geri yükle*
 (yöneticiler; canlı bir değişiklik, MQTT parolaları olmadan:
 [rehber](kilavuz/change-history.md)). `/can/bittiming` bit zamanlaması hesaplayıcısıdır,
@@ -885,7 +894,11 @@ PC'ye takın.
   (`<base>/signals/<message>/<signal>`), hattın durumu (`<base>/bus`, retained) ve
   *commands* ile `<base>/send` üzerinden gönderilecek çerçeveler (`<base>/send/result`
   üzerinde yanıtlanır, gönderim kurallarından geçer); ya da her mesaj için bir cihazla bir
-  Sparkplug B edge düğümü olarak hat. MQTT parolaları API'nin hiçbir yanıtında yer almaz.
+  Sparkplug B edge düğümü olarak hat. Yüklemeden, bağlamadan ya da hat başladıktan hemen
+  sonra gelen ve bir mesajın adını veren bir komut (`<base>/send` üzerinde ya da bir DCMD)
+  veritabanları okunana kadar en çok 10 saniye bekler, sonra her zamanki gibi işlenir;
+  ondan sonra gelen komutlar onun arkasında bekler ve geldikleri sırayla gönderilir (en çok
+  500 komut; fazlası reddedilir). MQTT parolaları API'nin hiçbir yanıtında yer almaz.
   Bağlantı ayarları bir eşlemenin MQTT'sininkilerle aynıdır:
   [MODBUS-MQTT.md](MODBUS-MQTT.md).
 

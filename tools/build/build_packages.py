@@ -26,10 +26,12 @@ tools/release_guard.py lists them for ser2netweb/__init__.py's version:
   /usr/share/doc/ser2netweb/                  LICENSE, NOTICE, COMMERCIAL_LICENSE.md,
                                               THIRD-PARTY-NOTICES.md, the executable's
                                               THIRD-PARTY-LICENSES.txt (+ copyright, .deb),
-                                              the user guide and the use cases laid out
-                                              as in docs/: GUIDE.md, user-guide/,
-                                              use-cases/, tr/REHBER.md, tr/kilavuz/,
-                                              tr/use-cases/,
+                                              the documentation laid out as in docs/
+                                              (every page but README.md): GUIDE.md and
+                                              the topic guides, user-guide/, use-cases/,
+                                              maintainers/, and in tr/ REHBER.md and the
+                                              topic guides, kilavuz/, use-cases/,
+                                              maintainers/,
                                               examples/: the helper's allow-list,
                                               systemd-networkd's settings of a CAN interface
                                               and the helper's drop-in for USB/IP lending

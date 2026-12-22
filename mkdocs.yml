@@ -135,6 +135,7 @@ nav:
               - Modbus gateway with MQTT: use-cases/modbus-gateway-mqtt.md
               - Console server: use-cases/console-server.md
               - CAN bus over Ethernet: use-cases/can-over-ethernet.md
+          - Troubleshooting: user-guide/troubleshooting.md
       - Install and platforms:
           - Install & run: user-guide/install.md
           - Docker: DOCKER.md
@@ -169,6 +170,7 @@ nav:
           - LAN cluster: user-guide/cluster.md
           - Updates: user-guide/updates.md
           - Automatic and fleet updates: user-guide/fleet-updates.md
+          - Upgrading: user-guide/upgrading.md
           - Configuration & state files: user-guide/configuration.md
           - Personal data: PRIVACY.md
           - License: user-guide/license.md
@@ -188,6 +190,7 @@ nav:
               - MQTT ile Modbus ağ geçidi: tr/use-cases/modbus-gateway-mqtt.md
               - Konsol sunucusu: tr/use-cases/console-server.md
               - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md
+          - Sorun giderme: tr/kilavuz/troubleshooting.md
       - Kurulum ve platformlar:
           - Kurulum & Çalıştırma: tr/kilavuz/install.md
           - Docker: tr/DOCKER.md
@@ -222,6 +225,7 @@ nav:
           - LAN cluster: tr/kilavuz/cluster.md
           - Güncellemeler: tr/kilavuz/updates.md
           - Otomatik ve filo güncellemeleri: tr/kilavuz/fleet-updates.md
+          - Yükseltme: tr/kilavuz/upgrading.md
           - Yapılandırma & durum dosyaları: tr/kilavuz/configuration.md
           - Kişisel veriler: tr/PRIVACY.md
           - Lisans: tr/kilavuz/license.md

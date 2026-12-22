@@ -150,17 +150,29 @@ document.addEventListener("htmx:afterRequest", function (e) {
 //     (refreshMappings) is shown all the same. A refresh not shown keeps the panel's old
 //     hash, so the next one brings the news.
 //     (For 15 seconds at most: a selection left behind, or a release the page never saw,
-//     must not keep a panel out of date.)
-var pressed = null, heldAt = 0;
+//     must not keep a panel out of date; the window losing the focus ends a press too.)
+//     Space held down on the focused control is a press too, until it is let go (Space
+//     clicks on its release: a redraw in between lost it; Enter acts as it goes down, so
+//     holding it holds nothing, not even the refresh its action asks for). The CAN pages'
+//     lists that draw themselves again hold the same way (can.js CAN.redraw).
+var pressed = null, keyed = null, keyHeld = "", heldAt = 0;
 document.addEventListener("pointerdown", function (e) { pressed = e.target; heldAt = Date.now(); }, true);
 document.addEventListener("pointerup", function () { pressed = null; }, true);
 document.addEventListener("pointercancel", function () { pressed = null; }, true);
+document.addEventListener("keydown", function (e) {
+  if (e.key !== " ") return;
+  keyed = e.target;
+  keyHeld = e.key;
+  heldAt = Date.now();
+}, true);
+document.addEventListener("keyup", function (e) { if (e.key === keyHeld) keyed = null; }, true);
+window.addEventListener("blur", function () { pressed = keyed = null; });
 document.addEventListener("selectionchange", function () { heldAt = Date.now(); });
 function busyIn(el) {
   if (Date.now() - heldAt > 15000) return false;
   // (3.10.0) a row menu open in it (opened within the 15 seconds: opening one holds too)
   if (el.querySelector && el.querySelector('[data-menu-toggle][aria-expanded="true"]')) return true;
-  if (pressed && el.contains(pressed)) return true;
+  if ((pressed && el.contains(pressed)) || (keyed && el.contains(keyed))) return true;
   var sel = window.getSelection ? window.getSelection() : null;
   return !!(sel && !sel.isCollapsed && sel.rangeCount &&
             el.contains(sel.getRangeAt(0).commonAncestorContainer));
@@ -1260,7 +1272,9 @@ var panelFocus = (function () {
 //    Tab, a click elsewhere or choosing an item close it. The list is placed in the window
 //    under the button (above it near the bottom), so a table that scrolls sideways doesn't
 //    cut it, and follows the button when the page scrolls or moves; while it is open the
-//    table is not refreshed (1d).
+//    table is not refreshed (1d). (3.11.0) The CAN buses' list and the LAN cluster's peers
+//    have it too; an item that goes to a page is a link (a CAN bus's Edit): Space chooses it
+//    as it does a button.
 (function () {
   var open = null;
   function items(list) {
@@ -1326,6 +1340,7 @@ var panelFocus = (function () {
     var its = items(open.list), i = its.indexOf(e.target);
     if (e.key === "Escape") { e.preventDefault(); close(true); }
     else if (e.key === "Tab") close(false);
+    else if (e.key === " " && e.target.tagName === "A") { e.preventDefault(); e.target.click(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
       e.preventDefault();
       var j = e.key === "Home" ? 0 : e.key === "End" ? its.length - 1
@@ -1376,14 +1391,16 @@ var panelFocus = (function () {
   else restore();
 })();
 
-// 11) (3.10.0) The mapping form's sections (form[data-sections]): an index of them
-//     (wide screens), and on each folded one how many of its settings differ from a new
-//     mapping's (data-defaults: each field's value in a new mapping's form, by name). A
-//     field counts while it applies (not disabled, not in a block hidden by
-//     data-show-when); passwords and files never (the stored ones are not in the page);
-//     each content rule counts once. A section with nothing that applies is left out (UDP
-//     for a TCP server). A field the browser finds invalid at a submit is in view: the
-//     sections around it open.
+// 11) (3.10.0) A form's sections (form[data-sections]: the mapping form, and since 3.11.0
+//     a CAN bus's): an index of them (wide screens), and on each folded one how many of its
+//     settings differ from a new mapping's / bus's (data-defaults: each field's value in the
+//     form of a new one, by name; a CAN field's name is its data-k). A field counts while it
+//     applies (not disabled, not in a block hidden by data-show-when); passwords and files
+//     never (the stored ones are not in the page); each row of a list (a content rule, a CAN
+//     bus's counter or alert rule) counts once. A section with nothing that applies is left
+//     out (UDP for a TCP server). The index is inside the form ([data-form-index]) or names
+//     it (data-form-index="<the form's id>"). A field the browser finds invalid at a submit
+//     is in view: the sections around it open.
 (function () {
   function valueOf(el) {
     return el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "") : el.value;
@@ -1401,8 +1418,12 @@ var panelFocus = (function () {
            !/^opt_cr\d+_/.test(el.name) && !el.closest("[hidden]");
   }
   function label(n) { return trn("changed", "{0} changed", "{0} changed", n, n); }
+  function indexOf(form) {
+    return form.querySelector("[data-form-index]") ||
+           (form.id ? document.querySelector('[data-form-index="' + CSS.escape(form.id) + '"]') : null);
+  }
   function sync(form) {
-    var base = form._baseline || {}, index = form.querySelector("[data-form-index]");
+    var base = form._baseline || {}, index = indexOf(form);
     form.querySelectorAll(".fsec").forEach(function (sec) {
       var shown = Array.prototype.some.call(sec.querySelectorAll(
         "input:not([type=hidden]), select, textarea"), function (el) { return !el.closest("[hidden]"); });
@@ -1410,10 +1431,12 @@ var panelFocus = (function () {
       var n = 0;
       if (sec.tagName === "DETAILS") {
         Array.prototype.forEach.call(sec.querySelectorAll("input, select, textarea"), function (el) {
-          if (counted(el) && el.name in base && differs(el, base[el.name])) n++;
+          if (counted(el) && Object.prototype.hasOwnProperty.call(base, el.name) &&
+              differs(el, base[el.name])) n++;
         });
-        var rows = sec.querySelector("[data-cr-rows]");
-        if (rows && !rows.closest("[hidden]")) n += rows.querySelectorAll("[data-cr-row]").length;
+        Array.prototype.forEach.call(sec.querySelectorAll("[data-cr-rows], [data-list]"), function (list) {
+          if (!list.closest("[hidden]")) n += list.querySelectorAll("[data-cr-row], [data-row]").length;
+        });
       }
       var badge = sec.querySelector(":scope > summary [data-changed]");
       if (badge) { badge.hidden = !n; badge.textContent = n ? label(n) : ""; }
@@ -1428,7 +1451,7 @@ var panelFocus = (function () {
     });
   }
   function buildIndex(form) {
-    var index = form.querySelector("[data-form-index]");
+    var index = indexOf(form);
     if (!index || index.childElementCount) return;
     form.querySelectorAll(".fsec[id]").forEach(function (sec) {
       var a = document.createElement("a");
@@ -1456,17 +1479,25 @@ var panelFocus = (function () {
     });
   }
   function init(root) {
-    var form = root && root.querySelector ? root.querySelector("form[data-sections]") : null;
-    if (!form || form._sections) return;
-    form._sections = true;
-    try { form._baseline = JSON.parse(form.getAttribute("data-defaults") || "{}"); } catch (e) { form._baseline = {}; }
-    buildIndex(form);
-    sync(form);
+    if (!root || !root.querySelectorAll) return;
+    var forms = Array.prototype.slice.call(root.querySelectorAll("form[data-sections]"));
+    if (root.matches && root.matches("form[data-sections]")) forms.unshift(root);
+    forms.forEach(function (form) {
+      if (form._sections) return;
+      form._sections = true;
+      try { form._baseline = JSON.parse(form.getAttribute("data-defaults") || "{}"); } catch (e) { form._baseline = {}; }
+      buildIndex(form);
+      sync(form);
+    });
   }
-  var pending = null;
+  var pending = [];
   function later(form) {
-    if (pending) return;
-    pending = setTimeout(function () { pending = null; if (document.contains(form)) sync(form); }, 60);
+    if (pending.indexOf(form) !== -1) return;
+    pending.push(form);
+    setTimeout(function () {
+      pending.splice(pending.indexOf(form), 1);
+      if (document.contains(form)) sync(form);
+    }, 60);
   }
   ["input", "change", "click"].forEach(function (type) {
     document.addEventListener(type, function (e) {
@@ -1504,4 +1535,181 @@ var panelFocus = (function () {
   document.addEventListener("DOMContentLoaded", function () {
     document.querySelectorAll("[data-ev-group]").forEach(syncGroup);
   });
+})();
+
+// 13) (3.11.0) Settings: the index of its sections ([data-settings-index]: the server lists
+//     the sections this user sees). From 1100 px on it stands open beside them (its summary
+//     hidden by the CSS), at most as tall as the window from where it starts - below the top
+//     bar at the top of the page, 16 px from the top once it stays in view, above the end of
+//     the sections at the end of the page - so all its links can be reached (the rest
+//     scrolls inside it; at its end the wheel scrolls the page); in a narrower window it is
+//     the folded "On this page" above them. A link scrolls to its section, gives the
+//     section's heading the focus and puts the section in the address (a reload, a link to
+//     send). The link of the section being read is marked (aria-current) and follows the
+//     scrolling - worked out when a section crosses the line at a third of the window or the
+//     end of the page comes into view (IntersectionObserver), not at every scroll event.
+//     The section a link or the address (#section, at load too) leads to stays marked until
+//     the user scrolls (wheel, touch, scroll keys), it moves a third of the window from
+//     where it was put (its own place in the window, not scrollY: content filled in above it
+//     after the load, which the browser keeps it in place for, doesn't count), it is out of
+//     view or the focus goes into another section: a short one, or one near the end, may
+//     not reach the line. A /settings#section link is the browser's as before, and a form's
+//     message keeps the focus (2d).
+(function () {
+  var WIDE = "(min-width: 1100px)", LINE = 0.35;   // (the observer's band: its top 35 %)
+  var SCROLL_KEYS = /^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/;
+  function init() {
+    var nav = document.querySelector("[data-settings-index]");
+    if (!nav) return;
+    var toc = nav.querySelector("details");
+    var links = Array.prototype.slice.call(nav.querySelectorAll("a[href^='#']"));
+    var sections = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); })
+                        .filter(Boolean);
+    var mq = window.matchMedia ? window.matchMedia(WIDE) : null;
+    var wide = function () { return !!(mq && mq.matches); };
+
+    // (where it starts: the top of its column, or 16 px once it stays in view; where it
+    // ends: 16 px above the window's bottom, or the column's end, which pushes it up)
+    var column = nav.parentElement, fitted = "";
+    function fitHeight() {
+      if (!wide() && !fitted) return;
+      var h = "";
+      if (wide()) {
+        var box = column.getBoundingClientRect(), top = Math.max(box.top, 16);
+        h = Math.max(120, Math.floor(Math.min(window.innerHeight - 16, box.bottom) - top)) + "px";
+      }
+      if (h !== fitted) { nav.style.maxHeight = h; fitted = h; }
+    }
+    function fit() {
+      if (toc) toc.open = wide();
+      fitHeight();
+    }
+    fit();
+    if (mq && mq.addEventListener) mq.addEventListener("change", fit);
+    else if (mq && mq.addListener) mq.addListener(fit);
+
+    var current = null, chosen = null, chosenTop = null;
+    // (the browser has scrolled to the address's #section by the time the page has loaded)
+    var settled = document.readyState === "complete";
+    function mark(sec) {
+      if (sec === current) return;
+      current = sec;
+      var link = null;
+      links.forEach(function (a) {
+        if (sec && a.getAttribute("href") === "#" + sec.id) { a.setAttribute("aria-current", "true"); link = a; }
+        else a.removeAttribute("aria-current");
+      });
+      // (an index taller than the window scrolls inside itself: the marked link in view)
+      if (link && nav.scrollHeight > nav.clientHeight + 1) {
+        var r = link.getBoundingClientRect(), box = nav.getBoundingClientRect();
+        if (r.top < box.top) nav.scrollTop -= box.top - r.top + 8;
+        else if (r.bottom > box.bottom) nav.scrollTop += r.bottom - box.bottom + 8;
+      }
+    }
+    // (is the section a link or the address led to still the one being read?)
+    function holds() {
+      if (!chosen) return false;
+      if (!settled) return true;
+      var c = chosen.getBoundingClientRect(), h = window.innerHeight;
+      if (chosenTop === null) chosenTop = c.top;   // (where the browser's scroll put it)
+      if (Math.abs(c.top - chosenTop) <= h / 3 && c.bottom > 0 && c.top < h) return true;
+      chosen = null;
+      return false;
+    }
+    function reading() {
+      if (holds()) return chosen;
+      if (!sections.length) return null;
+      var doc = document.documentElement;
+      if (window.scrollY > 0 && window.innerHeight + window.scrollY >= doc.scrollHeight - 2)
+        return sections[sections.length - 1];   // scrolled to the end: the last one
+      var line = window.innerHeight * LINE + 1, pick = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= line) pick = sections[i]; else break;
+      }
+      return pick;
+    }
+    var pending = false;
+    function update() {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(function () { pending = false; mark(reading()); });
+    }
+    function choose(sec) {
+      chosen = sec;
+      chosenTop = settled ? sec.getBoundingClientRect().top : null;
+      mark(sec);
+    }
+    function fromAddress() {
+      var id = location.hash.slice(1);
+      try { id = decodeURIComponent(id); } catch (err) {}
+      var sec = id ? document.getElementById(id) : null;
+      if (sec && sections.indexOf(sec) >= 0) choose(sec);
+    }
+    function released(e) {
+      if (!chosen) return;
+      if (e.type === "wheel" && nav.contains(e.target)) {   // (scrolling the index, not the page)
+        var room = e.deltaY > 0 ? nav.scrollHeight - nav.clientHeight - nav.scrollTop : nav.scrollTop;
+        if (room > 1) return;
+      }
+      if (e.type === "keydown") {
+        var t = e.target;
+        if (!SCROLL_KEYS.test(e.key) || (t && t.closest && t.closest("input, textarea, select, [contenteditable]")))
+          return;
+      }
+      chosen = null;
+      update();
+    }
+    ["wheel", "touchmove", "keydown"].forEach(function (type) {
+      window.addEventListener(type, released, { passive: true, capture: true });
+    });
+    document.addEventListener("focusin", function (e) {
+      var sec = chosen && e.target.closest ? e.target.closest("section") : null;
+      if (sec && sec !== chosen && sections.indexOf(sec) >= 0) { chosen = null; update(); }
+    });
+    // (while the page scrolls, once a frame: the index's height; a scrollbar dragged, a
+    // middle-click scroll or the focus moved far away end the hold too)
+    var ticking = false;
+    function scrolled() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        fitHeight();
+        if (chosen && settled && !holds()) update();
+      });
+    }
+    window.addEventListener("scroll", scrolled, { passive: true });
+    window.addEventListener("resize", scrolled);
+    if (!settled) {
+      window.addEventListener("load", function () { setTimeout(function () { settled = true; update(); }, 0); });
+    }
+    if ("IntersectionObserver" in window) {
+      var band = new IntersectionObserver(update, { rootMargin: "0px 0px -65% 0px" });
+      sections.forEach(function (s) { band.observe(s); });
+      var end = document.querySelector(".site-footer") || sections[sections.length - 1];
+      if (end) new IntersectionObserver(update, { threshold: 1 }).observe(end);
+    }
+    fromAddress();
+    window.addEventListener("hashchange", fromAddress);
+    update();
+
+    nav.addEventListener("click", function (e) {
+      var a = e.target.closest ? e.target.closest("a[href^='#']") : null;
+      if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      var sec = document.getElementById(a.getAttribute("href").slice(1));
+      if (!sec) return;
+      e.preventDefault();
+      sec.scrollIntoView({ block: "start" });
+      var head = sec.querySelector("h2");
+      if (head) {
+        if (!head.hasAttribute("tabindex")) head.setAttribute("tabindex", "-1");
+        head.focus({ preventScroll: true });
+      }
+      choose(sec);
+      if (window.history && history.replaceState) {
+        try { history.replaceState(history.state, "", "#" + sec.id); } catch (err) {}
+      }
+    });
+  }
+  document.addEventListener("DOMContentLoaded", init);
 })();

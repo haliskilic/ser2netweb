@@ -721,7 +721,7 @@ class Timeline:
             spec["start"] = {"kind": "external", "note": text[:200]}
             try:
                 job = records.capture(bid, spec, user=self.user, role=self.role,
-                                      peer=self.peer)
+                                      peer=self.peer, wait=False)   # (its own thread)
             except JobError as e:
                 rule.captures.append(f"{bid}: {e.code}")
                 continue

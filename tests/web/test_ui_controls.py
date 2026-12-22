@@ -16,13 +16,47 @@ tests/test_ui_layout.py):
     server, connecting out for a server); a field the browser refuses at a submit opens the
     folded section it is in; the action bar stays at the bottom of the window from 721 px
     on, not on a phone;
+  * a CAN bus's form (3.11.0), the same way: nothing counted for a new bus; an existing
+    one's sections count what differs from a new bus's (two fields typed, a rule added to
+    a list), so does the index, whose links open their section; Lending is left out for
+    the simulated bus; a field refused at a submit opens its folded section and nothing is
+    sent; the bar is sticky from 721 px on, Delete last and apart; Tab to the last field
+    before the bar (Notes) at 1280 and 721 px shows it above the bar, not under it (WCAG
+    2.4.11); on a phone (390 px, English and Turkish) a section's title wraps beside its
+    badge instead of running over it, and nothing scrolls sideways;
   * Settings → Notifications: an area's All box ticks and unticks its events, and is half
     ticked while only some are;
+  * (3.11.0) Settings' index: a link per section in page order (an admin's, a viewer's); from
+    1100 px open beside the sections and in view while the page scrolls, its last link
+    reachable at the top of the page and the wheel over it scrolling the page at its end; a
+    link (clicked or by the keyboard) scrolls to its section, focuses its heading, marks
+    itself and puts the section in the address; a short section, or one near the end, stays
+    marked after a click or a /settings#section address until the user scrolls, the page
+    moves 60 % of the window or the focus goes into another section; the mark follows the
+    scrolling, to the last section at the end, where the whole index fits; folded above
+    the sections at 390 px and when the window is made narrower (open again when wider); no
+    layout width scrolls sideways;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
     time follow the pointer and the keyboard (← → Home End, Escape hides it), and the plot
     is drawn again in the other theme's colours;
   * an action whose answer comes after the table was replaced (its 2-second refresh: the
-    row and the button that asked are gone) still says what it did.
+    row and the button that asked are gone) still says what it did;
+  * (3.11.0) a CAN bus's row on /can and a peer's row in the dashboard's LAN cluster panel
+    (a second node, a manual peer): their More menus by the keyboard as a mapping row's
+    (Enter on the first item, ↓ ↑ Home End round, Escape gives the focus back to More);
+    while one is open its table's own refresh (2 s, 5 s) is held back, and once it is
+    closed the table is refreshed; a CAN bus's Restart chosen from it acts (can.js) and the
+    refreshed table gives the focus to the row's More; its Edit, a link, goes to the bus's
+    form with Space too; a peer's Edit opens the peer's form, whose Cancel gives the focus
+    back to the row's More;
+  * (3.11.0, #277) the serial + CAN timeline's list of cards, drawn again whenever its
+    counts change: a press on a card's button across a redraw acts when released (the card
+    is kept while the pointer is pressed, or while Space is held on the button: Space
+    clicks on its release), and the focus on a card's button stays on it (the same id)
+    once the card is drawn again, so Enter acts;
+  * (3.11.0) the rows of what was deleted live (a mapping, a CAN bus, a peer's mapping) keep
+    their two buttons on one line from 1100 px, in English and Turkish, the page not
+    scrolling sideways (test_ui_layout.py's ROW_LINES_JS and CHECK_JS).
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`. Skipped
 when Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1 (the CI 'ui' job).
@@ -38,15 +72,19 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._can_db import DBC
-from tests._server import Server, free_port
+from tests._server import Server, free_port, free_udp_port
+from tests.web.test_ui_layout import CHECK_JS, ROW_LINES_JS
 
 from ser2netweb import envvars
-from ser2netweb.web.auth import hash_password
+from ser2netweb.web.auth import hash_password, hash_token
 
 REQUIRED = envvars.get("SER2NETWEB_UI_TESTS") == "1"
 PASSWORD = "controls-pass-1"
 ALPHA, BETA, GAMMA = "uictlalpha01", "uictlbeta001", "uictlgamma01"
 BUS, PEER = "uictlcanbus1", "uictlcanbus2"
+REMOTE = "uictlremote1"   # the mapping of the second node (a LAN cluster peer)
+KEY = "ui-controls-cluster-key"
+TOKEN = "ui-controls-peer-admin-token-0123456789"   # the peer's REST API, as an admin
 
 
 def skip(why):
@@ -56,16 +94,19 @@ def skip(why):
           "(pip install playwright && python -m playwright install chromium)")
 
 
-def config(beta_port: str) -> dict:
+def config(beta_port: str, peer_port: int) -> dict:
     """alpha: enabled, its device missing (a problem), with two settings of "Clients and
     access" changed; beta: on a socat PTY when there is socat (running, a client, a 10 s
-    no-data alarm), else disabled; gamma: disabled; two CAN buses on the simulated adapter."""
+    no-data alarm), else disabled; gamma: disabled; two CAN buses on the simulated adapter;
+    the LAN cluster with the node on 127.0.0.1:`peer_port` as a manual peer."""
     def net(**more):
         return dict({"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
                      "port": free_port()}, **more)
     return {
         "users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
-                   "role": "admin", "pwd_version": 1}],
+                   "role": "admin", "pwd_version": 1},
+                  {"username": "viewer", "password_hash": hash_password(PASSWORD),
+                   "role": "viewer", "pwd_version": 1}],
         "mappings": [
             {"id": ALPHA, "name": "alpha", "enabled": True,
              "serial": {"port": "/dev/ser2net-ui-controls-missing"},
@@ -81,7 +122,23 @@ def config(beta_port: str) -> dict:
                                                           "channel": "ui-controls"},
                        "bus": {"bitrate": 125000, "listen_only": False},
                        "tx": {"enabled": True}} for bid, name in ((BUS, "bench"), (PEER, "peer"))],
+        "cluster": {"enabled": True, "key": KEY, "discovery_port": free_udp_port(),
+                    "peers": [f"127.0.0.1:{peer_port}"]},
     }
+
+
+def peer_config() -> dict:
+    """The second node: a LAN cluster peer with one enabled mapping (its device missing)."""
+    return {"users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
+                       "role": "admin", "pwd_version": 1}],
+            "api_tokens": [{"id": "00000000000000e3", "name": "admin", "sha256": hash_token(TOKEN),
+                            "role": "admin", "created": time.time(), "expires": 0}],
+            "cluster": {"enabled": True, "key": KEY, "discovery_port": free_udp_port(),
+                        "advertise_ip": "127.0.0.1"},
+            "mappings": [{"id": REMOTE, "name": "remote", "enabled": True,
+                          "serial": {"port": "/dev/ser2net-ui-controls-remote"},
+                          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
+                                      "port": free_port()}}]}
 
 
 def until(page, js, ms=15000, arg=None):
@@ -90,6 +147,25 @@ def until(page, js, ms=15000, arg=None):
         return True
     except Exception:
         return False
+
+
+def present(page, sel, ms=10000):
+    """`sel` is on the page (waited for up to `ms`): False instead of Playwright's 30 s
+    timeout and traceback, so that a check says what is missing and the next ones run."""
+    try:
+        page.wait_for_selector(sel, state="attached", timeout=ms)
+        return True
+    except Exception:
+        return False
+
+
+def wired(page, eid, ms=5000):
+    """htmx has wired the control `eid`: a refresh's swapped-in rows are wired when htmx
+    settles the swap, a timer after it (20 ms, later on a loaded machine), and a click on
+    one of their buttons before then does nothing. A person can't choose a menu item that
+    soon after a refresh (and an open menu holds the refresh back); a test's keys can."""
+    return until(page, "id => { const e = document.getElementById(id);"
+                       " return !!e && !e.closest('.htmx-added, .htmx-settling'); }", ms, eid)
 
 
 def active(page):
@@ -133,6 +209,8 @@ def check_menu(page, bad):
     page.focus(toggle)
     page.keyboard.press("Enter")
     page.keyboard.press("ArrowDown")       # Edit
+    if not wired(page, f"m-{ALPHA}-edit"):
+        bad.append("menu: Edit is not wired by htmx 5 s after the table's refresh")
     page.keyboard.press("Enter")
     page.wait_for_selector("#form-panel form[data-sections]")
     if page.is_visible(menu):
@@ -232,6 +310,140 @@ def check_form(page, bad):
     page.click("#form-panel #form-cancel")
 
 
+def check_can_form(page, base, bad):
+    def badge_is(sec, text):
+        return until(page, "([s, t]) => { const b = document.querySelector('#' + s + ' > summary [data-changed]');"
+                           " return b && !b.hidden && b.textContent === t; }", 3000, [sec, text])
+    page.goto(f"{base}/can/new")
+    page.wait_for_selector("#can-form[data-sections] [data-form-index] a")
+    page.wait_for_timeout(300)
+    found = page.evaluate("() => [...document.querySelectorAll('#can-form [data-changed]')]"
+                          ".filter(b => !b.hidden).map(b => b.textContent)")
+    if found:
+        bad.append(f"CAN form: a new bus's sections say {found}")
+    page.goto(f"{base}/can/{BUS}/edit")
+    page.wait_for_selector("#can-form [data-form-index] a")
+    # its transmission is on: one setting of Transmission differs from a new bus's
+    if not badge_is("cf-tx", "1 changed"):
+        bad.append(f"CAN form: Transmission says {badge(page, 'cf-tx')!r}, not '1 changed'")
+    if page.text_content("[data-form-index] a[href='#cf-tx'] [data-changed]") != "1":
+        bad.append("CAN form: the index does not count Transmission's change")
+    if page.is_visible("#cf-lend > summary") or page.is_visible("[data-form-index] a[href='#cf-lend']"):
+        bad.append("CAN form: Lending is shown for a simulated bus")
+    # an index link opens its section, marks itself and moves the focus to the section
+    page.click("[data-form-index] a[href='#cf-mqtt']")
+    if not page.evaluate("() => document.getElementById('cf-mqtt').open"):
+        bad.append("CAN form: the index link does not open MQTT")
+    if page.get_attribute("[data-form-index] a[href='#cf-mqtt']", "aria-current") != "true":
+        bad.append("CAN form: the followed index link is not marked current")
+    if not page.evaluate("() => document.activeElement === document.querySelector('#cf-mqtt > summary')"):
+        bad.append(f"CAN form: the focus is on {active(page)!r}, not MQTT's head")
+    # two settings of a folded section changed; a rule added to a list counts once
+    page.check("#can-form input[name='mqtt.enabled']")
+    page.fill("#can-form input[name='mqtt.host']", "broker.example")
+    if not badge_is("cf-mqtt", "2 changed"):
+        bad.append(f"CAN form: MQTT says {badge(page, 'cf-mqtt')!r} after two changes")
+    if page.text_content("[data-form-index] a[href='#cf-mqtt'] [data-changed]") != "2":
+        bad.append("CAN form: the index does not follow MQTT's changes")
+    page.click("#cf-alerts > summary")
+    page.click("#cf-alerts [data-row-add]")
+    if not badge_is("cf-alerts", "1 changed"):
+        bad.append(f"CAN form: an added alert rule counts {badge(page, 'cf-alerts')!r}")
+    # a required field left empty in a closed section: the browser opens it, nothing is sent
+    sent = []
+
+    def asked(r):
+        if r.method in ("POST", "PATCH") and "/api/can/buses" in r.url:
+            sent.append(r.url)
+    page.on("request", asked)
+    page.evaluate("() => { const f = document.querySelector(\"#can-form input[name='tx.max_age_ms']\");"
+                  " f.value = ''; f.closest('details.sub-fold').open = false;"
+                  " document.getElementById('cf-tx').open = false; }")
+    page.click("#can-form-save")
+    if not until(page, "() => document.getElementById('cf-tx').open && document.querySelector("
+                       "\"#can-form input[name='tx.max_age_ms']\").closest('details').open", 3000):
+        bad.append("CAN form: a required field left empty in a folded section does not open it")
+    page.wait_for_timeout(300)
+    page.remove_listener("request", asked)
+    if sent:
+        bad.append(f"CAN form: sent with a field left empty: {sent}")
+    # the bar: in view at the bottom of the window from 721 px on; Delete last, apart
+    for width, want in ((1280, "sticky"), (721, "sticky"), (720, "static"), (390, "static")):
+        page.set_viewport_size({"width": width, "height": 800})
+        pos = page.evaluate("() => getComputedStyle(document.querySelector('#can-form .form-bar')).position")
+        if pos != want:
+            bad.append(f"CAN form: the action bar is {pos} at {width} px, not {want}")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    gap = page.evaluate("() => { const bar = document.querySelector('#can-form .form-bar');"
+                        " const del = bar.lastElementChild, before = del.previousElementSibling;"
+                        " return del.id === 'can-form-delete' ? del.getBoundingClientRect().left"
+                        " - before.getBoundingClientRect().right : -1; }")
+    if gap < 40:
+        bad.append(f"CAN form: Delete is not last and apart in the bar (gap {gap})")
+    # (can.js asks before the changed form is left: Playwright says yes to a beforeunload
+    # dialog nobody listens to)
+    page.goto(f"{base}/can/{BUS}")
+
+
+def check_can_form_tab(page, base, bad):
+    page.goto(f"{base}/can/{BUS}/edit")
+    page.wait_for_selector("#can-form [data-form-index] a", state="attached")
+    for width in (1280, 721):
+        page.set_viewport_size({"width": width, "height": 800})
+        # (the field before it focused, Notes in the window but where the bar is: a caret
+        # the browser sees needs no scrolling, unless the page says what the bar covers)
+        page.evaluate("() => { document.querySelectorAll('#can-form details.fsec')"
+                      ".forEach(d => { d.open = d.id === 'cf-record'; });"
+                      " const n = document.querySelector('#can-form textarea[name=notes]');"
+                      " window.scrollBy(0, n.getBoundingClientRect().bottom - (window.innerHeight - 4));"
+                      " document.querySelector(\"#can-form input[name='record.ring_frames']\")"
+                      ".focus({preventScroll: true}); }")
+        page.keyboard.press("Tab")
+        page.wait_for_timeout(200)
+        got = page.evaluate("() => { const a = document.activeElement;"
+                            " const r = a.getBoundingClientRect();"
+                            " const b = document.querySelector('#can-form .form-bar').getBoundingClientRect();"
+                            " return [a.name || a.id, Math.round(r.top), Math.round(r.bottom), Math.round(b.top)]; }")
+        if got[0] != "notes" or got[2] > got[3] + 1:
+            bad.append(f"CAN form @{width}: Tab to {got[0]!r} leaves it at {got[1]}-{got[2]} px, "
+                       f"the bar from {got[3]} px")
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
+TITLE_OVER_BADGE_JS = """() => [...document.querySelectorAll('#can-form .fsec-head')].filter(h => h.offsetParent)
+  .map(h => {
+    const b = h.querySelector('[data-changed]');
+    if (!b || b.hidden) return null;
+    const range = document.createRange();
+    range.selectNodeContents(h.querySelector('.fsec-title'));
+    const t = range.getBoundingClientRect(), r = b.getBoundingClientRect();
+    return t.right > r.left + 1 && t.left < r.right - 1 && t.bottom > r.top + 1 && t.top < r.bottom - 1
+      ? h.parentElement.id + ' ' + Math.round(t.right) + ' > ' + Math.round(r.left) : null;
+  }).filter(x => x)"""
+
+
+def check_can_form_phone(page, base, bad):
+    page.set_viewport_size({"width": 390, "height": 800})
+    for lang in ("en", "tr"):
+        page.goto(f"{base}/lang/{lang}?next=/can/new")
+        page.wait_for_selector("#can-form [data-form-index] a", state="attached")
+        # (Lending, the longest title, with a badge: a SocketCAN adapter that may be lent)
+        page.select_option("#can-form select[name='adapter.backend']", "socketcan")
+        page.click("#cf-lend > summary")
+        page.check("#can-form input[name='lend.enabled']")
+        if not until(page, "() => { const b = document.querySelector('#cf-lend > summary [data-changed]');"
+                           " return b && !b.hidden; }", 3000):
+            bad.append(f"CAN form @390 {lang}: Lending's badge is not shown")
+        over = page.evaluate(TITLE_OVER_BADGE_JS)
+        if over:
+            bad.append(f"CAN form @390 {lang}: a section's title runs over its badge: {over}")
+        wide = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        if wide > 1:
+            bad.append(f"CAN form @390 {lang}: the page scrolls {wide} px sideways")
+    page.goto(f"{base}/lang/en?next=/can")
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def check_notifications(page, base, bad):
     page.goto(f"{base}/settings#notifications")
     page.wait_for_selector("#notifications [data-ev-group]")
@@ -250,6 +462,233 @@ def check_notifications(page, base, bad):
     page.uncheck(f"{group} [data-ev-all]")
     if any(page.eval_on_selector_all(boxes, "bs => bs.map(b => b.checked)")):
         bad.append("notifications: All unticked leaves events ticked")
+
+
+# Settings' sections, the index's links (and those marked) and where things are
+SETTINGS_JS = r"""() => {
+  const nav = document.querySelector('[data-settings-index]');
+  const box = el => { const r = el.getBoundingClientRect(); return {top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width}; };
+  const at = a => a.getAttribute('href').slice(1);
+  const act = document.activeElement, cur = nav.querySelector('a[aria-current]');
+  return {sections: [...document.querySelectorAll('section.panel[id]')].map(s => s.id),
+          links: [...nav.querySelectorAll('a')].map(at),
+          current: [...nav.querySelectorAll('a[aria-current]')].map(at),
+          currentBox: cur && box(cur), open: nav.querySelector('details').open,
+          summaryShown: nav.querySelector('summary').checkVisibility(),
+          linksShown: [...nav.querySelectorAll('a')].some(a => a.checkVisibility()),
+          nav: box(nav), first: box(document.querySelector('section.panel')),
+          account: box(document.getElementById('account')),
+          focus: act && act.tagName + '#' + ((act.closest('section') || {}).id || ''),
+          tabindex: act && act.getAttribute('tabindex'), hash: location.hash,
+          scrollWidth: document.documentElement.scrollWidth, width: window.innerWidth,
+          main: (m => m.clientWidth - parseFloat(getComputedStyle(m).paddingLeft)
+                      - parseFloat(getComputedStyle(m).paddingRight))(document.querySelector('main')),
+          position: getComputedStyle(nav).position};
+}"""
+
+
+def check_settings_index(browser, page, base, bad):
+    def state():
+        return page.evaluate(SETTINGS_JS)
+
+    def marked(sid):
+        return until(page, "id => { const a = document.querySelectorAll('[data-settings-index] "
+                           "a[aria-current]'); return a.length === 1 && a[0].hash === '#' + id; }",
+                     5000, sid)
+
+    def expected():   # the section being read, by the rule of app.js 13 (no link followed)
+        return page.evaluate("""() => {
+          const s = [...document.querySelectorAll('section.panel[id]')], h = innerHeight;
+          if (scrollY > 0 && h + scrollY >= document.documentElement.scrollHeight - 2) return s[s.length - 1].id;
+          let pick = s[0];
+          for (const x of s) { if (x.getBoundingClientRect().top <= h * 0.35 + 1) pick = x; else break; }
+          return pick.id; }""")
+
+    def settle():   # (a few frames: the observers' answers and the marks they set are in)
+        page.evaluate("() => new Promise(done => { let n = 0; const f = () => ++n < 4 ? "
+                      "requestAnimationFrame(f) : setTimeout(done, 250); requestAnimationFrame(f); })")
+
+    def follow(sid, how):
+        settle()
+        st = state()
+        top = page.evaluate("id => document.getElementById(id).getBoundingClientRect().top", sid)
+        if st["focus"] != f"H2#{sid}" or st["tabindex"] != "-1" or not 0 <= top <= 40:
+            bad.append(f"settings index: {how} #{sid}: focus {st['focus']} (tabindex "
+                       f"{st['tabindex']}), the section at {top:.0f} px")
+        if st["hash"] != f"#{sid}" or st["current"] != [sid]:
+            bad.append(f"settings index: {how} #{sid}: address {st['hash']}, marked {st['current']}")
+
+    nav = "[data-settings-index]"
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"{base}/settings")
+    if not until(page, "() => document.querySelector('[data-settings-index] details').open", 10000):
+        bad.append("settings index: not open beside the sections at 1280 px")
+        return
+    st = state()
+    if st["links"] != st["sections"] or len(st["sections"]) != 22:
+        bad.append(f"settings index: links {st['links']} for the sections {st['sections']}")
+    if not marked("account"):
+        bad.append(f"settings index: at the top, {state()['current']} marked, not account")
+    if st["position"] != "sticky" or st["nav"]["right"] > st["first"]["left"] or st["first"]["width"] != 520:
+        bad.append(f"settings index at 1280 px: {st['position']}, index {st['nav']}, panel {st['first']}")
+    page.evaluate("() => window.scrollTo(0, 3000)")
+    if abs(state()["nav"]["top"] - 16) > 1:
+        bad.append(f"settings index: not in view while the page scrolls (top {state()['nav']['top']})")
+    page.click(f"{nav} a[href='#notifications']")
+    follow("notifications", "a click on")
+    page.focus(f"{nav} a[href='#users']")
+    page.keyboard.press("Enter")
+    follow("users", "Enter on")
+    # the page moved without the wheel or keys (a scrollbar dragged, a middle-click scroll),
+    # or the focus gone into another section: the mark follows again
+    page.evaluate("() => window.scrollBy(0, Math.round(innerHeight * 0.6))")
+    settle()
+    if state()["current"] != [expected()]:
+        bad.append(f"settings index: 60 % down from #users, {state()['current']} marked, not {expected()}")
+    page.click(f"{nav} a[href='#notifications']")
+    follow("notifications", "a click on")
+    page.evaluate("() => window.scrollBy(0, -Math.round(innerHeight * 0.6))")
+    settle()
+    if state()["current"] != ["cluster-settings"]:
+        bad.append(f"settings index: 60 % up from #notifications, {state()['current']} marked")
+    page.click(f"{nav} a[href='#users']")
+    follow("users", "a click on")
+    page.focus("#ldap input[name]:not([type=hidden])")
+    settle()
+    if state()["current"] != [expected()] or state()["focus"] != "INPUT#ldap":
+        bad.append(f"settings index: the focus in #ldap ({state()['focus']}), {state()['current']} "
+                   f"marked, not {expected()}")
+    # a short section (the next one's top near the line), one near the end: it stays marked
+    for sid in ("audit-log", "change-history"):
+        page.click(f"{nav} a[href='#{sid}']")
+        follow(sid, "a click on")
+    # ... also when the address names it as the page loads (a link, a reload), until the
+    # user scrolls - also once Bootloader profiles, above #change-history, is filled in after
+    # that (its answers held back here until then): the page grows above the section, which
+    # the browser keeps in its place in the window
+    held, holding = [], [False]
+
+    def hold(route):
+        if holding[0]:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/bootenv**", hold)
+    for sid, how in (("change-history", "address"), ("audit-log", "address"), ("change-history", "reload")):
+        holding[0] = True
+        if how == "reload":
+            page.click(f"{nav} a[href='#{sid}']")
+            page.reload()
+        else:
+            page.goto("about:blank")
+            page.goto(f"{base}/settings#{sid}")
+        page.wait_for_selector("section.panel")
+        settle()
+        holding[0] = False
+        while held:
+            held.pop(0).continue_()
+        if not until(page, "() => !document.getElementById('bootloader-profiles').textContent.includes('Loading')",
+                     15000):
+            bad.append("settings index: Bootloader profiles was not filled in")
+        settle()
+        if state()["current"] != [sid]:
+            bad.append(f"settings index: /settings#{sid} ({how}) marks {state()['current']}")
+    page.unroute("**/api/bootenv**", hold)
+    page.mouse.move(700, 450)   # (over the sections)
+    for _ in range(4):
+        page.mouse.wheel(0, 300)
+    if not until(page, "() => !document.querySelector(\"[data-settings-index] a[href='#audit-log']\")"
+                       ".hasAttribute('aria-current')", 5000):
+        bad.append(f"settings index: scrolled away from #audit-log, {state()['current']} marked")
+    # the window made narrower and wider again: the fold closes, then opens beside them again
+    page.set_viewport_size({"width": 1000, "height": 900})
+    settle()
+    st = state()
+    if st["open"] or not st["summaryShown"]:
+        bad.append(f"settings index: made 1000 px wide, open {st['open']}, summary shown {st['summaryShown']}")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    settle()
+    st = state()
+    if not st["open"] or st["summaryShown"] or st["position"] != "sticky":
+        bad.append(f"settings index: made 1280 px wide again, open {st['open']}, summary shown "
+                   f"{st['summaryShown']}, {st['position']}")
+    page.evaluate("() => document.getElementById('tls').scrollIntoView()")
+    if not marked("tls"):
+        bad.append(f"settings index: scrolled to #tls, {state()['current']} marked")
+    page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+    if not marked("backups"):
+        bad.append(f"settings index: at the end of the page, {state()['current']} marked")
+    st = state()   # (the index is taller than the window here: its marked link in view)
+    if st["currentBox"] and not st["nav"]["top"] - 1 <= st["currentBox"]["top"] <= \
+            st["currentBox"]["bottom"] <= st["nav"]["bottom"] + 1:
+        bad.append(f"settings index: the marked link {st['currentBox']} is out of its view {st['nav']}")
+    # ... and the whole index fits above the sections' end: its first and last links reachable
+    ends = page.evaluate("""() => { const nav = document.querySelector('[data-settings-index]');
+      const a = [...nav.querySelectorAll('a')], box = el => el.getBoundingClientRect(), out = {};
+      nav.scrollTop = 0; out.first = Math.round(box(a[0]).top); out.navTop = Math.round(box(nav).top);
+      nav.scrollTop = nav.scrollHeight; out.last = Math.round(box(a[a.length - 1]).bottom);
+      out.navBottom = Math.round(box(nav).bottom); out.window = innerHeight; return out; }""")
+    if ends["navTop"] < 0 or ends["first"] < max(0, ends["navTop"] - 1) or \
+            ends["last"] > min(ends["window"], ends["navBottom"] + 1):
+        bad.append(f"settings index at the end of the page: cut off {ends}")
+    # a short window, the page at the top (the index below the top bar): its last link can
+    # be brought into the window by scrolling the index; at its end the wheel scrolls the page
+    page.set_viewport_size({"width": 1280, "height": 780})
+    page.goto(f"{base}/settings")
+    page.wait_for_selector("section.panel")
+    settle()
+    end = page.evaluate("""() => { const nav = document.querySelector('[data-settings-index]');
+      nav.scrollTop = nav.scrollHeight; const a = [...nav.querySelectorAll('a')].pop();
+      const r = a.getBoundingClientRect(), b = nav.getBoundingClientRect();
+      return {y: window.scrollY, link: [Math.round(r.top), Math.round(r.bottom)],
+              nav: [Math.round(b.top), Math.round(b.bottom)], window: window.innerHeight}; }""")
+    if end["y"] != 0 or end["link"][1] > end["window"] or not \
+            end["nav"][0] - 1 <= end["link"][0] <= end["link"][1] <= end["nav"][1] + 1:
+        bad.append(f"settings index at 1280x780, page at the top: its last link can't be reached {end}")
+    box = page.locator(nav).bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.wheel(0, 300)
+    if not until(page, "() => window.scrollY > 0", 5000):
+        bad.append("settings index: the wheel over it, at its end, does not scroll the page")
+    # a narrow window: folded above the sections; opened, a link leads to its section
+    page.set_viewport_size({"width": 390, "height": 900})
+    page.goto(f"{base}/settings")
+    page.wait_for_selector("section.panel")
+    st = state()
+    if st["open"] or st["linksShown"] or st["position"] == "sticky" or st["nav"]["bottom"] > st["account"]["top"]:
+        bad.append(f"settings index at 390 px: open {st['open']}, {st['position']}, {st['nav']} "
+                   f"vs the first section {st['account']}")
+    page.click(f"{nav} summary")
+    page.click(f"{nav} a[href='#import']")
+    follow("import", "a click (390 px) on")
+    # no width scrolls sideways; open beside the sections from 1100 px on, folded below
+    for w in (1440, 1280, 1100, 1024, 960, 768, 390):
+        page.set_viewport_size({"width": w, "height": 900})
+        page.goto(f"{base}/settings")
+        page.wait_for_selector("section.panel")
+        st = state()
+        wide = w >= 1100
+        if st["scrollWidth"] > w + 1 or st["nav"]["right"] > w or st["open"] != wide or \
+                (wide and st["nav"]["right"] > st["first"]["left"]) or \
+                st["first"]["width"] != min(520, st["main"]):
+            bad.append(f"settings index at {w} px: page {st['scrollWidth']} px wide, open {st['open']}, "
+                       f"index {st['nav']}, first section {st['first']}")
+    # a viewer: the four sections a viewer has, each with its link
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    other = ctx.new_page()
+    other.goto(f"{base}/lang/en?next=/login")
+    other.fill("input[name=username]", "viewer")
+    other.fill("input[name=password]", PASSWORD)
+    other.click("form[action$='/login'] button[type=submit]")
+    other.wait_for_url(f"{base}/")
+    other.goto(f"{base}/settings")
+    other.wait_for_selector("section.panel")
+    st = other.evaluate(SETTINGS_JS)
+    if st["links"] != st["sections"] or st["sections"] != ["account", "access-tokens", "admin-interface",
+                                                           "change-history"]:
+        bad.append(f"settings index (viewer): links {st['links']} for the sections {st['sections']}")
+    ctx.close()
+    page.set_viewport_size({"width": 1280, "height": 900})
 
 
 def check_plot(page, base, bad):
@@ -350,6 +789,330 @@ def check_late_answer(page, base, bad):
     page.unroute("**/api/mappings/*/duplicate")
 
 
+def menu_keys(page, bad, where, rid, items):
+    """A row's More menu by the keyboard: Enter opens it on its first item, ↓ ↑ Home End move
+    round its items (ids {rid}-{item}), Escape closes it and gives the focus back to More."""
+    toggle, menu = f"#{rid}-more", f"#{rid}-menu"
+    page.focus(toggle)
+    page.keyboard.press("Enter")
+    if not page.is_visible(menu) or active(page) != f"{rid}-{items[0]}" \
+            or page.get_attribute(toggle, "aria-expanded") != "true":
+        bad.append(f"{where} menu: Enter does not open it on its first item ({active(page)})")
+    steps = [("ArrowDown", items[1 % len(items)]), ("End", items[-1]), ("ArrowDown", items[0]),
+             ("ArrowUp", items[-1]), ("Home", items[0])]
+    for key, want in steps:
+        page.keyboard.press(key)
+        if active(page) != f"{rid}-{want}":
+            bad.append(f"{where} menu: {key} goes to {active(page)}, not {want}")
+    page.keyboard.press("Escape")
+    if page.is_visible(menu) or active(page) != f"{rid}-more" \
+            or page.get_attribute(toggle, "aria-expanded") != "false":
+        bad.append(f"{where} menu: Escape does not close it and give the focus back ({active(page)})")
+
+
+def menu_holds(page, bad, where, rid, table, change, changed, seconds):
+    """While a row's menu is open its table's own refresh is held back (the same row, the
+    menu still open, although the table changed: `change()`, then a refresh answered); once
+    it is closed, the next refresh shows the change (`changed`, a JS test)."""
+    answers = []
+
+    def seen(r):
+        if r.url.split("?")[0].endswith(table) and r.status == 200:
+            answers.append(r.url)
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")
+    page.evaluate("id => { window.__toggle = document.getElementById(id); }", f"{rid}-more")
+    page.on("response", seen)
+    change()
+    page.wait_for_timeout(seconds * 1000)
+    page.remove_listener("response", seen)
+    if not answers:
+        bad.append(f"{where} menu: no refresh of {table} answered while it was open")
+    if not page.is_visible(f"#{rid}-menu") or not page.evaluate(
+            "id => window.__toggle === document.getElementById(id)", f"{rid}-more"):
+        bad.append(f"{where} menu: its table was refreshed while it was open")
+    page.keyboard.press("Escape")
+    if not until(page, changed, (seconds + 4) * 1000):
+        bad.append(f"{where} menu: closed, its table is not refreshed")
+
+
+def check_can_menu(page, base, bad):
+    page.goto(f"{base}/can")
+    rid, other = f"cb-{BUS}", f"cb-{PEER}"
+    for sel in (f"#{rid}-more", f"#{rid}-edit", f"#{other}-run"):
+        if not present(page, sel):
+            bad.append(f"CAN row menu: no {sel} on /can")
+            return
+    menu_keys(page, bad, "CAN row", rid, ["restart", "edit", "delete"])
+    if page.get_attribute(f"#{rid}-edit", "href") != f"/can/{BUS}/edit":
+        bad.append(f"CAN row menu: Edit is no link to the form ({page.get_attribute(f'#{rid}-edit', 'href')})")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+
+    def stop_other():
+        r = page.request.post(f"{base}/api/can/buses/{PEER}/stop", headers={"X-CSRF-Token": token})
+        if r.status != 200:
+            bad.append(f"CAN row menu: stopping {PEER} answered {r.status}")
+    menu_holds(page, bad, "CAN row", rid, "/api/can/table", stop_other,
+               f"() => (document.getElementById('{other}-run') || {{}}).textContent === 'Start'", 3)
+    # Restart chosen from the menu: can.js acts (asks first only with clients), says so; the
+    # menu closes and More has the focus, also once the table is refreshed (htmx gives it to
+    # the new row's More, the same id)
+    asked = []
+
+    def answer(d):
+        asked.append(d.message)
+        d.accept()
+    page.on("dialog", answer)
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")        # on Restart
+    page.keyboard.press("Enter")
+    if not until(page, "() => document.getElementById('ui-status').textContent.includes('restarted')", 10000):
+        bad.append(f"CAN row menu: Restart says nothing ({asked})")
+    if page.is_visible(f"#{rid}-menu") or active(page) != f"{rid}-more":
+        bad.append(f"CAN row menu: after Restart the menu is open or More has no focus ({active(page)})")
+    page.remove_listener("dialog", answer)
+    page.evaluate("id => { window.__toggle = document.getElementById(id); }", f"{rid}-more")
+    page.request.post(f"{base}/api/can/buses/{PEER}/start", headers={"X-CSRF-Token": token})
+    if not until(page, f"() => (document.getElementById('{other}-run') || {{}}).textContent === 'Stop'", 8000):
+        bad.append("CAN row menu: the table did not show the other bus started")
+    if not until(page, "id => window.__toggle !== document.getElementById(id) && document.activeElement"
+                       " && document.activeElement.id === id", 3000, f"{rid}-more"):
+        bad.append(f"CAN row menu: the refreshed table's More has no focus ({active(page)})")
+    # Edit, a link: Space goes there as Enter does
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")
+    page.keyboard.press("ArrowDown")    # Edit
+    if active(page) != f"{rid}-edit":
+        bad.append(f"CAN row menu: ↓ from Restart goes to {active(page)}, not Edit")
+        return
+    page.keyboard.press(" ")
+    try:
+        page.wait_for_url(f"**/can/{BUS}/edit", timeout=10000)
+    except Exception:
+        bad.append(f"CAN row menu: Space on Edit does not go to the form ({page.url})")
+
+
+def check_cluster_menu(page, base, bad):
+    page.goto(f"{base}/")
+    more = f"#cluster [id$='-{REMOTE}-more']"
+    try:
+        page.wait_for_selector(more, timeout=30000)
+    except Exception:
+        bad.append("cluster row: the peer's mapping has no More menu "
+                   f"({page.text_content('#cluster')[:300]!r})")
+        return
+    rid = page.get_attribute(more, "id")[:-len("-more")]
+    if not page.evaluate("id => { const h = document.getElementById(id);"
+                         " return !!(h && h.getAttribute('href') && h.closest('.row-actions')); }",
+                         f"{rid}-history"):
+        bad.append("cluster row: History is not with the row's buttons")
+    menu_keys(page, bad, "cluster row", rid, ["restart", "edit"])
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    own = f"[id$='-{ALPHA}-name']"   # this node's alpha, in the cluster table too
+
+    def stop_alpha():
+        r = page.request.post(f"{base}/api/mappings/{ALPHA}/stop", headers={"X-CSRF-Token": token})
+        if r.status != 200:
+            bad.append(f"cluster row menu: stopping alpha answered {r.status}")
+    menu_holds(page, bad, "cluster row", rid, "/api/cluster/status", stop_alpha,
+               f"() => {{ const n = document.querySelector(\"#cluster {own}\");"
+               " return n && n.closest('tr').querySelector('.state-stopped'); }", 6)
+    # Edit chosen from it: the peer's form; its Cancel gives the focus back to More.
+    # (The panel refreshes every 5 s: the menu is opened again if a refresh replaced the
+    # button between the focus and the key, and Edit is chosen once it has the focus.)
+    for _ in range(3):
+        page.focus(f"#{rid}-more")
+        page.keyboard.press("Enter")
+        if page.get_attribute(f"#{rid}-more", "aria-expanded") == "true":
+            break
+    page.keyboard.press("ArrowDown")    # Edit
+    if active(page) != f"{rid}-edit":
+        bad.append(f"cluster row menu: ↓ goes to {active(page)}, not Edit")
+    # (the refresh that showed alpha stopped may have swapped this row in just now: Edit is
+    # chosen once htmx has wired it; the open menu holds the next refresh back)
+    if not wired(page, f"{rid}-edit"):
+        bad.append("cluster row menu: Edit is not wired by htmx 5 s after the panel's refresh")
+    asked = []
+
+    def seen(r):
+        if "/api/cluster/peer-form" in r.url:
+            asked.append(r.url)
+    page.on("request", seen)
+    page.keyboard.press("Enter")
+    try:
+        page.wait_for_selector("#form-panel form #form-cancel", timeout=15000)
+    except Exception:
+        bad.append(f"cluster row menu: Edit does not open the peer's form (peer-form asked "
+                   f"{len(asked)}x; the panel: {page.text_content('#form-panel')[:200]!r})")
+        return
+    finally:
+        page.remove_listener("request", seen)
+    if page.is_visible(f"#{rid}-menu"):
+        bad.append("cluster row menu: still open after Edit was chosen")
+    page.click("#form-panel #form-cancel")
+    if not until(page, "id => document.activeElement && document.activeElement.id === id",
+                 5000, f"{rid}-more"):
+        bad.append(f"cluster row menu: Cancel gives the focus to {active(page)}, not to the row's More")
+    page.request.post(f"{base}/api/mappings/{ALPHA}/start", headers={"X-CSRF-Token": token})
+
+
+def check_card_list(page, base, bad):
+    """(#277) The serial + CAN timeline's list of cards (can-record.js; a running one is
+    drawn again whenever its counts change, every 3 s): a card is kept while a pointer is
+    pressed on its button or Space is held on it, so the button acts when released (Space
+    clicks on its release); once drawn again, the keyboard
+    focus that was on a card's button is on the new one (the same id). Its answers are given
+    changed counts by the test, so every refresh would draw the cards again."""
+    page.goto(f"{base}/can/timeline")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    ids = []
+    for label in ("first", "second"):
+        r = page.request.post(f"{base}/api/can/timelines", data=json.dumps({"label": label, "buses": [BUS]}),
+                              headers={"X-CSRF-Token": token, "Content-Type": "application/json"})
+        if r.status != 201:
+            bad.append(f"card list: starting a timeline answered {r.status} {r.text()[:200]}")
+            return
+        ids.append(r.json()["id"])
+    first, second = ids
+    bumped, answers = [0], []
+
+    def bump(route):   # (the list's answer with counts that change every time)
+        try:
+            resp = route.fetch()
+            data = resp.json()
+            bumped[0] += 1
+            for tl in data.get("timelines", []):
+                tl.setdefault("result", {})["items"] = 1000 + bumped[0]
+            route.fulfill(response=resp, json=data)
+        except Exception:   # (the page went elsewhere meanwhile: its request is gone)
+            pass
+
+    def seen(r):
+        if r.url.split("?")[0].endswith("/api/can/timelines") and r.request.method == "GET":
+            answers.append(r.url)
+
+    def refreshes(n):
+        """n refreshes of the list drawn (or held) since now: n + 1 answered, as the list
+        asks again only once the answer before is handled (one at a time)."""
+        want = len(answers) + n + 1
+        end = time.monotonic() + 4 * (n + 1) + 6
+        while len(answers) < want and time.monotonic() < end:
+            page.wait_for_timeout(50)
+        return len(answers) >= want
+
+    page.route("**/api/can/timelines", bump)
+    page.on("response", seen)
+    try:
+        page.reload()
+        if not present(page, f"#tl-{first}-show") or not present(page, f"#tl-{second}-show"):
+            bad.append("card list: the timelines' cards are not shown")
+            return
+        # a press on the first one's Show, a refresh with new counts, then the release
+        title = "id => (document.querySelector('[data-tl-title]') || {}).textContent.includes(id)"
+        if not until(page, title, 10000, second):
+            bad.append("card list: the newest timeline is not the one shown")
+        # (the button pressed is the one the pointerdown reached: the list may be drawn
+        # again between finding the button and pressing it, by the test's own new counts)
+        page.evaluate("() => { window.__btn = null; document.addEventListener('pointerdown', e => {"
+                      " window.__btn = e.target.closest('button'); }, {capture: true, once: true}); }")
+        box = None
+        for _ in range(40):
+            box = page.locator(f"#tl-{first}-show").bounding_box()
+            if box:
+                break
+            page.wait_for_timeout(50)
+        if not box:
+            bad.append("card list: the first timeline's Show has no place on the page")
+            return
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        pressed = page.evaluate("() => window.__btn && window.__btn.id")
+        drawn = refreshes(1)
+        kept = page.evaluate("() => document.contains(window.__btn)")
+        page.mouse.up()
+        if pressed != f"tl-{first}-show":
+            bad.append(f"card list: the pointer pressed {pressed!r}, not the first timeline's Show")
+        if not drawn:
+            bad.append("card list: no refresh came while the pointer was pressed")
+        if not kept:
+            bad.append("card list: the card pressed on was drawn again under the pointer")
+        if not until(page, title, 5000, first):
+            bad.append("card list: Show pressed across a refresh did not act")
+        # the focus on the button clicked, also once its card is drawn again (new counts)
+        if not refreshes(1) or page.evaluate("() => document.contains(window.__btn)"):
+            bad.append("card list: its card was not drawn again after the release")
+        if active(page) != f"tl-{first}-show":
+            bad.append(f"card list: a redraw took the focus from the button clicked ({active(page)})")
+        # Space held on a card's button across a refresh (it clicks on its release): the
+        # card is kept while it is held, and it acts (on the timeline not shown now)
+        other = second if page.evaluate(title, first) else first
+        page.focus(f"#tl-{other}-show")
+        page.evaluate("id => { window.__key = document.getElementById(id); }", f"tl-{other}-show")
+        page.keyboard.down(" ")
+        drawn = refreshes(1)
+        kept = page.evaluate("() => document.contains(window.__key)")
+        page.keyboard.up(" ")
+        if not drawn:
+            bad.append("card list: no refresh came while Space was held")
+        if not kept:
+            bad.append("card list: the card was drawn again while Space was held on its button")
+        if not until(page, title, 5000, other):
+            bad.append("card list: Space held across a refresh did not act")
+        # the keyboard: the focus stays on a card's button through a redraw, and Enter acts
+        # (on the timeline not shown now)
+        other = second if page.evaluate(title, first) else first
+        page.focus(f"#tl-{other}-show")
+        page.evaluate("id => { window.__key = document.getElementById(id); }", f"tl-{other}-show")
+        if not refreshes(1) or page.evaluate("() => document.contains(window.__key)"):
+            bad.append("card list: the focused card was not drawn again (new counts)")
+        if active(page) != f"tl-{other}-show":
+            bad.append(f"card list: a redraw took the keyboard focus from the card's button ({active(page)})")
+        page.keyboard.press("Enter")
+        if not until(page, title, 5000, other):
+            bad.append("card list: Enter on the button after a redraw did not act")
+    finally:
+        page.remove_listener("response", seen)
+        # (its route only; an answer it is changing then is let go quietly)
+        page.unroute_all(behavior="ignoreErrors")
+        for tid in ids:
+            page.request.post(f"{base}/api/can/timelines/{tid}/stop", headers={"X-CSRF-Token": token})
+
+
+def check_deleted_rows(page, base, peer_base, bad):
+    """Rows of what was deleted live: a mapping on the dashboard, a CAN bus on /can and the
+    peer's mapping in the LAN cluster panel; their Save as default and Back to default on one
+    line from 1100 px (the actions column is as narrow as its buttons there), in English and
+    Turkish, and the pages don't scroll sideways."""
+    page.goto(f"{base}/")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    for url, headers in ((f"{base}/api/mappings/{GAMMA}", {"X-CSRF-Token": token}),
+                         (f"{base}/api/can/buses/{PEER}", {"X-CSRF-Token": token}),
+                         (f"{peer_base}/api/v1/mappings/{REMOTE}", {"Authorization": f"Bearer {TOKEN}"})):
+        r = page.request.delete(url, headers=headers)
+        if r.status not in (200, 204):
+            bad.append(f"deleted rows: DELETE {url} answered {r.status}")
+            return
+    pages = (("/can", ("#can-buses tr[data-removed-bid]",)),
+             ("/", ("#mappings tr[data-removed-mid]", "#cluster tr.live-removed .btn-group")))
+    for lang in ("en", "tr"):
+        page.goto(f"{base}/lang/{lang}?next=/")
+        for w in (1440, 1280, 1100):
+            page.set_viewport_size({"width": w, "height": 900})
+            for path, sels in pages:
+                page.goto(base + path)
+                missing = [sel for sel in sels if not present(page, sel, 20000)]
+                if missing:
+                    bad.append(f"deleted rows: no {missing} on {path} ({lang})")
+                    continue
+                page.wait_for_timeout(300)
+                for name in page.evaluate(ROW_LINES_JS):
+                    bad.append(f"deleted rows: {lang} {path} @{w}: row buttons on two lines: {name}")
+                for problem in page.evaluate(CHECK_JS):
+                    bad.append(f"deleted rows: {lang} {path} @{w}: {problem}")
+    page.goto(f"{base}/lang/en?next=/")
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def main():
     try:
         from playwright.sync_api import sync_playwright
@@ -362,7 +1125,8 @@ def main():
         pair = pty_pair_sync()
     bad = []
     try:
-        with Server(config(pair[1] if pair else "")) as srv, sync_playwright() as pw:
+        with Server(peer_config()) as peer, \
+                Server(config(pair[1] if pair else "", peer.port)) as srv, sync_playwright() as pw:
             if pair:   # a connected client of beta
                 port = next(m for m in srv.saved_config()["mappings"] if m["id"] == BETA)["network"]["port"]
                 client = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -394,9 +1158,27 @@ def main():
             print("mapping form: N changed, index, sections that apply, invalid field, action bar: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
+            check_can_form(page, srv.base, bad)
+            print("CAN bus form: N changed, index, invalid field, action bar: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_can_form_tab(page, srv.base, bad)
+            print("CAN bus form: Tab to Notes at 1280 and 721 px, above the sticky bar: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_can_form_phone(page, srv.base, bad)
+            print("CAN bus form @390 (en, tr): section titles beside their badges, no sideways "
+                  "scroll: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
             check_notifications(page, srv.base, bad)
             print("Settings → Notifications: the areas' All boxes: " + ("OK" if len(bad) == n else "problems"),
                   flush=True)
+            n = len(bad)
+            check_settings_index(browser, page, srv.base, bad)
+            print("Settings' index: links, sticky, all links reachable at the top and at the end, wheel "
+                  "to the page, focus, marked section (clicks, short ones, addresses, scrolling, the page "
+                  "moved, focus elsewhere), folded on a phone and when made narrower: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
             check_plot(page, srv.base, bad)
             print("signal plot: readout by pointer and keyboard, theme: "
@@ -404,6 +1186,22 @@ def main():
             n = len(bad)
             check_late_answer(page, srv.base, bad)
             print("an action answered after the table was replaced: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_can_menu(page, srv.base, bad)
+            print("a CAN bus's row menu: keyboard, refresh held while open, Restart, Edit as a link: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_cluster_menu(page, srv.base, bad)
+            print("a peer's row menu in the LAN cluster panel: keyboard, refresh held while open, "
+                  "Edit and Cancel: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_card_list(page, srv.base, bad)
+            print("(#277) a CAN list of cards drawn again: a press across a redraw acts, the "
+                  "focus stays: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_deleted_rows(page, srv.base, peer.base, bad)
+            print("rows deleted live: their buttons on one line from 1100 px (en, tr): "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
             bad += [f"browser: {e}" for e in errors]
             browser.close()
@@ -414,8 +1212,8 @@ def main():
             pair[0].terminate()
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI controls (menu, summary, form sections, notification areas, plot readout, "
-          "late answers)")
+    print("\nPASS: UI controls (menus, summary, form sections, CAN form sections, notification "
+          "areas, settings index, plot readout, late answers, rows deleted live)")
 
 
 if __name__ == "__main__":

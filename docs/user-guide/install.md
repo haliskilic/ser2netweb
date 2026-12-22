@@ -180,8 +180,10 @@ sudo systemctl enable --now ser2netweb             # installing it doesn't start
 It installs the binary as `/usr/bin/ser2netweb`, its unit as
 `/usr/lib/systemd/system/ser2netweb.service` (`ser2netweb-standalone.service` with that path:
 the same sandbox), the account `ser2netweb` and its data directory `/var/lib/ser2netweb`
-(0700), and the licence texts, this guide and the use cases in `/usr/share/doc/ser2netweb`
-(laid out as in `docs/`: `user-guide/`, `use-cases/`, the Turkish ones in `tr/`). Installing it neither enables nor starts the service;
+(0700), and the licence texts and the documentation in English and in Turkish (this guide,
+the use cases, the topic guides) in `/usr/share/doc/ser2netweb`, laid out as in `docs/` so
+that the links between the pages work offline: `user-guide/`, `use-cases/`, `maintainers/` and the topic guides,
+the Turkish ones in `tr/` (without the screenshots). Installing it neither enables nor starts the service;
 `sudo systemctl enable --now ser2netweb` does, and the web UI then
 listens on `127.0.0.1:8080` (for the network: `sudo systemctl edit ser2netweb`, see *Run as
 a service*). It also installs `ser2netweb-helper.service`, the optional root helper that sets

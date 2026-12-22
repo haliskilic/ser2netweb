@@ -27,10 +27,10 @@ da standart ağ servisleriyle.
 
 ## Adımlar
 
-1. **Hattı ekleyin:** **CAN → + CAN hattı ekle**. *Bu bilgisayardaki adaptörler* altında
+1. **Hattı ekleyin:** **CAN → CAN hattı ekle**. *Bu bilgisayardaki adaptörler* altında
    adaptörü seçin (**USB seri numarası**, arayüzün adı ne olursa olsun aynı adaptörü bulur),
    bit hızını, **Klasik CAN** ya da **CAN FD**'yi.
-2. **Hatta — birini seçin:** **Sadece dinle** (hiç onay vermez, hiç göndermez; her hatta
+2. **Dinle ya da hatta katıl — birini seçin:** **Sadece dinle** (hiç onay vermez, hiç göndermez; her hatta
    güvenlidir) ya da **Hatta katıl** (aldığı her çerçeveyi onaylar; gönderme açıkken
    gönderebilir). Tek hedefli bir test düzeneğinde hedefin çerçevelerini yalnızca *Hatta
    katıl* onaylatır.

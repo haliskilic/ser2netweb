@@ -86,8 +86,10 @@ Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak
   kaybettirir ne de uzatır. *Trace dosya adı* ayarlı bir eşleme sürekli kaydedilir ve bu
   özellik onu asla kapatmaz. Başlatma, durdurma ve kendiliğinden bitiş denetim kaydına
   yazılır.
-- **Ayarlar:** *Parolanı değiştir*, **iki adımlı giriş**, **web arayüzü erişimi** (giriş zorunlu /
-  parolasız rol), admin TLS (yol ver, dosyaları yükle veya self-signed üret; daha önce üretilen çift `*.bak`
+- **Ayarlar** (geniş ekranda bölümlerin yanında, rolünün gördüğü bölümleri listeleyen ve
+  okuduğun bölümü işaretleyen bir dizin durur; daha dar bir pencerede bu dizin en üstte,
+  *Bu sayfada* altında katlıdır): *Parolanı değiştir*, **iki adımlı giriş**, **web arayüzü
+  erişimi** (giriş zorunlu / parolasız rol), admin TLS (yol ver, dosyaları yükle veya self-signed üret; daha önce üretilen çift `*.bak`
   olarak saklanır; yeni bağlantılar hemen kullanır, yeniden başlatma gerekmez), **REST API
   token'ları** üret/iptal et ya da ilk token'ın yalnızca rolünü değiştir (tek seferlik
   token'ın Kopyala düğmesi var), **Eşlemeleri dışa / içe aktar** (JSON; içe aktarma

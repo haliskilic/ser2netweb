@@ -44,8 +44,10 @@ New to ser2netweb? Read these in order:
 
 Then as you need them: [traffic history](traffic-history.md), [CAN buses](can.md),
 the [REST API](rest-api.md), the [LAN cluster](cluster.md), the
-[bootloader environment](bootloader.md), and complete set-ups step by step in the
-[use cases](../use-cases/index.md).
+[bootloader environment](bootloader.md), what changes when you
+[upgrade](upgrading.md), and complete set-ups step by step in the
+[use cases](../use-cases/index.md). When something doesn't work:
+[Troubleshooting](troubleshooting.md).
 
 ## Contents
 
@@ -61,6 +63,8 @@ deeper into.
     - [Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md)
     - [Console server](../use-cases/console-server.md)
     - [CAN bus over Ethernet](../use-cases/can-over-ethernet.md)
+- [Troubleshooting](troubleshooting.md): short answers to common problems — ports,
+  permissions, the web UI, sign-in, CAN adapters, updates, logs
 
 ### Install and platforms
 
@@ -100,6 +104,8 @@ deeper into.
 - [LAN cluster](cluster.md): trust between nodes, upgrading a cluster
 - [Updates](updates.md): the release check, Install, the cluster, the Linux updater
 - [Automatic and fleet updates](fleet-updates.md): automatic patch installs, update rings, many nodes
+- [Upgrading](upgrading.md): what the first start changes, the REST API, the web UI, going
+  back, a cluster with mixed versions
 - [Configuration & state files](configuration.md): the data folder, config.json, backups, logs,
   secrets; what of it is [personal data](../PRIVACY.md)
 - [License](license.md): AGPL-3.0 or commercial, the tests

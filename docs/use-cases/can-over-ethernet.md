@@ -26,10 +26,10 @@ or through standard network services.
 
 ## Steps
 
-1. **Add the bus:** **CAN → + Add CAN bus**. Pick the adapter under *Adapters on this
+1. **Add the bus:** **CAN → Add CAN bus**. Pick the adapter under *Adapters on this
    computer* (the USB serial number finds the same adapter whatever its interface is
    called), the bit rate, **Classic CAN** or **CAN FD**.
-2. **On the bus — choose one:** **Listen only** (never acknowledges, never sends; safe on
+2. **Listen or take part — choose one:** **Listen only** (never acknowledges, never sends; safe on
    any bus) or **Take part in the bus** (acknowledges every frame; may send when
    transmission is on). On a bench with one target, only *Take part* lets the target's
    frames be acknowledged.

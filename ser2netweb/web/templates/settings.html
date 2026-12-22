@@ -35,6 +35,9 @@
 {% macro package_problem(p, what) -%}
 <div class="banner warn">{% if p.missing and p.frozen %}{{ _('%(what)s is on, but <span class="mono">%(package)s</span> is missing from this executable, which should contain it; please report this. Local accounts still work.', what=what, package=p.dist) }}{% elif p.missing %}{{ _('%(what)s is on, but <span class="mono">%(package)s</span> is not installed, so it won’t work until you install it: <span class="mono">%(command)s</span>. Local accounts still work.', what=what, package=p.dist, command=p.hint) }}{% else %}{{ _('%(what)s is on, but <span class="mono">%(package)s</span> is installed and failed to import, so it won’t work until that is fixed and ser2netweb restarted. Local accounts still work. The error: <span class="mono">%(error)s</span>', what=what, package=p.dist, error=p.error) }}{% if p.override %} {{ _('%(name)s loads modules from <span class="mono">%(folder)s</span> first; check the copy there.', name=p.override_env, folder=p.override) }}{% endif %}{% endif %}</div>
 {%- endmacro %}
+{#- (3.11.0) the sections are rendered first: the index below lists those that are there,
+    so it names exactly the ones this user sees #}
+{% set page_sections %}
 
 <section class="panel panel-narrow" id="account">
   {% if is_anonymous %}
@@ -1372,4 +1375,50 @@
   {% endif %}
 </section>
 {% endif %}
+{% endset %}
+{#- the index of the sections (3.11.0; app.js 13): beside them from 1100 px on, in view while
+    the page scrolls; folded above them ("On this page") in a narrower window. A link for
+    each section that is there, in page order: the groups are runs of that order (the
+    sections stay where they are); a group none of whose sections is there is left out. #}
+{%- set index_groups = [
+  (_("Your account"), [("account", _("Signed out (open access)") if is_anonymous else _("Change your password")),
+                       ("access-tokens", _("Access tokens"))]),
+  (_("This node"), [("admin-interface", _("Admin interface")), ("access", _("Web UI access")),
+                    ("audit-log", _("Audit log")), ("retention", _("Retention")),
+                    ("traffic-history", _("Traffic history"))]),
+  (_("Users and sign-in"), [("users", _("Users")), ("ldap", "LDAP / Active Directory"),
+                            ("oidc", _("Single sign-on (OIDC)"))]),
+  (_("LAN cluster, notifications, updates"), [("cluster-settings", _("LAN cluster")),
+                                              ("notifications", _("Notifications")),
+                                              ("syslog", _("Syslog (RFC 5424)")), ("updates", _("Updates"))]),
+  (_("Web server and API"), [("tls", _("Admin TLS (HTTPS)")), ("reverse-proxy", _("Reverse proxy")),
+                             ("api-token", _("REST API token"))]),
+  (_("Mappings and configuration"), [("pools", _("Port pools")), ("import", _("Mappings export / import")),
+                                     ("bootloader-profiles", _("Bootloader profiles")),
+                                     ("change-history", _("Change history")),
+                                     ("backups", _("Configuration backups"))]),
+] %}
+<div class="settings-layout">
+<nav class="settings-index" aria-label="{{ _('On this page') }}" data-settings-index>
+  <details class="settings-toc">
+    <summary><span class="fold-caret" aria-hidden="true"></span>{{ _("On this page") }}</summary>
+    <div class="settings-toc-groups">
+    {%- for gname, items in index_groups %}
+    {%- set links %}{% for sid, title in items if ('<section class="panel panel-narrow" id="' ~ sid ~ '"') in page_sections %}
+        <li><a href="#{{ sid }}">{{ title }}</a></li>{% endfor %}{% endset %}
+    {%- if links|trim %}
+      <div class="si-group">
+        <span class="si-k" id="si-k{{ loop.index }}">{{ gname }}</span>
+        <ul aria-labelledby="si-k{{ loop.index }}">{{ links }}
+        </ul>
+      </div>
+    {%- endif %}
+    {%- endfor %}
+    </div>
+  </details>
+</nav>
+<div class="settings-body">
+{{ page_sections }}
+</div>
+</div>
 {% endblock %}

@@ -117,6 +117,12 @@ GROUPS = (
          "Ethernet üzerinden CAN",
          "Bir USB-CAN adaptörü geliştiricilerin PC'leriyle paylaşılır: tarayıcı, istemci, "
          "python-can, socketcand"),
+        ("user-guide/troubleshooting.md", "Troubleshooting",
+         "Short answers to common problems: ports, permissions, the web UI, sign-in, CAN "
+         "adapters, updates, logs",
+         "Sorun giderme",
+         "Sık sorunlara kısa yanıtlar: portlar, izinler, web arayüzü, giriş, CAN adaptörleri, "
+         "güncellemeler, günlükler"),
     )),
     ("Install and platforms", "Kurulum ve platformlar", (
         ("user-guide/install.md", "Install & run",
@@ -221,6 +227,12 @@ GROUPS = (
          "Automatic patch installs, update rings, many nodes",
          "Otomatik ve filo güncellemeleri",
          "Otomatik yama kurulumu, güncelleme halkaları, birçok düğüm"),
+        ("user-guide/upgrading.md", "Upgrading",
+         "What an upgrade changes: config.json, the REST API, the web UI, going back, mixed "
+         "clusters",
+         "Yükseltme",
+         "Bir yükseltmenin değiştirdikleri: config.json, REST API, web arayüzü, geri dönme, "
+         "karışık sürümlü kümeler"),
         ("user-guide/configuration.md", "Configuration & state files",
          "The data folder, config.json, backups, logs, secrets",
          "Yapılandırma & durum dosyaları",

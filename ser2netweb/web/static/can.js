@@ -96,6 +96,22 @@ var CAN = (function () {
     if (text !== undefined && text !== null) e.textContent = text;
     return e;
   }
+  // (3.11.0) a list that draws itself again (its cards or rows, every few seconds while
+  // what they show changes) does as the dashboard's tables (app.js 1d): `draw` is not
+  // called while a pointer is pressed in `box`, Space or Enter is held on a control in it,
+  // or text in it is selected (app.js busyIn), since a click whose press and release
+  // straddled a redraw was lost, and so was the selection; the next refresh draws it. When it is drawn, the keyboard focus that was
+  // in it goes to the control with the same id, as htmx does after a swap. False: kept.
+  function redraw(box, draw) {
+    if (box && typeof busyIn === "function" && busyIn(box)) return false;
+    var had = document.activeElement, id = box && had && had.id && box.contains(had) ? had.id : "";
+    draw();
+    if (id && !box.contains(document.activeElement)) {
+      var again = document.getElementById(id);
+      if (again && box.contains(again)) again.focus({preventScroll: true});
+    }
+    return true;
+  }
   // `fn` every `ms` while `panel` (a tab's) is shown, and once at once when it is shown
   function whileShown(panel, key, ms, fn) {
     if (!panel) return;
@@ -285,7 +301,7 @@ var CAN = (function () {
   }
 
   return {t: t, tn: tn, base: base, api: api, upload: upload, failText: failText, say: say,
-          banner: banner, el: el, whileShown: whileShown, hhmm: hhmm,
+          banner: banner, el: el, whileShown: whileShown, redraw: redraw, hhmm: hhmm,
           hex: hex, idText: idText, parseIds: parseIds, idMatches: idMatches,
           errorText: errorText, hexBytes: hexBytes, FD_LENGTHS: FD_LENGTHS,
           resultText: resultText, texts: load};
@@ -926,7 +942,9 @@ var CAN = (function () {
       perInFlight = true;
       api("GET", "/buses/" + encodeURIComponent(id) + "/periodic").then(function (res) {
         perInFlight = false;
-        if (res.ok) renderJobs(res.data);
+        // (its counts change while frames go out: not under a pressed pointer or a
+        // selection, CAN.redraw)
+        if (res.ok) CAN.redraw(pbody, function () { renderJobs(res.data); });
       });
     }
     var pf = function (n) { return pform.querySelector('[name="' + n + '"]'); };
@@ -1054,12 +1072,13 @@ var CAN = (function () {
                   attaching: ["lend_attaching", "the PC is attaching it"],
                   attached: ["lend_attached", "attached to {0}"],
                   detached: ["lend_detached", "the PC went away: it may attach it again for a while"]};
-    function snippet(label, lines) {
+    function snippet(key, label, lines) {
       var wrap = el("div", "snippet");
       wrap.appendChild(el("div", "snippet-k", label));
-      lines.forEach(function (line) {
+      lines.forEach(function (line, i) {
         var r = el("div", "snippet-row"), code = el("code", "mono token-box", line), b = el("button", "btn sm", t("copy", "Copy"));
         b.type = "button";
+        b.id = "lend-" + key + "-" + i + "-copy";
         b.setAttribute("data-copy", "");
         r.appendChild(code);
         r.appendChild(b);
@@ -1090,9 +1109,9 @@ var CAN = (function () {
         countdown = setInterval(function () { cd.textContent = t("lend_left", "{0} left", left()); }, 1000);
         if (d.commands) {
           box.appendChild(el("p", "sub", t("lend_how", "On your PC, within the lease (as administrator / with sudo):")));
-          box.appendChild(snippet("Linux", d.commands.linux || []));
-          box.appendChild(snippet(t("lend_windows", "Windows (usbip-win2)"), d.commands.windows || []));
-          box.appendChild(snippet(t("lend_detach", "To detach it again (then give it back here)"),
+          box.appendChild(snippet("linux", "Linux", d.commands.linux || []));
+          box.appendChild(snippet("windows", t("lend_windows", "Windows (usbip-win2)"), d.commands.windows || []));
+          box.appendChild(snippet("detach", t("lend_detach", "To detach it again (then give it back here)"),
                                   (d.commands.linux_detach || []).concat(d.commands.windows_detach || [])));
         }
       } else if (d.available) {
@@ -1113,7 +1132,9 @@ var CAN = (function () {
       inFlight = true;
       api("GET", "/buses/" + encodeURIComponent(id) + "/lend").then(function (res) {
         inFlight = false;
-        if (res.ok && res.data) render(res.data);
+        // (drawn again every time: the commands to copy are kept under a pressed pointer
+        // or a selection, CAN.redraw)
+        if (res.ok && res.data) CAN.redraw(box, function () { render(res.data); });
         else if (res.status !== 401) CAN.banner(box, "error", CAN.failText(res));
       });
     }

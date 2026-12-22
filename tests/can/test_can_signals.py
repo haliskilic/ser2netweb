@@ -25,11 +25,18 @@ Checked:
     frames, the history starts afresh; detaching it closes the decoding session;
   * a reload asked for while the previous load is finishing is not lost (its loader
     thread still alive after its last look);
+  * (#276) waiting for the databases' reading: blocking and on the event loop, bounded,
+    at once while none is read and on the loader's own thread, a reading asked for again
+    meanwhile waited for too, waiters released by a reading that fails;
+  * (#282) E2E rules changed while the databases are read again are made of the index in
+    use, also when the loader swaps a new one in between configure() reading the index
+    and making the rules;
   * the `signals` section of a bus: off by default, read with notes, edits refused.
 
 Starts parser processes; the hub runs on the simulated bus (no sockets).
 Run: python3 tests/test_can_signals.py
 """
+import asyncio
 import json
 import os
 import sys
@@ -236,6 +243,8 @@ def test_encode_and_send():
     assert sig.send(s, "Fast", {"Speed": 99.9, "Mode": "Eco"}, ref=7) == "queued"
     assert sink.wait(lambda k: k.of_kind("tx"), 3)
     assert sink.of_kind("tx")[0]["result"] == "sent" and sink.of_kind("tx")[0]["ref"] == 7
+    # ("sent" is the adapter's word; the simulated peer may take it a moment later)
+    assert peer.wait(lambda p: any(f.can_id == 0x100 for f in p.frames()), 5), "the peer got no 0x100"
     frame = [f for f in peer.frames() if f.can_id == 0x100][-1]
     got = dbc.decode_message(db.message("Fast"), frame.data, choices=False)
     assert got["Speed"] == 99.9 and got["Mode"] == 1 and got["Counter"] == 0, got
@@ -415,6 +424,150 @@ def test_reload_while_finishing():
     print("reload while the previous load is finishing: done, not lost  OK")
 
 
+def test_waiting_for_the_reading():
+    # (#276) a caller that needs the databases waits while they are read: blocking
+    # (wait_loaded) or on the event loop (loaded, no thread held), bounded; at once while
+    # none is read, and on the loader's own thread (an index listener: it would wait for
+    # itself); a reading asked for again meanwhile is waited for too; one that fails
+    # releases them
+    hub = make_hub("sig-wait", signals={"sample_ms": 50, "history": 20})
+    sig = sg.BusSignals(hub)
+    gate = threading.Event()
+    load_once, failures = sig._load_once, []
+
+    def held():
+        assert gate.wait(30), "the test's gate was never opened"
+        load_once()
+
+    def waiting(n):   # (a condition polled, bounded)
+        end = time.monotonic() + 10
+        while len(sig._waiters) < n and time.monotonic() < end:
+            time.sleep(0.005)
+        return len(sig._waiters)
+    sig._load_once = held
+    loop = asyncio.new_event_loop()
+    hook = threading.excepthook
+    try:
+        assert sig.wait_loaded(0) and not sig.reading, "nothing is read: at once"
+        assert loop.run_until_complete(sig.loaded(0)) is True
+        heard = []
+        sig.add_index_listener(lambda index: heard.append(sig.wait_loaded(30)))
+        sig.start()                                   # (its reading held at the gate)
+        assert sig.reading and sig.wait_loaded(0.05) is False, "bounded"
+        assert loop.run_until_complete(sig.loaded(0.05)) is False, "bounded on the loop too"
+        assert sig._waiters == [], sig._waiters
+        sig.attach_models([("bus.dbc", load_db())])   # (one more round: waited for too)
+        blocking = []
+        th = threading.Thread(target=lambda: blocking.append(sig.wait_loaded(10)), daemon=True)
+        th.start()
+        task = loop.create_task(sig.loaded(10))
+        loop.run_until_complete(asyncio.sleep(0))
+        assert waiting(2) == 2 and not task.done(), sig._waiters
+        gate.set()
+        assert loop.run_until_complete(task) is True
+        th.join(15)
+        assert blocking == [True], blocking
+        assert heard == [False, False], heard         # (each round's listener: at once)
+        assert not sig.reading and sig.message("Fast").name == "Fast"
+        assert sig._waiters == [], sig._waiters
+        # a reading that fails (the loader's thread ends with an error): released at once
+        gate.clear()
+
+        def broken():
+            assert gate.wait(30), "the test's gate was never opened"
+            raise RuntimeError("the reading failed")
+        sig._load_once = broken
+        threading.excepthook = lambda args: failures.append(str(args.exc_value))
+        sig.reload()
+        loader = sig._loading
+        task = loop.create_task(sig.loaded(10))
+        loop.run_until_complete(asyncio.sleep(0))
+        assert waiting(1) == 1, sig._waiters
+        gate.set()
+        assert loop.run_until_complete(task) is True, "a failed reading released its waiters"
+        assert sig.wait_loaded(10) and not sig.reading
+        loader.join(10)
+        assert failures == ["the reading failed"], failures
+    finally:
+        threading.excepthook = hook
+        gate.set()
+        loop.close()
+        sig.stop()
+        hub.stop()
+    print("waiting for the reading: blocking and on the loop, bounded, at once when none or "
+          "on the loader's thread, a second round too, released by a failed reading  OK")
+
+
+def test_rules_made_of_the_index_in_use():
+    # (#282) E2E rules changed while the databases are read again: configure() reads the
+    # index and makes the rules of it, the loader swaps a new index in and makes them of
+    # that; each does both under one lock, so the rules are made of the index in use,
+    # whichever comes last. Held here in the worst order: configure() between reading the
+    # index and making its rules until the loader has made its own (without the lock) or
+    # has come to the lock (with it); the loader's swap until configure() read the index.
+    moved = DBC.replace("SG_ Counter : 0|4@1+", "SG_ Counter : 4|4@1+")
+    hub = make_hub("sig-rules", signals={"sample_ms": 50, "history": 20})
+    sig = sg.BusSignals(hub)
+    sig.start()
+    sig.attach_models([("bus.dbc", load_db())])
+    assert sig.wait_loaded(10)
+    caller = threading.current_thread()
+    has_read, go = threading.Event(), threading.Event()
+    swap, make_rules = sig._swap, sig.e2e.configure
+
+    def held_swap(index):
+        assert has_read.wait(30), "configure() never came to its rules"
+        swap(index)
+
+    def rules(wanted, index):
+        if threading.current_thread() is caller:   # configure(): it has read the index
+            has_read.set()
+            assert go.wait(30), "the loader never came to its rules"
+            make_rules(wanted, index)
+        else:
+            make_rules(wanted, index)
+            go.set()
+
+    class Watched:
+        """The lock, telling when the loader comes to it."""
+
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            if threading.current_thread() is not caller:
+                go.set()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+    lock = getattr(sig, "_rules_lock", threading.Lock())
+    sig._swap, sig.e2e.configure, sig._rules_lock = held_swap, rules, Watched(lock)
+    try:
+        sig.attach_models([("bus.dbc", load_db(moved))])   # (read again: held at its swap)
+        d = hub.bus.to_dict()
+        d["signals"]["e2e"] = [{"message": "Fast", "counter": "Counter"}]
+        sig.configure(CanBusConfig.from_dict(d))
+        assert sig.wait_loaded(10) and not sig.reading
+    finally:
+        del sig._swap, sig.e2e.configure
+        sig._rules_lock = lock
+        has_read.set()
+        go.set()
+    try:
+        counter = sig.e2e._rules["Fast"].counter
+        assert counter is sig.message("Fast").signal("Counter"), \
+            f"the rules are made of the index before (counter at bit {counter.start})"
+        sig.encode("Fast")
+        data = sig.encode("Fast").data
+        assert data[0] == 0x10, f"the second frame's counter: {data.hex()}"
+    finally:
+        sig.stop()
+        hub.stop()
+    print("(#282) E2E rules changed while the databases are read again: made of the index "
+          "in use  OK")
+
+
 def test_config_section():
     b = CanBusConfig.from_dict({"name": "x"})
     assert b.signals.databases == [] and not b.signals.autostart and not b.alerts.enabled
@@ -462,6 +615,8 @@ def main():
     test_database_replaced()
     test_echoes_decoded()
     test_reload_while_finishing()
+    test_waiting_for_the_reading()
+    test_rules_made_of_the_index_in_use()
     test_config_section()
     print("\nPASS: CAN signals")
 

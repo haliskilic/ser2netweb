@@ -71,7 +71,29 @@ def test_rows():
     assert "1 connected client will" in confirms(out, "c-10_0_0_2_8080-p1-restart")
     assert confirms(out, "c-10_0_0_2_8080-p2-run") is None
     assert confirms(out, "c-10_0_0_2_8080-p3-run") is None, "a peer's odd count is no number"
-    print("rows and peers: Stop / Restart ask only with clients connected; delete names log + traces  OK")
+    # (3.11.0) the CAN buses' list: can.js asks (its own question, or the row's data-question)
+    # for Stop, Restart and Delete in the menu, with the clients they disconnect
+    from tests.web.test_ui_markup import Page, can_buses, can_statuses
+    buses = can_buses()
+    out = make_templates().env.get_template("_can_buses_body.html").render(
+        request=Page, buses=buses, statuses=can_statuses(buses), can_operate=True, is_admin=True,
+        live={"changes": {"b1": "added"}, "removed": []})
+
+    def can_button(button_id):
+        m = re.search(r'<button[^>]*\bid="%s"[^>]*>' % re.escape(button_id), out)
+        assert m, f"no button {button_id}"
+        return dict(re.findall(r'\s([\w-]+)="([^"]*)"', m.group(0)))
+    for bid, action, clients in (("cb-b1-run", "stop", "1"), ("cb-b1-restart", "restart", "1"),
+                                 ("cb-b1-delete", "delete", "1"), ("cb-b2-run", "start", None)):
+        b = can_button(bid)
+        assert b.get("data-can-action") == action and b.get("data-clients") == clients, b
+    assert "It exists live only: its periodic frames" in can_button("cb-b1-delete")["data-question"]
+    assert "it has no default to go back to" in can_button("cb-b1-revert")["data-question"]
+    assert "data-question" not in can_button("cb-b2-delete"), "can.js's own question"
+    js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "can.js"), encoding="utf-8").read()
+    assert 'b.getAttribute("data-question") || question(action' in js and "window.confirm(q)" in js
+    print("rows and peers: Stop / Restart ask only with clients connected; delete names log + traces; "
+          "the CAN buses' Stop, Restart and Delete ask through can.js  OK")
 
 
 def test_settings():

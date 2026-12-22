@@ -95,9 +95,9 @@ def manifests(tag: str, sha256: str) -> dict[str, Manifest]:
             "servisi olarak: yönetici olarak açılmış bir komut isteminde 'ser2netweb "
             "--install-service' komutunu çalıştırın, her yükseltmeden sonra yeniden (servis "
             "kendi kopyasını, C:\\Program Files\\ser2netweb içindekini çalıştırır). Verisini "
-            f"nerede tuttuğu: {wc.WINDOWS_GUIDE}"),
-        "Documentations": [{"DocumentLabel": "Windows kılavuzu (İngilizce)",
-                            "DocumentUrl": wc.WINDOWS_GUIDE}],
+            f"nerede tuttuğu: {wc.WINDOWS_GUIDE_TR}"),
+        "Documentations": [{"DocumentLabel": "Windows rehberi",
+                            "DocumentUrl": wc.WINDOWS_GUIDE_TR}],
         "ManifestType": "locale",
         "ManifestVersion": wc.WINGET_MANIFEST_VERSION,
     }

@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.10.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.11.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -431,6 +431,17 @@
   grouped CAN tabs, a crosshair on CAN plots; form posts unchanged for older peers (#265).
 
 ---
+
+### v3.11.0 — the UI pass finished, every documentation page in Turkish too (issues [#269](https://github.com/haliskilic/ser2netweb/issues/269)–[#283](https://github.com/haliskilic/ser2netweb/issues/283))
+- **Web UI:** the CAN bus form in sections with "N changed" and a sticky bar (#270); an
+  index of the Settings page (#271); the CAN buses' list and the cluster peers with the
+  dashboard's row and *More* menu (#272).
+- **Fixes:** account commands across a clock step (#269); CAN requests and MQTT commands
+  right after a database upload (#276, #280), database deletes and E2E rules during a reading
+  (#281, #282); clicks lost in CAN lists that redraw (#277).
+- **Documentation:** the site grouped by what the reader wants to do (#273); every page in
+  English and Turkish, with a test that keeps them paired (#278); *Upgrading* and
+  *Troubleshooting* pages (#283); the .deb / .rpm install every page.
 
 ## Planned
 

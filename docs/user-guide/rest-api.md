@@ -142,8 +142,18 @@ jobs, run as the token's user through the bus's transmit policy: `POST .../jobs
 {"kind": "canfdtest", "params": {...}}` (`canfdtest`, `sequence`, `id-sweep`, `generator`,
 `timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs` lists their
 parameters), `GET .../jobs/{job}`, `DELETE` cancels it, `.../result?format=json|csv`;
-databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body, up to
-16 MB, admin token), `GET .../signals` (the decoded values), `.../signals/history`,
+databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body, up to 16 MB,
+admin token; a running bus answers once it has read the file but waits 10 s at most: a file not
+read by then is listed `"loaded": false` for now; right after an upload, an attach or the bus's
+start, the calls that need the databases wait up to 10 s until they are read: the database
+list, `GET .../signals`, `.../signals/messages`, `.../signals/decode`, `.../signals/send`, `GET
+.../restbus` and its `start`, `values` and `send`, a capture or timeline with a signal trigger;
+the simulation's `stop` and `reset` and `.../signals/history` never wait), `DELETE
+.../databases/{name}` (detaches the file and deletes it once a reading under way has ended:
+at most 10 s, and 2 s more while another program holds the file open; it stays,
+`"kept": true`, while the bus's default attaches it or the bus attaches it again meanwhile;
+a file that can't be deleted answers `500` `save_failed`, detached all the same), `GET
+.../signals` (the decoded values), `.../signals/history`,
 `.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
 {"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
 `GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT

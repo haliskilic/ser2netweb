@@ -145,9 +145,16 @@ both and says how to add a missing one to your install.
 
 ## Setting up a bus
 
-**CAN → + Add CAN bus** (admins). The form:
+**CAN → Add CAN bus** (admins). The form:
 
 ![A CAN bus's form: the adapter and the bit timing, with the modes for driver tests and TDC](screenshots/can-07-bus-form.png)
+
+It starts with the essentials (the name, **Enabled**, the adapter, the bit timing and *Listen
+or take part*); the other parts are folded sections, each with a line saying what is in it and
+a badge such as *2 changed*: how many of its settings differ from a new bus's. *Lending*
+shows only for a SocketCAN adapter, and a field the browser finds invalid opens its section.
+On a screen 1100 px or wider an index beside the form leads to each section; from 721 px
+on, the buttons stay at the bottom of the window (3.11.0).
 
 - **Adapter.** *Adapters on this computer* lists what is plugged in now (Linux: the CAN
   interfaces with make, driver and USB serial number; Windows: the CANlib channels; always
@@ -192,7 +199,7 @@ both and says how to add a missing one to your install.
   TDC back to not asked for, and a change of the TDC mode the values it can't have (`tdcv`,
   `tdco` and `tdcf` for the driver's choice and off, `tdcv` for auto), unless the change
   names them (the form and the Settings tab, a PATCH, `PUT .../settings`, the stream).
-- **On the bus** — the choice that matters most, and the form makes you pick one:
+- **Listen or take part** — the choice that matters most, and the form makes you pick one:
   - **Listen only** — the adapter never acknowledges and never sends. Safe on any bus: the
     other nodes don't notice it. Nothing can be sent.
   - **Take part in the bus** — it acknowledges every frame it receives, sends error frames,
@@ -359,9 +366,11 @@ container. More in [DOCKER.md](DOCKER.md#can-buses).
 ## The pages
 
 **CAN** in the top bar: the buses with their state, adapter, bit rate and mode, frames per
-second and load, error state with the counters, and clients; Start / Stop / Restart
-(operators), Edit / Delete (admins); a bus with a live change has its badge, with *Save as
-default* and *Back to default* for admins, and a banner counts the buses' live changes. A
+second and load, error state with the counters, and clients; Start / Stop (operators) and
+Open on the row, and a **More** menu with Restart (operators), Edit and Delete (admins;
+3.11.0, as a mapping's row on the dashboard); a bus with a live change has its badge, with
+*Save as default* and *Back to default* in the menu for admins, and a banner counts the
+buses' live changes. A
 bus's page links its **Change history**: the configuration's versions that changed it, the
 differences, and *Restore as it was* (admins; a live change, without its MQTT passwords:
 [guide](user-guide/change-history.md)). `/can/bittiming` is the bit-timing calculator,
@@ -860,9 +869,12 @@ that.
   (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
   (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with
   *commands* frames to send on `<base>/send` (answered on `<base>/send/result`, through the
-  transmit policy); or the bus as a Sparkplug B edge node with one device per message. The
-  MQTT passwords are never in an answer of the API. The connection settings are those of a
-  mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
+  transmit policy); or the bus as a Sparkplug B edge node with one device per message. A
+  command that names a message (on `<base>/send`, or a DCMD) right after an upload, an attach
+  or the bus's start waits up to 10 s for the databases to be read, then goes on as usual;
+  the commands that come after it wait behind it and go out in the order they came (500 at
+  most; one more is refused). The MQTT passwords are never in an answer of the API. The
+  connection settings are those of a mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
 
 ## Recording
 
