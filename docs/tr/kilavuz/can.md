@@ -46,10 +46,10 @@ yeniden oynatılabilir** (Oynatma sekmesinde *Geçmişten oynat…*):
 [`docs/CAN.md`](../../CAN.md#traffic-history) (İngilizce).
 
 **Liste** (üst çubukta **CAN**) her hattı panodaki bir eşleme gibi bir satırda gösterir
-(3.11.0): satırda **Başlat** ya da **Durdur** (operator'ler) ve **Aç**, bir de **Diğer**:
-**Yeniden başlat** (operator'ler), **Düzenle**, **Varsayılan olarak kaydet** ile
-**Varsayılana dön** (canlı değişikliği olan bir hatta) ve ayrı duran **Sil**'i (admin'ler)
-içeren bir menü. Viewer'lar yalnızca **Aç**'ı görür. Klavyeden Enter, Boşluk ya da ↓
+(3.11.0): satırda **Başlat** ya da **Durdur** (operatörler) ve **Aç**, bir de **Diğer**:
+**Yeniden başlat** (operatörler), **Düzenle**, **Varsayılan olarak kaydet** ile
+**Varsayılana dön** (canlı değişikliği olan bir hatta) ve ayrı duran **Sil**'i (yöneticiler)
+içeren bir menü. Salt okunur kullanıcılar (viewer) yalnızca **Aç**'ı görür. Klavyeden Enter, Boşluk ya da ↓
 menüyü açar, ↑ ↓ Home End menüde gezinir, Escape kapatır.
 
 Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,

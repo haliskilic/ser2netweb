@@ -229,6 +229,7 @@ def test_lock_decides():
         seen = {}
 
         def apply_here_while_starting(request, config_path):
+            t_hook = time.monotonic()
             start = subprocess.Popen([sys.executable, "-c", _START, config_path, ROOT],
                                      stdout=subprocess.PIPE, text=True)
             assert start.stdout.readline().strip() == "starting"
@@ -237,6 +238,7 @@ def test_lock_decides():
             seen["probe"] = subprocess.run([sys.executable, "-c", _PROBE, d, ROOT],
                                            capture_output=True, text=True, timeout=60).stdout
             seen["start"] = start
+            seen["hook_s"] = time.monotonic() - t_hook  # (two interpreters started: slow under load)
             return saved[1](request, config_path)
 
         accounts.apply_here = apply_here_while_starting
@@ -247,7 +249,8 @@ def test_lock_decides():
         loaded = json.loads(seen["start"].communicate(timeout=60)[0])
         assert account(loaded, "admin")["pwd_version"] == 2, "the start loaded config.json too early"
         assert pwd_version() == 2 and probes == [cfg] and not datalock.holds(d)
-        assert time.monotonic() - t < accounts.WAIT_STOPPED_S + 10
+        took = time.monotonic() - t - seen["hook_s"]
+        assert took < accounts.WAIT_STOPPED_S + 10, f"set-password took {took:.1f} s besides the start"
         assert os.listdir(os.path.join(d, accounts.REQUEST_DIR)) == [], "no request needed"
         accounts.apply_here = saved[1]
         print("lock free: held (brief) while config.json changes; a start meanwhile waits and "

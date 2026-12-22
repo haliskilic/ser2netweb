@@ -920,8 +920,9 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
   /* (a field the keyboard or the browser's check moves to is scrolled into view above the
      bar, not under it: WCAG 2.4.11. The page says what the bar covers: a browser scrolls no
      field whose caret it already sees, also under the bar (a textarea). Without :has(),
-     each field's scroll margin, for the fields it does scroll to.) */
-  html:has(form[data-sections] .form-bar) { scroll-padding-bottom: 104px; }
+     each field's scroll margin, for the fields it does scroll to. Only while the focus is in
+     the form: elsewhere on the page, a row's menu say, nothing is under the bar.) */
+  html:has(form[data-sections]:focus-within .form-bar) { scroll-padding-bottom: 104px; }
   @supports not selector(:has(*)) {
     form[data-sections] input, form[data-sections] select, form[data-sections] textarea,
     form[data-sections] button, form[data-sections] summary, form[data-sections] a { scroll-margin-bottom: 104px; }
