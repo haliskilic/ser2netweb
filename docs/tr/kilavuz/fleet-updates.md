@@ -366,4 +366,4 @@ yüklemek için.
 
 ---
 
-**Sonraki:** [Yapılandırma & durum dosyaları](configuration.md) · **İlgili:** [Güncellemeler](updates.md) · [LAN cluster](cluster.md)
+**Sonraki:** [Yükseltme](upgrading.md) · **İlgili:** [Güncellemeler](updates.md) · [LAN cluster](cluster.md) · [Yapılandırma & durum dosyaları](configuration.md)

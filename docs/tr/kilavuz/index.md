@@ -48,8 +48,9 @@ ser2netweb'i ilk kez mi kullanıyorsunuz? Şunları sırayla okuyun:
 
 Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md),
 [REST API](rest-api.md), [LAN cluster](cluster.md),
-[önyükleyici ortamı](bootloader.md) ve adım adım eksiksiz kurulumlar için
-[kullanım örnekleri](../use-cases/index.md).
+[önyükleyici ortamı](bootloader.md), [yükseltmede](upgrading.md) neyin değiştiği ve adım
+adım eksiksiz kurulumlar için [kullanım örnekleri](../use-cases/index.md). Bir şey
+çalışmadığında: [Sorun giderme](troubleshooting.md).
 
 ## İçindekiler
 
@@ -65,6 +66,8 @@ derinleştirdiği sayfanın ardından gelir.
     - [MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md)
     - [Konsol sunucusu](../use-cases/console-server.md)
     - [Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
+- [Sorun giderme](troubleshooting.md): sık sorunlara kısa yanıtlar — portlar, izinler, web
+  arayüzü, giriş, CAN adaptörleri, güncellemeler, günlükler
 
 ### Kurulum ve platformlar
 
@@ -106,6 +109,8 @@ derinleştirdiği sayfanın ardından gelir.
 - [LAN cluster](cluster.md): düğümler arası güven, kümeyi yükseltme
 - [Güncellemeler](updates.md): sürüm denetimi, Kur, küme, Linux güncelleyicisi
 - [Otomatik ve filo güncellemeleri](fleet-updates.md): otomatik yama kurulumu, güncelleme halkaları, birçok düğüm
+- [Yükseltme](upgrading.md): ilk başlatmanın değiştirdikleri, REST API, web arayüzü, geri
+  dönme, karışık sürümlü bir küme
 - [Yapılandırma & durum dosyaları](configuration.md): veri klasörü, config.json, yedekler,
   günlükler, gizli bilgiler; bunların hangilerinin [kişisel veri](../PRIVACY.md) olduğu
 - [Lisans](license.md): AGPL-3.0 ya da ticari, testler
