@@ -16,6 +16,11 @@ tests/test_ui_layout.py):
     server, connecting out for a server); a field the browser refuses at a submit opens the
     folded section it is in; the action bar stays at the bottom of the window from 721 px
     on, not on a phone;
+  * a CAN bus's form (3.11.0), the same way: nothing counted for a new bus; an existing
+    one's sections count what differs from a new bus's (two fields typed, a rule added to
+    a list), so does the index, whose links open their section; Lending is left out for
+    the simulated bus; a field refused at a submit opens its folded section and nothing is
+    sent; the bar is sticky from 721 px on, Delete last and apart;
   * Settings → Notifications: an area's All box ticks and unticks its events, and is half
     ticked while only some are;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
@@ -232,6 +237,81 @@ def check_form(page, bad):
     page.click("#form-panel #form-cancel")
 
 
+def check_can_form(page, base, bad):
+    def badge_is(sec, text):
+        return until(page, "([s, t]) => { const b = document.querySelector('#' + s + ' > summary [data-changed]');"
+                           " return b && !b.hidden && b.textContent === t; }", 3000, [sec, text])
+    page.goto(f"{base}/can/new")
+    page.wait_for_selector("#can-form[data-sections] [data-form-index] a")
+    page.wait_for_timeout(300)
+    found = page.evaluate("() => [...document.querySelectorAll('#can-form [data-changed]')]"
+                          ".filter(b => !b.hidden).map(b => b.textContent)")
+    if found:
+        bad.append(f"CAN form: a new bus's sections say {found}")
+    page.goto(f"{base}/can/{BUS}/edit")
+    page.wait_for_selector("#can-form [data-form-index] a")
+    # its transmission is on: one setting of Transmission differs from a new bus's
+    if not badge_is("cf-tx", "1 changed"):
+        bad.append(f"CAN form: Transmission says {badge(page, 'cf-tx')!r}, not '1 changed'")
+    if page.text_content("[data-form-index] a[href='#cf-tx'] [data-changed]") != "1":
+        bad.append("CAN form: the index does not count Transmission's change")
+    if page.is_visible("#cf-lend > summary") or page.is_visible("[data-form-index] a[href='#cf-lend']"):
+        bad.append("CAN form: Lending is shown for a simulated bus")
+    # an index link opens its section, marks itself and moves the focus to the section
+    page.click("[data-form-index] a[href='#cf-mqtt']")
+    if not page.evaluate("() => document.getElementById('cf-mqtt').open"):
+        bad.append("CAN form: the index link does not open MQTT")
+    if page.get_attribute("[data-form-index] a[href='#cf-mqtt']", "aria-current") != "true":
+        bad.append("CAN form: the followed index link is not marked current")
+    if not page.evaluate("() => document.activeElement === document.querySelector('#cf-mqtt > summary')"):
+        bad.append(f"CAN form: the focus is on {active(page)!r}, not MQTT's head")
+    # two settings of a folded section changed; a rule added to a list counts once
+    page.check("#can-form input[name='mqtt.enabled']")
+    page.fill("#can-form input[name='mqtt.host']", "broker.example")
+    if not badge_is("cf-mqtt", "2 changed"):
+        bad.append(f"CAN form: MQTT says {badge(page, 'cf-mqtt')!r} after two changes")
+    if page.text_content("[data-form-index] a[href='#cf-mqtt'] [data-changed]") != "2":
+        bad.append("CAN form: the index does not follow MQTT's changes")
+    page.click("#cf-alerts > summary")
+    page.click("#cf-alerts [data-row-add]")
+    if not badge_is("cf-alerts", "1 changed"):
+        bad.append(f"CAN form: an added alert rule counts {badge(page, 'cf-alerts')!r}")
+    # a required field left empty in a closed section: the browser opens it, nothing is sent
+    sent = []
+
+    def asked(r):
+        if r.method in ("POST", "PATCH") and "/api/can/buses" in r.url:
+            sent.append(r.url)
+    page.on("request", asked)
+    page.evaluate("() => { const f = document.querySelector(\"#can-form input[name='tx.max_age_ms']\");"
+                  " f.value = ''; f.closest('details.sub-fold').open = false;"
+                  " document.getElementById('cf-tx').open = false; }")
+    page.click("#can-form-save")
+    if not until(page, "() => document.getElementById('cf-tx').open && document.querySelector("
+                       "\"#can-form input[name='tx.max_age_ms']\").closest('details').open", 3000):
+        bad.append("CAN form: a required field left empty in a folded section does not open it")
+    page.wait_for_timeout(300)
+    page.remove_listener("request", asked)
+    if sent:
+        bad.append(f"CAN form: sent with a field left empty: {sent}")
+    # the bar: in view at the bottom of the window from 721 px on; Delete last, apart
+    for width, want in ((1280, "sticky"), (721, "sticky"), (720, "static"), (390, "static")):
+        page.set_viewport_size({"width": width, "height": 800})
+        pos = page.evaluate("() => getComputedStyle(document.querySelector('#can-form .form-bar')).position")
+        if pos != want:
+            bad.append(f"CAN form: the action bar is {pos} at {width} px, not {want}")
+    page.set_viewport_size({"width": 1280, "height": 900})
+    gap = page.evaluate("() => { const bar = document.querySelector('#can-form .form-bar');"
+                        " const del = bar.lastElementChild, before = del.previousElementSibling;"
+                        " return del.id === 'can-form-delete' ? del.getBoundingClientRect().left"
+                        " - before.getBoundingClientRect().right : -1; }")
+    if gap < 40:
+        bad.append(f"CAN form: Delete is not last and apart in the bar (gap {gap})")
+    # (can.js asks before the changed form is left: Playwright says yes to a beforeunload
+    # dialog nobody listens to)
+    page.goto(f"{base}/can/{BUS}")
+
+
 def check_notifications(page, base, bad):
     page.goto(f"{base}/settings#notifications")
     page.wait_for_selector("#notifications [data-ev-group]")
@@ -394,6 +474,10 @@ def main():
             print("mapping form: N changed, index, sections that apply, invalid field, action bar: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
+            check_can_form(page, srv.base, bad)
+            print("CAN bus form: N changed, index, invalid field, action bar: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
             check_notifications(page, srv.base, bad)
             print("Settings → Notifications: the areas' All boxes: " + ("OK" if len(bad) == n else "problems"),
                   flush=True)
@@ -414,8 +498,8 @@ def main():
             pair[0].terminate()
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI controls (menu, summary, form sections, notification areas, plot readout, "
-          "late answers)")
+    print("\nPASS: UI controls (menu, summary, form sections, CAN form sections, notification "
+          "areas, plot readout, late answers)")
 
 
 if __name__ == "__main__":

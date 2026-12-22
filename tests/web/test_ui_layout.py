@@ -212,16 +212,21 @@ FILTER_ROW_JS = r"""sel => {
 }"""
 
 
-# (3.10.0) the mapping form's advanced settings are folded sections: here they open as soon
-# as a form is shown, so that the layout of every field is checked and the steps below reach
-# the fields in them (tests/web/test_ui_controls.py checks the folded form)
+# (3.10.0) the mapping form's advanced settings are folded sections, and (3.11.0) a CAN
+# bus's form's: here they open as soon as a form is shown, so that the layout of every field
+# is checked and the steps below reach the fields in them (tests/web/test_ui_controls.py
+# checks the folded forms)
 OPEN_SECTIONS = """document.addEventListener("htmx:afterSettle", function () {
   document.querySelectorAll("#form-panel details.fsec:not([open])").forEach(function (d) { d.open = true; });
+});
+document.addEventListener("DOMContentLoaded", function () {
+  document.querySelectorAll("form[data-sections] details.fsec:not([open])").forEach(function (d) { d.open = true; });
 });"""
 
 
 def new_page(owner, **kwargs):
-    """owner.new_page(...) (a browser or a context) whose mapping forms open their sections."""
+    """owner.new_page(...) (a browser or a context) whose mapping and CAN bus forms open
+    their sections."""
     page = owner.new_page(**kwargs)
     page.add_init_script(OPEN_SECTIONS)
     return page

@@ -846,8 +846,9 @@ def capture_can(page, base: str, shot) -> None:
         shot("can-05-diagnosis.png", "section.can-bus")
     finally:
         ui_call(page, "POST", f"/api/can/buses/{CAN_C}/stop")
-    # the form: the adapter and the bit timing, the advanced part open with TDC (tdco as
-    # the Bit timing tab suggests it for 2 Mbit/s)
+    # the form: its essentials (the adapter, the bit timing, listening or taking part), the
+    # advanced bit timing open with TDC (tdco as the Bit timing tab suggests it for
+    # 2 Mbit/s); the folded sections left out, the buttons under the essentials
     page.goto(f"{bus}/edit")
     form = page.locator("#can-form")
     form.wait_for()
@@ -858,8 +859,8 @@ def capture_can(page, base: str, shot) -> None:
     form.locator("input[name='bus.tdco']").fill("30")
     form.locator("input[name='bus.tdco']").blur()
     page.wait_for_timeout(300)
-    shot("can-07-bus-form.png", "section.can-form-page",
-         hide="#can-form > fieldset:nth-of-type(n+3)")
+    shot("can-07-bus-form.png", "section.can-form-page", hide="#can-form details.fsec",
+         css="#can-form .form-bar { position: static !important; }")
 
 
 PAGES = {"main": "the sign-in, dashboard, cluster, console, mapping form, Settings and "

@@ -1600,11 +1600,12 @@ def test_can_bittiming_buttons():
 
 def test_can_form():
     """The bus form: sent by can.js only (no action, no htmx), every field it sends inside a
-    label; each data-show-when names a select of the form; the listen-only / take-part choice
-    is a required radio pair, open for a new bus and ticked for an existing one."""
-    from ser2netweb.can.config import SERVICE_PORTS, CanBusConfig
-    from ser2netweb.web.routes.can_pages import (BITRATES, DATA_BITRATES, form_choices,
-                                                 modes_offered)
+    label and inside a section of the form (3.11.0), its hint under it, not in its label's
+    text; each data-show-when names a select of the form; the listen-only / take-part choice
+    is a required radio pair, open for a new bus and ticked for an existing one; the bar's
+    buttons in order, Delete last for an existing bus."""
+    from ser2netweb.can.config import CanBusConfig
+    from ser2netweb.web.routes.can_pages import form_context, modes_offered
     rules = CanBusConfig.from_dict({
         "id": "b5", "name": "rules", "adapter": {"backend": "sim", "channel": "x"},
         "bus": {"listen_only": False},
@@ -1614,11 +1615,8 @@ def test_can_form():
                                               {"kind": "silent"}]},
         "mqtt": {"password": "pw-never-shown", "client_key_password": "key-never-shown"}})
     for is_new, bus in ((True, CanBusConfig()), (False, can_buses()[0]), (False, rules)):
-        out = can_page("can_form.html", bus=bus, is_new=is_new, auto_is="socketcan",
-                       offered=modes_offered({}, bus),
-                       bitrates=BITRATES, data_bitrates=DATA_BITRATES,
-                       service_names=tuple(SERVICE_PORTS), can_operate=True, is_admin=True,
-                       **form_choices())
+        out = can_page("can_form.html", can_operate=True, is_admin=True,
+                       **{**form_context(bus, is_new, modes_offered({}, bus)), "auto_is": "socketcan"})
         root = parse(out)
         form = next(n for n in root.walk() if n.tag == "form" and "data-can-form" in n.attrs)
         assert not ({"action", "hx-post", "hx-put", "method"} & set(form.attrs)), form.attrs
@@ -1626,8 +1624,16 @@ def test_can_form():
         for n in form.walk():
             if "data-k" in n.attrs:
                 assert any(a.tag == "label" for a in n.ancestors()), n.attrs
+                assert any("fsec" in a.classes() for a in n.ancestors()), n.attrs
             if "data-show-when" in n.attrs:
                 assert n.attrs["data-show-when"].split("=")[0] in names, n.attrs
+            if n.tag == "span" and "muted" in n.classes():
+                assert not any(a.tag == "label" for a in n.ancestors()), "a hint goes under its field"
+        bar = next(n for n in form.walk() if "form-bar" in n.classes())
+        ids = [n.attrs.get("id") for n in bar.walk() if n.tag in ("button", "a")]
+        assert ids == ["can-form-save", "can-form-save-default", None] + ([] if is_new else ["can-form-delete"]), ids
+        if not is_new:
+            assert {"danger", "bar-apart"} <= bar.children[-1].classes(), bar.children[-1].attrs
         radios = [n for n in form.walk() if n.attrs.get("name") == "bus.listen_only"]
         assert [r.attrs.get("value") for r in radios] == ["true", "false"]
         assert all("required" in r.attrs for r in radios)

@@ -15,6 +15,9 @@ tests/web/test_ui_controls.py drives them in Chromium):
     with the 3.9.0 fixture), with a "N changed" badge; the form carries a new mapping's
     values (forms.form_defaults, the same in every form) and every field of a folded
     section has one; the action bar is sticky only in a window 721 px or wider;
+  * a CAN bus's form, laid out the same way (3.11.0): the essentials open, the other
+    sections folded with a badge, its fields known by data-k and a new bus's values
+    (can_pages.can_form_defaults) in every form;
   * Settings → Notifications: the areas list every event exactly once, each with a name.
 
 Run: python3 tests/web/test_ui_controls_markup.py
@@ -180,6 +183,76 @@ def test_form_sections():
           "badge; a new mapping's values in every form; sticky bar from 721 px  OK")
 
 
+# (3.11.0) the CAN bus form's folded sections, in order, and the data-show-when of each
+CAN_SECTIONS = {"cf-tx": None, "cf-services": None, "cf-lend": "adapter.backend=socketcan,auto",
+                "cf-signals": None, "cf-alerts": None, "cf-mqtt": None, "cf-record": None}
+
+
+def test_can_form_sections():
+    from tests.web.test_ui_markup import can_buses, can_page
+
+    from ser2netweb.can.config import CanBusConfig
+    from ser2netweb.web.routes.can_pages import can_form_defaults, form_context, modes_offered
+    defaults = can_form_defaults()
+    for is_new, bus in ((True, CanBusConfig()), (False, can_buses()[0])):
+        page = can_page("can_form.html", can_operate=True, is_admin=True,
+                        **{**form_context(bus, is_new, modes_offered({}, bus)), "auto_is": "socketcan"})
+        form = Form(page[page.index('<form class="mform can-form"'):])   # (not the shell's)
+        assert form.form.attrs.get("id") == "can-form", form.form.attrs
+        assert form.form.attrs.get("data-sections") == "data-k", "fields known by data-k"
+        assert json.loads(html.unescape(form.form.attrs["data-defaults"])) == defaults, \
+            "the form carries can_pages.can_form_defaults()"
+        index = [e for e in form.form.walk() if "data-form-index" in e.attrs]
+        assert len(index) == 1 and index[0].tag == "nav" and index[0].attrs.get("aria-label"), index
+        secs = [e for e in form.form.walk() if "fsec" in (e.attrs.get("class") or "").split()]
+        assert [(e.tag, e.attrs.get("id")) for e in secs] == \
+            [("section", "cf-basics")] + [("details", sid) for sid in CAN_SECTIONS], secs
+        assert all(e.attrs.get("data-index-title") for e in secs), "each section has its index title"
+        basics, folded = secs[0], dict(zip(CAN_SECTIONS, secs[1:]))
+        # the essentials: name, Enabled, the adapter, the bit timing (its advanced part a
+        # sub-fold, as before) and the listen-only / take-part choice
+        keys = {e.attrs["data-k"] for e in basics.walk() if "data-k" in e.attrs}
+        assert {"name", "enabled", "adapter.backend", "bus.bitrate", "bus.tdc_mode",
+                "bus.listen_only"} <= keys, sorted(keys)
+        tdc = next(e for e in basics.walk() if e.attrs.get("data-k") == "bus.tdc_mode")
+        assert tdc.closest("details") is not None and tdc.closest("details") is not basics
+        for sid, cond in CAN_SECTIONS.items():
+            sec = folded[sid]
+            assert sec.attrs.get("data-show-when") == cond, (sid, sec.attrs)
+            assert "open" not in sec.attrs, f"{sid} is folded"
+            summary = next(e for e in sec.children if getattr(e, "tag", "") == "summary")
+            assert any("data-changed" in e.attrs and "hidden" in e.attrs for e in summary.walk()), sid
+            # every field it counts has a default; the field's name is its data-k (one
+            # field, one key: older checks of the form go by the name)
+            for e in sec.walk():
+                if e.tag in ("input", "select", "textarea") and "data-k" in e.attrs:
+                    assert e.attrs.get("name") == e.attrs["data-k"], e.attrs
+                    if e.attrs.get("type") not in ("hidden", "file", "password"):
+                        assert e.attrs["data-k"] in defaults, f"{sid}: {e.attrs['data-k']} has no default"
+        if is_new:
+            # the values a browser starts a new bus's form with, field by field of the
+            # folded sections (a second parser: tests/_formsubmit.py)
+            for e in form._all("input", "select", "textarea"):
+                k, kind = e.attrs.get("data-k"), e.attrs.get("type", "text")
+                if not k or kind in ("hidden", "file", "password") or not any(
+                        e in sec.walk() for sec in folded.values()):
+                    continue
+                want = ("1" if "checked" in e.attrs else "") if kind == "checkbox" else form.value(e)
+                assert defaults[k] == want, (k, defaults[k], want)
+    for key, value in (("tx.enabled", ""), ("tx.max_age_ms", "2000"), ("mqtt.protocol", "3.1.1"),
+                       ("services.cannelloni.udp", "1"), ("lend.require_lease", "1"),
+                       ("notes", ""), ("bus.listen_only", ""), ("adapter.backend", "auto")):
+        assert defaults[key] == value, (key, defaults[key])
+    assert "mqtt.password" not in defaults, "a password is never counted"
+    # one head for the folded sections of both forms
+    env = make_templates().env
+    for name in ("_mapping_form.html", "can_form.html"):
+        source = env.loader.get_source(env, name)[0]
+        assert "import" in source and "fsec_head" in source and "{% macro fsec_head" not in source, name
+    print(f"CAN bus form: essentials open, {len(CAN_SECTIONS)} folded sections with a badge, "
+          "fields by data-k, a new bus's values in every form  OK")
+
+
 def test_notification_areas():
     env = make_templates().env
     source = env.loader.get_source(env, "settings.html")[0]
@@ -205,6 +278,7 @@ def main():
     test_summary_strip()
     test_row_menu()
     test_form_sections()
+    test_can_form_sections()
     test_notification_areas()
     print("\nPASS: the markup of the summary strip, row menu, form sections, notification areas")
 
