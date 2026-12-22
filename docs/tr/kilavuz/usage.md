@@ -164,7 +164,7 @@ açılan port da orada sayılır).
   [Gereklilikler](install.md#gereklilikler)); **meşgul port:** portu bu ser2netweb'in hangi eşlemesinin açık tuttuğunu ya da
   başka bir programın ne tür bir kilit tuttuğunu söyler.
 
-**Linux seri port sorun giderme** ([`docs/LINUX-SERIAL.md`](../../LINUX-SERIAL.md), İngilizce):
+**Linux seri port sorun giderme** ([`docs/tr/LINUX-SERIAL.md`](../LINUX-SERIAL.md)):
 panoda görünen mesajlardan nedene giden bir tablo (`[Errno 13] Permission denied`: grup;
 `[Errno 16] Device or resource busy` ya da TIOCEXCL: ModemManager, klasik ser2net ya da
 brltty portu tutuyor; `Could not exclusively lock port`: başka bir ser2netweb ya da picocom /
@@ -178,4 +178,4 @@ gerekir).
 
 ---
 
-**Sonraki:** [Canlı ve varsayılan ayarlar](live-settings.md) · **İlgili:** [Konsol komutları ve diziler](console.md) · [Güvenlik](security.md) · [Linux'ta seri portlar (İngilizce)](../../LINUX-SERIAL.md) · [Örnek: USB seri cihazı ağda paylaşma](../use-cases/share-serial-port.md)
+**Sonraki:** [Canlı ve varsayılan ayarlar](live-settings.md) · **İlgili:** [Konsol komutları ve diziler](console.md) · [Güvenlik](security.md) · [Linux'ta seri portlar](../LINUX-SERIAL.md) · [Örnek: USB seri cihazı ağda paylaşma](../use-cases/share-serial-port.md)

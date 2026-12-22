@@ -9,8 +9,8 @@ description: "ser2netweb rehberi, her konu bir sayfada: kurulum, seri portları 
 
 ser2netweb hakkında her şey, her konu bir sayfada: her özelliğin ayrıntısı, kurmanın ve çalıştırmanın
 bütün yolları, web arayüzü, REST API, güvenlik, servis olarak çalıştırma ve tuttuğu
-dosyalar. Kısa tanıtım [README](../../../README.tr.md)'dedir. `docs/` altındaki konu rehberleri
-(İngilizce) daha derine iner: [İçindekiler](#içindekiler) her birini derinleştirdiği sayfanın
+dosyalar. Kısa tanıtım [README](../../../README.tr.md)'dedir. `docs/tr/` altındaki konu
+rehberleri daha derine iner: [İçindekiler](#içindekiler) her birini derinleştirdiği sayfanın
 yanında verir.
 
 ## Amaç
@@ -53,7 +53,7 @@ Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md
 
 ## İçindekiler
 
-Sayfalar ne yapmak istediğinize göre gruplanmıştır; bir konu rehberi (`docs/` altında, İngilizce)
+Sayfalar ne yapmak istediğinize göre gruplanmıştır; bir konu rehberi (`docs/tr/` altında)
 derinleştirdiği sayfanın ardından gelir.
 
 ### Başlarken
@@ -68,10 +68,10 @@ derinleştirdiği sayfanın ardından gelir.
 
 ### Kurulum ve platformlar
 
-- [Kurulum & Çalıştırma](install.md): kurmanın her yolu, gereklilikler, ilk başlatma; ayrıntısı
-  (İngilizce): [Docker](../../DOCKER.md), [Windows](../../WINDOWS.md),
-  [Linux paket depoları](../../PACKAGES.md), [Linux seri portları](../../LINUX-SERIAL.md),
-  [klasik ser2net'ten geçiş](../../MIGRATING-FROM-SER2NET.md)
+- [Kurulum & Çalıştırma](install.md): kurmanın her yolu, gereklilikler, ilk başlatma; ayrıntısı:
+  [Docker](../DOCKER.md), [Windows](../WINDOWS.md),
+  [Linux paket depoları](../PACKAGES.md), [Linux seri portları](../LINUX-SERIAL.md),
+  [klasik ser2net'ten geçiş](../MIGRATING-FROM-SER2NET.md)
 - [Servis olarak çalıştırma](service.md): systemd, Windows servisi, Docker, 1024 altı portlar
 
 ### Günlük kullanım
@@ -83,37 +83,37 @@ derinleştirdiği sayfanın ardından gelir.
 - [Trafik geçmişi](traffic-history.md): Geçmiş sekmesi, indirmeler, boyutlar, diğer düğümler
 - [Trafik içeriği uyarıları](content-alerts.md): trafikteki bir metni ya da baytları bildiren kurallar
 - [Değişiklik geçmişi](change-history.md): yapılandırmanın sürümleri, farklar, geri yükleme
-- [CAN hatlarına genel bakış](can.md): ağda paylaşılan bir USB-CAN adaptörü; ayrıntısı
-  (İngilizce): [CAN hatları: ayrıntılı rehber](../../CAN.md) (hat kurulumu, geliştirici PC'leri
-  için istemci, test sonuçları)
+- [CAN hatlarına genel bakış](can.md): ağda paylaşılan bir USB-CAN adaptörü; ayrıntısı:
+  [CAN hatları: ayrıntılı rehber](../CAN.md) (hat kurulumu, geliştirici PC'leri için istemci,
+  test sonuçları)
 - [Önyükleyici ortamı](bootloader.md): bir kartın U-Boot ortamı, seri konsolu üzerinden (Önizleme)
 
 ### Entegrasyon
 
 - [REST API](rest-api.md): /api/v1'de JSON, token'lar, örnekler
 - [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B;
-  nokta nokta (İngilizce): [MQTT, Modbus, Sparkplug B: başvuru](../../MODBUS-MQTT.md)
+  nokta nokta: [MQTT, Modbus, Sparkplug B: başvuru](../MODBUS-MQTT.md)
 - [Arşiv hedefleri](archives.md): geçmiş başka yerde: klasör, SFTP, FTPS, SMB, WebDAV, S3
 - [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md): her seçenek ve ortam değişkeni
-- Konu rehberleri (İngilizce): uzaktaki bir seri port için istemcide
-  [sanal COM portları](../../VIRTUAL-COM.md), Prometheus, Grafana ve RFC 5424 Syslog ile
-  [izleme & Syslog](../../MONITORING.md)
+- Konu rehberleri: uzaktaki bir seri port için istemcide
+  [sanal COM portları](../VIRTUAL-COM.md), Prometheus, Grafana ve RFC 5424 Syslog ile
+  [izleme & Syslog](../MONITORING.md)
 
 ### Güvenlik ve işletme
 
-- [Güvenlik](security.md): parolalar, TLS, roller, ağa açmadan önce; ayrıntısı (İngilizce):
-  [LDAP / AD ve OIDC ile giriş](../../SSO.md), [reverse proxy](../../REVERSE-PROXY.md)
+- [Güvenlik](security.md): parolalar, TLS, roller, ağa açmadan önce; ayrıntısı:
+  [LDAP / AD ve OIDC ile giriş](../SSO.md), [reverse proxy](../REVERSE-PROXY.md)
 - [LAN cluster](cluster.md): düğümler arası güven, kümeyi yükseltme
 - [Güncellemeler](updates.md): sürüm denetimi, Kur, küme, Linux güncelleyicisi
 - [Otomatik ve filo güncellemeleri](fleet-updates.md): otomatik yama kurulumu, güncelleme halkaları, birçok düğüm
 - [Yapılandırma & durum dosyaları](configuration.md): veri klasörü, config.json, yedekler,
-  günlükler, gizli bilgiler; bunların hangilerinin [kişisel veri](../../PRIVACY.md#türkçe) olduğu
+  günlükler, gizli bilgiler; bunların hangilerinin [kişisel veri](../PRIVACY.md) olduğu
 - [Lisans](license.md): AGPL-3.0 ya da ticari, testler
 
 ### Paketleyiciler için
 
-- Konu rehberleri (İngilizce): [bir dağıtım için paketleme](../../maintainers/PACKAGING.md),
-  Windows'un çalıştırılabilir dosyası için [kod imzalama](../../maintainers/SIGNING.md)
+- Konu rehberleri: [bir dağıtım için paketleme](../maintainers/PACKAGING.md),
+  Windows'un çalıştırılabilir dosyası için [kod imzalama](../maintainers/SIGNING.md)
 
 ## Ekran Görüntüleri
 

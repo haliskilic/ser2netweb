@@ -1,6 +1,7 @@
 # ser2netweb Documentation / Belgeler
 
-Online documentation / Çevrimiçi belgeler: https://haliskilic.github.io/ser2netweb/docs/
+Online documentation: https://haliskilic.github.io/ser2netweb/docs/ ·
+Çevrimiçi belgeler: https://haliskilic.github.io/ser2netweb/docs/tr/
 
 ---
 
@@ -19,7 +20,7 @@ Online documentation / Çevrimiçi belgeler: https://haliskilic.github.io/ser2ne
 - **[LDAP / AD and OIDC sign-in](SSO.md)** — Single sign-on against Active Directory, LDAP, or an OpenID Connect provider.
 - **[Reverse proxy](REVERSE-PROXY.md)** — Running behind nginx, Apache, Caddy, Traefik, or IIS.
 - **[Monitoring & Syslog](MONITORING.md)** — Ready-to-import Grafana dashboard, Prometheus scrape/alert templates, and RFC 5424 Syslog streaming.
-- **[Personal data](PRIVACY.md)** — What is stored locally and what leaves the host (English & Turkish).
+- **[Personal data](PRIVACY.md)** — What is stored locally and what leaves the host.
 
 ### Maintainers & Packagers
 
@@ -30,12 +31,22 @@ Online documentation / Çevrimiçi belgeler: https://haliskilic.github.io/ser2ne
 
 ## Türkçe
 
-- **[Rehber](tr/kilavuz/index.md)** — Tam başvuru kılavuzu, her konu bir sayfada: özellikler, tüm platformlarda kurulum, web arayüzü, komut satırı seçenekleri, REST API, küme (cluster) ve filo güncellemeleri, trafik geçmişi, arşivleme ve güvenlik. ([REHBER.md](tr/REHBER.md) eski tek sayfalık rehberin başlıklarını tutar; her biri yeni sayfasına bağlanır.)
+- **[Rehber](tr/kilavuz/index.md)** — Tam başvuru kılavuzu, her konu bir sayfada: özellikler, tüm platformlarda kurulum, web arayüzü, komut satırı seçenekleri, REST API, küme (cluster) ve filo güncellemeleri, trafik geçmişi, arşivleme, güvenlik ve güncellemeler. ([REHBER.md](tr/REHBER.md) eski tek sayfalık rehberin başlıklarını tutar; her biri yeni sayfasına bağlanır.)
 - **[Kullanım örnekleri](tr/use-cases/index.md)** — Adım adım eksiksiz kurulumlar: [ağda bir USB seri cihaz](tr/use-cases/share-serial-port.md), [sanal COM portları için RFC 2217 sunucusu](tr/use-cases/rfc2217-virtual-com.md), [MQTT ile Modbus RTU↔TCP ağ geçidi](tr/use-cases/modbus-gateway-mqtt.md), [konsol sunucusu](tr/use-cases/console-server.md), [Ethernet üzerinden CAN hattı](tr/use-cases/can-over-ethernet.md).
-- **[Kişisel veriler](PRIVACY.md)** — Nelerin saklandığı ve makineden nelerin çıktığı (İngilizce ve Türkçe).
+- **[CAN hatları: ayrıntılı rehber](tr/CAN.md)** — USB-CAN ve SocketCAN adaptörlerini ağda paylaşma, `ser2netweb-can` istemcisi, DBC/ARXML/KCD/SYM çözümleme, kayıtlar ve test sonuçları.
+- **[Docker](tr/DOCKER.md)** — Container imajı, `docker compose`, seri cihazları ve portları eşleme, `/data` birimi ve yükseltmeler.
+- **[Windows](tr/WINDOWS.md)** — Bağımsız çalıştırılabilir dosya, Windows servisi, winget / Scoop / Chocolatey ve güvenlik duvarı kuralları.
+- **[Linux paket depoları](tr/PACKAGES.md)** — İmzalı APT, DNF ve zypper depoları.
+- **[Linux seri portları](tr/LINUX-SERIAL.md)** — Erişim izinleri (`dialout` / `uucp`), kalıcı udev adları ve sorun giderme.
+- **[Sanal COM portları](tr/VIRTUAL-COM.md)** — Uzaktaki bir seri portu yerel bir COM / tty cihazı olarak açma.
+- **[ser2net'ten geçiş](tr/MIGRATING-FROM-SER2NET.md)** — Mevcut `ser2net.yaml` / `ser2net.conf` yapılandırmalarını içe aktarma.
+- **[MQTT, Modbus, Sparkplug B: başvuru](tr/MODBUS-MQTT.md)** — Topic düzenleri, Modbus noktalarını sorgulama/yazma ve Sparkplug B payload'ları.
+- **[LDAP / AD ve OIDC ile giriş](tr/SSO.md)** — Active Directory, LDAP ya da bir OpenID Connect sağlayıcısına karşı tek oturum açma.
+- **[Reverse proxy](tr/REVERSE-PROXY.md)** — nginx, Apache, Caddy, Traefik ya da IIS arkasında çalıştırma.
+- **[İzleme & Syslog](tr/MONITORING.md)** — İçe aktarılmaya hazır Grafana panosu, Prometheus toplama/alarm şablonları ve RFC 5424 Syslog akışı.
+- **[Kişisel veriler](tr/PRIVACY.md)** — Nelerin yerelde saklandığı ve bilgisayardan nelerin çıktığı.
 
-Diğer uzmanlık kılavuzları (İngilizce):
+### Bakımcılar ve paketleyiciler
 
-- [CAN hatları: ayrıntılı rehber](CAN.md) · [Docker](DOCKER.md) · [Windows](WINDOWS.md) · [Linux paket depoları](PACKAGES.md) · [Linux seri portları](LINUX-SERIAL.md)
-- [Sanal COM portları](VIRTUAL-COM.md) · [ser2net'ten geçiş](MIGRATING-FROM-SER2NET.md) · [MQTT, Modbus, Sparkplug B: başvuru](MODBUS-MQTT.md) · [LDAP / AD ve OIDC](SSO.md) · [Reverse proxy](REVERSE-PROXY.md) · [İzleme & Syslog](MONITORING.md)
-- Bakımcılar / Paketleyiciler: [Paketleme](maintainers/PACKAGING.md) · [Kod imzalama](maintainers/SIGNING.md)
+- **[Paketleme](tr/maintainers/PACKAGING.md)** — Bağımlılıkların alt sürümleri, uyumluluk katmanları ve dağıtım reçeteleri.
+- **[Kod imzalama](tr/maintainers/SIGNING.md)** — Windows'un çalıştırılabilir dosyasını CI'da ve sürümlerde imzalama.

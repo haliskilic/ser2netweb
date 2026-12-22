@@ -54,7 +54,7 @@ start.bat
   sudo usermod -aG "$(stat -L -c %G /dev/ttyUSB0)" "$USER"   # ardından oturumu kapatıp aç
   ```
   Açılmayan bir port, kaybolan bir cihaz, Raspberry Pi UART'ı:
-  [`docs/LINUX-SERIAL.md`](../../LINUX-SERIAL.md) (İngilizce).
+  [`docs/tr/LINUX-SERIAL.md`](../LINUX-SERIAL.md).
 - Windows'ta COM portları için ek yetki gerekmez.
 - (Opsiyonel) self-signed yönetim sertifikası üretmek için `cryptography`
   (`requirements/optional.txt`); yoksa varsa `openssl` komutu kullanılır.
@@ -89,9 +89,9 @@ binary'ler, paketler ve manifesto GitHub'ın derleme kaynağı imzasıyla (build
 doğrulanabilir: `sha256sum -c SHA256SUMS --ignore-missing`,
 `gh attestation verify ser2netweb-linux-x64 -R haliskilic/ser2netweb`. Windows exe'si **henüz
 imzalanmıyor** (bir imzalama servisi tanımlanınca imzalanacak —
-[`docs/maintainers/SIGNING.md`](../../maintainers/SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
+[`docs/tr/maintainers/SIGNING.md`](../maintainers/SIGNING.md)); bu yüzden ilk çalıştırmada SmartScreen uyarabilir.
 Windows'ta `Get-FileHash` ile `SHA256SUMS`'a karşı ve `gh attestation verify` ile
-doğrulayın, sonra *Ek bilgi → Yine de çalıştır* ([`docs/WINDOWS.md`](../../WINDOWS.md)).
+doğrulayın, sonra *Ek bilgi → Yine de çalıştır* ([`docs/tr/WINDOWS.md`](../WINDOWS.md)).
 
 Bu, her PR'da ve her sürümde test edilir (`tests/packaging/test_standalone.py`):
 - paketin içindekiler işletim sisteminin temel kütüphanelerinden (glibc ≤ 2.28 / Windows
@@ -171,7 +171,7 @@ indirilen exe'de olduğu gibi exe'yi `C:\Program Files\ser2netweb\`'e kopyalar (
 `C:\ProgramData\ser2netweb\`'de); paket yöneticisinin yükseltmeleri bu yüzden servise
 ulaşmaz: her yükseltmeden sonra `ser2netweb --install-service`'i yeniden çalıştırın, paketi
 kaldırmadan önce de `ser2netweb --uninstall-service`'i
-([`docs/WINDOWS.md`](../../WINDOWS.md#winget-scoop-and-chocolatey)).
+([`docs/tr/WINDOWS.md`](../WINDOWS.md#winget-scoop-ve-chocolatey)).
 
 ## Linux paketleri (.deb / .rpm)
 
@@ -215,7 +215,7 @@ yükseltme*](service.md#29xten-yükseltme)). `ser2netweb-install.sh` ile kurulmu
 Aynı paketler GitHub Pages'teki imzalı depolardan da gelir
 ([depoların sayfası](https://haliskilic.github.io/ser2netweb/packages/)); böylece paket yöneticisi onları güncel tutar (en
 yeni üç sürüm, x86_64 ve arm64; güncelleme, kaldırma ve nasıl denetlendikleri
-[docs/PACKAGES.md](../../PACKAGES.md)'de):
+[docs/tr/PACKAGES.md](../PACKAGES.md)'de):
 ```bash
 # Debian, Ubuntu, Raspberry Pi OS (64-bit)
 sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
@@ -244,7 +244,7 @@ geçerliyse paketin imzasına bakmaz). Paketler imzalanmaya başlamadan önce in
 dosyayı yeniden indirmek (zypper'da depoyu kaldırıp yeniden eklemek) paket denetimini de
 açar.
 GitHub'daki sürümün `.rpm` dosyaları aynı paketlerin imzasız derlemesidir (`SHA256SUMS`,
-`gh attestation verify`); ayrıntılar [docs/PACKAGES.md](../../PACKAGES.md)'de.
+`gh attestation verify`); ayrıntılar [docs/tr/PACKAGES.md](../PACKAGES.md)'de.
 
 ## pipx / pip
 
@@ -401,7 +401,7 @@ yalnızca uyarır.
 ```bash
 docker compose up -d        # önce docker-compose.yml'deki `devices:` ve `ports:` kısmını düzenleyin
 ```
-Compose olmadan [`docs/DOCKER.md`](../../DOCKER.md#plain-docker-run) içindeki `docker run`
+Compose olmadan [`docs/tr/DOCKER.md`](../DOCKER.md#düz-docker-run) içindeki `docker run`
 komutunu kullanın (hazır imaj, `--restart unless-stopped`, `--init`, eşleme portları,
 `/dev/serial/by-id` cihaz yolu, log sınırı).
 Hazır imaj (her sürümde; amd64, arm64 ve 32-bit Raspberry Pi OS gibi 32-bit ARM için
@@ -411,11 +411,11 @@ arm/v7): `docker pull ghcr.io/haliskilic/ser2netweb:latest`
 başarısız olur, 2.x imajları da GHCR'da değildir); imajı `ghcr.io/haliskilic/ser2netweb`
 olarak değiştirin.
 2.9.x'ten kalan bir container'ı ya da compose dosyasını taşımak:
-[`docs/DOCKER.md`](../../DOCKER.md#upgrading-from-29x). Aynı imaj, aynı digest ve etiketlerle,
+[`docs/tr/DOCKER.md`](../DOCKER.md#29xten-yükseltme). Aynı imaj, aynı digest ve etiketlerle,
 Docker Hub'da da `docker.io/haliskilic/ser2netweb` olarak vardır (`docker pull
 haliskilic/ser2netweb:latest`). Sürümler arasında Debian/Python
 tabanı değişince `:latest` ve `:X.Y` yeni tabanla yeniden derlenir (haftalık kontrol;
-`:X.Y.Z` yayımlandığı gibi kalır) — bkz. [`docs/DOCKER.md`](../../DOCKER.md).
+`:X.Y.Z` yayımlandığı gibi kalır) — bkz. [`docs/tr/DOCKER.md`](../DOCKER.md).
 Container'da arayüz `0.0.0.0`'a bağlanır (`SER2NETWEB_BIND_IP` / `SER2NETWEB_PORT` env ile
 ayarlanır — başsız ortamda interaktif seçici çalışamaz; `SER2NETWEB_BIND_IP=*` IPv4 ve IPv6
 tüm arayüzler demektir). Her eşlemenin portunu da yayınlayın
@@ -426,11 +426,11 @@ sahibiyle (veya verilen `--user` ile) çalışır; eski (root ile çalışan) im
 volume'u ilk açılışta otomatik devralınır, bind mount edilen bir klasörde eski imajın root
 olarak yazdığı dosyalar klasörün sahibine verilir; yükseltmede elle bir şey yapmak gerekmez
 (host ağında 1024 altında bir eşleme portu varsa `SER2NETWEB_LOW_PORTS=1` gerekir, bkz.
-[`docs/DOCKER.md`](../../DOCKER.md#ports-and-networking)).
+[`docs/tr/DOCKER.md`](../DOCKER.md#portlar-ve-ağ)).
 İmajda `HEALTHCHECK` var (`ser2netweb --healthcheck`). Reverse proxy arkasında
 `SER2NETWEB_PUBLIC_URL` ve `SER2NETWEB_TRUSTED_PROXIES`, Ayarlar → Reverse proxy'nin yaptığını
-yapar ([`docs/REVERSE-PROXY.md`](../../REVERSE-PROXY.md)). Ayrıntılar:
-[`docs/DOCKER.md`](../../DOCKER.md).
+yapar ([`docs/tr/REVERSE-PROXY.md`](../REVERSE-PROXY.md)). Ayrıntılar:
+[`docs/tr/DOCKER.md`](../DOCKER.md).
 
 ## Klasik ser2net'ten geçiş
 
@@ -455,9 +455,9 @@ adresleri (4.x `remaddr: !adres,port` ve `connback`, 3.x portlu `remaddr`) UDP h
 dosyanın ayarladığı `chardelay` (`chardelay: true`, `chardelay-scale` / `-min` / `-max`,
 `sendon`; raw bağlantıda) paketleme, bir rotator da TCP bağlantıları üye olan, sırayla
 dağıtan bir port havuzu olur; her biri önizlemede bir notla gösterilir.
-Adımlar, farklar ve seçenek tablosu (İngilizce):
-[`docs/MIGRATING-FROM-SER2NET.md`](../../MIGRATING-FROM-SER2NET.md).
+Adımlar, farklar ve seçenek tablosu:
+[`docs/tr/MIGRATING-FROM-SER2NET.md`](../MIGRATING-FROM-SER2NET.md).
 
 ---
 
-**Sonraki:** [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md) · **İlgili:** [Servis olarak çalıştırma](service.md) · [Docker (İngilizce)](../../DOCKER.md) · [Windows (İngilizce)](../../WINDOWS.md) · [Linux paket depoları (İngilizce)](../../PACKAGES.md) · [ser2net'ten geçiş (İngilizce)](../../MIGRATING-FROM-SER2NET.md)
+**Sonraki:** [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md) · **İlgili:** [Servis olarak çalıştırma](service.md) · [Docker](../DOCKER.md) · [Windows](../WINDOWS.md) · [Linux paket depoları](../PACKAGES.md) · [ser2net'ten geçiş](../MIGRATING-FROM-SER2NET.md)

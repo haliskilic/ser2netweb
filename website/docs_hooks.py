@@ -6,8 +6,9 @@ goes to the file on GitHub; links between the guides stay on the site, where MkD
 them and their anchors (strict: a broken one fails the build). The two start pages,
 /docs/ and /docs/tr/, are made here from the groups of pages below (GROUPS: by what the
 reader wants to do, the navigation's groups too) rather than kept as files, and the icon
-comes from packaging/, so docs/ holds nothing for the site alone. The pages under tr/ are
-marked lang="tr"; the navigation's Turkish groups get their pages in English as links.
+comes from packaging/, so docs/ holds nothing for the site alone. Every English page has a
+Turkish twin under tr/ (TWINS; the build fails without one): the Turkish start page and the
+navigation's Turkish section list the twins only, and the pages under tr/ are lang="tr".
 
 The user guide is a set of topic pages (docs/user-guide/, docs/tr/kilavuz/). The one-page guides
 they came from, docs/GUIDE.md and docs/tr/REHBER.md, stay as index pages with every old
@@ -15,15 +16,17 @@ heading (so its id) and a link to the section's new place; on the site they are 
 of the search and the sitemap, and a first-party script (assets/guide-redirect.js, made here
 from website/guide-redirects.json) sends /docs/GUIDE/#anchor on to that place at once (also
 the anchors of headings renamed before 3.9.0). Every heading id of those two pages must be a
-key of the map: the build fails otherwise.
+key of the map: the build fails otherwise. docs/PRIVACY.md held both languages up to 3.10.0:
+the same script sends its Turkish half's old anchors (/docs/PRIVACY/#türkçe, SPLIT) on to
+its Turkish twin.
 
 For scripts and AI assistants every page is also served as Markdown at the path of its source
 in docs/ (/docs/user-guide/install/ -> /docs/user-guide/install.md, /docs/user-guide/ ->
 /docs/user-guide/index.md; the start pages say so), and llms-full.txt holds every English page in
 the order of the navigation, each under its title with its address (tools/build/build_site.py
-moves it to the site's root). A guide or use-case page and its Turkish twin name each other
-with hreflang in the sitemap, not in the page: the theme's script fetches a sitemap.xml next
-to every <link rel="alternate"> a page has. The sitemap's <lastmod> is the date of the page's
+moves it to the site's root). Every page and its Turkish twin name each other with hreflang
+in the sitemap, not in the page: the theme's script fetches a sitemap.xml next to every
+<link rel="alternate"> a page has. The sitemap's <lastmod> is the date of the page's
 last commit (none in a shallow clone, where every file would get the same date); images get
 their size and, below the top of the page, loading="lazy".
 """
@@ -40,7 +43,6 @@ import subprocess
 
 from mkdocs.exceptions import PluginError
 from mkdocs.structure.files import File, Files
-from mkdocs.structure.nav import Link, Section
 
 REPOSITORY = "https://github.com/haliskilic/ser2netweb"
 HOME = "https://haliskilic.github.io/ser2netweb/"
@@ -55,8 +57,17 @@ SEARCH_LABEL = {"en": "Search", "tr": "Arama"}
 LLMS_FULL = "llms-full.txt"
 # the one-page guides, kept as index pages of their old headings: their language
 STUBS = {"GUIDE.md": "en", "tr/REHBER.md": "tr"}
-# English folder -> Turkish folder of pages that have a twin under the same name
-TWINS = (("user-guide/", "tr/kilavuz/"), ("use-cases/", "tr/use-cases/"))
+# English folder -> Turkish folder: each page has its Turkish twin there under the same name
+# (the topic guides of docs/ itself and the start page in tr/; tests/packaging/test_docs.py
+# checks that each pair has the same structure)
+TWINS = (("user-guide/", "tr/kilavuz/"), ("use-cases/", "tr/use-cases/"),
+         ("maintainers/", "tr/maintainers/"), ("", "tr/"))
+# a page that was in English and Turkish (up to 3.10.0), split into twins: its Turkish half's
+# old anchors on the English page's address -> the Turkish page (the half's heading -> the
+# page's top, its sections -> the same anchors there)
+SPLIT = {"PRIVACY.md": ("türkçe", ("neler-ne-kadar-süre-saklanır", "host-dışına-neler-çıkar",
+                                   "daha-az-tutan-ayarlar", "erişim-talepleri", "silme",
+                                   "kayıtlarınız-için-verbis-işleme-kaydı"))}
 # an image this far into the page's text (characters of HTML) or further loads lazily
 EAGER = 4000
 
@@ -64,10 +75,9 @@ EAGER = 4000
 # (/docs/, /docs/tr/), of mkdocs.yml's navigation (its sections English and Türkçe have them in
 # the same order and with the same titles: tests/packaging/test_site.py) and of /llms.txt.
 # A group: (English heading, Turkish heading, pages); a page: (file, English title, English
-# description, Turkish title, Turkish description). A page of user-guide/ or use-cases/ has a
-# Turkish twin (TWINS) with the Turkish title; the Turkish start page and navigation list those
-# first in each group, then the pages that are in English only, marked so (BILINGUAL: one in
-# both languages). A topic guide's page sits next to the guide pages it goes deeper into.
+# description, Turkish title, Turkish description). Each page has a Turkish twin (TWINS): the
+# Turkish start page and navigation list the twins with the Turkish titles, in the same groups
+# and order. A topic guide's page sits next to the guide pages it goes deeper into.
 GROUPS = (
     ("Get started", "Başlarken", (
         ("user-guide/index.md", "Guide",
@@ -215,8 +225,7 @@ GROUPS = (
          "The data folder, config.json, backups, logs, secrets",
          "Yapılandırma & durum dosyaları",
          "Veri klasörü, config.json, yedekler, günlükler, gizli bilgiler"),
-        ("PRIVACY.md", "Personal data",
-         "What is stored, what leaves the host (English and Turkish)",
+        ("PRIVACY.md", "Personal data", "What is stored, what leaves the host",
          "Kişisel veriler", "Nelerin saklandığı, bilgisayardan nelerin çıktığı"),
         ("user-guide/license.md", "License", "AGPL-3.0 or commercial, the tests",
          "Lisans", "AGPL-3.0 ya da ticari, testler"),
@@ -228,15 +237,6 @@ GROUPS = (
          "Kod imzalama", "Windows'un çalıştırılabilir dosyasını imzalama"),
     )),
 )
-# a page in English and in Turkish: the anchor of its Turkish half
-BILINGUAL = {"PRIVACY.md": "türkçe"}
-# the Turkish start page's and navigation's mark of a page in English only
-ENGLISH_ONLY = "İngilizce"
-# the section of the Turkish pages in mkdocs.yml's nav
-TR_NAV = "Türkçe"
-# the <meta name="description"> of a page without its own: its entry above
-DESCRIPTIONS = {name: f"{title} (ser2netweb): {text}."
-                for _en, _tr, pages in GROUPS for name, title, text, *_ in pages}
 
 EN_START = """\
 ---
@@ -274,7 +274,6 @@ Seri portlar ve CAN hatları ağda, bir web sayfasından yönetilir.
 [Kaynak kod]({repo}) · [English](../index.md)
 
 İlk kez mi kullanıyorsunuz? Rehberin [okuma sırasıyla](kilavuz/index.md#buradan-başlayın) başlayın.
-Her grupta önce Türkçe sayfalar, ardından yalnızca İngilizce olanlar gelir.
 
 {groups}
 
@@ -295,74 +294,49 @@ URL_LOC = re.compile(r"\s*<url>\s*<loc>([^<]*)</loc>.*?</url>", re.S)
 _state: dict = {}
 
 
-def turkish_page(name: str) -> str | None:
-    """The Turkish page of a page of GROUPS (its twin, or its Turkish half with the #anchor),
-    None for a page in English only."""
-    pair = twin(name)
-    if pair:
-        return pair[1]
-    return f"{name}#{BILINGUAL[name]}" if name in BILINGUAL else None
+def twin(src: str) -> tuple[str, str] | None:
+    """(English page, Turkish page) of a page of docs/ (either of the two), None for the
+    one-page guides' index pages and a file that is no page of the documentation."""
+    if src in STUBS:
+        return None
+    for en, tr in TWINS:
+        if src.startswith(tr):
+            rest = src[len(tr):]
+        elif src.startswith(en) and not src.startswith("tr/"):
+            rest = src[len(en):]
+        else:
+            continue
+        return (en + rest, tr + rest) if rest.endswith(".md") and "/" not in rest else None
+    return None
 
 
-def turkish_order(pages: tuple) -> list:
-    """A group's pages as the Turkish start page and navigation list them: the twins, then
-    the page in both languages, then the pages in English only."""
-    return ([p for p in pages if twin(p[0])] + [p for p in pages if p[0] in BILINGUAL]
-            + [p for p in pages if not turkish_page(p[0])])
+# the <meta name="description"> of a page without its own: its entry in GROUPS, in its language
+DESCRIPTIONS = {
+    page: f"{title} (ser2netweb): {text}."
+    for _en, _tr, pages in GROUPS for name, en_title, en_text, tr_title, tr_text in pages
+    for page, title, text in ((name, en_title, en_text),
+                              ((twin(name) or ("", ""))[1], tr_title, tr_text)) if page}
 
 
 def start_groups(lang: str) -> str:
     """The groups of a start page (index.md, tr/index.md): a heading each and its pages,
-    the use cases under theirs; on the Turkish one each page links its Turkish page and a
-    page in English only is marked so."""
+    the use cases under theirs; the Turkish one has the Turkish titles and links the twins."""
     out = []
     for en, tr, pages in GROUPS:
         lines = [f"## {en if lang == 'en' else tr}", ""]
-        for name, title, text, tr_title, tr_text in (pages if lang == "en"
-                                                     else turkish_order(pages)):
-            mark = ""
-            if lang == "en":
-                target = name
-            else:
-                title, text = tr_title, tr_text
-                turkish = turkish_page(name)
-                path, sep, anchor = (turkish or name).partition("#")
-                target = posixpath.relpath(path, "tr") + sep + anchor
-                mark = "" if turkish else f" ({ENGLISH_ONLY})"
+        for name, title, text, tr_title, tr_text in pages:
+            target = name
+            if lang == "tr":
+                pair = twin(name)
+                if pair is None:
+                    raise PluginError(f"website/docs_hooks.py: {name} has no Turkish twin")
+                title, text, target = tr_title, tr_text, posixpath.relpath(pair[1], "tr")
             if name.startswith("use-cases/") and name != "use-cases/index.md":
-                lines.append(f"    - [{title}]({target}){mark}: {text}")
+                lines.append(f"    - [{title}]({target}): {text}")
             else:
-                lines.append(f"- **[{title}]({target})**{mark}: {text}")
+                lines.append(f"- **[{title}]({target})**: {text}")
         out.append("\n".join(lines))
     return "\n\n".join(out)
-
-
-def turkish_nav(nav) -> None:
-    """The groups of the navigation's Turkish section get the pages without a Turkish twin, as
-    links (marked when in English only): in mkdocs.yml such a page would be in the nav twice,
-    and it would open the Turkish section of the navigation. A group without Turkish pages
-    (For packagers) is made here."""
-    section = next((item for item in nav.items if item.is_section and item.title == TR_NAV),
-                   None)
-    if section is None:
-        raise PluginError(f"mkdocs.yml: the nav has no section {TR_NAV!r}")
-    titles = [tr for _en, tr, _pages in GROUPS]
-    groups = {c.title: c for c in section.children if c.is_section and c.title in titles}
-    for _en, tr, pages in GROUPS:
-        if tr not in groups:
-            groups[tr] = Section(tr, [])
-            groups[tr].parent = section
-        for name, _title, _text, tr_title, _tr_text in turkish_order(pages):
-            if twin(name):
-                continue
-            turkish = turkish_page(name)
-            link = Link(tr_title if turkish else f"{tr_title} ({ENGLISH_ONLY})",
-                        page_url(turkish or name))
-            link.parent = groups[tr]
-            groups[tr].children.append(link)
-    made = {id(g) for g in groups.values()}
-    section.children = ([c for c in section.children if id(c) not in made]
-                        + [groups[tr] for tr in titles])
 
 
 def load_redirects() -> dict:
@@ -393,16 +367,29 @@ def relative(dest: str, base: str) -> str:
     return rel + sep + anchor
 
 
+def split_redirects() -> dict[str, dict[str, str]]:
+    """SPLIT as {page: {old anchor: its Turkish twin (#anchor)}}."""
+    out = {}
+    for src, (half, sections) in SPLIT.items():
+        turkish = twin(src)[1]
+        out[src] = {half: turkish, **{a: f"{turkish}#{a}" for a in sections}}
+    return out
+
+
 def redirect_script(redirects: dict) -> str:
     """The script of the old guides' index pages: their anchor -> the new page's address,
-    relative to the index page (/docs/GUIDE/, /docs/tr/REHBER/)."""
+    relative to the index page (/docs/GUIDE/, /docs/tr/REHBER/); and of a page split into
+    twins (SPLIT): its Turkish half's anchors -> the Turkish page."""
     maps = {STUBS[stub]: {anchor: relative(dest, stub) for anchor, dest in mapping.items()}
             for stub, mapping in redirects.items()}
+    maps.update({src: {anchor: relative(dest, src) for anchor, dest in mapping.items()}
+                 for src, mapping in split_redirects().items()})
     data = json.dumps(maps, ensure_ascii=False, indent=0, sort_keys=True)
     return f"""\
 /* ser2netweb documentation: the one-page guide's links (/docs/GUIDE/#anchor,
-   /docs/tr/REHBER/#anchor) go on to the page the section is on now. Made by
-   website/docs_hooks.py from website/guide-redirects.json. */
+   /docs/tr/REHBER/#anchor) go on to the page the section is on now, and the Turkish
+   half of a page that was in both languages (/docs/PRIVACY/#türkçe) to its Turkish
+   page. Made by website/docs_hooks.py from website/guide-redirects.json. */
 (function () {{
   var maps = {data};
   var script = document.currentScript;
@@ -413,18 +400,6 @@ def redirect_script(redirects: dict) -> str:
   if (Object.prototype.hasOwnProperty.call(map, anchor)) location.replace(map[anchor]);
 }})();
 """
-
-
-def twin(src: str) -> tuple[str, str] | None:
-    """(English page, Turkish page) of a page that has a twin, else None."""
-    if src in ("index.md", "tr/index.md"):
-        return "index.md", "tr/index.md"
-    for en, tr in TWINS:
-        if src.startswith(en):
-            return src, tr + src[len(en):]
-        if src.startswith(tr):
-            return en + src[len(tr):], src
-    return None
 
 
 def git_dates(root: str = ROOT) -> dict[str, str] | None:
@@ -510,12 +485,20 @@ def on_files(files: Files, config) -> Files:
                                 content=redirect_script(_state["redirects"])))
     files.append(File.generated(config, DOCS_CSS,
                                 abs_src_path=os.path.join(ROOT, "website", "docs.css")))
+    # every page in English and in Turkish
+    pages = {f.src_uri for f in files.documentation_pages()}
+    for src in sorted(pages - set(STUBS)):
+        pair = twin(src)
+        if pair is None:
+            raise PluginError(f"docs/{src}: not in a folder of website/docs_hooks.py's TWINS")
+        missing = [p for p in pair if p not in pages]
+        if missing:
+            raise PluginError(f"docs/{src}: its twin docs/{missing[0]} is missing")
     return files
 
 
 def on_nav(nav, config, files):
     _state["nav"] = [p.file.src_uri for p in nav.pages]
-    turkish_nav(nav)
     return nav
 
 
@@ -562,49 +545,59 @@ def on_page_markdown(markdown: str, page, config, files) -> str:
 
 
 def on_page_content(html: str, page, config, files) -> str:
-    """The old guides' index pages keep every heading id the redirect map knows."""
+    """The old guides' index pages keep every heading id the redirect map knows; the Turkish
+    twin of a page split into twins has the headings its old anchors go to."""
     src = page.file.src_uri
+    ids, todo = set(), list(page.toc)
+    while todo:
+        item = todo.pop()
+        ids.add(item.id)
+        todo.extend(item.children)
     if src in STUBS:
-        ids, todo = set(), list(page.toc)
-        while todo:
-            item = todo.pop()
-            ids.add(item.id)
-            todo.extend(item.children)
         missing = sorted(ids - set(_state["redirects"][src]))
         if missing:
             raise PluginError(f"{src}: headings not in website/guide-redirects.json: {missing}")
+    for split, mapping in split_redirects().items():
+        if src == twin(split)[1]:
+            missing = sorted(a for d in mapping.values() for _p, s, a in [d.partition("#")]
+                             if s and a not in ids)
+            if missing:
+                raise PluginError(f"{src}: no headings {missing} (website/docs_hooks.py SPLIT)")
     return html
 
 
 def on_post_page(output: str, page, config) -> str:
     """The Turkish pages (tr/) as lang="tr" (the theme writes the site's language, en); the
-    search dialog's name; image sizes; the old guides' redirect."""
+    search dialog's name; image sizes; the old guides' redirect and the split page's."""
     src = page.file.src_uri
     lang = "tr" if src.startswith("tr/") else "en"
     if lang == "tr":
         output = output.replace('<html lang="en"', '<html lang="tr"', 1)
     output = output.replace(SEARCH_DIALOG, f'{SEARCH_DIALOG} aria-label="{SEARCH_LABEL[lang]}"', 1)
-    if src in STUBS:
+    if src in STUBS or src in SPLIT:
         script = posixpath.relpath(REDIRECT_JS, page_url(src).rstrip("/"))
-        head = ['<meta name="robots" content="noindex">',
-                f'<script src="{script}" data-guide="{STUBS[src]}"></script>']
+        head = [f'<script src="{script}" data-guide="{STUBS.get(src, src)}"></script>']
+        if src in STUBS:
+            head.insert(0, '<meta name="robots" content="noindex">')
         output = output.replace("</head>", "\n".join(head) + "\n</head>", 1)
     return images(output, src, config["docs_dir"])
 
 
-def sitemap(xml: str, site: str, dates: bool) -> str:
+def sitemap(xml: str, site: str, dates: bool, pages: list[str]) -> str:
     """MkDocs' sitemap without the old guides' index pages (noindex), with the hreflang
-    twins of each page that has one, and without <lastmod> when the dates are unknown."""
+    twins of each page (pages: the docs/ files of the navigation, both in the sitemap), and
+    without <lastmod> when the dates are unknown."""
     stubs = {site + page_url(s) for s in STUBS}
+    sources = {site + page_url(p): p for p in pages}
+    listed = {m.group(1).strip() for m in URL_LOC.finditer(xml)}
 
     def url(m: re.Match) -> str:
         loc = m.group(1).strip()
         if loc in stubs:
             return ""
         block = m.group(0)
-        # (a page's address as the index.md of its folder: the twin's folder is what counts)
-        pair = twin(loc[len(site):] + "index.md") if loc.startswith(site) else None
-        if pair:
+        pair = twin(sources[loc]) if loc in sources else None
+        if pair and {site + page_url(p) for p in pair} <= listed:
             en, tr = (site + page_url(p) for p in pair)
             links = "".join(f'\n         <xhtml:link rel="alternate" hreflang="{lang}" href="{href}"/>'
                             for lang, href in (("en", en), ("tr", tr), ("x-default", en)))
@@ -684,7 +677,8 @@ def on_post_build(config) -> None:
     path = os.path.join(site_dir, "sitemap.xml")
     if os.path.exists(path):
         with open(path, encoding="utf-8") as fh:
-            xml = sitemap(fh.read(), site, _state.get("dates") is not None)
+            xml = sitemap(fh.read(), site, _state.get("dates") is not None,
+                          _state.get("nav", []))
         with open(path, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(xml)
         with open(path + ".gz", "wb") as fh:

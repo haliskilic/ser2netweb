@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/MONITORING.md) · [English](MONITORING.md)**
+
 # Monitoring & Centralized Logging (Prometheus, Grafana & Syslog)
 
 ser2netweb exposes Prometheus metrics out of the box and can stream audit records,
@@ -19,7 +21,7 @@ Ready-to-use files live under [`packaging/monitoring/`](../packaging/monitoring/
 ser2netweb serves Prometheus text exposition format (`text/plain; version=0.0.4`) on two paths:
 
 - **`GET /api/v1/metrics`** — authenticated with a REST API Bearer token (recommended for Prometheus).
-  Create a dedicated read-only **`viewer`** token under **Settings → REST API tokens** so the
+  Create a dedicated read-only **`viewer`** token under **Settings → REST API token → More tokens** so the
   scraper cannot modify mappings or read secrets.
 - **`GET /metrics`** — authenticated with a web UI session cookie (non-browser clients receive `401`).
 

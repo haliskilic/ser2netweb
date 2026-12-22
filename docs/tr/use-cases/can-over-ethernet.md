@@ -19,7 +19,7 @@ da standart ağ servisleriyle.
   adaptörü. Kvaser Leaf v3, çekirdeğin `kvaser_usb` sürücüsünü Linux 6.9'dan itibaren ister
   (Ubuntu 24.04: HWE çekirdeği). Bit hızını ancak root yetkisiyle çalışan bir şey
   değiştirebilir: isteğe bağlı root yardımcısı ya da systemd-networkd
-  ([The bit rate on Linux](../../CAN.md#the-bit-rate-on-linux), İngilizce). İkisi de yoksa
+  ([Linux'ta bit hızı](../CAN.md#linuxta-bit-hızı)). İkisi de yoksa
   ser2netweb adaptörü, sistemde nasıl ayarlandıysa öyle kullanır.
 - **Windows:** Kvaser Drivers for Windows (CANlib). python-can, Windows çalıştırılabilir
   dosyasının içindedir (winget, Scoop, Chocolatey de); pip kurulumu `ser2netweb[can]` ister.
@@ -92,11 +92,10 @@ da standart ağ servisleriyle.
 
 ## Başvuru
 
-- [CAN hatları (rehber)](../kilavuz/can.md) · İngilizce: [CAN buses](../../CAN.md):
-  [Requirements](../../CAN.md#requirements), [Setting up a bus](../../CAN.md#setting-up-a-bus),
-  [Shared and exclusive mode](../../CAN.md#from-developer-pcs-shared-and-exclusive-mode),
-  [Access tokens](../../CAN.md#access-tokens), [Client recipes](../../CAN.md#client-recipes),
-  [Network services](../../CAN.md#network-services), [Troubleshooting](../../CAN.md#troubleshooting)
+- [CAN hatları (rehber)](../kilavuz/can.md) · [CAN hatları (ayrıntılı rehber)](../CAN.md):
+  [Gereklilikler](../CAN.md#gereklilikler), [Hat kurulumu](../CAN.md#hat-kurulumu),
+  [Paylaşımlı ve özel mod](../CAN.md#geliştirici-pclerinden-paylaşımlı-ve-özel-mod),
+  [Erişim token'ları](../CAN.md#erişim-tokenları), [İstemci tarifleri](../CAN.md#istemci-tarifleri),
+  [Ağ servisleri](../CAN.md#ağ-servisleri), [Sorun giderme](../CAN.md#sorun-giderme)
 - [Canlı ve varsayılan ayarlar](../kilavuz/live-settings.md) ·
-  [Trafik geçmişi](../kilavuz/traffic-history.md) · [Windows](../../WINDOWS.md#can-buses)
-  (İngilizce)
+  [Trafik geçmişi](../kilavuz/traffic-history.md) · [Windows](../WINDOWS.md#can-hatları)

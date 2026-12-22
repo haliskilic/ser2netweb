@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/VIRTUAL-COM.md) · [English](VIRTUAL-COM.md)**
+
 # Client-side virtual COM ports
 
 ser2netweb exposes each serial port as a TCP/UDP endpoint. To make a **remote**

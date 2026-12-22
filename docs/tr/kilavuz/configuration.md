@@ -48,7 +48,7 @@ klasörünü verin:
   oraya saklar. `backups/authors.json` her yedeği kimin yazdığını (hesap, yol, adres, zaman)
   değişiklik geçmişi için not eder; bir kayıt yedeğiyle birlikte gider (silinince ya da
   *Saklama süresi* ile budanınca), *Yedeklerden çıkar* bir hesabın kayıtlarını da çıkarır,
-  3.6.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır ([kişisel veriler](../../PRIVACY.md)).
+  3.6.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır ([kişisel veriler](../PRIVACY.md)).
   `backups/kept.json` kalıcı olarak korunan sürümleri (not, onları kimin ne zaman koruduğu)
   sayar; 3.9.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır.
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
@@ -208,7 +208,7 @@ dışa aktarımı — bir parola kasası gibi koruyun. Böyle bir kopya sızarsa
 adresleri, girişler ve başarısız girişler `config.json`, `backups/`, `all.log*` (ve onun
 journal'daki ya da Docker log'undaki stdout kopyası), `audit.log*` ve `logs/` içinde
 kaydedilir. Bildirimler, LDAP, SSO, MQTT ve cluster yalnızca siz kurduğunuzda host dışına
-veri gönderir; telemetri yoktur. **[docs/PRIVACY.md](../../PRIVACY.md)** neyin nerede ve ne
+veri gönderir; telemetri yoktur. **[docs/tr/PRIVACY.md](../PRIVACY.md)** neyin nerede ve ne
 kadar süre tutulduğunu, kimin görebildiğini, daha az tutan ayarları ve bir erişim talebinin
 nasıl yanıtlanacağını, bir kişinin ya da tüm kurulumun nasıl silineceğini anlatır.
 
@@ -223,7 +223,7 @@ görünümü ise sunucunun zamanlarını tarayıcının saat diliminde gösterir
 olduğunu yazar. Eski biçimi
 düzenli ifadeyle yakalayan bir log toplayıcının saniyeden sonraki isteğe bağlı farkı
 (`[+-]HH:MM`) da kabul etmesi gerekir. Docker'da `TZ` verilmedikçe saat dilimi UTC'dir
-([`docs/DOCKER.md`](../../DOCKER.md)).
+([`docs/tr/DOCKER.md`](../DOCKER.md)).
 
 Eşleme ID'leri (yukarıdaki `<id>`; REST API'de de kullanılır) 1–64 harf, rakam ya da `_`
 içerir ve bir Windows aygıt adı (`con`, `nul`, `com1`, `lpt1` …) olamaz; yeni eşlemeler 12
@@ -273,7 +273,7 @@ içeren o yedekleri Ayarlar'da görür. Bunu ser2netweb çalışırken yapmayın
 bellekteki yapılandırmayı hesaplarla birlikte `config.json`'a geri yazar. Veri dizini
 dışındaki kopyalar da kalır: journal (`journalctl -u ser2netweb`), Docker'ın container log'u
 (`docker compose down -v` onu `/data` volume'uyla birlikte siler, bkz.
-[docs/DOCKER.md](../../DOCKER.md)) ve bildirimlerin gönderdiği mesajlar. Parola unutulduysa
+[docs/tr/DOCKER.md](../DOCKER.md)) ve bildirimlerin gönderdiği mesajlar. Parola unutulduysa
 bunun yerine `--set-password` kullanın (bkz. [Güvenlik](security.md)): başka hiçbir şey kaybolmaz.
 `admin-requests/` yalnızca komut satırından gelen bir isteği, çalışan örnek alana kadar tutar.
 
@@ -372,4 +372,4 @@ CAN hatlarını eskisi gibi alır.
 
 ---
 
-**Sonraki:** [Lisans](license.md) · **İlgili:** [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md) · [Değişiklik geçmişi](change-history.md) · [Kişisel veriler](../../PRIVACY.md)
+**Sonraki:** [Lisans](license.md) · **İlgili:** [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md) · [Değişiklik geçmişi](change-history.md) · [Kişisel veriler](../PRIVACY.md)

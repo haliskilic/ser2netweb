@@ -10,7 +10,7 @@ description: "ser2netweb'i açılışta çalıştırın: Docker, systemd unit'le
 ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve bunların çevresindeki ayrıntılar.
 
 - **Docker:** resmi `Dockerfile` + `docker-compose.yml` (bkz. [Kurulum & Çalıştırma → Docker](install.md#docker) ve
-  [`docs/DOCKER.md`](../../DOCKER.md)) — `restart: unless-stopped`, `init: true` ve
+  [`docs/tr/DOCKER.md`](../DOCKER.md)) — `restart: unless-stopped`, `init: true` ve
   `stop_grace_period: 180s` (durdurma isteği ser2netweb'e ulaşır, ser2netweb bu süre içinde
   kapanır: genellikle saniyeler içinde, yalnızca bir önyükleyici işi kaydederken ya da
   webhook sıfırlamalarının güç açma istekleri beklerken daha uzun —
@@ -31,7 +31,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   `systemctl edit ser2netweb` ile ayarla (`[Service]`, `SupplementaryGroups=`, ardından
   `SupplementaryGroups=uucp`; `ser2netweb.service`'in yorumunda yazıyor).
   `ser2netweb-install.sh` böyle bir sistemde durur (`dialout` grubu ister): orada binary'yi
-  elle kurun. Port açılmıyorsa: [`docs/LINUX-SERIAL.md`](../../LINUX-SERIAL.md).
+  elle kurun. Port açılmıyorsa: [`docs/tr/LINUX-SERIAL.md`](../LINUX-SERIAL.md).
   - `/opt/ser2netweb` altında *kaynak kurulum*: `packaging/systemd/ser2netweb.service`.
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
@@ -126,7 +126,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   saymaz, çıkış kodunu ve nereye bakılacağını yazar.
   Başka hostlardan erişmek için gereken güvenlik duvarı kuralı, adres
   değişimi, yükseltme ve imzasız derlemelerdeki SmartScreen uyarısı için
-  **[`docs/WINDOWS.md`](../../WINDOWS.md)**. Üretimde servisi kullanın: konsol penceresi
+  **[`docs/tr/WINDOWS.md`](../WINDOWS.md)**. Üretimde servisi kullanın: konsol penceresi
   kapatılabilir ya da oturum kapanabilir. Konsol penceresine tıklamak (QuickEdit) çıktıyı
   Esc ya da Enter'a basılana kadar duraklatır; ser2netweb bu sırada iletmeye devam eder,
   yalnızca konsol satırları bekler (bir sınırdan sonra düşürülür ve sayılır; `all.log`
@@ -243,7 +243,7 @@ Unit'lerdeki `NoNewPrivileges=true` ile çalışır; eşleme düzenleyebilen her
 1024 altındaki boş her portta dinleyebilir. python3'e `setcap cap_net_bind_service=+ep`
 işe yaramaz (`NoNewPrivileges` dosya yetkilerini yok sayar) ve bu hakkı makinedeki her
 Python programına verir. Ya da 1024 ya da üstünde bir port kullanın. Host ağında Docker:
-`SER2NETWEB_LOW_PORTS=1` ([`docs/DOCKER.md`](../../DOCKER.md#ports-and-networking)).
+`SER2NETWEB_LOW_PORTS=1` ([`docs/tr/DOCKER.md`](../DOCKER.md#portlar-ve-ağ)).
 
 ## Aynı makinede birden çok kurulum
 
@@ -276,7 +276,7 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
 
 - **Windows:** `ser2netweb-windows-x64.exe --install-service --service-name line2`
   (verisi `C:\ProgramData\ser2netweb\line2` altında) (ve her servis için bir güvenlik duvarı
-  kuralı: [docs/WINDOWS.md](../../WINDOWS.md)).
+  kuralı: [docs/tr/WINDOWS.md](../WINDOWS.md)).
 - **Linux (systemd):** `packaging/systemd/ser2netweb@.service` şablonu her ad için bir kurulum
   çalıştırır; verisi `/var/lib/ser2netweb/<ad>` altında, adresi `/etc/ser2netweb/<ad>.env`
   içinde durur (`SER2NETWEB_BIND_IP=0.0.0.0`, `SER2NETWEB_PORT=8081`); kurulum adı
@@ -293,7 +293,7 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
   yükseltme*.)
 - **Docker:** her kurulum için ayrı bir container; her birinin kendi volume'ü,
   `container_name`'i ve yayınlanan portları (`8081:8080`), adı için de `SER2NETWEB_NODE_NAME`
-  (ya da `hostname:`) ([docs/DOCKER.md](../../DOCKER.md)).
+  (ya da `hostname:`) ([docs/tr/DOCKER.md](../DOCKER.md)).
 
 ## Saat senkronizasyonu
 
@@ -332,7 +332,7 @@ da hazırda bekletmeden uyanma da: karşılaştırma saati uykuda geçen süreyi
   /syncfromflags:manual /update`, ardından `w32tm /resync`; kaynağını `w32tm /query /status`
   gösterir. Domain üyesi bir makine zamanını domain controller'lardan alır.
 - **Docker:** container host'un saatini kullanır: host'u senkron tutun. (Saat dilimi
-  ayrıdır: `TZ`, bkz. [`docs/DOCKER.md`](../../DOCKER.md).)
+  ayrıdır: `TZ`, bkz. [`docs/tr/DOCKER.md`](../DOCKER.md).)
 - **Açılışta saati beklemek:** systemd unit'i ağı bekler, saat senkronunu beklemez; NTP
   sunucusu olmayan bir ağda ser2netweb aksi hâlde hiç başlamazdı. Yine de beklemek için
   `systemd-time-wait-sync.service`'i etkinleştirin ve `systemctl edit ser2netweb` ile
@@ -345,4 +345,4 @@ da hazırda bekletmeden uyanma da: karşılaştırma saati uykuda geçen süreyi
 
 ---
 
-**Sonraki:** [Güncellemeler](updates.md) · **İlgili:** [Kurulum & Çalıştırma](install.md) · [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md) · [Yapılandırma & durum dosyaları](configuration.md) · [Windows (İngilizce)](../../WINDOWS.md) · [Docker (İngilizce)](../../DOCKER.md)
+**Sonraki:** [Güncellemeler](updates.md) · **İlgili:** [Kurulum & Çalıştırma](install.md) · [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md) · [Yapılandırma & durum dosyaları](configuration.md) · [Windows](../WINDOWS.md) · [Docker](../DOCKER.md)

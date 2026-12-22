@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/MODBUS-MQTT.md) · [English](MODBUS-MQTT.md)**
+
 # MQTT, Modbus points and Sparkplug B: reference
 
 What a mapping publishes and takes on its MQTT broker, how Modbus points are read and
