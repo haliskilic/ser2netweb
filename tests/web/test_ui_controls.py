@@ -159,6 +159,15 @@ def present(page, sel, ms=10000):
         return False
 
 
+def wired(page, eid, ms=5000):
+    """htmx has wired the control `eid`: a refresh's swapped-in rows are wired when htmx
+    settles the swap, a timer after it (20 ms, later on a loaded machine), and a click on
+    one of their buttons before then does nothing. A person can't choose a menu item that
+    soon after a refresh (and an open menu holds the refresh back); a test's keys can."""
+    return until(page, "id => { const e = document.getElementById(id);"
+                       " return !!e && !e.closest('.htmx-added, .htmx-settling'); }", ms, eid)
+
+
 def active(page):
     return page.evaluate("() => document.activeElement && document.activeElement.id")
 
@@ -200,6 +209,8 @@ def check_menu(page, bad):
     page.focus(toggle)
     page.keyboard.press("Enter")
     page.keyboard.press("ArrowDown")       # Edit
+    if not wired(page, f"m-{ALPHA}-edit"):
+        bad.append("menu: Edit is not wired by htmx 5 s after the table's refresh")
     page.keyboard.press("Enter")
     page.wait_for_selector("#form-panel form[data-sections]")
     if page.is_visible(menu):
@@ -917,12 +928,25 @@ def check_cluster_menu(page, base, bad):
     page.keyboard.press("ArrowDown")    # Edit
     if active(page) != f"{rid}-edit":
         bad.append(f"cluster row menu: ↓ goes to {active(page)}, not Edit")
+    # (the refresh that showed alpha stopped may have swapped this row in just now: Edit is
+    # chosen once htmx has wired it; the open menu holds the next refresh back)
+    if not wired(page, f"{rid}-edit"):
+        bad.append("cluster row menu: Edit is not wired by htmx 5 s after the panel's refresh")
+    asked = []
+
+    def seen(r):
+        if "/api/cluster/peer-form" in r.url:
+            asked.append(r.url)
+    page.on("request", seen)
     page.keyboard.press("Enter")
     try:
         page.wait_for_selector("#form-panel form #form-cancel", timeout=15000)
     except Exception:
-        bad.append("cluster row menu: Edit does not open the peer's form")
+        bad.append(f"cluster row menu: Edit does not open the peer's form (peer-form asked "
+                   f"{len(asked)}x; the panel: {page.text_content('#form-panel')[:200]!r})")
         return
+    finally:
+        page.remove_listener("request", seen)
     if page.is_visible(f"#{rid}-menu"):
         bad.append("cluster row menu: still open after Edit was chosen")
     page.click("#form-panel #form-cancel")
