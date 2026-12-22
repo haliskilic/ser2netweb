@@ -1164,21 +1164,47 @@ def can_checks(browser, base, problems, config_path):
     if not until(f"() => ({shown_ids})().some(r => r[1] === '1A0' && r[0].includes('tx'))", 10000):
         bad("the sent frame is not in the trace as sent by this adapter")
 
-    # a burst: 4000 frames at once; the page draws only the rows in view and stays usable
-    before = kept()
-    burst = [{"id": f"{0x200 + i % 300:X}", "data": f"{i % 256:02X}{i // 256:02X}"}
-             for i in range(4000)]
-    st, out = post(f"/buses/{CAN_IDS[1]}/send", burst)
-    if st != 200:
-        bad(f"the burst was refused: {st} {out}")
-    most, slowest, end = 0, 0.0, time.time() + 40
-    while time.time() < end and kept() < before + 3900:
+    # a burst: 4000 frames at once; the page draws only the rows in view and stays usable.
+    # The simulated bus carries them only as fast as this machine passes them on (under
+    # load a few hundred a second: the bus idles between them), so they may wait longer
+    # than the bus's max_age_ms (5 s), which would give the rest up (counted as expired);
+    # this checks the page, so they wait as long as the check does. Then every one of them
+    # is in the trace, once; the message says where those that are not went.
+    sender, burst_ids = CAN_IDS[1], "200-32B"
+
+    def in_trace(least=0):
+        """The frames with the burst's identifiers in the trace (and loss notes), once at
+        least `least` are there or after 10 s (by its ID filter, cleared again)."""
+        page.fill("#trace-filter", burst_ids)
+        until(f"() => {trace}.shown() >= {least}", 10000)
+        n = page.evaluate(f"() => {trace}.shown()")
+        page.fill("#trace-filter", "")
+        return n
+
+    def bus_status(bid):
+        return page.request.get(f"{base}/api/can/buses/{bid}/status").json()
+
+    before, before_ids, tx0 = kept(), in_trace(), bus_status(sender)["tx"]
+    burst = [{"id": f"{0x200 + i % 300:X}", "data": f"{i % 256:02X}{i // 256:02X}",
+              "max_age_ms": 120000} for i in range(4000)]
+    st, out = post(f"/buses/{sender}/send", burst)
+    summary = out.get("summary", {}) if st == 200 else {}
+    if st != 200 or set(summary) - {"sent", "queued"}:
+        bad(f"the burst was refused: {st} {summary or out}")
+    most, slowest, end = 0, 0.0, time.time() + 60
+    while time.time() < end and kept() < before + 4000:   # (the periodic list's frames too)
         t0 = time.time()
         most = max(most, page.evaluate("() => document.querySelectorAll('.trace-row').length"))
         slowest = max(slowest, time.time() - t0)
         page.wait_for_timeout(100)
-    if kept() < before + 3900:
-        bad(f"the burst did not arrive: {kept() - before} of 4000 frames")
+    got = in_trace(before_ids + 4000) - before_ids
+    if got != 4000:
+        tx, lab_bus = bus_status(sender)["tx"], bus_status(lab)
+        lost = sum(s["rx_lost"] for s in lab_bus["sessions"])
+        bad(f"the burst: {got} of 4000 frames in the trace (sender: {tx['queued']} queued, "
+            f"{tx['in_flight']} in flight, {tx['expired'] - tx0['expired']} expired, "
+            f"{tx['failed'] - tx0['failed']} failed; receiver: adapter dropped "
+            f"{lab_bus['totals']['dropped']}, streams lost {lost})")
     if most > 200:
         bad(f"{most} rows in the page for a burst of 4000 frames (only those in view belong there)")
     if slowest > 2:
