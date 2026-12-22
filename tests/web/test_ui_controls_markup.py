@@ -15,7 +15,11 @@ tests/web/test_ui_controls.py drives them in Chromium):
     with the 3.9.0 fixture), with a "N changed" badge; the form carries a new mapping's
     values (forms.form_defaults, the same in every form) and every field of a folded
     section has one; the action bar is sticky only in a window 721 px or wider;
-  * Settings → Notifications: the areas list every event exactly once, each with a name.
+  * Settings → Notifications: the areas list every event exactly once, each with a name;
+  * (3.11.0) Settings' index: for each role (and with or without the traffic history, signed
+    in or open access) one link per section shown, in page order, each named as its
+    section's heading, in groups that are lists named by their heading; the sections are
+    not nested; sticky beside them only from 1100 px on, folded ("On this page") below.
 
 Run: python3 tests/web/test_ui_controls_markup.py
 """
@@ -24,6 +28,7 @@ import json
 import os
 import re
 import sys
+import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _form_cases as cases
@@ -31,6 +36,8 @@ from tests._formsubmit import Form
 from tests._server import ROOT
 from tests.web.test_mapping_form_roundtrip import render as render_form
 from tests.web.test_ui_markup import dashboard, mappings, parse
+
+from jinja2 import ChainableUndefined
 
 from ser2netweb.config import NOTIFY_EVENTS, MappingConfig
 from ser2netweb.web.routes import forms
@@ -201,12 +208,114 @@ def test_notification_areas():
           "each with a name; an All box per area (not posted)  OK")
 
 
+class Unset(ChainableUndefined):
+    """What a test doesn't give a page: empty, false, 0 (the rest of it still renders)."""
+    __slots__ = ()
+
+    def __lt__(self, other):
+        return False
+    __le__ = __gt__ = __ge__ = __lt__
+
+    def __call__(self, *args, **kwargs):
+        return self
+
+    def __getitem__(self, key):
+        return self
+
+    def __int__(self):
+        return 0
+
+    def __float__(self):
+        return 0.0
+
+    def __add__(self, other):
+        return self
+    __radd__ = __sub__ = __rsub__ = __mul__ = __truediv__ = __floordiv__ = __mod__ = __add__
+
+
+def settings_main(role, history=True, anonymous=False):
+    """Settings' <main> for a signed-in user with `role` (or open access without an account,
+    with that role); `history`: the traffic history's part (routes/settings.py gives it to
+    admins). What else the route gives the sections reads as empty here."""
+    tpl = make_templates().env.overlay(undefined=Unset).get_template("settings.html")
+    request = types.SimpleNamespace(state=types.SimpleNamespace(csrf_token="t", lang="en", user=None))
+    me = types.SimpleNamespace(role=role, source="anonymous" if anonymous else "local",
+                               username="" if anonymous else "u", totp_on=False)
+    view = {"totals": {}, "lines": [], "deleted": []} if history else None
+    ctx = tpl.new_context({"request": request, "me": me, "base": "", "personal_tokens": ([], []),
+                           "history_view": view})
+    return "".join(tpl.blocks["main"](ctx))
+
+
+SETTINGS_ADMIN = ["account", "access-tokens", "admin-interface", "access", "audit-log", "retention",
+                  "traffic-history", "users", "ldap", "oidc", "cluster-settings", "notifications",
+                  "syslog", "updates", "tls", "reverse-proxy", "api-token", "pools", "import",
+                  "bootloader-profiles", "change-history", "backups"]
+
+
+def test_settings_index():
+    viewer = ["account", "access-tokens", "admin-interface", "change-history"]
+    operator = viewer[:3] + ["pools", "import", "bootloader-profiles", "change-history"]
+    no_history = [s for s in SETTINGS_ADMIN if s != "traffic-history"]
+    cases = [("viewer", True, False, viewer), ("viewer", False, False, viewer),
+             ("operator", True, False, operator), ("operator", False, False, operator),
+             ("admin", True, False, SETTINGS_ADMIN), ("admin", False, False, no_history),
+             # open access: no account, so no access tokens
+             ("viewer", False, True, [s for s in viewer if s != "access-tokens"]),
+             ("admin", True, True, [s for s in SETTINGS_ADMIN if s != "access-tokens"])]
+    for role, history, anonymous, want in cases:
+        where = f"{role}{' open access' if anonymous else ''}{'' if history else ', no history'}"
+        page = settings_main(role, history, anonymous)
+        root = parse(page)
+        sections = [n for n in root.walk() if n.tag == "section"]
+        assert [n.attrs.get("id") for n in sections] == want, (where, [n.attrs.get("id") for n in sections])
+        assert all("panel" in n.classes() and not any(a.tag == "section" for a in n.ancestors())
+                   for n in sections), f"{where}: a section inside another (or not a panel)"
+        navs = [n for n in root.walk() if "data-settings-index" in n.attrs]
+        assert len(navs) == 1 and navs[0].tag == "nav" and navs[0].attrs.get("aria-label"), where
+        nav = navs[0]
+        assert not any(a.tag == "section" for a in nav.ancestors()), f"{where}: the index in a section"
+        links = [a.attrs.get("href") for a in nav.walk() if a.tag == "a"]
+        assert links == ["#" + s for s in want], (where, links)
+        # (it comes before the sections: first in a narrow window, the left column in a wide one)
+        assert page.index("data-settings-index") < page.index("<section"), where
+        summary = [n for n in nav.walk() if n.tag == "summary"]
+        assert len(summary) == 1 and summary[0].parent.tag == "details" and \
+            "open" not in summary[0].parent.attrs, f"{where}: the index is folded (app.js opens it)"
+        ids = {n.attrs.get("id") for n in nav.walk()}
+        lists = [n for n in nav.walk() if n.tag == "ul"]
+        assert lists and all(ul.attrs.get("aria-labelledby") in ids and
+                             any(c.tag == "li" for c in ul.children) for ul in lists), \
+            f"{where}: a group without a name or without links"
+        for sid in want:
+            head = re.search(rf'<section class="panel panel-narrow" id="{sid}".*?<h2>([^<]*)<', page, re.S)
+            text = re.search(rf'<a href="#{sid}">([^<]*)</a>', page)
+            assert head and text and text.group(1) == head.group(1).strip(), \
+                (where, sid, text and text.group(1))
+    assert "Signed out (open access)" in settings_main("admin", anonymous=True).split("</nav>")[0]
+    # sticky beside the sections from 1100 px on (its summary hidden), folded above them below
+    css = open(CSS, encoding="utf-8").read()
+    wide = css[css.index("@media (min-width: 1100px) {\n  .settings-layout"):]
+    wide = wide[:wide.index("\n}\n")]
+    assert "position: sticky" in wide and ".settings-toc > summary { display: none; }" in wide, wide
+    rest = css.replace(wide, "")
+    assert not re.search(r"\.settings-index\s*\{[^}]*position:\s*sticky", rest), "sticky below 1100 px"
+    js = open(JS, encoding="utf-8").read()
+    for part in ("[data-settings-index]", '"(min-width: 1100px)"', "IntersectionObserver",
+                 'setAttribute("aria-current", "true")', 'setAttribute("tabindex", "-1")'):
+        assert part in js, part
+    print(f"settings index: one link per section shown, in page order, named as its heading, "
+          f"for {len(cases)} kinds of users; sticky only from 1100 px  OK")
+
+
 def main():
     test_summary_strip()
     test_row_menu()
     test_form_sections()
     test_notification_areas()
-    print("\nPASS: the markup of the summary strip, row menu, form sections, notification areas")
+    test_settings_index()
+    print("\nPASS: the markup of the summary strip, row menu, form sections, notification areas, "
+          "settings index")
 
 
 if __name__ == "__main__":

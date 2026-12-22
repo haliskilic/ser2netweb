@@ -18,6 +18,11 @@ tests/test_ui_layout.py):
     on, not on a phone;
   * Settings → Notifications: an area's All box ticks and unticks its events, and is half
     ticked while only some are;
+  * (3.11.0) Settings' index: a link per section in page order (an admin's, a viewer's); from
+    1100 px open beside the sections and in view while the page scrolls; a link (clicked or
+    by the keyboard) scrolls to its section, focuses its heading, marks itself and puts the
+    section in the address; the mark follows the scrolling, to the last section at the end;
+    folded above the sections at 390 px; no layout width scrolls sideways;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
     time follow the pointer and the keyboard (← → Home End, Escape hides it), and the plot
     is drawn again in the other theme's colours;
@@ -65,7 +70,9 @@ def config(beta_port: str) -> dict:
                      "port": free_port()}, **more)
     return {
         "users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
-                   "role": "admin", "pwd_version": 1}],
+                   "role": "admin", "pwd_version": 1},
+                  {"username": "viewer", "password_hash": hash_password(PASSWORD),
+                   "role": "viewer", "pwd_version": 1}],
         "mappings": [
             {"id": ALPHA, "name": "alpha", "enabled": True,
              "serial": {"port": "/dev/ser2net-ui-controls-missing"},
@@ -252,6 +259,118 @@ def check_notifications(page, base, bad):
         bad.append("notifications: All unticked leaves events ticked")
 
 
+# Settings' sections, the index's links (and those marked) and where things are
+SETTINGS_JS = r"""() => {
+  const nav = document.querySelector('[data-settings-index]');
+  const box = el => { const r = el.getBoundingClientRect(); return {top: r.top, bottom: r.bottom, left: r.left, right: r.right, width: r.width}; };
+  const at = a => a.getAttribute('href').slice(1);
+  const act = document.activeElement, cur = nav.querySelector('a[aria-current]');
+  return {sections: [...document.querySelectorAll('section.panel[id]')].map(s => s.id),
+          links: [...nav.querySelectorAll('a')].map(at),
+          current: [...nav.querySelectorAll('a[aria-current]')].map(at),
+          currentBox: cur && box(cur), open: nav.querySelector('details').open,
+          linksShown: [...nav.querySelectorAll('a')].some(a => a.checkVisibility()),
+          nav: box(nav), first: box(document.querySelector('section.panel')),
+          account: box(document.getElementById('account')),
+          focus: act && act.tagName + '#' + ((act.closest('section') || {}).id || ''),
+          tabindex: act && act.getAttribute('tabindex'), hash: location.hash,
+          scrollWidth: document.documentElement.scrollWidth, width: window.innerWidth,
+          main: (m => m.clientWidth - parseFloat(getComputedStyle(m).paddingLeft)
+                      - parseFloat(getComputedStyle(m).paddingRight))(document.querySelector('main')),
+          position: getComputedStyle(nav).position};
+}"""
+
+
+def check_settings_index(browser, page, base, bad):
+    def state():
+        return page.evaluate(SETTINGS_JS)
+
+    def marked(sid):
+        return until(page, "id => { const a = document.querySelectorAll('[data-settings-index] "
+                           "a[aria-current]'); return a.length === 1 && a[0].hash === '#' + id; }",
+                     5000, sid)
+
+    def follow(sid, how):
+        st = state()
+        top = page.evaluate("id => document.getElementById(id).getBoundingClientRect().top", sid)
+        if st["focus"] != f"H2#{sid}" or st["tabindex"] != "-1" or not 0 <= top <= 40:
+            bad.append(f"settings index: {how} #{sid}: focus {st['focus']} (tabindex "
+                       f"{st['tabindex']}), the section at {top:.0f} px")
+        if st["hash"] != f"#{sid}" or not marked(sid):
+            bad.append(f"settings index: {how} #{sid}: address {st['hash']}, marked {state()['current']}")
+
+    nav = "[data-settings-index]"
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"{base}/settings")
+    if not until(page, "() => document.querySelector('[data-settings-index] details').open", 10000):
+        bad.append("settings index: not open beside the sections at 1280 px")
+        return
+    st = state()
+    if st["links"] != st["sections"] or len(st["sections"]) != 22:
+        bad.append(f"settings index: links {st['links']} for the sections {st['sections']}")
+    if not marked("account"):
+        bad.append(f"settings index: at the top, {state()['current']} marked, not account")
+    if st["position"] != "sticky" or st["nav"]["right"] > st["first"]["left"] or st["first"]["width"] != 520:
+        bad.append(f"settings index at 1280 px: {st['position']}, index {st['nav']}, panel {st['first']}")
+    page.evaluate("() => window.scrollTo(0, 3000)")
+    if abs(state()["nav"]["top"] - 16) > 1:
+        bad.append(f"settings index: not in view while the page scrolls (top {state()['nav']['top']})")
+    page.click(f"{nav} a[href='#notifications']")
+    follow("notifications", "a click on")
+    page.focus(f"{nav} a[href='#users']")
+    page.keyboard.press("Enter")
+    follow("users", "Enter on")
+    page.evaluate("() => document.getElementById('tls').scrollIntoView()")
+    if not marked("tls"):
+        bad.append(f"settings index: scrolled to #tls, {state()['current']} marked")
+    page.evaluate("() => window.scrollTo(0, document.documentElement.scrollHeight)")
+    if not marked("backups"):
+        bad.append(f"settings index: at the end of the page, {state()['current']} marked")
+    st = state()   # (the index is taller than the window here: its marked link in view)
+    if st["currentBox"] and not st["nav"]["top"] - 1 <= st["currentBox"]["top"] <= \
+            st["currentBox"]["bottom"] <= st["nav"]["bottom"] + 1:
+        bad.append(f"settings index: the marked link {st['currentBox']} is out of its view {st['nav']}")
+    # a narrow window: folded above the sections; opened, a link leads to its section
+    page.set_viewport_size({"width": 390, "height": 900})
+    page.goto(f"{base}/settings")
+    page.wait_for_selector("section.panel")
+    st = state()
+    if st["open"] or st["linksShown"] or st["position"] == "sticky" or st["nav"]["bottom"] > st["account"]["top"]:
+        bad.append(f"settings index at 390 px: open {st['open']}, {st['position']}, {st['nav']} "
+                   f"vs the first section {st['account']}")
+    page.click(f"{nav} summary")
+    page.click(f"{nav} a[href='#import']")
+    follow("import", "a click (390 px) on")
+    # no width scrolls sideways; open beside the sections from 1100 px on, folded below
+    for w in (1440, 1280, 1100, 1024, 960, 768, 390):
+        page.set_viewport_size({"width": w, "height": 900})
+        page.goto(f"{base}/settings")
+        page.wait_for_selector("section.panel")
+        st = state()
+        wide = w >= 1100
+        if st["scrollWidth"] > w + 1 or st["nav"]["right"] > w or st["open"] != wide or \
+                (wide and st["nav"]["right"] > st["first"]["left"]) or \
+                st["first"]["width"] != min(520, st["main"]):
+            bad.append(f"settings index at {w} px: page {st['scrollWidth']} px wide, open {st['open']}, "
+                       f"index {st['nav']}, first section {st['first']}")
+    # a viewer: the four sections a viewer has, each with its link
+    ctx = browser.new_context(viewport={"width": 1280, "height": 900})
+    other = ctx.new_page()
+    other.goto(f"{base}/lang/en?next=/login")
+    other.fill("input[name=username]", "viewer")
+    other.fill("input[name=password]", PASSWORD)
+    other.click("form[action$='/login'] button[type=submit]")
+    other.wait_for_url(f"{base}/")
+    other.goto(f"{base}/settings")
+    other.wait_for_selector("section.panel")
+    st = other.evaluate(SETTINGS_JS)
+    if st["links"] != st["sections"] or st["sections"] != ["account", "access-tokens", "admin-interface",
+                                                           "change-history"]:
+        bad.append(f"settings index (viewer): links {st['links']} for the sections {st['sections']}")
+    ctx.close()
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def check_plot(page, base, bad):
     token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
 
@@ -398,6 +517,10 @@ def main():
             print("Settings → Notifications: the areas' All boxes: " + ("OK" if len(bad) == n else "problems"),
                   flush=True)
             n = len(bad)
+            check_settings_index(browser, page, srv.base, bad)
+            print("Settings' index: links, sticky, focus, marked section, folded on a phone: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
             check_plot(page, srv.base, bad)
             print("signal plot: readout by pointer and keyboard, theme: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
@@ -414,8 +537,8 @@ def main():
             pair[0].terminate()
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI controls (menu, summary, form sections, notification areas, plot readout, "
-          "late answers)")
+    print("\nPASS: UI controls (menu, summary, form sections, notification areas, settings index, "
+          "plot readout, late answers)")
 
 
 if __name__ == "__main__":

@@ -1505,3 +1505,95 @@ var panelFocus = (function () {
     document.querySelectorAll("[data-ev-group]").forEach(syncGroup);
   });
 })();
+
+// 13) (3.11.0) Settings: the index of its sections ([data-settings-index]: the server lists
+//     the sections this user sees). From 1100 px on it stands open beside them (its summary
+//     hidden by the CSS); in a narrower window it is the folded "On this page" above them.
+//     A link scrolls to its section, gives the section's heading the focus and puts the
+//     section in the address (a reload, a link to send); the link of the section being read
+//     is marked (aria-current) and follows the scrolling - worked out only when a section
+//     crosses the line at a third of the window or the end of the page comes into view
+//     (IntersectionObserver), not at every scroll event. A /settings#section link is the
+//     browser's as before, and a form's message keeps the focus (2d).
+(function () {
+  var WIDE = "(min-width: 1100px)", LINE = 0.35;   // (the observer's band: its top 35 %)
+  function init() {
+    var nav = document.querySelector("[data-settings-index]");
+    if (!nav) return;
+    var toc = nav.querySelector("details");
+    var links = Array.prototype.slice.call(nav.querySelectorAll("a[href^='#']"));
+    var sections = links.map(function (a) { return document.getElementById(a.getAttribute("href").slice(1)); })
+                        .filter(Boolean);
+    var mq = window.matchMedia ? window.matchMedia(WIDE) : null;
+    function fit() { if (toc) toc.open = !!(mq && mq.matches); }
+    fit();
+    if (mq && mq.addEventListener) mq.addEventListener("change", fit);
+    else if (mq && mq.addListener) mq.addListener(fit);
+
+    var current = null, chosen = null, chosenY = 0;
+    function mark(sec) {
+      if (sec === current) return;
+      current = sec;
+      var link = null;
+      links.forEach(function (a) {
+        if (sec && a.getAttribute("href") === "#" + sec.id) { a.setAttribute("aria-current", "true"); link = a; }
+        else a.removeAttribute("aria-current");
+      });
+      // (an index taller than the window scrolls inside itself: the marked link in view)
+      if (link && nav.scrollHeight > nav.clientHeight + 1) {
+        var r = link.getBoundingClientRect(), box = nav.getBoundingClientRect();
+        if (r.top < box.top) nav.scrollTop -= box.top - r.top + 8;
+        else if (r.bottom > box.bottom) nav.scrollTop += r.bottom - box.bottom + 8;
+      }
+    }
+    function reading() {
+      // the section a link led to, until the page is scrolled from there (one near the end
+      // of the page can't reach the line)
+      if (chosen && Math.abs(window.scrollY - chosenY) < 2) return chosen;
+      chosen = null;
+      if (!sections.length) return null;
+      var doc = document.documentElement;
+      if (window.scrollY > 0 && window.innerHeight + window.scrollY >= doc.scrollHeight - 2)
+        return sections[sections.length - 1];   // scrolled to the end: the last one
+      var line = window.innerHeight * LINE + 1, pick = sections[0];
+      for (var i = 0; i < sections.length; i++) {
+        if (sections[i].getBoundingClientRect().top <= line) pick = sections[i]; else break;
+      }
+      return pick;
+    }
+    var pending = false;
+    function update() {
+      if (pending) return;
+      pending = true;
+      requestAnimationFrame(function () { pending = false; mark(reading()); });
+    }
+    if ("IntersectionObserver" in window) {
+      var band = new IntersectionObserver(update, { rootMargin: "0px 0px -65% 0px" });
+      sections.forEach(function (s) { band.observe(s); });
+      var end = document.querySelector(".site-footer") || sections[sections.length - 1];
+      if (end) new IntersectionObserver(update, { threshold: 1 }).observe(end);
+    }
+    update();
+
+    nav.addEventListener("click", function (e) {
+      var a = e.target.closest ? e.target.closest("a[href^='#']") : null;
+      if (!a || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+      var sec = document.getElementById(a.getAttribute("href").slice(1));
+      if (!sec) return;
+      e.preventDefault();
+      sec.scrollIntoView({ block: "start" });
+      var head = sec.querySelector("h2");
+      if (head) {
+        if (!head.hasAttribute("tabindex")) head.setAttribute("tabindex", "-1");
+        head.focus({ preventScroll: true });
+      }
+      chosen = sec;
+      chosenY = window.scrollY;
+      mark(sec);
+      if (window.history && history.replaceState) {
+        try { history.replaceState(history.state, "", "#" + sec.id); } catch (err) {}
+      }
+    });
+  }
+  document.addEventListener("DOMContentLoaded", init);
+})();
