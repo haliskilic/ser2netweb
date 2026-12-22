@@ -2178,11 +2178,13 @@ def main():
             page.set_viewport_size({"width": 1280, "height": 900})
             dashboard()
             polls = {"/api/cluster/status": [], "/api/status": [], "/api/ports/table": []}
-            page.on("request", lambda r: [v.append(r.url) for k, v in polls.items()
-                                          if r.url.split("?")[0].endswith(k)])
             set_hidden = ("h => { Object.defineProperty(document, 'hidden', {configurable: true, "
                           "get: () => h}); document.dispatchEvent(new Event('visibilitychange')); }")
             page.evaluate(set_hidden, True)
+            # (counted from the tab hidden on: a refresh that went out before, while a slow
+            # machine's call to hide it was on its way, is not one of a hidden tab)
+            page.on("request", lambda r: [v.append(r.url) for k, v in polls.items()
+                                          if r.url.split("?")[0].endswith(k)])
             page.wait_for_timeout(6500)
             for path, seen in polls.items():
                 if seen:
