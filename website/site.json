@@ -1,6 +1,6 @@
 {
   "_about": "Site settings tools/build/build_site.py reads. google_site_verification and msvalidate_01: the tokens Google Search Console and Bing Webmaster Tools give for the HTML meta tag method (the content=\"...\" value only; empty: no tag). indexnow_key: the IndexNow key, public by design; the build publishes it as <key>.txt at the site's root and package-repo.yml sends the changed pages with it.",
-  "google_site_verification": "",
+  "google_site_verification": "GtG2swR4zFsDzVNyV0Spnrf2ZDmEStMdI2LpTjTb6eE",
   "msvalidate_01": "",
   "indexnow_key": "9b6e424e540513cbef1272b7d1307721"
 }

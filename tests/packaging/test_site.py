@@ -77,6 +77,7 @@ def schema(page):
 def test_landing(out):
     en, tr = text(out, "index.html"), text(out, "tr", "index.html")
     texts = json.loads(text("website", "text.json"))
+    settings = bs.site_settings()
     for page, lang, url in ((en, "en", bs.SITE_URL), (tr, "tr", bs.SITE_URL + "tr/")):
         assert f'<html lang="{lang}">' in page
         assert "{{" not in page and "}}" not in page, "every placeholder filled"
@@ -95,8 +96,12 @@ def test_landing(out):
         assert re.search(r"<script(?![^>]*(src=|application/ld\+json))", page) is None, \
             "no inline script (the CSP would block it)"
         assert ' style="' not in page, "no inline style (the CSP would block it)"
-        # no verification tag without a token (website/site.json's are empty)
-        assert "google-site-verification" not in page and "msvalidate.01" not in page
+        # a verification tag for each token website/site.json has, none for an empty one
+        for name, key in (("google-site-verification", "google_site_verification"),
+                          ("msvalidate.01", "msvalidate_01")):
+            token = settings[key]
+            assert (f'<meta name="{name}" content="{token}">' in page) if token \
+                else name not in page, f"{name}: token {token!r}"
         # the release
         assert f"<strong>{VERSION}</strong>" in page
         assert f'href="https://github.com/{pr.REPOSITORY}/releases/tag/v{VERSION}"' in page
