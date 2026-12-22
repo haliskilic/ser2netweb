@@ -154,7 +154,11 @@ görünür; yüklemeden, bağlamadan ya da hat başladıktan hemen sonra veritab
 çağrılar onlar okunana kadar en çok 10 saniye bekler: veritabanı listesi, `GET .../signals`,
 `.../signals/messages`, `.../signals/decode`, `.../signals/send`, `GET .../restbus` ile
 `start`, `values` ve `send`, sinyal tetikleyicili bir yakalama ya da zaman çizelgesi;
-simülasyonun `stop` ve `reset` çağrıları ile `.../signals/history` hiç beklemez), `GET
+simülasyonun `stop` ve `reset` çağrıları ile `.../signals/history` hiç beklemez), `DELETE
+.../databases/{ad}` (dosyayı ayırır ve sürmekte olan bir okuma bitince siler: en çok 10
+saniye, başka bir program dosyayı açık tutuyorsa 2 saniye daha bekler; hattın varsayılanı
+onu bağlıyorsa ya da hat onu bu arada yeniden bağladıysa dosya kalır, `"kept": true`;
+silinemeyen bir dosya yine de ayrılır ve yanıt `500` `save_failed` olur), `GET
 .../signals` (çözülen değerler), `.../signals/history`,
 `.../signals/decode?id=123&data=0102`, `POST
 .../signals/send {"message": "Engine", "values": {"Speed": 50}}` (`signals.e2e`'deki

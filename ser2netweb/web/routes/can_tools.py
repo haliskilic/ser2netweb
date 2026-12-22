@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from starlette.responses import JSONResponse, Response
 
+from ... import live
 from ...can.config import DATABASES_MAX, DB_EXTENSIONS, valid_db_name
 from ...can.frame import CAN_RTR_FLAG, fmt_id, parse_id
 from ...i18n import _
@@ -534,7 +535,10 @@ class CanToolCalls(CanCalls):
         """DELETE .../databases/{name}: detaches a database file from the bus and deletes
         it. The detach is live (ser2netweb/live.py): while the bus's default (config.json)
         still attaches the file, it stays (the answer says `kept`), and it is deleted once
-        neither attaches it (live.save_default)."""
+        neither attaches it (live.save_default). A reading of it under way (right after
+        an attach) is waited for before the file goes, and a layer that attaches it again
+        by then keeps it (live.delete_database_files); one that can't be deleted (held
+        open past the retries) answers 500 save_failed, detached all the same."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -560,20 +564,24 @@ class CanToolCalls(CanCalls):
         default = self.state.saved.get_can_bus(bus.id)
         if default is not None and name in default.signals.databases:
             # (a revert puts it back: the file stays while the default attaches it)
-            detail = f"{bus.label()}: {name} (detached live; the file stays for the default)"
-            self._log(c, f"CAN database detached: {detail}")
-            self._audit(c, "can_database_delete", detail)
-            view = await self._db_view(bus)
-            view["deleted"], view["kept"] = name, True
-            return JSONResponse(view)
-        extras = self._extras(bus)
-
-        def remove() -> bool:
-            if extras is not None and extras.signals is not None:
-                return bool(extras.signals.remove_database(name))
-            return bool(self._store(bus).remove(name))
-
-        gone = await asyncio.to_thread(remove)
+            return await self._db_kept(c, bus, name, "detached",
+                                       "detached live; the file stays for the default")
+        # (a reading of the file under way, after its attach by an upload or a PATCH, is
+        # waited for first, and a layer that attaches it again by then keeps it; a file
+        # still held open is tried again: as a live change that leaves neither layer
+        # attaching it deletes it)
+        try:
+            gone = (await live.delete_database_files(self.state, bus.id, {name}))[name]
+        except (OSError, ValueError) as e:
+            self._log(c, f"CAN database not deleted: {bus.label()}: {name}: {e}")
+            return _error(500, "save_failed", (
+                f"{name} is detached but could not be deleted: {e} (DELETE it again)"
+                if c.rest else _("The database file {0} is detached but could not be "
+                                 "deleted: {1}. Try again in a moment.").format(name, e)))
+        bus = self.state.config.get_can_bus(bus.id) or bus
+        if gone is None:
+            return await self._db_kept(c, bus, name, "kept",
+                                       "attached again meanwhile: the file stays")
         if not gone and not attached:
             return _error(404, "not_found", "no such database file" if c.rest
                           else _("No such database file."))
@@ -582,6 +590,16 @@ class CanToolCalls(CanCalls):
         self._audit(c, "can_database_delete", f"{detail} (live)")
         view = await self._db_view(bus)
         view["deleted"] = name
+        return JSONResponse(view)
+
+    async def _db_kept(self, c: Caller, bus: CanBusConfig, name: str, what: str,
+                       why: str) -> Response:
+        """A DELETE's answer when the file stays (a layer attaches it): `kept`."""
+        detail = f"{bus.label()}: {name} ({why})"
+        self._log(c, f"CAN database {what}: {detail}")
+        self._audit(c, "can_database_delete", detail)
+        view = await self._db_view(bus)
+        view["deleted"], view["kept"] = name, True
         return JSONResponse(view)
 
     # ------------------------------------------------------------ signals

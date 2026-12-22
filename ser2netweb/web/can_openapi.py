@@ -569,10 +569,15 @@ def tool_paths(op: Callable[..., dict], body: Callable[[str], dict],
                                                                  "removed"),
                          "NotFound", "SaveFailed", write=True,
                          description="Detached live (a live change of the bus); the file "
-                                     "is deleted at once unless the bus's default "
-                                     "(config.json) still attaches it: then the answer has "
+                                     "is deleted once a reading of the bus's databases "
+                                     "under way has ended (at most 10 s, then up to 2 s "
+                                     "more while another handle holds the file open), "
+                                     "unless the bus's default (config.json) attaches it, "
+                                     "or the bus again by then: the answer has "
                                      "`\"kept\": true`, and the file goes once neither "
-                                     "attaches it (POST .../save-default)."),
+                                     "attaches it (POST .../save-default). A file that "
+                                     "can't be deleted: 500 save_failed, detached all the "
+                                     "same (DELETE it again)."),
         },
         "/can/buses/{bid}/signals": {"parameters": [bid], "get": op(
             "Decoded signals, latest values", ("200", "CanSignalValues", "values"),

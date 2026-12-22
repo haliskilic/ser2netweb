@@ -43,7 +43,18 @@ in), each with an optional "ref" given back; or {"ref": …, "frames": [up to 64
 or a list of them. The answer: {"ref", "ok", "result": "sent" | a refusal code, "seq", "ts",
 "error"} for one, {"ref", "ok", "results": [...]} for several. It is sent by the session
 "mqtt" of the user "mqtt:<broker>" (operator); a retained command (the broker's copy, sent
-again on every subscribe) is never sent."""
+again on every subscribe) is never sent.
+
+The databases are read in the background (after an upload, an attach, the bus's start): a
+command that names a message (a DCMD always does) while they are read waits for that
+reading, at most signals.LOAD_WAIT_S after it came, and is then handled as usual (refused
+as before when no database is attached or its reading failed). The commands that come
+after it, on <base>/send or as DCMDs, wait behind it: one queue per bus, so they go out
+in the order they came (at most HELD_MAX wait; one more is refused), handed on one at a
+time once the reading ends (the event loop runs between two). A command too large to be
+read is refused as it comes, never held. Those still waiting when the bridge stops are
+answered "stopped" with why: the bus stopped, the bridge restarted for new settings, or
+MQTT was switched off."""
 from __future__ import annotations
 
 import asyncio
@@ -57,6 +68,7 @@ from collections import deque
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
+from . import signals as can_signals
 from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_allowed
 from .frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_ESI, F_FD, F_TX, Frame, TxRequest,
                     fmt_id, parse_id)
@@ -74,6 +86,8 @@ FRAME_QUEUE = 20_000             # frames waiting for the broker connection
 BATCH_MAX = 1000
 TICK_S = 0.05
 RESULT_TIMEOUT_S = 10.0          # a command's answer waits at most this long for results
+HELD_MAX = 500                   # commands waiting for the databases' reading, at most
+STOPPED = "the bus is not running"   # a command answered "stopped" after the bus's stop
 STATE_CHECK_S = 1.0
 NOTHING = ((0x1FFFFFFF, 0xFFFFFFFF),)   # a filter no frame matches
 
@@ -177,6 +191,16 @@ def parse_command(payload: bytes) -> tuple[Any, list[Any], bool]:
     return ref, items, single
 
 
+def names_message(payload: bytes) -> bool:
+    """Whether a command names a message (it needs the databases); False for one that
+    can't be read (refused as it comes)."""
+    try:
+        _ref, items, _single = parse_command(payload)
+    except CommandError:
+        return False
+    return any(isinstance(item, dict) and "message" in item for item in items)
+
+
 # ---------------------------------------------------------------------------- Sparkplug B
 def metric_type(sig: SignalDef) -> int:
     """The Sparkplug datatype of a signal: Boolean (an unscaled bit), Int64 / UInt64
@@ -206,6 +230,7 @@ def _node_class() -> Any:
     mapping config)."""
     from ..engine import sparkplug
     from ..engine.mqtt_pub import MqttPublisher
+    from ..engine.sparkplug_node import CMD_MAX_BYTES as DCMD_MAX_BYTES
     from ..engine.sparkplug_node import SparkplugNode, _changed, _listed, _now_ms
 
     class CanSparkplugNode(SparkplugNode):
@@ -223,6 +248,16 @@ def _node_class() -> Any:
             self.points: dict[str, tuple[MessageDef, SignalDef, int]] = {}
             self.devices: dict[str, list[str]] = {}
             self.message_device: dict[str, str] = {}
+            self.index: Optional[SignalIndex] = None   # the databases of the devices
+
+        def take_index(self, index: SignalIndex) -> None:
+            """The devices of the databases `index` (on the event loop), unless they are
+            those already or the bus decodes with newer ones meanwhile (those come too)."""
+            sig = self.bridge.signals
+            if index is self.index or (sig is not None and index is not sig.index):
+                return
+            self.index = index
+            self.set_messages(index.messages())
 
         def set_messages(self, messages: list[MessageDef]) -> None:
             """The devices from the databases (on the event loop); born already: the
@@ -309,11 +344,32 @@ def _node_class() -> Any:
             if values:
                 self.bridge.device_command(self, dev, msg, values)
 
+        def on_device_command_in_turn(self, topic: str, payload: bytes) -> None:
+            """A DCMD as it comes (the event loop): its device is a message, so it waits
+            while the databases are read, in turn with the bus's other commands
+            (CanMqttBridge.in_turn); then handled with the devices of those in use. One
+            too large to be read is ignored (logged) as it comes, never held."""
+            if len(payload) > DCMD_MAX_BYTES:
+                self._decode("DCMD", topic.rsplit("/", 1)[-1], payload, 0)   # (noted)
+                return
+
+            def handle() -> None:
+                sig = self.bridge.signals
+                if sig is not None:
+                    self.take_index(sig.index)
+                self.on_device_command(topic, payload)
+
+            def refuse() -> None:
+                dev = topic.rsplit("/", 1)[-1]
+                self._note("DCMD held", f"Sparkplug DCMD for {dev[:60]!r} refused: {HELD_MAX} "
+                           "commands wait already for the CAN bus's databases to be read")
+            self.bridge.in_turn(True, handle, refuse)
+
         def publisher_with(self, extra: dict[str, Callable[[str, bytes], None]],
                            on_connect: Callable[[], None]) -> MqttPublisher:
             dcmd = "/".join((sparkplug.TOPIC_NAMESPACE, self.group, "DCMD", self.node, "+"))
             subscriptions = {self.topic("NCMD"): self.on_node_command,
-                             dcmd: self.on_device_command, **extra}
+                             dcmd: self.on_device_command_in_turn, **extra}
             state_topics: tuple[str, ...] = ()
             if self.primary_host:
                 state_topics = (sparkplug.state_topic(self.primary_host),
@@ -387,6 +443,12 @@ class CanMqttBridge:
         self._sent_values: dict[tuple[str, str], Any] = {}
         self._resend = False
         self._commands: dict[int, tuple[_Command, int]] = {}
+        # commands waiting for the databases' reading or for those before them, in the
+        # order they came (the event loop): (by when they go on at the latest, whether
+        # they need the databases, the handler); one task hands them on (in_turn)
+        self._held: deque[tuple[float, bool, Callable[[], None]]] = deque()
+        self._holder: Optional[asyncio.Task[None]] = None
+        self._stopped_why = STOPPED   # a command answered "stopped" after the stop: why
         self._next_ref = 1
         self._status_t = 0.0
         self._status_key: Any = None
@@ -412,7 +474,7 @@ class CanMqttBridge:
         if self.sparkplug:
             self.node = _node_class()(self)
             if self.signals is not None:
-                self.node.set_messages(self.signals.index.messages())
+                self.node.take_index(self.signals.index)
             self.pub = self.node.publisher_with(extra, self._on_connect)
         else:
             from ..engine.mqtt_pub import MqttPublisher
@@ -431,14 +493,20 @@ class CanMqttBridge:
         if self.signals is not None:
             self.signals.add_listener(self._on_updates)
             self.signals.add_index_listener(self._on_index)
+            if self.node is not None:   # (a reading that ended since the node took the
+                # index, before its listener was there: its devices now; else a no-op)
+                self.node.take_index(self.signals.index)
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name=f"can-mqtt-{self.hub.bus.label()}",
                                         daemon=True)
         self._thread.start()
         return True
 
-    async def stop(self) -> None:
-        """Stops publishing and disconnects (the Will / NDEATH tell the broker)."""
+    async def stop(self, why: str = "") -> None:
+        """Stops publishing and disconnects (the Will / NDEATH tell the broker). `why`: what
+        a command still waiting is answered (STOPPED by default: the bus stops; the bridge
+        restarted for new settings, MQTT switched off: BusExtras._sync_mqtt)."""
+        self._stopped_why = why or STOPPED
         self._stop.set()
         self._wake.set()
         thread, self._thread = self._thread, None
@@ -450,6 +518,7 @@ class CanMqttBridge:
         s, self.session = self.session, None
         if s is not None:
             self.hub.close_session(s)
+        self._release_held()
         node, pub = self.node, self.pub
         self.node = self.pub = None
         if node is not None:
@@ -500,7 +569,7 @@ class CanMqttBridge:
         node, loop = self.node, self._loop
         if node is not None and loop is not None:
             with contextlib.suppress(RuntimeError):
-                loop.call_soon_threadsafe(node.set_messages, index.messages())
+                loop.call_soon_threadsafe(node.take_index, index)
 
     def _on_connect(self) -> None:
         """After every (re)connect (the event loop): every value and the state again."""
@@ -646,8 +715,84 @@ class CanMqttBridge:
                   retain=True)
 
     # ------------------------------------------------------------------ commands
+    def in_turn(self, needs: bool, handle: Callable[[], None],
+                refuse: Callable[[], None]) -> None:
+        """A command as it comes (the event loop): handled now; or, when it `needs` the
+        databases while they are being read, or when commands wait already, once those
+        before it are handled and, if it needs them, their reading has ended (at most
+        signals.LOAD_WAIT_S after it came; then as usual, refused as before when no
+        database is attached or its reading failed). `refuse`: HELD_MAX wait already."""
+        sig = self.signals
+        if not self._held and (not needs or sig is None or not sig.reading
+                               or self._stop.is_set()):
+            handle()
+            return
+        if len(self._held) >= HELD_MAX:
+            refuse()
+            return
+        loop = asyncio.get_running_loop()
+        self._held.append((loop.time() + can_signals.LOAD_WAIT_S, needs, handle))
+        if self._holder is None and not self._stop.is_set():
+            self._holder = loop.create_task(self._hand_on())
+
+    async def _hand_on(self) -> None:
+        """Hands the waiting commands on in order (one task at a time): one that needs the
+        databases once their reading has ended or its time is up, the others right after
+        it, one per step of the event loop (in_turn queues what comes meanwhile behind)."""
+        loop = asyncio.get_running_loop()
+        try:
+            while self._held:
+                by, needs, handle = self._held[0]
+                sig, left = self.signals, by - loop.time()
+                if needs and sig is not None and sig.reading and left > 0 \
+                        and await sig.loaded(left):
+                    continue    # (read: look again, another reading may have begun)
+                self._held.popleft()
+                self._handle(handle)
+                await asyncio.sleep(0)   # (the loop's other work between two: hundreds
+                # handed on at the end of a reading would hold it for seconds)
+        finally:
+            if self._holder is asyncio.current_task():
+                self._holder = None
+
+    def _release_held(self) -> None:
+        """At the stop: the commands still waiting are handled at once (the session is
+        closed: a command is answered "stopped")."""
+        holder, self._holder = self._holder, None
+        if holder is not None:
+            holder.cancel()
+        while self._held:
+            self._handle(self._held.popleft()[2])
+
+    def _handle(self, handle: Callable[[], None]) -> None:
+        try:
+            handle()
+        except Exception:
+            self.log.exception("CAN bus %s: an MQTT command failed", self.hub.bus.label())
+
     def _on_command(self, topic: str, payload: bytes) -> None:
-        """<base>/send (the event loop)."""
+        """<base>/send (the event loop): in turn (one that names a message waits while the
+        databases are read). One too large to be read is refused as it comes, never held."""
+        if len(payload) > CMD_MAX_BYTES:
+            self._command(topic, payload)   # (answered: too large)
+            return
+        sig = self.signals
+        needs = sig is not None and (sig.reading or bool(self._held)) and names_message(payload)
+        self.in_turn(needs, lambda: self._command(topic, payload),
+                     lambda: self._refuse_held(topic, payload))
+
+    def _refuse_held(self, topic: str, payload: bytes) -> None:
+        self.counts["commands"] += 1
+        self.counts["refused"] += 1
+        try:
+            ref = parse_command(payload)[0]
+        except CommandError:
+            ref = None
+        self._reply(topic + "/result", {"ref": ref, "ok": False, "error": (
+            f"{HELD_MAX} commands wait already for the bus's databases to be read")})
+
+    def _command(self, topic: str, payload: bytes) -> None:
+        """A command on <base>/send, handled."""
         self.counts["commands"] += 1
         result = topic + "/result"
         try:
@@ -684,7 +829,7 @@ class CanMqttBridge:
             with self._lock:
                 for req, i in zip(reqs, index, strict=True):
                     self._commands.pop(req.ref, None)
-                    cmd.results[i] = {"result": "stopped", "error": "the bus is not running"}
+                    cmd.results[i] = {"result": "stopped", "error": self._stopped_why}
                     cmd.waiting -= 1
         self._maybe_answer(cmd, result)
 
@@ -744,8 +889,10 @@ class CanMqttBridge:
         keys = tuple(f"{dev}/{name}" for name in values)
         s = self.session
         if self.cfg.commands is not True or s is None or self.signals is None:
-            node._note(f"DCMD refused {dev}", f"Sparkplug DCMD for {dev} refused: MQTT "
-                       "commands are off for this CAN bus (mqtt.commands)")
+            why = ("MQTT commands are off for this CAN bus (mqtt.commands)"
+                   if self.cfg.commands is not True or self.signals is None
+                   else self._stopped_why)   # (stopping: a DCMD that waited)
+            node._note(f"DCMD refused {dev}", f"Sparkplug DCMD for {dev} refused: {why}")
             self._read_back(msg, keys)
             return
         try:

@@ -894,7 +894,11 @@ PC'ye takın.
   (`<base>/signals/<message>/<signal>`), hattın durumu (`<base>/bus`, retained) ve
   *commands* ile `<base>/send` üzerinden gönderilecek çerçeveler (`<base>/send/result`
   üzerinde yanıtlanır, gönderim kurallarından geçer); ya da her mesaj için bir cihazla bir
-  Sparkplug B edge düğümü olarak hat. MQTT parolaları API'nin hiçbir yanıtında yer almaz.
+  Sparkplug B edge düğümü olarak hat. Yüklemeden, bağlamadan ya da hat başladıktan hemen
+  sonra gelen ve bir mesajın adını veren bir komut (`<base>/send` üzerinde ya da bir DCMD)
+  veritabanları okunana kadar en çok 10 saniye bekler, sonra her zamanki gibi işlenir;
+  ondan sonra gelen komutlar onun arkasında bekler ve geldikleri sırayla gönderilir (en çok
+  500 komut; fazlası reddedilir). MQTT parolaları API'nin hiçbir yanıtında yer almaz.
   Bağlantı ayarları bir eşlemenin MQTT'sininkilerle aynıdır:
   [MODBUS-MQTT.md](MODBUS-MQTT.md).
 
