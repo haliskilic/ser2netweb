@@ -81,5 +81,4 @@ kimin kullandığı kayıt altında kalır.
   [Trafik içeriği uyarıları](../kilavuz/content-alerts.md)
 - [Seri ve ağ hatlarının trafik geçmişi](../kilavuz/line-history.md) ·
   [Trafik geçmişi](../kilavuz/traffic-history.md#geçmiş-sekmesi)
-- [Güvenlik](../kilavuz/security.md) · İngilizce:
-  [Linux'ta seri portlar](../../LINUX-SERIAL.md#device-names)
+- [Güvenlik](../kilavuz/security.md) · [Linux'ta seri portlar](../LINUX-SERIAL.md#cihaz-adları)

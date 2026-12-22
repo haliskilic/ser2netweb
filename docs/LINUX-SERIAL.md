@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/LINUX-SERIAL.md) · [English](LINUX-SERIAL.md)**
+
 # Serial ports on Linux: troubleshooting
 
 Most problems with a serial port on Linux are not ser2netweb's: the account has no access to

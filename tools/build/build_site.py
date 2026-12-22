@@ -163,7 +163,7 @@ def platforms(version: str) -> list[dict]:
                                 "tr": "tr/REHBER.md#homebrew-macos-linux"},
          "blocks": [("", ["brew trust haliskilic/tap", "brew install haliskilic/tap/ser2netweb",
                           "brew services start ser2netweb"])]},
-        {"id": "docker", "doc": {"en": "DOCKER.md", "tr": "tr/REHBER.md#docker"}, "blocks": [("", [
+        {"id": "docker", "doc": {"en": "DOCKER.md", "tr": "tr/DOCKER.md"}, "blocks": [("", [
             "docker run -d --name ser2netweb --restart unless-stopped --init --stop-timeout 180 \\",
             "  -p 8080:8080 -p 4001:4001 \\",
             "  --device /dev/serial/by-id/usb-FTDI_...-if00-port0:/dev/ttyUSB0 \\",
@@ -461,7 +461,7 @@ def landing(lang: str, version: str, texts: dict, template: str,
         "limits": limits(t, up), "faq": faq(t, up),
         "license_href": href(guide + ("#license" if lang == "en" else "#lisans"), up),
         "commercial_href": f"{GITHUB}/blob/main/COMMERCIAL_LICENSE.md",
-        "privacy_href": up + "docs/PRIVACY/",
+        "privacy_href": up + ("docs/PRIVACY/" if lang == "en" else "docs/tr/PRIVACY/"),
     })
     return render(template, values)
 

@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/REVERSE-PROXY.md) · [English](REVERSE-PROXY.md)**
+
 # Running ser2netweb behind a reverse proxy
 
 A reverse proxy (nginx, Apache, Caddy, Traefik, IIS) in front of the web UI is the usual way

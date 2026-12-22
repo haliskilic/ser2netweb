@@ -119,7 +119,8 @@ markdown_extensions:
       custom_checkbox: true
 
 # the groups of website/docs_hooks.py's GROUPS (the start pages' too), in their order and with
-# their titles; the Turkish groups get their pages in English from the hooks, as links
+# their titles; the Turkish section has every page's Turkish twin, in the same groups and order
+# and with their Turkish titles
 nav:
   - Overview: index.md
   - English:
@@ -189,7 +190,12 @@ nav:
               - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md
       - Kurulum ve platformlar:
           - Kurulum & Çalıştırma: tr/kilavuz/install.md
+          - Docker: tr/DOCKER.md
+          - Windows: tr/WINDOWS.md
+          - Linux paket depoları: tr/PACKAGES.md
+          - Linux seri portları: tr/LINUX-SERIAL.md
           - Servis olarak çalıştırma: tr/kilavuz/service.md
+          - ser2net'ten geçiş: tr/MIGRATING-FROM-SER2NET.md
       - Günlük kullanım:
           - Kullanım: tr/kilavuz/usage.md
           - Canlı ve varsayılan ayarlar: tr/kilavuz/live-settings.md
@@ -199,16 +205,26 @@ nav:
           - Trafik içeriği uyarıları: tr/kilavuz/content-alerts.md
           - Değişiklik geçmişi: tr/kilavuz/change-history.md
           - CAN hatlarına genel bakış: tr/kilavuz/can.md
+          - "CAN hatları: ayrıntılı rehber": tr/CAN.md
           - Önyükleyici ortamı: tr/kilavuz/bootloader.md
       - Entegrasyon:
           - REST API: tr/kilavuz/rest-api.md
           - "Modbus ve MQTT: genel bakış": tr/kilavuz/modbus-mqtt.md
+          - "MQTT, Modbus, Sparkplug B: başvuru": tr/MODBUS-MQTT.md
+          - Sanal COM portları: tr/VIRTUAL-COM.md
+          - İzleme & Syslog: tr/MONITORING.md
           - Arşiv hedefleri: tr/kilavuz/archives.md
           - Komut satırı: tr/kilavuz/command-line.md
       - Güvenlik ve işletme:
           - Güvenlik: tr/kilavuz/security.md
+          - LDAP / AD ve OIDC ile giriş: tr/SSO.md
+          - Reverse proxy: tr/REVERSE-PROXY.md
           - LAN cluster: tr/kilavuz/cluster.md
           - Güncellemeler: tr/kilavuz/updates.md
           - Otomatik ve filo güncellemeleri: tr/kilavuz/fleet-updates.md
           - Yapılandırma & durum dosyaları: tr/kilavuz/configuration.md
+          - Kişisel veriler: tr/PRIVACY.md
           - Lisans: tr/kilavuz/license.md
+      - Paketleyiciler için:
+          - Paketleme: tr/maintainers/PACKAGING.md
+          - Kod imzalama: tr/maintainers/SIGNING.md

@@ -1,3 +1,5 @@
+**🌐 [Türkçe](../tr/maintainers/PACKAGING.md) · [English](PACKAGING.md)**
+
 # Packaging ser2netweb for a distribution
 
 For packagers: what ser2netweb needs from a Linux or BSD distribution, which versions it
@@ -304,8 +306,11 @@ out (the built-in transport), installs `/usr/bin/ser2netweb`, the `.deb` / `.rpm
 unit (not enabled), the account `ser2netweb` (sysusers.d) and `/var/lib/ser2netweb`
 (tmpfiles.d, 0700) and, with the READMEs, the user guide and the use cases where the
 distribution keeps documentation, laid out as in `docs/` so that their links work:
-`GUIDE.md`, `user-guide/`, `use-cases/` and `tr/` (`REHBER.md`, `kilavuz/`, `use-cases/`);
-and runs in its check
+`GUIDE.md`, `user-guide/`, `use-cases/` and `tr/` (`REHBER.md`, `kilavuz/`, `use-cases/`; the
+Debian, Fedora, openSUSE and Gentoo recipes install all of `docs/tr/`, so the topic guides'
+Turkish twins in `tr/` and `tr/maintainers/` too, and the Debian, Fedora and openSUSE ones six
+English topic guides: `LINUX-SERIAL.md`, `MIGRATING-FROM-SER2NET.md`, `MODBUS-MQTT.md`,
+`PRIVACY.md`, `REVERSE-PROXY.md`, `SSO.md`); and runs in its check
 step the tests that start no server and open no network socket. No recipe names the classic
 C ser2net's package: the two install side by side.
 
@@ -475,8 +480,8 @@ installed side by side.
   the revisions again; `--check` only compares. `tests/packaging/test_distro_recipes_2.py` (in the
   suite) checks that the recipes name one release, at or before `ser2netweb/__init__.py`'s
   version, pyproject.toml's dependencies, one SHA-256 and size, and nothing of `ser2net`.
-- **The floors and the built-in transport:** the recipes build 3.0.1, the first release
-  with the floors above, so nixpkgs' recipe needs no `pythonRelaxDeps`. Where a
+- **The floors and the built-in transport:** the recipes build the current release; 3.0.1
+  was the first with the floors above, so nixpkgs' recipe needs no `pythonRelaxDeps`. Where a
   distribution lacks pyserial-asyncio-fast (Void, Gentoo, MacPorts), its recipe leaves the
   dependency out and ser2netweb runs on its built-in copy of the transport; nixpkgs and
   FreeBSD have it and depend on it. Two modules hold code copied from

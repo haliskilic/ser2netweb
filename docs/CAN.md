@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/CAN.md) · [English](CAN.md)**
+
 # CAN buses in depth
 
 The full guide to CAN buses; the user guide's [CAN buses: overview](user-guide/can.md) is the
@@ -31,8 +33,10 @@ bus's network services are off until switched on, and sending is off until switc
 - [Diagnosis, bit timing and driver tests](#diagnosis-bit-timing-and-driver-tests)
 - [Signals, rest-bus simulation, alerts, MQTT](#signals-rest-bus-simulation-alerts-mqtt)
 - [Recording](#recording)
+- [Traffic history](#traffic-history)
 - [REST API, stream protocol, metrics](#rest-api-stream-protocol-metrics)
 - [Troubleshooting](#troubleshooting)
+- [The Kvaser Leaf v3 in practice](#the-kvaser-leaf-v3-in-practice)
 - [What has not been checked on hardware yet](#what-has-not-been-checked-on-hardware-yet)
 
 ## What a bus does
@@ -953,7 +957,7 @@ until it is removed (the server keeps the last ended ones); *Save as* exports wh
 pcapng file, and `GET /api/v1/can/buses/{id}/pcap` is a live pcapng stream for any token
 (`curl -sN -H "Authorization: Bearer $TOKEN" URL | wireshark -k -i -`).
 
-**REST** (`can-record` in `features`): `GET /can/buses/{id}/recordings` (the files, the
+**REST** (`can-record` in `features`): `GET /api/v1/can/buses/{id}/recordings` (the files, the
 continuous trace's state, the settings), `GET`/`DELETE .../recordings/{name}`, `DELETE
 .../recordings` (all but those being written), `GET .../ring?format=&gzip=&last_s=&after_seq=
 &until_seq=&ids=&exclude=&errors=&rx=&tx=&python_can=` (a download; `X-Frames` says how
@@ -963,8 +967,8 @@ many), `POST .../recordings` (keep the ring as a file; operator tokens); `GET`/`
 itself as the body with `?name=trace.log.gz&speed=2&loops=0&remap=123=456`), `POST
 .../replays/history` and `GET .../replays/history/preview` (the bus's traffic history), `GET
 .../replays/{job}`, `POST .../replays/{job}/pause`, `resume`, `step` (`{"count": n}`),
-`step-mode` (`{"on": true}`), `stop`; `GET`/`POST /can/timelines`, `GET`/`DELETE
-/can/timelines/{id}`, `POST .../stop`, `GET .../items?after=SEQ`, `GET
+`step-mode` (`{"on": true}`), `stop`; `GET`/`POST /api/v1/can/timelines`, `GET`/`DELETE
+/api/v1/can/timelines/{id}`, `POST .../stop`, `GET .../items?after=SEQ`, `GET
 .../export?format=text|csv|json` (operator tokens only, also for reading).
 
 ## Traffic history

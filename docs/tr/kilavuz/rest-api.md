@@ -135,7 +135,7 @@ bir saniye içinde), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT 
 `POST/DELETE .../lock`. Canlı trafik `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir
 (alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Bir
 hattın USB adaptörünü ödünç verme (özel mod): `GET/POST/DELETE /can/buses/{id}/lend`
-(`features` içinde `can-lend`); CAN rehberi: [`docs/CAN.md`](../../CAN.md).
+(`features` içinde `can-lend`); CAN rehberi: [`docs/tr/CAN.md`](../CAN.md).
 Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük
 olasılıkla ters giden şey, en kötüsü önce, ne denenebileceğiyle) ve `GET /can/health` (bu
 bilgisayarın CAN tarafı: çekirdek, modüller, USB adaptörler, yardımcı; başlangıçta log'a da

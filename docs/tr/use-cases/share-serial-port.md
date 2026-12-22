@@ -33,7 +33,7 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
      Servis kendi kopyasını `C:\Program Files\ser2netweb\` içinde çalıştırır; `winget upgrade`
      o kopyaya ulaşmaz: her yükseltmeden sonra `ser2netweb --install-service`'i yeniden
      çalıştırın (servisi yerinde yükseltir;
-     [Windows](../../WINDOWS.md#winget-scoop-and-chocolatey), İngilizce).
+     [Windows](../WINDOWS.md#winget-scoop-ve-chocolatey)).
    - Debian, Ubuntu, Raspberry Pi OS (64-bit), imzalı APT deposundan:
      ```bash
      sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
@@ -83,8 +83,7 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
 - **Geçmiş → Trafik geçmişi** istemcinin oturumunu adresiyle, başladığı zamanla ve taşıdığı
   veri miktarıyla listeler.
 - Satırda `cihaz yok` ya da grubu adıyla anan bir ipucuyla "Permission denied" görünüyorsa
-  sorun adaptörde ya da gruptadır: [Linux'ta seri portlar](../../LINUX-SERIAL.md)
-  (İngilizce).
+  sorun adaptörde ya da gruptadır: [Linux'ta seri portlar](../LINUX-SERIAL.md).
 
 ## Sınırlar
 
@@ -112,5 +111,5 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
   [Canlı ve varsayılan ayarlar](../kilavuz/live-settings.md)
 - [Güvenlik](../kilavuz/security.md) · [Servis olarak çalıştırma](../kilavuz/service.md) ·
   [Trafik geçmişi](../kilavuz/traffic-history.md)
-- İngilizce: [Windows](../../WINDOWS.md) ([Windows Firewall](../../WINDOWS.md#windows-firewall)) ·
-  [Linux'ta seri portlar](../../LINUX-SERIAL.md) · [Sanal COM portları](../../VIRTUAL-COM.md)
+- [Windows](../WINDOWS.md) ([Windows Güvenlik Duvarı](../WINDOWS.md#windows-güvenlik-duvarı)) ·
+  [Linux'ta seri portlar](../LINUX-SERIAL.md) · [Sanal COM portları](../VIRTUAL-COM.md)

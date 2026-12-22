@@ -33,7 +33,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   gibi bırakır; istemci bağlı kalır. Kaybolan seri port yeniden açılırken de RFC 2217
   istemcisi bağlı kalır ve yeniden açılan port onun ayarlarını alır; istenirse istemci
   ayrılınca port eşlemenin ayarlarına döner (bkz.
-  [`docs/VIRTUAL-COM.md`](../../VIRTUAL-COM.md)). 1 KiB'tan uzun bir telnet ya da RFC 2217
+  [`docs/tr/VIRTUAL-COM.md`](../VIRTUAL-COM.md)). 1 KiB'tan uzun bir telnet ya da RFC 2217
   alt müzakeresi (gerçekleri birkaç bayttır) o istemcinin oturumunu sonlandırır; nedeni
   log'a yazılır. **Seri BREAK:** telnet istemcisinin BREAK'i (IAC BRK: PuTTY'de *Special
   Command → Break*, telnet'te `send brk`) ve RFC 2217 istemcisininki (SET-CONTROL BREAK
@@ -48,7 +48,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 - **Client-side sanal COM:** uzaktaki portu yerel `COMx`/`tty` olarak göstermek için
   reçeteler (pyserial `rfc2217://`; Linux'ta rfc2217 eşlemesi için ttynvt, raw eşleme için
   `socat`; Windows'ta com0com + hub4com'un `com2tcp-rfc2217.bat`'ı, HW VSP3) — bkz.
-  [`docs/VIRTUAL-COM.md`](../../VIRTUAL-COM.md).
+  [`docs/tr/VIRTUAL-COM.md`](../VIRTUAL-COM.md).
 - **Tam seri yapılandırma:** baud (custom dahil), data bit, parity, stop bit, akış
   kontrolü (none/RTS-CTS/XON-XOFF/DSR-DTR), açılışta RTS/DTR, port kilitleme ve RS-485
   donanım auto-RTS (Linux `TIOCSRS485`: aç + TX öncesi/sonrası gecikme + TX'te RTS seviyesi).
@@ -306,7 +306,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   (`packaging/monitoring/grafana-dashboard.json`), Prometheus uyarı kuralları ve tarama
   şablonu ile denetim kayıtları, uyarılar ve servis günlükleri için dahili RFC 5424 Syslog
   akışı (UDP / TCP / TLS 1.2+, **Ayarlar → Syslog (RFC 5424)**) — ayrıntılar için bkz.
-  [İzleme & Syslog](../../MONITORING.md).
+  [İzleme & Syslog](../MONITORING.md).
 - **Gözlemlenebilirlik:** per-mapping trafik trace (hex/timestamp, döner dosyalar,
   arayüzden indirilir), Prometheus `/metrics`, denetim kaydı ekranı, canlı log görüntüleyici,
   **tarayıcı-içi seri konsol** (xterm.js, WebSocket — trafiği izle veya cihaza yaz) ve
@@ -394,11 +394,11 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 - **LDAP / Active Directory auth (opsiyonel):** kullanıcılar dizine bind ederek doğrulanır;
   LDAP grup üyeliği role eşlenir. Yerel hesaplarla birlikte çalışır; `ldap3` gerektirir.
   LDAPS / StartTLS'te sunucunun sertifikası denetlenir (sistemin CA'ları ya da kendi CA
-  dosyanız). Active Directory ve OpenLDAP kurulumu (İngilizce): [`docs/SSO.md`](../../SSO.md).
+  dosyanız). Active Directory ve OpenLDAP kurulumu: [`docs/tr/SSO.md`](../SSO.md).
 - **OIDC tek-oturum (SSO, opsiyonel):** Keycloak/Entra ID/Google/Okta ile PKCE'li
   authorization-code akışı; id_token doğrulanır (imza/iss/aud/exp/nonce), claim→rol eşlenir.
   `authlib` gerektirir. Keycloak, Entra ID ve Google ayarları, `all.log`'da nelere
-  bakılacağı (İngilizce): [`docs/SSO.md`](../../SSO.md).
+  bakılacağı: [`docs/tr/SSO.md`](../SSO.md).
 
 ## REST API ve LAN cluster
 
@@ -434,7 +434,7 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   yeniden oynatma ve seri + CAN zaman çizelgesi;
   python-can arayüzü ve vcan / Kvaser köprüleriyle `ser2netweb-can` istemcisi (MIT);
   socketcand, SLCAN, cannelloni ve pcapng servisleri; adaptörü USB/IP ile ödünç verme.
-  Bkz. [*CAN hatları*](can.md) ve [`docs/CAN.md`](../../CAN.md).
+  Bkz. [*CAN hatları*](can.md) ve [`docs/tr/CAN.md`](../CAN.md).
 
 ## Paketler ve platformlar
 

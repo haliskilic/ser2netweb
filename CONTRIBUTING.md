@@ -465,7 +465,7 @@ ile birlikte günceller; elle yapılan bir değişiklikten sonra `python tools/r
 yeniden üretir (`tests/packaging/test_build_lock.py` eşleştiklerini denetler). PyPI paketi
 (`pyproject.toml`) ser2netweb'in import ettiği paketleri birer alt sınırla listeler: birlikte
 çalıştığı en eski sürüm (Linux ve BSD dağıtımlarının getirdiği,
-[`docs/maintainers/PACKAGING.md`](docs/maintainers/PACKAGING.md)); üst sınır yalnızca ser2netweb'i bozduğu bilinen bir
+[`docs/tr/maintainers/PACKAGING.md`](docs/tr/maintainers/PACKAGING.md)); üst sınır yalnızca ser2netweb'i bozduğu bilinen bir
 sürüm için konur, pin yükseltmek orada değişiklik gerektirmez. `requirements/min.pins` her
 alt sınırı tam olarak içerir ve CI'ın "minimum dependencies" işi test takımını onunla
 çalıştırır (birleştirme koşulu değildir): bir alt sınırdan yenisini gerektiren kod o sınırı

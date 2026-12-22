@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/MIGRATING-FROM-SER2NET.md) · [English](MIGRATING-FROM-SER2NET.md)**
+
 # Moving from the classic ser2net
 
 ser2netweb (called ser2net up to 2.9.x) is a separate program with the same purpose as the

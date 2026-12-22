@@ -1,3 +1,5 @@
+**🌐 [Türkçe](../tr/maintainers/SIGNING.md) · [English](SIGNING.md)**
+
 # Code-signing the Windows executable
 
 An unsigned `ser2netweb-windows-x64.exe` makes Windows SmartScreen warn on the first run

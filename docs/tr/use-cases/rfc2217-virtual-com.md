@@ -60,8 +60,7 @@ ulaşır.
      ```
      Program `COM10`'u açar; baud hızı, parite, RTS ve DTR cihaza ulaşır.
    - Ticari sürücüler: eşlemenin portunu gösterin; COM portunu onlar oluşturur ve
-     yönlendirmeyi yapar ([liste](../../VIRTUAL-COM.md#3-windows--a-real-comx-for-legacy-apps),
-     İngilizce).
+     yönlendirmeyi yapar ([liste](../VIRTUAL-COM.md#3-windows--eski-uygulamalar-için-gerçek-bir-comx)).
 
 ## Çalıştığını denetleyin
 
@@ -90,9 +89,9 @@ ulaşır.
 
 ## Başvuru
 
-- İngilizce: [Sanal COM portları](../../VIRTUAL-COM.md) ·
-  [Hangi protokol?](../../VIRTUAL-COM.md#which-protocol) ·
-  [İki makineyi eşleştirmek](../../VIRTUAL-COM.md#pairing-two-machines-no-client-driver-at-all)
+- [Sanal COM portları](../VIRTUAL-COM.md) ·
+  [Hangi protokol?](../VIRTUAL-COM.md#hangi-protokol) ·
+  [İki makineyi eşleştirmek](../VIRTUAL-COM.md#eşleştirilmiş-iki-makine-hiç-istemci-sürücüsü-olmadan)
 - [Özellikler: seri port ve ağ](../kilavuz/features.md#seri-port-ve-ağ) ·
   [Kullanım](../kilavuz/usage.md) · [Güvenlik](../kilavuz/security.md)
 - [USB seri cihazı ağda paylaşma](share-serial-port.md)

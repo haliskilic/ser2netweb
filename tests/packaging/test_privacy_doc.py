@@ -1,8 +1,8 @@
-"""docs/PRIVACY.md says what the code does.
+"""docs/PRIVACY.md and its Turkish twin docs/tr/PRIVACY.md say what the code does.
 
-The page lists how long each store keeps data and the settings that keep less, in English
-and in Turkish. This checks its numbers against the constants they come from, that the
-settings it names exist under those names in the UI (both languages), and that what it calls
+The pages list how long each store keeps data and the settings that keep less, in English
+and in Turkish. This checks their numbers against the constants they come from, that the
+settings they name exist under those names in the UI (both languages), and that what they call
 off by default is. The update check is the one thing on by default that sends something: the
 page says so, what it sends (User-Agent, when) and how it is switched off. Change the code
 and this fails until the page says the same.
@@ -24,15 +24,17 @@ from ser2netweb.config import (
 from ser2netweb.state import LOG_STDOUT_ENV
 from ser2netweb.updates import USER_AGENT, service
 
-DOC = os.path.join(ROOT, "docs", "PRIVACY.md")
+DOCS = (os.path.join(ROOT, "docs", "PRIVACY.md"), os.path.join(ROOT, "docs", "tr", "PRIVACY.md"))
 MB = 1024 * 1024
 
 
 def _text() -> tuple[str, str]:
-    with open(DOC, encoding="utf-8") as fh:
-        doc = " ".join(fh.read().split())
-    en, tr = doc.split("## Türkçe", 1)
-    return en, tr
+    """The English page and the Turkish one, each on one line."""
+    out = []
+    for doc in DOCS:
+        with open(doc, encoding="utf-8") as fh:
+            out.append(" ".join(fh.read().split()))
+    return out[0], out[1]
 
 
 def test_numbers():
@@ -142,7 +144,7 @@ def main():
     test_numbers()
     test_settings_named()
     test_off_by_default()
-    print("\nPASS: docs/PRIVACY.md matches the code")
+    print("\nPASS: docs/PRIVACY.md and docs/tr/PRIVACY.md match the code")
 
 
 if __name__ == "__main__":
