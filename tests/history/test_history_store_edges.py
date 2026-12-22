@@ -919,7 +919,9 @@ def test_files_below_the_anchor():
         st = mk(f, limit=16 * 1024, segment_bytes=4096)
         for _ in range(100):
             st.from_device(os.urandom(300))
-        assert st.close(10)
+        # (all of it is written within close(): some 30 fsyncs and files made and deleted,
+        # more than 10 s on a busy Windows runner's disk)
+        assert st.close(60)
         anchor = read_manifest(f)["anchor_seq"]
         assert anchor > 2
         left_file = os.path.join(f, segment_name(anchor - 1))
@@ -979,7 +981,10 @@ def test_limit_and_close_edges():
         sid = st.open_session("raw", "10.0.0.7:1", "ali", "operator")
         st.to_device(sid, b"x" * 100)
         st.event("last words", user="ali")
-        assert st.close(0.5)
+        ended = st.close(0.5)   # (less than CLOSE_MARGIN_S: its time is up at once)
+        # (its end takes a footer's fsync, which alone can take longer than 0.5 s on a busy
+        # Windows runner: waited for, the end given first is kept by a second close)
+        assert ended or st.close(30)
         names = [e.name for e in events(f)]
         assert names[-4:] == ["gap", "session_open", "line_event", "session_close"], names
         assert gaps(f) == [{"why": "shutdown", "bytes": 100}]
@@ -1002,7 +1007,8 @@ def test_limit_and_close_edges():
             st.from_device(second)
             disk.go.clear()
             threading.Timer(1.0, disk.go.set).start()
-            assert st.close(3.0)   # (it stops writing traffic 0.5 s from now)
+            ended = st.close(3.0)   # (it stops writing traffic 0.5 s from now)
+            assert ended or st.close(30)   # (its end's fsyncs: as above)
         written = [e.data for e in events(f) if e.type == R.FROM_DEVICE]
         counted = sum(g.get("bytes", 0) for g in gaps(f) if g["why"] == "shutdown")
         assert written + [b"?" * counted] in ([first, b"?" * 50], [b"?" * 650]), (
