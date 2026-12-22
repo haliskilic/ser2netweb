@@ -4,7 +4,7 @@
 # builds it in an alpine:edge container: .github/workflows/distro-packages.yml;
 # tools/release/bump_recipes.py moves it to a release).
 pkgname=ser2netweb
-pkgver=3.10.0
+pkgver=3.11.0
 pkgrel=0
 pkgdesc="Serial-to-network bridge with a web UI: raw TCP, telnet, RFC 2217, UDP, Modbus, MQTT"
 url="https://github.com/haliskilic/ser2netweb"
@@ -109,18 +109,18 @@ package() {
 	install -Dm644 "$srcdir"/$pkgname.confd "$pkgdir"/etc/conf.d/$pkgname
 	install -Dm644 -t "$pkgdir"/usr/share/licenses/$pkgname \
 		LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
+	# the documentation, laid out as in docs/ so that the pages' links work: GUIDE.md and the
+	# topic guides, user-guide/, use-cases/, maintainers/, and tr/ (REHBER.md and the topic
+	# guides in Turkish, kilavuz/, use-cases/, maintainers/)
 	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.md README.tr.md CHANGELOG.md \
-		docs/GUIDE.md
-	# the guide and the use cases laid out as in docs/, so that their links work
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/user-guide docs/user-guide/*.md
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/use-cases docs/use-cases/*.md
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/tr docs/tr/REHBER.md
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/tr/kilavuz docs/tr/kilavuz/*.md
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/tr/use-cases docs/tr/use-cases/*.md
+		docs/GUIDE.md docs/CAN.md docs/DOCKER.md docs/LINUX-SERIAL.md \
+		docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md docs/MONITORING.md docs/PACKAGES.md \
+		docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md docs/VIRTUAL-COM.md docs/WINDOWS.md
+	cp -r docs/user-guide docs/use-cases docs/maintainers docs/tr "$pkgdir"/usr/share/doc/$pkgname/
 }
 
 sha512sums="
-03d6f12fd189461ff2352afa920d5d6b5cf7ca40271c2d342a27256359af57412c9e50c856293fc121b09257e9b5209e9ad7b3efb3b8079b65527ceb0857bf2c  ser2netweb-3.10.0.tar.gz
+133af84458821bc35e253acab81dbeadc678cdb057cfe9efe9a4bcd2a837cd941f56f1f253c0417994f98d53c2c80a4aa30d09525475ec7b94ba3b8d50cb72a1  ser2netweb-3.11.0.tar.gz
 5606c0a5374b83c36abf8cf6827270d2c10f3c0275cf1b58e3bef3b60d725ca86d94cdd58049b89095e7db888e4c9483623d22059bf052f6f503169236c7001e  ser2netweb.initd
 046a2b7f124f9b372dc62c6e3fb9fbcf2999d2d6a513ebdd545f1c4a24bcbebcfcc18bf9eea6f75f84b437a3e7ccd99649c83672ca9a267b644f3cefb4f4af0a  ser2netweb.confd
 "

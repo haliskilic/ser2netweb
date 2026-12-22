@@ -9,7 +9,7 @@
 %global xterm_fit_version 0.11.0
 
 Name:           ser2netweb
-Version:        3.10.0
+Version:        3.11.0
 Release:        1%{?dist}
 Summary:        Serial-to-network bridge with a web UI
 
@@ -166,9 +166,10 @@ done
 %license %{python3_sitelib}/ser2netweb-%{version}.dist-info/licenses/
 %endif
 %doc README.md README.tr.md CHANGELOG.md SECURITY.md
-%doc docs/GUIDE.md docs/user-guide docs/use-cases docs/tr
-%doc docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md
-%doc docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md
+%doc docs/GUIDE.md docs/user-guide docs/use-cases docs/maintainers docs/tr
+%doc docs/CAN.md docs/DOCKER.md docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md
+%doc docs/MODBUS-MQTT.md docs/MONITORING.md docs/PACKAGES.md docs/PRIVACY.md
+%doc docs/REVERSE-PROXY.md docs/SSO.md docs/VIRTUAL-COM.md docs/WINDOWS.md
 %{_bindir}/ser2netweb
 %{_unitdir}/ser2netweb.service
 %{_sysusersdir}/ser2netweb.conf
@@ -176,6 +177,9 @@ done
 %attr(0700,ser2netweb,ser2netweb) %dir %{_sharedstatedir}/ser2netweb
 
 %changelog
+* Tue Dec 22 2026 Halis KILIÇ <mail@haliskilic.com.tr> - 3.11.0-1
+- Update to 3.11.0
+
 * Tue Dec 22 2026 Halis KILIÇ <mail@haliskilic.com.tr> - 3.10.0-1
 - Update to 3.10.0
 

@@ -21,7 +21,7 @@
 # an application, built for the distribution's default Python only
 %define pythons python3
 Name:           ser2netweb
-Version:        3.10.0
+Version:        3.11.0
 Release:        0
 Summary:        Serial-to-network bridge with a web UI
 # ser2netweb: AGPL-3.0-only; copied code of pyserial-asyncio-fast and Starlette:
@@ -172,9 +172,10 @@ done
 %files
 %license LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
 %doc README.md README.tr.md CHANGELOG.md SECURITY.md
-%doc docs/GUIDE.md docs/user-guide docs/use-cases docs/tr
-%doc docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md docs/MODBUS-MQTT.md
-%doc docs/PRIVACY.md docs/REVERSE-PROXY.md docs/SSO.md
+%doc docs/GUIDE.md docs/user-guide docs/use-cases docs/maintainers docs/tr
+%doc docs/CAN.md docs/DOCKER.md docs/LINUX-SERIAL.md docs/MIGRATING-FROM-SER2NET.md
+%doc docs/MODBUS-MQTT.md docs/MONITORING.md docs/PACKAGES.md docs/PRIVACY.md
+%doc docs/REVERSE-PROXY.md docs/SSO.md docs/VIRTUAL-COM.md docs/WINDOWS.md
 %{_bindir}/ser2netweb
 %{python3_sitelib}/ser2netweb
 %{python3_sitelib}/ser2netweb-%{version}.dist-info

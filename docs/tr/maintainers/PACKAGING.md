@@ -313,17 +313,16 @@ dışında gerektirdikleri:
 etiketinin tarball'ını (`https://github.com/haliskilic/ser2netweb/archive/refs/tags/vX.Y.Z.tar.gz`,
 testleri içerir) yalnızca dağıtımın kendi paketleriyle derler, pyserial-asyncio-fast'i
 dışarıda bırakır (yerleşik transport); `/usr/bin/ser2netweb`'i, `.deb` / `.rpm`'in
-sıkılaştırılmış unit'ini (etkinleştirilmemiş), `ser2netweb` hesabını (sysusers.d) ve
-`/var/lib/ser2netweb`'i (tmpfiles.d, 0700), README'lerle birlikte kullanıcı rehberini ve
-kullanım örneklerini de dağıtımın belgeleri tuttuğu yere, bağlantıları çalışsın diye
-`docs/`'taki düzenle kurar: `GUIDE.md`, `user-guide/`, `use-cases/` ve `tr/` (`REHBER.md`,
-`kilavuz/`, `use-cases/`; Debian, Fedora, openSUSE ve Gentoo tarifleri `docs/tr/`'nin tamamını,
-yani konu rehberlerinin `tr/` ve `tr/maintainers/` altındaki Türkçe ikizlerini de kurar;
-Debian, Fedora ve openSUSE tarifleri ayrıca altı İngilizce konu rehberini kurar:
-`LINUX-SERIAL.md`, `MIGRATING-FROM-SER2NET.md`, `MODBUS-MQTT.md`, `PRIVACY.md`,
-`REVERSE-PROXY.md`, `SSO.md`); check adımında da
-sunucu başlatmayan ve ağ soketi açmayan testleri çalıştırır. Hiçbir tarif klasik C
-ser2net'in paketinin adını vermez: ikisi yan yana kurulur.
+sıkılaştırılmış unit'ini (etkinleştirilmemiş), `ser2netweb` hesabını (sysusers.d),
+`/var/lib/ser2netweb`'i (tmpfiles.d, 0700) ve belgeleri kurar; check adımında da sunucu
+başlatmayan ve ağ soketi açmayan testleri çalıştırır. Belgeler, dağıtımın onları tuttuğu
+yere `.deb` / `.rpm`'deki gibi kurulur (Gentoo ebuild'i de aynı biçimde kurar): README'ler ve
+`docs/`'un `README.md`'si (klasörün GitHub'daki dizini) dışındaki her sayfası, İngilizce ve
+Türkçe, bağlantılar internetsiz de çalışsın diye `docs/`'taki düzenle: `GUIDE.md` ve konu
+rehberleri (`CAN.md`, `DOCKER.md`, ...), `user-guide/`, `use-cases/`, `maintainers/` ve `tr/`
+(`REHBER.md`, Türkçe konu rehberleri, `kilavuz/`, `use-cases/`, `maintainers/`); ekran
+görüntüleri olmadan. Hiçbir tarif klasik C ser2net'in paketinin adını vermez: ikisi yan yana
+kurulur.
 
 | Dağıtım | Tarif | CI'da derlendiği imaj | Linter |
 |---|---|---|---|
