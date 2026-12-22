@@ -1742,22 +1742,37 @@ class RecordManager:
         return self.can.loggers.get(bus_id)
 
     def _signal_hook(self, bus_id: str, cond: dict) -> Callable[[Frame], Optional[str]]:
-        """A signal trigger's test (a capture's, a timeline rule's: a worker thread), once
-        a reading of the bus's databases under way has ended (as the signals' calls)."""
-        from .signals import LOAD_WAIT_S
         extras = self.can.extras(bus_id)
         signals = getattr(extras, "signals", None)
-        if signals is not None:
-            signals.wait_loaded(LOAD_WAIT_S)
         if signals is None or not len(signals.index):
             raise ValueError("no CAN database is attached to this bus")
         return signal_test(signals, cond)
 
+    def _read_first(self, bus_ids: Iterable[str], triggers: Iterable[Optional[Trigger]]) -> None:
+        """With a signal trigger among `triggers`: waits while the databases of these
+        buses are being read, at most signals.LOAD_WAIT_S in all (blocking: a worker
+        thread, before the job starts, not under its lock), so that a capture asked for
+        right after an upload or an attach finds what they define. (A timeline's rules
+        have no signal triggers.)"""
+        if not any(t is not None and t.kind == "signal" for t in triggers):
+            return
+        from .signals import LOAD_WAIT_S
+        end = time.monotonic() + LOAD_WAIT_S
+        for bid in dict.fromkeys(bus_ids):
+            signals = getattr(self.can.extras(bid), "signals", None)
+            if signals is not None:
+                signals.wait_loaded(max(0.0, end - time.monotonic()))
+
     # ------------------------------------------------------------------ jobs
     def capture(self, bus_id: str, spec: CaptureSpec | dict[str, Any], *, user: str,
-                role: str, peer: str = "") -> Capture:
-        """Starts a capture of the bus (operators): JobError when it can't."""
+                role: str, peer: str = "", wait: bool = True) -> Capture:
+        """Starts a capture of the bus (operators): JobError when it can't. `wait`: for a
+        reading of the bus's databases under way first, when a trigger is a signal's
+        (_read_first; a timeline rule's capture, on the timeline's own thread, doesn't)."""
         hub = self._hub(bus_id)
+        spec = spec if isinstance(spec, CaptureSpec) else CaptureSpec.from_dict(spec)
+        if wait:
+            self._read_first([bus_id], (spec.start, spec.stop))
         job = Capture(hub, spec, user=user, role=role, peer=peer,
                       audit=self.can.job_audit(bus_id), folder=self.folder,
                       log=self._logger(bus_id))

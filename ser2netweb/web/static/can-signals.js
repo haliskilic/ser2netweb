@@ -345,8 +345,13 @@
       var r = rows[k];
       if (r) r._plot.checked = false;
     }
+    // (one request of a plot at a time: one that answers late, a slow server, does not
+    // pile up its 1-s refreshes on the browser's few connections to the server)
     function loadPlot(p) {
+      if (p.inFlight) return;
+      p.inFlight = true;
       api("GET", bus(page) + "/signals/history?message=" + encodeURIComponent(p.m) + "&signal=" + encodeURIComponent(p.s)).then(function (res) {
+        p.inFlight = false;
         if (!res.ok || !plots[key(p.m, p.s)]) return;
         p.ts = res.data.t_ms || [];
         p.vs = res.data.values || [];

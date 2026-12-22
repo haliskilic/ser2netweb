@@ -136,7 +136,7 @@ class Env:
         assert done.wait(2)
 
     # what the timeline needs of the record manager (to start captures)
-    def capture(self, bus_id, spec, *, user, role, peer=""):
+    def capture(self, bus_id, spec, *, user, role, peer="", wait=True):
         job = self.reg.add(Capture(self.hub, spec, user=user, role=role, folder=self.dir,
                                    log=LOG))
         self.captures.append(job)

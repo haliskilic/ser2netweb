@@ -176,18 +176,23 @@ class CanToolCalls(CanCalls):
     def _extras(self, bus: CanBusConfig) -> Any:
         return self.state.can.extras(bus.id)
 
-    async def _settled(self, bus: CanBusConfig) -> Any:
-        """The bus's extras (None while it does not run) once a reading of its databases
-        that is under way has ended (BusSignals.loaded: at most signals.LOAD_WAIT_S, then
-        with what there is). They are read after the request that asked for it was
-        answered (an upload, an attach or detach, the bus's start): what the signals, the
-        simulation and the database list answer next needs what they define, and is
-        refused as before only when no database is attached or its reading failed."""
+    async def _settled(self, bus: CanBusConfig, wait: bool = True) -> Any:
+        """The bus's extras (None while it does not run), with `wait` once a reading of
+        its databases that is under way has ended (BusSignals.loaded: at most
+        signals.LOAD_WAIT_S, then with what there is). They are read after the request
+        that asked for it was answered (an upload, an attach or detach, the bus's start):
+        a call that needs what they define (the simulation's start, values, sends and
+        nodes, the messages, a decode, a send by signal values, the database list) waits
+        for them, and is refused as before only when no database is attached or its
+        reading failed; one that does not (the simulation's stop and reset, a plot's
+        history) goes on at once. Looked up again after the wait: the bus may have been
+        started afresh meanwhile."""
         extras = self._extras(bus)
         sig = getattr(extras, "signals", None)
-        if sig is not None:
-            await sig.loaded()
-        return extras
+        if not wait or sig is None:
+            return extras
+        await sig.loaded()   # (past LOAD_WAIT_S: answered with what there is)
+        return self._extras(bus)
 
     # ------------------------------------------------------------ diagnosis, health
     async def diagnosis(self, request: Request, c: Caller) -> Response:
@@ -580,9 +585,9 @@ class CanToolCalls(CanCalls):
         return JSONResponse(view)
 
     # ------------------------------------------------------------ signals
-    async def _signals(self, bus: CanBusConfig) -> Any:
+    async def _signals(self, bus: CanBusConfig, wait: bool = True) -> Any:
         """The bus's signals (BusSignals; None while it does not run), read (_settled)."""
-        extras = await self._settled(bus)
+        extras = await self._settled(bus, wait)
         return extras.signals if extras is not None else None
 
     async def signals(self, request: Request, c: Caller) -> Response:
@@ -621,7 +626,7 @@ class CanToolCalls(CanCalls):
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        sig = await self._signals(bus)
+        sig = await self._signals(bus, wait=False)   # (a plot's: polled, no new index)
         if sig is None:
             return _stopped(c)
         q = request.query_params
@@ -711,10 +716,10 @@ class CanToolCalls(CanCalls):
         return JSONResponse(out)
 
     # ------------------------------------------------------------ rest-bus simulation
-    async def _restbus(self, bus: CanBusConfig) -> Any:
+    async def _restbus(self, bus: CanBusConfig, wait: bool = True) -> Any:
         """The bus's rest-bus simulation (None while it does not run), its databases read
         (_settled)."""
-        extras = await self._settled(bus)
+        extras = await self._settled(bus, wait)
         return extras.restbus if extras is not None else None
 
     async def restbus(self, request: Request, c: Caller) -> Response:
@@ -743,7 +748,9 @@ class CanToolCalls(CanCalls):
             body, bad = await _json_body(request)
             if bad is not None or (bad := _object(body)) is not None:
                 return bad
-        rb = await self._restbus(bus)
+        # (start, values and send need what the databases define; stop and reset don't:
+        # stopping a simulation that sends is never held up by a reading)
+        rb = await self._restbus(bus, wait=what in ("start", "values", "send"))
         if rb is None:
             return _stopped(c)
         extra: dict[str, Any] = {}

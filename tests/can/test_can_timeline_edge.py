@@ -352,10 +352,11 @@ class Records:
     def __init__(self):
         self.started = []
 
-    def capture(self, bid, spec, *, user, role, peer=""):
+    def capture(self, bid, spec, *, user, role, peer="", wait=True):
         if bid == "busy":
             raise JobError("busy", "The bus has a capture running.")
-        job = SimpleNamespace(id=f"c{len(self.started) + 1}", bid=bid, spec=spec, fires=[])
+        job = SimpleNamespace(id=f"c{len(self.started) + 1}", bid=bid, spec=spec, fires=[],
+                              wait=wait)
         job.fire = lambda kind, text, ts=None: job.fires.append((kind, text, ts))
         self.started.append(job)
         return job
@@ -377,6 +378,7 @@ def test_captures_refused_and_started():
         assert caps == ["c1", "busy: busy"], caps
         job = records.started[0]
         assert job.bid == "can0" and job.spec["start"]["kind"] == "external"
+        assert job.wait is False, "the timeline's thread waits for no database reading"
         assert job.spec["post_s"] == 0.2 and job.spec["start"]["note"].startswith("x: frame")
         assert job.fires == [("timeline", job.spec["start"]["note"], ts)]
         # the marks went to the other side: there is none, so to the bus itself

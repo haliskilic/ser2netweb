@@ -21,9 +21,11 @@ run, "off" is switched off):
     message (400 each);
   * (#276) right after an upload, or an attach by a live change, the rest-bus start,
     the simulation's nodes, the messages, a frame decoded, the signals, the database list,
-    a send by signal values and a capture with a signal trigger wait for the databases'
-    reading and answer as usual; past signals.LOAD_WAIT_S, with no database, or after a
-    reading that failed (the file listed with why): refused as before;
+    a send by signal values and a capture with signal triggers (once for both) wait for
+    the databases' reading and answer as usual; the simulation's stop and reset and a
+    plot's history don't wait; past signals.LOAD_WAIT_S, with no database, or after a
+    reading that failed (the file listed with why): refused as before; a call that waited
+    takes the bus's extras as they are after the wait;
   * a tool form's field type from a job parameter's type hint (can_toolspec.py): an
     optional one (X | None) is an X field; a union of types, a dict or a list of other
     items is a JSON field.
@@ -264,12 +266,14 @@ def test_requests_wait_for_the_reading(lab: Lab):
     # (#276) a bus's databases are read after the request that asked for it was answered
     # (an upload, an attach): what needs them next waits for that reading (at most
     # signals.LOAD_WAIT_S), then answers as usual; with no database, or a reading that
-    # failed, it is refused as before. The reading is held at a gate that opens once the
-    # requests wait for it - or, when they don't wait (the bug), once they have answered.
+    # failed, it is refused as before; what doesn't need them (the simulation's stop and
+    # reset, a plot's history) answers at once. The reading is held at a gate that opens
+    # once every request either waits for it or has answered: one that answered without
+    # waiting fails at its own check, which names it.
     from ser2netweb.can import signals as sg
     sig = lab.state.can.extras(LAB).signals
     gate, answered = threading.Event(), threading.Event()
-    failing: set[str] = set()
+    finished, failing = [0], set()
     real_load = sg.DatabaseStore.load
 
     def held_load(store, name):
@@ -278,14 +282,15 @@ def test_requests_wait_for_the_reading(lab: Lab):
             raise sg.SignalsError("bad-database", f"{name}: unreadable for the test")
         return real_load(store, name)
 
-    def opener(waiting: int) -> threading.Thread:
+    def opener(requests: int) -> threading.Thread:
         gate.clear()
         answered.clear()
+        finished[0] = 0
 
         def run() -> None:   # (a condition polled, bounded)
             end = time.monotonic() + 20
-            while len(getattr(sig, "_waiters", ())) < waiting and not answered.is_set() \
-                    and time.monotonic() < end:
+            while len(getattr(sig, "_waiters", ())) + finished[0] < requests \
+                    and not answered.is_set() and time.monotonic() < end:
                 time.sleep(0.005)
             gate.set()
         th = threading.Thread(target=run, daemon=True)
@@ -298,17 +303,32 @@ def test_requests_wait_for_the_reading(lab: Lab):
         assert sig.wait_loaded(10) and getattr(sig, "_waiters", []) == [], "still reading"
 
     def together(*reqs):
-        """Requests sent at once (method, path, body, token): [(status, answer)]."""
+        """Requests sent at once (name, method, path, body, token): {name: (status, answer)}."""
+        async def one(m, path, body, tok):
+            out = await lab.app._call(m, "/api/v1/can" + path, None,
+                                      {"Authorization": f"Bearer {tok}"}, "127.0.0.1",
+                                      "127.0.0.1:8080", body)
+            finished[0] += 1
+            return out
+
         async def calls():
-            return await asyncio.gather(*(lab.app._call(
-                m, "/api/v1/can" + path, None, {"Authorization": f"Bearer {tok}"}, "127.0.0.1",
-                "127.0.0.1:8080", body) for m, path, body, tok in reqs))
-        return [(st, _answer(text)) for st, _h, text in lab.run(calls())]
+            return await asyncio.gather(*(one(*r[1:]) for r in reqs))
+        return {r[0]: (st, _answer(text)) for r, (st, _h, text) in zip(reqs, lab.run(calls()))}
 
     def attach(names: list[str]) -> None:
         st, ans = lab.api("PATCH", f"/buses/{LAB}", {"signals": {"databases": names}},
                           token=ADMIN_T)
         assert st == 200, ans
+
+    def counted(name: str) -> list:
+        """Calls of the signals' `name` (wait_loaded, loaded) from now on (an instance spy)."""
+        calls, real = [], getattr(sig, name)
+
+        def spy(*a, **k):
+            calls.append(a)
+            return real(*a, **k)
+        setattr(sig, name, spy)
+        return calls
 
     # no database at all: refused at once, as before
     st, ans = lab.api("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]})
@@ -327,36 +347,85 @@ def test_requests_wait_for_the_reading(lab: Lab):
         assert st == 201 and [(d["name"], d["loaded"]) for d in ans["databases"]] == \
             [("wait.dbc", True)], ans
         assert lab.api("POST", f"/buses/{LAB}/restbus/stop")[0] == 200
-        # attached by a live change, then everything that needs it, at once
+        # attached by a live change, then everything that needs it, at once (a capture
+        # with a signal start and stop trigger waits once)
         attach([])
         assert sig.wait_loaded(10) and not len(sig.index)
-        th = opener(8)
-        attach(["wait.dbc"])
         trigger = {"kind": "signal", "signal": {"message": "Fast", "signal": "Speed",
                                                 "op": ">", "value": 1}}
-        (start, nodes, msgs, decoded, values, dbs, sent, cap) = together(
-            ("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]}, OP_T),
-            ("GET", f"/buses/{LAB}/restbus", None, VIEW_T),
-            ("GET", f"/buses/{LAB}/signals/messages", None, VIEW_T),
-            ("GET", f"/buses/{LAB}/signals/decode?id=101&data=3C14000000000000", None, VIEW_T),
-            ("GET", f"/buses/{LAB}/signals", None, VIEW_T),
-            ("GET", f"/buses/{LAB}/databases", None, VIEW_T),
-            ("POST", f"/buses/{LAB}/signals/send", {"message": "Fast"}, OP_T),
-            ("POST", f"/buses/{LAB}/captures", {"label": "wait", "start": trigger}, OP_T))
+        th = opener(8)
+        attach(["wait.dbc"])
+        got = together(
+            ("restbus start", "POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]}, OP_T),
+            ("restbus nodes", "GET", f"/buses/{LAB}/restbus", None, VIEW_T),
+            ("messages", "GET", f"/buses/{LAB}/signals/messages", None, VIEW_T),
+            ("decode", "GET", f"/buses/{LAB}/signals/decode?id=101&data=3C14000000000000",
+             None, VIEW_T),
+            ("signals", "GET", f"/buses/{LAB}/signals", None, VIEW_T),
+            ("databases", "GET", f"/buses/{LAB}/databases", None, VIEW_T),
+            ("send", "POST", f"/buses/{LAB}/signals/send", {"message": "Fast"}, OP_T),
+            ("capture", "POST", f"/buses/{LAB}/captures",
+             {"label": "wait", "start": trigger, "stop": trigger}, OP_T))
         done(th)
-        assert start[0] == 200 and start[1]["running"] is True, start
-        assert nodes[0] == 200 and {n["name"]: n["messages"] for n in nodes[1]["available"]} \
-            == {"SIM": 5, "DUT": 1, "GW": 0}, nodes
-        assert "Fast" in [m["name"] for m in msgs[1]["messages"]], msgs
-        assert decoded[0] == 200 and decoded[1]["message"] == "Medium", decoded
-        assert [(d["name"], d["loaded"]) for d in values[1]["databases"]] == \
-            [("wait.dbc", True)] and values[1]["decoding"] is True, values
-        assert [(d["name"], d["loaded"]) for d in dbs[1]["databases"]] == [("wait.dbc", True)], dbs
-        assert sent[0] == 200 and sent[1]["result"] in ("sent", "queued"), sent
-        assert cap[0] == 201 and cap[1]["result"]["phase"] == "armed", cap
-        st, ans = lab.api("POST", f"/buses/{LAB}/captures/{cap[1]['id']}/stop")
+
+        def ok(name, test):
+            st, ans = got[name]
+            assert test(st, ans), (name, st, ans)
+        ok("restbus start", lambda st, a: st == 200 and a["running"] is True)
+        ok("restbus nodes", lambda st, a: st == 200 and {n["name"]: n["messages"] for n in
+                                                         a["available"]} == {"SIM": 5, "DUT": 1,
+                                                                             "GW": 0})
+        ok("messages", lambda st, a: "Fast" in [m["name"] for m in a["messages"]])
+        ok("decode", lambda st, a: st == 200 and a["message"] == "Medium")
+        ok("signals", lambda st, a: [(d["name"], d["loaded"]) for d in a["databases"]] ==
+           [("wait.dbc", True)] and a["decoding"] is True)
+        ok("databases", lambda st, a: [(d["name"], d["loaded"]) for d in a["databases"]] ==
+           [("wait.dbc", True)])
+        ok("send", lambda st, a: st == 200 and a["result"] in ("sent", "queued"))
+        # (armed, or recording already: the simulation started with it sends Fast)
+        ok("capture", lambda st, a: st == 201 and a["result"]["phase"] in ("armed", "recording"))
+        st, ans = lab.api("POST", f"/buses/{LAB}/captures/{got['capture'][1]['id']}/stop")
         assert st == 200, ans
-        assert lab.api("POST", f"/buses/{LAB}/restbus/stop")[0] == 200
+        # what needs no database answers at once while one is read: the simulation that
+        # sends is stopped, its values reset, a plot's history read (another file attached;
+        # the one before is decoded meanwhile)
+        st, ans = lab.api("PUT", f"/buses/{LAB}/databases/more.dbc?attach=false",
+                          raw=DBC.encode(), token=ADMIN_T,
+                          content_type="application/octet-stream")
+        assert st == 201, ans
+        gate.clear()
+        attach(["wait.dbc", "more.dbc"])
+        waited = counted("loaded")
+        try:
+            for name, method, path in (("reset", "POST", "restbus/reset"),
+                                       ("stop", "POST", "restbus/stop"),
+                                       ("history", "GET",
+                                        "signals/history?message=Fast&signal=Speed")):
+                st, ans = lab.api(method, f"/buses/{LAB}/{path}", token=OP_T)
+                assert not waited and st in (200, 400) and sig.reading, \
+                    (f"{name} waited for the reading" if waited else name, st, str(ans)[:200])
+                if name == "stop":
+                    assert ans["stopped"] is True and ans["running"] is False, (name, ans)
+        finally:
+            del sig.loaded
+        # a capture with a signal start and stop trigger waits once (at most LOAD_WAIT_S in
+        # all), then takes the index it finds (the one before: Fast is there)
+        bound, sg.LOAD_WAIT_S = sg.LOAD_WAIT_S, 0.2
+        waits = counted("wait_loaded")
+        try:
+            st, ans = lab.api("POST", f"/buses/{LAB}/captures",
+                              {"label": "late", "start": trigger, "stop": trigger})
+            assert st == 201 and len(waits) == 1 and sig.reading, \
+                (f"the capture waited {len(waits)} times", st, str(ans)[:200])
+            assert lab.api("POST", f"/buses/{LAB}/captures/{ans['id']}/stop")[0] == 200
+        finally:
+            del sig.wait_loaded
+            sg.LOAD_WAIT_S = bound
+            gate.set()
+        assert sig.wait_loaded(10)
+        attach(["wait.dbc"])
+        assert sig.wait_loaded(10)
+        assert lab.api("DELETE", f"/buses/{LAB}/databases/more.dbc", token=ADMIN_T)[0] == 200
         # a reading longer than the wait: answered as before once LOAD_WAIT_S is over
         attach([])
         assert sig.wait_loaded(10)
@@ -366,6 +435,9 @@ def test_requests_wait_for_the_reading(lab: Lab):
             attach(["wait.dbc"])
             st, ans = lab.api("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]})
             assert st == 409 and ans["reason"] == "no-database" and sig.reading, ans
+            st, ans = lab.api("POST", f"/buses/{LAB}/captures", {"label": "late",
+                                                                 "start": trigger})
+            assert st == 400 and "no CAN database" in ans["detail"], ans
         finally:
             sg.LOAD_WAIT_S = bound
             gate.set()
@@ -376,26 +448,57 @@ def test_requests_wait_for_the_reading(lab: Lab):
         failing.add("wait.dbc")
         th = opener(2)
         attach(["wait.dbc"])
-        start, dbs = together(("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]}, OP_T),
-                              ("GET", f"/buses/{LAB}/databases", None, VIEW_T))
+        got = together(
+            ("restbus start", "POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]}, OP_T),
+            ("databases", "GET", f"/buses/{LAB}/databases", None, VIEW_T))
         done(th)
-        assert start[0] == 409 and start[1]["reason"] == "no-database", start
-        assert [(d["name"], d["loaded"], d["error"]) for d in dbs[1]["databases"]] == \
-            [("wait.dbc", False, "wait.dbc: unreadable for the test")], dbs
+        ok("restbus start", lambda st, a: st == 409 and a["reason"] == "no-database")
+        ok("databases", lambda st, a: [(d["name"], d["loaded"], d["error"]) for d in
+                                       a["databases"]] ==
+           [("wait.dbc", False, "wait.dbc: unreadable for the test")])
     finally:
         sg.DatabaseStore.load = real_load
         gate.set()
     attach([])
     assert lab.api("DELETE", f"/buses/{LAB}/databases/wait.dbc", token=ADMIN_T)[0] == 200
-    print("(#276) the signals, the simulation, the database list and a signal trigger wait for "
-          "the databases' reading after an upload or an attach, bounded; no database, or a "
-          "reading that failed: refused as before  OK")
+    print("(#276) the signals, the simulation, the database list and signal triggers wait for "
+          "the databases' reading after an upload or an attach, bounded (a capture once); "
+          "stop, reset and a plot's history don't; no database, or a reading that failed: "
+          "refused as before  OK")
+
+
+async def _settled_again():
+    # (#276) a bus started afresh while a call waited for its databases: the call goes on
+    # with the extras it has now, not the stopped ones it looked up first
+    from types import SimpleNamespace
+
+    from ser2netweb.can.config import CanBusConfig
+    old, new = SimpleNamespace(signals=None, restbus="old"), SimpleNamespace(restbus="new")
+    now = [old]
+
+    async def loaded():
+        now[0] = new    # (restarted meanwhile)
+        return True
+    old.signals = SimpleNamespace(loaded=loaded)
+    calls = can_tools.CanToolCalls(SimpleNamespace(can=SimpleNamespace(
+        extras=lambda bid: now[0])))
+    bus = CanBusConfig.from_dict({"id": LAB, "name": "lab"})
+    assert await calls._restbus(bus) == "new", "the extras looked up before the wait"
+    now[0] = old
+    assert await calls._restbus(bus, wait=False) == "old", "no wait: as it was"
+
+
+def test_settled_again():
+    asyncio.run(_settled_again())
+    print("(#276) a call that waited for the databases takes the bus's extras as they are "
+          "after the wait (a bus started afresh meanwhile)  OK")
 
 
 def main():
     t0 = time.monotonic()
     test_result_csv()
     test_tool_field_kinds()
+    test_settled_again()
     test_bittiming_with_the_adapter()
     with Lab() as lab:
         test_jobs_and_logs(lab)
