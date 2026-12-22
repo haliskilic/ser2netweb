@@ -453,7 +453,8 @@ def test_settings_shows_certificate():
         def settings_page():
             status, page = asyncio.run(_call(app, "GET", "/settings", cookie))
             assert status == 200, (status, page[:300])
-            return page[page.find("Admin TLS (HTTPS)"):][:2500].replace("<wbr>", "")
+            # (the TLS section itself: the page's index names it first since 3.11.0)
+            return page[page.find('id="tls"'):][:2500].replace("<wbr>", "")
 
         page = settings_page()
         assert 'Certificate: <span class="mono">old</span>' in page, page
