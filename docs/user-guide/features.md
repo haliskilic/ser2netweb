@@ -404,7 +404,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   remembers whether it is folded, and a folded panel is not refreshed), each row tagged
   with its host (name + IP) and each node's **health**
   (uptime · version · running/total). Operators can **remotely start/stop/restart and edit**
-  a peer's mappings from that view. For routed/L3 networks broadcast can't reach, add
+  a peer's mappings from that view (3.11.0: as on the dashboard, **Start** or **Stop** and
+  **History** on the row, the rest in its **More** menu). For routed/L3 networks broadcast can't reach, add
   **manual peers** (host:port). Trust = the **same shared key** on every node (any
   characters, Turkish letters too; it is Unicode-normalised (NFKC) before use, so the same
   key typed or pasted elsewhere matches); off by default, enable under Settings → LAN cluster.
