@@ -100,10 +100,7 @@ class Instance:
         while not self._stop.wait(0.05):
             if not self._waiting():
                 continue
-            # (taken 0.1 s after it is seen, as a running instance's slower polls do: one
-            # taken in the instant it was posted was answered "expired" on a Windows runner,
-            # whose precise wall clock (Python 3.13+) can step back a little, so that the
-            # request seemed to come from the future)
+            # (taken 0.1 s after it is seen, as a running instance's slower polls do)
             if self._stop.wait(0.1):
                 return
             for rid, request in accounts.take_requests(self.d):

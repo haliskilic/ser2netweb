@@ -126,9 +126,21 @@ def test_request_files():
             json.dump(dict(doc, time=doc["time"] - accounts.REQUEST_MAX_AGE_S - 5), fh)
         assert accounts.take_requests(d) == [(old, None)], "an old request is answered, not applied"
         assert sorted(os.listdir(os.path.join(d, accounts.REQUEST_DIR))) == []
+        # the wall clock stepped back a little between post and take (NTP; Windows' precise
+        # clock): the request seems to come from the future, and is still fresh
+        for ahead, fresh in ((5.0, True), (accounts.REQUEST_CLOCK_SLACK_S + 5, False)):
+            rid = accounts.post_request(d, {"action": "sign_out_all"})
+            path = os.path.join(d, accounts.REQUEST_DIR, rid + ".req")
+            doc = json.loads(read(path))
+            with open(path, "w") as fh:
+                json.dump(dict(doc, time=doc["time"] + ahead), fh)
+            (got, req), = accounts.take_requests(d)
+            assert got == rid and (req is not None) == fresh, \
+                f"a request {ahead:.0f} s ahead of the clock: {'applied' if req else 'expired'}"
     finally:
         shutil.rmtree(d, ignore_errors=True)
-    print("request files: withdrawn when nobody takes them, taken once, answered; old ones not applied  OK")
+    print("request files: withdrawn when nobody takes them, taken once, answered; old ones not "
+          "applied; a few seconds ahead of the clock (it stepped back) still fresh  OK")
 
 
 # Another process holding the data directory's lock for argv[4] seconds: "serve" takes
