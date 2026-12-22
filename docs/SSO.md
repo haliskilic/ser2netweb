@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/SSO.md) · [English](SSO.md)**
+
 # Sign-in with LDAP / Active Directory or OpenID Connect
 
 Besides its own accounts, ser2netweb can let users sign in against a directory (**Settings →

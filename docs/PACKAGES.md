@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/PACKAGES.md) · [English](PACKAGES.md)**
+
 # Linux package repositories (APT, DNF, zypper)
 
 The project website on GitHub Pages, <https://haliskilic.github.io/ser2netweb/>, serves signed
@@ -196,8 +198,8 @@ match what it downloaded until the metadata is read again: `sudo dnf clean metad
    `.rpm` with `rpmkeys -K` (a good signature by the site's key, not the digests alone);
 5. **test**: `tests/package_repo_smoke.sh` serves the tree on 127.0.0.1 and, in clean
    Debian 12, Ubuntu 24.04, Fedora, AlmaLinux 9 and openSUSE Leap 15.6 containers (x64;
-   Debian and Fedora on arm64 too), runs the commands above (`tools/release/package_repo.py
-   commands`): a copy whose `InRelease` and `repomd.xml` were changed after signing must be
+   Debian and Fedora on arm64 too), runs the commands above
+   (`tools/release/package_repo.py commands`): a copy whose `InRelease` and `repomd.xml` were changed after signing must be
    refused, then ser2netweb is installed (dnf and zypper with `gpgcheck=1`),
    `ser2netweb --version` checked, the installed package's signature by the site's key,
    updated and removed;
@@ -269,9 +271,9 @@ page at the root and no website: run the workflow from `main` with that `tag` af
 
 Each release adds about 95 MB (four packages); three releases stay well inside GitHub
 Pages' 1 GB site limit (`KEEP` in the tool; the website adds about 13 MB). Locally, with
-apt-ftparchive, createrepo_c and rpm (rpmsign, rpmkeys) on `PATH`: `python3
-tools/release/package_repo.py fetch dl`, `build dl site`, `sign site --test-key`, `verify site
---any-key`, or `mirror site` for the published tree; the smoke test needs Docker.
+apt-ftparchive, createrepo_c and rpm (rpmsign, rpmkeys) on `PATH`:
+`python3 tools/release/package_repo.py fetch dl`, `build dl site`, `sign site --test-key`,
+`verify site --any-key`, or `mirror site` for the published tree; the smoke test needs Docker.
 
 Not here (yet): the distributions' own repositories (Debian, Ubuntu, Fedora: a long review
 with sponsors and source builds) and Flatpak (a desktop sandbox, not for a system service).

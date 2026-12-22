@@ -1,3 +1,5 @@
+**🌐 [Türkçe](tr/WINDOWS.md) · [English](WINDOWS.md)**
+
 # ser2netweb on Windows
 
 Running the standalone `ser2netweb-windows-x64.exe`, as a background service or
