@@ -25,7 +25,11 @@ geçmişi ve günlüğü (**Günlük** sekmesi, 3.8.0); sekmeler **Canlı**, **K
 çalışmaz; gönderme ve ağ servisleri
 açılana kadar kapalıdır. Form, adaptörün **sadece dinleyeceğini** (hiçbir çerçeveyi
 onaylamaz) mi yoksa **hatta katılacağını** mı açıkça sorar: tek hedefli bir test
-tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler. Bir
+tezgâhında, hedefin çerçevelerinin onaylanıp onaylanmayacağını bu seçim belirler. Form,
+bir eşlemeninki gibi temel ayarlarla başlar (ad, adaptör, bit zamanlaması, *Hattaki durum*);
+geri kalanı katlanmış bölümlerdedir — **Gönderme**, **Ağ servisleri**, **Ödünç**,
+**Sinyaller**, **Alarmlar**, **MQTT**, **Kayıt** —; her birinde ayarlarından kaçının yeni
+bir hattınkinden farklı olduğunu gösteren, *2 değişiklik* gibi bir etiket vardır (3.11.0). Bir
 hattın değişiklikleri (formu, başlatma ve durdurma, sayfasında ayarlanan adaptör ayarları)
 varsayılan olarak kaydedilene kadar bir eşlemeninki gibi canlıdır
 ([Canlı ve varsayılan ayarlar](live-settings.md)).
