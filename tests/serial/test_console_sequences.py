@@ -664,7 +664,10 @@ async def _bulk_memory():
             bulk = await js.start_bulk(seq, [(m.id, {})],
                                        jobs.Who("a", "admin", "a", "127.0.0.1"))
             job = bulk.jobs[0]
-            await until(lambda: job.state == "running")
+            # (its send first: a wait looks from there, and "running" comes before the job's
+            # marker on disk, which took the icacls of a new folder on a busy Windows runner
+            # long enough for all the output to come before the send)
+            await until(lambda: b"go" in device.heard)
             for _ in range(20):
                 device.say(b"x" * 8192)
                 await asyncio.sleep(0.01)

@@ -86,10 +86,14 @@ def test_adopted():
             c = service.UpdateChecker(st)
             await c.start()
             assert c._follow is not None and c._follow.get_name() == "update-follow"
-            started = time.monotonic()
             request = hand_over(tmp, install.LINUX_SYSTEMD)
+            # (timed from when its files are there: their writes' fsyncs alone took more
+            # than a second on a busy Windows runner; still well below the FOLLOW_S of 3 s
+            # a loop that ignored the setting would wait)
+            started = time.monotonic()
             await until(lambda: c.install_status()["state"] == "installing", what="adopted")
-            assert time.monotonic() - started < service.FOLLOW_S + 1.0
+            took = time.monotonic() - started
+            assert took < service.FOLLOW_S + 2.0, f"adopted after {took:.2f} s"
             assert c.install_status()["version"] == PATCH
             assert len([x for x in st.lines if "handed over by another process" in x]) == 1
             # what runs here is noted, once: same id, the rest as it was

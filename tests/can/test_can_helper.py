@@ -205,6 +205,21 @@ def open_fds():
     return len(os.listdir("/proc/self/fd"))
 
 
+def ping_started(proc, path, why=lambda: ""):
+    """The ping of a helper started as `proc`, once it listens: its socket file is there
+    from bind(), a moment before listen() (a connect then is refused)."""
+    deadline = time.monotonic() + 30
+    while True:
+        assert proc.poll() is None and time.monotonic() < deadline, why() or "the helper starts"
+        if os.path.exists(path):
+            try:
+                return hc.HelperClient(path).ping()
+            except hc.HelperError as e:
+                if "not reachable" not in str(e):
+                    raise
+        time.sleep(0.05)
+
+
 # --------------------------------------------------------------------------------------
 # tests
 # --------------------------------------------------------------------------------------
@@ -772,12 +787,8 @@ def test_command_line():
                                         "--group", group], cwd=ROOT, env=env,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         try:
-            deadline = time.monotonic() + 30
-            while not os.path.exists(path):
-                assert proc.poll() is None and time.monotonic() < deadline, proc.stdout.read()
-                time.sleep(0.05)
+            assert ping_started(proc, path, proc.stdout.read)["ok"]
             assert os.stat(path).st_mode & 0o777 == 0o660
-            assert hc.HelperClient(path).ping()["ok"]
             second = subprocess.run(argv + ["--socket", path, "--allow", allow], cwd=ROOT,
                                     env=env, capture_output=True, text=True, timeout=60)
             assert second.returncode != 0 and "another helper listens" in second.stderr, second
@@ -855,11 +866,7 @@ def test_stop_is_signal_safe():
     os.close(wfd)
     chunks = []
     try:
-        deadline = time.monotonic() + 30
-        while not os.path.exists(path):
-            assert proc.poll() is None and time.monotonic() < deadline, "the helper starts"
-            time.sleep(0.05)
-        assert hc.HelperClient(path).ping()["ok"]
+        assert ping_started(proc, path)["ok"]
         # fill the pipe through a non-blocking descriptor of its own (the helper's stays
         # blocking): 4096-byte writes (atomic) until one doesn't fit, then single bytes
         filler = os.open(f"/proc/self/fd/{rfd}", os.O_WRONLY | os.O_NONBLOCK)
