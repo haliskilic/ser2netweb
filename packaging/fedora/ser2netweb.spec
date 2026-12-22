@@ -9,7 +9,7 @@
 %global xterm_fit_version 0.11.0
 
 Name:           ser2netweb
-Version:        3.10.0
+Version:        3.11.0
 Release:        1%{?dist}
 Summary:        Serial-to-network bridge with a web UI
 
@@ -177,6 +177,9 @@ done
 %attr(0700,ser2netweb,ser2netweb) %dir %{_sharedstatedir}/ser2netweb
 
 %changelog
+* Tue Dec 22 2026 Halis KILIÇ <mail@haliskilic.com.tr> - 3.11.0-1
+- Update to 3.11.0
+
 * Tue Dec 22 2026 Halis KILIÇ <mail@haliskilic.com.tr> - 3.10.0-1
 - Update to 3.10.0
 

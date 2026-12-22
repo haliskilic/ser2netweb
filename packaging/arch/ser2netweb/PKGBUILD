@@ -3,7 +3,7 @@
 # it in an Arch Linux container: .github/workflows/distro-packages.yml;
 # tools/release/bump_recipes.py moves it to a release and writes .SRCINFO).
 pkgname=ser2netweb
-pkgver=3.10.0
+pkgver=3.11.0
 pkgrel=1
 pkgdesc='Serial-to-network bridge with a web UI: raw TCP, telnet, RFC 2217, UDP, Modbus, MQTT'
 arch=('any')
@@ -38,7 +38,7 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         'ser2netweb.service'
         'ser2netweb.sysusers'
         'ser2netweb.tmpfiles')
-sha256sums=('866fd601489227eefb39bcac9c1969b831d9b7570f35b60c12bf65e9a31f22bb'
+sha256sums=('92180d5d13008e6fac879dfb850b542d20fbf3ac54e401f04c35315094dcc001'
             'a961be8b66931ce6bc0299815f07550744a26b3aa9909b8ee5c3060174346b9f'
             'ce8f251e7a9eaa83b45f3385087507969c348a5588355e3f537b31a133b61585'
             '2efcad1f7d0286c4555d9538f6f88d261e48ab1dd0308c3a63007084ac2cbefd')
