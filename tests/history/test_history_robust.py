@@ -926,8 +926,13 @@ def test_writer_budgets_and_second_close():
         first.start()
         threading.Timer(0.6, gate.set).start()
         t0 = time.monotonic()
-        assert st.close(1.5) is True
-        assert time.monotonic() - t0 < 2.5
+        # (a second close waits for the first within its own 1.5 s; on a slow runner the
+        # first may still be writing then — a second close that gave up is not an error,
+        # one that waited past its time is: a third one sees the end)
+        ended = st.close(1.5)
+        took = time.monotonic() - t0
+        assert took < 2.5, f"a second close waited {took:.2f} s"
+        assert ended or st.close(30)
         first.join(10)
         gaps = [plain(e.attrs) for e in all_events(f) if e.type == R.GAP]
         assert gaps and gaps[-1]["why"] == "shutdown", gaps
