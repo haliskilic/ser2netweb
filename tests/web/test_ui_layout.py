@@ -488,25 +488,41 @@ def live_checks(page, bad, active, row_button, press):
     mark = f"window.__table = {table}"
     same = f"{table} === window.__table"
     forget = "document.getElementById('mappings').removeAttribute('data-hash')"
+    # (the table refreshes every 2 s, the log every 5 s, and a busy machine answers them
+    # late: what a check needs is waited for, with a bound, not a fixed time)
 
-    # only the counters changed: htmx swaps their spans in, the rows (and the focus) stay
+    def waited(js, ms=20000):
+        try:
+            page.wait_for_function(js, timeout=ms)
+            return True
+        except Exception:
+            return False
+
+    # only the counters changed: htmx swaps their spans in, the rows (and the focus) stay.
+    # (The table marked once a real answer still on its way is in: it would replace it.)
     log_id = row_button("short", "history")
     span = page.evaluate("document.querySelector('#mappings [id$=\"-bytes\"]').id")
-    page.focus(f"#{log_id}")
-    page.evaluate(mark)
     page.route("**/api/status*", lambda r: r.fulfill(
         status=200, headers={"Content-Type": "text/html; charset=utf-8", "HX-Reswap": "none",
                              "X-Content-Hash": "patched.counters"},
         body=f'<span id="{span}" hx-swap-oob="true">9.9 MB / 1 B</span>'))
-    page.wait_for_timeout(2600)
-    # (checked before the real answers come back: the next one is a whole table again)
-    if page.evaluate(f"document.getElementById('{span}').textContent") != "9.9 MB / 1 B":
+    waited("() => !document.getElementById('mappings').classList.contains('htmx-request')")
+    page.focus(f"#{log_id}")
+    page.evaluate(mark)
+    if not waited(f"() => document.getElementById('{span}').textContent === '9.9 MB / 1 B'"):
         bad("a counters-only answer did not update the In / Out cell")
     if not page.evaluate(same) or active() != log_id:
         bad(f"a counters-only answer replaced the table or took the focus: {active()!r}")
     page.unroute("**/api/status*")
 
-    # a pressed pointer or a text selection in the table: it is not replaced under them
+    # a pressed pointer or a text selection in the table: it is not replaced under them.
+    # Marked, pressed and its hash forgotten in one go (a refresh between two calls would be
+    # shown, rightly); then an answer of a whole table while pressed (one asked without a
+    # hash) is waited for, and the swap once let go
+    page.evaluate("document.addEventListener('htmx:afterRequest', e => { const d = e.detail,"
+                  " c = d.requestConfig || {}; if (d.xhr && d.xhr.status === 200"
+                  " && /\\/api\\/status\\b/.test(c.path || '')"
+                  " && !(c.headers || {})['X-Content-Hash']) window.__tables++; })")
     for what, start, end in (
             ("a pointer pressed", "document.querySelector('#mappings td').dispatchEvent("
              "new PointerEvent('pointerdown', {bubbles: true}))",
@@ -515,32 +531,38 @@ def live_checks(page, bad, active, row_button, press):
              "r.selectNodeContents(document.querySelector('#mappings td.col-name span'));"
              " getSelection().removeAllRanges(); getSelection().addRange(r); })()",
              "getSelection().removeAllRanges()")):
-        page.evaluate(mark)
-        page.evaluate(start)
-        page.evaluate(forget)
-        page.wait_for_timeout(2600)
-        if not page.evaluate(same):
+        page.evaluate(f"(() => {{ {mark}; {start}; {forget}; window.__tables = 0; }})()")
+        if not waited("() => window.__tables > 0"):
+            bad(f"the table's refresh got no answer in 20 s under {what}")
+        elif not page.evaluate(same):
             bad(f"the table was replaced under {what}")
         page.evaluate(end)
-        page.wait_for_timeout(2600)
-        if page.evaluate(same):
+        if not waited(f"() => !({same})"):
             bad(f"the table was not refreshed after {what} ended")
 
-    # the log (History's Log tab) keeps its lines while scrolled down to older ones
+    # the log (History's Log tab) keeps its lines while scrolled down to older ones, and
+    # shows the new ones again from its next refresh once back at the newest. That comes
+    # every 5 s, and a busy machine answers it late: waited for (a refresh's answer while
+    # scrolled down, the swap after), not a fixed time
     press(row_button("short", "history"))
     page.wait_for_selector("#form-panel #mh-tab-log")
     page.click("#mh-tab-log")
     page.wait_for_selector("#form-panel #mh-log .logbox")
     box = "document.querySelector('#form-panel #mh-log .logbox')"
     page.evaluate(f"(() => {{ const b = {box}; b.style.maxHeight = '30px'; b.scrollTop = 20;"
-                  f" window.__log = b; document.querySelector('#mh-log [data-hash]')"
+                  f" window.__log = b; window.__logAnswers = 0;"
+                  f" document.addEventListener('htmx:afterRequest', e => {{"
+                  f" const d = e.detail, p = (d.pathInfo || {{}}).requestPath"
+                  f" || (d.requestConfig || {{}}).path || '';"
+                  f" if (/\\/log\\b/.test(p) && d.xhr && d.xhr.status === 200) window.__logAnswers++; }});"
+                  f" document.querySelector('#mh-log [data-hash]')"
                   f".setAttribute('data-hash', 'old'); }})()")
-    page.wait_for_timeout(5600)
-    if page.evaluate(f"{box} !== window.__log"):
+    if not waited("() => window.__logAnswers > 0"):
+        bad("the log panel's refresh got no answer in 20 s")
+    elif page.evaluate(f"{box} !== window.__log"):
         bad("the log panel was refreshed while scrolled down")
     page.evaluate(f"{box}.scrollTop = 0")
-    page.wait_for_timeout(5600)
-    if page.evaluate(f"{box} === window.__log"):
+    if not waited(f"() => (b => !!b && b !== window.__log)({box})"):
         bad("the log panel was not refreshed once scrolled back to the newest lines")
     page.click("#history-close")
 
@@ -745,14 +767,15 @@ def feedback_checks(browser, base, problems):
         bad(f"a client's connection time did not count on in the browser: {first!r}")
     page.unroute("**/api/status*")
 
-    # the focus survives a refresh of the table (one that changed: its hash forgotten)
+    # the focus survives a refresh of the table (one that changed: its hash forgotten). The
+    # next refresh asks within 2 s and a busy machine answers late: the swap is waited for
     log_id = row_button("short", "history")
     page.focus(f"#{log_id}")
     page.evaluate("window.__swaps = 0; document.getElementById('mappings').removeAttribute('data-hash')")
-    page.wait_for_timeout(2600)
-    if page.evaluate("window.__swaps") < 1:
+    if not until("() => window.__swaps >= 1", 20000):
         bad("the table was not refreshed after its hash was forgotten")
-    if active() != log_id:
+    elif not until(f"() => document.activeElement && document.activeElement.id === '{log_id}'",
+                   2000):
         bad(f"a table refresh took the focus from the row's History button: {active()!r}")
 
     live_checks(page, bad, active, row_button, press)
@@ -1166,24 +1189,54 @@ def can_checks(browser, base, problems, config_path):
     if "at most 8 bytes" not in note or page.locator("[data-send-results] li").count() != results:
         bad(f"9 bytes on a classic bus: {note!r}, sent anyway")
     page.click("#tab-trace")
+    # (by the trace's ID filter: the other bus's periodic list adds ~12 rows a second, and
+    # the frame leaves the rows drawn ~3 s after it came, before a slow machine looks)
+    page.fill("#trace-filter", "1A0")
     if not until(f"() => ({shown_ids})().some(r => r[1] === '1A0' && r[0].includes('tx'))", 10000):
         bad("the sent frame is not in the trace as sent by this adapter")
+    page.fill("#trace-filter", "")
 
-    # a burst: 4000 frames at once; the page draws only the rows in view and stays usable
-    before = kept()
-    burst = [{"id": f"{0x200 + i % 300:X}", "data": f"{i % 256:02X}{i // 256:02X}"}
-             for i in range(4000)]
-    st, out = post(f"/buses/{CAN_IDS[1]}/send", burst)
-    if st != 200:
-        bad(f"the burst was refused: {st} {out}")
-    most, slowest, end = 0, 0.0, time.time() + 40
-    while time.time() < end and kept() < before + 3900:
+    # a burst: 4000 frames at once; the page draws only the rows in view and stays usable.
+    # The simulated bus carries them only as fast as this machine passes them on (under
+    # load a few hundred a second: the bus idles between them), so they may wait longer
+    # than the bus's max_age_ms (5 s), which would give the rest up (counted as expired);
+    # this checks the page, so they wait as long as the check does. Then every one of them
+    # is in the trace, once; the message says where those that are not went.
+    sender, burst_ids = CAN_IDS[1], "200-32B"
+
+    def in_trace(least=0):
+        """The frames with the burst's identifiers in the trace (and loss notes), once at
+        least `least` are there or after 10 s (by its ID filter, cleared again)."""
+        page.fill("#trace-filter", burst_ids)
+        until(f"() => {trace}.shown() >= {least}", 10000)
+        n = page.evaluate(f"() => {trace}.shown()")
+        page.fill("#trace-filter", "")
+        return n
+
+    def bus_status(bid):
+        return page.request.get(f"{base}/api/can/buses/{bid}/status").json()
+
+    before, before_ids, tx0 = kept(), in_trace(), bus_status(sender)["tx"]
+    burst = [{"id": f"{0x200 + i % 300:X}", "data": f"{i % 256:02X}{i // 256:02X}",
+              "max_age_ms": 120000} for i in range(4000)]
+    st, out = post(f"/buses/{sender}/send", burst)
+    summary = out.get("summary", {}) if st == 200 else {}
+    if st != 200 or set(summary) - {"sent", "queued"}:
+        bad(f"the burst was refused: {st} {summary or out}")
+    most, slowest, end = 0, 0.0, time.time() + 60
+    while time.time() < end and kept() < before + 4000:   # (the periodic list's frames too)
         t0 = time.time()
         most = max(most, page.evaluate("() => document.querySelectorAll('.trace-row').length"))
         slowest = max(slowest, time.time() - t0)
         page.wait_for_timeout(100)
-    if kept() < before + 3900:
-        bad(f"the burst did not arrive: {kept() - before} of 4000 frames")
+    got = in_trace(before_ids + 4000) - before_ids
+    if got != 4000:
+        tx, lab_bus = bus_status(sender)["tx"], bus_status(lab)
+        lost = sum(s["rx_lost"] for s in lab_bus["sessions"])
+        bad(f"the burst: {got} of 4000 frames in the trace (sender: {tx['queued']} queued, "
+            f"{tx['in_flight']} in flight, {tx['expired'] - tx0['expired']} expired, "
+            f"{tx['failed'] - tx0['failed']} failed; receiver: adapter dropped "
+            f"{lab_bus['totals']['dropped']}, streams lost {lost})")
     if most > 200:
         bad(f"{most} rows in the page for a burst of 4000 frames (only those in view belong there)")
     if slowest > 2:
@@ -1883,8 +1936,12 @@ def main():
 
             def can_timeline():
                 page.goto(f"{base}/can/timeline")
-                page.wait_for_selector("[data-tl-list] .job-item")
-                page.locator("[data-tl-list] .job-item button").first.click()
+                # Show, clicked in the page in one go: the running timeline's card is drawn
+                # again whenever its counts change (every 3 s), and a click that takes longer
+                # on a slow machine finds its button replaced each time
+                page.wait_for_function("() => { const b = document.querySelector("
+                                       "'[data-tl-list] .job-item button[id$=\"-show\"]');"
+                                       " if (!b) return false; b.click(); return true; }")
                 page.wait_for_selector("[data-tl-rows] tr")
                 page.click("#tl-add-rule")
                 page.wait_for_timeout(300)
@@ -2130,11 +2187,13 @@ def main():
             page.set_viewport_size({"width": 1280, "height": 900})
             dashboard()
             polls = {"/api/cluster/status": [], "/api/status": [], "/api/ports/table": []}
-            page.on("request", lambda r: [v.append(r.url) for k, v in polls.items()
-                                          if r.url.split("?")[0].endswith(k)])
             set_hidden = ("h => { Object.defineProperty(document, 'hidden', {configurable: true, "
                           "get: () => h}); document.dispatchEvent(new Event('visibilitychange')); }")
             page.evaluate(set_hidden, True)
+            # (counted from the tab hidden on: a refresh that went out before, while a slow
+            # machine's call to hide it was on its way, is not one of a hidden tab)
+            page.on("request", lambda r: [v.append(r.url) for k, v in polls.items()
+                                          if r.url.split("?")[0].endswith(k)])
             page.wait_for_timeout(6500)
             for path, seen in polls.items():
                 if seen:
