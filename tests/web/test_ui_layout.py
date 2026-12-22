@@ -1176,8 +1176,12 @@ def can_checks(browser, base, problems, config_path):
     if "at most 8 bytes" not in note or page.locator("[data-send-results] li").count() != results:
         bad(f"9 bytes on a classic bus: {note!r}, sent anyway")
     page.click("#tab-trace")
+    # (by the trace's ID filter: the other bus's periodic list adds ~12 rows a second, and
+    # the frame leaves the rows drawn ~3 s after it came, before a slow machine looks)
+    page.fill("#trace-filter", "1A0")
     if not until(f"() => ({shown_ids})().some(r => r[1] === '1A0' && r[0].includes('tx'))", 10000):
         bad("the sent frame is not in the trace as sent by this adapter")
+    page.fill("#trace-filter", "")
 
     # a burst: 4000 frames at once; the page draws only the rows in view and stays usable.
     # The simulated bus carries them only as fast as this machine passes them on (under
