@@ -906,10 +906,17 @@ def check_cluster_menu(page, base, bad):
     menu_holds(page, bad, "cluster row", rid, "/api/cluster/status", stop_alpha,
                f"() => {{ const n = document.querySelector(\"#cluster {own}\");"
                " return n && n.closest('tr').querySelector('.state-stopped'); }", 6)
-    # Edit chosen from it: the peer's form; its Cancel gives the focus back to More
-    page.focus(f"#{rid}-more")
-    page.keyboard.press("Enter")
+    # Edit chosen from it: the peer's form; its Cancel gives the focus back to More.
+    # (The panel refreshes every 5 s: the menu is opened again if a refresh replaced the
+    # button between the focus and the key, and Edit is chosen once it has the focus.)
+    for _ in range(3):
+        page.focus(f"#{rid}-more")
+        page.keyboard.press("Enter")
+        if page.get_attribute(f"#{rid}-more", "aria-expanded") == "true":
+            break
     page.keyboard.press("ArrowDown")    # Edit
+    if active(page) != f"{rid}-edit":
+        bad.append(f"cluster row menu: ↓ goes to {active(page)}, not Edit")
     page.keyboard.press("Enter")
     try:
         page.wait_for_selector("#form-panel form #form-cancel", timeout=15000)
