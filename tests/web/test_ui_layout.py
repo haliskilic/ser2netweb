@@ -483,25 +483,41 @@ def live_checks(page, bad, active, row_button, press):
     mark = f"window.__table = {table}"
     same = f"{table} === window.__table"
     forget = "document.getElementById('mappings').removeAttribute('data-hash')"
+    # (the table refreshes every 2 s, the log every 5 s, and a busy machine answers them
+    # late: what a check needs is waited for, with a bound, not a fixed time)
 
-    # only the counters changed: htmx swaps their spans in, the rows (and the focus) stay
+    def waited(js, ms=20000):
+        try:
+            page.wait_for_function(js, timeout=ms)
+            return True
+        except Exception:
+            return False
+
+    # only the counters changed: htmx swaps their spans in, the rows (and the focus) stay.
+    # (The table marked once a real answer still on its way is in: it would replace it.)
     log_id = row_button("short", "history")
     span = page.evaluate("document.querySelector('#mappings [id$=\"-bytes\"]').id")
-    page.focus(f"#{log_id}")
-    page.evaluate(mark)
     page.route("**/api/status*", lambda r: r.fulfill(
         status=200, headers={"Content-Type": "text/html; charset=utf-8", "HX-Reswap": "none",
                              "X-Content-Hash": "patched.counters"},
         body=f'<span id="{span}" hx-swap-oob="true">9.9 MB / 1 B</span>'))
-    page.wait_for_timeout(2600)
-    # (checked before the real answers come back: the next one is a whole table again)
-    if page.evaluate(f"document.getElementById('{span}').textContent") != "9.9 MB / 1 B":
+    waited("() => !document.getElementById('mappings').classList.contains('htmx-request')")
+    page.focus(f"#{log_id}")
+    page.evaluate(mark)
+    if not waited(f"() => document.getElementById('{span}').textContent === '9.9 MB / 1 B'"):
         bad("a counters-only answer did not update the In / Out cell")
     if not page.evaluate(same) or active() != log_id:
         bad(f"a counters-only answer replaced the table or took the focus: {active()!r}")
     page.unroute("**/api/status*")
 
-    # a pressed pointer or a text selection in the table: it is not replaced under them
+    # a pressed pointer or a text selection in the table: it is not replaced under them.
+    # Marked, pressed and its hash forgotten in one go (a refresh between two calls would be
+    # shown, rightly); then an answer of a whole table while pressed (one asked without a
+    # hash) is waited for, and the swap once let go
+    page.evaluate("document.addEventListener('htmx:afterRequest', e => { const d = e.detail,"
+                  " c = d.requestConfig || {}; if (d.xhr && d.xhr.status === 200"
+                  " && /\\/api\\/status\\b/.test(c.path || '')"
+                  " && !(c.headers || {})['X-Content-Hash']) window.__tables++; })")
     for what, start, end in (
             ("a pointer pressed", "document.querySelector('#mappings td').dispatchEvent("
              "new PointerEvent('pointerdown', {bubbles: true}))",
@@ -510,28 +526,19 @@ def live_checks(page, bad, active, row_button, press):
              "r.selectNodeContents(document.querySelector('#mappings td.col-name span'));"
              " getSelection().removeAllRanges(); getSelection().addRange(r); })()",
              "getSelection().removeAllRanges()")):
-        page.evaluate(mark)
-        page.evaluate(start)
-        page.evaluate(forget)
-        page.wait_for_timeout(2600)
-        if not page.evaluate(same):
+        page.evaluate(f"(() => {{ {mark}; {start}; {forget}; window.__tables = 0; }})()")
+        if not waited("() => window.__tables > 0"):
+            bad(f"the table's refresh got no answer in 20 s under {what}")
+        elif not page.evaluate(same):
             bad(f"the table was replaced under {what}")
         page.evaluate(end)
-        page.wait_for_timeout(2600)
-        if page.evaluate(same):
+        if not waited(f"() => !({same})"):
             bad(f"the table was not refreshed after {what} ended")
 
     # the log (History's Log tab) keeps its lines while scrolled down to older ones, and
     # shows the new ones again from its next refresh once back at the newest. That comes
     # every 5 s, and a busy machine answers it late: waited for (a refresh's answer while
     # scrolled down, the swap after), not a fixed time
-    def waited(js, ms=20000):
-        try:
-            page.wait_for_function(js, timeout=ms)
-            return True
-        except Exception:
-            return False
-
     press(row_button("short", "history"))
     page.wait_for_selector("#form-panel #mh-tab-log")
     page.click("#mh-tab-log")
