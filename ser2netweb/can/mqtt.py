@@ -50,7 +50,11 @@ command that names a message (a DCMD always does) while they are read waits for 
 reading, at most signals.LOAD_WAIT_S after it came, and is then handled as usual (refused
 as before when no database is attached or its reading failed). The commands that come
 after it, on <base>/send or as DCMDs, wait behind it: one queue per bus, so they go out
-in the order they came (at most HELD_MAX wait; one more is refused)."""
+in the order they came (at most HELD_MAX wait; one more is refused), handed on one at a
+time once the reading ends (the event loop runs between two). A command too large to be
+read is refused as it comes, never held. Those still waiting when the bridge stops are
+answered "stopped" with why: the bus stopped, the bridge restarted for new settings, or
+MQTT was switched off."""
 from __future__ import annotations
 
 import asyncio
@@ -83,6 +87,7 @@ BATCH_MAX = 1000
 TICK_S = 0.05
 RESULT_TIMEOUT_S = 10.0          # a command's answer waits at most this long for results
 HELD_MAX = 500                   # commands waiting for the databases' reading, at most
+STOPPED = "the bus is not running"   # a command answered "stopped" after the bus's stop
 STATE_CHECK_S = 1.0
 NOTHING = ((0x1FFFFFFF, 0xFFFFFFFF),)   # a filter no frame matches
 
@@ -225,6 +230,7 @@ def _node_class() -> Any:
     mapping config)."""
     from ..engine import sparkplug
     from ..engine.mqtt_pub import MqttPublisher
+    from ..engine.sparkplug_node import CMD_MAX_BYTES as DCMD_MAX_BYTES
     from ..engine.sparkplug_node import SparkplugNode, _changed, _listed, _now_ms
 
     class CanSparkplugNode(SparkplugNode):
@@ -341,7 +347,12 @@ def _node_class() -> Any:
         def on_device_command_in_turn(self, topic: str, payload: bytes) -> None:
             """A DCMD as it comes (the event loop): its device is a message, so it waits
             while the databases are read, in turn with the bus's other commands
-            (CanMqttBridge.in_turn); then handled with the devices of those in use."""
+            (CanMqttBridge.in_turn); then handled with the devices of those in use. One
+            too large to be read is ignored (logged) as it comes, never held."""
+            if len(payload) > DCMD_MAX_BYTES:
+                self._decode("DCMD", topic.rsplit("/", 1)[-1], payload, 0)   # (noted)
+                return
+
             def handle() -> None:
                 sig = self.bridge.signals
                 if sig is not None:
@@ -437,6 +448,7 @@ class CanMqttBridge:
         # they need the databases, the handler); one task hands them on (in_turn)
         self._held: deque[tuple[float, bool, Callable[[], None]]] = deque()
         self._holder: Optional[asyncio.Task[None]] = None
+        self._stopped_why = STOPPED   # a command answered "stopped" after the stop: why
         self._next_ref = 1
         self._status_t = 0.0
         self._status_key: Any = None
@@ -490,8 +502,11 @@ class CanMqttBridge:
         self._thread.start()
         return True
 
-    async def stop(self) -> None:
-        """Stops publishing and disconnects (the Will / NDEATH tell the broker)."""
+    async def stop(self, why: str = "") -> None:
+        """Stops publishing and disconnects (the Will / NDEATH tell the broker). `why`: what
+        a command still waiting is answered (STOPPED by default: the bus stops; the bridge
+        restarted for new settings, MQTT switched off: BusExtras._sync_mqtt)."""
+        self._stopped_why = why or STOPPED
         self._stop.set()
         self._wake.set()
         thread, self._thread = self._thread, None
@@ -722,7 +737,8 @@ class CanMqttBridge:
 
     async def _hand_on(self) -> None:
         """Hands the waiting commands on in order (one task at a time): one that needs the
-        databases once their reading has ended or its time is up, the others at once."""
+        databases once their reading has ended or its time is up, the others right after
+        it, one per step of the event loop (in_turn queues what comes meanwhile behind)."""
         loop = asyncio.get_running_loop()
         try:
             while self._held:
@@ -733,6 +749,8 @@ class CanMqttBridge:
                     continue    # (read: look again, another reading may have begun)
                 self._held.popleft()
                 self._handle(handle)
+                await asyncio.sleep(0)   # (the loop's other work between two: hundreds
+                # handed on at the end of a reading would hold it for seconds)
         finally:
             if self._holder is asyncio.current_task():
                 self._holder = None
@@ -754,7 +772,10 @@ class CanMqttBridge:
 
     def _on_command(self, topic: str, payload: bytes) -> None:
         """<base>/send (the event loop): in turn (one that names a message waits while the
-        databases are read)."""
+        databases are read). One too large to be read is refused as it comes, never held."""
+        if len(payload) > CMD_MAX_BYTES:
+            self._command(topic, payload)   # (answered: too large)
+            return
         sig = self.signals
         needs = sig is not None and (sig.reading or bool(self._held)) and names_message(payload)
         self.in_turn(needs, lambda: self._command(topic, payload),
@@ -808,7 +829,7 @@ class CanMqttBridge:
             with self._lock:
                 for req, i in zip(reqs, index, strict=True):
                     self._commands.pop(req.ref, None)
-                    cmd.results[i] = {"result": "stopped", "error": "the bus is not running"}
+                    cmd.results[i] = {"result": "stopped", "error": self._stopped_why}
                     cmd.waiting -= 1
         self._maybe_answer(cmd, result)
 
@@ -870,7 +891,7 @@ class CanMqttBridge:
         if self.cfg.commands is not True or s is None or self.signals is None:
             why = ("MQTT commands are off for this CAN bus (mqtt.commands)"
                    if self.cfg.commands is not True or self.signals is None
-                   else "the bus is not running")   # (stopping: a DCMD that waited)
+                   else self._stopped_why)   # (stopping: a DCMD that waited)
             node._note(f"DCMD refused {dev}", f"Sparkplug DCMD for {dev} refused: {why}")
             self._read_back(msg, keys)
             return

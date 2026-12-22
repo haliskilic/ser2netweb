@@ -10,7 +10,8 @@ sample() feeds the hub's snapshot to the observer; update() hands live changes o
 signals and the simulation take them (a failure there is logged, the rest still updated),
 changed alert rules reconfigure the running engine (not a new one), alerts turned off stop
 it, a changed MQTT section or a renamed bus restarts the bridge (an old bridge that fails to
-stop is logged), changed trace settings start a new trace (an old one that fails to stop is
+stop is logged; it is told why it stops - restarted, switched off, the bus's stop - for the
+commands still waiting), changed trace settings start a new trace (an old one that fails to stop is
 logged), the trace turned off ends it; stop() ends every part even when each one's stop
 fails. Pure Python, no sockets. Run: python3 tests/can/test_can_extras.py
 """
@@ -110,6 +111,7 @@ class FakeAlerts:
 class FakeBridge:
     connects = True
     error = ""
+    whys = []            # why each bridge was stopped ("": the bus's stop)
 
     def __init__(self, hub, bus, signals=None, log=None):
         _maybe_fail("mqtt", "init")
@@ -120,7 +122,8 @@ class FakeBridge:
         _maybe_fail("mqtt", "start")
         return FakeBridge.connects
 
-    async def stop(self):
+    async def stop(self, why=""):
+        FakeBridge.whys.append(why)
         _maybe_fail("mqtt", "stop")
 
     def status(self):
@@ -249,6 +252,7 @@ def test_start_status_stop():
         asyncio.run(ex.stop())
         assert EVENTS == [("trace", "stop"), ("restbus", "close"), ("alerts", "stop"),
                           ("mqtt", "stop"), ("signals", "stop")], EVENTS
+        assert FakeBridge.whys[-1] == "", FakeBridge.whys   # (the bus's stop)
         assert (ex.trace, ex.restbus, ex.alerts, ex.mqtt, ex.signals) == (None,) * 5
         assert ex.status_parts() == {}
         EVENTS.clear()
@@ -341,6 +345,8 @@ def test_update():
                                   "failed')"), rec.lines
         assert ex.mqtt is not bridge and ex.mqtt.bus.name == "lab-2", ex.mqtt
         assert EVENTS[-3:] == [("mqtt", "stop"), ("mqtt", "init"), ("mqtt", "start")], EVENTS
+        assert FakeBridge.whys[-1] == "the MQTT bridge restarted (its settings changed)", \
+            FakeBridge.whys
         FAIL.clear()
         # new trace settings: a new trace; the old one fails to stop
         new = copy.deepcopy(new)
@@ -363,6 +369,7 @@ def test_update():
         assert (ex.alerts, ex.mqtt, ex.trace) == (None, None, None), vars(ex)
         assert EVENTS == [("signals", "configure"), ("alerts", "stop"), ("mqtt", "stop"),
                           ("trace", "stop")], EVENTS
+        assert FakeBridge.whys[-1] == "MQTT was switched off for this CAN bus", FakeBridge.whys
         # ... and on again: started anew
         again = copy.deepcopy(bus)
         EVENTS.clear()

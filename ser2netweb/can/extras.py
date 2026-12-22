@@ -162,8 +162,10 @@ class BusExtras:
     async def _sync_mqtt(self, old: Optional[CanBusConfig]) -> None:
         bridge, self.mqtt = self.mqtt, None
         if bridge is not None:
-            try:
-                await bridge.stop()
+            try:   # (the bus runs on: a command still waiting is told why it stopped)
+                await bridge.stop("the MQTT bridge restarted (its settings changed)"
+                                  if self.bus.mqtt.enabled is True
+                                  else "MQTT was switched off for this CAN bus")
             except Exception as e:
                 self.log.warning(f"stopping its MQTT bridge failed: {e!r}")
         if self.bus.mqtt.enabled is not True:
