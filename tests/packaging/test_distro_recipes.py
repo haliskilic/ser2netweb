@@ -718,13 +718,20 @@ def test_docs():
                      f"install -Dm644 -t {dest.format('tr/kilavuz')} docs/tr/kilavuz/*.md",
                      f"install -Dm644 -t {dest.format('tr/use-cases')} docs/tr/use-cases/*.md"):
             assert line in text, (name, line)
-    # Gentoo: dodoc -r of the folders
+    # Gentoo: dodoc -r of the folders. (An ebuild builds its release's tarball, not this
+    # tree: one before 3.10.0, whose tarball has no such folders, keeps its own doc files;
+    # the 3.10.0 ebuild comes with the recipes' bump after the release.)
     ebuilds = glob.glob(os.path.join(PKG, "gentoo", "net-misc", "ser2netweb", "*.ebuild"))
     assert ebuilds
     for ebuild in ebuilds:
         with open(ebuild, encoding="utf-8") as fh:
             text = fh.read()
-        assert "docs/GUIDE.md" in text and f"dodoc -r {' '.join(GUIDE_FOLDERS)}" in text, ebuild
+        version = tuple(map(int, re.search(r"-(\d+)\.(\d+)\.(\d+)\.ebuild$", ebuild).groups()))
+        folders = f"dodoc -r {' '.join(GUIDE_FOLDERS)}"
+        if version < (3, 10, 0):
+            assert "docs/GUIDE.md docs/tr/REHBER.md" in text and folders not in text, ebuild
+        else:
+            assert "docs/GUIDE.md" in text and folders in text, ebuild
     print("every recipe installs the user guide and the use cases (GUIDE.md, user-guide/, "
           "use-cases/, tr/) as docs/ has them, with the READMEs  OK")
 
