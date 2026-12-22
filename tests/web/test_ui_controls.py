@@ -326,8 +326,12 @@ def check_late_answer(page, base, bad):
     page.wait_for_selector("#" + asked, state="attached")
     held = []
     page.route("**/api/mappings/*/duplicate", lambda route: held.append(route))
-    page.evaluate("id => { window.__asked = document.getElementById(id); window.__asked.click(); }",
-                  asked)
+    # clicked once htmx has taken in the table it is in (it wires swapped-in buttons when
+    # they settle; a click before then does nothing), checked and clicked in one go
+    page.wait_for_function(
+        "id => { const b = document.getElementById(id);"
+        " if (!b || b.closest('.htmx-added, .htmx-settling')) return false;"
+        " window.__asked = b; b.click(); return true; }", arg=asked)
     t = time.monotonic()
     while not held and time.monotonic() - t < 10:
         page.wait_for_timeout(50)
