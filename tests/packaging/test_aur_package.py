@@ -12,6 +12,8 @@
     when it is there; CI compares with makepkg --printsrcinfo);
   * packaging/aur/ser2netweb-bin is what the script makes for its version (sha256 as recorded;
     CI checks them against the release);
+  * a download that meets a server error (HTTP 5xx) is tried again twice, any other error
+    ends it at once;
   * aur.yml: on a release (not a pre-release; release.yml's channels job starts it with the
     tag), by hand with a tag, and on pull requests that
     change the package; makepkg / namcap / pacman in an archlinux container before anything
@@ -21,11 +23,13 @@
 Run: python3 tests/packaging/test_aur_package.py   (stdlib only, no network)
 """
 import hashlib
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._workflows import ROOT, jobs, key, needs, read, steps
@@ -211,6 +215,36 @@ def test_committed():
     print(f"packaging/aur/ser2netweb-bin: what make_pkgbuild.py makes for {version}  OK")
 
 
+def test_fetch_retries():
+    def answers(*codes):
+        def urlopen(request, timeout):
+            code = next(left)
+            if code != 200:
+                raise urllib.error.HTTPError(request.full_url, code, "test", {}, io.BytesIO())
+            return io.BytesIO(b"data")
+        left = iter(codes)
+        return urlopen
+
+    url = mp.RELEASE.format(tag="v3.0.0", name="SHA256SUMS")
+    real = mp.urllib.request.urlopen
+    try:
+        for codes, slept, wanted in (((502, 503, 200), [5.0, 15.0], b"data"),
+                                     ((502, 502, 502), [5.0, 15.0], "HTTP Error 502"),
+                                     ((404,), [], "HTTP Error 404")):
+            mp.urllib.request.urlopen = answers(*codes)
+            waits: list = []
+            try:
+                got = mp.fetch(url, sleep=waits.append)
+            except mp.Error as e:
+                got = str(e)
+            assert waits == slept, (codes, waits)
+            assert got == wanted if isinstance(wanted, bytes) else wanted in str(got), (codes, got)
+    finally:
+        mp.urllib.request.urlopen = real
+    print("fetch: a server error (5xx) tried again after 5 and 15 s, then given up; a 404 at "
+          "once  OK")
+
+
 def _started_by_release(workflow: str) -> None:
     """release.yml's channels job starts `workflow` on main with the tag (a release made with
     the GITHUB_TOKEN starts no workflow by itself)."""
@@ -265,5 +299,6 @@ if __name__ == "__main__":
     test_unit()
     test_make()
     test_committed()
+    test_fetch_retries()
     test_workflow()
     print("\nPASS: AUR package")

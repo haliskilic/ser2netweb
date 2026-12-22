@@ -37,6 +37,7 @@ import hashlib
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from typing import Callable, Optional
@@ -98,17 +99,26 @@ class Error(Exception):
 Fetch = Callable[[str], bytes]
 
 
-def fetch(url: str) -> bytes:
+RETRY_S = (5.0, 15.0)   # a server error (HTTP 5xx, GitHub's 502s): tried again after these
+
+
+def fetch(url: str, sleep: Callable[[float], None] = time.sleep) -> bytes:
     if not url.startswith("https://"):
         raise Error(f"not an https:// address: {url}")
     request = urllib.request.Request(  # noqa: S310 (https:// only)
         url, headers={"User-Agent": "ser2netweb-make-pkgbuild"})
-    try:
-        with urllib.request.urlopen(request, timeout=120) as r:  # noqa: S310 (https:// URLs)
-            data: bytes = r.read()
-            return data
-    except urllib.error.URLError as e:
-        raise Error(f"{url}: {e}") from None
+    for wait in (*RETRY_S, None):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as r:  # noqa: S310 (https:// URLs)
+                data: bytes = r.read()
+                return data
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or wait is None:
+                raise Error(f"{url}: {e}") from None
+        except urllib.error.URLError as e:
+            raise Error(f"{url}: {e}") from None
+        sleep(wait)
+    raise AssertionError("unreachable")
 
 
 def unit(standalone: Optional[str] = None) -> str:
