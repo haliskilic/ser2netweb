@@ -1931,8 +1931,12 @@ def main():
 
             def can_timeline():
                 page.goto(f"{base}/can/timeline")
-                page.wait_for_selector("[data-tl-list] .job-item")
-                page.locator("[data-tl-list] .job-item button").first.click()
+                # Show, clicked in the page in one go: the running timeline's card is drawn
+                # again whenever its counts change (every 3 s), and a click that takes longer
+                # on a slow machine finds its button replaced each time
+                page.wait_for_function("() => { const b = document.querySelector("
+                                       "'[data-tl-list] .job-item button[id$=\"-show\"]');"
+                                       " if (!b) return false; b.click(); return true; }")
                 page.wait_for_selector("[data-tl-rows] tr")
                 page.click("#tl-add-rule")
                 page.wait_for_timeout(300)
