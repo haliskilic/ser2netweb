@@ -869,9 +869,12 @@ that.
   (`<base>/frames/<id>` or batched on `<base>/frames`), the decoded signals
   (`<base>/signals/<message>/<signal>`), the bus's state (`<base>/bus`, retained), and with
   *commands* frames to send on `<base>/send` (answered on `<base>/send/result`, through the
-  transmit policy); or the bus as a Sparkplug B edge node with one device per message. The
-  MQTT passwords are never in an answer of the API. The connection settings are those of a
-  mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
+  transmit policy); or the bus as a Sparkplug B edge node with one device per message. A
+  command that names a message (on `<base>/send`, or a DCMD) right after an upload, an attach
+  or the bus's start waits up to 10 s for the databases to be read, then goes on as usual;
+  the commands that come after it wait behind it and go out in the order they came (500 at
+  most; one more is refused). The MQTT passwords are never in an answer of the API. The
+  connection settings are those of a mapping's MQTT: [MODBUS-MQTT.md](MODBUS-MQTT.md).
 
 ## Recording
 

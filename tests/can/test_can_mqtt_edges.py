@@ -15,7 +15,13 @@
     or null metric (ignored, logged), a boolean, a signed value carried in the unsigned
     field without a datatype, a value out of the signal's range (refused, the bus's value
     reported back; nothing reported for a message never seen); databases read again: the
-    devices of the new ones are born again, the old ones' values forgotten.
+    devices of the new ones are born again, the old ones' values forgotten;
+  * (#280) while the bus reads its databases (its start, an attach), commands on <base>/send
+    that name a message and Sparkplug DCMDs wait for the reading, the commands after them
+    behind them (sent in the order they came), one by identifier with none waiting at
+    once; past signals.LOAD_WAIT_S handled with what there is; after a reading that failed
+    refused as before; still waiting at the stop: answered "stopped" (stand-in publishers,
+    no broker).
 
 The broker part needs paho-mqtt (SKIP without it; SER2NETWEB_OPTIONAL_TESTS=1 makes that a
 failure) and binds 127.0.0.1. Run: python3 tests/can/test_can_mqtt_edges.py
@@ -136,7 +142,7 @@ class FakePub:
         with self._lock:
             self.out.append((topic, payload, qos, retain))
 
-    async def aclose(self):
+    async def aclose(self, **_kw):   # (a Sparkplug node's: final=NDEATH)
         self.state = {"state": "off", "error": ""}
 
     def payloads(self, topic):
@@ -431,11 +437,159 @@ def test_sparkplug_with_broker():
           "out of range, databases read again  OK")
 
 
+# ------------------------------------------------------------------ during a reading
+class _Held:
+    """A bus's signals whose database readings wait at a gate (the test opens it), or
+    fail there."""
+
+    def __init__(self, sig):
+        self.sig, self.gate, self.failing = sig, threading.Event(), False
+        self.load_once, sig._load_once = sig._load_once, self.load
+
+    def load(self):
+        assert self.gate.wait(30), "the test's gate was never opened"
+        if self.failing:
+            raise RuntimeError("the reading failed (for the test)")
+        self.load_once()
+
+
+async def plain_commands_wait():
+    # (#280) commands on <base>/send that name a message while the bus reads its databases
+    # (its start, an attach) wait for that reading, those after them behind them; one by
+    # identifier with none waiting goes at once
+    name = "mqtte-wait"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "port": 1883, "base_topic": "t",
+                               "commands": True, "signals": False, "status": False})
+    sig = sg.BusSignals(hub)
+    held = _Held(sig)
+    failures, hook = [], threading.excepthook
+    threading.excepthook = lambda args: failures.append(str(args.exc_value))
+    bridge = cm.CanMqttBridge(hub, signals=sig, publisher_factory=FakePub)
+    bound = sg.LOAD_WAIT_S
+    try:
+        held.failing = True
+        sig.start()                         # (its first reading: held, then it fails)
+        assert await bridge.start()
+        pub = bridge.pub
+
+        def results():
+            return {r.get("ref"): r for r in pub.json("t/send/result")}
+
+        def sent():
+            return [f.can_id for f in peer.frames()]
+        # the bus's first reading fails: the command that waited for it is refused as before
+        pub.command({"ref": "f", "message": "Fast", "signals": {"Speed": 1}})
+        assert sig.reading and results() == {}, ("answered while the databases are read",
+                                                 results())
+        held.gate.set()
+        assert await until(lambda: "f" in results())
+        assert results()["f"]["ok"] is False and "no database" in results()["f"]["error"], \
+            results()
+        assert await until(lambda: failures) and sig.wait_loaded(10)
+        assert failures == ["the reading failed (for the test)"], failures
+        # an attach: read at the gate; by identifier at once, then those after a message
+        # wait, in order
+        held.failing = False
+        held.gate.clear()
+        sig.attach_models([("bus.dbc", load_db())])
+        pub.command({"ref": "id", "id": "123", "data": "01"})
+        assert await until(lambda: "id" in results())
+        pub.command({"ref": "a", "message": "Fast", "signals": {"Speed": 1}})
+        pub.command({"ref": "b", "id": "124", "data": "02"})
+        pub.command({"ref": "c", "frames": [{"message": "Slow", "signals": {"Value": 5}}]})
+        assert sig.reading and set(results()) == {"f", "id"}, (
+            "answered while the databases are read", results())
+        held.gate.set()
+        assert await until(lambda: {"a", "b", "c"} <= set(results()))
+        assert [results()[r]["ok"] for r in "abc"] == [True] * 3, results()
+        assert await until(lambda: len(sent()) == 4)
+        assert sent() == [0x123, 0x100, 0x124, 0x102], [hex(i) for i in sent()]
+        # a reading longer than the wait: handled with what there is after LOAD_WAIT_S
+        held.gate.clear()
+        sg.LOAD_WAIT_S = 0.2
+        sig.attach_models([("bus.dbc", load_db())])
+        pub.command({"ref": "late", "message": "Fast", "signals": {"Speed": 2}})
+        assert await until(lambda: "late" in results())
+        assert results()["late"]["ok"] is True and sig.reading, results()
+        sg.LOAD_WAIT_S = bound
+        # stopped while commands wait: answered "stopped"
+        pub.command({"ref": "stop", "message": "Fast"})
+        assert "stop" not in results()
+        await bridge.stop()
+        assert results()["stop"] == {"ref": "stop", "result": "stopped",
+                                     "error": "the bus is not running", "ok": False}, results()
+    finally:
+        sg.LOAD_WAIT_S = bound
+        held.gate.set()
+        sig.wait_loaded(10)
+        threading.excepthook = hook
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+
+
+async def sparkplug_commands_wait():
+    # (#280) a DCMD while the bus reads its databases (its start) waits for that reading
+    # (its device is one of their messages), a command on <base>/send after it behind it
+    from ser2netweb.engine import mqtt_pub
+    name = "mqtte-spb-wait"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "port": 1883, "base_topic": "t",
+                               "payload_format": "sparkplug_b", "sparkplug_group_id": "plant",
+                               "sparkplug_node_id": "can1", "commands": True,
+                               "signals": False, "status": False, "signals_ms": 0})
+    sig = sg.BusSignals(hub)
+    held = _Held(sig)
+    log, records = _logger("spb-wait")
+    bridge = cm.CanMqttBridge(hub, signals=sig, log=log)
+    real = mqtt_pub.MqttPublisher
+    try:
+        sig.start()                         # (its first reading: held)
+        sig.attach_models([("bus.dbc", load_db())])
+        mqtt_pub.MqttPublisher = FakePub
+        try:
+            assert await bridge.start()
+        finally:
+            mqtt_pub.MqttPublisher = real
+        pub = bridge.pub
+        assert sig.reading and not bridge.node.devices
+        pub.subs["spBv1.0/plant/DCMD/can1/+"](node_topic("DCMD", "Slow"), _command(
+            sparkplug.Metric(name="Value", datatype=sparkplug.DataType.Int64, value=7)))
+        pub.command({"ref": "after", "id": "125", "data": "03"})
+        assert not [m for m in records.lines() if "DCMD" in m], records.lines()
+        assert sig.reading and not pub.payloads("t/send/result"), "answered while read"
+        held.gate.set()
+        assert await until(lambda: len(peer.frames()) == 2)
+        frames = peer.frames()
+        assert [f.can_id for f in frames] == [0x102, 0x125], frames
+        assert dbc.decode_message(load_db().message("Slow"), frames[0].data)["Value"] == 7
+        assert await until(lambda: pub.json("t/send/result"))
+        assert pub.json("t/send/result")[0]["ok"] is True
+        assert not [m for m in records.lines() if "DCMD" in m], records.lines()
+        await bridge.stop()
+    finally:
+        held.gate.set()
+        sig.wait_loaded(10)
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+
+
+def test_commands_wait_for_the_reading():
+    asyncio.run(plain_commands_wait())
+    asyncio.run(sparkplug_commands_wait())
+    print("(#280) MQTT commands and Sparkplug DCMDs that name a message wait for the "
+          "databases' reading, those after them behind them (in order), bounded; refused as "
+          "before after a reading that failed; answered \"stopped\" at the stop  OK")
+
+
 def main():
     assert DBC
     test_pure_parts()
     test_plain_bridge()
     test_sparkplug_with_broker()
+    test_commands_wait_for_the_reading()
     print("\nPASS: CAN on MQTT at its edges")
 
 
