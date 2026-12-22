@@ -1767,7 +1767,9 @@ def main():
             except Exception as e:  # browser binary not downloaded
                 return skip(f"Playwright's Chromium is not available ({type(e).__name__})")
             page = new_page(browser, viewport={"width": 1280, "height": 900})
-            page.on("console", lambda m: m.type == "error" and browser_errors.append(m.text))
+            # (the address with the message: "status of 500" alone names no request)
+            page.on("console", lambda m: m.type == "error" and browser_errors.append(
+                f"{m.text} ({(m.location or {}).get('url', '')})"))
             page.on("pageerror", lambda e: browser_errors.append(str(e)))
 
             for w in (1280, 390):
@@ -2323,7 +2325,10 @@ def main():
     finally:
         for c in clients:
             c.close()
+        failed = sys.exc_info()[0] is not None
         for proc, tmp, log in nodes:
+            if failed:   # a server error's traceback, for the failure's message
+                _print_tracebacks(os.path.join(tmp, "server.log"))
             proc.terminate()
             try:
                 proc.wait(timeout=5)
@@ -2331,6 +2336,21 @@ def main():
                 proc.kill()
             log.close()
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _print_tracebacks(path: str, most: int = 3) -> None:
+    """The last tracebacks a node's log holds (a request answered 500), each with the
+    line before it."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return
+    starts = [i for i, ln in enumerate(lines) if ln.startswith("Traceback")][-most:]
+    for i in starts:
+        end = next((j for j in range(i + 1, len(lines)) if lines[j] and not lines[j][0].isspace()
+                    and not lines[j].startswith("Traceback")), len(lines) - 1)
+        print("\n".join(lines[max(0, i - 1):end + 1]), file=sys.stderr)
 
 
 def _check_website_landing(browser, problems: list[str], browser_errors: list[str]) -> None:
