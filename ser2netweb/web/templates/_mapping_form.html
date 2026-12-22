@@ -1,4 +1,5 @@
 {% from "_serial_port_select.html" import device_field %}
+{% from "_macros.html" import fsec_head %}
 {#- The mapping form (3.10.0): the essentials first (name, type, the serial port, the
     network side), then the advanced parts folded (<details class="fsec">), each saying how
     many of its settings differ from a new mapping's ("2 changed", app.js), a section index
@@ -70,17 +71,6 @@
     </div>
   </details>
 {% endmacro %}
-
-{#- a folded section: its title, what is in it (a short line), the "N changed" badge app.js
-    fills; `cond`: its data-show-when, as the fieldset it replaces had #}
-{% macro fsec_head(title, what) -%}
-    <summary class="fsec-head">
-      <span class="fsec-caret" aria-hidden="true"></span>
-      <span class="fsec-title">{{ title }}</span>
-      <span class="fsec-what">{{ what }}</span>
-      <span class="badge-changed" data-changed hidden></span>
-    </summary>
-{%- endmacro %}
 
 {#- a content rule's row; its fields are named opt_cr<N>_<key> (app.js numbers the rows
     after an add or a remove, and sets opt_content_rules_shown to how many there are). The

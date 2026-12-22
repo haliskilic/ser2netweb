@@ -62,3 +62,15 @@
   {%- elif u.state == 'failed' -%}<span class="state state-error">{{ _("check failed") }}</span>
   {%- else -%}{{ u.state }}{%- endif -%}
 {%- endmacro %}
+
+{#- the head of a folded section of a form (<details class="fsec"> in a form[data-sections]:
+    the mapping form, a CAN bus's form): its title, what is in it (a short line) and the
+    "N changed" badge static/app.js fills #}
+{% macro fsec_head(title, what) -%}
+    <summary class="fsec-head">
+      <span class="fsec-caret" aria-hidden="true"></span>
+      <span class="fsec-title">{{ title }}</span>
+      <span class="fsec-what">{{ what }}</span>
+      <span class="badge-changed" data-changed hidden></span>
+    </summary>
+{%- endmacro %}
