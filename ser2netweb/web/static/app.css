@@ -826,6 +826,10 @@ table.action-rows .row-actions .btn.quiet { padding: 0 8px; }
   table.mappings .peer { overflow-wrap: normal; }   /* (an address breaks at its spaces only) */
   table.action-rows .col-actions { width: 1%; }
   table.action-rows .row-actions { flex-wrap: nowrap; align-items: center; }
+  /* (a row deleted live: its Save as default and Back to default side by side, whole: the
+     column is only as wide as the widest row's buttons) */
+  table.action-rows .row-actions .btn-group { flex-wrap: nowrap; }
+  table.action-rows .row-actions .live-actions .btn { white-space: nowrap; }
 }
 /* More ▾: a button and its list (app.js places the list under the button, in the window,
    so a table that scrolls doesn't cut it) */

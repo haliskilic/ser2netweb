@@ -30,7 +30,10 @@ tests/test_ui_layout.py):
     closed the table is refreshed; a CAN bus's Restart chosen from it acts (can.js) and the
     refreshed table gives the focus to the row's More; its Edit, a link, goes to the bus's
     form with Space too; a peer's Edit opens the peer's form, whose Cancel gives the focus
-    back to the row's More.
+    back to the row's More;
+  * (3.11.0) the rows of what was deleted live (a mapping, a CAN bus, a peer's mapping) keep
+    their two buttons on one line from 1100 px, in English and Turkish, the page not
+    scrolling sideways (test_ui_layout.py's ROW_LINES_JS and CHECK_JS).
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`. Skipped
 when Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1 (the CI 'ui' job).
@@ -47,9 +50,10 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._can_db import DBC
 from tests._server import Server, free_port, free_udp_port
+from tests.web.test_ui_layout import CHECK_JS, ROW_LINES_JS
 
 from ser2netweb import envvars
-from ser2netweb.web.auth import hash_password
+from ser2netweb.web.auth import hash_password, hash_token
 
 REQUIRED = envvars.get("SER2NETWEB_UI_TESTS") == "1"
 PASSWORD = "controls-pass-1"
@@ -57,6 +61,7 @@ ALPHA, BETA, GAMMA = "uictlalpha01", "uictlbeta001", "uictlgamma01"
 BUS, PEER = "uictlcanbus1", "uictlcanbus2"
 REMOTE = "uictlremote1"   # the mapping of the second node (a LAN cluster peer)
 KEY = "ui-controls-cluster-key"
+TOKEN = "ui-controls-peer-admin-token-0123456789"   # the peer's REST API, as an admin
 
 
 def skip(why):
@@ -101,6 +106,8 @@ def peer_config() -> dict:
     """The second node: a LAN cluster peer with one enabled mapping (its device missing)."""
     return {"users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
                        "role": "admin", "pwd_version": 1}],
+            "api_tokens": [{"id": "00000000000000e3", "name": "admin", "sha256": hash_token(TOKEN),
+                            "role": "admin", "created": time.time(), "expires": 0}],
             "cluster": {"enabled": True, "key": KEY, "discovery_port": free_udp_port(),
                         "advertise_ip": "127.0.0.1"},
             "mappings": [{"id": REMOTE, "name": "remote", "enabled": True,
@@ -112,6 +119,16 @@ def peer_config() -> dict:
 def until(page, js, ms=15000, arg=None):
     try:
         page.wait_for_function(js, arg=arg, timeout=ms)
+        return True
+    except Exception:
+        return False
+
+
+def present(page, sel, ms=10000):
+    """`sel` is on the page (waited for up to `ms`): False instead of Playwright's 30 s
+    timeout and traceback, so that a check says what is missing and the next ones run."""
+    try:
+        page.wait_for_selector(sel, state="attached", timeout=ms)
         return True
     except Exception:
         return False
@@ -425,8 +442,10 @@ def menu_holds(page, bad, where, rid, table, change, changed, seconds):
 def check_can_menu(page, base, bad):
     page.goto(f"{base}/can")
     rid, other = f"cb-{BUS}", f"cb-{PEER}"
-    page.wait_for_selector(f"#{rid}-more")
-    page.wait_for_selector(f"#{other}-run")
+    for sel in (f"#{rid}-more", f"#{rid}-edit", f"#{other}-run"):
+        if not present(page, sel):
+            bad.append(f"CAN row menu: no {sel} on /can")
+            return
     menu_keys(page, bad, "CAN row", rid, ["restart", "edit", "delete"])
     if page.get_attribute(f"#{rid}-edit", "href") != f"/can/{BUS}/edit":
         bad.append(f"CAN row menu: Edit is no link to the form ({page.get_attribute(f'#{rid}-edit', 'href')})")
@@ -466,10 +485,14 @@ def check_can_menu(page, base, bad):
     page.focus(f"#{rid}-more")
     page.keyboard.press("Enter")
     page.keyboard.press("ArrowDown")    # Edit
-    with page.expect_navigation():
-        page.keyboard.press(" ")
-    if not page.url.endswith(f"/can/{BUS}/edit"):
-        bad.append(f"CAN row menu: Space on Edit went to {page.url}")
+    if active(page) != f"{rid}-edit":
+        bad.append(f"CAN row menu: ↓ from Restart goes to {active(page)}, not Edit")
+        return
+    page.keyboard.press(" ")
+    try:
+        page.wait_for_url(f"**/can/{BUS}/edit", timeout=10000)
+    except Exception:
+        bad.append(f"CAN row menu: Space on Edit does not go to the form ({page.url})")
 
 
 def check_cluster_menu(page, base, bad):
@@ -482,8 +505,9 @@ def check_cluster_menu(page, base, bad):
                    f"({page.text_content('#cluster')[:300]!r})")
         return
     rid = page.get_attribute(more, "id")[:-len("-more")]
-    if page.get_attribute(f"#{rid}-history", "href") is None or page.evaluate(
-            "id => !document.getElementById(id).closest('.row-actions')", f"{rid}-history"):
+    if not page.evaluate("id => { const h = document.getElementById(id);"
+                         " return !!(h && h.getAttribute('href') && h.closest('.row-actions')); }",
+                         f"{rid}-history"):
         bad.append("cluster row: History is not with the row's buttons")
     menu_keys(page, bad, "cluster row", rid, ["restart", "edit"])
     token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
@@ -513,6 +537,41 @@ def check_cluster_menu(page, base, bad):
                  5000, f"{rid}-more"):
         bad.append(f"cluster row menu: Cancel gives the focus to {active(page)}, not to the row's More")
     page.request.post(f"{base}/api/mappings/{ALPHA}/start", headers={"X-CSRF-Token": token})
+
+
+def check_deleted_rows(page, base, peer_base, bad):
+    """Rows of what was deleted live: a mapping on the dashboard, a CAN bus on /can and the
+    peer's mapping in the LAN cluster panel; their Save as default and Back to default on one
+    line from 1100 px (the actions column is as narrow as its buttons there), in English and
+    Turkish, and the pages don't scroll sideways."""
+    page.goto(f"{base}/")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    for url, headers in ((f"{base}/api/mappings/{GAMMA}", {"X-CSRF-Token": token}),
+                         (f"{base}/api/can/buses/{PEER}", {"X-CSRF-Token": token}),
+                         (f"{peer_base}/api/v1/mappings/{REMOTE}", {"Authorization": f"Bearer {TOKEN}"})):
+        r = page.request.delete(url, headers=headers)
+        if r.status not in (200, 204):
+            bad.append(f"deleted rows: DELETE {url} answered {r.status}")
+            return
+    pages = (("/can", ("#can-buses tr[data-removed-bid]",)),
+             ("/", ("#mappings tr[data-removed-mid]", "#cluster tr.live-removed .btn-group")))
+    for lang in ("en", "tr"):
+        page.goto(f"{base}/lang/{lang}?next=/")
+        for w in (1440, 1280, 1100):
+            page.set_viewport_size({"width": w, "height": 900})
+            for path, sels in pages:
+                page.goto(base + path)
+                missing = [sel for sel in sels if not present(page, sel, 20000)]
+                if missing:
+                    bad.append(f"deleted rows: no {missing} on {path} ({lang})")
+                    continue
+                page.wait_for_timeout(300)
+                for name in page.evaluate(ROW_LINES_JS):
+                    bad.append(f"deleted rows: {lang} {path} @{w}: row buttons on two lines: {name}")
+                for problem in page.evaluate(CHECK_JS):
+                    bad.append(f"deleted rows: {lang} {path} @{w}: {problem}")
+    page.goto(f"{base}/lang/en?next=/")
+    page.set_viewport_size({"width": 1280, "height": 900})
 
 
 def main():
@@ -579,6 +638,10 @@ def main():
             check_cluster_menu(page, srv.base, bad)
             print("a peer's row menu in the LAN cluster panel: keyboard, refresh held while open, "
                   "Edit and Cancel: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_deleted_rows(page, srv.base, peer.base, bad)
+            print("rows deleted live: their buttons on one line from 1100 px (en, tr): "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
             bad += [f"browser: {e}" for e in errors]
             browser.close()
     finally:
@@ -589,7 +652,7 @@ def main():
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
     print("\nPASS: UI controls (menus, summary, form sections, notification areas, plot readout, "
-          "late answers)")
+          "late answers, rows deleted live)")
 
 
 if __name__ == "__main__":

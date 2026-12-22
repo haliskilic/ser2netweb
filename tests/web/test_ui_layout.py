@@ -184,10 +184,13 @@ CHECK_JS = r"""() => {
 
 # (3.10.0) The mappings whose row buttons (state action, Console, History, More) are not on
 # one line; (3.11.0) the CAN buses' (state action, Open, More) and the LAN cluster's peers'
-# (state action, History, More) too.
+# (state action, History, More) too, and the rows of what was deleted live (Save as default,
+# Back to default: a .btn-group in .row-actions) in all three.
 ROW_LINES_JS = r"""() => [...document.querySelectorAll(
-    '#mappings tr[data-mid], #can-buses tr[data-bid], #cluster tr')].filter(tr => {
-  const tops = [...tr.querySelectorAll('.row-actions > .btn, .row-actions > .menu > .btn')]
+    '#mappings tr[data-mid], #mappings tr[data-removed-mid], #can-buses tr[data-bid],'
+    + ' #can-buses tr[data-removed-bid], #cluster tr')].filter(tr => {
+  const tops = [...tr.querySelectorAll('.row-actions > .btn, .row-actions > .menu > .btn,'
+                                       + ' .row-actions > .btn-group > .btn')]
     .filter(b => b.getBoundingClientRect().width > 0).map(b => Math.round(b.getBoundingClientRect().top));
   return tops.length && Math.max(...tops) - Math.min(...tops) > 2;
 }).map(tr => tr.dataset.name || (tr.querySelector('[id$="-name"]') || {}).textContent)"""
