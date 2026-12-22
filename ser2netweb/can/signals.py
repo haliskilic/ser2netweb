@@ -561,6 +561,11 @@ class BusSignals:
         self.cfg: CanSignalsConfig = (bus or hub.bus).signals
         self.e2e = E2eFiller()
         self._lock = threading.Lock()          # the live values
+        # the index in use and the E2E rules made of it: the loader swaps an index in and
+        # configure() reads it, each making the rules under this lock, so they are never
+        # made of the index before (#282). Held only for that (never while a file is
+        # parsed, never with _loader_lock); an attribute a test may watch
+        self._rules_lock = threading.Lock()
         self._cv = threading.Condition(threading.Lock())   # the frame queue
         self._queue: deque[list[Frame]] = deque()
         self._queued = 0
@@ -609,13 +614,16 @@ class BusSignals:
 
     def configure(self, bus: CanBusConfig) -> None:
         """New settings of the bus (a config change): the databases are read again in the
-        background when their list changed; start values and E2E rules apply at once.
-        Returns at once (callable from the event loop)."""
+        background when their list changed; start values and E2E rules apply at once (the
+        rules made of the index in use, under _rules_lock: a reading that swaps a new one
+        in meanwhile makes them of that one after). Returns at once (callable from the
+        event loop: the lock is held only while rules are made)."""
         old, self.cfg = self.cfg, bus.signals
         if old.databases != self.cfg.databases:
             self.reload()
         else:
-            self.e2e.configure(self.cfg.e2e, self._index)
+            with self._rules_lock:
+                self.e2e.configure(self.cfg.e2e, self._index)
 
     def reload(self) -> None:
         """Reads the attached databases again (in the background)."""
@@ -791,9 +799,8 @@ class BusSignals:
         index = SignalIndex(loaded)
         for w in index.warnings[:20]:
             self.log.warning("CAN bus %s: %s", self.hub.bus.label(), w)
-        self._swap(index)
+        self._swap(index)          # (the E2E rules too)
         self._db_errors = errors
-        self.e2e.configure(self.cfg.e2e, index)
         for w in self.e2e.warnings[:20]:
             self.log.warning("CAN bus %s: %s", self.hub.bus.label(), w)
         if loaded:
@@ -803,28 +810,31 @@ class BusSignals:
 
     def _swap(self, index: SignalIndex) -> None:
         """Decodes with `index` from now on: the latest values anew from each message's
-        last frame, the histories afresh."""
-        with self._lock:
-            old = self._msgs
-            self._index = index
-            self._generation += 1
-            msgs: dict[str, _Msg] = {}
-            for st in old.values():
-                m = index.find(st.can_id)
-                if m is None or m.name in msgs:
-                    continue
-                new = _Msg(m)
-                new.can_id, new.count, new.ts, new.data, new.tx = (st.can_id, st.count,
-                                                                    st.ts, st.data, st.tx)
-                new.values = unpack(m, st.data) if st.data or m.length == 0 else []
-                for sig, raw, value in new.values:
-                    s = new.sigs[sig.name]
-                    s.raw, s.value, s.ts = raw, value, st.ts
-                msgs[m.name] = new
-            self._msgs = msgs
-            self._unknown_ids.clear()
-            self._cap = max(10, min(self.cfg.history, HISTORY_BUDGET // max(
-                1, sum(len(m.signals) for m in index.by_name.values()))))
+        last frame, the histories afresh; the E2E rules made of it (with the index, under
+        _rules_lock, as configure() makes them)."""
+        with self._rules_lock:
+            with self._lock:
+                old = self._msgs
+                self._index = index
+                self._generation += 1
+                msgs: dict[str, _Msg] = {}
+                for st in old.values():
+                    m = index.find(st.can_id)
+                    if m is None or m.name in msgs:
+                        continue
+                    new = _Msg(m)
+                    new.can_id, new.count, new.ts, new.data, new.tx = (st.can_id, st.count,
+                                                                        st.ts, st.data, st.tx)
+                    new.values = unpack(m, st.data) if st.data or m.length == 0 else []
+                    for sig, raw, value in new.values:
+                        s = new.sigs[sig.name]
+                        s.raw, s.value, s.ts = raw, value, st.ts
+                    msgs[m.name] = new
+                self._msgs = msgs
+                self._unknown_ids.clear()
+                self._cap = max(10, min(self.cfg.history, HISTORY_BUDGET // max(
+                    1, sum(len(m.signals) for m in index.by_name.values()))))
+            self.e2e.configure(self.cfg.e2e, index)
         if len(index) and self._worker is not None and not self._stop.is_set():
             self._open_session()      # (not for a stopped one: a load that ended late)
         else:

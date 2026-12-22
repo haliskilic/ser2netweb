@@ -28,6 +28,9 @@ Checked:
   * (#276) waiting for the databases' reading: blocking and on the event loop, bounded,
     at once while none is read and on the loader's own thread, a reading asked for again
     meanwhile waited for too, waiters released by a reading that fails;
+  * (#282) E2E rules changed while the databases are read again are made of the index in
+    use, also when the loader swaps a new one in between configure() reading the index
+    and making the rules;
   * the `signals` section of a bus: off by default, read with notes, edits refused.
 
 Starts parser processes; the hub runs on the simulated bus (no sockets).
@@ -493,6 +496,76 @@ def test_waiting_for_the_reading():
           "on the loader's thread, a second round too, released by a failed reading  OK")
 
 
+def test_rules_made_of_the_index_in_use():
+    # (#282) E2E rules changed while the databases are read again: configure() reads the
+    # index and makes the rules of it, the loader swaps a new index in and makes them of
+    # that; each does both under one lock, so the rules are made of the index in use,
+    # whichever comes last. Held here in the worst order: configure() between reading the
+    # index and making its rules until the loader has made its own (without the lock) or
+    # has come to the lock (with it); the loader's swap until configure() read the index.
+    moved = DBC.replace("SG_ Counter : 0|4@1+", "SG_ Counter : 4|4@1+")
+    hub = make_hub("sig-rules", signals={"sample_ms": 50, "history": 20})
+    sig = sg.BusSignals(hub)
+    sig.start()
+    sig.attach_models([("bus.dbc", load_db())])
+    assert sig.wait_loaded(10)
+    caller = threading.current_thread()
+    has_read, go = threading.Event(), threading.Event()
+    swap, make_rules = sig._swap, sig.e2e.configure
+
+    def held_swap(index):
+        assert has_read.wait(30), "configure() never came to its rules"
+        swap(index)
+
+    def rules(wanted, index):
+        if threading.current_thread() is caller:   # configure(): it has read the index
+            has_read.set()
+            assert go.wait(30), "the loader never came to its rules"
+            make_rules(wanted, index)
+        else:
+            make_rules(wanted, index)
+            go.set()
+
+    class Watched:
+        """The lock, telling when the loader comes to it."""
+
+        def __init__(self, lock):
+            self.lock = lock
+
+        def __enter__(self):
+            if threading.current_thread() is not caller:
+                go.set()
+            self.lock.acquire()
+
+        def __exit__(self, *exc):
+            self.lock.release()
+    lock = getattr(sig, "_rules_lock", threading.Lock())
+    sig._swap, sig.e2e.configure, sig._rules_lock = held_swap, rules, Watched(lock)
+    try:
+        sig.attach_models([("bus.dbc", load_db(moved))])   # (read again: held at its swap)
+        d = hub.bus.to_dict()
+        d["signals"]["e2e"] = [{"message": "Fast", "counter": "Counter"}]
+        sig.configure(CanBusConfig.from_dict(d))
+        assert sig.wait_loaded(10) and not sig.reading
+    finally:
+        del sig._swap, sig.e2e.configure
+        sig._rules_lock = lock
+        has_read.set()
+        go.set()
+    try:
+        counter = sig.e2e._rules["Fast"].counter
+        assert counter is sig.message("Fast").signal("Counter"), \
+            f"the rules are made of the index before (counter at bit {counter.start})"
+        sig.encode("Fast")
+        data = sig.encode("Fast").data
+        assert data[0] == 0x10, f"the second frame's counter: {data.hex()}"
+    finally:
+        sig.stop()
+        hub.stop()
+    print("(#282) E2E rules changed while the databases are read again: made of the index "
+          "in use  OK")
+
+
 def test_config_section():
     b = CanBusConfig.from_dict({"name": "x"})
     assert b.signals.databases == [] and not b.signals.autostart and not b.alerts.enabled
@@ -541,6 +614,7 @@ def main():
     test_echoes_decoded()
     test_reload_while_finishing()
     test_waiting_for_the_reading()
+    test_rules_made_of_the_index_in_use()
     test_config_section()
     print("\nPASS: CAN signals")
 
