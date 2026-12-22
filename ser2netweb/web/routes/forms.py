@@ -848,11 +848,12 @@ def blocks_not_read(version: tuple[int, int, int] | None) -> frozenset[str]:
     return frozenset(b for b, since in FORM_BLOCKS_SINCE.items() if version < since)
 
 
-class _FormValues(html.parser.HTMLParser):
+class FormValues(html.parser.HTMLParser):
     """The value of each named field of a rendered form, as the browser starts with it:
     a checkbox "1" ticked / "" not, a select its selected option (else its first), a
     textarea its text (its first line break dropped). Hidden, file and password inputs are
-    left out. The first field of a name counts."""
+    left out. The first field of a name counts. (A mapping's form; a CAN bus's too, whose
+    fields' names are their data-k: can_pages.can_form_defaults.)"""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -897,7 +898,7 @@ _FORM_DEFAULTS: dict[str, str] | None = None
 
 
 def form_defaults() -> dict[str, str]:
-    """(3.10.0) Each field of a new mapping's form and its value (_FormValues): what
+    """(3.10.0) Each field of a new mapping's form and its value (FormValues): what
     static/app.js counts the changed settings of the form's folded sections against.
     Rendered and read once per process: the values don't depend on the language, and the
     device and bind address offered are in no folded section."""
@@ -910,7 +911,7 @@ def form_defaults() -> dict[str, str]:
             request=SimpleNamespace(state=SimpleNamespace(csrf_token="", user=None)),
             **form_context(MappingConfig(name=""), [], [], is_new=True, live_settings=True,
                            with_defaults=False))
-        parser = _FormValues()
+        parser = FormValues()
         parser.feed(page)
         parser.close()
         _FORM_DEFAULTS = parser.values

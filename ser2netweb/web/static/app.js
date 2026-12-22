@@ -1379,14 +1379,16 @@ var panelFocus = (function () {
   else restore();
 })();
 
-// 11) (3.10.0) The mapping form's sections (form[data-sections]): an index of them
-//     (wide screens), and on each folded one how many of its settings differ from a new
-//     mapping's (data-defaults: each field's value in a new mapping's form, by name). A
-//     field counts while it applies (not disabled, not in a block hidden by
-//     data-show-when); passwords and files never (the stored ones are not in the page);
-//     each content rule counts once. A section with nothing that applies is left out (UDP
-//     for a TCP server). A field the browser finds invalid at a submit is in view: the
-//     sections around it open.
+// 11) (3.10.0) A form's sections (form[data-sections]: the mapping form, and since 3.11.0
+//     a CAN bus's): an index of them (wide screens), and on each folded one how many of its
+//     settings differ from a new mapping's / bus's (data-defaults: each field's value in the
+//     form of a new one, by name; a CAN field's name is its data-k). A field counts while it
+//     applies (not disabled, not in a block hidden by data-show-when); passwords and files
+//     never (the stored ones are not in the page); each row of a list (a content rule, a CAN
+//     bus's counter or alert rule) counts once. A section with nothing that applies is left
+//     out (UDP for a TCP server). The index is inside the form ([data-form-index]) or names
+//     it (data-form-index="<the form's id>"). A field the browser finds invalid at a submit
+//     is in view: the sections around it open.
 (function () {
   function valueOf(el) {
     return el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "") : el.value;
@@ -1404,8 +1406,12 @@ var panelFocus = (function () {
            !/^opt_cr\d+_/.test(el.name) && !el.closest("[hidden]");
   }
   function label(n) { return trn("changed", "{0} changed", "{0} changed", n, n); }
+  function indexOf(form) {
+    return form.querySelector("[data-form-index]") ||
+           (form.id ? document.querySelector('[data-form-index="' + CSS.escape(form.id) + '"]') : null);
+  }
   function sync(form) {
-    var base = form._baseline || {}, index = form.querySelector("[data-form-index]");
+    var base = form._baseline || {}, index = indexOf(form);
     form.querySelectorAll(".fsec").forEach(function (sec) {
       var shown = Array.prototype.some.call(sec.querySelectorAll(
         "input:not([type=hidden]), select, textarea"), function (el) { return !el.closest("[hidden]"); });
@@ -1413,10 +1419,12 @@ var panelFocus = (function () {
       var n = 0;
       if (sec.tagName === "DETAILS") {
         Array.prototype.forEach.call(sec.querySelectorAll("input, select, textarea"), function (el) {
-          if (counted(el) && el.name in base && differs(el, base[el.name])) n++;
+          if (counted(el) && Object.prototype.hasOwnProperty.call(base, el.name) &&
+              differs(el, base[el.name])) n++;
         });
-        var rows = sec.querySelector("[data-cr-rows]");
-        if (rows && !rows.closest("[hidden]")) n += rows.querySelectorAll("[data-cr-row]").length;
+        Array.prototype.forEach.call(sec.querySelectorAll("[data-cr-rows], [data-list]"), function (list) {
+          if (!list.closest("[hidden]")) n += list.querySelectorAll("[data-cr-row], [data-row]").length;
+        });
       }
       var badge = sec.querySelector(":scope > summary [data-changed]");
       if (badge) { badge.hidden = !n; badge.textContent = n ? label(n) : ""; }
@@ -1431,7 +1439,7 @@ var panelFocus = (function () {
     });
   }
   function buildIndex(form) {
-    var index = form.querySelector("[data-form-index]");
+    var index = indexOf(form);
     if (!index || index.childElementCount) return;
     form.querySelectorAll(".fsec[id]").forEach(function (sec) {
       var a = document.createElement("a");
@@ -1459,17 +1467,25 @@ var panelFocus = (function () {
     });
   }
   function init(root) {
-    var form = root && root.querySelector ? root.querySelector("form[data-sections]") : null;
-    if (!form || form._sections) return;
-    form._sections = true;
-    try { form._baseline = JSON.parse(form.getAttribute("data-defaults") || "{}"); } catch (e) { form._baseline = {}; }
-    buildIndex(form);
-    sync(form);
+    if (!root || !root.querySelectorAll) return;
+    var forms = Array.prototype.slice.call(root.querySelectorAll("form[data-sections]"));
+    if (root.matches && root.matches("form[data-sections]")) forms.unshift(root);
+    forms.forEach(function (form) {
+      if (form._sections) return;
+      form._sections = true;
+      try { form._baseline = JSON.parse(form.getAttribute("data-defaults") || "{}"); } catch (e) { form._baseline = {}; }
+      buildIndex(form);
+      sync(form);
+    });
   }
-  var pending = null;
+  var pending = [];
   function later(form) {
-    if (pending) return;
-    pending = setTimeout(function () { pending = null; if (document.contains(form)) sync(form); }, 60);
+    if (pending.indexOf(form) !== -1) return;
+    pending.push(form);
+    setTimeout(function () {
+      pending.splice(pending.indexOf(form), 1);
+      if (document.contains(form)) sync(form);
+    }, 60);
   }
   ["input", "change", "click"].forEach(function (type) {
     document.addEventListener(type, function (e) {
