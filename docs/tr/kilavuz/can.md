@@ -7,7 +7,7 @@ description: "Bir USB-CAN adaptörü (Linux'ta SocketCAN, Windows'ta Kvaser CANl
 
 # CAN hatlarına genel bakış
 
-Bu sayfa CAN hatlarına genel bakıştır: ser2netweb'in çalıştığı bilgisayardaki bir USB-CAN adaptörü ağda paylaşılır. Hat kurulumu, geliştirici PC'leri için istemci, ağ protokolleri ve test sonuçları ayrıntılı rehberdedir: [CAN buses in depth](../../CAN.md) (İngilizce).
+Bu sayfa CAN hatlarına genel bakıştır: ser2netweb'in çalıştığı bilgisayardaki bir USB-CAN adaptörü ağda paylaşılır. Hat kurulumu, geliştirici PC'leri için istemci, ağ protokolleri ve test sonuçları ayrıntılı rehberdedir: [CAN hatları: ayrıntılı rehber](../CAN.md).
 
 ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
 ya da başka bir SocketCAN adaptörü; Windows'ta CANlib üzerinden bir Kvaser ya da python-can'in
@@ -39,7 +39,7 @@ başlatma ve durdurma; her biri kimin yaptığıyla). Tutamadığı çerçeveler
 boşluk olarak sayılır. Geçmişin bir zaman aralığı ya da tek bir oturumu, bir kaydın
 oynatılmasıyla aynı oynatma, gönderim kuralları ve kilitlerle, operatör olarak **hatta
 yeniden oynatılabilir** (Oynatma sekmesinde *Geçmişten oynat…*):
-[`docs/CAN.md`](../../CAN.md#traffic-history) (İngilizce).
+[`docs/tr/CAN.md`](../CAN.md#trafik-geçmişi).
 
 Geliştirici bilgisayarları hatta **paylaşımlı modda** (aynı anda birçok kişi; roller,
 kilitler ve denetim kaydıyla) tarayıcıdan, **`ser2netweb-can`** istemcisiyle ya da mevcut
@@ -62,10 +62,10 @@ aktarabilir. Leaf v3 için Linux 6.9 ya da sonrası gerekir; bir SocketCAN aray�
 hızını değiştirmek için isteğe bağlı root yardımcısı `ser2netweb-helper.service` (ya da
 systemd-networkd) gerekir. Gereklilikler, kurulum, iki mod ve her birinin neyi yapıp neyi
 yapamadığı, istemci tarifleri, adım adım ödünç verme ve sorun giderme:
-**[`docs/CAN.md`](../../CAN.md)** (İngilizce). Biri Linux'ta, biri Windows'ta iki Kvaser Leaf v3
+**[`docs/tr/CAN.md`](../CAN.md)**. Biri Linux'ta, biri Windows'ta iki Kvaser Leaf v3
 aynı hatta denendi: 10 kbit/s'ten 1 Mbit/s'e klasik CAN ve 1 Mbit/s / 8 Mbit/s'e kadar CAN FD
-([gösterdikleri](../../CAN.md#the-kvaser-leaf-v3-in-practice)).
+([gösterdikleri](../CAN.md#kvaser-leaf-v3-uygulamada)).
 
 ---
 
-**Sonraki:** [Trafik geçmişi](traffic-history.md) · **İlgili:** [CAN buses (ayrıntılı rehber, İngilizce)](../../CAN.md) · [Örnek: Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
+**Sonraki:** [Trafik geçmişi](traffic-history.md) · **İlgili:** [CAN hatları (ayrıntılı rehber)](../CAN.md) · [Örnek: Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)

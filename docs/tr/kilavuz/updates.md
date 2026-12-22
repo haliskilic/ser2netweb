@@ -30,7 +30,7 @@ başarısız ya da sürüm reddedildi), mod *Kapalı* iken ve ser2netweb çalı�
 GitHub'ın API'sine en son sürümü `User-Agent: ser2netweb` ve önceki yanıtın ETag'iyle sorar,
 bu kurulum hakkında hiçbir şey göndermez; GitHub'ın adres başına saatte 60 API isteği sınırına
 uyulur (sınıra takılan bir kontrol GitHub'ın verdiği zamana kadar bekler). Tam olarak neyin
-gönderildiği: [PRIVACY.md](../../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
+gönderildiği: [PRIVACY.md](../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
 (`"updates": {"mode": "off"}`): hiçbir şey kontrol edilmez, gönderilmez, dosya yazılmaz.
 Hiçbir zaman önerilmez: bir ön sürüm, daha yeni olmayan bir sürüm.
 

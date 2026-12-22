@@ -180,8 +180,8 @@ güveniliyordu) ve proxy üzerinden HSTS (varsayılan kapalı). Tarayıcı HTTPS
 cookie'ler Secure olur; `X-Forwarded-Proto: https` gönderen bir TLS proxy arkasında da.
 `SER2NETWEB_PUBLIC_URL` / `SER2NETWEB_TRUSTED_PROXIES` bunları bir çalıştırma için ayarlar;
 `FORWARDED_ALLOW_IPS` çalışmaya devam eder. nginx, Apache, Caddy, Traefik ve IIS örnekleri ve
-bir şey eksik olduğunda all.log'un ne yazdığı (İngilizce):
-[docs/REVERSE-PROXY.md](../../REVERSE-PROXY.md).
+bir şey eksik olduğunda all.log'un ne yazdığı:
+[docs/tr/REVERSE-PROXY.md](../REVERSE-PROXY.md).
 
 **Parolalar:** yerel hesapların parolaları scrypt hash'i olarak saklanır (N=2^14, r=8, p=5,
 OWASP'ın en düşük önerisi; hash maliyetini kendisi taşır, böylece maliyet ileride
@@ -398,4 +398,4 @@ içeren bir dosyaya (Docker secret) yönlendirin; ad için `SER2NETWEB_ADMIN_USE
 
 ---
 
-**Sonraki:** [LAN cluster](cluster.md) · **İlgili:** [LDAP / AD ve OIDC ile giriş (İngilizce)](../../SSO.md) · [Reverse proxy (İngilizce)](../../REVERSE-PROXY.md) · [Kişisel veriler](../../PRIVACY.md)
+**Sonraki:** [LAN cluster](cluster.md) · **İlgili:** [LDAP / AD ve OIDC ile giriş](../SSO.md) · [Reverse proxy](../REVERSE-PROXY.md) · [Kişisel veriler](../PRIVACY.md)

@@ -7,7 +7,7 @@ description: "Modbus ağ geçidi (tek RTU hattında birden çok Modbus/TCP maste
 
 # Modbus ve MQTT: genel bakış
 
-Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktalarının, MQTT'nin ve Sparkplug B'nin nasıl davrandığı. Nokta nokta neyin yayımlanıp neyin kabul edildiği [MQTT, Modbus, Sparkplug B: reference](../../MODBUS-MQTT.md) sayfasındadır (İngilizce).
+Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktalarının, MQTT'nin ve Sparkplug B'nin nasıl davrandığı. Nokta nokta neyin yayımlanıp neyin kabul edildiği [MQTT, Modbus, Sparkplug B: başvuru](../MODBUS-MQTT.md) sayfasındadır.
 
 - **Modbus ağ geçidi:** Modbus/TCP master'larını seri Modbus/RTU slave'lere köprüler —
   çoklu master, paylaşımlı bus'ta transaction serileştirme + transaction-id koruması,
@@ -125,7 +125,7 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   holding register'a artan bir sayaç yazar, PLC'nin kendi mantığı (bir watchdog
   zamanlayıcısı) sayaç değişmez olunca çıkışları güvenli duruma alır. Cihazın kendi
   iletişim kaybı timeout'u tek başına yetmez, çünkü ser2netweb'in poll'u cihazla konuşmayı
-  sürdürür. İkisinin ayrıntıları: [docs/MODBUS-MQTT.md](../../MODBUS-MQTT.md). Eşlemeyi durdurmak (onu değiştiren bir kayıt, yeniden başlatma ya da
+  sürdürür. İkisinin ayrıntıları: [docs/tr/MODBUS-MQTT.md](../MODBUS-MQTT.md). Eşlemeyi durdurmak (onu değiştiren bir kayıt, yeniden başlatma ya da
   içe aktarma da) MQTT bağlantısı kapanmadan önce her yazmayı cevaplar: hattaki yazma
   bitebilir (en çok 2 sn; bitmezse `error: cancelled: mapping stopped (sent, outcome
   unknown)` ya da `(not sent)`), bekleyenler `error: cancelled: mapping stopped`, bu
@@ -168,8 +168,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   `word_order`, `bit`, `length`, `"poll": false` (yalnızca yazılan nokta orada yeniden
   okunur), blok okuma ve birim yönlendirme ayarlarını atar; o sürümlerde yeni tiplerin
   okunması hata verir. Bütün topic'ler, payload'lar, yazmalar ve Sparkplug B metrikleri
-  tablolar halinde, bir REST API örneğiyle (İngilizce):
-  [`docs/MODBUS-MQTT.md`](../../MODBUS-MQTT.md).
+  tablolar halinde, bir REST API örneğiyle:
+  [`docs/tr/MODBUS-MQTT.md`](../MODBUS-MQTT.md).
 - **MQTT yayınlama (opsiyonel):** seri satırlarını eşleme başına bir MQTT broker'ına
   yayınlar (host/port/topic/QoS/TLS/kimlik), retained birth/death durumuyla:
   `<topic>/status` broker'a her bağlanışta (yeniden bağlanınca da) `online`, eşleme
@@ -256,4 +256,4 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
 
 ---
 
-**Sonraki:** [Kurulum & Çalıştırma](install.md) · **İlgili:** [MQTT, Modbus, Sparkplug B (İngilizce)](../../MODBUS-MQTT.md) · [Örnek: MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md) · [Özellikler](features.md)
+**Sonraki:** [Kurulum & Çalıştırma](install.md) · **İlgili:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Örnek: MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md) · [Özellikler](features.md)

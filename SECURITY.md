@@ -124,7 +124,7 @@ yönetimi, REST API ve token'ı, konsol WebSocket'i, LAN cluster uç noktaları 
 veri köprüleri (erişim listeleri, TLS), Modbus eşlemelerinin MQTT / Sparkplug komutları,
 config/yedek/trace dosyaları, standalone binary'ler, Docker imajı ve sürüm hattı.
 ser2netweb'in kişiler hakkında neyi sakladığı ve gönderdiği, ne kadar tuttuğu ve nasıl
-silineceği: [docs/PRIVACY.md](docs/PRIVACY.md).
+silineceği: [docs/tr/PRIVACY.md](docs/tr/PRIVACY.md).
 
 Tek başına açık sayılmayanlar: bir admin'in bilerek seçtiği ayarlar (ör. güvenilir ağda
 girişin kapatılması, düz HTTP, `0.0.0.0`'a bağlama) ya da saldırganın makineyi veya admin
@@ -188,4 +188,4 @@ reverse proxy arkasında da cookie'ler Secure olur (`X-Forwarded-Proto: https`),
 üzerinden yalnızca Ayarlar → Reverse proxy isterse gönderilir ve `X-Forwarded-For` yalnızca
 orada listelenen proxy'lerden gelince dikkate alınır (varsayılan olarak hiçbiri); böylece bir
 istemci giriş sınırlarının ve denetim kaydının gördüğü adresi seçemez
-([docs/REVERSE-PROXY.md](docs/REVERSE-PROXY.md)).
+([docs/tr/REVERSE-PROXY.md](docs/tr/REVERSE-PROXY.md)).

@@ -21,7 +21,7 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
   `paho-mqtt` paketini ister; standalone çalıştırılabilir dosyalar (dolayısıyla Linux
   paketleri) ve Docker imajı onu içerir; pip / pipx: `mqtt` ekstrası.
 - Raspberry Pi 3/4: mini UART'ta parite yoktur, Modbus RTU 8E1 için PL011 gerekir
-  ([Raspberry Pi](../../LINUX-SERIAL.md#raspberry-pi), İngilizce).
+  ([Raspberry Pi](../LINUX-SERIAL.md#raspberry-pi)).
 
 ## Adımlar
 
@@ -106,9 +106,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 ## Başvuru
 
-- [Modbus ve MQTT](../kilavuz/modbus-mqtt.md) · İngilizce:
-  [MQTT, Modbus, Sparkplug B](../../MODBUS-MQTT.md)
-  ([Modbus noktaları](../../MODBUS-MQTT.md#modbus-points), [Yazmalar](../../MODBUS-MQTT.md#writes),
-  [Sparkplug B](../../MODBUS-MQTT.md#sparkplug-b), [Sınırlar](../../MODBUS-MQTT.md#limits))
+- [Modbus ve MQTT](../kilavuz/modbus-mqtt.md) · [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md)
+  ([Modbus noktaları](../MODBUS-MQTT.md#modbus-noktaları), [Yazmalar](../MODBUS-MQTT.md#yazmalar),
+  [Sparkplug B](../MODBUS-MQTT.md#sparkplug-b), [Sınırlar](../MODBUS-MQTT.md#sınırlar))
 - [REST API](../kilavuz/rest-api.md) · [Güvenlik](../kilavuz/security.md) ·
   [Servis olarak çalıştırma](../kilavuz/service.md#1024-altı-portlar)

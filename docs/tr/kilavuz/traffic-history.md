@@ -292,7 +292,7 @@ işaretlenene kadar kapalıdır.
 
 **Kişisel veri:** geçmiş kullanıcı adlarını, istemci adreslerini ve operatörler ile adminlerin
 görebileceği şekilde trafiği olduğu gibi tutar; bir cihaza yazılan parolalar dahil (hiçbir şey
-maskelenmez). Bkz. [PRIVACY.md](../../PRIVACY.md); bu fazlaysa bir hat için kapatın ya da
+maskelenmez). Bkz. [PRIVACY.md](../PRIVACY.md); bu fazlaysa bir hat için kapatın ya da
 küçültün.
 
 ---

@@ -41,7 +41,7 @@ sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://hali
 sudo curl -fsSLo /etc/apt/sources.list.d/ser2netweb.sources https://haliskilic.github.io/ser2netweb/ser2netweb.sources
 sudo apt update && sudo apt install ser2netweb && sudo systemctl enable --now ser2netweb
 ```
-Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE'nin zypper komutları: [docs/PACKAGES.md](docs/PACKAGES.md)):
+Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE'nin zypper komutları: [docs/tr/PACKAGES.md](docs/tr/PACKAGES.md)):
 ```bash
 sudo curl -fsSLo /etc/yum.repos.d/ser2netweb.repo https://haliskilic.github.io/ser2netweb/ser2netweb.repo
 sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
@@ -52,7 +52,7 @@ sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 ## 3 adımda ilk çalıştırma
 
 1. **Başlatın:** `ser2netweb` web arayüzünün adresini ve portunu konsolda sorar; paketler ve servisler
-   sormadan `127.0.0.1:8080`'de başlar ([Linux'ta seri portlar](docs/LINUX-SERIAL.md), İngilizce).
+   sormadan `127.0.0.1:8080`'de başlar ([Linux'ta seri portlar](docs/tr/LINUX-SERIAL.md)).
 2. **Web arayüzünü açın** ve ilk ekranda admin parolasını belirleyin.
 3. **Eşleme ekleyin:** seri port (`COM3`, `/dev/ttyUSB0`), baud hızı ve `4001` gibi bir TCP portu. Cihaz
    artık TCP bağlantısı açan her program için `HOST:4001`'de.
