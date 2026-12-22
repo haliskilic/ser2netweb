@@ -468,15 +468,22 @@ def landing(lang: str, version: str, texts: dict, template: str,
 
 # --- llms.txt and IndexNow ----------------------------------------------------------------------
 
-def doc_pages() -> list[tuple[str, str, str]]:
-    """(file, title, description) of the documentation's pages, as its start page lists them
-    (website/docs_hooks.py's GUIDES, read without MkDocs)."""
+def doc_groups() -> list[tuple[str, list[tuple[str, str, str]]]]:
+    """(heading, [(file, title, description)]) of the documentation's groups of pages, in
+    English, as its start page lists them (website/docs_hooks.py's GROUPS, read without
+    MkDocs)."""
     with open(os.path.join(SOURCE, "docs_hooks.py"), encoding="utf-8") as fh:
         tree = ast.parse(fh.read())
     for node in tree.body:
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "GUIDES":
-            return [tuple(g) for g in ast.literal_eval(node.value)]
-    fail("website/docs_hooks.py: no GUIDES")
+        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") == "GROUPS":
+            return [(heading, [tuple(p[:3]) for p in pages])
+                    for heading, _tr, pages in ast.literal_eval(node.value)]
+    fail("website/docs_hooks.py: no GROUPS")
+
+
+def doc_pages() -> list[tuple[str, str, str]]:
+    """(file, title, description) of the documentation's pages, group by group."""
+    return [page for _heading, pages in doc_groups() for page in pages]
 
 
 def llms_txt(texts: dict, version: str) -> str:
@@ -514,9 +521,12 @@ def llms_txt(texts: dict, version: str) -> str:
               "Every page of the documentation is also served as Markdown at the path of its "
               f"source: {SITE_URL}docs/user-guide/install.md for "
               f"{SITE_URL}docs/user-guide/install/, {SITE_URL}docs/user-guide/index.md for "
-              f"{SITE_URL}docs/user-guide/.", ""]
-    for name, title, text in doc_pages():
-        lines.append(f"- [{title}]({SITE_URL}{doc_url(name)}): {text}")
+              f"{SITE_URL}docs/user-guide/. The sections below are its pages grouped as on its "
+              f"start page, {SITE_URL}docs/, by what the reader wants to do."]
+    for heading, pages in doc_groups():
+        lines += ["", f"## {heading}", ""]
+        for name, title, text in pages:
+            lines.append(f"- [{title}]({SITE_URL}{doc_url(name)}): {text}")
     lines += ["", "## Türkçe", "",
               f"- [Proje sayfası]({SITE_URL}tr/): {texts['tr']['description']}",
               f"- [Rehber]({SITE_URL}{doc_url(GUIDE['tr'])}): özellikler, kurulum, kullanım "

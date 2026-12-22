@@ -118,84 +118,97 @@ markdown_extensions:
   - pymdownx.tasklist:
       custom_checkbox: true
 
+# the groups of website/docs_hooks.py's GROUPS (the start pages' too), in their order and with
+# their titles; the Turkish groups get their pages in English from the hooks, as links
 nav:
   - Overview: index.md
   - English:
-      - Guide:
-          - user-guide/index.md
+      - Get started:
+          - Guide:
+              - user-guide/index.md
           - Features: user-guide/features.md
-          - Modbus and MQTT: user-guide/modbus-mqtt.md
+          - Use cases:
+              - use-cases/index.md
+              - Share a USB serial device: use-cases/share-serial-port.md
+              - RFC 2217 and virtual COM ports: use-cases/rfc2217-virtual-com.md
+              - Modbus gateway with MQTT: use-cases/modbus-gateway-mqtt.md
+              - Console server: use-cases/console-server.md
+              - CAN bus over Ethernet: use-cases/can-over-ethernet.md
+      - Install and platforms:
           - Install & run: user-guide/install.md
-          - Command line: user-guide/command-line.md
+          - Docker: DOCKER.md
+          - Windows: WINDOWS.md
+          - Linux package repositories: PACKAGES.md
+          - Serial ports on Linux: LINUX-SERIAL.md
+          - Run as a service: user-guide/service.md
+          - Moving from ser2net: MIGRATING-FROM-SER2NET.md
+      - Using it:
           - Usage: user-guide/usage.md
           - Live and default settings: user-guide/live-settings.md
-          - Line traffic history: user-guide/line-history.md
           - Console commands: user-guide/console.md
-          - Change history: user-guide/change-history.md
-          - Content alerts: user-guide/content-alerts.md
-          - Bootloader environment: user-guide/bootloader.md
-          - CAN overview: user-guide/can.md
+          - Line traffic history: user-guide/line-history.md
           - Traffic history: user-guide/traffic-history.md
-          - Archive destinations: user-guide/archives.md
+          - Content alerts: user-guide/content-alerts.md
+          - Change history: user-guide/change-history.md
+          - "CAN buses: overview": user-guide/can.md
+          - CAN buses in depth: CAN.md
+          - Bootloader environment: user-guide/bootloader.md
+      - Integrate:
           - REST API: user-guide/rest-api.md
+          - "Modbus and MQTT: overview": user-guide/modbus-mqtt.md
+          - "MQTT, Modbus, Sparkplug B: reference": MODBUS-MQTT.md
+          - Virtual COM ports: VIRTUAL-COM.md
+          - Monitoring & Syslog: MONITORING.md
+          - Archive destinations: user-guide/archives.md
+          - Command line: user-guide/command-line.md
+      - Secure and operate:
           - Security: user-guide/security.md
+          - LDAP / AD and OIDC sign-in: SSO.md
+          - Reverse proxy: REVERSE-PROXY.md
           - LAN cluster: user-guide/cluster.md
-          - Run as a service: user-guide/service.md
           - Updates: user-guide/updates.md
           - Automatic and fleet updates: user-guide/fleet-updates.md
           - Configuration & state files: user-guide/configuration.md
+          - Personal data: PRIVACY.md
           - License: user-guide/license.md
-      - Use cases:
-          - use-cases/index.md
-          - Share a USB serial device: use-cases/share-serial-port.md
-          - RFC 2217 and virtual COM ports: use-cases/rfc2217-virtual-com.md
-          - Modbus gateway with MQTT: use-cases/modbus-gateway-mqtt.md
-          - Console server: use-cases/console-server.md
-          - CAN bus over Ethernet: use-cases/can-over-ethernet.md
-      - CAN buses: CAN.md
-      - Docker: DOCKER.md
-      - Windows: WINDOWS.md
-      - Linux package repositories: PACKAGES.md
-      - Serial ports on Linux: LINUX-SERIAL.md
-      - Virtual COM ports: VIRTUAL-COM.md
-      - Moving from ser2net: MIGRATING-FROM-SER2NET.md
-      - MQTT, Modbus, Sparkplug B: MODBUS-MQTT.md
-      - LDAP / AD and OIDC sign-in: SSO.md
-      - Reverse proxy: REVERSE-PROXY.md
-      - Monitoring & Syslog: MONITORING.md
-      - Personal data: PRIVACY.md
-      - Packaging: maintainers/PACKAGING.md
-      - Code signing: maintainers/SIGNING.md
+      - For packagers:
+          - Packaging: maintainers/PACKAGING.md
+          - Code signing: maintainers/SIGNING.md
   - Türkçe:
       - tr/index.md
-      - Rehber:
-          - tr/kilavuz/index.md
+      - Başlarken:
+          - Rehber:
+              - tr/kilavuz/index.md
           - Özellikler: tr/kilavuz/features.md
-          - Modbus ve MQTT: tr/kilavuz/modbus-mqtt.md
+          - Kullanım örnekleri:
+              - tr/use-cases/index.md
+              - USB seri cihazı paylaşma: tr/use-cases/share-serial-port.md
+              - RFC 2217 ve sanal COM portları: tr/use-cases/rfc2217-virtual-com.md
+              - MQTT ile Modbus ağ geçidi: tr/use-cases/modbus-gateway-mqtt.md
+              - Konsol sunucusu: tr/use-cases/console-server.md
+              - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md
+      - Kurulum ve platformlar:
           - Kurulum & Çalıştırma: tr/kilavuz/install.md
-          - Komut satırı: tr/kilavuz/command-line.md
+          - Servis olarak çalıştırma: tr/kilavuz/service.md
+      - Günlük kullanım:
           - Kullanım: tr/kilavuz/usage.md
           - Canlı ve varsayılan ayarlar: tr/kilavuz/live-settings.md
-          - Hatların trafik geçmişi: tr/kilavuz/line-history.md
           - Konsol komutları: tr/kilavuz/console.md
-          - Değişiklik geçmişi: tr/kilavuz/change-history.md
-          - Trafik içeriği uyarıları: tr/kilavuz/content-alerts.md
-          - Önyükleyici ortamı: tr/kilavuz/bootloader.md
-          - CAN hatlarına genel bakış: tr/kilavuz/can.md
+          - Hatların trafik geçmişi: tr/kilavuz/line-history.md
           - Trafik geçmişi: tr/kilavuz/traffic-history.md
-          - Arşiv hedefleri: tr/kilavuz/archives.md
+          - Trafik içeriği uyarıları: tr/kilavuz/content-alerts.md
+          - Değişiklik geçmişi: tr/kilavuz/change-history.md
+          - CAN hatlarına genel bakış: tr/kilavuz/can.md
+          - Önyükleyici ortamı: tr/kilavuz/bootloader.md
+      - Entegrasyon:
           - REST API: tr/kilavuz/rest-api.md
+          - "Modbus ve MQTT: genel bakış": tr/kilavuz/modbus-mqtt.md
+          - Arşiv hedefleri: tr/kilavuz/archives.md
+          - Komut satırı: tr/kilavuz/command-line.md
+      - Güvenlik ve işletme:
           - Güvenlik: tr/kilavuz/security.md
           - LAN cluster: tr/kilavuz/cluster.md
-          - Servis olarak çalıştırma: tr/kilavuz/service.md
           - Güncellemeler: tr/kilavuz/updates.md
           - Otomatik ve filo güncellemeleri: tr/kilavuz/fleet-updates.md
           - Yapılandırma & durum dosyaları: tr/kilavuz/configuration.md
           - Lisans: tr/kilavuz/license.md
-      - Kullanım örnekleri:
-          - tr/use-cases/index.md
-          - USB seri cihazı paylaşma: tr/use-cases/share-serial-port.md
-          - RFC 2217 ve sanal COM portları: tr/use-cases/rfc2217-virtual-com.md
-          - MQTT ile Modbus ağ geçidi: tr/use-cases/modbus-gateway-mqtt.md
-          - Konsol sunucusu: tr/use-cases/console-server.md
-          - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md

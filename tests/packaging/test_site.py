@@ -9,12 +9,15 @@ network; CI's job "website" builds the documentation too and checks every link.
   and questions in both languages, and nothing loaded from another site (`check`);
 * every install command on it is one the READMEs or the guides give (the APT and DNF /
   zypper ones come from tools/release/package_repo.py, which the container tests run);
-* /llms.txt (llmstxt.org: a title, a summary, sections of links, every documentation page),
-  the IndexNow key file, `changed` (the pages that differ from the published ones) and
-  `indexnow` (what it sends), without the network;
+* /llms.txt (llmstxt.org: a title, a summary, sections of links, every documentation page,
+  in the groups of the documentation's start page), the IndexNow key file, `changed` (the
+  pages that differ from the published ones) and `indexnow` (what it sends), without the
+  network;
 * the documentation site: every guide in docs/ is in mkdocs.yml's nav and on its start page
-  (website/docs_hooks.py), no web fonts or repo_url (whose star counter asks api.github.com),
-  links that leave docs/ go to GitHub; the one-page guides' old addresses go on to the topic
+  (website/docs_hooks.py), both in the same groups by the reader's intent and in the same
+  order (the Turkish ones: the Turkish pages first, then the English ones, marked), no web
+  fonts or repo_url (whose star counter asks api.github.com), links that leave docs/ go to
+  GitHub; the one-page guides' old addresses go on to the topic
   pages (the landing page's links too: website/guide-redirects.json), a page and its Turkish
   twin name each other (hreflang, in the sitemap), llms-full.txt has the English pages in the
   navigation's order with their addresses;
@@ -77,6 +80,7 @@ def schema(page):
 def test_landing(out):
     en, tr = text(out, "index.html"), text(out, "tr", "index.html")
     texts = json.loads(text("website", "text.json"))
+    settings = bs.site_settings()
     for page, lang, url in ((en, "en", bs.SITE_URL), (tr, "tr", bs.SITE_URL + "tr/")):
         assert f'<html lang="{lang}">' in page
         assert "{{" not in page and "}}" not in page, "every placeholder filled"
@@ -95,8 +99,12 @@ def test_landing(out):
         assert re.search(r"<script(?![^>]*(src=|application/ld\+json))", page) is None, \
             "no inline script (the CSP would block it)"
         assert ' style="' not in page, "no inline style (the CSP would block it)"
-        # no verification tag without a token (website/site.json's are empty)
-        assert "google-site-verification" not in page and "msvalidate.01" not in page
+        # a verification tag for each token website/site.json has, none for an empty one
+        for name, key in (("google-site-verification", "google_site_verification"),
+                          ("msvalidate.01", "msvalidate_01")):
+            token = settings[key]
+            assert (f'<meta name="{name}" content="{token}">' in page) if token \
+                else name not in page, f"{name}: token {token!r}"
         # the release
         assert f"<strong>{VERSION}</strong>" in page
         assert f'href="https://github.com/{pr.REPOSITORY}/releases/tag/v{VERSION}"' in page
@@ -248,6 +256,11 @@ def test_llms_and_indexnow(out):
         assert re.fullmatch(r"- \[[^\]]+\]\(https://[^)\s]+\)(: .+)?", ln), ln
     for name, _title, _text in bs.doc_pages():
         assert f"({bs.SITE_URL}{bs.doc_url(name)})" in llms, name
+    # the documentation's pages in the groups of its start page, each group a section
+    groups = [heading for heading, _pages in bs.doc_groups()]
+    assert groups[0] == "Get started" and len(groups) == 6, groups
+    i = sections.index("Documentation")
+    assert sections[i + 1:i + 1 + len(groups)] == groups, sections
     assert f"({bs.SITE_URL}tr/)" in llms
     # the whole English documentation in one file (Optional), each page also as Markdown
     optional = llms.split("\n## Optional\n", 1)[1]
@@ -309,6 +322,24 @@ def test_documented_commands():
     print("the install tabs give the commands the READMEs and guides give  OK")
 
 
+def nav_pages(nav):
+    """mkdocs.yml's nav as (its top section, the group in it, the page's title, file), in its
+    order; a section's index page has the section's title."""
+    out, path = [], []
+    for line in nav.splitlines():
+        m = re.match(r'^( *)- (?:"?(.*?)"?: ?)?([^":]*\.md)?$', line)
+        if not m or not (m.group(2) or m.group(3)):
+            continue
+        depth = (len(m.group(1)) - 2) // 4  # (the top level at 2 spaces, then 4 more each)
+        del path[depth:]
+        if m.group(3) is None:  # a section
+            path.append(m.group(2))
+        elif len(path) > 1 or m.group(2) is None and path:
+            out.append((path[0], path[1] if len(path) > 1 else "",
+                        m.group(2) or path[-1], m.group(3)))
+    return out
+
+
 def test_docs_site():
     cfg = text("mkdocs.yml")
     assert re.search(r"^docs_dir: docs$", cfg, re.M) and re.search(r"^strict: true$", cfg, re.M)
@@ -337,14 +368,29 @@ def test_docs_site():
         assert f"\n  /{stub}\n" in cfg.split("\nnot_in_nav: |", 1)[1].split("\n\n")[0] + "\n", stub
         assert stub not in nav, f"{stub} is an index of the old headings, not in the nav"
     hooks = ast.parse(text("website", "docs_hooks.py"))
-    listed = next(ast.literal_eval(n.value) for n in hooks.body if isinstance(n, ast.Assign)
-                  and getattr(n.targets[0], "id", "") == "GUIDES")
-    assert sorted(g[0] for g in listed) == sorted(
-        guides + ["user-guide/index.md", "use-cases/index.md"]), "every guide on the start page"
+    groups = next(ast.literal_eval(n.value) for n in hooks.body if isinstance(n, ast.Assign)
+                  and getattr(n.targets[0], "id", "") == "GROUPS")
+    listed = [p[0] for _en, _tr, group in groups for p in group]
+    english = [p for p in pages if not p.startswith("tr/")]
+    assert sorted(listed) == sorted(guides + english), \
+        f"not once in the start page's groups: {set(listed) ^ set(guides + english)}"
+    # the navigation: the start page's groups in its order, with its titles (the Turkish
+    # section: the twins; the hooks add the pages in English)
+    tree = nav_pages(nav)
+    want = [("English", en, title, name) for en, _tr, group in groups
+            for name, title, *_ in group]
+    assert [t for t in tree if t[0] == "English"] == want, "mkdocs.yml's English nav: GROUPS"
+    twins = {"user-guide": "tr/kilavuz", "use-cases": "tr/use-cases"}
+    want = [("Türkçe", tr, tr_title, f"{twins[folder]}/{rest}")
+            for _en, tr, group in groups for name, _t, _x, tr_title, _tx in group
+            for folder, _sep, rest in [name.partition("/")] if folder in twins]
+    assert [t for t in tree if t[0] == "Türkçe" and t[3] != "tr/index.md"] == want, \
+        "mkdocs.yml's Turkish nav: the twins of GROUPS"
     # links that leave docs/ go to GitHub (the hook's function, without MkDocs)
     ns: dict = {"__file__": os.path.join(ROOT, "website", "docs_hooks.py"), "__name__": "hooks"}
     src = text("website", "docs_hooks.py").replace(
         "from mkdocs.structure.files import File, Files", "File = Files = object").replace(
+        "from mkdocs.structure.nav import Link, Section", "Link = Section = None").replace(
         "from mkdocs.exceptions import PluginError", "PluginError = Exception")
     exec(compile(src, "docs_hooks.py", "exec"), ns)
     gl = ns["github_link"]
@@ -400,9 +446,43 @@ def test_docs_site():
         pg = NS(file=NS(src_uri=uri, generated_by=None), meta=dict(meta), update_date="")
         ns["on_config"]({})
         ns["on_page_markdown"]("# T\n", pg, config, None)
-        want = meta.get("description") or ("CAN buses (ser2netweb): USB-CAN adapters shared over "
-                                           "the network, the client, bench results.")
+        want = meta.get("description") or ("CAN buses in depth (ser2netweb): Setting up a bus, "
+                                           "the developer-PC client, network protocols, bench "
+                                           "results.")
         assert pg.meta["description"] == want, pg.meta
+    # the start pages: the groups as headings in GROUPS' order, the changelog next to the
+    # releases; the Turkish one links the Turkish pages first in each group, then the pages
+    # in English only, marked so (the one in both languages at its Turkish half)
+    for lang, start, heads in (("en", ns["EN_START"], [g[0] for g in groups]),
+                               ("tr", ns["TR_START"], [g[1] for g in groups])):
+        body = ns["start_groups"](lang)
+        assert re.findall(r"(?m)^## (.+)$", body) == heads, (lang, heads)
+        assert "/releases) · [" in start and "/blob/main/CHANGELOG.md) ·" in start, lang
+    en_body, tr_body = ns["start_groups"]("en"), ns["start_groups"]("tr")
+    assert "- **[Docker](DOCKER.md)**: The image" in en_body
+    assert "    - [Console server](use-cases/console-server.md): " in en_body, "use cases nested"
+    assert "- **[Docker](../DOCKER.md)** (İngilizce): " in tr_body
+    assert "- **[Kurulum & Çalıştırma](kilavuz/install.md)**: " in tr_body
+    assert "- **[Kişisel veriler](../PRIVACY.md#türkçe)**: " in tr_body
+    install = tr_body.split("## Kurulum ve platformlar", 1)[1].split("\n## ", 1)[0]
+    assert install.index("kilavuz/service.md") < install.index("../DOCKER.md"), install
+    # the navigation's Turkish groups get the pages in English as links, For packagers too
+    class Item(SimpleNamespace):
+        pass
+
+    def section(title, children):
+        return Item(title=title, children=children, is_section=True, parent=None)
+
+    ns["Section"] = section
+    ns["Link"] = lambda title, url: Item(title=title, url=url, is_section=False, parent=None)
+    index = Item(title=None, is_section=False)
+    tr_nav = section("Türkçe", [index] + [section(g[1], []) for g in groups[:-1]])
+    ns["turkish_nav"](Item(items=[section("English", []), tr_nav]))
+    assert [c.title for c in tr_nav.children] == [None] + [g[1] for g in groups]
+    links = {c.title: c.url for g in tr_nav.children[1:] for c in g.children}
+    assert links["Docker (İngilizce)"] == "DOCKER/" and links["Kişisel veriler"] == "PRIVACY/#türkçe"
+    assert links["Kod imzalama (İngilizce)"] == "maintainers/SIGNING/", links
+    assert all(c.parent is g for g in tr_nav.children[1:] for c in g.children)
     # the search dialog has a name, in the page's language
     assert 'role="dialog" aria-label="Search"' in out["user-guide/install.md"]
     assert 'role="dialog" aria-label="Arama"' in out["tr/use-cases/index.md"]
@@ -448,7 +528,8 @@ def test_docs_site():
     assert f"({site}screenshots/x.png)" in full and f"[here]({site}user-guide/install/#b)" in full
     assert "Belgeler" not in full and "# Old" not in full and "Türkçe](" not in full
     assert "title: x" not in full
-    print("documentation site: every guide in the nav and on the start page, no web fonts, "
+    print("documentation site: every guide in the nav and on the start page, both in the same "
+          "groups, no web fonts, "
           "links out of docs/ to GitHub, the Turkish pages lang=tr, hreflang twins in the "
           "sitemap, the old guides' redirects, image sizes, llms-full.txt  OK")
 

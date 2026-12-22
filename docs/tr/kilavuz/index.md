@@ -9,15 +9,9 @@ description: "ser2netweb rehberi, her konu bir sayfada: kurulum, seri portları 
 
 ser2netweb hakkında her şey, her konu bir sayfada: her özelliğin ayrıntısı, kurmanın ve çalıştırmanın
 bütün yolları, web arayüzü, REST API, güvenlik, servis olarak çalıştırma ve tuttuğu
-dosyalar. Kısa tanıtım [README](../../../README.tr.md)'dedir. Bu sayfaların bağlantı verdiği konu
-rehberleri (İngilizce) daha derine iner: [CAN hatları](../../CAN.md), [Docker](../../DOCKER.md),
-[Windows](../../WINDOWS.md), [paket depoları](../../PACKAGES.md),
-[Linux seri portları](../../LINUX-SERIAL.md),
-[MQTT, Modbus ve Sparkplug B](../../MODBUS-MQTT.md), [LDAP / AD ve OIDC](../../SSO.md),
-[reverse proxy](../../REVERSE-PROXY.md),
-[klasik ser2net'ten geçiş](../../MIGRATING-FROM-SER2NET.md),
-[sanal COM portları](../../VIRTUAL-COM.md), [gizlilik](../../PRIVACY.md),
-[kod imzalama](../../maintainers/SIGNING.md), [bir dağıtım için paketleme](../../maintainers/PACKAGING.md).
+dosyalar. Kısa tanıtım [README](../../../README.tr.md)'dedir. `docs/` altındaki konu rehberleri
+(İngilizce) daha derine iner: [İçindekiler](#içindekiler) her birini derinleştirdiği sayfanın
+yanında verir.
 
 ## Amaç
 
@@ -29,6 +23,7 @@ korumalı bir web arayüzünden** sunar — komut satırı veya elle config dosy
 düzenlemeye gerek yok.
 
 **Tipik kullanım senaryoları:**
+
 - Bir sunucuya bağlı 10+ USB-serial cihazı ağdaki uygulamalara açmak
 - SCADA / Modbus-RTU cihazlarını uzak istemcilere ulaştırmak (raw veya RFC2217)
 - Cihaz konsollarına (switch, router, gömülü kart) ağdan erişim
@@ -36,18 +31,6 @@ düzenlemeye gerek yok.
 - İki seri portu birbirine köprüleme (serial↔serial)
 - Laboratuvardaki bir CAN hattını (Kvaser Leaf v3 gibi bir USB-CAN adaptörünü)
   geliştiricilerin bilgisayarlarına açmak
-
-**Rehberler** (`docs/` altında, İngilizce): [Docker](../../DOCKER.md) ·
-[Linux paket depoları](../../PACKAGES.md) ·
-[Windows](../../WINDOWS.md) · [Linux seri portları](../../LINUX-SERIAL.md) ·
-[CAN hatları](../../CAN.md) ·
-[reverse proxy](../../REVERSE-PROXY.md) ·
-[MQTT, Modbus noktaları ve Sparkplug B](../../MODBUS-MQTT.md) ·
-[LDAP / AD ve OIDC ile giriş](../../SSO.md) ·
-[klasik ser2net'ten geçiş](../../MIGRATING-FROM-SER2NET.md) ·
-[istemcide sanal COM port](../../VIRTUAL-COM.md) · [gizlilik](../../PRIVACY.md) ·
-[kod imzalama](../../maintainers/SIGNING.md) ·
-[bir dağıtım için paketleme](../../maintainers/PACKAGING.md).
 
 ## Buradan başlayın
 
@@ -70,44 +53,67 @@ Sonra gerektikçe: [trafik geçmişi](traffic-history.md), [CAN hatları](can.md
 
 ## İçindekiler
 
-**Başlarken**
+Sayfalar ne yapmak istediğinize göre gruplanmıştır; bir konu rehberi (`docs/` altında, İngilizce)
+derinleştirdiği sayfanın ardından gelir.
+
+### Başlarken
 
 - [Özellikler](features.md): köprüler, protokoller, web arayüzü, izleme, bildirimler, hesaplar
-- [Modbus ve MQTT](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B
-- [Kurulum & Çalıştırma](install.md): kurmanın her yolu, gereklilikler, Docker, ser2net'ten geçiş
-- [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md): her seçenek ve ortam değişkeni
+- [Kullanım örnekleri](../use-cases/index.md): adım adım eksiksiz kurulumlar
+    - [USB seri cihazı ağda paylaşma](../use-cases/share-serial-port.md)
+    - [Sanal COM portları için RFC 2217 sunucusu](../use-cases/rfc2217-virtual-com.md)
+    - [MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md)
+    - [Konsol sunucusu](../use-cases/console-server.md)
+    - [Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
+
+### Kurulum ve platformlar
+
+- [Kurulum & Çalıştırma](install.md): kurmanın her yolu, gereklilikler, ilk başlatma; ayrıntısı
+  (İngilizce): [Docker](../../DOCKER.md), [Windows](../../WINDOWS.md),
+  [Linux paket depoları](../../PACKAGES.md), [Linux seri portları](../../LINUX-SERIAL.md),
+  [klasik ser2net'ten geçiş](../../MIGRATING-FROM-SER2NET.md)
+- [Servis olarak çalıştırma](service.md): systemd, Windows servisi, Docker, 1024 altı portlar
+
+### Günlük kullanım
+
 - [Kullanım](usage.md): web arayüzünde eşlemeler, konsol, Ayarlar, /metrics
-
-**Eşlemeler ve hatlarla çalışmak**
-
 - [Canlı ve varsayılan ayarlar](live-settings.md): değişiklik hemen çalışır; Varsayılan olarak kaydet onu korur
-- [Seri ve ağ hatlarının trafik geçmişi](line-history.md): bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma
 - [Konsol komutları ve diziler](console.md): kayıtlı komutlar, birçok eşlemede diziler, dosya gönderme
-- [Değişiklik geçmişi](change-history.md): yapılandırmanın sürümleri, farklar, geri yükleme
-- [Trafik içeriği uyarıları](content-alerts.md): trafikteki bir metni ya da baytları bildiren kurallar
-- [Önyükleyici ortamı](bootloader.md): bir kartın U-Boot ortamı, seri konsolu üzerinden (Önizleme)
-- [CAN hatları](can.md): ağda paylaşılan bir USB-CAN adaptörü
+- [Seri ve ağ hatlarının trafik geçmişi](line-history.md): bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma
 - [Trafik geçmişi](traffic-history.md): Geçmiş sekmesi, indirmeler, boyutlar, diğer düğümler
-- [Arşiv hedefleri](archives.md): geçmiş başka yerde: klasör, SFTP, FTPS, SMB, WebDAV, S3
+- [Trafik içeriği uyarıları](content-alerts.md): trafikteki bir metni ya da baytları bildiren kurallar
+- [Değişiklik geçmişi](change-history.md): yapılandırmanın sürümleri, farklar, geri yükleme
+- [CAN hatlarına genel bakış](can.md): ağda paylaşılan bir USB-CAN adaptörü; ayrıntısı
+  (İngilizce): [CAN hatları: ayrıntılı rehber](../../CAN.md) (hat kurulumu, geliştirici PC'leri
+  için istemci, test sonuçları)
+- [Önyükleyici ortamı](bootloader.md): bir kartın U-Boot ortamı, seri konsolu üzerinden (Önizleme)
 
-**İşletme**
+### Entegrasyon
 
 - [REST API](rest-api.md): /api/v1'de JSON, token'lar, örnekler
-- [Güvenlik](security.md): parolalar, TLS, roller, ağa açmadan önce
+- [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B;
+  nokta nokta (İngilizce): [MQTT, Modbus, Sparkplug B: başvuru](../../MODBUS-MQTT.md)
+- [Arşiv hedefleri](archives.md): geçmiş başka yerde: klasör, SFTP, FTPS, SMB, WebDAV, S3
+- [Komut satırı seçenekleri ve ortam değişkenleri](command-line.md): her seçenek ve ortam değişkeni
+- Konu rehberleri (İngilizce): uzaktaki bir seri port için istemcide
+  [sanal COM portları](../../VIRTUAL-COM.md), Prometheus, Grafana ve RFC 5424 Syslog ile
+  [izleme & Syslog](../../MONITORING.md)
+
+### Güvenlik ve işletme
+
+- [Güvenlik](security.md): parolalar, TLS, roller, ağa açmadan önce; ayrıntısı (İngilizce):
+  [LDAP / AD ve OIDC ile giriş](../../SSO.md), [reverse proxy](../../REVERSE-PROXY.md)
 - [LAN cluster](cluster.md): düğümler arası güven, kümeyi yükseltme
-- [Servis olarak çalıştırma](service.md): systemd, Windows servisi, Docker, 1024 altı portlar
 - [Güncellemeler](updates.md): sürüm denetimi, Kur, küme, Linux güncelleyicisi
 - [Otomatik ve filo güncellemeleri](fleet-updates.md): otomatik yama kurulumu, güncelleme halkaları, birçok düğüm
-- [Yapılandırma & durum dosyaları](configuration.md): veri klasörü, config.json, yedekler, günlükler, gizli bilgiler
+- [Yapılandırma & durum dosyaları](configuration.md): veri klasörü, config.json, yedekler,
+  günlükler, gizli bilgiler; bunların hangilerinin [kişisel veri](../../PRIVACY.md#türkçe) olduğu
 - [Lisans](license.md): AGPL-3.0 ya da ticari, testler
 
-**Kullanım örnekleri**
+### Paketleyiciler için
 
-- [USB seri cihazı ağda paylaşma](../use-cases/share-serial-port.md)
-- [Sanal COM portları için RFC 2217 sunucusu](../use-cases/rfc2217-virtual-com.md)
-- [MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md)
-- [Konsol sunucusu](../use-cases/console-server.md)
-- [Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
+- Konu rehberleri (İngilizce): [bir dağıtım için paketleme](../../maintainers/PACKAGING.md),
+  Windows'un çalıştırılabilir dosyası için [kod imzalama](../../maintainers/SIGNING.md)
 
 ## Ekran Görüntüleri
 
