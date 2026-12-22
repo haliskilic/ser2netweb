@@ -15,7 +15,9 @@
     or null metric (ignored, logged), a boolean, a signed value carried in the unsigned
     field without a datatype, a value out of the signal's range (refused, the bus's value
     reported back; nothing reported for a message never seen); databases read again: the
-    devices of the new ones are born again, the old ones' values forgotten;
+    devices of the new ones are born again, the old ones' values forgotten; a reading that
+    ends while the bridge starts (before it listens for new databases) gives the node its
+    devices all the same (stand-in publisher);
   * (#280) while the bus reads its databases (its start, an attach), commands on <base>/send
     that name a message and Sparkplug DCMDs wait for the reading, the commands after them
     behind them (sent in the order they came), one by identifier with none waiting at
@@ -576,6 +578,57 @@ async def sparkplug_commands_wait():
         SimBus.discard(name)
 
 
+async def sparkplug_reading_ends_at_start():
+    # a Sparkplug bridge started while the bus reads its databases, the reading ending
+    # after the node took the index but before the bridge listens for new ones: the node
+    # has the devices of the databases read all the same
+    from ser2netweb.engine import mqtt_pub
+    name = "mqtte-spb-start"
+    SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "port": 1883, "base_topic": "t",
+                               "payload_format": "sparkplug_b", "sparkplug_group_id": "plant",
+                               "sparkplug_node_id": "can1", "commands": True,
+                               "signals": False, "status": False, "signals_ms": 0})
+    sig = sg.BusSignals(hub)
+    held = _Held(sig)
+    bridge = cm.CanMqttBridge(hub, signals=sig)
+    real = mqtt_pub.MqttPublisher
+
+    class SlowPub(FakePub):
+        """Made a moment after the node (paho's first import, a TLS set-up): the reading
+        ends meanwhile."""
+
+        def __init__(self, *a, **k):
+            held.gate.set()
+            assert sig.wait_loaded(10), "the reading did not end"
+            super().__init__(*a, **k)
+    try:
+        sig.start()                         # (its first reading: held)
+        sig.attach_models([("bus.dbc", load_db())])
+        mqtt_pub.MqttPublisher = SlowPub
+        try:
+            assert await bridge.start()
+        finally:
+            mqtt_pub.MqttPublisher = real
+        assert len(sig.index), "read"
+        assert sorted(bridge.node.message_device) == sorted(
+            m.name for m in sig.index.messages()), (
+            "no devices after a reading that ended at the start", sorted(bridge.node.devices))
+        await bridge.stop()
+    finally:
+        held.gate.set()
+        sig.wait_loaded(10)
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+
+
+def test_sparkplug_devices_at_start():
+    asyncio.run(sparkplug_reading_ends_at_start())
+    print("Sparkplug B: a reading that ends while the bridge starts gives the node its "
+          "devices  OK")
+
+
 def test_commands_wait_for_the_reading():
     asyncio.run(plain_commands_wait())
     asyncio.run(sparkplug_commands_wait())
@@ -589,6 +642,7 @@ def main():
     test_pure_parts()
     test_plain_bridge()
     test_sparkplug_with_broker()
+    test_sparkplug_devices_at_start()
     test_commands_wait_for_the_reading()
     print("\nPASS: CAN on MQTT at its edges")
 

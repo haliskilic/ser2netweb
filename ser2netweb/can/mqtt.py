@@ -481,6 +481,9 @@ class CanMqttBridge:
         if self.signals is not None:
             self.signals.add_listener(self._on_updates)
             self.signals.add_index_listener(self._on_index)
+            if self.node is not None:   # (a reading that ended since the node took the
+                # index, before its listener was there: its devices now; else a no-op)
+                self.node.take_index(self.signals.index)
         self._stop.clear()
         self._thread = threading.Thread(target=self._run, name=f"can-mqtt-{self.hub.bus.label()}",
                                         daemon=True)
