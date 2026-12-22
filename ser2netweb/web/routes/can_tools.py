@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from starlette.responses import JSONResponse, Response
 
+from ... import live
 from ...can.config import DATABASES_MAX, DB_EXTENSIONS, valid_db_name
 from ...can.frame import CAN_RTR_FLAG, fmt_id, parse_id
 from ...i18n import _
@@ -534,7 +535,8 @@ class CanToolCalls(CanCalls):
         """DELETE .../databases/{name}: detaches a database file from the bus and deletes
         it. The detach is live (ser2netweb/live.py): while the bus's default (config.json)
         still attaches the file, it stays (the answer says `kept`), and it is deleted once
-        neither attaches it (live.save_default)."""
+        neither attaches it (live.save_default). A reading of it under way (right after
+        an attach) is waited for before the file goes (live.remove_database_file)."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -569,9 +571,12 @@ class CanToolCalls(CanCalls):
         extras = self._extras(bus)
 
         def remove() -> bool:
-            if extras is not None and extras.signals is not None:
-                return bool(extras.signals.remove_database(name))
-            return bool(self._store(bus).remove(name))
+            # (a reading of the file under way, after its attach by an upload or a PATCH,
+            # is waited for first, a file still held open tried again: as a live change
+            # that leaves neither layer attaching it deletes it)
+            signals = extras.signals if extras is not None else None
+            return live.remove_database_file(
+                signals, self._store(bus) if signals is None else None, name)
 
         gone = await asyncio.to_thread(remove)
         if not gone and not attached:

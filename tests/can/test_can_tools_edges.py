@@ -26,6 +26,8 @@ run, "off" is switched off):
     plot's history don't wait; past signals.LOAD_WAIT_S, with no database, or after a
     reading that failed (the file listed with why): refused as before; a call that waited
     takes the bus's extras as they are after the wait;
+  * (#281) a database file deleted right after its attach by a PATCH goes once the bus has
+    read it, not while it reads it; one held open for a moment (Windows) is tried again;
   * a tool form's field type from a job parameter's type hint (can_toolspec.py): an
     optional one (X | None) is an X field; a union of types, a dict or a list of other
     items is a JSON field.
@@ -467,6 +469,82 @@ def test_requests_wait_for_the_reading(lab: Lab):
           "refused as before  OK")
 
 
+def test_delete_waits_for_the_reading(lab: Lab):
+    # (#281) a database file deleted right after its attach by a PATCH, while the bus
+    # reads it: the DELETE waits for that reading before the file goes (Windows can't
+    # remove a file another handle has open, or the reading fails), and a file still held
+    # open for a moment is tried again. The reading is held at a gate that opens once the
+    # DELETE waits for it - or, when it doesn't (the bug), once its answer waits for the
+    # database list.
+    from ser2netweb.can import signals as sg
+    sig = lab.state.can.extras(LAB).signals
+    path = os.path.join(lab.state.can.db_folder(LAB), "del.dbc")
+    gate, events, refused = threading.Event(), [], []
+    real_load, real_remove = sg.DatabaseStore.load, sg.DatabaseStore.remove
+
+    def held_load(store, name):
+        assert gate.wait(30), "the test's gate was never opened"
+        events.append(f"read {name}" + ("" if os.path.exists(store.path(name)) else ": gone"))
+        return real_load(store, name)
+
+    def removed(store, name):
+        events.append(f"removed {name}")
+        return real_remove(store, name)
+
+    def held_open(store, name):
+        if len(refused) < 2:   # (held: a sharing violation, as Windows answers)
+            refused.append(name)
+            raise PermissionError(13, "The process cannot access the file because it is "
+                                      "being used by another process", name)
+        return real_remove(store, name)
+
+    def opens(what: str) -> None:
+        """The gate opens at the first call of the signals' `what` (an instance spy)."""
+        real = getattr(sig, what)
+
+        def spy(*a, **k):
+            gate.set()
+            return real(*a, **k)
+        setattr(sig, what, spy)
+
+    def put() -> None:
+        st, ans = lab.api("PUT", f"/buses/{LAB}/databases/del.dbc?attach=false",
+                          raw=DBC.encode(), token=ADMIN_T,
+                          content_type="application/octet-stream")
+        assert st == 201 and os.path.isfile(path), ans
+
+    put()
+    sg.DatabaseStore.load, sg.DatabaseStore.remove = held_load, removed
+    try:
+        st, ans = lab.api("PATCH", f"/buses/{LAB}", {"signals": {"databases": ["del.dbc"]}},
+                          token=ADMIN_T)
+        assert st == 200 and sig.reading, ans
+        opens("wait_loaded")
+        opens("loaded")
+        st, ans = lab.api("DELETE", f"/buses/{LAB}/databases/del.dbc", token=ADMIN_T)
+    finally:
+        sg.DatabaseStore.load, sg.DatabaseStore.remove = real_load, real_remove
+        for what in ("wait_loaded", "loaded"):
+            sig.__dict__.pop(what, None)
+        gate.set()
+    assert sig.wait_loaded(10)
+    assert st == 200 and ans["deleted"] == "del.dbc", (st, ans)
+    assert events == ["read del.dbc", "removed del.dbc"], events
+    assert not os.path.exists(path) and "del.dbc" not in [
+        d["name"] for d in sig.databases()], sig.databases()
+    # a file still held open for a moment (by another reader): tried again, then deleted
+    put()
+    sg.DatabaseStore.remove = held_open
+    try:
+        st, ans = lab.api("DELETE", f"/buses/{LAB}/databases/del.dbc", token=ADMIN_T)
+    finally:
+        sg.DatabaseStore.remove = real_remove
+    assert st == 200 and refused == ["del.dbc"] * 2, (st, str(ans)[:200], refused)
+    assert not os.path.exists(path), "held for a moment: deleted all the same"
+    print("(#281) a database file deleted right after its attach by PATCH: the reading of it "
+          "ends first; one held open for a moment is tried again  OK")
+
+
 async def _settled_again():
     # (#276) a bus started afresh while a call waited for its databases: the call goes on
     # with the extras it has now, not the stopped ones it looked up first
@@ -505,6 +583,7 @@ def main():
         test_databases_of_a_stopped_bus(lab)
         test_signals_and_restbus(lab)
         test_requests_wait_for_the_reading(lab)
+        test_delete_waits_for_the_reading(lab)
     print(f"ALL OK ({time.monotonic() - t0:.1f} s)")
 
 

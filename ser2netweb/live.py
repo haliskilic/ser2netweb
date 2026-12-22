@@ -405,12 +405,32 @@ def _databases(state: AppState, bus_id: str) -> set[str]:
     return out
 
 
+def remove_database_file(signals: Any, store: Any, name: str) -> bool:
+    """Deletes a database file of a CAN bus (blocking: a worker thread), as a DELETE of it
+    and a live change that leaves neither layer attaching it do: through the running bus's
+    signals (BusSignals), else its `store` (DatabaseStore). The signals may still be reading
+    it (a reload after it was attached, by an upload or a PATCH, in a parser process): that
+    is waited for first (at most DB_LOAD_WAIT_S), and a file another handle still has open
+    (Windows: PermissionError, a sharing violation) is tried again for DB_BUSY_RETRY_S.
+    Whether it was there."""
+    if signals is not None:
+        signals.wait_loaded(DB_LOAD_WAIT_S)
+    end = time.monotonic() + DB_BUSY_RETRY_S
+    while True:
+        try:
+            if signals is not None:
+                return bool(signals.remove_database(name))
+            return bool(store.remove(name))
+        except PermissionError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.05)
+
+
 async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> None:
     """Delete these database files of a CAN bus (neither layer attaches them any more), as
-    a DELETE of them does. The bus's signals may still be reading one (a reload after it was
-    attached, in a parser process): that is waited for (at most DB_LOAD_WAIT_S), and a file
-    another handle still has open (Windows: PermissionError, a sharing violation) is tried
-    again for DB_BUSY_RETRY_S. Logged when one can't be deleted."""
+    a DELETE of them does (remove_database_file: a reading under way waited for, a file
+    still held open tried again). Logged when one can't be deleted."""
     if not names:
         return
     extras = state.can.extras(bus_id)
@@ -419,21 +439,8 @@ async def _delete_databases(state: AppState, bus_id: str, names: set[str]) -> No
     def remove() -> None:
         from .can.signals import DatabaseStore
         store = None if signals is not None else DatabaseStore(state.can.db_folder(bus_id))
-        if signals is not None:
-            signals.wait_loaded(DB_LOAD_WAIT_S)
         for name in sorted(names):
-            end = time.monotonic() + DB_BUSY_RETRY_S
-            while True:
-                try:
-                    if signals is not None:
-                        signals.remove_database(name)
-                    elif store is not None:
-                        store.remove(name)
-                    break
-                except PermissionError:
-                    if time.monotonic() >= end:
-                        raise
-                    time.sleep(0.05)
+            remove_database_file(signals, store, name)
 
     try:
         await asyncio.to_thread(remove)
