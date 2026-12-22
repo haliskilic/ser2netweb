@@ -4,9 +4,10 @@ The guides in docs/ are written for GitHub, where a link may point anywhere in t
 repository (../packaging/..., ../README.md, ../../SECURITY.md). On the site such a link
 goes to the file on GitHub; links between the guides stay on the site, where MkDocs checks
 them and their anchors (strict: a broken one fails the build). The two start pages,
-/docs/ and /docs/tr/, are made here from the list below rather than kept as files, and the
-icon comes from packaging/, so docs/ holds nothing for the site alone. The pages under
-tr/ are marked lang="tr".
+/docs/ and /docs/tr/, are made here from the groups of pages below (GROUPS: by what the
+reader wants to do, the navigation's groups too) rather than kept as files, and the icon
+comes from packaging/, so docs/ holds nothing for the site alone. The pages under tr/ are
+marked lang="tr"; the navigation's Turkish groups get their pages in English as links.
 
 The user guide is a set of topic pages (docs/user-guide/, docs/tr/kilavuz/). The one-page guides
 they came from, docs/GUIDE.md and docs/tr/REHBER.md, stay as index pages with every old
@@ -39,6 +40,7 @@ import subprocess
 
 from mkdocs.exceptions import PluginError
 from mkdocs.structure.files import File, Files
+from mkdocs.structure.nav import Link, Section
 
 REPOSITORY = "https://github.com/haliskilic/ser2netweb"
 HOME = "https://haliskilic.github.io/ser2netweb/"
@@ -58,33 +60,183 @@ TWINS = (("user-guide/", "tr/kilavuz/"), ("use-cases/", "tr/use-cases/"))
 # an image this far into the page's text (characters of HTML) or further loads lazily
 EAGER = 4000
 
-# (file, English title, English description); the Turkish start page lists the Turkish
-# guide and use cases first, then the English pages with the same titles
-GUIDES = (
-    ("user-guide/index.md", "Guide", "Everything, one topic per page: features, installing on "
-                                     "every platform, the web UI, the REST API, the cluster, "
-                                     "security, updates, history"),
-    ("use-cases/index.md", "Use cases", "Complete set-ups step by step: a USB serial device on "
-                                        "the network, RFC 2217, a Modbus gateway with MQTT, a "
-                                        "console server, CAN over Ethernet"),
-    ("CAN.md", "CAN buses", "USB-CAN adapters shared over the network, the client, bench results"),
-    ("DOCKER.md", "Docker", "The image, compose, devices, ports, data and upgrades"),
-    ("WINDOWS.md", "Windows", "The exe, the service, winget / Scoop / Chocolatey, the firewall"),
-    ("PACKAGES.md", "Linux package repositories", "The signed APT and DNF / zypper repositories"),
-    ("LINUX-SERIAL.md", "Serial ports on Linux", "Access rights, stable names, troubleshooting"),
-    ("VIRTUAL-COM.md", "Virtual COM ports", "A local COM / tty port for a remote serial port"),
-    ("MIGRATING-FROM-SER2NET.md", "Moving from ser2net", "Importing ser2net.yaml / ser2net.conf"),
-    ("MODBUS-MQTT.md", "MQTT, Modbus, Sparkplug B", "What is published and accepted, point by point"),
-    ("SSO.md", "LDAP / AD and OIDC sign-in", "Single sign-on against a directory or an OIDC provider"),
-    ("REVERSE-PROXY.md", "Reverse proxy", "nginx, Apache, Caddy, Traefik and IIS in front of the UI"),
-    ("MONITORING.md", "Monitoring & Syslog", "Prometheus scrape/alert rules, Grafana dashboard, and RFC 5424 Syslog streaming"),
-    ("PRIVACY.md", "Personal data", "What is stored, what leaves the host (English and Turkish)"),
-    ("maintainers/PACKAGING.md", "Packaging", "For distribution packagers"),
-    ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable"),
+# The documentation's pages by what the reader wants to do: the groups of the two start pages
+# (/docs/, /docs/tr/), of mkdocs.yml's navigation (its sections English and Türkçe have them in
+# the same order and with the same titles: tests/packaging/test_site.py) and of /llms.txt.
+# A group: (English heading, Turkish heading, pages); a page: (file, English title, English
+# description, Turkish title, Turkish description). A page of user-guide/ or use-cases/ has a
+# Turkish twin (TWINS) with the Turkish title; the Turkish start page and navigation list those
+# first in each group, then the pages that are in English only, marked so (BILINGUAL: one in
+# both languages). A topic guide's page sits next to the guide pages it goes deeper into.
+GROUPS = (
+    ("Get started", "Başlarken", (
+        ("user-guide/index.md", "Guide",
+         "Start here: the reading path from installing to updates, then every topic of the "
+         "guide, one per page",
+         "Rehber",
+         "Buradan başlayın: kurulumdan güncellemelere okuma sırası, ardından rehberin her "
+         "konusu ayrı bir sayfada"),
+        ("user-guide/features.md", "Features",
+         "Bridges, protocols, the web UI, monitoring, notifications, accounts",
+         "Özellikler", "Köprüler, protokoller, web arayüzü, izleme, bildirimler, hesaplar"),
+        ("use-cases/index.md", "Use cases",
+         "Complete set-ups step by step, from the prerequisites to a check that it works",
+         "Kullanım örnekleri",
+         "Adım adım eksiksiz kurulumlar, gerekenlerden çalıştığının denetimine kadar"),
+        ("use-cases/share-serial-port.md", "Share a USB serial device",
+         "A device on a USB-serial adapter becomes a TCP port for other computers",
+         "USB seri cihazı paylaşma",
+         "USB-seri adaptöre bağlı cihaz, diğer bilgisayarlar için bir TCP portu olur"),
+        ("use-cases/rfc2217-virtual-com.md", "RFC 2217 and virtual COM ports",
+         "A remote program opens a local COM port or tty; baud rate, parity, RTS and DTR reach "
+         "the device",
+         "RFC 2217 ve sanal COM portları",
+         "Uzak bir program yerel bir COM portu ya da tty açar; baud hızı, parite, RTS ve DTR "
+         "cihaza ulaşır"),
+        ("use-cases/modbus-gateway-mqtt.md", "Modbus gateway with MQTT",
+         "Several Modbus/TCP masters on one RTU line, polled registers on MQTT or Sparkplug B",
+         "MQTT ile Modbus ağ geçidi",
+         "Tek RTU hattında birden çok Modbus/TCP master, sorgulanan register'lar MQTT'de ya da "
+         "Sparkplug B'de"),
+        ("use-cases/console-server.md", "Console server",
+         "Serial consoles of switches, routers and boards over telnet and in the browser",
+         "Konsol sunucusu",
+         "Switch, router ve kartların seri konsolları telnet ile ve tarayıcıda"),
+        ("use-cases/can-over-ethernet.md", "CAN bus over Ethernet",
+         "A USB-CAN adapter shared with developers' PCs: browser, client, python-can, socketcand",
+         "Ethernet üzerinden CAN",
+         "Bir USB-CAN adaptörü geliştiricilerin PC'leriyle paylaşılır: tarayıcı, istemci, "
+         "python-can, socketcand"),
+    )),
+    ("Install and platforms", "Kurulum ve platformlar", (
+        ("user-guide/install.md", "Install & run",
+         "Every way to install on Windows, Linux, macOS and Docker, the requirements, the first "
+         "start",
+         "Kurulum & Çalıştırma",
+         "Windows, Linux, macOS ve Docker'a kurmanın her yolu, gereklilikler, ilk başlatma"),
+        ("DOCKER.md", "Docker", "The image, compose, devices, ports, data and upgrades",
+         "Docker", "İmaj, compose, cihazlar, portlar, veriler ve yükseltmeler"),
+        ("WINDOWS.md", "Windows", "The exe, the service, winget / Scoop / Chocolatey, the firewall",
+         "Windows", "Exe dosyası, servis, winget / Scoop / Chocolatey, güvenlik duvarı"),
+        ("PACKAGES.md", "Linux package repositories",
+         "The signed APT and DNF / zypper repositories",
+         "Linux paket depoları", "İmzalı APT ve DNF / zypper depoları"),
+        ("LINUX-SERIAL.md", "Serial ports on Linux",
+         "Access rights, stable names, troubleshooting",
+         "Linux seri portları", "Erişim izinleri, kalıcı adlar, sorun giderme"),
+        ("user-guide/service.md", "Run as a service",
+         "systemd, the Windows service, Docker, ports below 1024",
+         "Servis olarak çalıştırma", "systemd, Windows servisi, Docker, 1024 altı portlar"),
+        ("MIGRATING-FROM-SER2NET.md", "Moving from ser2net",
+         "Importing ser2net.yaml / ser2net.conf",
+         "ser2net'ten geçiş", "ser2net.yaml / ser2net.conf içe aktarma"),
+    )),
+    ("Using it", "Günlük kullanım", (
+        ("user-guide/usage.md", "Usage",
+         "Mappings in the web UI, the dashboard, Settings, /metrics",
+         "Kullanım", "Web arayüzünde eşlemeler, pano, Ayarlar, /metrics"),
+        ("user-guide/live-settings.md", "Live and default settings",
+         "A change runs at once; Save as default keeps it after a restart",
+         "Canlı ve varsayılan ayarlar",
+         "Değişiklik hemen çalışır; Varsayılan olarak kaydet onu yeniden başlatmadan sonra da "
+         "korur"),
+        ("user-guide/console.md", "Console commands",
+         "Saved commands, sequences on many mappings, file sending",
+         "Konsol komutları", "Kayıtlı komutlar, birçok eşlemede diziler, dosya gönderme"),
+        ("user-guide/line-history.md", "Line traffic history",
+         "What a mapping records, replayed as a virtual device",
+         "Hatların trafik geçmişi", "Bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma"),
+        ("user-guide/traffic-history.md", "Traffic history",
+         "The History tab, downloads, sizes, other nodes",
+         "Trafik geçmişi", "Geçmiş sekmesi, indirmeler, boyutlar, diğer düğümler"),
+        ("user-guide/content-alerts.md", "Content alerts",
+         "Rules that report a text or bytes in the traffic",
+         "Trafik içeriği uyarıları", "Trafikteki bir metni ya da baytları bildiren kurallar"),
+        ("user-guide/change-history.md", "Change history",
+         "Versions of the configuration, differences, restore",
+         "Değişiklik geçmişi", "Yapılandırmanın sürümleri, farklar, geri yükleme"),
+        ("user-guide/can.md", "CAN buses: overview",
+         "A USB-CAN adapter shared over the network as a bus, and what its page does",
+         "CAN hatlarına genel bakış",
+         "Ağda bir hat olarak paylaşılan USB-CAN adaptörü ve sayfasının yaptıkları"),
+        ("CAN.md", "CAN buses in depth",
+         "Setting up a bus, the developer-PC client, network protocols, bench results",
+         "CAN hatları: ayrıntılı rehber",
+         "Hat kurulumu, geliştirici PC'leri için istemci, ağ protokolleri, test sonuçları"),
+        ("user-guide/bootloader.md", "Bootloader environment",
+         "A board's U-Boot environment over its serial console (Preview)",
+         "Önyükleyici ortamı", "Bir kartın U-Boot ortamı, seri konsolu üzerinden (Önizleme)"),
+    )),
+    ("Integrate", "Entegrasyon", (
+        ("user-guide/rest-api.md", "REST API", "JSON at /api/v1 with tokens, OpenAPI, examples",
+         "REST API", "/api/v1'de JSON, token'lar, OpenAPI, örnekler"),
+        ("user-guide/modbus-mqtt.md", "Modbus and MQTT: overview",
+         "How the Modbus gateway, Modbus points, MQTT and Sparkplug B behave",
+         "Modbus ve MQTT: genel bakış",
+         "Modbus ağ geçidi, Modbus noktaları, MQTT ve Sparkplug B nasıl davranır"),
+        ("MODBUS-MQTT.md", "MQTT, Modbus, Sparkplug B: reference",
+         "What is published and accepted, point by point",
+         "MQTT, Modbus, Sparkplug B: başvuru",
+         "Nokta nokta neyin yayımlanıp neyin kabul edildiği"),
+        ("VIRTUAL-COM.md", "Virtual COM ports", "A local COM / tty port for a remote serial port",
+         "Sanal COM portları", "Uzaktaki bir seri port için yerel bir COM / tty portu"),
+        ("MONITORING.md", "Monitoring & Syslog",
+         "Prometheus scrape/alert rules, Grafana dashboard, and RFC 5424 Syslog streaming",
+         "İzleme & Syslog",
+         "Prometheus toplama ve alarm kuralları, Grafana panosu, RFC 5424 Syslog akışı"),
+        ("user-guide/archives.md", "Archive destinations",
+         "The history kept elsewhere: folder, SFTP, FTPS, SMB, WebDAV, S3",
+         "Arşiv hedefleri", "Geçmiş başka yerde: klasör, SFTP, FTPS, SMB, WebDAV, S3"),
+        ("user-guide/command-line.md", "Command line",
+         "Every command-line option and environment variable",
+         "Komut satırı", "Her komut satırı seçeneği ve ortam değişkeni"),
+    )),
+    ("Secure and operate", "Güvenlik ve işletme", (
+        ("user-guide/security.md", "Security",
+         "Passwords, TLS, roles, before opening it to a network",
+         "Güvenlik", "Parolalar, TLS, roller, ağa açmadan önce"),
+        ("SSO.md", "LDAP / AD and OIDC sign-in",
+         "Single sign-on against a directory or an OIDC provider",
+         "LDAP / AD ve OIDC ile giriş",
+         "Bir dizine ya da bir OIDC sağlayıcısına karşı tek oturum açma"),
+        ("REVERSE-PROXY.md", "Reverse proxy",
+         "nginx, Apache, Caddy, Traefik and IIS in front of the UI",
+         "Reverse proxy", "Arayüzün önünde nginx, Apache, Caddy, Traefik ve IIS"),
+        ("user-guide/cluster.md", "LAN cluster", "Trust between nodes, upgrading a cluster",
+         "LAN cluster", "Düğümler arası güven, kümeyi yükseltme"),
+        ("user-guide/updates.md", "Updates",
+         "The release check, Install, the cluster, the Linux updater",
+         "Güncellemeler", "Sürüm denetimi, Kur, küme, Linux güncelleyicisi"),
+        ("user-guide/fleet-updates.md", "Automatic and fleet updates",
+         "Automatic patch installs, update rings, many nodes",
+         "Otomatik ve filo güncellemeleri",
+         "Otomatik yama kurulumu, güncelleme halkaları, birçok düğüm"),
+        ("user-guide/configuration.md", "Configuration & state files",
+         "The data folder, config.json, backups, logs, secrets",
+         "Yapılandırma & durum dosyaları",
+         "Veri klasörü, config.json, yedekler, günlükler, gizli bilgiler"),
+        ("PRIVACY.md", "Personal data",
+         "What is stored, what leaves the host (English and Turkish)",
+         "Kişisel veriler", "Nelerin saklandığı, bilgisayardan nelerin çıktığı"),
+        ("user-guide/license.md", "License", "AGPL-3.0 or commercial, the tests",
+         "Lisans", "AGPL-3.0 ya da ticari, testler"),
+    )),
+    ("For packagers", "Paketleyiciler için", (
+        ("maintainers/PACKAGING.md", "Packaging", "For distribution packagers",
+         "Paketleme", "Dağıtım paketleyicileri için"),
+        ("maintainers/SIGNING.md", "Code signing", "Signing the Windows executable",
+         "Kod imzalama", "Windows'un çalıştırılabilir dosyasını imzalama"),
+    )),
 )
-TRANSLATED = ("user-guide/index.md", "use-cases/index.md")
+# a page in English and in Turkish: the anchor of its Turkish half
+BILINGUAL = {"PRIVACY.md": "türkçe"}
+# the Turkish start page's and navigation's mark of a page in English only
+ENGLISH_ONLY = "İngilizce"
+# the section of the Turkish pages in mkdocs.yml's nav
+TR_NAV = "Türkçe"
 # the <meta name="description"> of a page without its own: its entry above
-DESCRIPTIONS = {name: f"{title} (ser2netweb): {text}." for name, title, text in GUIDES}
+DESCRIPTIONS = {name: f"{title} (ser2netweb): {text}."
+                for _en, _tr, pages in GROUPS for name, title, text, *_ in pages}
 
 EN_START = """\
 ---
@@ -95,16 +247,18 @@ description: "The ser2netweb documentation: the user guide, step-by-step use cas
 # ser2netweb documentation
 
 Serial ports and CAN buses on the network, managed from a web page.
-[Project page]({home}) · [Releases]({repo}/releases) · [Source code]({repo}) ·
-[Türkçe](tr/index.md)
+[Project page]({home}) · [Releases]({repo}/releases) · [Changelog]({repo}/blob/main/CHANGELOG.md) ·
+[Source code]({repo}) · [Türkçe](tr/index.md)
 
 New here? Start with the guide's [reading path](user-guide/index.md#start-here).
 
-{items}
+{groups}
 
-**For scripts and AI assistants:** every page is also served as Markdown at the path of its
-source file (<{site}user-guide/install.md> for <{site}user-guide/install/>), and every
-English page is in one file: [llms-full.txt]({home}llms-full.txt).
+## For scripts and AI assistants
+
+Every page is also served as Markdown at the path of its source file
+(<{site}user-guide/install.md> for <{site}user-guide/install/>), and every English page is in
+one file: [llms-full.txt]({home}llms-full.txt).
 """
 
 TR_START = """\
@@ -116,24 +270,19 @@ description: "ser2netweb belgeleri: kullanım rehberi, adım adım kullanım ör
 # ser2netweb belgeleri
 
 Seri portlar ve CAN hatları ağda, bir web sayfasından yönetilir.
-[Proje sayfası]({home}tr/) · [Sürümler]({repo}/releases) · [Kaynak kod]({repo}) ·
-[English](../index.md)
+[Proje sayfası]({home}tr/) · [Sürümler]({repo}/releases) · [Değişiklikler]({repo}/blob/main/CHANGELOG.md) ·
+[Kaynak kod]({repo}) · [English](../index.md)
 
 İlk kez mi kullanıyorsunuz? Rehberin [okuma sırasıyla](kilavuz/index.md#buradan-başlayın) başlayın.
+Her grupta önce Türkçe sayfalar, ardından yalnızca İngilizce olanlar gelir.
 
-- **[Rehber](kilavuz/index.md)**: her konu bir sayfada: özellikler, her platformda kurulum, web
-  arayüzü, REST API, cluster, güvenlik, güncellemeler, geçmiş (Türkçe)
-- **[Kullanım örnekleri](use-cases/index.md)**: adım adım eksiksiz kurulumlar: ağda bir USB
-  seri cihaz, RFC 2217, MQTT ile Modbus ağ geçidi, konsol sunucusu, Ethernet üzerinden CAN
-  (Türkçe)
+{groups}
 
-Diğer sayfalar İngilizcedir:
+## Betikler ve yapay zekâ asistanları için
 
-{items}
-
-**Betikler ve yapay zekâ asistanları için:** her sayfa, kaynak dosyasının yolunda Markdown
-olarak da sunulur (<{site}tr/kilavuz/install/> için <{site}tr/kilavuz/install.md>); İngilizce
-sayfaların hepsi tek dosyada: [llms-full.txt]({home}llms-full.txt).
+Her sayfa, kaynak dosyasının yolunda Markdown olarak da sunulur
+(<{site}tr/kilavuz/install/> için <{site}tr/kilavuz/install.md>); İngilizce sayfaların hepsi
+tek dosyada: [llms-full.txt]({home}llms-full.txt).
 """
 
 # ](target) and ](<target>) of inline links and images
@@ -146,9 +295,74 @@ URL_LOC = re.compile(r"\s*<url>\s*<loc>([^<]*)</loc>.*?</url>", re.S)
 _state: dict = {}
 
 
-def _items(prefix: str, skip: tuple = ()) -> str:
-    return "\n".join(f"- **[{title}]({prefix}{name})**: {text}"
-                     for name, title, text in GUIDES if name not in skip)
+def turkish_page(name: str) -> str | None:
+    """The Turkish page of a page of GROUPS (its twin, or its Turkish half with the #anchor),
+    None for a page in English only."""
+    pair = twin(name)
+    if pair:
+        return pair[1]
+    return f"{name}#{BILINGUAL[name]}" if name in BILINGUAL else None
+
+
+def turkish_order(pages: tuple) -> list:
+    """A group's pages as the Turkish start page and navigation list them: the twins, then
+    the page in both languages, then the pages in English only."""
+    return ([p for p in pages if twin(p[0])] + [p for p in pages if p[0] in BILINGUAL]
+            + [p for p in pages if not turkish_page(p[0])])
+
+
+def start_groups(lang: str) -> str:
+    """The groups of a start page (index.md, tr/index.md): a heading each and its pages,
+    the use cases under theirs; on the Turkish one each page links its Turkish page and a
+    page in English only is marked so."""
+    out = []
+    for en, tr, pages in GROUPS:
+        lines = [f"## {en if lang == 'en' else tr}", ""]
+        for name, title, text, tr_title, tr_text in (pages if lang == "en"
+                                                     else turkish_order(pages)):
+            mark = ""
+            if lang == "en":
+                target = name
+            else:
+                title, text = tr_title, tr_text
+                turkish = turkish_page(name)
+                path, sep, anchor = (turkish or name).partition("#")
+                target = posixpath.relpath(path, "tr") + sep + anchor
+                mark = "" if turkish else f" ({ENGLISH_ONLY})"
+            if name.startswith("use-cases/") and name != "use-cases/index.md":
+                lines.append(f"    - [{title}]({target}){mark}: {text}")
+            else:
+                lines.append(f"- **[{title}]({target})**{mark}: {text}")
+        out.append("\n".join(lines))
+    return "\n\n".join(out)
+
+
+def turkish_nav(nav) -> None:
+    """The groups of the navigation's Turkish section get the pages without a Turkish twin, as
+    links (marked when in English only): in mkdocs.yml such a page would be in the nav twice,
+    and it would open the Turkish section of the navigation. A group without Turkish pages
+    (For packagers) is made here."""
+    section = next((item for item in nav.items if item.is_section and item.title == TR_NAV),
+                   None)
+    if section is None:
+        raise PluginError(f"mkdocs.yml: the nav has no section {TR_NAV!r}")
+    titles = [tr for _en, tr, _pages in GROUPS]
+    groups = {c.title: c for c in section.children if c.is_section and c.title in titles}
+    for _en, tr, pages in GROUPS:
+        if tr not in groups:
+            groups[tr] = Section(tr, [])
+            groups[tr].parent = section
+        for name, _title, _text, tr_title, _tr_text in turkish_order(pages):
+            if twin(name):
+                continue
+            turkish = turkish_page(name)
+            link = Link(tr_title if turkish else f"{tr_title} ({ENGLISH_ONLY})",
+                        page_url(turkish or name))
+            link.parent = groups[tr]
+            groups[tr].children.append(link)
+    made = {id(g) for g in groups.values()}
+    section.children = ([c for c in section.children if id(c) not in made]
+                        + [groups[tr] for tr in titles])
 
 
 def load_redirects() -> dict:
@@ -286,9 +500,9 @@ def on_config(config):
 def on_files(files: Files, config) -> Files:
     for uri, content in (
             ("index.md", EN_START.format(home=HOME, repo=REPOSITORY, site=config["site_url"],
-                                         items=_items(""))),
+                                         groups=start_groups("en"))),
             ("tr/index.md", TR_START.format(home=HOME, repo=REPOSITORY, site=config["site_url"],
-                                            items=_items("../", TRANSLATED)))):
+                                            groups=start_groups("tr")))):
         files.append(File.generated(config, uri, content=content))
     files.append(File.generated(config, "assets/icon.png",
                                 abs_src_path=os.path.join(ROOT, "packaging", "assets", "ser2netweb.png")))
@@ -301,6 +515,7 @@ def on_files(files: Files, config) -> Files:
 
 def on_nav(nav, config, files):
     _state["nav"] = [p.file.src_uri for p in nav.pages]
+    turkish_nav(nav)
     return nav
 
 
