@@ -355,4 +355,4 @@ upgrading again.
 
 ---
 
-**Next:** [Configuration & state files](configuration.md) · **Related:** [Updates](updates.md) · [LAN cluster](cluster.md)
+**Next:** [Upgrading](upgrading.md) · **Related:** [Updates](updates.md) · [LAN cluster](cluster.md) · [Configuration & state files](configuration.md)

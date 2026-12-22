@@ -52,7 +52,7 @@ gösterir: **Varsayılanla karşılaştır**, **Anlık görüntüler** ve **İş
   kartın başka bir anlık görüntüsüyle, **başka bir kartın** son ya da seçilen anlık
   görüntüsüyle (kartı, sonra *son anlık görüntüsü*nü ya da kendi görüntülerinden birini
   seç) veya eşlemenin **varsayılan ortamıyla** (varsa; *Varsayılanla karşılaştır*'ın son
-  görüntü için yaptığı gibi: birleştir kipinde yalnızca varsayılanın değişkenleri,
+  görüntü için yaptığı gibi: birleştir modunda yalnızca varsayılanın değişkenleri,
   korunan değişkenler hiçbir zaman) **karşılaştır**. Yöneticiler birini **profil olarak
   kaydeder** ya da siler.
 - **İşler** bu kartın işlerini (ya da *Göster: tüm kartlar* ile her kartın işlerini;
@@ -76,7 +76,7 @@ eşlemede hiçbir iş çalışmaz ve onun için önyükleyiciden hiçbir şey g�
 sürülen komut satırı). U-Boot ve diğer için şunları gösterir:
 
 - **Varsayılan ortam:** kartın türünde bir profil (ya da *yok*; okunamayan bir profil
-  sorunuyla listelenir, seçilemez), ona dönüşün kullandığı kip (birleştir ya da tam), yöntem
+  sorunuyla listelenir, seçilemez), ona dönüşün kullandığı mod (birleştir ya da tam), yöntem
   A için RAM adresi, profilin parametrelerinin bu karttaki değerleri (boş olan saklanmaz: bir
   iş parametrenin o andaki profilde yazan varsayılanını alır; varsayılanı olmayan bir
   parametreye bir değer gerekir) ve kartın bildirmesi gereken kimlik (beklenen `serial#` ve
@@ -113,7 +113,7 @@ yeniden uygulanmaz, böylece istemcileri ve karttaki bir iş sürer; bir ret ala
 form açık kalır. Bir eşlemenin **Kopyala**'sı onları (gizli alanlar dahil; sunucuda
 kalırlar) — sıfırlama webhook'unun URL'leri ve başlık satırı hariç: bir yönetici ona kendi
 prizini verene kadar kopyanın webhook sıfırlaması *yok*tur, böylece asıl kartın gücünü asla
-açıp kapatmaz — ve varsayılan ortamının profilini, kipini ve RAM adresini alır; öteki kartın
+açıp kapatmaz — ve varsayılan ortamının profilini, modunu ve RAM adresini alır; öteki kartın
 olan değerlerini ve kimliğini almaz. **Ayarlar → Eşlemeleri dışa / içe aktar** (3.9.0) da
 onları eşlemeyle birlikte taşır — gizli alanları asla — varsayılan ortamıyla ve adını verdiği
 profille birlikte; onları yalnızca bir yöneticinin içe aktarması alır ([Yapılandırma & durum
@@ -315,8 +315,8 @@ bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
    yığın).
 3. **Yedek:** `printenv -a` (adı "." ile başlayan değişkenler de — `.flags`, `.callbacks`;
    -a yoksa bir uyarıyla düz `printenv`), kartın kimliğiyle (serial#, ethaddr, board, sürüm)
-   bir **anlık görüntü** olarak saklanır; geri yüklemek, o anlık görüntünün tam kipte
-   uygulanmasıdır. Bu gizli değişkenler asla yazılmaz ya da silinmez (tam kip onları bırakır,
+   bir **anlık görüntü** olarak saklanır; geri yüklemek, o anlık görüntünün tam modda
+   uygulanmasıdır. Bu gizli değişkenler asla yazılmaz ya da silinmez (tam mod onları bırakır,
    fabrika sıfırlaması siler: yedekte vardırlar).
    U-Boot ortamını kaçışlı yazdırır (ters eğik çizgiyi `\\`, satır sonunu satırın sonunda
    bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
@@ -416,20 +416,20 @@ komutuna bir seçenek olurdu), bir `none` değerinin hiçbir sözcüğü de `-` 
 sıfırlama komutu parametresiz sabit bir komuttur; bir
 sıfırlama webhook'unun yönlendirmesi izlenmez.
 
-**Kipler:** **birleştir** (yalnızca listelenen değişkenler değişir), **tam** (diğerleri
+**Modlar:** **birleştir** (yalnızca listelenen değişkenler değişir), **tam** (diğerleri
 silinir; korunanlar ve U-Boot'un çalışırken ayarladıkları — `ver`, `stdout`, `filesize`,
 `baudrate` … — hariç), **fabrika** (`env default -a`, ardından üzerine profil). **Korunan
 değişkenler** — `ethaddr`, `eth*addr`, `serial#` ve profilin kendi listesindekiler — fabrika
-dahil her kipte önce okunur ve sonra geri yazılır; kartta zaten olan birine profilin verdiği
+dahil her modda önce okunur ve sonra geri yazılır; kartta zaten olan birine profilin verdiği
 değer yazılmaz (bir uyarı bunu söyler), bir yönetici işi **zorlamadıkça**; zorlama fabrika
 sıfırlamasını da `env default -f -a` yapar. Değişkeni olmayan bir kart onu alır (yeni bir
 kartın `{mac}` ile MAC adresi gibi).
 
 **Bir eşlemenin varsayılan ortamı:** bir yönetici bir eşlemeye önyükleyicisinin türünde bir
-profil, o kartın parametre değerlerini, ona hangi kiple dönüleceğini (birleştir ya da tam),
+profil, o kartın parametre değerlerini, ona hangi modla dönüleceğini (birleştir ya da tam),
 RAM adresini ve beklenen `serial#` ile `ethaddr`'ı atar (eşleme → **Diğer** → **Düzenle** →
 **Önyükleyici**). **Varsayılan ortama dön** onu uygular; operatörler bunu yöneticinin seçtiği
-kiple çalıştırabilir. *Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını
+modla çalıştırabilir. *Varsayılanla karşılaştır*, kartın son anlık görüntüsünün ondan farkını
 gösterir; eşleme tablosu da sonucu satırın durumu olarak gösterir.
 
 **Birkaç kart:** tek bir profil (ya da her kartın varsayılan ortamı) birçok eşlemede birden;
@@ -445,14 +445,14 @@ aynı serial#'ı bildiren iki kartın ikisi de durur (kopyalanmış ortamlar).
 |---|---|---|---|
 | Profilleri (gizli alanlar olmadan) ve anlık görüntüleri görmek | – | evet | evet |
 | Bir kartı okumak, karşılaştırmak | – | evet | evet |
-| Kayıtlı bir profili birleştir kipinde, tek değişkeni, varsayılan ortamı uygulamak | – | evet | evet |
-| Tam ya da fabrika kipi, zorlama, RAM adresi, kayıtlı profil olmayan bir ortam | – | – | evet |
+| Kayıtlı bir profili birleştir modunda, tek değişkeni, varsayılan ortamı uygulamak | – | evet | evet |
+| Tam ya da fabrika modu, zorlama, RAM adresi, kayıtlı profil olmayan bir ortam | – | – | evet |
 | Profiller, varsayılan ortamlar, anlık görüntü silmek | – | – | evet |
 | Bir eşlemenin önyükleyici ayarlarını okumak (gizli alanlar olmadan; REST API) | – | evet | evet |
 | Bir eşlemenin önyükleyici ayarları (tür, sıfırlama, otomatik açılış, oturum, gizli alanlar) | – | – | evet |
 
 **Önyükleyici: uygula** kapsamlı bir REST API token'ı (Ayarlar → API token'ları, bir
-yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her kipte bir yöneticinin yaptığı
+yönetici oluşturur) yalnızca bu çağrılara ulaşır ve orada her modda bir yöneticinin yaptığı
 gibi uygular — hazırlık (provisioning) betikleri için; profilleri, varsayılanları ya da bir
 eşlemenin önyükleyici ayarlarını düzenlemez. Bir operatörün `expect`'i yöneticinin varsayılan
 ortama verdiği kimliğe eklenir, onun yerine geçmez. Her iş, kim çalıştırırsa çalıştırsın ve

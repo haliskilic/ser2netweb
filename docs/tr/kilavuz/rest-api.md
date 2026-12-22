@@ -332,7 +332,7 @@ orada çalışmaz olurlar. İki kapsam daha (3.6.0): **Geçmiş: okuma** (Histor
 yalnızca trafik geçmişinin okuma çağrılarına (aşağıda) ve `GET /api/v1/info`'ya ulaşır;
 **Önyükleyici: uygula** (`bootenv-apply`) yalnızca [önyükleyici ortamı](bootloader.md)
 çağrılarına (`/api/v1/bootenv/...`, `/api/v1/mappings/<id>/bootenv...`) ulaşır ve orada her
-kipte bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
+modda bir yöneticinin yaptığı gibi uygular. 3.6.0 öncesi bir sürüm yalnızca bunlara sahip
 bir token'ı yok sayar (orada çalışmaz olur; aşağıya bakın).
 
 **Tek token'da birden çok kapsam** (3.6.0): **Kapsamlar (aşağıda işaretleyin)** rolü,
@@ -542,7 +542,7 @@ ve `result.bootenv`'i (yöntem, plan, yoklama, önceki ve sonraki anlık görün
 okumanın farklarıyla `verify`, `persistent`, uyarılar) verir; `.../transcript` ve
 `.../stop` konsol işlerindeki gibidir.
 ```bash
-# hazırlık: bootenv-apply kapsamlı bir token ile bir metni tam kipte uygula
+# hazırlık: bootenv-apply kapsamlı bir token ile bir metni tam modda uygula
 curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
   -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 # bir kartı varsayılan ortamına döndür (operatör token'ı)
