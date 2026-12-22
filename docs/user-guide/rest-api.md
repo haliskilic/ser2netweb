@@ -143,7 +143,9 @@ jobs, run as the token's user through the bus's transmit policy: `POST .../jobs
 `timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs` lists their
 parameters), `GET .../jobs/{job}`, `DELETE` cancels it, `.../result?format=json|csv`;
 databases: `PUT .../databases/{name}` (a DBC, ARXML, KCD or SYM file as the body, up to
-16 MB, admin token), `GET .../signals` (the decoded values), `.../signals/history`,
+16 MB, admin token; answered once the running bus has read it; a call that needs the databases
+right after an attach or the bus's start waits until they are read, up to 10 s), `GET
+.../signals` (the decoded values), `.../signals/history`,
 `.../signals/decode?id=123&data=0102`, `POST .../signals/send {"message": "Engine", "values":
 {"Speed": 50}}` (counters and checksums of `signals.e2e` filled in); the rest-bus simulation:
 `GET .../restbus`, `POST .../restbus/start {"nodes": ["GW"]}`, `.../stop`, `PUT

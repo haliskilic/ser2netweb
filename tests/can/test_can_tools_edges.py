@@ -19,6 +19,11 @@ run, "off" is switched off):
     for what needs it running) and of one that runs: a history time that is no number,
     nodes that are no list, values that are no list or miss a part, a send without its
     message (400 each);
+  * (#276) right after an upload, or an attach by a live change, the rest-bus start,
+    the simulation's nodes, the messages, a frame decoded, the signals, the database list,
+    a send by signal values and a capture with a signal trigger wait for the databases'
+    reading and answer as usual; past signals.LOAD_WAIT_S, with no database, or after a
+    reading that failed (the file listed with why): refused as before;
   * a tool form's field type from a job parameter's type hint (can_toolspec.py): an
     optional one (X | None) is an X field; a union of types, a dict or a list of other
     items is a JSON field.
@@ -27,16 +32,18 @@ Calls the web app in this process (no socket). Run: python3 tests/can/test_can_t
 """
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._can_db import DBC
-from tests._can_server import ADMIN_T, LAB, OFF, VIEW_T
-from tests.can.test_can_routes_edges import Lab, LabBackend, Refusing
+from tests._can_server import ADMIN_T, LAB, OFF, OP_T, VIEW_T
+from tests.can.test_can_routes_edges import Lab, LabBackend, Refusing, _answer
 
 from ser2netweb.can.config import DATABASES_MAX
 from ser2netweb.config import ConfigError
@@ -253,6 +260,138 @@ def test_signals_and_restbus(lab: Lab):
           "running one's requests out of shape 400  OK")
 
 
+def test_requests_wait_for_the_reading(lab: Lab):
+    # (#276) a bus's databases are read after the request that asked for it was answered
+    # (an upload, an attach): what needs them next waits for that reading (at most
+    # signals.LOAD_WAIT_S), then answers as usual; with no database, or a reading that
+    # failed, it is refused as before. The reading is held at a gate that opens once the
+    # requests wait for it - or, when they don't wait (the bug), once they have answered.
+    from ser2netweb.can import signals as sg
+    sig = lab.state.can.extras(LAB).signals
+    gate, answered = threading.Event(), threading.Event()
+    failing: set[str] = set()
+    real_load = sg.DatabaseStore.load
+
+    def held_load(store, name):
+        assert gate.wait(30), "the test's gate was never opened"
+        if name in failing:
+            raise sg.SignalsError("bad-database", f"{name}: unreadable for the test")
+        return real_load(store, name)
+
+    def opener(waiting: int) -> threading.Thread:
+        gate.clear()
+        answered.clear()
+
+        def run() -> None:   # (a condition polled, bounded)
+            end = time.monotonic() + 20
+            while len(getattr(sig, "_waiters", ())) < waiting and not answered.is_set() \
+                    and time.monotonic() < end:
+                time.sleep(0.005)
+            gate.set()
+        th = threading.Thread(target=run, daemon=True)
+        th.start()
+        return th
+
+    def done(th: threading.Thread) -> None:
+        answered.set()
+        th.join(30)
+        assert sig.wait_loaded(10) and getattr(sig, "_waiters", []) == [], "still reading"
+
+    def together(*reqs):
+        """Requests sent at once (method, path, body, token): [(status, answer)]."""
+        async def calls():
+            return await asyncio.gather(*(lab.app._call(
+                m, "/api/v1/can" + path, None, {"Authorization": f"Bearer {tok}"}, "127.0.0.1",
+                "127.0.0.1:8080", body) for m, path, body, tok in reqs))
+        return [(st, _answer(text)) for st, _h, text in lab.run(calls())]
+
+    def attach(names: list[str]) -> None:
+        st, ans = lab.api("PATCH", f"/buses/{LAB}", {"signals": {"databases": names}},
+                          token=ADMIN_T)
+        assert st == 200, ans
+
+    # no database at all: refused at once, as before
+    st, ans = lab.api("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]})
+    assert st == 409 and ans["reason"] == "no-database", ans
+    st, ans = lab.ui("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]})
+    assert st == 409 and ans["detail"] == "This CAN bus has no database attached.", ans
+    sg.DatabaseStore.load = held_load
+    try:
+        # the upload, then the rest-bus simulation started at once
+        th = opener(1)
+        st, ans = lab.api("PUT", f"/buses/{LAB}/databases/wait.dbc", raw=DBC.encode(),
+                          token=ADMIN_T, content_type="application/octet-stream")
+        start = lab.api("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]})
+        done(th)
+        assert start[0] == 200 and start[1]["running"] is True, start
+        assert st == 201 and [(d["name"], d["loaded"]) for d in ans["databases"]] == \
+            [("wait.dbc", True)], ans
+        assert lab.api("POST", f"/buses/{LAB}/restbus/stop")[0] == 200
+        # attached by a live change, then everything that needs it, at once
+        attach([])
+        assert sig.wait_loaded(10) and not len(sig.index)
+        th = opener(8)
+        attach(["wait.dbc"])
+        trigger = {"kind": "signal", "signal": {"message": "Fast", "signal": "Speed",
+                                                "op": ">", "value": 1}}
+        (start, nodes, msgs, decoded, values, dbs, sent, cap) = together(
+            ("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]}, OP_T),
+            ("GET", f"/buses/{LAB}/restbus", None, VIEW_T),
+            ("GET", f"/buses/{LAB}/signals/messages", None, VIEW_T),
+            ("GET", f"/buses/{LAB}/signals/decode?id=101&data=3C14000000000000", None, VIEW_T),
+            ("GET", f"/buses/{LAB}/signals", None, VIEW_T),
+            ("GET", f"/buses/{LAB}/databases", None, VIEW_T),
+            ("POST", f"/buses/{LAB}/signals/send", {"message": "Fast"}, OP_T),
+            ("POST", f"/buses/{LAB}/captures", {"label": "wait", "start": trigger}, OP_T))
+        done(th)
+        assert start[0] == 200 and start[1]["running"] is True, start
+        assert nodes[0] == 200 and {n["name"]: n["messages"] for n in nodes[1]["available"]} \
+            == {"SIM": 5, "DUT": 1, "GW": 0}, nodes
+        assert "Fast" in [m["name"] for m in msgs[1]["messages"]], msgs
+        assert decoded[0] == 200 and decoded[1]["message"] == "Medium", decoded
+        assert [(d["name"], d["loaded"]) for d in values[1]["databases"]] == \
+            [("wait.dbc", True)] and values[1]["decoding"] is True, values
+        assert [(d["name"], d["loaded"]) for d in dbs[1]["databases"]] == [("wait.dbc", True)], dbs
+        assert sent[0] == 200 and sent[1]["result"] in ("sent", "queued"), sent
+        assert cap[0] == 201 and cap[1]["result"]["phase"] == "armed", cap
+        st, ans = lab.api("POST", f"/buses/{LAB}/captures/{cap[1]['id']}/stop")
+        assert st == 200, ans
+        assert lab.api("POST", f"/buses/{LAB}/restbus/stop")[0] == 200
+        # a reading longer than the wait: answered as before once LOAD_WAIT_S is over
+        attach([])
+        assert sig.wait_loaded(10)
+        gate.clear()
+        bound, sg.LOAD_WAIT_S = sg.LOAD_WAIT_S, 0.2
+        try:
+            attach(["wait.dbc"])
+            st, ans = lab.api("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]})
+            assert st == 409 and ans["reason"] == "no-database" and sig.reading, ans
+        finally:
+            sg.LOAD_WAIT_S = bound
+            gate.set()
+        assert sig.wait_loaded(10) and sig._waiters == [], sig._waiters
+        # a reading that fails: refused as before, the file listed with why
+        attach([])
+        assert sig.wait_loaded(10)
+        failing.add("wait.dbc")
+        th = opener(2)
+        attach(["wait.dbc"])
+        start, dbs = together(("POST", f"/buses/{LAB}/restbus/start", {"nodes": ["SIM"]}, OP_T),
+                              ("GET", f"/buses/{LAB}/databases", None, VIEW_T))
+        done(th)
+        assert start[0] == 409 and start[1]["reason"] == "no-database", start
+        assert [(d["name"], d["loaded"], d["error"]) for d in dbs[1]["databases"]] == \
+            [("wait.dbc", False, "wait.dbc: unreadable for the test")], dbs
+    finally:
+        sg.DatabaseStore.load = real_load
+        gate.set()
+    attach([])
+    assert lab.api("DELETE", f"/buses/{LAB}/databases/wait.dbc", token=ADMIN_T)[0] == 200
+    print("(#276) the signals, the simulation, the database list and a signal trigger wait for "
+          "the databases' reading after an upload or an attach, bounded; no database, or a "
+          "reading that failed: refused as before  OK")
+
+
 def main():
     t0 = time.monotonic()
     test_result_csv()
@@ -262,6 +401,7 @@ def main():
         test_jobs_and_logs(lab)
         test_databases_of_a_stopped_bus(lab)
         test_signals_and_restbus(lab)
+        test_requests_wait_for_the_reading(lab)
     print(f"ALL OK ({time.monotonic() - t0:.1f} s)")
 
 

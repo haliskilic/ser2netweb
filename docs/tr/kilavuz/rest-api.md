@@ -148,7 +148,9 @@ adına, hattın gönderme kurallarından geçerek çalışan işler: `POST .../j
 `timing-matrix`, `latency`, `expect`, `responder`, `bitrate-scan`; `GET .../jobs`
 parametrelerini listeler), `GET .../jobs/{job}`, `DELETE` iptal eder,
 `.../result?format=json|csv`; veritabanları: `PUT .../databases/{ad}` (gövde olarak bir DBC,
-ARXML, KCD ya da SYM dosyası, en çok 16 MB, admin token'ı), `GET .../signals` (çözülen
+ARXML, KCD ya da SYM dosyası, en çok 16 MB, admin token'ı; çalışan hat dosyayı okuyunca yanıt
+verir; bağlandıktan ya da hat başladıktan hemen sonra veritabanlarını isteyen bir çağrı,
+onlar okunana kadar en çok 10 saniye bekler), `GET .../signals` (çözülen
 değerler), `.../signals/history`, `.../signals/decode?id=123&data=0102`, `POST
 .../signals/send {"message": "Engine", "values": {"Speed": 50}}` (`signals.e2e`'deki
 sayaçlar ve sağlama toplamları doldurulur); rest-bus simülasyonu: `GET .../restbus`, `POST

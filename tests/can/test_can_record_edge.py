@@ -666,6 +666,9 @@ def _signals():
     class Signals:
         index = Index()
 
+        def wait_loaded(self, timeout=30.0):   # (BusSignals': nothing is being read)
+            return True
+
         def message(self, name):
             if name != "Engine":
                 from ser2netweb.can.signals import SignalsError

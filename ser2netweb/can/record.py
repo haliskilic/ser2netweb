@@ -1742,8 +1742,13 @@ class RecordManager:
         return self.can.loggers.get(bus_id)
 
     def _signal_hook(self, bus_id: str, cond: dict) -> Callable[[Frame], Optional[str]]:
+        """A signal trigger's test (a capture's, a timeline rule's: a worker thread), once
+        a reading of the bus's databases under way has ended (as the signals' calls)."""
+        from .signals import LOAD_WAIT_S
         extras = self.can.extras(bus_id)
         signals = getattr(extras, "signals", None)
+        if signals is not None:
+            signals.wait_loaded(LOAD_WAIT_S)
         if signals is None or not len(signals.index):
             raise ValueError("no CAN database is attached to this bus")
         return signal_test(signals, cond)
