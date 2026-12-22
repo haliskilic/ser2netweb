@@ -1,4 +1,4 @@
-{% from "_macros.html" import state_label, update_state_label %}
+{% from "_macros.html" import state_label, update_state_label, row_menu %}
 {% if peers_hidden %}
 <div class="banner warn">{{ _('Open access: only this node is shown. <a href="%(url)s">Sign in</a> to see and manage the other cluster nodes.', url=base ~ '/login') }}</div>
 {% endif %}
@@ -64,8 +64,9 @@
 </table>
 </div>
 {% endif %}
+{% set more = _("More") %}
 <div class="table-scroll">
-<table class="grid list cluster stackable">
+<table class="grid list cluster stackable action-rows">
   <thead>
     <tr>
       <th>{{ _("Mapping") }}</th><th>{{ _("Serial") }}</th><th>{{ _("Network") }}</th>
@@ -126,34 +127,48 @@
       <td data-label="{{ _('Clients') }}">{{ m.client_count }}</td>
       <td class="mono nowrap" data-label="{{ _('In / Out') }}"><span id="{{ rid }}-bytes">{{ m.bytes_in|default('')|bytesize }} / {{ m.bytes_out|default('')|bytesize }}</span></td>
       <td class="col-actions">
-        {% if can_edit and not n.self and 'control' in n.caps %}
-        <div class="row-actions"><div class="btn-group">
-          {# the peer by host + port only: the server looks up its address and scheme #}
-          {% set peer = {"host": n.ip, "port": n.port, "mid": m.id} %}
-          {% if m.enabled %}
-            {#- asked only while clients are connected, as on the node itself #}
-            {#- (not `n`: that is the node, whose caps the Edit button below reads) #}
-            {% set clients = m.client_count if m.client_count is number else 0 %}
-            <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="stop")|tojson }}'{% if clients %} hx-confirm="{{ ngettext('Stop “%(name)s”? %(num)s connected client will be disconnected, and it stays stopped until it is started again.', 'Stop “%(name)s”? %(num)s connected clients will be disconnected, and it stays stopped until it is started again.', clients, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ _("Stop") }}</button>
-            <button class="btn sm" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="restart")|tojson }}'{% if clients %} hx-confirm="{{ ngettext('Restart “%(name)s”? %(num)s connected client will be disconnected.', 'Restart “%(name)s”? %(num)s connected clients will be disconnected.', clients, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ _("Restart") }}</button>
-          {% else %}
-            <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="start")|tojson }}' hx-swap="none" hx-disabled-elt="this">{{ _("Start") }}</button>
-          {% endif %}
-          {% if 'edit' in n.caps %}<button class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/cluster/peer-form?{{ peer|urlencode }}" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Edit") }}</button>{% endif %}
-        </div>
-        {% if lc and 'live-settings' in n.caps %}
-        <div class="btn-group live-actions">
-          <button class="btn sm" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="save-default")|tojson }}' hx-swap="none" hx-disabled-elt="this"
-                  hx-confirm="{{ _('Save the live settings of “%(name)s” as its default on %(node)s? That node then runs them after a restart too.', name=m.name, node=n.addr) }}">{{ _("Save as default") }}</button>
-          <button class="btn sm" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="revert")|tojson }}' hx-swap="none" hx-disabled-elt="this"
-                  hx-confirm="{{ _('Delete “%(name)s” on %(node)s? It exists live only: it has no default to go back to.', name=m.name, node=n.addr) if lc == 'added' else _('Put “%(name)s” on %(node)s back to its default? Its live settings are discarded.', name=m.name, node=n.addr) }}">{{ _("Back to default") }}</button>
-        </div>
-        {% endif %}
-        </div>
-        {% endif %}
+        {#- (3.11.0) as a dashboard row: its state action (Stop / Start) and History; the rest
+            under More: Restart, Edit (a peer that has remote edit) and its live change's Save
+            as default / Back to default (a peer with live settings). A viewer, or a peer that
+            can't be managed from another node: History only. #}
+        {% set ctl = can_edit and not n.self and 'control' in n.caps %}
         {#- (3.6.0) its traffic history, read through this node: a signed-in user of any
             role (a node before 3.6.0: its page says what it needs) #}
-        {% if not n.self and n.online and n.id and not peers_hidden %}<a class="btn sm" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" href="{{ base }}/history/nodes/{{ n.id|urlencode }}/m-{{ m.id|urlencode }}">{{ _("History") }}</a>{% endif %}
+        {% set hist = not n.self and n.online and n.id and not peers_hidden %}
+        {% if ctl or hist %}
+        <div class="row-actions">
+          {% if ctl %}
+          {# the peer by host + port only: the server looks up its address and scheme #}
+          {% set peer = {"host": n.ip, "port": n.port, "mid": m.id} %}
+          {#- asked only while clients are connected, as on the node itself #}
+          {#- (not `n`: that is the node, whose caps the Edit item below reads) #}
+          {% set clients = m.client_count if m.client_count is number else 0 %}
+          {% set edit = 'edit' in n.caps %}
+          {% set live_acts = lc and 'live-settings' in n.caps %}
+          {% if m.enabled %}
+          <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="stop")|tojson }}'{% if clients %} hx-confirm="{{ ngettext('Stop “%(name)s”? %(num)s connected client will be disconnected, and it stays stopped until it is started again.', 'Stop “%(name)s”? %(num)s connected clients will be disconnected, and it stays stopped until it is started again.', clients, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ _("Stop") }}</button>
+          {% else %}
+          <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="start")|tojson }}' hx-swap="none" hx-disabled-elt="this">{{ _("Start") }}</button>
+          {% endif %}
+          {% endif %}
+          {% if hist %}<a class="btn sm quiet" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" href="{{ base }}/history/nodes/{{ n.id|urlencode }}/m-{{ m.id|urlencode }}">{{ _("History") }}</a>{% endif %}
+          {% if ctl and (m.enabled or edit or live_acts) %}
+          {% call row_menu(rid, more) %}
+            {% if m.enabled %}
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/cluster/control-peer" hx-vals='{{ dict(peer, action="restart")|tojson }}'{% if clients %} hx-confirm="{{ ngettext('Restart “%(name)s”? %(num)s connected client will be disconnected.', 'Restart “%(name)s”? %(num)s connected clients will be disconnected.', clients, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ _("Restart") }}</button>
+            {% endif %}
+            {% if edit %}<button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/cluster/peer-form?{{ peer|urlencode }}" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Edit") }}</button>{% endif %}
+            {% if live_acts %}
+            {% if m.enabled or edit %}<div role="separator" class="menu-sep"></div>{% endif %}
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="save-default")|tojson }}' hx-swap="none" hx-disabled-elt="this"
+                    hx-confirm="{{ _('Save the live settings of “%(name)s” as its default on %(node)s? That node then runs them after a restart too.', name=m.name, node=n.addr) }}">{{ _("Save as default") }}</button>
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/cluster/live-peer" hx-vals='{{ dict(peer, action="revert")|tojson }}' hx-swap="none" hx-disabled-elt="this"
+                    hx-confirm="{{ _('Delete “%(name)s” on %(node)s? It exists live only: it has no default to go back to.', name=m.name, node=n.addr) if lc == 'added' else _('Put “%(name)s” on %(node)s back to its default? Its live settings are discarded.', name=m.name, node=n.addr) }}">{{ _("Back to default") }}</button>
+            {% endif %}
+          {% endcall %}
+          {% endif %}
+        </div>
+        {% endif %}
       </td>
     </tr>
     {% endfor %}

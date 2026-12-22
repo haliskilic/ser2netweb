@@ -37,6 +37,12 @@ dropped silently. A time range or one session of it can be **replayed to the bus
 operator, through the same replay, transmit policy and locks as a recording
 (*Replay from the history…* on the Replay tab): [`docs/CAN.md`](../CAN.md#traffic-history).
 
+**The list** (**CAN** in the top bar) shows each bus as a row like a mapping's on the
+dashboard (3.11.0): **Start** or **Stop** (operators) and **Open** on the row, and **More**,
+a menu with **Restart** (operators), **Edit**, **Save as default** and **Back to default** (a
+bus with a live change) and, apart, **Delete** (admins). A viewer has **Open** only. From the
+keyboard, Enter, Space or ↓ opens the menu, ↑ ↓ Home End move in it and Escape closes it.
+
 From developer PCs, in **shared mode** (many people at once, with roles, locks and the audit
 log): the browser; the client **`ser2netweb-can`**, a command (a candump-like `dump`, a
 cansend-like `send`, `pcap` for `| wireshark -k -i -`, the bit rate, locks), a python-can

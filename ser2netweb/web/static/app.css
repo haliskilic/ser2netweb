@@ -818,13 +818,18 @@ a.sum:hover { text-decoration: none; }
 .sum-can.has .sum-glyph { color: var(--warn); }
 .sum:not(.has) .sum-n { color: var(--muted); }
 
-/* a row: the name first, machine text as chips, the buttons on one line */
+/* a row: the name first, machine text as chips, the buttons on one line (table.action-rows:
+   the dashboard's mappings, the CAN buses' list, the LAN cluster's peers) */
 .row-name { font-weight: 600; }
-table.mappings .row-actions .btn.quiet { padding: 0 8px; }
+table.action-rows .row-actions .btn.quiet { padding: 0 8px; }
 @media (min-width: 1100px) {
   table.mappings .peer { overflow-wrap: normal; }   /* (an address breaks at its spaces only) */
-  table.mappings .col-actions { width: 1%; }
-  table.mappings .row-actions { flex-wrap: nowrap; align-items: center; }
+  table.action-rows .col-actions { width: 1%; }
+  table.action-rows .row-actions { flex-wrap: nowrap; align-items: center; }
+  /* (a row deleted live: its Save as default and Back to default side by side, whole: the
+     column is only as wide as the widest row's buttons) */
+  table.action-rows .row-actions .btn-group { flex-wrap: nowrap; }
+  table.action-rows .row-actions .live-actions .btn { white-space: nowrap; }
 }
 /* More ▾: a button and its list (app.js places the list under the button, in the window,
    so a table that scrolls doesn't cut it) */
@@ -841,7 +846,8 @@ table.mappings .row-actions .btn.quiet { padding: 0 8px; }
   border-radius: var(--r-tag); background: none; color: var(--text); font-family: inherit;
   font-size: var(--fs-ui); cursor: pointer; white-space: nowrap;
 }
-.menu-item:hover { background: var(--panel2); }
+a.menu-item { display: flex; align-items: center; }   /* (an item that goes to a page) */
+.menu-item:hover { background: var(--panel2); text-decoration: none; }
 .menu-item:focus-visible { background: var(--panel2); outline-offset: -2px; }
 .menu-item.danger { color: var(--err); }
 .menu-item.danger:hover { background: var(--danger-tint); }

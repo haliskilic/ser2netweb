@@ -138,7 +138,7 @@ both and says how to add a missing one to your install.
 
 ## Setting up a bus
 
-**CAN → + Add CAN bus** (admins). The form:
+**CAN → Add CAN bus** (admins). The form:
 
 ![A CAN bus's form: the adapter and the bit timing, with the modes for driver tests and TDC](screenshots/can-07-bus-form.png)
 
@@ -352,9 +352,11 @@ container. More in [DOCKER.md](DOCKER.md#can-buses).
 ## The pages
 
 **CAN** in the top bar: the buses with their state, adapter, bit rate and mode, frames per
-second and load, error state with the counters, and clients; Start / Stop / Restart
-(operators), Edit / Delete (admins); a bus with a live change has its badge, with *Save as
-default* and *Back to default* for admins, and a banner counts the buses' live changes. A
+second and load, error state with the counters, and clients; Start / Stop (operators) and
+Open on the row, and a **More** menu with Restart (operators), Edit and Delete (admins;
+3.11.0, as a mapping's row on the dashboard); a bus with a live change has its badge, with
+*Save as default* and *Back to default* in the menu for admins, and a banner counts the
+buses' live changes. A
 bus's page links its **Change history**: the configuration's versions that changed it, the
 differences, and *Restore as it was* (admins; a live change, without its MQTT passwords:
 [guide](user-guide/change-history.md)). `/can/bittiming` is the bit-timing calculator,

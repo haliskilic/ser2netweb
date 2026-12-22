@@ -1,4 +1,4 @@
-{% from "_macros.html" import state_label %}
+{% from "_macros.html" import state_label, row_menu %}
 {#- the fixed texts of the rows, translated once instead of once per row (half the time
     this table takes to render) #}
 {%- set t = {
@@ -96,7 +96,7 @@
   {% if can.total %}<a id="sum-can" class="sum sum-can{% if can.alerts %} has{% elif can.running %} on{% endif %}" href="{{ base }}/can"><span class="sum-glyph" aria-hidden="true">{{ '▲' if can.alerts else '●' if can.running else '○' }}</span>{{ _('<span class="sum-n">%(running)s/%(total)s</span> <span class="sum-k">CAN buses running</span>', running=can.running, total=can.total) }}{% if can.alerts %} <span class="sum-note">{{ ngettext("%(num)s alert", "%(num)s alerts", can.alerts) }}</span>{% endif %}</a>{% endif %}
 </div>
 <div class="table-scroll">
-<table class="grid list stackable th-wrap mappings">
+<table class="grid list stackable th-wrap mappings action-rows">
   <thead>
     <tr>
       <th>{{ _("Name") }}</th><th>{{ t.serial }}</th><th>{{ t.network }}</th>
@@ -221,9 +221,7 @@
               log, and the trace files for operators (_history_panel.html) #}
           <button class="btn sm quiet" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/history" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.history }}</button>
           {% if can_edit %}
-          <div class="menu" data-menu>
-            <button type="button" class="btn sm quiet menu-toggle" id="{{ rid }}-more" aria-haspopup="menu" aria-expanded="false" aria-controls="{{ rid }}-menu" aria-describedby="{{ rid }}-name" data-menu-toggle>{{ t.more }}<span class="caret" aria-hidden="true">▾</span></button>
-            <div class="menu-list" id="{{ rid }}-menu" role="menu" aria-labelledby="{{ rid }}-more" hidden>
+          {% call row_menu(rid, t.more) %}
               {% if m.enabled %}
               <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/restart"{% if n %} hx-confirm="{{ ngettext('Restart “%(name)s”? %(num)s connected client will be disconnected.', 'Restart “%(name)s”? %(num)s connected clients will be disconnected.', n, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ t.restart }}</button>
               {% endif %}
@@ -243,8 +241,7 @@
               <div role="separator" class="menu-sep"></div>
               <button type="button" role="menuitem" tabindex="-1" class="menu-item danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" hx-delete="{{ base }}/api/mappings/{{ m.id }}"
                       hx-confirm="{{ _('Delete mapping “%(name)s”? It exists live only: its log and trace files are deleted too (backups don’t keep them).', name=m.name) if live.changes.get(m.id) == 'added' else _('Delete mapping “%(name)s”? It is deleted live: its log and trace files go once the deletion is saved as default (backups don’t keep them).', name=m.name) }}" hx-swap="none" hx-disabled-elt="this">{{ t.delete }}</button>
-            </div>
-          </div>
+          {% endcall %}
           {% endif %}
         </div>
       </td>

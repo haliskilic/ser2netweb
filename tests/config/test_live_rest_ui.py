@@ -450,6 +450,8 @@ def test_can_pages() -> None:
                               "lost when ser2netweb restarts.") in page, page[:1500]
         assert {f"cb-{BUS}-live", f"cb-{BUS}-save-default", f"cb-{BUS}-revert",
                 "live-save-all", "live-revert-all"} <= ids(page), ids(page)
+        assert re.search(rf'role="menuitem" [^>]*id="cb-{BUS}-revert"', page), \
+            "(3.11.0) in the row's More menu"
         from tests.web.test_ui_markup import check_table_contract
         check_table_contract(page[page.index('<div class="table-scroll">'):], "CAN buses")
         for who in (op, view):
@@ -579,12 +581,15 @@ def test_fleet_view() -> None:
         assert st == 200, panel
         text = html.unescape(panel)
         peer_at = panel.index('<span class="peer mono">10.0.0.9:8080</span>')
-        own = panel[panel.index('<table class="grid list cluster stackable">'):peer_at]
+        own = panel[panel.index('<table class="grid list cluster stackable'):peer_at]
         assert ">Live change</span>" in own and "2 live changes" in own, \
             "this node's own rows: the badge (no buttons: they are on the dashboard)"
         rid = "c-10_0_0_9_8080-r1"
         assert {f"{rid}-live", f"{rid}-save-default", f"{rid}-revert",
                 "c-10_0_0_9_8080-r2-save-default", "c-10_0_0_9_8080-r2-revert"} <= ids(panel)
+        # (3.11.0) in the row's More menu; a mapping deleted live has them on its row
+        assert re.search(rf'role="menuitem" [^>]*id="{rid}-save-default"', panel) and \
+            re.search(r'<button class="btn sm danger" id="c-10_0_0_9_8080-r2-save-default"', panel)
         assert "remote-&lt;b&gt;" in panel and "remote-<b>" not in panel, "escaped"
         assert "Put “remote-a” on 10.0.0.9:8080 back to its default?" in text
         from tests.web.test_ui_markup import check_table_contract

@@ -1,4 +1,4 @@
-{% from "_macros.html" import can_state_label, link_state_label, bitrate %}
+{% from "_macros.html" import can_state_label, link_state_label, bitrate, row_menu %}
 {#- The CAN buses table of /can, polled every 2 s. The buttons act through static/can.js
     (the JSON calls of routes/can.py), which asks for this table again when they did. #}
 {%- set t = {
@@ -11,7 +11,7 @@
   'live_changed': _('Live change'), 'live_added': _('Added live'), 'live_removed': _('Deleted live'),
   'live_changed_title': _('its live settings differ from the default (config.json): a restart of ser2netweb goes back to the default unless they are saved as default'),
   'live_added_title': _('it exists live only: a restart of ser2netweb deletes it unless it is saved as default'),
-  'save_default': _('Save as default'), 'revert': _('Back to default'),
+  'save_default': _('Save as default'), 'revert': _('Back to default'), 'more': _('More'),
 } %}
 {#- the live changes of the buses (ser2netweb/live.py; routes/can_pages.py can_table):
     `live.changes` {id: changed | added}, `live.removed` [{id, name}] (deleted live);
@@ -32,7 +32,7 @@
 </div>
 {% endif %}
 <div class="table-scroll">
-<table class="grid list stackable can-list">
+<table class="grid list stackable action-rows can-list">
   <thead>
     <tr>
       <th>{{ _("Name") }}</th><th>{{ t.state }}</th><th>{{ t.adapter }}</th><th>{{ t.bitrate }}</th>
@@ -77,29 +77,39 @@
       </td>
       <td data-label="{{ t.clients }}">{{ n }}</td>
       <td class="col-actions">
+        {#- (3.11.0) as a dashboard row: its state action (Stop / Start, operators) and Open;
+            the rest under More: Restart (operators), Edit, its live change's Save as default
+            / Back to default and, apart, Delete in the danger role (admins). A viewer: Open
+            only. can.js acts on [data-can-action] (asking first where it asks), app.js opens
+            the menu. #}
         <div class="row-actions">
           {% if can_operate %}
-          <div class="btn-group">
-            {% if b.enabled %}
-            <button class="btn sm" type="button" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" data-can-action="stop" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.stop }}</button>
-            <button class="btn sm" type="button" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" data-can-action="restart" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.restart }}</button>
-            {% else %}
-            <button class="btn sm" type="button" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" data-can-action="start" data-bid="{{ b.id }}" data-name="{{ b.label() }}">{{ t.start }}</button>
-            {% endif %}
-          </div>
+          {% if b.enabled %}
+          <button class="btn sm" type="button" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" data-can-action="stop" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.stop }}</button>
+          {% else %}
+          <button class="btn sm" type="button" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" data-can-action="start" data-bid="{{ b.id }}" data-name="{{ b.label() }}">{{ t.start }}</button>
           {% endif %}
-          <div class="btn-group">
-            <a class="btn sm" id="{{ rid }}-open" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}">{{ t.open }}</a>
-            {% if is_admin %}
-            <a class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}/edit">{{ t.edit }}</a>
-            <button class="btn sm danger" type="button" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}"{% if live.changes.get(b.id) == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.', name=b.label()) }}"{% endif %}>{{ t.delete }}</button>
+          {% endif %}
+          <a class="btn sm quiet" id="{{ rid }}-open" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}">{{ t.open }}</a>
+          {% if is_admin or (can_operate and b.enabled) %}
+          {% call row_menu(rid, t.more) %}
+            {% if can_operate and b.enabled %}
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" data-can-action="restart" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}">{{ t.restart }}</button>
             {% endif %}
-          </div>
-          {% if is_admin and lc %}
-          <div class="btn-group live-actions">
-            <button class="btn sm" type="button" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="save-default" data-bid="{{ b.id }}" data-name="{{ b.label() }}">{{ t.save_default }}</button>
-            <button class="btn sm" type="button" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="revert" data-bid="{{ b.id }}" data-name="{{ b.label() }}"{% if lc == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: it has no default to go back to.', name=b.label()) }}"{% endif %}>{{ t.revert }}</button>
-          </div>
+            {% if is_admin %}
+            {#- (a page of its own: a link) #}
+            <a role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" href="{{ base }}/can/{{ b.id }}/edit">{{ t.edit }}</a>
+            {% if lc %}
+            {#- its live change: kept as default, or the default back (a bus added live is
+                deleted then) #}
+            <div role="separator" class="menu-sep"></div>
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="save-default" data-bid="{{ b.id }}" data-name="{{ b.label() }}">{{ t.save_default }}</button>
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" data-can-action="revert" data-bid="{{ b.id }}" data-name="{{ b.label() }}"{% if lc == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: it has no default to go back to.', name=b.label()) }}"{% endif %}>{{ t.revert }}</button>
+            {% endif %}
+            <div role="separator" class="menu-sep"></div>
+            <button type="button" role="menuitem" tabindex="-1" class="menu-item danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" data-can-action="delete" data-bid="{{ b.id }}" data-name="{{ b.label() }}" data-clients="{{ n }}"{% if lc == 'added' %} data-question="{{ _('Delete CAN bus “%(name)s”? It exists live only: its periodic frames and the files kept for it are deleted too.', name=b.label()) }}"{% endif %}>{{ t.delete }}</button>
+            {% endif %}
+          {% endcall %}
           {% endif %}
         </div>
       </td>

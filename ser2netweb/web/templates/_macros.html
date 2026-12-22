@@ -8,6 +8,22 @@
   {%- else -%}{{ s }}{%- endif -%}
 {%- endmacro %}
 
+{#- a row's "More ▾" menu (3.10.0; app.js section 9 opens it): its button {rid}-more and its
+    list {rid}-menu, described by the row's name {rid}-name. The items are the caller's, in
+    {% call row_menu(rid, more) %}…{% endcall %}: <button type="button" role="menuitem"
+    tabindex="-1" class="menu-item"> (an <a href> the same way where an item goes to a page),
+    <div role="separator" class="menu-sep"> between groups, Delete last in the danger role.
+    `more` is the button's text, "More" translated once per table. The dashboard's mappings,
+    the CAN buses' list and the LAN cluster's peers (3.11.0). #}
+{% macro row_menu(rid, more) -%}
+<div class="menu" data-menu>
+  <button type="button" class="btn sm quiet menu-toggle" id="{{ rid }}-more" aria-haspopup="menu" aria-expanded="false" aria-controls="{{ rid }}-menu" aria-describedby="{{ rid }}-name" data-menu-toggle>{{ more }}<span class="caret" aria-hidden="true">▾</span></button>
+  <div class="menu-list" id="{{ rid }}-menu" role="menu" aria-labelledby="{{ rid }}-more" hidden>
+    {{- caller() }}
+  </div>
+</div>
+{%- endmacro %}
+
 {% macro lang_switch(request, lang, here=none) -%}
 {#- back to this page: its path (without the base path) and query (the sign-in page's
     ?next=, the audit log's filters) - or `here`, the address that a page sent as the

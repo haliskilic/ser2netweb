@@ -22,7 +22,18 @@ tests/test_ui_layout.py):
     time follow the pointer and the keyboard (← → Home End, Escape hides it), and the plot
     is drawn again in the other theme's colours;
   * an action whose answer comes after the table was replaced (its 2-second refresh: the
-    row and the button that asked are gone) still says what it did.
+    row and the button that asked are gone) still says what it did;
+  * (3.11.0) a CAN bus's row on /can and a peer's row in the dashboard's LAN cluster panel
+    (a second node, a manual peer): their More menus by the keyboard as a mapping row's
+    (Enter on the first item, ↓ ↑ Home End round, Escape gives the focus back to More);
+    while one is open its table's own refresh (2 s, 5 s) is held back, and once it is
+    closed the table is refreshed; a CAN bus's Restart chosen from it acts (can.js) and the
+    refreshed table gives the focus to the row's More; its Edit, a link, goes to the bus's
+    form with Space too; a peer's Edit opens the peer's form, whose Cancel gives the focus
+    back to the row's More;
+  * (3.11.0) the rows of what was deleted live (a mapping, a CAN bus, a peer's mapping) keep
+    their two buttons on one line from 1100 px, in English and Turkish, the page not
+    scrolling sideways (test_ui_layout.py's ROW_LINES_JS and CHECK_JS).
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`. Skipped
 when Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1 (the CI 'ui' job).
@@ -38,15 +49,19 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._can_db import DBC
-from tests._server import Server, free_port
+from tests._server import Server, free_port, free_udp_port
+from tests.web.test_ui_layout import CHECK_JS, ROW_LINES_JS
 
 from ser2netweb import envvars
-from ser2netweb.web.auth import hash_password
+from ser2netweb.web.auth import hash_password, hash_token
 
 REQUIRED = envvars.get("SER2NETWEB_UI_TESTS") == "1"
 PASSWORD = "controls-pass-1"
 ALPHA, BETA, GAMMA = "uictlalpha01", "uictlbeta001", "uictlgamma01"
 BUS, PEER = "uictlcanbus1", "uictlcanbus2"
+REMOTE = "uictlremote1"   # the mapping of the second node (a LAN cluster peer)
+KEY = "ui-controls-cluster-key"
+TOKEN = "ui-controls-peer-admin-token-0123456789"   # the peer's REST API, as an admin
 
 
 def skip(why):
@@ -56,10 +71,11 @@ def skip(why):
           "(pip install playwright && python -m playwright install chromium)")
 
 
-def config(beta_port: str) -> dict:
+def config(beta_port: str, peer_port: int) -> dict:
     """alpha: enabled, its device missing (a problem), with two settings of "Clients and
     access" changed; beta: on a socat PTY when there is socat (running, a client, a 10 s
-    no-data alarm), else disabled; gamma: disabled; two CAN buses on the simulated adapter."""
+    no-data alarm), else disabled; gamma: disabled; two CAN buses on the simulated adapter;
+    the LAN cluster with the node on 127.0.0.1:`peer_port` as a manual peer."""
     def net(**more):
         return dict({"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
                      "port": free_port()}, **more)
@@ -81,12 +97,38 @@ def config(beta_port: str) -> dict:
                                                           "channel": "ui-controls"},
                        "bus": {"bitrate": 125000, "listen_only": False},
                        "tx": {"enabled": True}} for bid, name in ((BUS, "bench"), (PEER, "peer"))],
+        "cluster": {"enabled": True, "key": KEY, "discovery_port": free_udp_port(),
+                    "peers": [f"127.0.0.1:{peer_port}"]},
     }
+
+
+def peer_config() -> dict:
+    """The second node: a LAN cluster peer with one enabled mapping (its device missing)."""
+    return {"users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
+                       "role": "admin", "pwd_version": 1}],
+            "api_tokens": [{"id": "00000000000000e3", "name": "admin", "sha256": hash_token(TOKEN),
+                            "role": "admin", "created": time.time(), "expires": 0}],
+            "cluster": {"enabled": True, "key": KEY, "discovery_port": free_udp_port(),
+                        "advertise_ip": "127.0.0.1"},
+            "mappings": [{"id": REMOTE, "name": "remote", "enabled": True,
+                          "serial": {"port": "/dev/ser2net-ui-controls-remote"},
+                          "network": {"mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1",
+                                      "port": free_port()}}]}
 
 
 def until(page, js, ms=15000, arg=None):
     try:
         page.wait_for_function(js, arg=arg, timeout=ms)
+        return True
+    except Exception:
+        return False
+
+
+def present(page, sel, ms=10000):
+    """`sel` is on the page (waited for up to `ms`): False instead of Playwright's 30 s
+    timeout and traceback, so that a check says what is missing and the next ones run."""
+    try:
+        page.wait_for_selector(sel, state="attached", timeout=ms)
         return True
     except Exception:
         return False
@@ -350,6 +392,188 @@ def check_late_answer(page, base, bad):
     page.unroute("**/api/mappings/*/duplicate")
 
 
+def menu_keys(page, bad, where, rid, items):
+    """A row's More menu by the keyboard: Enter opens it on its first item, ↓ ↑ Home End move
+    round its items (ids {rid}-{item}), Escape closes it and gives the focus back to More."""
+    toggle, menu = f"#{rid}-more", f"#{rid}-menu"
+    page.focus(toggle)
+    page.keyboard.press("Enter")
+    if not page.is_visible(menu) or active(page) != f"{rid}-{items[0]}" \
+            or page.get_attribute(toggle, "aria-expanded") != "true":
+        bad.append(f"{where} menu: Enter does not open it on its first item ({active(page)})")
+    steps = [("ArrowDown", items[1 % len(items)]), ("End", items[-1]), ("ArrowDown", items[0]),
+             ("ArrowUp", items[-1]), ("Home", items[0])]
+    for key, want in steps:
+        page.keyboard.press(key)
+        if active(page) != f"{rid}-{want}":
+            bad.append(f"{where} menu: {key} goes to {active(page)}, not {want}")
+    page.keyboard.press("Escape")
+    if page.is_visible(menu) or active(page) != f"{rid}-more" \
+            or page.get_attribute(toggle, "aria-expanded") != "false":
+        bad.append(f"{where} menu: Escape does not close it and give the focus back ({active(page)})")
+
+
+def menu_holds(page, bad, where, rid, table, change, changed, seconds):
+    """While a row's menu is open its table's own refresh is held back (the same row, the
+    menu still open, although the table changed: `change()`, then a refresh answered); once
+    it is closed, the next refresh shows the change (`changed`, a JS test)."""
+    answers = []
+
+    def seen(r):
+        if r.url.split("?")[0].endswith(table) and r.status == 200:
+            answers.append(r.url)
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")
+    page.evaluate("id => { window.__toggle = document.getElementById(id); }", f"{rid}-more")
+    page.on("response", seen)
+    change()
+    page.wait_for_timeout(seconds * 1000)
+    page.remove_listener("response", seen)
+    if not answers:
+        bad.append(f"{where} menu: no refresh of {table} answered while it was open")
+    if not page.is_visible(f"#{rid}-menu") or not page.evaluate(
+            "id => window.__toggle === document.getElementById(id)", f"{rid}-more"):
+        bad.append(f"{where} menu: its table was refreshed while it was open")
+    page.keyboard.press("Escape")
+    if not until(page, changed, (seconds + 4) * 1000):
+        bad.append(f"{where} menu: closed, its table is not refreshed")
+
+
+def check_can_menu(page, base, bad):
+    page.goto(f"{base}/can")
+    rid, other = f"cb-{BUS}", f"cb-{PEER}"
+    for sel in (f"#{rid}-more", f"#{rid}-edit", f"#{other}-run"):
+        if not present(page, sel):
+            bad.append(f"CAN row menu: no {sel} on /can")
+            return
+    menu_keys(page, bad, "CAN row", rid, ["restart", "edit", "delete"])
+    if page.get_attribute(f"#{rid}-edit", "href") != f"/can/{BUS}/edit":
+        bad.append(f"CAN row menu: Edit is no link to the form ({page.get_attribute(f'#{rid}-edit', 'href')})")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+
+    def stop_other():
+        r = page.request.post(f"{base}/api/can/buses/{PEER}/stop", headers={"X-CSRF-Token": token})
+        if r.status != 200:
+            bad.append(f"CAN row menu: stopping {PEER} answered {r.status}")
+    menu_holds(page, bad, "CAN row", rid, "/api/can/table", stop_other,
+               f"() => (document.getElementById('{other}-run') || {{}}).textContent === 'Start'", 3)
+    # Restart chosen from the menu: can.js acts (asks first only with clients), says so; the
+    # menu closes and More has the focus, also once the table is refreshed (htmx gives it to
+    # the new row's More, the same id)
+    asked = []
+
+    def answer(d):
+        asked.append(d.message)
+        d.accept()
+    page.on("dialog", answer)
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")        # on Restart
+    page.keyboard.press("Enter")
+    if not until(page, "() => document.getElementById('ui-status').textContent.includes('restarted')", 10000):
+        bad.append(f"CAN row menu: Restart says nothing ({asked})")
+    if page.is_visible(f"#{rid}-menu") or active(page) != f"{rid}-more":
+        bad.append(f"CAN row menu: after Restart the menu is open or More has no focus ({active(page)})")
+    page.remove_listener("dialog", answer)
+    page.evaluate("id => { window.__toggle = document.getElementById(id); }", f"{rid}-more")
+    page.request.post(f"{base}/api/can/buses/{PEER}/start", headers={"X-CSRF-Token": token})
+    if not until(page, f"() => (document.getElementById('{other}-run') || {{}}).textContent === 'Stop'", 8000):
+        bad.append("CAN row menu: the table did not show the other bus started")
+    if not until(page, "id => window.__toggle !== document.getElementById(id) && document.activeElement"
+                       " && document.activeElement.id === id", 3000, f"{rid}-more"):
+        bad.append(f"CAN row menu: the refreshed table's More has no focus ({active(page)})")
+    # Edit, a link: Space goes there as Enter does
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")
+    page.keyboard.press("ArrowDown")    # Edit
+    if active(page) != f"{rid}-edit":
+        bad.append(f"CAN row menu: ↓ from Restart goes to {active(page)}, not Edit")
+        return
+    page.keyboard.press(" ")
+    try:
+        page.wait_for_url(f"**/can/{BUS}/edit", timeout=10000)
+    except Exception:
+        bad.append(f"CAN row menu: Space on Edit does not go to the form ({page.url})")
+
+
+def check_cluster_menu(page, base, bad):
+    page.goto(f"{base}/")
+    more = f"#cluster [id$='-{REMOTE}-more']"
+    try:
+        page.wait_for_selector(more, timeout=30000)
+    except Exception:
+        bad.append("cluster row: the peer's mapping has no More menu "
+                   f"({page.text_content('#cluster')[:300]!r})")
+        return
+    rid = page.get_attribute(more, "id")[:-len("-more")]
+    if not page.evaluate("id => { const h = document.getElementById(id);"
+                         " return !!(h && h.getAttribute('href') && h.closest('.row-actions')); }",
+                         f"{rid}-history"):
+        bad.append("cluster row: History is not with the row's buttons")
+    menu_keys(page, bad, "cluster row", rid, ["restart", "edit"])
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    own = f"[id$='-{ALPHA}-name']"   # this node's alpha, in the cluster table too
+
+    def stop_alpha():
+        r = page.request.post(f"{base}/api/mappings/{ALPHA}/stop", headers={"X-CSRF-Token": token})
+        if r.status != 200:
+            bad.append(f"cluster row menu: stopping alpha answered {r.status}")
+    menu_holds(page, bad, "cluster row", rid, "/api/cluster/status", stop_alpha,
+               f"() => {{ const n = document.querySelector(\"#cluster {own}\");"
+               " return n && n.closest('tr').querySelector('.state-stopped'); }", 6)
+    # Edit chosen from it: the peer's form; its Cancel gives the focus back to More
+    page.focus(f"#{rid}-more")
+    page.keyboard.press("Enter")
+    page.keyboard.press("ArrowDown")    # Edit
+    page.keyboard.press("Enter")
+    try:
+        page.wait_for_selector("#form-panel form #form-cancel", timeout=15000)
+    except Exception:
+        bad.append("cluster row menu: Edit does not open the peer's form")
+        return
+    if page.is_visible(f"#{rid}-menu"):
+        bad.append("cluster row menu: still open after Edit was chosen")
+    page.click("#form-panel #form-cancel")
+    if not until(page, "id => document.activeElement && document.activeElement.id === id",
+                 5000, f"{rid}-more"):
+        bad.append(f"cluster row menu: Cancel gives the focus to {active(page)}, not to the row's More")
+    page.request.post(f"{base}/api/mappings/{ALPHA}/start", headers={"X-CSRF-Token": token})
+
+
+def check_deleted_rows(page, base, peer_base, bad):
+    """Rows of what was deleted live: a mapping on the dashboard, a CAN bus on /can and the
+    peer's mapping in the LAN cluster panel; their Save as default and Back to default on one
+    line from 1100 px (the actions column is as narrow as its buttons there), in English and
+    Turkish, and the pages don't scroll sideways."""
+    page.goto(f"{base}/")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    for url, headers in ((f"{base}/api/mappings/{GAMMA}", {"X-CSRF-Token": token}),
+                         (f"{base}/api/can/buses/{PEER}", {"X-CSRF-Token": token}),
+                         (f"{peer_base}/api/v1/mappings/{REMOTE}", {"Authorization": f"Bearer {TOKEN}"})):
+        r = page.request.delete(url, headers=headers)
+        if r.status not in (200, 204):
+            bad.append(f"deleted rows: DELETE {url} answered {r.status}")
+            return
+    pages = (("/can", ("#can-buses tr[data-removed-bid]",)),
+             ("/", ("#mappings tr[data-removed-mid]", "#cluster tr.live-removed .btn-group")))
+    for lang in ("en", "tr"):
+        page.goto(f"{base}/lang/{lang}?next=/")
+        for w in (1440, 1280, 1100):
+            page.set_viewport_size({"width": w, "height": 900})
+            for path, sels in pages:
+                page.goto(base + path)
+                missing = [sel for sel in sels if not present(page, sel, 20000)]
+                if missing:
+                    bad.append(f"deleted rows: no {missing} on {path} ({lang})")
+                    continue
+                page.wait_for_timeout(300)
+                for name in page.evaluate(ROW_LINES_JS):
+                    bad.append(f"deleted rows: {lang} {path} @{w}: row buttons on two lines: {name}")
+                for problem in page.evaluate(CHECK_JS):
+                    bad.append(f"deleted rows: {lang} {path} @{w}: {problem}")
+    page.goto(f"{base}/lang/en?next=/")
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def main():
     try:
         from playwright.sync_api import sync_playwright
@@ -362,7 +586,8 @@ def main():
         pair = pty_pair_sync()
     bad = []
     try:
-        with Server(config(pair[1] if pair else "")) as srv, sync_playwright() as pw:
+        with Server(peer_config()) as peer, \
+                Server(config(pair[1] if pair else "", peer.port)) as srv, sync_playwright() as pw:
             if pair:   # a connected client of beta
                 port = next(m for m in srv.saved_config()["mappings"] if m["id"] == BETA)["network"]["port"]
                 client = socket.create_connection(("127.0.0.1", port), timeout=5)
@@ -405,6 +630,18 @@ def main():
             check_late_answer(page, srv.base, bad)
             print("an action answered after the table was replaced: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_can_menu(page, srv.base, bad)
+            print("a CAN bus's row menu: keyboard, refresh held while open, Restart, Edit as a link: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_cluster_menu(page, srv.base, bad)
+            print("a peer's row menu in the LAN cluster panel: keyboard, refresh held while open, "
+                  "Edit and Cancel: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_deleted_rows(page, srv.base, peer.base, bad)
+            print("rows deleted live: their buttons on one line from 1100 px (en, tr): "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
             bad += [f"browser: {e}" for e in errors]
             browser.close()
     finally:
@@ -414,8 +651,8 @@ def main():
             pair[0].terminate()
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI controls (menu, summary, form sections, notification areas, plot readout, "
-          "late answers)")
+    print("\nPASS: UI controls (menus, summary, form sections, notification areas, plot readout, "
+          "late answers, rows deleted live)")
 
 
 if __name__ == "__main__":

@@ -1260,7 +1260,9 @@ var panelFocus = (function () {
 //    Tab, a click elsewhere or choosing an item close it. The list is placed in the window
 //    under the button (above it near the bottom), so a table that scrolls sideways doesn't
 //    cut it, and follows the button when the page scrolls or moves; while it is open the
-//    table is not refreshed (1d).
+//    table is not refreshed (1d). (3.11.0) The CAN buses' list and the LAN cluster's peers
+//    have it too; an item that goes to a page is a link (a CAN bus's Edit): Space chooses it
+//    as it does a button.
 (function () {
   var open = null;
   function items(list) {
@@ -1326,6 +1328,7 @@ var panelFocus = (function () {
     var its = items(open.list), i = its.indexOf(e.target);
     if (e.key === "Escape") { e.preventDefault(); close(true); }
     else if (e.key === "Tab") close(false);
+    else if (e.key === " " && e.target.tagName === "A") { e.preventDefault(); e.target.click(); }
     else if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
       e.preventDefault();
       var j = e.key === "Home" ? 0 : e.key === "End" ? its.length - 1
