@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import os
 import re
 import socket
@@ -34,6 +35,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+from collections.abc import Iterator
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LICENCE_FILES = ["LICENSE", "NOTICE", "COMMERCIAL_LICENSE.md", "THIRD-PARTY-NOTICES.md"]
@@ -142,8 +144,28 @@ def run(cmd: list[str], env: dict, stdin: str = "", cwd: str | None = None) -> s
     return p.stdout
 
 
+@contextlib.contextmanager
+def temporary_folder(prefix: str) -> Iterator[str]:
+    """A temporary folder, removed at the end; on Windows tried again for up to 30 s while a
+    file in it is still open (WinError 32): a process taskkill /F ended lets go of its
+    files a moment after taskkill returns (the server's data/all.log was still open)."""
+    folder = tempfile.TemporaryDirectory(prefix=prefix)
+    try:
+        yield folder.name
+    finally:
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                folder.cleanup()   # (again: what is left of it)
+                break
+            except PermissionError:
+                if os.name != "nt" or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.2)
+
+
 def install_and_run(wheel: str, v: str, pip_args: list[str]) -> None:
-    with tempfile.TemporaryDirectory(prefix="s2n_pypi_") as tmp:
+    with temporary_folder("s2n_pypi_") as tmp:
         venv = os.path.join(tmp, "venv")
         subprocess.run([sys.executable, "-m", "venv", venv], check=True, timeout=300)
         bindir = os.path.join(venv, "Scripts" if os.name == "nt" else "bin")
