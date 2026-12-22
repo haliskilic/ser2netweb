@@ -63,6 +63,11 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 - **Going back to 3.9.0:** nothing in the configuration or the data changed; the cluster
   panel's folded state is kept in the browser only.
 
+### Fixed
+- Dashboard: a row action answered after the table's refresh (every 2 s while it changes:
+  clients connected, a copy just made) showed nothing — neither what it did (*Copied as …*)
+  nor why it failed — and a renewed CSRF token in that answer was not taken.
+
 ## [3.9.0] — 2026-12-21
 ### Added
 - **Change history: a mapping's bootloader is part of the mapping** (#257). Its board

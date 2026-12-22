@@ -20,7 +20,9 @@ tests/test_ui_layout.py):
     ticked while only some are;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
     time follow the pointer and the keyboard (← → Home End, Escape hides it), and the plot
-    is drawn again in the other theme's colours.
+    is drawn again in the other theme's colours;
+  * an action whose answer comes after the table was replaced (its 2-second refresh: the
+    row and the button that asked are gone) still says what it did.
 
 Opt-in: needs `pip install playwright && python -m playwright install chromium`. Skipped
 when Playwright or its browser is missing, unless SER2NETWEB_UI_TESTS=1 (the CI 'ui' job).
@@ -316,6 +318,34 @@ def check_plot(page, base, bad):
     page.click("[data-theme-toggle]")
 
 
+def check_late_answer(page, base, bad):
+    """A row action's answer after the table was replaced: htmx sends its afterRequest to the
+    removed button alone, so app.js (0b) sends it again on the document."""
+    page.goto(base + "/")
+    asked = f"m-{GAMMA}-copy"
+    page.wait_for_selector("#" + asked, state="attached")
+    held = []
+    page.route("**/api/mappings/*/duplicate", lambda route: held.append(route))
+    page.evaluate("id => { window.__asked = document.getElementById(id); window.__asked.click(); }",
+                  asked)
+    t = time.monotonic()
+    while not held and time.monotonic() - t < 10:
+        page.wait_for_timeout(50)
+    if not held:
+        bad.append("late answer: the copy was not asked")
+        return
+    # the table replaced meanwhile, as its refresh does, and the button that asked with it
+    page.evaluate("u => htmx.ajax('GET', u, {target: '#mappings', swap: 'innerHTML'})",
+                  base + "/api/status")
+    if not until(page, "() => !document.contains(window.__asked)", 10000):
+        bad.append("late answer: the table was not replaced")
+    held[0].continue_()
+    if not until(page, "() => document.getElementById('ui-status').textContent.includes('Copied as')",
+                 10000):
+        bad.append("late answer: a copy answered after the table was replaced said nothing")
+    page.unroute("**/api/mappings/*/duplicate")
+
+
 def main():
     try:
         from playwright.sync_api import sync_playwright
@@ -367,6 +397,10 @@ def main():
             check_plot(page, srv.base, bad)
             print("signal plot: readout by pointer and keyboard, theme: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_late_answer(page, srv.base, bad)
+            print("an action answered after the table was replaced: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
             bad += [f"browser: {e}" for e in errors]
             browser.close()
     finally:
@@ -376,7 +410,8 @@ def main():
             pair[0].terminate()
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
-    print("\nPASS: UI controls (menu, summary, form sections, notification areas, plot readout)")
+    print("\nPASS: UI controls (menu, summary, form sections, notification areas, plot readout, "
+          "late answers)")
 
 
 if __name__ == "__main__":

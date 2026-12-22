@@ -41,6 +41,23 @@ document.addEventListener("click", function (e) {
 document.addEventListener("htmx:beforeRequest", function (e) {
   e.detail.askedBy = e.detail.elt;
 });
+// 0b') ... but only to an ancestor that is in the page when the answer comes: the table's
+//      refresh (innerHTML) removes the whole row, so an action's answer that came after it
+//      went to the removed button alone, and what the action did (X-Notice), why it
+//      failed, or a new CSRF token reached nobody. Such an answer's htmx:afterRequest is
+//      sent again here, on the document, once htmx is done with it.
+document.addEventListener("htmx:afterRequest", function (e) { e.detail.heard = true; }, true);
+document.addEventListener("htmx:beforeRequest", function (e) {
+  var d = e.detail, xhr = d.xhr;
+  if (!xhr || !xhr.addEventListener) return;
+  xhr.addEventListener("loadend", function () {
+    setTimeout(function () {
+      if (d.heard || !xhr.status) return;   // (no answer: htmx:sendError)
+      d.heard = true;
+      document.dispatchEvent(new CustomEvent("htmx:afterRequest", { detail: d }));
+    }, 0);
+  });
+});
 
 // 1) Send the CSRF token on every htmx request (double-submit cookie pattern). A new
 //    one (a sign-in in another tab renews it) comes with the next answer (X-CSRF-Token):
