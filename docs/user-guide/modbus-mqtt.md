@@ -1,13 +1,13 @@
 ---
-title: "Modbus RTU↔TCP gateway and MQTT"
+title: "Modbus RTU↔TCP gateway and MQTT: overview"
 description: "The Modbus gateway (several Modbus/TCP masters on one RTU bus), Modbus points on MQTT and Sparkplug B, and serial lines on MQTT: how ser2netweb behaves."
 ---
 
 **🌐 [Türkçe](../tr/kilavuz/modbus-mqtt.md) · [English](modbus-mqtt.md)**
 
-# Modbus and MQTT
+# Modbus and MQTT: overview
 
-How the Modbus RTU↔TCP gateway, Modbus points, MQTT and Sparkplug B behave. What is published and accepted, point by point, is in [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md).
+This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT and Sparkplug B behave. What is published and accepted, point by point, is in [MQTT, Modbus, Sparkplug B: reference](../MODBUS-MQTT.md).
 
 - **Modbus gateway:** bridges Modbus/TCP masters to serial Modbus/RTU slaves —
   multiple masters, transaction serialization on the shared bus + transaction-id

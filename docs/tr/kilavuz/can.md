@@ -1,13 +1,13 @@
 ---
-title: "CAN hatları: USB-CAN adaptörleri ağda"
+title: "CAN hatlarına genel bakış: USB-CAN adaptörleri ağda"
 description: "Bir USB-CAN adaptörü (Linux'ta SocketCAN, Windows'ta Kvaser CANlib) ağda bir CAN hattı olarak paylaşılır: canlı trace, gönderme, bit zamanlaması, DBC, kayıtlar."
 ---
 
 **🌐 [Türkçe](can.md) · [English](../../user-guide/can.md)**
 
-# CAN hatları
+# CAN hatlarına genel bakış
 
-ser2netweb'in çalıştığı bilgisayardaki bir USB-CAN adaptörü, ağda bir CAN hattı olarak paylaşılır. Ayrıntılı rehber [CAN buses](../../CAN.md) sayfasıdır (İngilizce).
+Bu sayfa CAN hatlarına genel bakıştır: ser2netweb'in çalıştığı bilgisayardaki bir USB-CAN adaptörü ağda paylaşılır. Hat kurulumu, geliştirici PC'leri için istemci, ağ protokolleri ve test sonuçları ayrıntılı rehberdedir: [CAN buses in depth](../../CAN.md) (İngilizce).
 
 ser2netweb'i çalıştıran bilgisayara takılı bir USB-CAN adaptörü (Linux'ta bir Kvaser Leaf v3
 ya da başka bir SocketCAN adaptörü; Windows'ta CANlib üzerinden bir Kvaser ya da python-can'in

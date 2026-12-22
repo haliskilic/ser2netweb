@@ -2,7 +2,7 @@
 
 What a mapping publishes and takes on its MQTT broker, how Modbus points are read and
 written, and how a Modbus gateway looks as a Sparkplug B edge node. The guide's
-[*Modbus and MQTT*](user-guide/modbus-mqtt.md) features explain the behaviour around it
+[Modbus and MQTT: overview](user-guide/modbus-mqtt.md) explains the behaviour around it
 (unit health, write queue, limits on
 writes); this page is the lookup table. MQTT needs the optional `paho-mqtt` package
 (bundled in the standalone executables and the Docker image).
