@@ -4,8 +4,9 @@ bus, "quiet" listens on it, "off" is switched off).
 
   * /can: the buses with their state, adapter, bit rate, mode, traffic and error state;
     the buttons a role gets (a viewer none, an operator start / stop / restart, an admin
-    also edit and delete, and "+ Add CAN bus"); a server without buses says what a CAN
-    bus is and that the adapter must be plugged in;
+    also edit and delete, and "Add CAN bus"; 3.11.0: restart, edit and delete in the row's
+    More menu); a server without buses says what a CAN bus is and that the adapter must be
+    plugged in;
   * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, recording,
     diagnosis, bit timing, clients, history, log; an operator also transmit, replay,
     simulation and tools;
@@ -107,7 +108,7 @@ def _pages(srv: Server, pcap_port: int) -> None:
     for who, b in (("view", view), ("op", op), ("admin", admin)):
         st, _h, page = b.get("/can")
         assert st == 200 and 'id="can-buses"' in page and "/static/can.js?v=" in page, (who, st)
-        assert ("+ Add CAN bus" in page) == (who == "admin"), who
+        assert ('id="add-can-bus"' in page and ">Add CAN bus</a>" in page) == (who == "admin"), who
         st, _h, table = b.get("/api/can/table")
         assert st == 200 and "lab" in table and "simulated bus" in table, table[:500]
         actions = re.findall(r'data-can-action="(\w+)"', table)
@@ -118,6 +119,10 @@ def _pages(srv: Server, pcap_port: int) -> None:
         else:
             assert set(actions) == {"stop", "restart", "start", "delete"}, actions
         assert ("/can/" + LAB + "/edit" in table) == (who == "admin"), who
+        # (3.11.0) the state action and Open on the row, the rest in its More menu
+        assert (f'id="cb-{LAB}-more"' in table) == (who != "view"), who
+        assert re.search(rf'<button type="button" role="menuitem" [^>]*id="cb-{LAB}-restart"', table) \
+            if who != "view" else f"cb-{LAB}-restart" not in table, who
     assert 'state-running' in table and "takes part" in table and "listens only" in table
     assert "125 kbit/s" in table and "error active" in table and "TEC 0" in table
     print("/can: buses with state, adapter, bit rate, mode, error state; buttons by role  OK")

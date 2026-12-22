@@ -124,7 +124,43 @@ def check_table_contract(markup, where):
         assert any("row-actions" in a.classes() for a in anc), f"{where}: button outside .row-actions"
         assert any(a.tag == "td" and "col-actions" in a.classes() for a in anc), \
             f"{where}: button outside td.col-actions"
+    # (3.10.0, 3.11.0) a row's More menu: its button names its list, the list names it back;
+    # every item (a button, or a link to a page) is in a list of its row, out of the Tab order
+    by_id = {n.attrs["id"]: n for n in root.walk() if n.attrs.get("id")}
+    for t in (n for n in root.walk() if "data-menu-toggle" in n.attrs):
+        menu = by_id.get(t.attrs.get("aria-controls"))
+        assert menu is not None and menu.attrs.get("role") == "menu" and "hidden" in menu.attrs \
+            and menu.attrs.get("aria-labelledby") == t.attrs.get("id"), f"{where}: More {t.attrs}"
+        assert t.attrs.get("aria-haspopup") == "menu" and t.attrs.get("aria-expanded") == "false", \
+            f"{where}: More {t.attrs}"
+    for item in (n for n in root.walk() if n.attrs.get("role") == "menuitem"):
+        anc = list(item.ancestors())
+        assert item.tag in ("button", "a") and "menu-item" in item.classes() and \
+            item.attrs.get("tabindex") == "-1" and item.attrs.get("id"), f"{where}: item {item.attrs}"
+        assert any(a.attrs.get("role") == "menu" for a in anc) and \
+            any("row-actions" in a.classes() for a in anc), f"{where}: item outside a row's menu"
     return root
+
+
+def row_actions(markup):
+    """(3.11.0) Each row's actions by the end of their ids (after the row's prefix, the id of
+    its name without "name"): (those on the row, "more" for its More menu; the menu's items,
+    "-" for a separator), for the rows that have actions."""
+    rows = []
+    for tr in (n for n in parse(markup).walk() if n.tag == "tr"):
+        acts = next((n for n in tr.walk() if "row-actions" in n.classes()), None)
+        name = next((n.attrs["id"] for n in tr.walk() if n.attrs.get("id", "").endswith("-name")), "")
+        if acts is None or not name:
+            continue
+        cut = len(name) - len("name")
+        kids = [k for c in acts.children for k in (c.children if "btn-group" in c.classes() else [c])]
+        shown = ["more" if "menu" in c.classes() else c.attrs.get("id", "")[cut:]
+                 for c in kids if c.tag in ("button", "a") or "menu" in c.classes()]
+        menu = next((n for n in acts.walk() if n.attrs.get("role") == "menu"), None)
+        items = ["-" if c.attrs.get("role") == "separator" else c.attrs.get("id", "")[cut:]
+                 for c in (menu.children if menu else [])]
+        rows.append((shown, items))
+    return rows
 
 
 def test_softbreak():
@@ -272,7 +308,8 @@ def test_cluster_table():
     root = check_table_contract(out, "cluster table")
     assert "<img" not in out and "&lt;img" in out, "peer names and addresses must be escaped"
     buttons = [n for n in root.walk() if n.tag == "button"]
-    assert len(buttons) == 3 + 2, "only the peer's rows get buttons (Stop+Restart+Edit / Start+Edit)"
+    # (3.11.0) Stop, More: Restart, Edit / Start, More: Edit
+    assert len(buttons) == 4 + 3, "only the peer's rows get buttons (Stop+More+Restart+Edit / Start+More+Edit)"
     # the actions name the peer by its host + port only (the server finds its scheme)
     vals = [json.loads(b.attrs["hx-vals"]) for b in buttons if "hx-vals" in b.attrs]
     assert vals and all(v["host"] == "fd00::2" and v["port"] == 8443 and "scheme" not in v
@@ -284,22 +321,47 @@ def test_cluster_table():
     check_table_contract(tpl.render(nodes=[], can_edit=True), "empty cluster table")
     print("cluster table: wrapper, card labels, buttons in their cell, escaping  OK")
 
+    # (3.11.0) a peer's row as a dashboard row: Stop / Start and History on the row, the rest
+    # in its More menu (the live change's buttons after a separator); a viewer, a peer that
+    # can't be managed from here (no "control"): History only; this node's rows: none
+    live = dict(nodes[1], id="0123456789abcdef", caps=frozenset({"control", "edit", "live-settings"}),
+                mappings=[dict(node_maps[0], live_change="changed"), node_maps[1]],
+                live={"count": 2, "removed": [{"id": "x3", "name": "gone"}]})
+    for can_edit, caps, want in (
+            (True, live["caps"], [(["run", "history", "more"], ["restart", "edit", "-", "save-default", "revert"]),
+                                  (["run", "history", "more"], ["edit"]),
+                                  (["save-default", "revert"], [])]),
+            (True, frozenset({"control"}), [(["run", "history", "more"], ["restart"]),
+                                            (["run", "history"], [])]),
+            (True, frozenset(), [(["history"], []), (["history"], [])]),
+            (False, live["caps"], [(["history"], []), (["history"], [])])):
+        out = tpl.render(nodes=[nodes[0], dict(live, caps=caps)], can_edit=can_edit)
+        check_table_contract(out, f"cluster table ({can_edit}, {sorted(caps)})")
+        got = row_actions(out)
+        assert got == want, (can_edit, sorted(caps), got)
+    viewer = tpl.render(nodes=[nodes[0], live], can_edit=False)
+    assert "data-menu" not in viewer and "-run\"" not in viewer, "a viewer: History only"
+    print("cluster table: a peer's row is its state action, History and More (Restart, Edit, "
+          "its live change's buttons); History only for a viewer or a peer without control  OK")
+
     # what a peer can do decides its buttons: 2.5.x (no version) is only shown, 2.6.0
     # has no remote edit; another version is tagged, and a mixed cluster gets a banner
     from ser2netweb.web.routes.cluster import peer_caps
+    # (3.11.0: the state action on the row, the others in its More menu: "More", then them)
     for payload, caps, labels in (
             ({"version": __version__, "caps": ["control", "edit"]}, {"control", "edit"},
-             ["Stop", "Restart", "Edit", "Start", "Edit"]),
+             ["Stop", "More", "Restart", "Edit", "Start", "More", "Edit"]),
             ({}, set(), []), ({"version": "2.5.0"}, set(), []),
-            ({"version": "2.6.0"}, {"control"}, ["Stop", "Restart", "Start"]),
-            ({"version": "2.6.1"}, {"control", "edit"}, ["Stop", "Restart", "Edit", "Start", "Edit"]),
-            ({"version": "3.0.0", "caps": ["control"]}, {"control"}, ["Stop", "Restart", "Start"])):
+            ({"version": "2.6.0"}, {"control"}, ["Stop", "More", "Restart", "Start"]),
+            ({"version": "2.6.1"}, {"control", "edit"},
+             ["Stop", "More", "Restart", "Edit", "Start", "More", "Edit"]),
+            ({"version": "3.0.0", "caps": ["control"]}, {"control"}, ["Stop", "More", "Restart", "Start"])):
         assert peer_caps(payload) == caps, (payload, peer_caps(payload))
         peer = dict(nodes[1], caps=peer_caps(payload), version=payload.get("version", ""),
                     age="older" if payload.get("version", "x") < __version__ else "")
         out = tpl.render(nodes=[nodes[0], peer], can_edit=True,
                          notes={"versions": ["2.6.0", __version__]})
-        got = re.findall(r'<button class="btn sm"[^>]*>([^<]*)</button>', out)
+        got = re.findall(r'<button [^>]*class="(?:btn sm|btn sm quiet menu-toggle|menu-item)"[^>]*>([^<]*)<', out)
         assert got == labels, (payload, got)
         assert ("view only" in out) == (not caps) and ("no remote edit" in out) == (
             caps == {"control"}), (payload, out[:2000])
@@ -995,33 +1057,46 @@ def test_polled_controls_keep_their_ids():
     control of the polled tables (mappings, fleet view, ports) and of the self-refreshing
     log panel has one, the same in every refresh, unique in the page (the fleet view's are
     prefixed: this node's mappings are listed there too). Each row button is described by
-    the mapping's name, so "Stop" says which mapping it stops."""
+    the mapping's name, so "Stop" says which mapping it stops. (3.11.0) The CAN buses' list
+    too, its links (Open, a bus's Edit in its More menu) as well."""
     env = make_templates().env
     tpl = env.get_template("_mappings_body.html")
     out = tpl.render(mappings=mappings(), statuses={}, can_edit=True)
     assert out == tpl.render(mappings=mappings(), statuses={}, can_edit=True)
     nodes = [{"name": "peer", "self": False, "source": "auto", "ip": "fd00::2", "port": 8443,
-              "caps": ["control", "edit"],
+              "caps": ["control", "edit", "live-settings"], "id": "0123456789abcdef",
               "addr": "[fd00::2]:8443", "online": True,
-              "mappings": [{"id": "m1", "name": "same id as here", "enabled": True},
+              "mappings": [{"id": "m1", "name": "same id as here", "enabled": True,
+                            "live_change": "changed"},
                            {"id": "x 2", "name": "odd id", "enabled": False}]}]
     cluster = env.get_template("_cluster_body.html").render(can_edit=True, nodes=nodes)
+    buses = can_buses()
+    can = env.get_template("_can_buses_body.html").render(
+        request=Page, buses=buses, statuses=can_statuses(buses), can_operate=True, is_admin=True,
+        live={"changes": {"b1": "changed"}, "removed": []})
     ports = env.get_template("_ports_table.html").render(ports=[], hidden=2, show_all=False)
     log = env.get_template("_mapping_log.html").render(mid="m1", mapping_name="a",
                                                       lines=["x"], content_hash="0123")
     ids = []
-    for markup in (out, cluster, ports, log):
+    for markup in (out, cluster, can, ports, log):
         root = parse(markup)
-        named = {n.attrs["id"] for n in root.walk() if n.attrs.get("id", "").endswith("-name")}
+        every = {n.attrs["id"] for n in root.walk() if n.attrs.get("id")}
+        named = {i for i in every if i.endswith("-name")}
         for n in root.walk():
-            if n.tag in ("button", "input") and n.attrs.get("type") != "hidden":
+            control = n.tag in ("button", "input") or (
+                n.tag == "a" and any("row-actions" in a.classes() for a in n.ancestors()))
+            if control and n.attrs.get("type") != "hidden":
                 assert n.attrs.get("id"), f"no id: {n.tag} {n.attrs}"
                 assert re.fullmatch(r"[A-Za-z0-9_-]+", n.attrs["id"]), n.attrs["id"]
                 ids.append(n.attrs["id"])
-                if n.attrs["id"].startswith(("m-", "c-")) and n.tag == "button":
-                    assert n.attrs.get("aria-describedby") in named, n.attrs
+                if n.attrs["id"].startswith(("m-", "c-", "cb-")) and n.tag in ("button", "a"):
+                    told = n.attrs.get("aria-describedby", "").split()
+                    assert told and told[-1] in named and set(told) <= every, n.attrs
     assert len(ids) == len(set(ids)), sorted(i for i in ids if ids.count(i) > 1)
-    assert "m-m1-run" in ids and "m-m1-edit" in ids and "c-_fd00__2__8443-m1-run" in ids, ids
+    assert {"m-m1-run", "m-m1-edit", "m-m1-more", "c-_fd00__2__8443-m1-run",
+            "c-_fd00__2__8443-m1-more", "c-_fd00__2__8443-m1-save-default", "cb-b1-run",
+            "c-_fd00__2__8443-m1-history", "cb-b1-more", "cb-b1-edit", "cb-b1-revert",
+            "cb-b2-open"} <= set(ids), ids
     print("polled tables and the log panel: stable, unique ids; row buttons name their mapping  OK")
 
 
@@ -1419,19 +1494,45 @@ def test_can_tables():
     buses = can_buses()
     statuses = can_statuses(buses)
     tpl = make_templates().env.get_template("_can_buses_body.html")
-    for role, n_buttons, n_links in (("viewer", 0, 2), ("operator", 3, 2), ("admin", 5, 4)):
+    # (3.11.0) a row as a dashboard row: Stop / Start (operators) and Open on the row, the rest
+    # in its More menu: Restart (operators), Edit (a link), Delete apart (admins); a viewer:
+    # Open only, no menu; a menu only with items
+    rows = {"viewer": [(["open"], []), (["open"], [])],
+            "operator": [(["run", "open", "more"], ["restart"]), (["run", "open"], [])],
+            "admin": [(["run", "open", "more"], ["restart", "edit", "-", "delete"]),
+                      (["run", "open", "more"], ["edit", "-", "delete"])]}
+    for role, n_buttons, n_links in (("viewer", 0, 2), ("operator", 4, 2), ("admin", 7, 4)):
         ctx = dict(buses=buses, statuses=statuses, can_operate=role != "viewer",
                    is_admin=role == "admin")
         out = tpl.render(request=Page, **ctx)
         root = check_table_contract(out, f"CAN buses table ({role})")
         assert "<img" not in out and "&lt;img" in out, "names and adapters are escaped"
         buttons = [n for n in root.walk() if n.tag == "button"]
-        links = [n for n in root.walk() if n.tag == "a" and "btn" in n.classes()]
+        links = [n for n in root.walk() if n.tag == "a" and n.classes() & {"btn", "menu-item"}]
         assert len(buttons) == n_buttons and len(links) == n_links, (role, len(buttons), len(links))
+        assert row_actions(out) == rows[role], (role, row_actions(out))
         for b in buttons + links:
             assert b.attrs.get("id") and b.attrs.get("aria-describedby", "").endswith("-name"), b.attrs
         assert out == tpl.render(request=Page, **ctx), "the same table renders the same"
         assert "FD 2 Mbit/s" in out and "error passive" in out and "TEC 136" in out
+    # a live change: its Save as default / Back to default in the menu after a separator; a
+    # bus deleted live: both on its row
+    live = {"changes": {"b1": "changed"}, "removed": [{"id": "b3", "name": "gone"}]}
+    for admin in (True, False):
+        out = tpl.render(request=Page, buses=buses, statuses=statuses, can_operate=True,
+                         is_admin=admin, live=live)
+        check_table_contract(out[out.index('<div class="table-scroll">'):], "CAN buses table with live changes")
+        want = [(["run", "open", "more"], ["restart", "edit", "-", "save-default", "revert", "-", "delete"]),
+                (["run", "open", "more"], ["edit", "-", "delete"]),
+                (["save-default", "revert"], [])] if admin else rows["operator"]
+        assert row_actions(out) == want, (admin, row_actions(out))
+    out = tpl.render(request=Page, buses=buses, statuses=statuses, can_operate=True, is_admin=True)
+    edit = next(n for n in parse(out).walk() if n.attrs.get("id") == "cb-b1-edit")
+    assert edit.tag == "a" and edit.attrs.get("href") == "/can/b1/edit", edit.attrs
+    acts = {n.attrs["id"]: n.attrs.get("data-can-action") for n in parse(out).walk()
+            if n.attrs.get("role") == "menuitem"}
+    assert acts == {"cb-b1-restart": "restart", "cb-b1-edit": None, "cb-b1-delete": "delete",
+                    "cb-b2-edit": None, "cb-b2-delete": "delete"}, acts
     for admin in (True, False):
         empty = tpl.render(request=Page, buses=[], statuses={}, can_operate=admin, is_admin=admin)
         check_table_contract(empty, "empty CAN buses table")
