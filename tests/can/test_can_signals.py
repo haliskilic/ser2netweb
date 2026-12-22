@@ -243,6 +243,8 @@ def test_encode_and_send():
     assert sig.send(s, "Fast", {"Speed": 99.9, "Mode": "Eco"}, ref=7) == "queued"
     assert sink.wait(lambda k: k.of_kind("tx"), 3)
     assert sink.of_kind("tx")[0]["result"] == "sent" and sink.of_kind("tx")[0]["ref"] == 7
+    # ("sent" is the adapter's word; the simulated peer may take it a moment later)
+    assert peer.wait(lambda p: any(f.can_id == 0x100 for f in p.frames()), 5), "the peer got no 0x100"
     frame = [f for f in peer.frames() if f.can_id == 0x100][-1]
     got = dbc.decode_message(db.message("Fast"), frame.data, choices=False)
     assert got["Speed"] == 99.9 and got["Mode"] == 1 and got["Counter"] == 0, got
