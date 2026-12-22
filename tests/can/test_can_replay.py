@@ -192,7 +192,10 @@ def test_step_pause_resume():
         # (the next one goes at once, the rest at the file's times from it: the plan, not
         # each gap, which one frame sent late makes short)
         late = _late(got[3:], 30)
-        assert max(late) <= 30, (late, [_ms(a, b) for a, b in zip(got[3:], got[4:])])
+        # (a busy Windows runner held one frame back 59 ms once, the next ones caught up;
+        # the rest sent at once, by the plan from before the steps, would be 180 ms late)
+        bound = 30 if os.name != "nt" else 120
+        assert max(late) <= bound, (late, [_ms(a, b) for a, b in zip(got[3:], got[4:])])
         # pause and resume: the plan moves by the pause
         n = len(env.peer.frames())
         job = env.replay(env.log(_frames(20, 30), "p.log"))
