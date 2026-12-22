@@ -145,8 +145,8 @@ both and says how to add a missing one to your install.
 
 ![A CAN bus's form: the adapter and the bit timing, with the modes for driver tests and TDC](screenshots/can-07-bus-form.png)
 
-It starts with the essentials (the name, **Enabled**, the adapter, the bit timing and *On
-the bus*); the other parts are folded sections, each with a line saying what is in it and
+It starts with the essentials (the name, **Enabled**, the adapter, the bit timing and *Listen
+or take part*); the other parts are folded sections, each with a line saying what is in it and
 a badge such as *2 changed*: how many of its settings differ from a new bus's. *Lending*
 shows only for a SocketCAN adapter, and a field the browser finds invalid opens its section.
 On a screen 1100 px or wider an index beside the form leads to each section; from 721 px
