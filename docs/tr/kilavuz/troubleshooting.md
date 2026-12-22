@@ -9,8 +9,8 @@ description: "ser2netweb sorunlarına kısa yanıtlar: kullanımdaki port, /dev/
 
 En sık sorulan sorular, her biri kısa bir yanıt ve daha derine inen sayfayla. Panoda bir
 eşlemenin durumunun altında yazanla başlayın: neyin ters gittiğini ve ne yapılacağını bir
-cümleyle söyler; ipucu kutusu, eşlemenin günlüğü ve `GET /api/v1/status`'taki `last_error`
-ise sistemin kendi metnini tutar.
+cümleyle söyler; üzerine gelince açılan kutu, eşlemenin günlüğü ve `GET /api/v1/status`'taki
+`last_error` ise sistemin kendi metnini tutar.
 
 ## Seri portlar ve ağ portları
 
@@ -28,9 +28,11 @@ yayımlanmalıdır ([Portlar ve ağ](../DOCKER.md#portlar-ve-ağ)).
 Linux'ta *Seri cihaz meşgul: başka bir program onu açmış.* (`[Errno 16] Device or resource
 busy`) ya da portu başka bir programın kilitlediğini söyleyen bir not. Portu tutanlar
 çoğunlukla bir `ttyACM*` üzerinde ModemManager, bir oturum açma istemi ya da çekirdek konsolu,
-brltty, klasik ser2net, minicom ve picocom'dur; `sudo fuser -v /dev/ttyUSB0` onları adıyla
-gösterir, panodaki *Algılanan seri portlar* da böyle portları bir eşleme kullanmadan önce
-işaretler ([Portu kim tutuyor](../LINUX-SERIAL.md#portu-kim-tutuyor),
+brltty, klasik ser2net, minicom ve picocom'dur; `sudo fuser -v /dev/ttyUSB0` portu açık tutan
+programı adıyla gösterir. Panodaki *Algılanan seri portlar*, bir eşleme kullanmadan önce
+çekirdek konsolu olan, oturum açma istemi çalıştıran, ModemManager'ın yoklayabileceği ya da
+ser2netweb'in hesabının açamadığı bir portu işaretler
+([Portu kim tutuyor](../LINUX-SERIAL.md#portu-kim-tutuyor),
 [Başka programlarla paylaşılan seri portlar](usage.md#başka-programlarla-paylaşılan-seri-portlar-linux)).
 Windows'ta *Seri cihazı açma izni yok* (`Access is denied`) çoğunlukla COM portunu başka bir
 programın açmış olduğu anlamına gelir: onu kapatın, sonra eşlemeyi yeniden başlatın.
@@ -41,9 +43,10 @@ programın açmış olduğu anlamına gelir: onu kapatın, sonra eşlemeyi yenid
 grubun adını verir — Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL ve openSUSE'de `dialout`,
 Arch'ta `uucp`. `stat -L -c %G /dev/ttyUSB0` onu gösterir; hesabı gruba ekleyin
 (`sudo usermod -aG dialout <hesap>`) ve ser2netweb'i yeniden başlatın: çalışırken verilen bir
-grup bir sonraki başlatmadan itibaren sayılır. systemd unit'leri grubu
-`SupplementaryGroups=dialout` ile verir (Arch'ta `sudo systemctl edit ser2netweb` ile `uucp`
-yapın), Docker imajı da cihazın grubunu container'a kendiliğinden verir. Bunun için ser2netweb'i
+grup bir sonraki başlatmadan itibaren sayılır. Genel systemd unit'leri grubu
+`SupplementaryGroups=dialout` ile verir (Arch, Manjaro ve EndeavourOS'ta `sudo systemctl edit
+ser2netweb` ile `uucp` yapın; AUR paketinin unit'inde `uucp` zaten vardır), Docker imajı da
+cihazın grubunu container'a kendiliğinden verir. Bunun için ser2netweb'i
 asla root olarak çalıştırmayın ([Gruplar](../LINUX-SERIAL.md#gruplar)).
 
 ### Seri cihaz yok ya da adı değişti
@@ -114,8 +117,8 @@ oturum anahtarıyla imzalanır ve ikisi de onu korur. Bir oturum *Oturum süresi
 (Ayarlar → *Web arayüzü erişimi*, varsayılan 8 saat), *Herkesin oturumunu kapat* ya da
 `ser2netweb --sign-out-all` ile, yeni bir parolayla ya da bir yönetici hesabın oturumlarını
 kapattığında biter; sayfa bunu söyler, yeniden giriş yapınca o sayfaya dönülür. *CSRF
-doğrulaması başarısız. Sayfayı yeniden yükle.* sayfanın tarayıcıdakinden eski bir anahtar
-tuttuğu anlamına gelir — her giriş ve çıkış, başka bir sekmede de olsa, yenisini üretir:
+doğrulaması başarısız. Sayfayı yeniden yükle.* sayfanın tarayıcıdakinden eski bir CSRF
+token'ı tuttuğu anlamına gelir — her giriş ve çıkış, başka bir sekmede de olsa, yenisini üretir:
 sayfayı yeniden yükleyin. Bir yükseltme boyunca açık kalan pano kendini yeniden yükler. Bir
 reverse proxy arkasında *Reddedildi: bu isteği başka bir web sitesinin sayfası gönderdi*,
 proxy'nin tarayıcının kullandığı adresi iletmediği anlamına gelir
@@ -147,14 +150,16 @@ yapılandırmayı yazar (düzenlenen dosya `backups/` içinde saklanır)
 
 ### CAN adaptörü bulunamıyor
 
-**Linux:** bir hat adaptörü SocketCAN üzerinden kullanır, bu yüzden `ip -details link show`
-onu listelemelidir (`can0`). Bir Kvaser Leaf v3, Linux 6.9 ya da daha yenisini (Ubuntu 24.04:
-HWE çekirdeği) ve Ubuntu'da `linux-modules-extra-$(uname -r)`'yi ister; Kvaser'in linuxcan'i
-çekirdeğin `kvaser_usb`'sini kara listeye alır (onu tutup `pythoncan` arka ucunu kullanın ya
-da kaldırın); sağlık raporu CAN soketlerinin açılamadığını söylüyorsa `can_raw`'ı yükleyin
-(`sudo modprobe can_raw`). Bit hızını değiştirmek root yardımcısını ya da systemd-networkd'yi
-ister. Docker `can0`'ı yalnızca sunucunun ağında görür; snap `sudo snap connect
-ser2netweb:can-bus` ister.
+**Linux:** SocketCAN sürücüsü olan bir adaptör `ip -details link show`'da görünür (`can0`);
+hattın `socketcan` arka ucu (varsayılan `auto`'nun Linux'taki karşılığı) onu kullanır. Bir
+Kvaser Leaf v3'ün çekirdek sürücüsü (`kvaser_usb`; Ubuntu'da `linux-modules-extra-$(uname -r)`
+içinde) onu Linux 6.9'dan itibaren tanır (Ubuntu 24.04: HWE çekirdeği). Daha eski bir
+çekirdekte Kvaser'in o çekirdek için kendi SocketCAN sürücü paketini ya da `pythoncan` arka
+ucuyla Kvaser'in linuxcan'ini kullanın: linuxcan `kvaser_usb`'yi kara listeye alır, bu yüzden
+o kurulu olduğu sürece adaptörün `can0`'ı olmaz. Sağlık raporu CAN soketlerinin açılamadığını
+söylüyorsa `can_raw`'ı yükleyin (`sudo modprobe can_raw`). Bit hızını değiştirmek root
+yardımcısını ya da systemd-networkd'yi ister. Docker `can0`'ı yalnızca host ağında görür; snap
+`sudo snap connect ser2netweb:can-bus` ister.
 
 **Windows:** Kvaser Drivers for Windows'u (CANlib) kurun; hattın formu o zaman CANlib
 kanallarını seri numaralarıyla listeler (pip kurulumu `ser2netweb[can]` ister). Başka bir
@@ -180,8 +185,8 @@ ayrıca Olay Görüntüleyicisi → *Windows Günlükleri* → *Uygulama*, kayna
 
 `devices:` altındaki bir cihaz başlatmada yoksa (açılışta takılı olmayan bir adaptör) Docker
 container'ı başlatmaz, başka bir numara alan bir adaptör de içeride görünmez: compose
-dosyasının hot-plug biçimini kullanın (sunucunun `/dev`'i, cihaz cgroup kuralları ve
-sunucunun seri grup kimliğiyle `--group-add`). Container içinde başka bir adla verilen bir
+dosyasının hot-plug biçimini kullanın (host'un `/dev`'i, cihaz cgroup kuralları ve host'un
+seri grup kimliğiyle `--group-add`). Container içinde başka bir adla verilen bir
 cihaz `--group-add "$(stat -L -c %g /dev/ttyUSB0)"` ister. Windows ve macOS'teki Docker Desktop
 USB cihazlarını güvenilir biçimde geçirmez: orada ser2netweb'i doğrudan çalıştırın
 ([Seri cihazlar](../DOCKER.md#seri-cihazlar)).

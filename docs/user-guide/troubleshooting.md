@@ -28,9 +28,10 @@ published ([Ports and networking](../DOCKER.md#ports-and-networking)).
 On Linux, *The serial device is busy: another program has it open* (`[Errno 16] Device or
 resource busy`), or a note that another program has locked the port. The usual holders are
 ModemManager on a `ttyACM*`, a login prompt or the kernel console, brltty, the classic
-ser2net, minicom and picocom; `sudo fuser -v /dev/ttyUSB0` names them, and the dashboard's
-*Detected serial ports* marks such ports before a mapping uses them
-([Who has the port](../LINUX-SERIAL.md#who-has-the-port),
+ser2net, minicom and picocom; `sudo fuser -v /dev/ttyUSB0` names the program that has it
+open. Before a mapping uses a port, the dashboard's *Detected serial ports* marks one that is
+the kernel console, runs a login prompt, may be probed by ModemManager or can't be opened by
+ser2netweb's account ([Who has the port](../LINUX-SERIAL.md#who-has-the-port),
 [Serial ports shared with other programs](usage.md#serial-ports-shared-with-other-programs-linux)).
 On Windows, *No permission to open the serial device* (`Access is denied`) usually means that
 another program has the COM port open: close it, then start the mapping again.
@@ -41,9 +42,10 @@ another program has the COM port open: close it, then start the mapping again.
 which the dashboard names — `dialout` on Debian, Ubuntu, Raspberry Pi OS, Fedora, RHEL and
 openSUSE, `uucp` on Arch. `stat -L -c %G /dev/ttyUSB0` shows it; add the account to it
 (`sudo usermod -aG dialout <account>`) and restart ser2netweb, as a group given while it runs
-counts from its next start. The systemd units give the group with
-`SupplementaryGroups=dialout` (on Arch set `uucp` with `sudo systemctl edit ser2netweb`), and
-the Docker image gives the container the device's group by itself. Never run ser2netweb as
+counts from its next start. The generic systemd units give the group with
+`SupplementaryGroups=dialout` (on Arch, Manjaro and EndeavourOS set `uucp` with `sudo
+systemctl edit ser2netweb`; the AUR package's unit has `uucp` already), and the Docker image
+gives the container the device's group by itself. Never run ser2netweb as
 root for this ([Groups](../LINUX-SERIAL.md#groups)).
 
 ### The serial device is missing or has another name
@@ -145,13 +147,15 @@ says why. Reload before saving anything in the web UI: a save writes the configu
 
 ### A CAN adapter is not found
 
-**Linux:** a bus uses the adapter through SocketCAN, so `ip -details link show` must list it
-(`can0`). A Kvaser Leaf v3 needs Linux 6.9 or later (Ubuntu 24.04: the HWE kernel) and, on
-Ubuntu, `linux-modules-extra-$(uname -r)`; Kvaser's linuxcan blacklists the kernel's
-`kvaser_usb` (keep it and use the backend `pythoncan`, or remove it); load `can_raw`
-(`sudo modprobe can_raw`) when the health report says CAN sockets can't be opened. Changing
-the bit rate needs the root helper or systemd-networkd. Docker sees `can0` only on the host
-network; the snap needs `sudo snap connect ser2netweb:can-bus`.
+**Linux:** an adapter with a SocketCAN driver shows in `ip -details link show` (`can0`); the
+bus's backend `socketcan` (what the default `auto` means on Linux) uses it. A Kvaser Leaf v3's
+kernel driver (`kvaser_usb`; on Ubuntu in `linux-modules-extra-$(uname -r)`) knows it from
+Linux 6.9 on (Ubuntu 24.04: the HWE kernel). On an older kernel use Kvaser's own SocketCAN
+driver package for it, or Kvaser's linuxcan with the backend `pythoncan`: linuxcan blacklists
+`kvaser_usb`, so while it is installed the adapter has no `can0`. Load `can_raw` (`sudo
+modprobe can_raw`) when the health report says CAN sockets can't be opened. Changing the bit
+rate needs the root helper or systemd-networkd. Docker sees `can0` only on the host network;
+the snap needs `sudo snap connect ser2netweb:can-bus`.
 
 **Windows:** install Kvaser Drivers for Windows (CANlib); the bus's form then lists the CANlib
 channels with their serial numbers (a pip install needs `ser2netweb[can]`). A channel another

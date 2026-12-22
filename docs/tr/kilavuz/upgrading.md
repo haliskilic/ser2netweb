@@ -55,7 +55,7 @@ satır):
 | 3.11.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.10.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.9.0 | başlatmada hiçbir şey; bir yönetici [değişiklik geçmişinde](change-history.md) bir sürümü koruduğunda `backups/kept.json` oluşur |
-| 3.8.0 | **her eşleme kendi önyükleyici ayarlarını alır** (`config.json`'da `bootenv.boards`): varsayılan ortamı olan bir eşleme o profilin ayarlarını, önyükleyicisi daha önce kullanılmış olan (anlık görüntüler, kaydedilmemiş değişiklik işareti, bir açma isteği, bir önyükleyici işi) U-Boot'u yerleşik ayarlarla, geri kalan her eşleme *yok*'u alır. `config.json` bir kez kaydedilir (önceki dosya `backups/` içinde), başlangıç günlüğü her eşlemeyi adıyla yazar, denetim kaydında `bootenv_board_migrated` vardır; bir 3.7 `config.json`'unu geri yüklemek ya da yeniden yüklemek de aynısını yapar. Eşleme → **Diğer** → **Düzenle** → **Önyükleyici**'den kontrol edin ([Önyükleyici ortamı](bootloader.md)) |
+| 3.8.0 | **her eşleme kendi önyükleyici ayarlarını alır** (`config.json`'da `bootenv.boards`): varsayılan ortamı olan bir eşleme o profilin ayarlarını, önyükleyicisi daha önce kullanılmış olan (anlık görüntüler, kaydedilmemiş değişiklik işareti, bir güç açma isteği, bir önyükleyici işi) U-Boot'u yerleşik ayarlarla, geri kalan her eşleme *yok*'u alır. `config.json` bir kez kaydedilir (önceki dosya `backups/` içinde), başlangıç günlüğü ayar alan her eşlemeyi adıyla yazar, `bootenv_board_migrated` denetim kaydı da *yok* alanlar dahil hepsini sayar; bir 3.7 `config.json`'unu geri yüklemek ya da yeniden yüklemek de aynısını yapar. Eşleme → **Diğer** → **Düzenle** → **Önyükleyici**'den kontrol edin ([Önyükleyici ortamı](bootloader.md)) |
 | 3.7.0 | hiçbir şey: Syslog akışı açılana kadar kapalıdır |
 | 3.6.0 | **trafik geçmişi her eşleme ve CAN hattı için açıktır**, her biri `data/history/` içinde 100 MB'a kadar; bir yönetici panoda bir kez bir bildirim görür, `config.json` ise ancak bir geçmiş ayarı değişince `history` bölümü alır ([Trafik geçmişi](traffic-history.md)). Yeni klasörler `jobs/`, `bootenv/`, `transfers/`; kapsamlı token'lar `scope`'un yanında `scopes` alır |
 | 3.5.0 | hiçbir şey: her düğüm, eskisi gibi beklemeden ana güncelleme halkasında başlar; *Filo güncellemeleri* bir yönetici bir düğüm ekleyene kadar boştur |
@@ -152,7 +152,7 @@ artık olamayacak olan `warning` ile yanıt vermez. [Canlı ve varsayılan ayarl
   önce temel ayarları gösterir, diğerlerini katlanmış bölümlere koyar; LAN cluster paneli
   katlanabilir; bir yükseltme boyunca açık kalan pano kendini yeniden yükler.
 - **3.11:** CAN hattı formu eşleme formu gibi düzenlendi (bölümler, "N değişiklik", altta bir
-  çubuk); CAN hatları listesi ve cluster panelindeki eş satırları **Diğer** menüsünü aldı;
+  çubuk); CAN hatları listesi ve küme panelindeki eş satırları **Diğer** menüsünü aldı;
   Ayarlar'da bölümlerinin bir dizini var (dar bir pencerede *Bu sayfada*).
 
 ## Geri dönme
@@ -167,11 +167,11 @@ eklediği ayarlar):
 | Geri dönüş | Kaybolan |
 |---|---|
 | 3.11 → 3.10 | hiçbir şey |
-| 3.10 → 3.9 | hiçbir şey (cluster panelinin katlanmış durumu tarayıcıda tutulur) |
+| 3.10 → 3.9 | hiçbir şey (küme panelinin katlanmış durumu tarayıcıda tutulur) |
 | 3.9 → 3.8 ya da 3.7.2 | korunan sürümlerin işaretleri: `backups/kept.json` yok sayılır, böylece korunan bir yedek de diğerleri gibi budanır (gerekenleri önce `backups/` dışına kopyalayın); bir 3.9 dışa aktarımı önyükleyicileri olmadan içe aktarılır |
-| 3.8 → 3.7.2 | eşlemelerin önyükleyici ayarları: 3.7.2 profillerin kendi ayarlarıyla çalışır ve onları ilk kaydedişinde bırakır; sonraki 3.8 başlatması onları profillerden yeniden kurar, yani o arada yapılan değişiklikler gider |
+| 3.8 → 3.7.2 | eşlemelerin önyükleyici ayarları: 3.7.2 profillerin kendi ayarlarıyla çalışır ve onları ilk kaydedişinde dışarıda bırakır; sonraki 3.8 başlatması onları profillerden yeniden kurar, yani o arada yapılan değişiklikler gider |
 | 3.7 → 3.6 | Syslog ayarları (`syslog`) |
-| 3.6 → 3.5 ya da daha eskisi | ilk kaydedişte `history` ayarları, konsolun kayıtlı komutları (`console_library`), önyükleyici profilleri ile eşlemelerin varsayılan ortamları (`bootenv`) ve eşlemelerin içerik uyarısı kuralları; `data/history/` ise kalır; *Geçmiş: okuma* kapsamlı token'lar orada çalışmaz. 3.6'ya dönülünce her hat varsayılan boyutla yeniden kaydeder, bir yöneticinin kapattığı hat da |
+| 3.6 → 3.5 ya da daha eskisi | ilk kaydedişte `history` ayarları, konsolun kayıtlı komutları (`console_library`), önyükleyici profilleri ile eşlemelerin varsayılan ortamları (`bootenv`) ve eşlemelerin içerik uyarısı kuralları; `data/history/` ise kalır; *Geçmiş: okuma* ya da *Önyükleyici: uygula* (`bootenv-apply`) kapsamlı token'lar orada çalışmaz, birkaç kapsamı olan bir token yalnızca filo kapsamıyla çalışır (filo kapsamı olmayan çalışmaz). 3.6'ya dönülünce her hat varsayılan boyutla yeniden kaydeder, bir yöneticinin kapattığı hat da |
 | 3.5 → 3.4 ya da daha eskisi | güncelleme halkası ayarları, *Filo güncellemeleri*'nin uzak düğümleri ve kapsamlı token'lar; bu token'lar orada çalışmaz |
 | 3.4 → 3.3 ya da daha eskisi | hesapların erişim token'larının anahtarı: token'lar orada yeniden çalışır |
 | 3.3 → 3.2 | güncelleme ayarları (`updates`) |
@@ -194,8 +194,8 @@ Küme düğüm düğüm yükseltilirken farklı sürümlerdeki düğümler birli
 
 - **Pano**, daha eski ya da daha yeni bir sürüm çalıştıran eşi etiketler; sürümler farklı
   olduğu sürece bir uyarı onları listeler.
-- **Başka bir düğümün eşlemesini düzenlemek** her düğümün kendi formuyla olur: eski bir eşin
-  düzenleme formu o eşin saklamadığı ayarları göstermez, yeni bir düğüm de eski bir düğümün
+- **Başka bir düğümün eşlemesini düzenlemek:** düzenleyen düğüm kendi formunu kullanır; eski
+  bir eş için o eşin saklamadığı ayarları göstermez, yeni bir düğüm de eski bir düğümün
   formunun gönderemediğini korur. 3.10 eşleme formunun alanlarını değil düzenini değiştirdi;
   eski eşler onunla eşleme düzenlemeye devam eder. 3.4.0'dan eski bir düğümden gelen bir
   değişiklik, başlatma ya da durdurma yeni düğümde canlıdır ve orada varsayılan olarak

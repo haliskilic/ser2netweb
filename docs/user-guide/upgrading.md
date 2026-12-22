@@ -53,7 +53,7 @@ Each release's row applies also when you skip it (3.5 to 3.11: every row from 3.
 | 3.11.0 | nothing in the configuration or the data |
 | 3.10.0 | nothing in the configuration or the data |
 | 3.9.0 | nothing at the start; `backups/kept.json` appears once an admin keeps a version in the [change history](change-history.md) |
-| 3.8.0 | **every mapping gets its bootloader settings** (`bootenv.boards` in `config.json`): a mapping with a default environment gets that profile's settings, one whose bootloader was used before (snapshots, an unsaved-changes mark, a power-on request, a bootloader job) gets U-Boot with the built-in settings, every other one *none*. `config.json` is saved once (the file before in `backups/`), the start-up log names each mapping, the audit log has `bootenv_board_migrated`; restoring or reloading a 3.7 `config.json` does the same. Check them at mapping → **More** → **Edit** → **Bootloader** ([Bootloader environment](bootloader.md)) |
+| 3.8.0 | **every mapping gets its bootloader settings** (`bootenv.boards` in `config.json`): a mapping with a default environment gets that profile's settings, one whose bootloader was used before (snapshots, an unsaved-changes mark, a power-on request, a bootloader job) gets U-Boot with the built-in settings, every other one *none*. `config.json` is saved once (the file before in `backups/`), the start-up log names each mapping that got settings, and the audit record `bootenv_board_migrated` counts them, those set to *none* too; restoring or reloading a 3.7 `config.json` does the same. Check them at mapping → **More** → **Edit** → **Bootloader** ([Bootloader environment](bootloader.md)) |
 | 3.7.0 | nothing: Syslog streaming is off until it is turned on |
 | 3.6.0 | **the traffic history is on** for every mapping and CAN bus, up to 100 MB each in `data/history/`; an admin sees a notice once on the dashboard, and `config.json` gets a `history` section only when a history setting is changed ([Traffic history](traffic-history.md)). New folders `jobs/`, `bootenv/`, `transfers/`; tokens with a scope get `scopes` next to `scope` |
 | 3.5.0 | nothing: every node starts in the main update ring with no wait, as before, and *Fleet updates* is empty until an admin adds a node |
@@ -167,7 +167,7 @@ each step back loses (the changelog's *Going back* lines and the settings each r
 | 3.9 → 3.8 or 3.7.2 | the marks of the kept versions: `backups/kept.json` is ignored, so a kept backup is pruned like any other (copy the ones you need out of `backups/` first); a 3.9 export is imported without its bootloaders |
 | 3.8 → 3.7.2 | the mappings' bootloader settings: 3.7.2 runs from the profiles' own and drops them at its first save; the next 3.8 start makes them again from the profiles, so what was changed since is gone |
 | 3.7 → 3.6 | the Syslog settings (`syslog`) |
-| 3.6 → 3.5 or older | at the first save: the `history` settings, the console's saved commands (`console_library`), the bootloader profiles with the mappings' default environments (`bootenv`) and the mappings' content alert rules, while `data/history/` stays; tokens with *History: read* stop working there. Back on 3.6 every line records again with the default size, also one an admin had turned off |
+| 3.6 → 3.5 or older | at the first save: the `history` settings, the console's saved commands (`console_library`), the bootloader profiles with the mappings' default environments (`bootenv`) and the mappings' content alert rules, while `data/history/` stays; tokens with *History: read* or *Bootloader: apply* (`bootenv-apply`) stop working there, and a token with several scopes keeps only its fleet scope (one without a fleet scope stops working). Back on 3.6 every line records again with the default size, also one an admin had turned off |
 | 3.5 → 3.4 or older | the update ring's settings, the remote nodes of *Fleet updates* and the tokens with a scope, which stop working there |
 | 3.4 → 3.3 or older | the switch for the accounts' access tokens: they work there again |
 | 3.3 → 3.2 | the update settings (`updates`) |
@@ -190,8 +190,8 @@ Nodes of different versions keep working together while a cluster is upgraded no
 
 - **The dashboard** tags a peer that runs an older or a newer version, and a banner lists the
   versions while they differ.
-- **Editing another node's mapping** uses each node's own form: an older peer's edit form
-  leaves out the settings that peer doesn't keep, and a newer node keeps what an older
+- **Editing another node's mapping:** the editing node uses its own form; for an older peer
+  it leaves out the settings that peer doesn't keep, and a newer node keeps what an older
   node's form can't send. 3.10 changed the mapping form's layout, not its fields, so older
   peers still edit mappings on it. A change, start or stop from a node before 3.4.0 is live
   on a newer node, and lost at that node's restart unless it is saved as default there.
