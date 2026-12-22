@@ -150,11 +150,14 @@ document.addEventListener("htmx:afterRequest", function (e) {
 //     (refreshMappings) is shown all the same. A refresh not shown keeps the panel's old
 //     hash, so the next one brings the news.
 //     (For 15 seconds at most: a selection left behind, or a release the page never saw,
-//     must not keep a panel out of date.)
+//     must not keep a panel out of date; the window losing the focus ends a press too.)
+//     The CAN pages' lists that draw themselves again hold the same way (can.js
+//     CAN.redraw).
 var pressed = null, heldAt = 0;
 document.addEventListener("pointerdown", function (e) { pressed = e.target; heldAt = Date.now(); }, true);
 document.addEventListener("pointerup", function () { pressed = null; }, true);
 document.addEventListener("pointercancel", function () { pressed = null; }, true);
+window.addEventListener("blur", function () { pressed = null; });
 document.addEventListener("selectionchange", function () { heldAt = Date.now(); });
 function busyIn(el) {
   if (Date.now() - heldAt > 15000) return false;

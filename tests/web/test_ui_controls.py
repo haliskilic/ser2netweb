@@ -31,6 +31,10 @@ tests/test_ui_layout.py):
     refreshed table gives the focus to the row's More; its Edit, a link, goes to the bus's
     form with Space too; a peer's Edit opens the peer's form, whose Cancel gives the focus
     back to the row's More;
+  * (3.11.0, #277) the serial + CAN timeline's list of cards, drawn again whenever its
+    counts change: a press on a card's button across a redraw acts when released (the card
+    is kept while the pointer is pressed), and the focus on a card's button stays on it
+    (the same id) once the card is drawn again, so Enter acts;
   * (3.11.0) the rows of what was deleted live (a mapping, a CAN bus, a peer's mapping) keep
     their two buttons on one line from 1100 px, in English and Turkish, the page not
     scrolling sideways (test_ui_layout.py's ROW_LINES_JS and CHECK_JS).
@@ -539,6 +543,97 @@ def check_cluster_menu(page, base, bad):
     page.request.post(f"{base}/api/mappings/{ALPHA}/start", headers={"X-CSRF-Token": token})
 
 
+def check_card_list(page, base, bad):
+    """(#277) The serial + CAN timeline's list of cards (can-record.js; a running one is
+    drawn again whenever its counts change, every 3 s): a card is kept while a pointer is
+    pressed on its button, so the button acts when released; once drawn again, the keyboard
+    focus that was on a card's button is on the new one (the same id). Its answers are given
+    changed counts by the test, so every refresh would draw the cards again."""
+    page.goto(f"{base}/can/timeline")
+    token = page.evaluate("() => document.querySelector('meta[name=csrf-token]').content")
+    ids = []
+    for label in ("first", "second"):
+        r = page.request.post(f"{base}/api/can/timelines", data=json.dumps({"label": label, "buses": [BUS]}),
+                              headers={"X-CSRF-Token": token, "Content-Type": "application/json"})
+        if r.status != 201:
+            bad.append(f"card list: starting a timeline answered {r.status} {r.text()[:200]}")
+            return
+        ids.append(r.json()["id"])
+    first, second = ids
+    bumped, answers = [0], []
+
+    def bump(route):   # (the list's answer with counts that change every time)
+        try:
+            resp = route.fetch()
+            data = resp.json()
+            bumped[0] += 1
+            for tl in data.get("timelines", []):
+                tl.setdefault("result", {})["items"] = 1000 + bumped[0]
+            route.fulfill(response=resp, json=data)
+        except Exception:   # (the page went elsewhere meanwhile: its request is gone)
+            pass
+
+    def seen(r):
+        if r.url.split("?")[0].endswith("/api/can/timelines") and r.request.method == "GET":
+            answers.append(r.url)
+
+    def refreshes(n):
+        """n refreshes of the list drawn (or held) since now: n + 1 answered, as the list
+        asks again only once the answer before is handled (one at a time)."""
+        want = len(answers) + n + 1
+        end = time.monotonic() + 4 * (n + 1) + 6
+        while len(answers) < want and time.monotonic() < end:
+            page.wait_for_timeout(50)
+        return len(answers) >= want
+
+    page.route("**/api/can/timelines", bump)
+    page.on("response", seen)
+    try:
+        page.reload()
+        if not present(page, f"#tl-{first}-show") or not present(page, f"#tl-{second}-show"):
+            bad.append("card list: the timelines' cards are not shown")
+            return
+        # a press on the first one's Show, a refresh with new counts, then the release
+        title = "id => (document.querySelector('[data-tl-title]') || {}).textContent.includes(id)"
+        if not until(page, title, 10000, second):
+            bad.append("card list: the newest timeline is not the one shown")
+        page.evaluate("id => { window.__btn = document.getElementById(id); }", f"tl-{first}-show")
+        box = page.locator(f"#tl-{first}-show").bounding_box()
+        page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        drawn = refreshes(1)
+        kept = page.evaluate("() => document.contains(window.__btn)")
+        page.mouse.up()
+        if not drawn:
+            bad.append("card list: no refresh came while the pointer was pressed")
+        if not kept:
+            bad.append("card list: the card pressed on was drawn again under the pointer")
+        if not until(page, title, 5000, first):
+            bad.append("card list: Show pressed across a refresh did not act")
+        # the focus on the button clicked, also once its card is drawn again (new counts)
+        if not refreshes(1) or page.evaluate("() => document.contains(window.__btn)"):
+            bad.append("card list: its card was not drawn again after the release")
+        if active(page) != f"tl-{first}-show":
+            bad.append(f"card list: a redraw took the focus from the button clicked ({active(page)})")
+        # the keyboard: the focus stays on a card's button through a redraw, and Enter acts
+        # (on the timeline not shown now)
+        other = second if page.evaluate(title, first) else first
+        page.focus(f"#tl-{other}-show")
+        page.evaluate("id => { window.__key = document.getElementById(id); }", f"tl-{other}-show")
+        if not refreshes(1) or page.evaluate("() => document.contains(window.__key)"):
+            bad.append("card list: the focused card was not drawn again (new counts)")
+        if active(page) != f"tl-{other}-show":
+            bad.append(f"card list: a redraw took the keyboard focus from the card's button ({active(page)})")
+        page.keyboard.press("Enter")
+        if not until(page, title, 5000, other):
+            bad.append("card list: Enter on the button after a redraw did not act")
+    finally:
+        page.remove_listener("response", seen)
+        page.unroute("**/api/can/timelines", bump)
+        for tid in ids:
+            page.request.post(f"{base}/api/can/timelines/{tid}/stop", headers={"X-CSRF-Token": token})
+
+
 def check_deleted_rows(page, base, peer_base, bad):
     """Rows of what was deleted live: a mapping on the dashboard, a CAN bus on /can and the
     peer's mapping in the LAN cluster panel; their Save as default and Back to default on one
@@ -638,6 +733,10 @@ def main():
             check_cluster_menu(page, srv.base, bad)
             print("a peer's row menu in the LAN cluster panel: keyboard, refresh held while open, "
                   "Edit and Cancel: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_card_list(page, srv.base, bad)
+            print("(#277) a CAN list of cards drawn again: a press across a redraw acts, the "
+                  "focus stays: " + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
             check_deleted_rows(page, srv.base, peer.base, bad)
             print("rows deleted live: their buttons on one line from 1100 px (en, tr): "
