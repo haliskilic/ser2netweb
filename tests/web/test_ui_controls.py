@@ -23,10 +23,11 @@ tests/test_ui_layout.py):
     reachable at the top of the page and the wheel over it scrolling the page at its end; a
     link (clicked or by the keyboard) scrolls to its section, focuses its heading, marks
     itself and puts the section in the address; a short section, or one near the end, stays
-    marked after a click or a /settings#section address until the user scrolls; the mark
-    follows the scrolling, to the last section at the end; folded above the sections at
-    390 px and when the window is made narrower (open again when wider); no layout width
-    scrolls sideways;
+    marked after a click or a /settings#section address until the user scrolls, the page
+    moves 60 % of the window or the focus goes into another section; the mark follows the
+    scrolling, to the last section at the end, where the whole index fits; folded above
+    the sections at 390 px and when the window is made narrower (open again when wider); no
+    layout width scrolls sideways;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
     time follow the pointer and the keyboard (← → Home End, Escape hides it), and the plot
     is drawn again in the other theme's colours;
@@ -295,6 +296,14 @@ def check_settings_index(browser, page, base, bad):
                            "a[aria-current]'); return a.length === 1 && a[0].hash === '#' + id; }",
                      5000, sid)
 
+    def expected():   # the section being read, by the rule of app.js 13 (no link followed)
+        return page.evaluate("""() => {
+          const s = [...document.querySelectorAll('section.panel[id]')], h = innerHeight;
+          if (scrollY > 0 && h + scrollY >= document.documentElement.scrollHeight - 2) return s[s.length - 1].id;
+          let pick = s[0];
+          for (const x of s) { if (x.getBoundingClientRect().top <= h * 0.35 + 1) pick = x; else break; }
+          return pick.id; }""")
+
     def settle():   # (a few frames: the observers' answers and the marks they set are in)
         page.evaluate("() => new Promise(done => { let n = 0; const f = () => ++n < 4 ? "
                       "requestAnimationFrame(f) : setTimeout(done, 250); requestAnimationFrame(f); })")
@@ -330,6 +339,25 @@ def check_settings_index(browser, page, base, bad):
     page.focus(f"{nav} a[href='#users']")
     page.keyboard.press("Enter")
     follow("users", "Enter on")
+    # the page moved without the wheel or keys (a scrollbar dragged, a middle-click scroll),
+    # or the focus gone into another section: the mark follows again
+    page.evaluate("() => window.scrollBy(0, Math.round(innerHeight * 0.6))")
+    settle()
+    if state()["current"] != [expected()]:
+        bad.append(f"settings index: 60 % down from #users, {state()['current']} marked, not {expected()}")
+    page.click(f"{nav} a[href='#notifications']")
+    follow("notifications", "a click on")
+    page.evaluate("() => window.scrollBy(0, -Math.round(innerHeight * 0.6))")
+    settle()
+    if state()["current"] != ["cluster-settings"]:
+        bad.append(f"settings index: 60 % up from #notifications, {state()['current']} marked")
+    page.click(f"{nav} a[href='#users']")
+    follow("users", "a click on")
+    page.focus("#ldap input[name]:not([type=hidden])")
+    settle()
+    if state()["current"] != [expected()] or state()["focus"] != "INPUT#ldap":
+        bad.append(f"settings index: the focus in #ldap ({state()['focus']}), {state()['current']} "
+                   f"marked, not {expected()}")
     # a short section (the next one's top near the line), one near the end: it stays marked
     for sid in ("audit-log", "change-history"):
         page.click(f"{nav} a[href='#{sid}']")
@@ -370,6 +398,15 @@ def check_settings_index(browser, page, base, bad):
     if st["currentBox"] and not st["nav"]["top"] - 1 <= st["currentBox"]["top"] <= \
             st["currentBox"]["bottom"] <= st["nav"]["bottom"] + 1:
         bad.append(f"settings index: the marked link {st['currentBox']} is out of its view {st['nav']}")
+    # ... and the whole index fits above the sections' end: its first and last links reachable
+    ends = page.evaluate("""() => { const nav = document.querySelector('[data-settings-index]');
+      const a = [...nav.querySelectorAll('a')], box = el => el.getBoundingClientRect(), out = {};
+      nav.scrollTop = 0; out.first = Math.round(box(a[0]).top); out.navTop = Math.round(box(nav).top);
+      nav.scrollTop = nav.scrollHeight; out.last = Math.round(box(a[a.length - 1]).bottom);
+      out.navBottom = Math.round(box(nav).bottom); out.window = innerHeight; return out; }""")
+    if ends["navTop"] < 0 or ends["first"] < max(0, ends["navTop"] - 1) or \
+            ends["last"] > min(ends["window"], ends["navBottom"] + 1):
+        bad.append(f"settings index at the end of the page: cut off {ends}")
     # a short window, the page at the top (the index below the top bar): its last link can
     # be brought into the window by scrolling the index; at its end the wheel scrolls the page
     page.set_viewport_size({"width": 1280, "height": 780})
@@ -577,9 +614,10 @@ def main():
                   flush=True)
             n = len(bad)
             check_settings_index(browser, page, srv.base, bad)
-            print("Settings' index: links, sticky, last link reachable at the top, wheel to the page, "
-                  "focus, marked section (clicks, short ones, addresses, scrolling), folded on a phone "
-                  "and when made narrower: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            print("Settings' index: links, sticky, all links reachable at the top and at the end, wheel "
+                  "to the page, focus, marked section (clicks, short ones, addresses, scrolling, the page "
+                  "moved, focus elsewhere), folded on a phone and when made narrower: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
             check_plot(page, srv.base, bad)
             print("signal plot: readout by pointer and keyboard, theme: "

@@ -1509,17 +1509,20 @@ var panelFocus = (function () {
 // 13) (3.11.0) Settings: the index of its sections ([data-settings-index]: the server lists
 //     the sections this user sees). From 1100 px on it stands open beside them (its summary
 //     hidden by the CSS), at most as tall as the window from where it starts - below the top
-//     bar at the top of the page, 16 px from the top once it stays in view - so its last
-//     links can be reached (the rest scrolls inside it; at its end the wheel scrolls the
-//     page); in a narrower window it is the folded "On this page" above them. A link
+//     bar at the top of the page, 16 px from the top once it stays in view, above the end of
+//     the sections at the end of the page - so all its links can be reached (the rest
+//     scrolls inside it; at its end the wheel scrolls the page); in a narrower window it is
+//     the folded "On this page" above them. A link
 //     scrolls to its section, gives the section's heading the focus and puts the section in
 //     the address (a reload, a link to send). The link of the section being read is marked
 //     (aria-current) and follows the scrolling - worked out when a section crosses the line
 //     at a third of the window or the end of the page comes into view (IntersectionObserver),
 //     not at every scroll event. The section a link or the address (#section, at load too)
-//     leads to stays marked until the user scrolls: a short one, or one near the end, may
-//     not reach the line. A /settings#section link is the browser's as before, and a
-//     form's message keeps the focus (2d).
+//     leads to stays marked until the user scrolls (wheel, touch, scroll keys), the page
+//     moves a third of the window from there, the section is out of view or the focus goes
+//     into another one: a short one, or one near the end, may not reach the line. A
+//     /settings#section link is the browser's as before, and a form's message keeps the
+//     focus (2d).
 (function () {
   var WIDE = "(min-width: 1100px)", LINE = 0.35;   // (the observer's band: its top 35 %)
   var SCROLL_KEYS = /^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/;
@@ -1533,20 +1536,17 @@ var panelFocus = (function () {
     var mq = window.matchMedia ? window.matchMedia(WIDE) : null;
     var wide = function () { return !!(mq && mq.matches); };
 
-    var fitted = "", fitting = false;
+    // (where it starts: the top of its column, or 16 px once it stays in view; where it
+    // ends: 16 px above the window's bottom, or the column's end, which pushes it up)
+    var column = nav.parentElement, fitted = "";
     function fitHeight() {
-      fitting = false;
+      if (!wide() && !fitted) return;
       var h = "";
       if (wide()) {
-        var top = Math.max(nav.getBoundingClientRect().top, 16);
-        h = Math.max(120, Math.floor(window.innerHeight - top - 16)) + "px";
+        var box = column.getBoundingClientRect(), top = Math.max(box.top, 16);
+        h = Math.max(120, Math.floor(Math.min(window.innerHeight - 16, box.bottom) - top)) + "px";
       }
       if (h !== fitted) { nav.style.maxHeight = h; fitted = h; }
-    }
-    function fitLater() {
-      if (fitting || (!wide() && !fitted)) return;
-      fitting = true;
-      requestAnimationFrame(fitHeight);
     }
     function fit() {
       if (toc) toc.open = wide();
@@ -1555,10 +1555,8 @@ var panelFocus = (function () {
     fit();
     if (mq && mq.addEventListener) mq.addEventListener("change", fit);
     else if (mq && mq.addListener) mq.addListener(fit);
-    window.addEventListener("scroll", fitLater, { passive: true });
-    window.addEventListener("resize", fitLater);
 
-    var current = null, chosen = null;
+    var current = null, chosen = null, chosenY = null;
     // (the browser has scrolled to the address's #section by the time the page has loaded)
     var settled = document.readyState === "complete";
     function mark(sec) {
@@ -1576,12 +1574,18 @@ var panelFocus = (function () {
         else if (r.bottom > box.bottom) nav.scrollTop += r.bottom - box.bottom + 8;
       }
     }
+    // (is the section a link or the address led to still the one being read?)
+    function holds() {
+      if (!chosen) return false;
+      if (!settled) return true;
+      if (chosenY === null) chosenY = window.scrollY;   // (where the browser's scroll put it)
+      var c = chosen.getBoundingClientRect(), h = window.innerHeight;
+      if (Math.abs(window.scrollY - chosenY) <= h / 3 && c.bottom > 0 && c.top < h) return true;
+      chosen = null;
+      return false;
+    }
     function reading() {
-      if (chosen) {   // (until the user scrolls, or it is out of view)
-        var c = chosen.getBoundingClientRect();
-        if (!settled || (c.bottom > 0 && c.top < window.innerHeight)) return chosen;
-        chosen = null;
-      }
+      if (holds()) return chosen;
       if (!sections.length) return null;
       var doc = document.documentElement;
       if (window.scrollY > 0 && window.innerHeight + window.scrollY >= doc.scrollHeight - 2)
@@ -1600,6 +1604,7 @@ var panelFocus = (function () {
     }
     function choose(sec) {
       chosen = sec;
+      chosenY = settled ? window.scrollY : null;
       mark(sec);
     }
     function fromAddress() {
@@ -1625,6 +1630,24 @@ var panelFocus = (function () {
     ["wheel", "touchmove", "keydown"].forEach(function (type) {
       window.addEventListener(type, released, { passive: true, capture: true });
     });
+    document.addEventListener("focusin", function (e) {
+      var sec = chosen && e.target.closest ? e.target.closest("section") : null;
+      if (sec && sec !== chosen && sections.indexOf(sec) >= 0) { chosen = null; update(); }
+    });
+    // (while the page scrolls, once a frame: the index's height; a scrollbar dragged, a
+    // middle-click scroll or the focus moved far away end the hold too)
+    var ticking = false;
+    function scrolled() {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(function () {
+        ticking = false;
+        fitHeight();
+        if (chosen && settled && !holds()) update();
+      });
+    }
+    window.addEventListener("scroll", scrolled, { passive: true });
+    window.addEventListener("resize", scrolled);
     if (!settled) {
       window.addEventListener("load", function () { setTimeout(function () { settled = true; update(); }, 0); });
     }
