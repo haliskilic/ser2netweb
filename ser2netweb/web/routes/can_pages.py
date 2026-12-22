@@ -35,6 +35,7 @@ from . import ops
 from .common import Ctx, current_user, has_role, unchanged_or
 
 if TYPE_CHECKING:
+    from jinja2 import Environment
     from starlette.requests import Request
 
     from ...state import AppState
@@ -124,38 +125,43 @@ def modes_offered(st: dict[str, Any], bus: CanBusConfig) -> dict[str, bool]:
 
 
 def form_context(bus: CanBusConfig, is_new: bool, offered: dict[str, bool],
-                 live_box: dict | None = None, with_defaults: bool = True) -> dict[str, Any]:
+                 live_box: dict | None = None, with_defaults: bool = True,
+                 env: Environment | None = None) -> dict[str, Any]:
     """What can_form.html is rendered with, but the user's roles: `offered`, the modes the
     adapter has (modes_offered); `live_box`, the bus's live change (ops.can_bus_live_box);
-    `with_defaults`, with a new bus's field values (can_form_defaults), for the sections'
-    "N changed"."""
+    `with_defaults`, with a new bus's field values (can_form_defaults, from the templates
+    of `env`), for the sections' "N changed"."""
     from ...can.backend import default_backend
     return {"bus": bus, "is_new": is_new, "live_box": live_box, "auto_is": default_backend(),
             "offered": offered, "bitrates": BITRATES, "data_bitrates": DATA_BITRATES,
             "service_names": tuple(SERVICE_PORTS), **form_choices(),
-            "form_defaults": can_form_defaults() if with_defaults else {}}
+            "form_defaults": can_form_defaults(env) if with_defaults else {}}
 
 
 _FORM_DEFAULTS: dict[str, str] | None = None
 
 
-def can_form_defaults() -> dict[str, str]:
-    """(3.11.0) Each field of a new bus's form, by its place in the bus's JSON (data-k), and
-    its value as the browser starts with it (forms.FormValues): what static/app.js counts
-    the changed settings of the form's folded sections against, as forms.form_defaults()
-    for a mapping's. Rendered (the page's main block alone) and read once per process: the
-    values depend neither on the language nor on the adapters here (those only decide what
-    is shown or greyed out)."""
+def can_form_defaults(env: Environment | None = None) -> dict[str, str]:
+    """(3.11.0) Each field of a new bus's form, by name (a field's name is its place in the
+    bus's JSON, its data-k), and its value as the browser starts with it (forms.FormValues):
+    what static/app.js counts the changed settings of the form's folded sections against,
+    as forms.form_defaults() for a mapping's. Rendered (the page's main block alone) and
+    read once per process: the values depend neither on the language nor on the adapters
+    here (those only decide what is shown or greyed out). `env`: the server's templates,
+    which have the page compiled anyway (a fresh environment would compile it again, on the
+    event loop); None: a fresh one (the tests)."""
     global _FORM_DEFAULTS
     if _FORM_DEFAULTS is None:
-        from ..server import make_templates
         from .forms import FormValues
+        if env is None:
+            from ..server import make_templates
+            env = make_templates().env
         bus = CanBusConfig()
-        template = make_templates().env.get_template("can_form.html")
+        template = env.get_template("can_form.html")
         context = template.new_context({"request": None, "can_operate": True, "is_admin": True,
                                          **form_context(bus, True, modes_offered({}, bus),
                                                         with_defaults=False)})
-        parser = FormValues(key="data-k")
+        parser = FormValues()
         parser.feed("".join(template.blocks["main"](context)))
         parser.close()
         _FORM_DEFAULTS = parser.values
@@ -196,8 +202,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         offered = modes_offered({} if is_new else _status(state, bus), bus)
         return ctx.render(request, "can_form.html", **form_context(
             bus, is_new, offered,
-            live_box=None if is_new else ops.can_bus_live_box(state, bus.id)),
-            **roles(request))
+            live_box=None if is_new else ops.can_bus_live_box(state, bus.id),
+            env=ctx.templates.env), **roles(request))
 
     async def bittiming_page(request: Request) -> Response:
         from ...can.bittiming import CONTROLLERS

@@ -850,15 +850,13 @@ def blocks_not_read(version: tuple[int, int, int] | None) -> frozenset[str]:
 
 class FormValues(html.parser.HTMLParser):
     """The value of each named field of a rendered form, as the browser starts with it:
-    a checkbox "1" ticked / "" not, a group of radios its ticked one's value ("" while none
-    is), a select its selected option (else its first), a textarea its text (its first line
-    break dropped). Hidden, file and password inputs are left out. The first field of a
-    name counts. `key`: the attribute that names a field (data-k: a CAN bus's form, which
-    static/can.js sends as JSON)."""
+    a checkbox "1" ticked / "" not, a select its selected option (else its first), a
+    textarea its text (its first line break dropped). Hidden, file and password inputs are
+    left out. The first field of a name counts. (A mapping's form; a CAN bus's too, whose
+    fields' names are their data-k: can_pages.can_form_defaults.)"""
 
-    def __init__(self, key: str = "name") -> None:
+    def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.key = key
         self.values: dict[str, str] = {}
         self._select: str | None = None
         self._first: str | None = None
@@ -866,14 +864,11 @@ class FormValues(html.parser.HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k: v or "" for k, v in attrs}
-        name = a.get(self.key, "")
-        if tag == "input" and name and a.get("type") == "radio":
-            if "checked" in a and not self.values.get(name):
-                self.values[name] = a.get("value", "")
-            self.values.setdefault(name, "")
-        elif tag == "input" and name and a.get("type") not in ("hidden", "file", "password"):
-            self.values.setdefault(name, ("1" if "checked" in a else "")
-                                   if a.get("type") == "checkbox" else a.get("value", ""))
+        name = a.get("name", "")
+        if tag == "input" and name and a.get("type") not in ("hidden", "file", "password"):
+            checkable = a.get("type") in ("checkbox", "radio")
+            self.values.setdefault(name, ("1" if "checked" in a else "") if checkable
+                                   else a.get("value", ""))
         elif tag == "select" and name:
             self._select, self._first = name, None
         elif tag == "option" and self._select:

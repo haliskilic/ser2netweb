@@ -6,10 +6,10 @@
     (data-k) and its type (data-t); a field in a hidden block is disabled and left out.
     (3.11.0) Laid out as the mapping form: the essentials first (name, the adapter, the bit
     timing, listening or taking part), the rest folded (<details class="fsec">), each
-    saying how many of its settings differ from a new bus's ("2 changed": app.js, by data-k,
-    against can_pages.can_form_defaults), a section index beside them on wide screens and
-    the buttons in a bar that stays in view. A folded section's fields are sent all the
-    same (only a disabled field is left out). #}
+    saying how many of its settings differ from a new bus's ("2 changed": app.js, by name -
+    a field's name is its data-k - against can_pages.can_form_defaults), a section index
+    beside them on wide screens and the buttons in a bar that stays in view. A folded
+    section's fields are sent all the same (only a disabled field is left out). #}
 {% block title %}{% if node_name %}{{ node_name }} · {% endif %}{{ _("New CAN bus") if is_new else _("Edit CAN bus") }} — ser2netweb{% endblock %}
 {% block head %}
   <script src="{{ base }}/static/can.js?v={{ asset_version }}" defer></script>
@@ -101,7 +101,7 @@
 </div>
 {%- endmacro %}
 <section class="panel can-form-page">
-<form class="mform can-form" id="can-form" data-can-form="{{ 'new' if is_new else 'edit' }}"{% if not is_new %} data-bid="{{ bus.id }}"{% endif %} data-name="{{ bus.name }}" data-sections="data-k" data-defaults="{{ (form_defaults or {}) | tojson | forceescape }}">
+<form class="mform can-form" id="can-form" data-can-form="{{ 'new' if is_new else 'edit' }}"{% if not is_new %} data-bid="{{ bus.id }}"{% endif %} data-name="{{ bus.name }}" data-sections data-defaults="{{ (form_defaults or {}) | tojson | forceescape }}">
   <div class="form-head">
     <h3 id="panel-title" tabindex="-1">{{ _("New CAN bus") if is_new else _("Edit CAN bus") }}{% if not is_new %} — {{ bus.label()|softbreak }}{% endif %}</h3>
     <a class="btn sm quiet" id="can-form-cancel" href="{{ base }}/can{% if not is_new %}/{{ bus.id }}{% endif %}">{{ _("Cancel") }}</a>

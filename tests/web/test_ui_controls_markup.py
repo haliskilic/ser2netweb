@@ -16,8 +16,8 @@ tests/web/test_ui_controls.py drives them in Chromium):
     values (forms.form_defaults, the same in every form) and every field of a folded
     section has one; the action bar is sticky only in a window 721 px or wider;
   * a CAN bus's form, laid out the same way (3.11.0): the essentials open, the other
-    sections folded with a badge, its fields known by data-k and a new bus's values
-    (can_pages.can_form_defaults) in every form;
+    sections folded with a badge, each field there named by its data-k (what app.js and
+    can_pages.can_form_defaults go by) and a new bus's values in every form;
   * Settings → Notifications: the areas list every event exactly once, each with a name.
 
 Run: python3 tests/web/test_ui_controls_markup.py
@@ -199,7 +199,7 @@ def test_can_form_sections():
                         **{**form_context(bus, is_new, modes_offered({}, bus)), "auto_is": "socketcan"})
         form = Form(page[page.index('<form class="mform can-form"'):])   # (not the shell's)
         assert form.form.attrs.get("id") == "can-form", form.form.attrs
-        assert form.form.attrs.get("data-sections") == "data-k", "fields known by data-k"
+        assert "data-sections" in form.form.attrs, form.form.attrs
         assert json.loads(html.unescape(form.form.attrs["data-defaults"])) == defaults, \
             "the form carries can_pages.can_form_defaults()"
         index = [e for e in form.form.walk() if "data-form-index" in e.attrs]
@@ -222,13 +222,13 @@ def test_can_form_sections():
             assert "open" not in sec.attrs, f"{sid} is folded"
             summary = next(e for e in sec.children if getattr(e, "tag", "") == "summary")
             assert any("data-changed" in e.attrs and "hidden" in e.attrs for e in summary.walk()), sid
-            # every field it counts has a default; the field's name is its data-k (one
-            # field, one key: older checks of the form go by the name)
+            # every field it counts (by name) is one can.js sends (its name is its data-k)
+            # and has a default
             for e in sec.walk():
-                if e.tag in ("input", "select", "textarea") and "data-k" in e.attrs:
-                    assert e.attrs.get("name") == e.attrs["data-k"], e.attrs
+                if e.tag in ("input", "select", "textarea") and ("data-k" in e.attrs or "name" in e.attrs):
+                    assert e.attrs.get("name") == e.attrs.get("data-k"), e.attrs
                     if e.attrs.get("type") not in ("hidden", "file", "password"):
-                        assert e.attrs["data-k"] in defaults, f"{sid}: {e.attrs['data-k']} has no default"
+                        assert e.attrs["name"] in defaults, f"{sid}: {e.attrs['name']} has no default"
         if is_new:
             # the values a browser starts a new bus's form with, field by field of the
             # folded sections (a second parser: tests/_formsubmit.py)
@@ -250,7 +250,7 @@ def test_can_form_sections():
         source = env.loader.get_source(env, name)[0]
         assert "import" in source and "fsec_head" in source and "{% macro fsec_head" not in source, name
     print(f"CAN bus form: essentials open, {len(CAN_SECTIONS)} folded sections with a badge, "
-          "fields by data-k, a new bus's values in every form  OK")
+          "each field there named by its data-k, a new bus's values in every form  OK")
 
 
 def test_notification_areas():

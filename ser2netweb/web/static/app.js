@@ -1379,22 +1379,16 @@ var panelFocus = (function () {
 // 11) (3.10.0) A form's sections (form[data-sections]: the mapping form, and since 3.11.0
 //     a CAN bus's): an index of them (wide screens), and on each folded one how many of its
 //     settings differ from a new mapping's / bus's (data-defaults: each field's value in the
-//     form of a new one). A field is known by its name, or by the attribute data-sections
-//     names (data-k: the CAN form, which can.js sends as JSON); two controls of one field
-//     (one per adapter kind) count once, a group of radios by its ticked one. A field counts
-//     while it applies (not disabled, not in a block hidden by data-show-when); passwords and
-//     files never (the stored ones are not in the page); each row of a list (a content rule,
-//     a CAN bus's counter or alert rule) counts once. A section with nothing that applies is
-//     left out (UDP for a TCP server). The index is inside the form ([data-form-index]) or
-//     names it (data-form-index="<the form's id>"). A field the browser finds invalid at a
-//     submit is in view: the sections around it open.
+//     form of a new one, by name; a CAN field's name is its data-k). A field counts while it
+//     applies (not disabled, not in a block hidden by data-show-when); passwords and files
+//     never (the stored ones are not in the page); each row of a list (a content rule, a CAN
+//     bus's counter or alert rule) counts once. A section with nothing that applies is left
+//     out (UDP for a TCP server). The index is inside the form ([data-form-index]) or names
+//     it (data-form-index="<the form's id>"). A field the browser finds invalid at a submit
+//     is in view: the sections around it open.
 (function () {
-  function keyOf(form, el) {
-    var attr = form.getAttribute("data-sections");
-    return attr ? el.getAttribute(attr) : el.name;
-  }
   function valueOf(el) {
-    return el.type === "checkbox" ? (el.checked ? "1" : "") : el.value;
+    return el.type === "checkbox" || el.type === "radio" ? (el.checked ? "1" : "") : el.value;
   }
   // (a number as a number: a setting stored as 5 against a new mapping's 5.0)
   function differs(el, base) {
@@ -1403,10 +1397,10 @@ var panelFocus = (function () {
       return Number(v) !== Number(base);
     return v !== base;
   }
-  function counted(el, key) {
+  function counted(el) {
     var ty = (el.type || "").toLowerCase();
-    return !!key && !el.disabled && ty !== "hidden" && ty !== "file" && ty !== "password" &&
-           !(ty === "radio" && !el.checked) && !/^opt_cr\d+_/.test(key) && !el.closest("[hidden]");
+    return !!el.name && !el.disabled && ty !== "hidden" && ty !== "file" && ty !== "password" &&
+           !/^opt_cr\d+_/.test(el.name) && !el.closest("[hidden]");
   }
   function label(n) { return trn("changed", "{0} changed", "{0} changed", n, n); }
   function indexOf(form) {
@@ -1421,12 +1415,9 @@ var panelFocus = (function () {
       sec.classList.toggle("is-empty", !shown && !sec.hidden);
       var n = 0;
       if (sec.tagName === "DETAILS") {
-        var seen = Object.create(null);
         Array.prototype.forEach.call(sec.querySelectorAll("input, select, textarea"), function (el) {
-          var key = keyOf(form, el);
-          if (!counted(el, key) || seen[key] || !Object.prototype.hasOwnProperty.call(base, key)) return;
-          seen[key] = true;
-          if (differs(el, base[key])) n++;
+          if (counted(el) && Object.prototype.hasOwnProperty.call(base, el.name) &&
+              differs(el, base[el.name])) n++;
         });
         Array.prototype.forEach.call(sec.querySelectorAll("[data-cr-rows], [data-list]"), function (list) {
           if (!list.closest("[hidden]")) n += list.querySelectorAll("[data-cr-row], [data-row]").length;
