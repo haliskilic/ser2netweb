@@ -195,7 +195,7 @@ on, the buttons stay at the bottom of the window (3.11.0).
   TDC back to not asked for, and a change of the TDC mode the values it can't have (`tdcv`,
   `tdco` and `tdcf` for the driver's choice and off, `tdcv` for auto), unless the change
   names them (the form and the Settings tab, a PATCH, `PUT .../settings`, the stream).
-- **On the bus** — the choice that matters most, and the form makes you pick one:
+- **Listen or take part** — the choice that matters most, and the form makes you pick one:
   - **Listen only** — the adapter never acknowledges and never sends. Safe on any bus: the
     other nodes don't notice it. Nothing can be sent.
   - **Take part in the bus** — it acknowledges every frame it receives, sends error frames,

@@ -218,7 +218,7 @@
 
     {#- (a group of two radios: a fieldset, its legend a heading like the others) #}
     <fieldset class="fsec-set can-mode">
-      <legend class="fsec-sub">{{ _("On the bus") }}</legend>
+      <legend class="fsec-sub">{{ _("Listen or take part") }}</legend>
       <label class="radio-choice"><input type="radio" name="bus.listen_only" data-k="bus.listen_only" data-t="bool" value="true" required{% if mode is sameas true %} checked{% endif %}>
         <span><strong>{{ _("Listen only — the adapter never acknowledges and never sends") }}</strong>
         <span class="sub">{{ _("Safe on any bus: the other nodes don’t notice it. Frames can’t be sent.") }}</span></span></label>

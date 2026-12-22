@@ -25,7 +25,7 @@ adds a bus; sending and the network services are off until switched on. The
 form asks plainly whether the adapter **only listens** (it never acknowledges a frame) or
 **takes part in the bus**: on a bench with one target, that decides whether the target's
 frames are acknowledged at all. Like a mapping's, the form starts with the essentials (name,
-adapter, bit timing, *On the bus*) and folds the rest into sections — **Transmission**,
+adapter, bit timing, *Listen or take part*) and folds the rest into sections — **Transmission**,
 **Network services**, **Lending**, **Signals**, **Alerts**, **MQTT**, **Recording** — each
 with a badge such as *2 changed*: how many of its settings differ from a new bus's (3.11.0).
 A bus's changes (its form, start and stop, the adapter
