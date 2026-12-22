@@ -303,16 +303,16 @@ libraries above:
 release tag's tarball (`https://github.com/haliskilic/ser2netweb/archive/refs/tags/vX.Y.Z.tar.gz`,
 which has the tests) with only the distribution's own packages, leaves pyserial-asyncio-fast
 out (the built-in transport), installs `/usr/bin/ser2netweb`, the `.deb` / `.rpm`'s hardened
-unit (not enabled), the account `ser2netweb` (sysusers.d) and `/var/lib/ser2netweb`
-(tmpfiles.d, 0700) and, with the READMEs, the user guide and the use cases where the
-distribution keeps documentation, laid out as in `docs/` so that their links work:
-`GUIDE.md`, `user-guide/`, `use-cases/` and `tr/` (`REHBER.md`, `kilavuz/`, `use-cases/`; the
-Debian, Fedora, openSUSE and Gentoo recipes install all of `docs/tr/`, so the topic guides'
-Turkish twins in `tr/` and `tr/maintainers/` too, and the Debian, Fedora and openSUSE ones six
-English topic guides: `LINUX-SERIAL.md`, `MIGRATING-FROM-SER2NET.md`, `MODBUS-MQTT.md`,
-`PRIVACY.md`, `REVERSE-PROXY.md`, `SSO.md`); and runs in its check
-step the tests that start no server and open no network socket. No recipe names the classic
-C ser2net's package: the two install side by side.
+unit (not enabled), the account `ser2netweb` (sysusers.d), `/var/lib/ser2netweb` (tmpfiles.d,
+0700) and the documentation, and runs in its check step the tests that start no server and
+open no network socket. The documentation goes where the distribution keeps it, as the
+`.deb` / `.rpm` installs it (and so does the Gentoo ebuild): the READMEs and every page of
+`docs/` but its `README.md` (the folder's index on GitHub), in English and in Turkish, laid
+out as in `docs/` so that the links work offline: `GUIDE.md` and the topic guides
+(`CAN.md`, `DOCKER.md`, ...), `user-guide/`, `use-cases/`, `maintainers/` and `tr/`
+(`REHBER.md` and the topic guides in Turkish, `kilavuz/`, `use-cases/`, `maintainers/`); not
+the screenshots. No recipe names the classic C ser2net's package: the two install side by
+side.
 
 | Distribution | Recipe | Built in CI in | Linter |
 |---|---|---|---|
