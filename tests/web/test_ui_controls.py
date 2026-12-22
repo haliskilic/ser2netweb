@@ -20,7 +20,10 @@ tests/test_ui_layout.py):
     one's sections count what differs from a new bus's (two fields typed, a rule added to
     a list), so does the index, whose links open their section; Lending is left out for
     the simulated bus; a field refused at a submit opens its folded section and nothing is
-    sent; the bar is sticky from 721 px on, Delete last and apart;
+    sent; the bar is sticky from 721 px on, Delete last and apart; Tab to the last field
+    before the bar (Notes) at 1280 and 721 px shows it above the bar, not under it (WCAG
+    2.4.11); on a phone (390 px, English and Turkish) a section's title wraps beside its
+    badge instead of running over it, and nothing scrolls sideways;
   * Settings → Notifications: an area's All box ticks and unticks its events, and is half
     ticked while only some are;
   * a CAN signal's plot (a DBC database, the rest-bus simulation): a crosshair and a readout of the value and its
@@ -312,6 +315,65 @@ def check_can_form(page, base, bad):
     page.goto(f"{base}/can/{BUS}")
 
 
+def check_can_form_tab(page, base, bad):
+    page.goto(f"{base}/can/{BUS}/edit")
+    page.wait_for_selector("#can-form [data-form-index] a", state="attached")
+    for width in (1280, 721):
+        page.set_viewport_size({"width": width, "height": 800})
+        # (the field before it focused, Notes in the window but where the bar is: a caret
+        # the browser sees needs no scrolling, unless the page says what the bar covers)
+        page.evaluate("() => { document.querySelectorAll('#can-form details.fsec')"
+                      ".forEach(d => { d.open = d.id === 'cf-record'; });"
+                      " const n = document.querySelector('#can-form textarea[name=notes]');"
+                      " window.scrollBy(0, n.getBoundingClientRect().bottom - (window.innerHeight - 4));"
+                      " document.querySelector(\"#can-form input[name='record.ring_frames']\")"
+                      ".focus({preventScroll: true}); }")
+        page.keyboard.press("Tab")
+        page.wait_for_timeout(200)
+        got = page.evaluate("() => { const a = document.activeElement;"
+                            " const r = a.getBoundingClientRect();"
+                            " const b = document.querySelector('#can-form .form-bar').getBoundingClientRect();"
+                            " return [a.name || a.id, Math.round(r.top), Math.round(r.bottom), Math.round(b.top)]; }")
+        if got[0] != "notes" or got[2] > got[3] + 1:
+            bad.append(f"CAN form @{width}: Tab to {got[0]!r} leaves it at {got[1]}-{got[2]} px, "
+                       f"the bar from {got[3]} px")
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
+TITLE_OVER_BADGE_JS = """() => [...document.querySelectorAll('#can-form .fsec-head')].filter(h => h.offsetParent)
+  .map(h => {
+    const b = h.querySelector('[data-changed]');
+    if (!b || b.hidden) return null;
+    const range = document.createRange();
+    range.selectNodeContents(h.querySelector('.fsec-title'));
+    const t = range.getBoundingClientRect(), r = b.getBoundingClientRect();
+    return t.right > r.left + 1 && t.left < r.right - 1 && t.bottom > r.top + 1 && t.top < r.bottom - 1
+      ? h.parentElement.id + ' ' + Math.round(t.right) + ' > ' + Math.round(r.left) : null;
+  }).filter(x => x)"""
+
+
+def check_can_form_phone(page, base, bad):
+    page.set_viewport_size({"width": 390, "height": 800})
+    for lang in ("en", "tr"):
+        page.goto(f"{base}/lang/{lang}?next=/can/new")
+        page.wait_for_selector("#can-form [data-form-index] a", state="attached")
+        # (Lending, the longest title, with a badge: a SocketCAN adapter that may be lent)
+        page.select_option("#can-form select[name='adapter.backend']", "socketcan")
+        page.click("#cf-lend > summary")
+        page.check("#can-form input[name='lend.enabled']")
+        if not until(page, "() => { const b = document.querySelector('#cf-lend > summary [data-changed]');"
+                           " return b && !b.hidden; }", 3000):
+            bad.append(f"CAN form @390 {lang}: Lending's badge is not shown")
+        over = page.evaluate(TITLE_OVER_BADGE_JS)
+        if over:
+            bad.append(f"CAN form @390 {lang}: a section's title runs over its badge: {over}")
+        wide = page.evaluate("() => document.documentElement.scrollWidth - window.innerWidth")
+        if wide > 1:
+            bad.append(f"CAN form @390 {lang}: the page scrolls {wide} px sideways")
+    page.goto(f"{base}/lang/en?next=/can")
+    page.set_viewport_size({"width": 1280, "height": 900})
+
+
 def check_notifications(page, base, bad):
     page.goto(f"{base}/settings#notifications")
     page.wait_for_selector("#notifications [data-ev-group]")
@@ -477,6 +539,14 @@ def main():
             check_can_form(page, srv.base, bad)
             print("CAN bus form: N changed, index, invalid field, action bar: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_can_form_tab(page, srv.base, bad)
+            print("CAN bus form: Tab to Notes at 1280 and 721 px, above the sticky bar: "
+                  + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
+            check_can_form_phone(page, srv.base, bad)
+            print("CAN bus form @390 (en, tr): section titles beside their badges, no sideways "
+                  "scroll: " + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
             check_notifications(page, srv.base, bad)
             print("Settings → Notifications: the areas' All boxes: " + ("OK" if len(bad) == n else "problems"),

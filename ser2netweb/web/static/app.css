@@ -912,9 +912,14 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
 @media (min-width: 721px) {
   .form-bar { position: sticky; bottom: 0; }
   /* (a field the keyboard or the browser's check moves to is scrolled into view above the
-     bar, not under it: WCAG 2.4.11) */
-  form[data-sections] input, form[data-sections] select, form[data-sections] textarea,
-  form[data-sections] button, form[data-sections] summary, form[data-sections] a { scroll-margin-bottom: 104px; }
+     bar, not under it: WCAG 2.4.11. The page says what the bar covers: a browser scrolls no
+     field whose caret it already sees, also under the bar (a textarea). Without :has(),
+     each field's scroll margin, for the fields it does scroll to.) */
+  html:has(form[data-sections] .form-bar) { scroll-padding-bottom: 104px; }
+  @supports not selector(:has(*)) {
+    form[data-sections] input, form[data-sections] select, form[data-sections] textarea,
+    form[data-sections] button, form[data-sections] summary, form[data-sections] a { scroll-margin-bottom: 104px; }
+  }
 }
 @media (min-width: 1100px) {
   .form-layout { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 0 28px; }
@@ -978,6 +983,7 @@ label.chk > input[type=checkbox], label.chk > input[type=radio] { margin-top: .2
   .form-bar { margin: var(--sp-4) -12px -12px; padding: 10px 12px; }
   .can-form-page .form-bar { margin: var(--sp-4) -14px -14px; padding: 10px 14px; }
   .fsec-head { grid-template-columns: 1.2em minmax(0, 1fr) auto; }
+  .fsec-title { white-space: normal; overflow-wrap: anywhere; }   /* (beside its badge, not over it) */
   .fsec-what { grid-column: 2 / -1; grid-row: 2; white-space: normal; }
   .fsec-body { padding-left: 4px; }
   /* (two counts to a line, each its number over its words) */
