@@ -362,14 +362,38 @@ def check_settings_index(browser, page, base, bad):
     for sid in ("audit-log", "change-history"):
         page.click(f"{nav} a[href='#{sid}']")
         follow(sid, "a click on")
-    # ... also when the address names it as the page loads, until the user scrolls
-    for sid in ("change-history", "audit-log"):
-        page.goto("about:blank")
-        page.goto(f"{base}/settings#{sid}")
+    # ... also when the address names it as the page loads (a link, a reload), until the
+    # user scrolls - also once Bootloader profiles, above #change-history, is filled in after
+    # that (its answers held back here until then): the page grows above the section, which
+    # the browser keeps in its place in the window
+    held, holding = [], [False]
+
+    def hold(route):
+        if holding[0]:
+            held.append(route)
+        else:
+            route.continue_()
+    page.route("**/api/bootenv**", hold)
+    for sid, how in (("change-history", "address"), ("audit-log", "address"), ("change-history", "reload")):
+        holding[0] = True
+        if how == "reload":
+            page.click(f"{nav} a[href='#{sid}']")
+            page.reload()
+        else:
+            page.goto("about:blank")
+            page.goto(f"{base}/settings#{sid}")
         page.wait_for_selector("section.panel")
         settle()
+        holding[0] = False
+        while held:
+            held.pop(0).continue_()
+        if not until(page, "() => !document.getElementById('bootloader-profiles').textContent.includes('Loading')",
+                     15000):
+            bad.append("settings index: Bootloader profiles was not filled in")
+        settle()
         if state()["current"] != [sid]:
-            bad.append(f"settings index: /settings#{sid} marks {state()['current']}")
+            bad.append(f"settings index: /settings#{sid} ({how}) marks {state()['current']}")
+    page.unroute("**/api/bootenv**", hold)
     page.mouse.move(700, 450)   # (over the sections)
     for _ in range(4):
         page.mouse.wheel(0, 300)

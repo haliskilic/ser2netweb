@@ -1512,17 +1512,18 @@ var panelFocus = (function () {
 //     bar at the top of the page, 16 px from the top once it stays in view, above the end of
 //     the sections at the end of the page - so all its links can be reached (the rest
 //     scrolls inside it; at its end the wheel scrolls the page); in a narrower window it is
-//     the folded "On this page" above them. A link
-//     scrolls to its section, gives the section's heading the focus and puts the section in
-//     the address (a reload, a link to send). The link of the section being read is marked
-//     (aria-current) and follows the scrolling - worked out when a section crosses the line
-//     at a third of the window or the end of the page comes into view (IntersectionObserver),
-//     not at every scroll event. The section a link or the address (#section, at load too)
-//     leads to stays marked until the user scrolls (wheel, touch, scroll keys), the page
-//     moves a third of the window from there, the section is out of view or the focus goes
-//     into another one: a short one, or one near the end, may not reach the line. A
-//     /settings#section link is the browser's as before, and a form's message keeps the
-//     focus (2d).
+//     the folded "On this page" above them. A link scrolls to its section, gives the
+//     section's heading the focus and puts the section in the address (a reload, a link to
+//     send). The link of the section being read is marked (aria-current) and follows the
+//     scrolling - worked out when a section crosses the line at a third of the window or the
+//     end of the page comes into view (IntersectionObserver), not at every scroll event.
+//     The section a link or the address (#section, at load too) leads to stays marked until
+//     the user scrolls (wheel, touch, scroll keys), it moves a third of the window from
+//     where it was put (its own place in the window, not scrollY: content filled in above it
+//     after the load, which the browser keeps it in place for, doesn't count), it is out of
+//     view or the focus goes into another section: a short one, or one near the end, may
+//     not reach the line. A /settings#section link is the browser's as before, and a form's
+//     message keeps the focus (2d).
 (function () {
   var WIDE = "(min-width: 1100px)", LINE = 0.35;   // (the observer's band: its top 35 %)
   var SCROLL_KEYS = /^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/;
@@ -1556,7 +1557,7 @@ var panelFocus = (function () {
     if (mq && mq.addEventListener) mq.addEventListener("change", fit);
     else if (mq && mq.addListener) mq.addListener(fit);
 
-    var current = null, chosen = null, chosenY = null;
+    var current = null, chosen = null, chosenTop = null;
     // (the browser has scrolled to the address's #section by the time the page has loaded)
     var settled = document.readyState === "complete";
     function mark(sec) {
@@ -1578,9 +1579,9 @@ var panelFocus = (function () {
     function holds() {
       if (!chosen) return false;
       if (!settled) return true;
-      if (chosenY === null) chosenY = window.scrollY;   // (where the browser's scroll put it)
       var c = chosen.getBoundingClientRect(), h = window.innerHeight;
-      if (Math.abs(window.scrollY - chosenY) <= h / 3 && c.bottom > 0 && c.top < h) return true;
+      if (chosenTop === null) chosenTop = c.top;   // (where the browser's scroll put it)
+      if (Math.abs(c.top - chosenTop) <= h / 3 && c.bottom > 0 && c.top < h) return true;
       chosen = null;
       return false;
     }
@@ -1604,7 +1605,7 @@ var panelFocus = (function () {
     }
     function choose(sec) {
       chosen = sec;
-      chosenY = settled ? window.scrollY : null;
+      chosenTop = settled ? sec.getBoundingClientRect().top : null;
       mark(sec);
     }
     function fromAddress() {
