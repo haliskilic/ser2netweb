@@ -109,8 +109,14 @@ package() {
 	install -Dm644 "$srcdir"/$pkgname.confd "$pkgdir"/etc/conf.d/$pkgname
 	install -Dm644 -t "$pkgdir"/usr/share/licenses/$pkgname \
 		LICENSE NOTICE COMMERCIAL_LICENSE.md THIRD-PARTY-NOTICES.md
-	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.en.md README.md CHANGELOG.md \
-		docs/GUIDE.md docs/tr/REHBER.md
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname README.md README.tr.md CHANGELOG.md \
+		docs/GUIDE.md
+	# the guide and the use cases laid out as in docs/, so that their links work
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/user-guide docs/user-guide/*.md
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/use-cases docs/use-cases/*.md
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/tr docs/tr/REHBER.md
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/tr/kilavuz docs/tr/kilavuz/*.md
+	install -Dm644 -t "$pkgdir"/usr/share/doc/$pkgname/tr/use-cases docs/tr/use-cases/*.md
 }
 
 sha512sums="

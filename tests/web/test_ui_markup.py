@@ -119,6 +119,8 @@ def check_table_contract(markup, where):
                             f"{where}: data cell without data-label (phone cards need it)"
     for b in (n for n in root.walk() if n.tag == "button"):
         anc = list(b.ancestors())
+        if any(a.attrs.get("id") == "summary" for a in anc):
+            continue   # (3.10.0: the summary strip, swapped above the panel out of band)
         assert any("row-actions" in a.classes() for a in anc), f"{where}: button outside .row-actions"
         assert any(a.tag == "td" and "col-actions" in a.classes() for a in anc), \
             f"{where}: button outside td.col-actions"
@@ -163,17 +165,21 @@ def test_mappings_table():
         out = tpl.render(mappings=mappings(), statuses=statuses, can_edit=can_edit)
         root = check_table_contract(out, f"mappings table (can_edit={can_edit})")
         assert "<img" not in out and "&lt;img" in out, "mapping name/path must be escaped"
-        assert "by-<wbr>id/" in out, "device paths should get soft line breaks"
-        n_btn = sum(1 for n in root.walk() if n.tag == "button")
+        # (3.10.0) a device path is a chip: one unbroken line, cut at its start where it
+        # doesn't fit, the whole path in its title
+        assert f'<span class="path" title="{BY_ID}"><bdi>{BY_ID}</bdi></span>' in out, \
+            out[out.find('class="path"') - 20:][:200]
+        table = next(n for n in root.walk() if n.tag == "table")
+        n_btn = sum(1 for n in table.walk() if n.tag == "button")
         # (3.8.0: Console and History for every mapping and every role - the log and the
-        # trace files are tabs of History -; Stop/Restart or Start, Edit, Copy, Delete for
-        # operators: m2 is disabled)
-        assert n_btn == (7 + 6 + 7 if can_edit else 2 * 3), f"unexpected button count {n_btn}"
-        for mid, run in (("m1", ["run", "restart"]), ("m2", ["run"]), ("m3", ["run", "restart"])):
+        # trace files are tabs of History -; 3.10.0: for operators the state action (Stop or
+        # Start) and More, whose menu has Restart (m2 is disabled: none), Edit, Copy, Delete)
+        assert n_btn == (8 + 7 + 8 if can_edit else 2 * 3), f"unexpected button count {n_btn}"
+        for mid, run in (("m1", ["restart"]), ("m2", []), ("m3", ["restart"])):
             ids = [n.attrs["id"][len(f"m-{mid}-"):] for n in root.walk()
                    if n.tag == "button" and n.attrs.get("id", "").startswith(f"m-{mid}-")]
-            want = [*run, "edit", "console", "history", "copy", "delete"] if can_edit else \
-                ["console", "history"]
+            want = ["run", "console", "history", "more", *run, "edit", "copy", "delete"] \
+                if can_edit else ["console", "history"]
             assert ids == want, (can_edit, mid, ids)
         assert ">Console</button>" in out and ">Monitor<" not in out and ">Trace<" not in out
         assert "/log\"" not in out and "/traces\"" not in out, "Log and Trace are History's tabs"
@@ -194,10 +200,11 @@ def test_mappings_table():
             "m3": {"type": "uboot", "status": "", "dirty": False}}
     out = tpl.render(mappings=mappings(), statuses=statuses, can_edit=True, boot=boot)
     root = check_table_contract(out, "mappings table with bootloaders")
-    for mid, run in (("m1", ["run", "restart"]), ("m2", ["run"]), ("m3", ["run", "restart"])):
+    for mid, run in (("m1", ["restart"]), ("m2", []), ("m3", ["restart"])):
         ids = [n.attrs["id"][len(f"m-{mid}-"):] for n in root.walk()
                if n.tag == "button" and n.attrs.get("id", "").startswith(f"m-{mid}-")]
-        assert ids == [*run, "edit", "console", "history", "bootloader", "copy", "delete"], ids
+        assert ids == ["run", "console", "history", "more", *run, "bootloader", "edit", "copy",
+                       "delete"], ids
     line = {n.attrs["id"]: n for n in root.walk() if "be-row" in n.classes()}
     assert sorted(line) == ["m-m1-boot", "m-m2-boot", "m-m3-boot"], sorted(line)
     tags = {k: [t.attrs.get("class") for t in v.walk() if t.tag == "span"]
@@ -1486,24 +1493,32 @@ def history_ctx(key, label, kind, content, is_admin):
 
 
 def test_can_bus_page():
-    """The bus page's tabs are a tablist: each tab names its panel, which names it back; the
-    first is selected and the others' panels are hidden; a viewer gets no transmit tab and
-    no settings, lending only where the bus lends. Its scripts come from /static with the
+    """The bus page's tabs are a tablist, in four groups (Live, Record, Sending, Setup): each
+    tab names its panel, which names it back; the first is selected and the others' panels
+    are hidden; a viewer gets no transmit tab and no settings, lending only where the bus
+    lends. Its scripts come from /static with the
     cache-buster, none inline; the scripts' texts are on the page, every one they use."""
     from ser2netweb.can.config import CanBusConfig
     lends = CanBusConfig.from_dict({"id": "b3", "name": "lab", "lend": {"enabled": True},
                                     "adapter": {"backend": "socketcan", "channel": "can0"}})
-    viewer = ["trace", "ids", "signals", "recording", "diagnosis", "bittiming"]
-    operator = ["trace", "ids", "signals", "recording", "transmit", "replay", "simulation",
-                "tools", "diagnosis", "bittiming"]
+    # (3.10.0) in four groups, in this order: Live, Record, Sending (operators), Setup
+    live, setup = ["trace", "ids", "signals"], ["bittiming", "diagnosis", "clients"]
+    viewer = live + ["recording", "history", "log"]
+    operator = live + ["recording", "replay", "history", "log", "transmit", "simulation", "tools"]
     for bus, args, want in (
-            (can_buses()[0], (False, False, False), viewer + ["clients", "history", "log"]),
-            (can_buses()[0], (True, False, False), operator + ["clients", "history", "log"]),
-            (can_buses()[0], (True, True, True), operator + ["settings", "clients", "history",
-                                                              "log"]),
-            (lends, (True, True, True), operator + ["settings", "clients", "history", "log",
-                                                     "lending"])):
+            (can_buses()[0], (False, False, False), viewer + setup),
+            (can_buses()[0], (True, False, False), operator + setup),
+            (can_buses()[0], (True, True, True), operator + ["settings"] + setup),
+            (lends, (True, True, True), operator + ["settings"] + setup + ["lending"])):
         root = parse(can_page("can_bus.html", **bus_page_ctx(bus, *args)))
+        # each group: a presentation wrapper with a name screen readers don't read (the tabs
+        # name themselves) and its tabs
+        groups = [n for n in root.walk() if "tab-group" in n.classes()]
+        assert len(groups) == (4 if args[0] else 3), len(groups)
+        for g in groups:
+            assert g.attrs.get("role") == "presentation", g.attrs
+            label = next(n for n in g.walk() if "tab-group-k" in n.classes())
+            assert label.attrs.get("aria-hidden") == "true", label.attrs
         # (the page's tabs; the History tab has a tablist of its own inside its panel, which
         # can.js leaves alone: it takes the tabs of [data-bus-tabs] only)
         lists = [n for n in root.walk() if n.attrs.get("role") == "tablist"]
@@ -1812,7 +1827,7 @@ def test_bootenv_pane():
     # a preview (3.6.0): Settings and the pane carry the badge and the note to the guide
     texts = json.loads(html.unescape(texts.group(1)))
     assert texts["preview"] == "Preview" and texts["guide_url"].endswith(
-        "/docs/GUIDE.md#bootloader-environment"), texts
+        "/docs/user-guide/bootloader.md"), texts
     assert texts["preview_note"] == "validated on U-Boot in QEMU; real boards pending"
     assert 't("preview")' in src and 't("guide_url")' in src and "be-preview-note" in src
     # every text the script names is on the page (t("key"); "state_" + … and the like are

@@ -16,7 +16,7 @@
 <div class="banner warn">{{ _("Nodes on this network broadcast with a different cluster key, so they are not shown or contacted: %(addrs)s. Set the same key on every node (Settings → LAN cluster).", addrs=notes.other_key|join(", ")) }}</div>
 {% endif %}
 {% if notes.versions %}
-<div class="banner warn">{{ _("The cluster nodes run different versions (%(versions)s). Upgrade every node to the same version: a node can’t edit the settings another version doesn’t have (docs/GUIDE.md: Upgrading a cluster).", versions=notes.versions|map("default", "?", true)|join(", ")) }}</div>
+<div class="banner warn">{{ _("The cluster nodes run different versions (%(versions)s). Upgrade every node to the same version: a node can’t edit the settings another version doesn’t have (docs/user-guide/cluster.md: Upgrading a cluster).", versions=notes.versions|map("default", "?", true)|join(", ")) }}</div>
 {% elif notes.ahead %}
 <div class="banner notice" id="cluster-ring-ahead">{{ _("The early ring runs %(early)s, ahead of the main ring’s %(main)s: the main-ring nodes follow once the early ring runs it well and their wait is over (Settings → Updates: Update ring). Until then a node can’t edit the settings only the newer version has.", early=notes.ahead.early|join(", "), main=notes.ahead.main) }}</div>
 {% endif %}
@@ -117,9 +117,9 @@
       {% set lc = m.live_change if m.live_change in ('changed', 'added') else '' %}
       <td class="indent col-name"><span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ _("disabled") }}</span>{% endif %}
         {%- if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ _('it exists live only: a restart of that node deletes it unless it is saved as default') if lc == 'added' else _('its live settings differ from the default: a restart of that node goes back to the default unless they are saved as default') }}">{{ _("Added live") if lc == 'added' else _("Live change") }}</span>{% endif %}</td>
-      <td class="mono" data-label="{{ _('Serial') }}">{{ m.serial|softbreak }}</td>
+      <td data-label="{{ _('Serial') }}"><div class="chip-line"><span class="path" title="{{ m.serial }}"><bdi>{{ m.serial }}</bdi></span></div></td>
       <td data-label="{{ _('Network') }}">
-        <div class="mono">{{ m.endpoint|softbreak }}</div>
+        <div class="chip-line"><span class="path" title="{{ m.endpoint }}"><bdi>{{ m.endpoint }}</bdi></span></div>
         <div class="sub mono">{{ m.kind }}</div>
       </td>
       <td data-label="{{ _('State') }}"><span class="state state-{{ m.state }}">{{ state_label(m.state) }}</span>{% if m.link == 'down' %} <span class="tag tag-warn">{{ _("link down") }}</span>{% endif %}</td>

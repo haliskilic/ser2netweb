@@ -61,7 +61,7 @@ and `tests/packaging/test_release_pipeline.py` fail on a tag reference.
 machine whose firewall matters. The standalone executable checks need a build
 (`SER2NETWEB_STANDALONE_BIN=dist/ser2netweb python tests/packaging/test_standalone.py`).
 `tests/systemd_smoke.sh` (CI jobs `systemd unit` and `systemd unit (binary)`) installs the
-systemd units as docs/GUIDE.md says and runs them on the runner's systemd: it adds a `ser2netweb`
+systemd units as docs/user-guide/service.md says and runs them on the runner's systemd: it adds a `ser2netweb`
 user, `/opt/ser2netweb` and the service, so run it only on a throwaway VM. A change to a unit in
 `packaging/systemd/` goes into every unit there (`tests/packaging/test_systemd_units.py` checks them all).
 `packaging/systemd/ser2netweb-install.sh` is tested staged under a scratch folder (`--root`,
@@ -229,7 +229,8 @@ Short imperative subjects with a prefix: `feat:`, `fix:`, `test:`, `docs:`, `ci:
 `deps:`, `refactor:` (optionally a scope, e.g. `fix(modbus): …`). Keep a pull request to
 one topic and describe in it what changes for users. A pull request that changes the UI
 shows it (before / after screenshots) and keeps `tr.json` complete; one that changes
-documented behaviour updates both guides (`docs/GUIDE.md`, `docs/tr/REHBER.md`), the topic
+documented behaviour updates both guides (the page of `docs/user-guide/` and its twin of the same
+name in `docs/tr/kilavuz/`), the topic
 guide in `docs/` it touches, and both READMEs when their short overview changes (a new
 feature, a new way to install; `tests/packaging/test_docs.py` checks the CLI options and the links).
 Releases are cut by the maintainer (below).
@@ -357,7 +358,7 @@ Dependabot günceller, tag ile verilen bir referansta zizmor ve
 `SER2NETWEB_BLACKHOLE_TESTS=1` ile yalnızca silinebilir bir ağ ad alanında (network namespace)
 ya da sanal makinede çalıştırın. Standalone binary denetimleri bir derleme ister
 (`SER2NETWEB_STANDALONE_BIN=dist/ser2netweb python tests/packaging/test_standalone.py`). `tests/systemd_smoke.sh` (CI'daki `systemd unit` ve
-`systemd unit (binary)` işleri) systemd unit'lerini docs/GUIDE.md'deki gibi kurar ve runner'ın
+`systemd unit (binary)` işleri) systemd unit'lerini docs/user-guide/service.md'deki gibi kurar ve runner'ın
 systemd'sinde çalıştırır: bir `ser2netweb` kullanıcısı, `/opt/ser2netweb` ve servisi ekler; bu
 yüzden yalnızca silinebilir bir sanal makinede çalıştırın. `packaging/systemd/` altındaki bir unit'te
 yapılan değişiklik oradaki her unit'e uygulanır (`tests/packaging/test_systemd_units.py` hepsini denetler).
@@ -528,7 +529,8 @@ Kısa, emir kipinde ve önekli başlıklar: `feat:`, `fix:`, `test:`, `docs:`, `
 `deps:`, `refactor:` (isteğe bağlı bir kapsamla, ör. `fix(modbus): …`). Bir pull request tek
 konu içersin ve kullanıcılar için neyin değiştiğini anlatsın. Arayüzü değiştiren bir pull
 request bunu gösterir (önce / sonra ekran görüntüleri) ve `tr.json`'u eksiksiz tutar;
-belgelenmiş bir davranışı değiştiren iki rehberi (`docs/GUIDE.md`, `docs/tr/REHBER.md`),
+belgelenmiş bir davranışı değiştiren iki rehberi (`docs/user-guide/` altındaki sayfayı ve
+`docs/tr/kilavuz/` altındaki aynı adlı ikizini),
 dokunduğu `docs/` konu rehberini ve kısa özetleri değişiyorsa (yeni bir özellik, yeni bir
 kurulum yolu) iki README'yi günceller (`tests/packaging/test_docs.py` komut satırı seçeneklerini ve
 bağlantıları denetler). Sürümleri proje sahibi çıkarır (aşağıda).

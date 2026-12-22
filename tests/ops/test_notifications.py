@@ -550,7 +550,7 @@ def test_settings_ui(hook_port):
 
         # the personal-data boxes: hints next to the events that carry personal data
         _, _, page = b.get("/settings")
-        assert "sends the client’s IP address" in page and 'name="notify_privacy_fields"' in page
+        assert "Sends the client’s IP address." in page and 'name="notify_privacy_fields"' in page
         st, _, page = b.post("/settings/notifications", {
             **form, "notify_privacy_fields": "1", "notify_mask_personal_data": "on",
             "notify_email_separately": "on"})

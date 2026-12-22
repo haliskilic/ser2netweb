@@ -5,7 +5,7 @@
 #   sudo sh ser2netweb-install.sh                     # 127.0.0.1:8080 until you say otherwise
 #   sudo sh ser2netweb-install.sh --listen 0.0.0.0:8080
 # It checks the files against SHA256SUMS (when it is there) and that the binary runs here,
-# then installs (the same names as the manual steps in the README and docs/GUIDE.md):
+# then installs (the same names as the manual steps in docs/user-guide/service.md):
 #   /usr/local/bin/ser2netweb                   the binary
 #   /etc/systemd/system/ser2netweb.service      ser2netweb-standalone.service
 #   /etc/systemd/system/ser2netweb-update.path, ser2netweb-update.service
@@ -23,7 +23,7 @@
 # checks the release itself (GitHub's checksums and attestations), installs the binary,
 # restarts the service, and goes back to the binary before (kept as
 # /usr/local/bin/ser2netweb.previous) when the new version doesn't come up
-# (docs/GUIDE.md: Updates). With --no-self-update, updates go through this script only.
+# (docs/user-guide/updates.md). With --no-self-update, updates go through this script only.
 #
 # Up to 2.9.x the binary was called ser2net, and ser2net-install.sh installed it as
 # ser2net.service (/usr/local/bin/ser2net, /var/lib/ser2net, the user ser2net). This script
@@ -38,14 +38,14 @@
 #   --binary FILE     the binary (default: ser2netweb-linux-<x64|arm64> next to this script)
 #   --unit FILE       the unit (default: ser2netweb-standalone.service next to this script)
 #   --listen IP:PORT  the web UI's address (a drop-in setting SER2NETWEB_BIND_IP /
-#                     SER2NETWEB_PORT; use TLS on a network address, docs/GUIDE.md: Security)
+#                     SER2NETWEB_PORT; use TLS on a network address, docs/user-guide/security.md)
 #   --no-start        install and enable, but don't start
 #   --no-self-update  don't install the updater (and remove one installed before)
 #   --update-source DIR|URL
 #                     a folder (/mnt/updates/ser2netweb) or a web server (https://...) the
 #                     updater accepts releases from besides GitHub; may be given more than
 #                     once. Written to /etc/ser2netweb/update-trust.json, root's own file,
-#                     which you can edit (docs/GUIDE.md: Updates)
+#                     which you can edit (docs/user-guide/updates.md)
 #   --replace-unit    install over another ser2netweb.service (stop and disable it first)
 #   --remove-old-user also remove 2.9.x's user ser2net, unless something may still use it
 #                     (the classic ser2net daemon is installed, or a process runs as it)
@@ -164,7 +164,7 @@ if [ -n "$root" ]; then
     live=0
 else
     [ "$(id -u)" = 0 ] || die "run it as root (sudo sh $0 ...)"
-    [ -d /run/systemd/system ] || die "this system doesn't run systemd; start the binary another way (docs/GUIDE.md: Install & run)"
+    [ -d /run/systemd/system ] || die "this system doesn't run systemd; start the binary another way (docs/user-guide/install.md)"
     live=1
 fi
 
@@ -268,7 +268,7 @@ update_path_unit() {
 # ser2netweb, which runs unprivileged and can't replace its own program, wrote
 # updates/request.json into its data folder. ser2netweb-install.sh installs and enables
 # both units (--no-self-update leaves them out). By hand, next to
-# ser2netweb-standalone.service (docs/GUIDE.md: "Updates"):
+# ser2netweb-standalone.service (docs/user-guide/updates.md):
 #   sudo cp ser2netweb-update.path ser2netweb-update.service /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb-update.path
 # It also starts it while root's note of an update it began is there (beside the binary):
@@ -303,7 +303,7 @@ update_service_unit() {
 # SHA-256, keeps the binary before as /usr/local/bin/ser2netweb.previous, restarts
 # ser2netweb (and the helper unit when it runs), and puts the binary before back when the
 # new version does not report within two minutes that it runs as before
-# (ser2netweb/updates/install/linux.py; docs/GUIDE.md: "Updates").
+# (ser2netweb/updates/install/linux.py; docs/user-guide/updates.md).
 #   journalctl -u ser2netweb-update      what it did and why, step by step
 # A proxy for its requests to GitHub: sudo systemctl edit ser2netweb-update, and add
 #   [Service]
@@ -504,7 +504,7 @@ if [ -z "$binary" ]; then
     case $(uname -m) in
         x86_64|amd64) arch=x64 ;;
         aarch64|arm64) arch=arm64 ;;
-        *) die "there is no standalone binary for $(uname -m); run $NAME from source (docs/GUIDE.md: Install & run) or use the Docker image" ;;
+        *) die "there is no standalone binary for $(uname -m); run $NAME from source (docs/user-guide/install.md) or use the Docker image" ;;
     esac
     binary=$HERE/ser2netweb-linux-$arch
 fi
@@ -578,12 +578,12 @@ if old_unit_ours; then
     say "found 2.9.x's install ($OLD_UNIT, $OLD_DATA): moving it over to $NAME"
 elif [ -f "$root$OLD_UNIT" ]; then
     if grep -q "/opt/$OLD/$OLD\.py" "$root$OLD_UNIT" 2>/dev/null; then
-        say "note: $OLD_UNIT runs a source install in /opt/$OLD (2.9.x or older), which is left as it is; if this binary takes its place, stop it first (systemctl disable --now $OLD): both take 127.0.0.1:8080 unless told otherwise (docs/GUIDE.md: Upgrading from 2.9.x)"
+        say "note: $OLD_UNIT runs a source install in /opt/$OLD (2.9.x or older), which is left as it is; if this binary takes its place, stop it first (systemctl disable --now $OLD): both take 127.0.0.1:8080 unless told otherwise (docs/user-guide/service.md: Upgrading from 2.9.x)"
     else
         say "note: $OLD_UNIT is not the one $OLD-install.sh of 2.9.x installed (the classic ser2net daemon's?): left as it is"
     fi
 elif [ -f "$root$OLD_DATA/config.json" ] && grep -q '"admin_ui"' "$root$OLD_DATA/config.json" 2>/dev/null; then
-    say "note: $OLD_DATA looks like the data of a 2.x install whose service is gone; this install uses $DATA (to use that data: docs/GUIDE.md, Upgrading from 2.9.x)"
+    say "note: $OLD_DATA looks like the data of a 2.x install whose service is gone; this install uses $DATA (to use that data: docs/user-guide/service.md, Upgrading from 2.9.x)"
 fi
 
 # --- the system user ----------------------------------------------------------------
@@ -643,7 +643,7 @@ if [ "$self_update" = 1 ]; then
 elif remove_update_units; then
     say "--no-self-update: removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST); update with this script"
 else
-    say "--no-self-update: no updater; update with this script (docs/GUIDE.md: Updates)"
+    say "--no-self-update: no updater; update with this script (docs/user-guide/updates.md)"
 fi
 
 # --- moving 2.9.x's install over: its service, data and drop-ins --------------------
@@ -803,5 +803,5 @@ fi
 finish_migration
 old_user_only
 say "set the first password in the browser, or: sudo -u $USER_NAME $BIN_DEST --data-dir $DATA --set-password admin"
-[ -n "$listen" ] || say "another address (the network, with TLS there): sudo sh $0 --listen 0.0.0.0:8080 (docs/GUIDE.md: Run as a service)"
+[ -n "$listen" ] || say "another address (the network, with TLS there): sudo sh $0 --listen 0.0.0.0:8080 (docs/user-guide/service.md)"
 say "logs: journalctl -u $NAME, and $DATA/all.log"

@@ -327,6 +327,20 @@ class CanManager:
                          "sessions": len(snap.get("sessions") or [])})
         return rows
 
+    def counts(self) -> dict[str, int]:
+        """The dashboard's summary of the CAN buses (3.10.0), without their whole status:
+        how many there are, how many run, how many of their alert rules are raised."""
+        buses = list(self.state.config.can_buses)
+        running = alerts = 0
+        for bus in buses:
+            hub = self._hubs.get(bus.id)
+            if hub is not None and hub.state == "running":
+                running += 1
+            engine = getattr(self._extras.get(bus.id), "alerts", None)
+            if engine is not None:
+                alerts += engine.active_count()
+        return {"total": len(buses), "running": running, "alerts": alerts}
+
     def running_text(self) -> str:
         """", N of M CAN bus(es) running" for a status line (sd_notify), "" while no CAN
         bus is set up."""

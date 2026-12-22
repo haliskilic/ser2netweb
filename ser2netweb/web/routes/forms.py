@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import difflib
+import html.parser
 import json
 import math
 import re
@@ -847,13 +848,82 @@ def blocks_not_read(version: tuple[int, int, int] | None) -> frozenset[str]:
     return frozenset(b for b, since in FORM_BLOCKS_SINCE.items() if version < since)
 
 
+class _FormValues(html.parser.HTMLParser):
+    """The value of each named field of a rendered form, as the browser starts with it:
+    a checkbox "1" ticked / "" not, a select its selected option (else its first), a
+    textarea its text (its first line break dropped). Hidden, file and password inputs are
+    left out. The first field of a name counts."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.values: dict[str, str] = {}
+        self._select: str | None = None
+        self._first: str | None = None
+        self._area: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        a = {k: v or "" for k, v in attrs}
+        name = a.get("name", "")
+        if tag == "input" and name and a.get("type") not in ("hidden", "file", "password"):
+            checkable = a.get("type") in ("checkbox", "radio")
+            self.values.setdefault(name, ("1" if "checked" in a else "") if checkable
+                                   else a.get("value", ""))
+        elif tag == "select" and name:
+            self._select, self._first = name, None
+        elif tag == "option" and self._select:
+            if self._first is None:
+                self._first = a.get("value", "")
+            if "selected" in a:
+                self.values.setdefault(self._select, a.get("value", ""))
+        elif tag == "textarea" and name and name not in self.values:
+            self._area = name
+            self.values[name] = ""
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "select" and self._select:
+            self.values.setdefault(self._select, self._first or "")
+            self._select = None
+        elif tag == "textarea" and self._area:
+            text = self.values[self._area]
+            self.values[self._area] = text[1:] if text.startswith("\n") else text
+            self._area = None
+
+    def handle_data(self, data: str) -> None:
+        if self._area:
+            self.values[self._area] += data
+
+
+_FORM_DEFAULTS: dict[str, str] | None = None
+
+
+def form_defaults() -> dict[str, str]:
+    """(3.10.0) Each field of a new mapping's form and its value (_FormValues): what
+    static/app.js counts the changed settings of the form's folded sections against.
+    Rendered and read once per process: the values don't depend on the language, and the
+    device and bind address offered are in no folded section."""
+    global _FORM_DEFAULTS
+    if _FORM_DEFAULTS is None:
+        from types import SimpleNamespace
+
+        from ..server import make_templates
+        page = make_templates().get_template("_mapping_form.html").render(
+            request=SimpleNamespace(state=SimpleNamespace(csrf_token="", user=None)),
+            **form_context(MappingConfig(name=""), [], [], is_new=True, live_settings=True,
+                           with_defaults=False))
+        parser = _FormValues()
+        parser.feed(page)
+        parser.close()
+        _FORM_DEFAULTS = parser.values
+    return _FORM_DEFAULTS
+
+
 def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: bool,
                  error: str | None = None, remote: dict | None = None,
                  hide: frozenset[str] = frozenset(), rev: str = "",
                  links: dict[str, str] | None = None, mqtt_stored: str = "",
                  tls_stored: str | None = None, form: Form | None = None,
                  mqtt_key_stored: str | None = None, live: dict | None = None,
-                 live_settings: bool = False) -> dict:
+                 live_settings: bool = False, with_defaults: bool = True) -> dict:
     """What _mapping_form.html is rendered with (every place that shows the form);
     `hide`: blocks the node that saves it doesn't read (blocks_not_read); `rev`: the
     stored mapping's revision (config.mapping_revision) on the node that saves it;
@@ -865,13 +935,16 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
     its points JSON as it was posted (_reshown_points). `live`: the mapping's live change
     and its differences from the default (ops.live_box; None: none); `live_settings`:
     the node that saves it has live and default settings (this one; a peer with the cap
-    live-settings): the form offers "Apply and save as default"."""
+    live-settings): the form offers "Apply and save as default". `with_defaults`: with a
+    new mapping's field values (form_defaults), for the sections' "N changed"."""
     out = {"mapping": mapping, "is_new": is_new, "live": live,
            "live_settings": live_settings, "content_rules_max": CONTENT_RULES_MAX,
            "modbus_points_json": (_reshown_points(form, mapping) if form is not None
                                   else _modbus_points_json(mapping)),
            "ports": portlist.visible(ports), "ips": ips, "error": error, "remote": remote,
            "hide": hide, "rev": rev, "links": links or {},
+           # what a new mapping's form holds: its folded sections' "N changed" (3.10.0)
+           "form_defaults": form_defaults() if with_defaults else {},
            **mqtt_password_view(mqtt_stored, form)}
     if tls_stored is not None:
         out.update(tls_password_view(tls_stored, form))

@@ -86,13 +86,31 @@ contents:
     dst: /usr/share/doc/ser2netweb/THIRD-PARTY-LICENSES.txt
     file_info:
       mode: 0644
-  # the user guide, in English and in Turkish
+  # the user guide and the use cases, in English and in Turkish, laid out as in docs/ so that
+  # their links to each other work: the topic pages (user-guide/, tr/kilavuz/), the use cases
+  # (use-cases/, tr/use-cases/) and the index pages of the one-page guide's headings
   - src: docs/GUIDE.md
     dst: /usr/share/doc/ser2netweb/GUIDE.md
     file_info:
       mode: 0644
+  - src: docs/user-guide/*.md
+    dst: /usr/share/doc/ser2netweb/user-guide/
+    file_info:
+      mode: 0644
+  - src: docs/use-cases/*.md
+    dst: /usr/share/doc/ser2netweb/use-cases/
+    file_info:
+      mode: 0644
   - src: docs/tr/REHBER.md
-    dst: /usr/share/doc/ser2netweb/REHBER.md
+    dst: /usr/share/doc/ser2netweb/tr/REHBER.md
+    file_info:
+      mode: 0644
+  - src: docs/tr/kilavuz/*.md
+    dst: /usr/share/doc/ser2netweb/tr/kilavuz/
+    file_info:
+      mode: 0644
+  - src: docs/tr/use-cases/*.md
+    dst: /usr/share/doc/ser2netweb/tr/use-cases/
     file_info:
       mode: 0644
   # examples: the helper's allow-list, systemd-networkd's settings of a CAN interface

@@ -25,6 +25,7 @@
   'safe_values': _('the broker (or the Sparkplug primary host) was away for longer than these points’ safe_after_s: they were written to their safe value and keep it until a command changes it'),
   'stop': _('Stop'), 'restart': _('Restart'), 'start': _('Start'), 'edit': _('Edit'),
   'console': _('Console'), 'history': _('History'), 'duplicate': _('Copy'), 'delete': _('Delete'),
+  'more': _('More'), 'filter_title': _('Show only these mappings'),
   'live_changed': _('Live change'), 'live_added': _('Added live'), 'live_removed': _('Deleted live'),
   'live_changed_title': _('its live settings differ from the default (config.json): a restart of ser2netweb goes back to the default unless they are saved as default'),
   'live_added_title': _('it exists live only: a restart of ser2netweb deletes it unless it is saved as default'),
@@ -62,8 +63,40 @@
   {% endif %}
 </div>
 {% endif %}
+{#- the summary strip above the panel (dashboard.html #summary): counts of the rows below,
+    each a filter of the list (app.js), so a row is counted as its filter sees it: with a
+    problem (error, device missing, reconnecting, link down) first, else running or
+    stopped; the mappings with a client; a row's alarms (no data, Modbus units not
+    answering, MQTT down, safe values written) once per row, as `alerts`. The CAN buses'
+    count opens their page, with their raised alert rules. data-assets: the static files
+    the strip goes with (app.js loads the page again when they are newer than its own). #}
+{% set ns = namespace(running=0, stopped=0, problem=0, clients=0, alert=0) %}
+{% set alarms = {} %}
+{% for m in mappings %}
+  {%- set st = statuses.get(m.id) %}
+  {%- set state = st.state if st else 'stopped' %}
+  {%- if state in ('error', 'device-missing', 'reconnecting') or (st and st.link == 'down') %}{% set ns.problem = ns.problem + 1 %}
+  {%- elif state == 'running' %}{% set ns.running = ns.running + 1 %}
+  {%- elif state == 'stopped' %}{% set ns.stopped = ns.stopped + 1 %}{% endif %}
+  {%- if st and st.client_count %}{% set ns.clients = ns.clients + 1 %}{% endif %}
+  {%- set mq = st.mqtt if st and st.mqtt else {} %}
+  {%- set offline = (st.units if st and st.units else [])|selectattr('state', 'equalto', 'offline')|list %}
+  {%- set safe = (st.safe.points if st and st.safe else [])|selectattr('written')|list %}
+  {%- if no_data_for(m, st) or mq.state in ('down', 'off') or (state == 'running' and (offline or safe)) %}
+    {%- set ns.alert = ns.alert + 1 %}{% set _noted = alarms.update({m.id: true}) %}
+  {%- endif %}
+{% endfor %}
+{% set can = can or {} %}
+<div id="summary" class="summary" hx-swap-oob="true" role="group" aria-label="{{ _('At a glance') }}" data-assets="{{ asset_version }}">
+  <button type="button" id="sum-running" class="sum sum-running{% if ns.running %} has{% endif %}" data-filter-set="running" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">●</span>{{ _('<span class="sum-n">%(num)s</span> <span class="sum-k">running</span>', num=ns.running) }}</button>
+  <button type="button" id="sum-stopped" class="sum sum-stopped{% if ns.stopped %} has{% endif %}" data-filter-set="stopped" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">○</span>{{ _('<span class="sum-n">%(num)s</span> <span class="sum-k">stopped</span>', num=ns.stopped) }}</button>
+  <button type="button" id="sum-problem" class="sum sum-problem{% if ns.problem %} has{% endif %}" data-filter-set="problem" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">■</span>{{ _('<span class="sum-n">%(num)s</span> <span class="sum-k">with a problem</span>', num=ns.problem) }}</button>
+  <button type="button" id="sum-alert" class="sum sum-alert{% if ns.alert %} has{% endif %}" data-filter-set="alert" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">▲</span>{{ ngettext('<span class="sum-n">%(num)s</span> <span class="sum-k">with an alert</span>', '<span class="sum-n">%(num)s</span> <span class="sum-k">with alerts</span>', ns.alert) }}</button>
+  <button type="button" id="sum-clients" class="sum sum-clients{% if ns.clients %} has{% endif %}" data-filter-set="clients" aria-pressed="false" title="{{ t.filter_title }}"><span class="sum-glyph" aria-hidden="true">⇄</span>{{ ngettext('<span class="sum-n">%(num)s</span> <span class="sum-k">with a client</span>', '<span class="sum-n">%(num)s</span> <span class="sum-k">with clients</span>', ns.clients) }}</button>
+  {% if can.total %}<a id="sum-can" class="sum sum-can{% if can.alerts %} has{% elif can.running %} on{% endif %}" href="{{ base }}/can"><span class="sum-glyph" aria-hidden="true">{{ '▲' if can.alerts else '●' if can.running else '○' }}</span>{{ _('<span class="sum-n">%(running)s/%(total)s</span> <span class="sum-k">CAN buses running</span>', running=can.running, total=can.total) }}{% if can.alerts %} <span class="sum-note">{{ ngettext("%(num)s alert", "%(num)s alerts", can.alerts) }}</span>{% endif %}</a>{% endif %}
+</div>
 <div class="table-scroll">
-<table class="grid list stackable">
+<table class="grid list stackable th-wrap mappings">
   <thead>
     <tr>
       <th>{{ _("Name") }}</th><th>{{ t.serial }}</th><th>{{ t.network }}</th>
@@ -78,14 +111,14 @@
     {% set problem = state in ('error', 'device-missing', 'reconnecting') or link_down %}
     {#- data-search: folded as app.js folds what is typed (İ/ı/I/i one letter, no accents);
         data-name as it is (sorted by the browser, in the page's language) #}
-    <tr data-mid="{{ m.id }}" data-name="{{ m.name }}" data-state="{{ 'problem' if problem else state }}"
+    <tr data-mid="{{ m.id }}" data-name="{{ m.name }}" data-state="{{ 'problem' if problem else state }}"{% if alarms.get(m.id) %} data-alert="1"{% endif %}
         data-search="{{ (m.name ~ ' ' ~ m.serial.port ~ ' ' ~ m.serial_b.port ~ ' ' ~ m.network.bind_ip ~ ' ' ~ m.network.bind_shown ~ ':' ~ m.network.port ~ ' ' ~ m.network.remote_host ~ ' ' ~ m.network.protocol ~ ' ' ~ (st.device if st else ''))|searchkey }}"
         data-port="{{ m.network.port if m.kind == 'net' and m.network.mode != 'client' else m.network.remote_port }}"
         data-clients="{{ st.client_count|default(0) if st else 0 }}">
       {# the ids: htmx puts the keyboard focus back on a control after the table's 2-second
          refresh; every row button is described by the mapping's name (screen readers) #}
       {% set rid = 'm-' ~ m.id %}
-      <td class="col-name">{% if can_edit %}<input type="checkbox" class="row-select" id="{{ rid }}-select" value="{{ m.id }}" aria-label="{{ _('select %(name)s', name=m.name) }}"> {% endif %}<span id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
+      <td class="col-name">{% if can_edit %}<input type="checkbox" class="row-select" id="{{ rid }}-select" value="{{ m.id }}" aria-label="{{ _('select %(name)s', name=m.name) }}"> {% endif %}<span class="row-name" id="{{ rid }}-name">{{ m.name|softbreak }}</span>{% if not m.enabled %} <span class="tag">{{ t.disabled }}</span>{% endif %}
         {%- set lc = live.changes.get(m.id) %}{% if lc %} <span class="tag tag-live" id="{{ rid }}-live" title="{{ t.live_added_title if lc == 'added' else t.live_changed_title }}">{{ t.live_added if lc == 'added' else t.live_changed }}</span>{% endif %}
         {%- set be = boot.get(m.id) %}{% if be %}
         <div class="sub be-row" id="{{ rid }}-boot"><span class="tag" title="{{ t.boot_uboot_title if be.type == 'uboot' else t.boot_other_title }}">{{ 'U-Boot' if be.type == 'uboot' else t.boot_other }}</span>
@@ -93,16 +126,16 @@
           {%- if be.dirty %} <span class="tag tag-warn" data-be-dirty title="{{ t.boot_dirty_title }}">{{ t.boot_dirty }}</span>{% endif %}</div>
         {%- endif %}</td>
       <td data-label="{{ t.serial }}">
-        <div class="mono">{{ m.serial.port|softbreak }}{% if m.serial.identity %} <span class="tag" title="{{ _('found by its USB identity %(id)s', id=identity_text(m.serial.match)) }}">USB-ID</span>{% endif %}</div>
-        {% if st and st.device and st.device != m.serial.port %}<div class="sub mono" title="{{ t.opened_now }}">→ {{ st.device|softbreak }}</div>{% endif %}
+        <div class="chip-line"><span class="path" title="{{ m.serial.port }}"><bdi>{{ m.serial.port }}</bdi></span>{% if m.serial.identity %} <span class="tag" title="{{ _('found by its USB identity %(id)s', id=identity_text(m.serial.match)) }}">USB-ID</span>{% endif %}</div>
+        {% if st and st.device and st.device != m.serial.port %}<div class="sub chip-line pre" title="{{ t.opened_now }}"><span>→</span><span class="path" title="{{ st.device }}"><bdi>{{ st.device }}</bdi></span></div>{% endif %}
         <div class="sub mono">{{ m.serial.compact() }}{% if m.serial.flowcontrol != 'none' %} · {{ m.serial.flowcontrol }}{% endif %}</div>
       </td>
       <td data-label="{{ t.network }}">
-        <div class="mono">
-          {%- if m.kind == 'serialbridge' -%}{{ m.serial_b.port|softbreak }}
-          {%- elif m.network.mode == 'client' -%}→ {{ shown_host(m.network.remote_host)|softbreak }}:<wbr>{{ m.network.remote_port }}{% if m.network.remote_targets %} <span class="muted">+{{ m.network.remote_targets|length }}</span>{% endif %}
-          {%- elif m.network.both_families -%}<span title="{{ _('All interfaces (IPv4 + IPv6)') }}">*</span>:<wbr>{{ m.network.port }}
-          {%- else -%}{{ m.network.bind_shown|softbreak }}:<wbr>{{ m.network.port }}{%- endif -%}
+        <div class="chip-line{% if m.kind != 'serialbridge' and m.network.mode == 'client' %} pre{% endif %}">
+          {%- if m.kind == 'serialbridge' -%}<span class="path" title="{{ m.serial_b.port }}"><bdi>{{ m.serial_b.port }}</bdi></span>
+          {%- elif m.network.mode == 'client' -%}{% set addr = shown_host(m.network.remote_host) ~ ':' ~ m.network.remote_port %}<span>→</span><span class="path" title="{{ addr }}"><bdi>{{ addr }}</bdi></span>{% if m.network.remote_targets %} <span class="muted">+{{ m.network.remote_targets|length }}</span>{% endif %}
+          {%- elif m.network.both_families -%}<span class="path" title="{{ _('All interfaces (IPv4 + IPv6)') }}"><bdi>*:{{ m.network.port }}</bdi></span>
+          {%- else -%}{% set addr = m.network.bind_shown ~ ':' ~ m.network.port %}<span class="path" title="{{ addr }}"><bdi>{{ addr }}</bdi></span>{%- endif -%}
         </div>
         <div class="sub">
           {%- if m.kind == 'serialbridge' -%}{{ t.bridge }}
@@ -166,44 +199,51 @@
         {% if st and st.bytes_dropped %}<div class="err-small" title="{{ t.dropped }}">⚠ {{ ngettext("%(num)s byte dropped", "%(num)s bytes dropped", st.bytes_dropped) }}</div>{% endif %}
         {% if st and st.trace_error %}<div class="err-small" title="{{ st.trace_error }}">⚠ {{ t.trace_not_written }}</div>{% endif %}</td>
       <td class="col-actions">
+        {#- the row: its state action (Stop / Start), Console and History; the rest under More
+            (Restart, Bootloader, Edit, Copy, the live change's Save as default / Back to
+            default, and Delete apart, in the danger role). app.js opens the menu: a button
+            and a list, arrow keys, Escape closes it and the focus goes back to More. #}
         <div class="row-actions">
           {% if can_edit %}
-          <div class="btn-group">
-            {% if m.enabled %}
-            {#- asked only while clients are connected: they are disconnected (a question at
-                every click would soon be clicked through) #}
-            {% set n = st.client_count|default(0) if st else 0 %}
-            <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/stop"{% if n %} hx-confirm="{{ ngettext('Stop “%(name)s”? %(num)s connected client will be disconnected, and it stays stopped until it is started again.', 'Stop “%(name)s”? %(num)s connected clients will be disconnected, and it stays stopped until it is started again.', n, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ t.stop }}</button>
-            <button class="btn sm" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/restart"{% if n %} hx-confirm="{{ ngettext('Restart “%(name)s”? %(num)s connected client will be disconnected.', 'Restart “%(name)s”? %(num)s connected clients will be disconnected.', n, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ t.restart }}</button>
-            {% else %}
-            <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/start" hx-swap="none" hx-disabled-elt="this">{{ t.start }}</button>
-            {% endif %}
-            <button class="btn sm" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.edit }}</button>
-          </div>
+          {% if m.enabled %}
+          {#- asked only while clients are connected: they are disconnected (a question at
+              every click would soon be clicked through) #}
+          {% set n = st.client_count|default(0) if st else 0 %}
+          <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/stop"{% if n %} hx-confirm="{{ ngettext('Stop “%(name)s”? %(num)s connected client will be disconnected, and it stays stopped until it is started again.', 'Stop “%(name)s”? %(num)s connected clients will be disconnected, and it stays stopped until it is started again.', n, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ t.stop }}</button>
+          {% else %}
+          <button class="btn sm" id="{{ rid }}-run" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/start" hx-swap="none" hx-disabled-elt="this">{{ t.start }}</button>
           {% endif %}
-          <div class="btn-group">
-            {#- the console (the live view; operators type to the device where they may) #}
-            <button class="btn sm" id="{{ rid }}-console" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.console }}</button>
-            {#- History (3.8.0: the Log and Trace buttons are its tabs): the traffic history
-                (#191: sessions and line events for everybody, the traffic for operators), the
-                log, and the trace files for operators (_history_panel.html) #}
-            <button class="btn sm" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/history" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.history }}</button>
-            {#- (3.8.0) its bootloader: the console with the bootloader pane open #}
-            {% if be %}<button class="btn sm" id="{{ rid }}-bootloader" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view?bootloader=1" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.bootloader }}</button>{% endif %}
-            {% if can_edit %}
-            <button class="btn sm" id="{{ rid }}-copy" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/duplicate" hx-swap="none" hx-disabled-elt="this">{{ t.duplicate }}</button>
-            <button class="btn sm danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" hx-delete="{{ base }}/api/mappings/{{ m.id }}"
-                    hx-confirm="{{ _('Delete mapping “%(name)s”? It exists live only: its log and trace files are deleted too (backups don’t keep them).', name=m.name) if live.changes.get(m.id) == 'added' else _('Delete mapping “%(name)s”? It is deleted live: its log and trace files go once the deletion is saved as default (backups don’t keep them).', name=m.name) }}" hx-swap="none" hx-disabled-elt="this">{{ t.delete }}</button>
-            {% endif %}
-          </div>
-          {% if can_edit and lc %}
-          {#- its live change: kept as default, or the default back (a mapping added live is
-              deleted then) #}
-          <div class="btn-group live-actions">
-            <button class="btn sm" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/save-default" hx-swap="none" hx-disabled-elt="this"
-                    hx-confirm="{{ _('Save the live settings of “%(name)s” as its default? ser2netweb then runs them after a restart too.', name=m.name) }}">{{ t.save_default }}</button>
-            <button class="btn sm" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/revert" hx-swap="none" hx-disabled-elt="this"
-                    hx-confirm="{{ _('Delete “%(name)s”? It exists live only: it has no default to go back to.', name=m.name) if lc == 'added' else _('Put “%(name)s” back to its default? Its live settings are discarded.', name=m.name) }}">{{ t.revert }}</button>
+          {% endif %}
+          {#- the console (the live view; operators type to the device where they may) #}
+          <button class="btn sm quiet" id="{{ rid }}-console" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.console }}</button>
+          {#- History (3.8.0: the Log and Trace buttons are its tabs): the traffic history
+              (#191: sessions and line events for everybody, the traffic for operators), the
+              log, and the trace files for operators (_history_panel.html) #}
+          <button class="btn sm quiet" id="{{ rid }}-history" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/history" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.history }}</button>
+          {% if can_edit %}
+          <div class="menu" data-menu>
+            <button type="button" class="btn sm quiet menu-toggle" id="{{ rid }}-more" aria-haspopup="menu" aria-expanded="false" aria-controls="{{ rid }}-menu" aria-describedby="{{ rid }}-name" data-menu-toggle>{{ t.more }}<span class="caret" aria-hidden="true">▾</span></button>
+            <div class="menu-list" id="{{ rid }}-menu" role="menu" aria-labelledby="{{ rid }}-more" hidden>
+              {% if m.enabled %}
+              <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-restart" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/restart"{% if n %} hx-confirm="{{ ngettext('Restart “%(name)s”? %(num)s connected client will be disconnected.', 'Restart “%(name)s”? %(num)s connected clients will be disconnected.', n, name=m.name) }}"{% endif %} hx-swap="none" hx-disabled-elt="this">{{ t.restart }}</button>
+              {% endif %}
+              {#- (3.8.0) its bootloader: the console with the bootloader pane open #}
+              {% if be %}<button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-bootloader" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/console-view?bootloader=1" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.bootloader }}</button>{% endif %}
+              <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-edit" aria-describedby="{{ rid }}-name" hx-get="{{ base }}/api/mappings/{{ m.id }}/form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ t.edit }}</button>
+              <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-copy" aria-describedby="{{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/duplicate" hx-swap="none" hx-disabled-elt="this">{{ t.duplicate }}</button>
+              {% if lc %}
+              {#- its live change: kept as default, or the default back (a mapping added live
+                  is deleted then) #}
+              <div role="separator" class="menu-sep"></div>
+              <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-save-default" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/save-default" hx-swap="none" hx-disabled-elt="this"
+                      hx-confirm="{{ _('Save the live settings of “%(name)s” as its default? ser2netweb then runs them after a restart too.', name=m.name) }}">{{ t.save_default }}</button>
+              <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="{{ rid }}-revert" aria-describedby="{{ rid }}-live {{ rid }}-name" hx-post="{{ base }}/api/mappings/{{ m.id }}/revert" hx-swap="none" hx-disabled-elt="this"
+                      hx-confirm="{{ _('Delete “%(name)s”? It exists live only: it has no default to go back to.', name=m.name) if lc == 'added' else _('Put “%(name)s” back to its default? Its live settings are discarded.', name=m.name) }}">{{ t.revert }}</button>
+              {% endif %}
+              <div role="separator" class="menu-sep"></div>
+              <button type="button" role="menuitem" tabindex="-1" class="menu-item danger" id="{{ rid }}-delete" aria-describedby="{{ rid }}-name" hx-delete="{{ base }}/api/mappings/{{ m.id }}"
+                      hx-confirm="{{ _('Delete mapping “%(name)s”? It exists live only: its log and trace files are deleted too (backups don’t keep them).', name=m.name) if live.changes.get(m.id) == 'added' else _('Delete mapping “%(name)s”? It is deleted live: its log and trace files go once the deletion is saved as default (backups don’t keep them).', name=m.name) }}" hx-swap="none" hx-disabled-elt="this">{{ t.delete }}</button>
+            </div>
           </div>
           {% endif %}
         </div>

@@ -1,6 +1,6 @@
 NOTICE
-README.en.md
 README.md
+README.tr.md
 SECURITY.md
 THIRD-PARTY-NOTICES.md
 docs/GUIDE.md
@@ -10,4 +10,6 @@ docs/MODBUS-MQTT.md
 docs/PRIVACY.md
 docs/REVERSE-PROXY.md
 docs/SSO.md
-docs/tr/REHBER.md
+docs/tr
+docs/use-cases
+docs/user-guide

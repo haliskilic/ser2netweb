@@ -42,6 +42,7 @@ containers: .github/workflows/distro-packages.yml):
 Run: python3 tests/packaging/test_distro_recipes.py   (stdlib only; binds nothing)
 """
 import datetime as dt
+import glob
 import json
 import os
 import re
@@ -679,28 +680,60 @@ def test_workflow():
 
 
 GUIDES = ("docs/GUIDE.md", "docs/tr/REHBER.md")
+# the topic pages and use cases those index pages link to, laid out as in docs/ (user-guide/,
+# use-cases/, tr/ with REHBER.md, kilavuz/ and use-cases/) so that the links between them work
+GUIDE_FOLDERS = ("docs/user-guide", "docs/use-cases", "docs/tr")
 
 
 def test_docs():
-    # every recipe installs the user guide and its Turkish twin with the READMEs, as the
-    # .deb / .rpm does (packaging/linux/nfpm.yaml; tests/packaging/test_packages.py)
-    for guide in GUIDES:
-        assert os.path.isfile(os.path.join(ROOT, guide)), guide
+    # every recipe installs the READMEs and the user guide with its Turkish twin, laid out as
+    # in docs/ so that the pages' links work, as the .deb / .rpm does
+    # (packaging/linux/nfpm.yaml; tests/packaging/test_packages.py)
+    for path in (*GUIDES, *GUIDE_FOLDERS):
+        assert os.path.exists(os.path.join(ROOT, path)), path
     debian = read("debian", "debian", "ser2netweb.docs").split()
     found = {"debian": debian if "README.md" in debian else []}
     for name in ("fedora", "opensuse"):
         found[name] = [w for line in re.findall(r"(?m)^%doc (.*)$", read(name, "ser2netweb.spec"))
                        for w in line.split()]
-    for name, rel in (("arch", ("arch", "ser2netweb", "PKGBUILD")),
-                      ("alpine", ("alpine", "ser2netweb", "APKBUILD"))):
-        m = re.search(r'(?m)^\s*install -Dm644 -t "?\$pkgdir"?/usr/share/doc/\$pkgname'
-                      r'((?:[^\n]*\\\n)*[^\n]*)$', read(*rel))
-        found[name] = m.group(1).replace("\\\n", " ").split() if m else []
+    # the folders as they are (Debian's .docs, the specs' %doc: docs/tr is tr/ with
+    # REHBER.md, kilavuz/ and use-cases/)
     for name, files in found.items():
-        assert "README.md" in files and all(g in files for g in GUIDES), (name, files)
-    print("every recipe installs the user guide (docs/GUIDE.md, docs/tr/REHBER.md) with the "
-          "READMEs  OK")
-
+        assert "README.md" in files and "docs/GUIDE.md" in files, (name, files)
+        assert all(f in files for f in GUIDE_FOLDERS), (name, files)
+        assert "docs/tr/REHBER.md" not in files, f"{name}: REHBER.md goes in tr/, with kilavuz/"
+    # Arch, Alpine: each folder's pages into its place
+    for name, rel, dest in (("arch", ("arch", "ser2netweb", "PKGBUILD"),
+                             '"$pkgdir/usr/share/doc/$pkgname/{}"'),
+                            ("alpine", ("alpine", "ser2netweb", "APKBUILD"),
+                             '"$pkgdir"/usr/share/doc/$pkgname/{}')):
+        text = read(*rel)
+        m = re.search(r'(?m)^\s*install -Dm644 -t "?\$pkgdir"?/usr/share/doc/\$pkgname'
+                      r'((?:[^\n]*\\\n)*[^\n]*)$', text)
+        top = m.group(1).replace("\\\n", " ").split() if m else []
+        assert "README.md" in top and "docs/GUIDE.md" in top, (name, top)
+        for line in (f"install -Dm644 -t {dest.format('user-guide')} docs/user-guide/*.md",
+                     f"install -Dm644 -t {dest.format('use-cases')} docs/use-cases/*.md",
+                     f"install -Dm644 -t {dest.format('tr')} docs/tr/REHBER.md",
+                     f"install -Dm644 -t {dest.format('tr/kilavuz')} docs/tr/kilavuz/*.md",
+                     f"install -Dm644 -t {dest.format('tr/use-cases')} docs/tr/use-cases/*.md"):
+            assert line in text, (name, line)
+    # Gentoo: dodoc -r of the folders. (An ebuild builds its release's tarball, not this
+    # tree: one before 3.10.0, whose tarball has no such folders, keeps its own doc files;
+    # the 3.10.0 ebuild comes with the recipes' bump after the release.)
+    ebuilds = glob.glob(os.path.join(PKG, "gentoo", "net-misc", "ser2netweb", "*.ebuild"))
+    assert ebuilds
+    for ebuild in ebuilds:
+        with open(ebuild, encoding="utf-8") as fh:
+            text = fh.read()
+        version = tuple(map(int, re.search(r"-(\d+)\.(\d+)\.(\d+)\.ebuild$", ebuild).groups()))
+        folders = f"dodoc -r {' '.join(GUIDE_FOLDERS)}"
+        if version < (3, 10, 0):
+            assert "docs/GUIDE.md docs/tr/REHBER.md" in text and folders not in text, ebuild
+        else:
+            assert "docs/GUIDE.md" in text and folders in text, ebuild
+    print("every recipe installs the user guide and the use cases (GUIDE.md, user-guide/, "
+          "use-cases/, tr/) as docs/ has them, with the READMEs  OK")
 
 if __name__ == "__main__":
     test_versions()

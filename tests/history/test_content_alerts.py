@@ -2167,7 +2167,7 @@ def test_rest_and_form():
         b.login("admin", PW)
         st, _h, page = b.get("/settings")
         assert st == 200 and 'name="notify_event_content_match"' in page and \
-            "sends an excerpt of the traffic" in page
+            "Sends an excerpt of the traffic" in page
         st, _h, form = b.get(f"/api/mappings/{mid}/form")
         assert st == 200 and "data-content-rules" in form and \
             'name="opt_content_rules_shown" value="0"' in form and "Add a rule" in form, form[:300]

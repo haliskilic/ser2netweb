@@ -158,8 +158,9 @@ def test_names_match_the_unit():
     assert f"DATA={exec_start.group(2)}\n" in script
     assert "StateDirectory=ser2netweb\n" in unit and "DATA=/var/lib/ser2netweb\n" in script
     assert re.search(r"(?m)^User=ser2netweb$", unit) and "USER_NAME=ser2netweb\n" in script
-    # the guides' manual steps use the same names
-    for guide in (os.path.join("docs", "GUIDE.md"), os.path.join("docs", "tr", "REHBER.md")):
+    # the guides' manual steps (Run as a service) use the same names
+    for guide in (os.path.join("docs", "user-guide", "service.md"),
+                  os.path.join("docs", "tr", "kilavuz", "service.md")):
         text = read(os.path.join(ROOT, guide))
         assert "sudo useradd --system --user-group --home-dir /var/lib/ser2netweb -M -s " \
                "/usr/sbin/nologin ser2netweb" in text, guide

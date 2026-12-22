@@ -1,140 +1,75 @@
-<!-- ser2netweb — README (Türkçe / varsayılan). English: README.en.md -->
-
-**🌐 [Türkçe](README.md) · [English](README.en.md) · [Web Sitesi ve Belgeler](https://haliskilic.github.io/ser2netweb/tr/)**
+**English** · [Türkçe](README.tr.md) · [Website](https://haliskilic.github.io/ser2netweb/) · [Documentation](https://haliskilic.github.io/ser2netweb/docs/)
 
 # ser2netweb
 
-[![Lisans: AGPL-3.0](https://img.shields.io/badge/Lisans-AGPL--3.0-blue.svg)](LICENSE) [![Ticari lisans](https://img.shields.io/badge/Ticari-lisans%20mevcut-green.svg)](COMMERCIAL_LICENSE.md) [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/haliskilic)
+[![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE) [![Commercial license](https://img.shields.io/badge/Commercial-license%20available-green.svg)](COMMERCIAL_LICENSE.md) [![Sponsor](https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/haliskilic)
 
-**Seri portları ve CAN hatlarını ağa açan, web arayüzünden yönetilen köprü.** Çapraz-platform
-(Linux ve Windows), saf Python; web arayüzü, REST API, LAN cluster ve trafik geçmişiyle gelir.
+**ser2netweb puts serial ports and CAN buses on the network, managed from a web page:** a free,
+open-source bridge for Windows, Linux and macOS, for anyone who needs an RS-232 / RS-485 or
+USB-serial device (PLC, meter, instrument, modem, console port) or a USB-CAN adapter from another computer.
+Not the classic ser2net: an independent project, unrelated to Corey Minyard's [ser2net](https://github.com/cminyard/ser2net) ([more](#license)).
 
-![Pano: eşlemeler, canlı durum, arama ve toplu işlemler, LAN cluster paneli](docs/screenshots/tr/02-dashboard.png)
+Why: a serial device talks to one cable and one PC. ser2netweb gives each port a network address (raw
+TCP, telnet, RFC 2217, UDP or a Modbus RTU↔TCP gateway) that any program on the network can open,
+reopens the port after an unplug, and runs as a service you set up in a browser, not a config file.
 
-## Nedir
+- **Serial ↔ network:** TCP server or client, UDP, serial↔serial; raw, telnet, RFC 2217; TLS; RS-485.
+- **Modbus and MQTT:** several Modbus/TCP masters on one RTU bus; points and lines to MQTT / Sparkplug B.
+- **CAN buses:** SocketCAN and Kvaser adapters shared over the network, with trace, DBC signals and replay.
+- **In the browser:** live state of every mapping, a serial console with a hex view, saved commands.
+- **Traffic history:** each line's sessions and bytes, searchable, exported (pcapng, CSV), replayable.
+- **Secure defaults:** 127.0.0.1 until you choose; roles, two-factor sign-in, LDAP / AD, OIDC, TLS.
+- **Automation:** REST API with OpenAPI, Prometheus metrics, Syslog, webhook and e-mail notifications.
+- **Many nodes:** a LAN cluster in one table, verified one-click updates, fleet updates.
 
-Endüstriyel cihazlar, PLC'ler, ölçüm aletleri, modemler ve konsol portları seri
-(RS-232/485, USB-serial) ya da CAN üzerinden haberleşir. **ser2netweb** yerel seri portları
-TCP/UDP uç noktalarına (raw, telnet, RFC 2217 veya Modbus RTU↔TCP) köprüler ve USB-CAN /
-SocketCAN adaptörlerini ağa açar — hepsi parola korumalı bir web arayüzünden ya da REST API'den
-yönetilir, bağlantı ve cihaz kopmalarından kendiliğinden toparlanır.
+![The dashboard: mappings with their serial port, network address, state, clients and traffic](docs/screenshots/02-dashboard.png)
 
-Tipik kullanımlar: bir sunucudaki USB-serial cihazları ağdaki uygulamalara açmak, SCADA /
-Modbus-RTU hatlarını uzak istemcilere veya MQTT'ye köprülemek, switch/router/gömülü kart
-konsollarına ağdan erişmek ve laboratuvardaki CAN hatlarını paylaşmak.
+## Install
 
-> **ser2netweb** (2.9.x'e kadar adı `ser2net`'ti) bağımsız bir Python projesidir. Corey
-> Minyard'ın GPL-2.0 lisanslı [ser2net](https://github.com/cminyard/ser2net)'iyle bir
-> bağlantısı yoktur ve ondan türetilmemiştir; yalnızca onun yapılandırma dosyalarını içe
-> aktarabilir. Ticari lisans yalnızca bu projeyi kapsar.
-
-## Bir bakışta özellikler
-
-- **Seri ↔ ağ:** TCP sunucu ve dışarı bağlanan istemci (yedek hedefli), UDP, seri↔seri köprü,
-  eşleme başına TLS, raw / telnet / RFC 2217, RS-485 otomatik RTS, port havuzları, tek yazan /
-  salt-okunur dinleyici, sanal COM ([VIRTUAL-COM](docs/VIRTUAL-COM.md)) ve klasik `ser2net`
-  içe aktarma ([MIGRATING-FROM-SER2NET](docs/MIGRATING-FROM-SER2NET.md)).
-- **Modbus ve MQTT:** çok master'lı Modbus RTU↔TCP ağ geçidi, güvenli yazmalı MQTT /
-  Sparkplug B edge modu ve seri satır MQTT yayınlama ([MODBUS-MQTT](docs/MODBUS-MQTT.md)).
-- **CAN hatları:** ağda paylaşılan SocketCAN (Linux) ve Kvaser CANlib (Windows) adaptörleri,
-  canlı trace, DBC/ARXML/KCD/SYM çözme, rest-bus simülasyonu, kayıt/yeniden oynatma, USB/IP
-  ödünç verme ve MIT lisanslı `ser2netweb-can` istemcisi ([CAN rehberi](docs/CAN.md)).
-- **Trafik geçmişi ve web konsol:** hat başına döngüsel, hash zincirli geçmiş; arama, Modbus
-  çözümleme, dışa aktarma (metin, CSV, pcapng, candump, BLF), sanal yeniden oynatma ve klasör,
-  SFTP, FTPS, SMB, WebDAV veya S3 arşivleme; tarayıcıda xterm.js konsol, komut dizileri,
-  XMODEM/YMODEM, içerik uyarıları ve U-Boot önyükleyici ortamı.
-- **İşletim ve güvenlik:** Türkçe/İngilizce web arayüzü, canlı/varsayılan ayar ayrımı,
-  değişiklik geçmişi, REST API (OpenAPI 3.0 + kapsamlı token'lar), LAN cluster ve filo
-  güncellemeleri, Prometheus `/metrics`, webhook/e-posta bildirimleri, RBAC, TOTP iki adımlı
-  giriş, LDAP/AD ve OIDC tek oturum ([SSO](docs/SSO.md)), reverse proxy desteği
-  ([REVERSE-PROXY](docs/REVERSE-PROXY.md)).
-
-Tüm ayrıntılar: [docs/tr/REHBER.md](docs/tr/REHBER.md).
-
-## Ekran görüntüleri
-
-| Pano | Web konsol |
+| System | Command |
 |---|---|
-| ![Pano](docs/screenshots/tr/02-dashboard.png) | ![Web konsol](docs/screenshots/tr/05-console.png) |
+| Windows 10/11, Server 2016+ | `winget install haliskilic.ser2netweb` or the [`.exe`](https://github.com/haliskilic/ser2netweb/releases/latest) (`--install-service`) |
+| Windows, Scoop | `scoop bucket add haliskilic https://github.com/haliskilic/scoop-bucket`, then `scoop install haliskilic/ser2netweb` |
+| macOS, Linux (Homebrew) | `brew trust haliskilic/tap`, then `brew install haliskilic/tap/ser2netweb` |
+| Docker (amd64, arm64, arm/v7) | `docker compose up -d` (set `devices:` and `ports:` in [docker-compose.yml](docker-compose.yml) first) |
+| Any OS with Python 3.10+ | `pipx install ser2netweb` |
 
-| CAN canlı trace | Trafik geçmişi |
-|---|---|
-| ![CAN canlı trace](docs/screenshots/tr/can-02-trace.png) | ![Trafik geçmişi](docs/screenshots/tr/08-history.png) |
-
-## Kurulum
-
-En yaygın dört yol aşağıdadır — Homebrew, AUR, Snap, tek dosyalık Linux ikilisi, pipx/pip ve
-çevrimdışı kaynak kurulumu [Kurulum & Çalıştırma](docs/tr/REHBER.md#kurulum--çalıştırma)
-bölümünde (ve [proje sitesinde](https://haliskilic.github.io/ser2netweb/tr/)) yer alır.
-
-**Windows** (10/11, Server 2016+):
-```powershell
-winget install haliskilic.ser2netweb
-ser2netweb                                  # ilk açılış web arayüzünün adresini sorar
-```
-Ya da [GitHub Releases](https://github.com/haliskilic/ser2netweb/releases)'tan
-`ser2netweb-windows-x64.exe` (`--install-service` Windows servisi kurar; Scoop, Chocolatey,
-güvenlik duvarı: [docs/WINDOWS.md](docs/WINDOWS.md)).
-
-**Debian, Ubuntu, Raspberry Pi OS (APT):**
+Debian, Ubuntu, 64-bit Raspberry Pi OS (APT):
 ```bash
 sudo curl -fsSLo /usr/share/keyrings/ser2netweb-archive-keyring.gpg https://haliskilic.github.io/ser2netweb/ser2netweb-archive-keyring.gpg
 sudo curl -fsSLo /etc/apt/sources.list.d/ser2netweb.sources https://haliskilic.github.io/ser2netweb/ser2netweb.sources
-sudo apt update && sudo apt install ser2netweb
-sudo systemctl enable --now ser2netweb
+sudo apt update && sudo apt install ser2netweb && sudo systemctl enable --now ser2netweb
 ```
-
-**Fedora, RHEL, AlmaLinux, Rocky 8+, openSUSE (DNF / zypper):**
+Fedora, RHEL, AlmaLinux, Rocky 8+ (DNF; openSUSE's zypper: [docs/PACKAGES.md](docs/PACKAGES.md)):
 ```bash
 sudo curl -fsSLo /etc/yum.repos.d/ser2netweb.repo https://haliskilic.github.io/ser2netweb/ser2netweb.repo
-sudo dnf install ser2netweb                 # openSUSE: bkz. docs/PACKAGES.md
-sudo systemctl enable --now ser2netweb
+sudo dnf install ser2netweb && sudo systemctl enable --now ser2netweb
 ```
-Depo imzalama anahtarı parmak izi: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`
-([docs/PACKAGES.md](docs/PACKAGES.md)).
+Signing key: `B587 60E7 C0B0 515E 81D2  50F9 8164 D694 711B B799`. Chocolatey, AUR, Snap, the
+standalone binaries: [every way to install](https://haliskilic.github.io/ser2netweb/#install).
 
-**Docker** (amd64, arm64, arm/v7):
-```bash
-docker compose up -d                        # önce docker-compose.yml'de devices: ve ports: düzenleyin
-```
-İmaj: `ghcr.io/haliskilic/ser2netweb:latest` (Docker Hub'da `haliskilic/ser2netweb`;
-ayrıntılar: [docs/DOCKER.md](docs/DOCKER.md)).
+## First run in 3 steps
 
-## Hızlı başlangıç
+1. **Start it:** `ser2netweb` asks on the console for the web UI's address and port; the packages
+   and the services start on `127.0.0.1:8080` without asking ([serial ports on Linux](docs/LINUX-SERIAL.md)).
+2. **Open the web UI** and set the admin password on the first screen.
+3. **Add a mapping:** a serial port (`COM3`, `/dev/ttyUSB0`), its baud rate and a TCP port such as
+   `4001`. The device is now at `HOST:4001` for any program that opens a TCP connection.
 
-1. **Başlatın.** İlk etkileşimli çalıştırma dinleme adresini ve portunu sorar (varsayılan
-   `8080`); servis kurulumları `127.0.0.1:8080`'de dinler.
-2. **Admin parolasını belirleyin** (ilk ekranda ya da konsoldan:
-   `ser2netweb --set-password admin`).
-3. **Eşleme ekleyin:** seri portu (`COM3`, `/dev/ttyUSB0`, …), baud hızını ve TCP portunu
-   (ör. `4001`) seçip kaydedin.
+## Learn more
 
-Linux'ta servis dışı kullanım için seri port grubu (`dialout` / `uucp`) gerekir:
-[docs/LINUX-SERIAL.md](docs/LINUX-SERIAL.md). Ağ adresinde dinlerken TLS açın:
-[Güvenlik](docs/tr/REHBER.md#güvenlik). Tüm komut satırı seçenekleri için `ser2netweb --help`
-([başvuru](docs/tr/REHBER.md#komut-satırı-seçenekleri)).
+[Use cases](https://haliskilic.github.io/ser2netweb/#use-cases) · [Comparison with ser2net, socat,
+com0com and device servers](https://haliskilic.github.io/ser2netweb/#compare) · [FAQ](https://haliskilic.github.io/ser2netweb/#faq) ·
+[Documentation](https://haliskilic.github.io/ser2netweb/docs/) ([docs/README.md](docs/README.md), the
+[guide](docs/user-guide/index.md)) · [Changelog](CHANGELOG.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md)
 
-## Belgeler
+## License
 
-- **[Belge dizini](docs/README.md)** — tüm konu rehberleri (CAN, Docker, Windows, APT/DNF
-  depoları, Linux seri portları, sanal COM, Modbus/MQTT, SSO, reverse proxy, gizlilik,
-  paketleme, kod imzalama).
-- **[Tam Kullanıcı Rehberi](docs/tr/REHBER.md)** ([English Guide](docs/GUIDE.md)) ·
-  **[Çevrimiçi belgeler](https://haliskilic.github.io/ser2netweb/docs/tr/)**
-- [CHANGELOG.md](CHANGELOG.md) · [CONTRIBUTING.md](CONTRIBUTING.md) ·
-  [SECURITY.md](SECURITY.md) · [ROADMAP.md](ROADMAP.md)
+[GNU AGPL-3.0](LICENSE), or a [commercial license](COMMERCIAL_LICENSE.md) for closed-source products,
+devices and SaaS; the `ser2netweb-can` client is MIT. Contributions: a one-time
+[CLA](https://gist.github.com/haliskilic/7a7fdcd355f54d1db6943959d7b76823). © 2026 Halis KILIÇ ·
+[Sponsor](https://github.com/sponsors/haliskilic) · [Buy me a coffee](https://buymeacoffee.com/haliskilic)
 
-## Lisans ve Destek
-
-ser2netweb **çift lisanslıdır**: [GNU AGPL-3.0](LICENSE) ya da AGPL-3.0 yükümlülükleri
-olmadan kapalı kaynak ürün, cihaz veya SaaS için **ticari lisans**
-([COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md), **mail@haliskilic.com.tr**).
-`ser2netweb-can` istemcisi MIT lisanslıdır. Üçüncü parti bildirimleri:
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Katkılar tek seferlik
-[Katkıcı Lisans Sözleşmesi](https://gist.github.com/haliskilic/7a7fdcd355f54d1db6943959d7b76823)
-ile kabul edilir.
-
-Telif © 2026 Halis KILIÇ.
-
-ser2netweb işine yarıyorsa **[GitHub Sponsors üzerinden destek olabilir](https://github.com/sponsors/haliskilic)**
-veya **[bir kahve ısmarlayabilirsin](https://buymeacoffee.com/haliskilic)**.
+> **Not the classic ser2net:** ser2netweb (named `ser2net` up to 2.9.x) is an independent Python project,
+> not affiliated with or derived from Corey Minyard's [ser2net](https://github.com/cminyard/ser2net), whose
+> configuration files it can import. Its commercial license covers only this project.

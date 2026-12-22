@@ -70,10 +70,14 @@
   <p><a href="{{ base }}/settings#updates">{{ _("Settings → Updates") }}</a></p>
 </div>
 {% endif %}
+{#- what runs, at a glance (the first answer of #mappings fills it, out of band, and so does
+    every answer that changes it): each count filters the list below; the CAN buses' opens
+    their page #}
+<div id="summary" class="summary"></div>
 <section class="panel">
   <div class="panel-head">
     <h2>{{ _("Serial → Network mappings") }}</h2>
-    {% if can_edit %}<button class="btn primary" id="add-mapping" hx-get="{{ base }}/api/mappings/form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("+ Add mapping") }}</button>{% endif %}
+    {% if can_edit %}<button class="btn primary" id="add-mapping" hx-get="{{ base }}/api/mappings/form" hx-target="#form-panel" hx-swap="innerHTML show:top">{{ _("Add mapping") }}</button>{% endif %}
   </div>
   <div id="form-panel"></div>
   <div class="toolbar" data-mapping-tools>
@@ -83,6 +87,8 @@
       <option value="running">{{ _("Running") }}</option>
       <option value="stopped">{{ _("Stopped") }}</option>
       <option value="problem">{{ _("Problems") }}</option>
+      <option value="clients">{{ _("With clients") }}</option>
+      <option value="alert">{{ _("With alerts") }}</option>
     </select>
     <select data-sort aria-label="{{ _('Sort by') }}">
       <option value="">{{ _("Configured order") }}</option>
@@ -112,14 +118,19 @@
 </section>
 
 {% if cluster_on %}
-<section class="panel">
-  <div class="panel-head">
-    <h2>{{ _("Cluster — all nodes on the LAN") }}</h2>
-    <span class="muted">{{ _("read-only · auto-discovered · each row shows its host (name + IP)") }}</span>
-  </div>
-  <div id="cluster" hx-get="{{ base }}/api/cluster/status" hx-trigger="load, every 5s, refreshCluster from:body" hx-swap="innerHTML">
-    <p class="muted">{{ _("Discovering nodes…") }}</p>
-  </div>
+{#- folds away (app.js keeps the choice in this browser); folded, it is not refreshed #}
+<section class="panel panel-fold" id="cluster-panel">
+  {#- (the panel is named by its heading also where a screen reader reads the summary, its
+      fold button, as one: aria-labelledby) #}
+  <details data-fold="cluster" open aria-labelledby="cluster-title">
+    <summary class="panel-head">
+      <h2 id="cluster-title"><span class="fold-caret" aria-hidden="true"></span>{{ _("LAN cluster") }}</h2>
+      <span class="muted">{{ _("Every node on the LAN, found automatically; each row shows its host.") }}</span>
+    </summary>
+    <div id="cluster" hx-get="{{ base }}/api/cluster/status" hx-trigger="load, every 5s, refreshCluster from:body" hx-swap="innerHTML">
+      <p class="muted">{{ _("Discovering nodes…") }}</p>
+    </div>
+  </details>
 </section>
 {% endif %}
 

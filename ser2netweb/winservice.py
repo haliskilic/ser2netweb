@@ -500,7 +500,7 @@ def require_windows() -> None:
                            "packaging/systemd/ser2netweb.service for a source checkout, "
                            "ser2netweb-standalone.service for the binary, which "
                            "ser2netweb-install.sh installs, both attached to every release; "
-                           "docs/GUIDE.md: Run as a service).")
+                           "docs/user-guide/service.md).")
 
 
 def _advapi():

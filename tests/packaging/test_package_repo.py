@@ -183,7 +183,7 @@ def test_documented_commands():
             assert want in blocks, f"docs/PACKAGES.md has no block of {family} {part}: {want}"
     assert pr.FINGERPRINT in doc and pr.spaced(pr.FINGERPRINT) in doc
     assert pr.KEY_EXPIRES in doc
-    for readme in ("README.md", "README.en.md"):
+    for readme in ("README.md", "README.tr.md"):
         body = text(readme)
         for family in ("apt", "dnf"):
             for line in pr.commands(family):
@@ -614,12 +614,13 @@ def test_workflow():
         assert not tracked, f"package-repo.yml builds into these folders: {tracked}"
     assert "\npermissions:\n  contents: read\n" in wf
     all_jobs = jobs(wf)
-    assert set(all_jobs) == {"build", "website", "pages", "test", "deploy", "live"}, sorted(all_jobs)
-    build, site, pages, test, deploy, live = (
-        all_jobs[j] for j in ("build", "website", "pages", "test", "deploy", "live"))
+    assert set(all_jobs) == {"build", "website", "pages", "test", "deploy", "live",
+                             "indexnow"}, sorted(all_jobs)
+    build, site, pages, test, deploy, live, indexnow = (
+        all_jobs[j] for j in ("build", "website", "pages", "test", "deploy", "live", "indexnow"))
     assert key(build, "if") == "github.event_name != 'release' || !github.event.release.prerelease"
     assert permissions(build) == {"contents": "read", "attestations": "read"}, permissions(build)
-    for block in (site, pages, test, live):
+    for block in (site, pages, test, live, indexnow):
         assert permissions(block) == {}, "the workflow's contents: read"
     assert permissions(deploy) == {"pages": "write", "id-token": "write",
                                    "deployments": "read"}, permissions(deploy)
@@ -737,6 +738,23 @@ def test_workflow():
     mirror_run = mirror.split("        run: |\n", 1)[1]
     assert mirror_run.index('echo "mirrored_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"') < \
         mirror_run.index("for try in")
+    # IndexNow: the pages that differ from the published ones, found before the deployment
+    # (only for a tree that is deployed), sent once job live has seen them served; neither
+    # can fail the run
+    changed = next(st for st in steps(pages) if "build_site.py changed site" in st)
+    keep = next(st for st in steps(pages) if "name: indexnow\n" in st)
+    for step in (changed, keep):
+        assert "if: needs.build.outputs.deploy == 'true' && github.event_name != 'pull_request'" in step
+    assert "continue-on-error: true" in changed and "> indexnow-urls.txt" in changed
+    assert "timeout-minutes: 5" in changed, "a slow site can't hold up the deployment"
+    assert "continue-on-error: true" in keep, "nor can a failed upload of the list"
+    assert steps(pages).index(merge[0]) < steps(pages).index(changed) < steps(pages).index(keep)
+    assert needs(indexnow) == ["build", "pages", "live"], needs(indexnow)
+    assert key(indexnow, "if") == ("github.event_name != 'pull_request' && "
+                                   "needs.build.outputs.deploy == 'true'"), key(indexnow, "if")
+    assert key(indexnow, "continue-on-error") == "true"
+    assert "run: python3 tools/build/build_site.py indexnow indexnow/indexnow-urls.txt" in indexnow
+    assert "secrets." not in indexnow and "secrets." not in pages
     guard = steps(deploy)[0]
     assert "if: needs.build.outputs.mirrored_at != ''" in guard
     assert "SINCE: ${{ needs.build.outputs.mirrored_at }}" in guard

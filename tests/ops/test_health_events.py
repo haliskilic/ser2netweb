@@ -307,7 +307,7 @@ def test_ui_and_metrics():
             assert f'name="notify_event_{e}"' in page, e
         # every event's checkbox has its label (not only a muted hint in parentheses)
         for e in NOTIFY_EVENTS:
-            m = re.search(rf'name="notify_event_{e}"[^>]*>\s*([^<]*)', page)
+            m = re.search(rf'name="notify_event_{e}"[^>]*>\s*(?:<span class="chk-text">)?([^<]*)', page)
             assert m and m.group(1).strip() and not m.group(1).strip().startswith("("), (e, m)
         _st, _h, form = b.get("/api/mappings/q1/form")
         assert 'name="opt_no_data_alarm_s"' in form and 'value="30"' in form

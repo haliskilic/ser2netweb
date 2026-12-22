@@ -10,7 +10,7 @@ import os
 import time
 import urllib.parse
 from collections.abc import AsyncIterator
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 from starlette.responses import PlainTextResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
@@ -108,6 +108,23 @@ def _row_shape(m: MappingConfig, st: dict | None) -> tuple[str, object, int]:
     long its device has been silent past its no-data alarm (notify.no_data_for: 0 while not;
     the seconds change at every look while it is)."""
     return repr(m), _steady(st), no_data_for(m, st)
+
+
+def _can_summary(state: Any) -> dict[str, int]:
+    """The dashboard's summary strip: how many CAN buses there are, how many run, and how
+    many of their alert rules are raised now (CanManager.counts); none (no CAN count) when
+    that fails, which must not take the mappings table with it."""
+    global _can_summary_error
+    try:
+        return state.can.counts() if state.config.can_buses else {}
+    except Exception as e:  # (a status, never the table's error)
+        if str(e) != _can_summary_error:   # (once, not at every 2-second refresh)
+            _can_summary_error = str(e)
+            state.log(f"dashboard: no CAN summary: {e}")
+        return {}
+
+
+_can_summary_error = ""
 
 
 def _in_out(st: dict | None) -> str:
@@ -247,18 +264,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # once per refresh; a row of type none shows nothing of it
         boot = {mid: r for mid, r in (await state.bootenv.rows()).items()
                 if r["type"] != "none"} if edit else {}
+        # (3.10.0) the summary strip's CAN count: buses, running ones, raised alert rules
+        can_view = _can_summary(state)
 
         def snapshot() -> tuple[object, dict[str, str]]:
             live_view["changes"], live_view["removed"] = ops.mapping_changes(mappings, saved)
             return ((edit, [_row_shape(m, statuses.get(m.id)) for m in mappings],
                      sorted(live_view["changes"].items()), live_view["removed"],
                      live_view["bus_count"],
-                     sorted((k, v["type"], v["status"], v["dirty"]) for k, v in boot.items())),
+                     sorted((k, v["type"], v["status"], v["dirty"]) for k, v in boot.items()),
+                     sorted(can_view.items())),
                     {f"m-{m.id}-bytes": _in_out(statuses.get(m.id)) for m in mappings})
         # the server's clock: the browser counts the clients' connection times on from it
         return await table.answer(request, snapshot, headers={"X-Server-Time": f"{time.time():.3f}"},
                                   mappings=mappings, statuses=statuses, can_edit=edit,
-                                  live=live_view, boot=boot)
+                                  live=live_view, boot=boot, can=can_view)
 
     async def mapping_bulk(request: Request) -> Response:
         """Start / stop / restart several mappings at once (the dashboard's selection)."""

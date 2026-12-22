@@ -3,7 +3,8 @@
 The badges (running / stopped / reconnecting / device missing / error; a CAN bus's states
 and its adapter's error states), the client chips, the CAN trace's rows and the tabs,
 the banners (open access, the one-time API token, sign-in and form errors), short error
-texts, tags, links and the primary button: each text colour, on its own tint over every
+texts, tags, links, the button roles, the row menu, the summary strip, the form's hints and
+badges (3.10.0): each text colour, on its own tint over every
 background it is shown on (page, panel, form panel), has at least the 4.5:1 contrast
 WCAG AA asks of small text — in the dark theme and in the light one. The light theme used
 the dark theme's status colours (1.6-2.3:1). Both themes tell the browser their colour
@@ -67,7 +68,27 @@ CHECKS = {
     "trace: the heading": ((".trace-head",), ()),
     "a tab": ((".tab",), PAGE),
     "the tab shown": ((".tab", '.tab[aria-selected="true"]'), ()),
+    # (3.10.0) the button roles, the row menu, the summary strip, the form's hints and
+    # badges, the CAN tab groups' names, the plots' readout
+    "danger button": ((".btn", ".btn.danger"), PAGE),
+    "quiet button": ((".btn", ".btn.quiet"), PAGE),
+    "menu item": ((".menu-item",), ("--panel",)),
+    "danger menu item": ((".menu-item", ".menu-item.danger"), ("--panel",)),
+    "danger menu item, pointed at": ((".menu-item", ".menu-item.danger", ".menu-item.danger:hover"),
+                                     ("--panel",)),
+    "summary: a count's words": ((".sum-k",), ("--panel", "--panel2")),
+    "summary: a problem count": ((".sum-problem.has .sum-n",), ("--panel", "--panel2")),
+    "summary: an alert count": ((".sum-alert.has .sum-n",), ("--panel", "--panel2")),
+    "summary: the CAN buses' alerts": ((".sum-note",), ("--panel", "--panel2")),
+    "a field's hint": ((".hint",), PAGE),
+    "a section's summary": ((".fsec-what",), PAGE),
+    "N changed badge": ((".badge-changed",), ("--panel", "--panel2")),
+    "a CAN tab group's name": ((".tab-group-k",), PAGE),
+    "plot readout: the time": ((".sig-tip-t",), ("--panel",)),
 }
+# what is no text but shows a control or a mark, each at least 3:1 (WCAG 1.4.11) on what
+# it is drawn on: a field's border on the field, the focus ring, a plot's line on the plot
+NON_TEXT = {"--border-strong": ("--bg",), "--focus": PAGE, "--series-1": ("--bg",)}
 
 
 def strip_media(css):
@@ -162,6 +183,19 @@ def test_status_text_contrast():
     print(f"status colours, banners, tags, links, primary button: >= {AA}:1 in both themes  OK")
 
 
+def test_non_text_contrast():
+    css = strip_media(re.sub(r"/\*.*?\*/", "", open(CSS, encoding="utf-8").read(), flags=re.S))
+    bad = []
+    for theme, props in themes(css).items():
+        for name, grounds in NON_TEXT.items():
+            for ground in grounds:
+                ratio = contrast(parse_color(f"var({name})", props), parse_color(f"var({ground})", props))
+                if ratio < 3:
+                    bad.append(f"{theme}: {name} on {ground}: {ratio:.2f}:1")
+    assert not bad, "below 3:1:\n  " + "\n  ".join(bad)
+    print("field borders, the focus ring, the plots' line: >= 3:1 in both themes  OK")
+
+
 def test_color_scheme_and_early_theme():
     css = re.sub(r"/\*.*?\*/", "", open(CSS, encoding="utf-8").read(), flags=re.S)
     table = rules(strip_media(css))
@@ -183,6 +217,7 @@ def test_color_scheme_and_early_theme():
 
 def main():
     test_status_text_contrast()
+    test_non_text_contrast()
     test_color_scheme_and_early_theme()
     print("\nPASS: UI contrast")
 

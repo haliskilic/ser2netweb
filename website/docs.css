@@ -1,0 +1,17 @@
+/* ser2netweb documentation: additions to Material for MkDocs' theme (mkdocs.yml extra_css;
+   website/docs_hooks.py serves this file as assets/docs.css). Accessibility only. */
+
+/* code comments, variables and generic tokens: the theme's light grey (#717171 on the code
+   block's #f5f5f5, 4.47:1) is below WCAG AA's 4.5:1 for text; this one is about 6:1 */
+[data-md-color-scheme="default"] {
+  --md-code-hl-comment-color: rgba(0, 0, 0, 0.64);
+  --md-code-hl-variable-color: rgba(0, 0, 0, 0.64);
+  --md-code-hl-generic-color: rgba(0, 0, 0, 0.64);
+}
+
+/* links in the text are underlined, not told apart by their colour only */
+.md-typeset a:not(.headerlink):not(.md-button) {
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+}

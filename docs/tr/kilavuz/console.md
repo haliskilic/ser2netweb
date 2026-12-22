@@ -1,0 +1,168 @@
+---
+title: "Konsol komutları, diziler, XMODEM/YMODEM"
+description: "Sunucuda bir ya da birçok eşlemede çalışan kayıtlı konsol komutları ve adım adım diziler: beklemeler, denetimler, dökümler ve XMODEM / YMODEM ile gönderme."
+---
+
+**🌐 [Türkçe](console.md) · [English](../../user-guide/console.md)**
+
+# Konsol komutları ve diziler
+
+Bir eşlemenin konsolunun (**Konsol**) yanındaki **Komutlar** paneli, tarayıcıda değil
+**sunucuda** çalışan komutları ve dizileri tutar: sayfayı kapatmak bir diziyi durdurmaz, REST
+API de aynılarını çalıştırır. Operator ve admin'ler bu paneli cihaza yazan bir konsolda
+(salt okunur olmayan, Modbus gateway olmayan bir ağ eşlemesi) görür; viewer'lar cihaza
+yazamadığı için komutları yoktur.
+
+![Bir konsolun Komutlar paneli: gönderilmiş kayıtlı bir komut ve çalıştırılmış "Set network address" dizisi, adımları işlerde](../../screenshots/tr/13-console-commands.png)
+
+**Üç liste** `config.json`'da tutulur (`console_library`; hemen yazılır, canlı bir ayar
+değildir: yeniden başlatma, *Varsayılana dön* ya da yeniden yükleme bir komutu geri almaz):
+
+| Liste | Kim görür | Kim düzenler |
+|---|---|---|
+| **Ortak** | her operator ve admin | admin'ler |
+| **Bu eşleme** | her operator ve admin | operator ve admin'ler |
+| **Benim** | yalnızca o hesap, her tarayıcıdan (ve kişisel erişim token'ları) | o hesap |
+
+Bir hesabı silmek onun listesini, bir eşlemeyi silmek (varsayılan olarak kaydedilince) onun
+listesini siler; panodaki **Kopyala** (satırın **Diğer** menüsü) bir eşlemenin listesini
+kopyasına da kopyalar (ortak ve kişisel listeler olduğu gibi kalır) — kitaplık bununla
+5 MB'ı aşacaksa eşleme komutları olmadan kopyalanır ve bir uyarı bunu söyler.
+
+**Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
+tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**
+(seri BREAK). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası), başlarken
+seçilen süre boyunca gönderilir — söylenmezse 1 saat, en fazla 24 saat, isteğe bağlı olarak en
+fazla belli bir sayıda; iş ne zaman biteceğini gösterir — ya da düğmesine yeniden tıklanınca,
+iş durdurulunca, eşleme durunca ya da kullanıcısının o eşlemedeki son konsolu kapandıktan
+birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
+
+**Dizi** seçenekleri olan bir adım listesidir:
+- **gönder**: metin (her satırından sonra satır sonu), hex baytlar ya da bir tuş;
+- **bekle**: bir metin ya da düzenli ifade, zaman aşımı içinde (varsayılanı *Bekleme zaman
+  aşımı*); bekleme, cihazın son gönderimden ya da son eşleşmeden sonra gönderdiğine bakar;
+- **doğrula**: bir metin ya da düzenli ifade, zaman aşımı içinde cihazın son gönderimden beri
+  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir);
+- **bekle (süre)**: N saniye;
+- **Cihaz bunları gönderirse dur**: geldiğinde çalışmakta olan adımı başarısız kılan metinler
+  ya da düzenli ifadeler (başında `re:`; `Unknown command`, `## Error`);
+- **hız ayarı**: her karakterden ve her satırdan sonra bir bekleme; tam hızda karakter
+  kaçıran cihazlar için;
+- **yankı denetimi**: bir satırın sonu gitmeden önce cihaz satırı gönderildiği gibi
+  yankılamış olmalı; yanlış yankı backspace'lerle silinir ve satır bir kez daha gönderilir,
+  yine yanlışsa adım başarısız olur (komut hiç çalışmamıştır);
+- **parametreler**: bir gönderme, bekleme ya da doğrulamadaki `{ipaddr}` dizi çalışırken
+  sorulur (metin, tam sayı, IPv4 ya da MAC adresi, hex rakamlar ya da bir listeden biri;
+  değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
+  karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
+  eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+
+Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JSON**'u vardır
+(başka yere ya da REST API'ye kopyalamak için). Bir U-Boot örneği:
+
+```json
+{"kind": "sequence", "name": "IP adresini ayarla", "echo": true,
+ "errors": [{"text": "Unknown command"}, {"regex": "## Error.*"}],
+ "params": [{"name": "ipaddr", "kind": "ipv4"}],
+ "steps": [{"type": "wait", "text": "Hit any key to stop autoboot", "timeout_s": 30},
+           {"type": "send", "key": "space"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "setenv ipaddr {ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "printenv ipaddr"},
+           {"type": "verify", "text": "ipaddr={ipaddr}"},
+           {"type": "wait", "text": "=> "},
+           {"type": "send", "text": "saveenv"},
+           {"type": "verify", "text": "OK", "timeout_s": 10}]}
+```
+
+Bir öğe en fazla 1 MB (JSON'u), üç liste birlikte en fazla 5 MB olabilir; fazlası bir
+mesajla reddedilir (413). Kitaplığı küçülten bir değişiklik her zaman kaydedilir (elle bir
+düzenlemeden ya da geri yüklenen bir yedekten gelen 5 MB'tan büyük bir kitaplık
+temizlenebilir).
+
+**Düzenli ifadeler** (beklemeler, doğrulamalar, hata desenleri, parametre desenleri)
+ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte derlenir ve çalışır: birinin
+derlenmesi 250 ms, her eşleştirme 100 ms işlemci zamanı alabilir ve bir dizinin ifadeleri
+toplamda en fazla 64 KB olabilir. Bir öğe kaydedilirken ifadeleri deneme metinlerinde denenir
+ve geçerli olmayan ya da çok yavaş olan (`(a+)+b`, `(\w+\s?)+=> $` …) bir mesajla reddedilir;
+önizleme ya da çalıştırma geçerli olmayan bir ifadeyi ve deseni çok uzun süren bir parametre
+değerini reddeder, cihazın çıktısında çok uzun süren bir bekleme, doğrulama ya da hata deseni
+de adımını başarısız kılar (*bir düzenli ifade cihazın çıktısında çok yavaş kaldı ya da
+geçerli değil*). İşçi süreç sona erer ya da başlatılamazsa adım *düzenli ifadeler
+çalıştırılamadı* ile başarısız olur. Cihazın çıktısı büyüdükçe bir bekleme, son baktığı yerin
+8 KB öncesinden yeniden bakar; süresi dolunca başladığı yerden beri gelen her şeye bir kez
+daha bakar, böylece parça parça gelen 8 KB'tan uzun bir eşleşme o zaman, zaman aşımının
+sonunda bulunur.
+
+**Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
+başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
+konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
+`…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
+ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
+uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), bir port havuzu yeni istemcilerini
+diğer eşlemelere verir ve bu arada başlatılan bir komut ya da dizi reddedilir (REST: işin
+kimliğiyle 409 `busy`). Bir istemcinin ayrılışının hatta geri koyduğu şeyler — bir RFC 2217
+istemcisinin ayarları (*bağlantı kesilince geri yükle*), açık bıraktığı bir BREAK — ve
+eşlemenin kendi kapanış metni (son istemci ayrıldı) ile açılış metni (port yeniden açıldı) iş
+bitene ve son baytları porttan çıkana kadar bekler, sonra geldikleri sırayla gider (kapanış
+metni yalnızca bu arada bir istemci geri gelmediyse); böylece iş hattı başladığı gibi tutar;
+hemen ardından başlatılan bir iş de bunu bekler.
+Cihazın gönderdiğini herkes almayı sürdürür. İşin sonucu atılanı ya da reddedileni kaynağına
+göre sayar. (Sparkplug
+yazmaları olan tek eşleme türü Modbus gateway'dir; orada dizi çalışmaz.)
+
+**İşler:** panel eşlemenin işlerini durumuyla (sırada, çalışıyor, bitti, başarısız,
+durduruldu, yarıda kaldı), çalışan adımı, her adımın sonucunu (biri nerede ve neden başarısız
+oldu: zaman aşımı, hiçbir şey bulamayan bir doğrulama, yanlış yankı, bir hata metni, açık
+olmayan port, duran eşleme) ve **Döküm**'ü gösterir: gönderilen ve alınanlar, zamanlarıyla,
+bir metin dosyası olarak. Çalışan bir iş dökümünün son 1 MB'ını bellekte tutar; bitince
+sonucu ve dökümü veri klasöründeki `jobs/` altına (gzip) yazılır ve yeniden başlatmalardan
+sonra da tutulur: son 500 iş ya da 200 MB, hangisi önce dolarsa, en eskiler önce gider.
+ser2netweb durduğunda (çökme, elektrik kesintisi) çalışmakta olan bir iş sonraki açılışta
+*yarıda kaldı* olarak listelenir (dökümü kaybolur). Duran ya da yeniden başlayan bir eşleme
+işlerini bitirir; tekrarlanan bir komut, onu başlatan artık yazamadığında da biter (hesap
+silindi ya da viewer yapıldı, REST token'ı silindi ya da süresi doldu, başlatıldığı kişisel
+erişim token'ı silindi, süresi doldu ya da tümüyle kapatıldı, açık erişim kapatıldı).
+Dökümler ve parametrelerin değerleri olduğu gibi tutulur — bir dizinin yazdığı parola da dahil
+hiçbir şey maskelenmez — trace'lerde ve trafik geçmişinde olduğu gibi: onları okuyabilen
+(operator ve admin'ler) görür. İş listesi her işi her operatöre gösterir, birinin kişisel
+listesindeki bir dizinin adımlarını da (hex görünümü onlara gönderileni zaten gösterir):
+kişisel liste tanımı o hesaba saklar, bir çalıştırmanın gönderdiğini değil.
+
+**Birden çok eşlemede:** *Birden çok eşleme…* kayıtlı bir diziyi seçilen eşlemelerde aynı anda
+(aynı anda 32, en fazla 256) her birinin kendi değerleriyle çalıştırır: değerleri tabloya yaz
+ya da tabloyu dolduran bir CSV yapıştır ya da yükle (`mapping` — eşlemenin kimliği ya da adı —
+ve parametrelerle bir başlık satırı, her eşleme için bir satır; UTF-8: bir tablonun CSV'sini
+*CSV UTF-8* olarak kaydet, yoksa adlardaki Türkçe harfler bozulur). Her satır önce denetlenir;
+yanlış bir satır bütün çalıştırmayı reddeder. Sonuçta her eşleme için bir satır vardır:
+bitti, ya da durduğu adım ve nedeni.
+
+**Dosya gönder:** *Dosya gönder…* en fazla 64 MB'lık bir dosyayı **XMODEM** (128 baytlık
+bloklar, alıcının istediği gibi sağlama toplamı ya da CRC-16), **XMODEM-1K** (1024 baytlık
+bloklar, CRC-16) ya da **YMODEM** (önce dosyanın adı ve boyutu; bir toplu gönderimde birden
+çok dosya) ile gönderir. Önce cihazda alıcıyı başlat (U-Boot: `loadx`, `loady`; sonra dosyayı
+bekler): aktarım onu 60 sn bekler. Alıcının reddettiği ya da yanıtlamadığı bir blok yeniden
+gönderilir (en çok 10 kez) — yalnızca bir NAK ya da yanıt gelmemesi yeniden gönderir, başka
+her bayt (ilk bloğun üstünden geçen bir alıcı "C"'si, hat gürültüsü) atlanır, iki kez giden
+bir blok onaylandığında öbür kopyasının yanıtı (üstünden geçen bir başlangıç NAK'ı, zaman
+aşımının hemen ardından gelen bir onay) — bloğun hattaki süresi artı 0,25 sn — beklenip atılır,
+böylece hiçbir yanıt sonraki bloğun yanıtı sanılmaz (bu, elindeki bir bloğa hemen yanıt veren
+bir alıcı varsayar: U-Boot'un `loadx` / `loady`'si, `rx` / `rb` ve yaygın önyükleyiciler
+öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
+CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
+akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
+yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir
+dosya doğrudan oraya gider, bir YMODEM toplu gönderiminin dosyaları önce sistemin geçici
+klasöründen geçer).
+
+**Denetim kaydı:** her çalıştırma ve aktarım başlarken ve biterken kim, eşleme, komut ya da
+dizi, değerler ve sonuçla kaydedilir (`console_run`, `console_run_end`, `console_repeat`,
+`console_transfer`, `console_bulk`, `console_job_stop`, `console_library_add` / `_update` /
+`_delete`; REST API'ninkiler başında `api_` ile); bir işin portu tuttuğunu eşlemenin logu
+söyler. Özellik geliştirenler için: `ser2netweb/sequences/`, adım motorunu, işleri ve yazma
+kilidini yeniden kullanılabilir bir API olarak belgeler.
+
+---
+
+**Sonraki:** [Değişiklik geçmişi](change-history.md) · **İlgili:** [Kullanım](usage.md) · [Önyükleyici ortamı](bootloader.md) · [REST API](rest-api.md) · [Örnek: konsol sunucusu](../use-cases/console-server.md)
