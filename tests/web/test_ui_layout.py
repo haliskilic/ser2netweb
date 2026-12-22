@@ -755,14 +755,15 @@ def feedback_checks(browser, base, problems):
         bad(f"a client's connection time did not count on in the browser: {first!r}")
     page.unroute("**/api/status*")
 
-    # the focus survives a refresh of the table (one that changed: its hash forgotten)
+    # the focus survives a refresh of the table (one that changed: its hash forgotten). The
+    # next refresh asks within 2 s and a busy machine answers late: the swap is waited for
     log_id = row_button("short", "history")
     page.focus(f"#{log_id}")
     page.evaluate("window.__swaps = 0; document.getElementById('mappings').removeAttribute('data-hash')")
-    page.wait_for_timeout(2600)
-    if page.evaluate("window.__swaps") < 1:
+    if not until("() => window.__swaps >= 1", 20000):
         bad("the table was not refreshed after its hash was forgotten")
-    if active() != log_id:
+    elif not until(f"() => document.activeElement && document.activeElement.id === '{log_id}'",
+                   2000):
         bad(f"a table refresh took the focus from the row's History button: {active()!r}")
 
     live_checks(page, bad, active, row_button, press)
