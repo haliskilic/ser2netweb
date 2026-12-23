@@ -1,6 +1,6 @@
 # ser2netweb — Roadmap
 
-> Current release: **v3.11.0**. CI is green across Linux + Windows × Python 3.10–3.15.
+> Current release: **v3.12.0**. CI is green across Linux + Windows × Python 3.10–3.15.
 
 ## Shipped
 
@@ -443,6 +443,14 @@
   English and Turkish, with a test that keeps them paired (#278); *Upgrading* and
   *Troubleshooting* pages (#283); the .deb / .rpm install every page.
 
+### v3.12.0 — every frame of a REST CAN send accounted for, a busier bus for a lone sender (issues [#290](https://github.com/haliskilic/ser2netweb/issues/290)–[#294](https://github.com/haliskilic/ser2netweb/issues/294))
+- **CAN:** a REST send's batch with each frame's final result, a bounded wait and a cancel,
+  waiting on the event loop (#290, REST API 1.13.0); a burst for a lone sender on adapters
+  that confirm each frame, on by default (#291).
+- **Fixes:** clicks on a row a refresh just brought in (#292); the .rpm owns its
+  documentation folders (#293); SFTP servers that sign only with SHA-1 RSA get a clear reason
+  and a way to confirm a newer host key (#294).
+
 ## Planned
 
 ### When hardware is at hand
@@ -450,7 +458,9 @@
   badge goes
 - RTU inter-frame tuning for the Modbus gateway
 - CAN: full load at 1 Mbit/s on real adapters; J2534 in exclusive mode on a borrowed
-  adapter; the TX rate through CANlib on Windows and CANlib's classic default sample point
+  adapter; the TX rate through CANlib on Windows and CANlib's classic default sample point;
+  a burst for python-can adapters without transmit confirmations (PCAN, IXXAT, Vector,
+  slcan), once it can be checked on them
 
 ### Icebox / conditional
 - Thread-per-port serial backend — only if a real Windows high-throughput /
