@@ -369,6 +369,8 @@ ROUTES = {
     ("GET", "/api/v1/can/buses/{bid}/frames"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/can/buses/{bid}/pcap"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/send"): (TOKEN_WRITE, NONE),
+    ("GET", "/api/v1/can/buses/{bid}/send/{batch}"): (TOKEN_OPERATOR, NONE),  # as the send
+    ("DELETE", "/api/v1/can/buses/{bid}/send/{batch}"): (TOKEN_WRITE, NONE),
     ("GET", "/api/v1/can/buses/{bid}/periodic"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/can/buses/{bid}/periodic"): (TOKEN_WRITE, NONE),
     ("DELETE", "/api/v1/can/buses/{bid}/periodic/{job}"): (TOKEN_WRITE, NONE),
@@ -461,6 +463,8 @@ ROUTES = {
     ("GET", "/api/can/buses/{bid}/frames"): (VIEWER, NONE),
     ("GET", "/api/can/buses/{bid}/pcap"): (VIEWER, NONE),
     ("POST", "/api/can/buses/{bid}/send"): (OPERATOR, HEADER),
+    ("GET", "/api/can/buses/{bid}/send/{batch}"): (OPERATOR, NONE),  # as the send
+    ("DELETE", "/api/can/buses/{bid}/send/{batch}"): (OPERATOR, HEADER),
     ("GET", "/api/can/buses/{bid}/periodic"): (VIEWER, NONE),
     ("POST", "/api/can/buses/{bid}/periodic"): (OPERATOR, HEADER),
     ("DELETE", "/api/can/buses/{bid}/periodic/{job}"): (OPERATOR, HEADER),
@@ -896,7 +900,8 @@ PARAMS = {"mid": "nosuchmapping", "name": "no-such-file", "username": "no-such-u
           "action": "start", "code": "en", "bid": "nosuchbus", "job": "nosuchjob",
           "version": "9.9.9", "nid": "0000000000000000", "key": "m-nosuchmapping",
           "jid": "0000000000000000", "id": "00000000000000ff", "iid": "0000000000000000",
-          "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000"}
+          "sid": "000000000000", "node": "0000000000000000", "tid": "0000000000000000",
+          "batch": "0000000000000000"}
 
 
 def probe_path(method: str, path: str) -> str:

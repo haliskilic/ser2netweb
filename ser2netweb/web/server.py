@@ -105,14 +105,17 @@ QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
                            r"|jobs(?:/[^/]+)?|databases|recordings|captures(?:/[^/]+)?"
                            r"|replays(?:/[^/]+)?))?"
                            r"|/api/can/timelines(?:/[^/]+(?:/items)?)?")
+# ... and, while they are answered (a refused or unknown one is logged), a CAN send's batch
+# that a page or a script polls (GET .../send/{batch})
+QUIET_ANSWERED_PATTERN = re.compile(r"/api/can/buses/[^/]+/send/[^/]+")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",
                    "/api/v1/openapi.json"}
-# ... and a CAN bus's live state (they hold no secrets), its recordings' list and the
-# state of its captures and replays
+# ... and a CAN bus's live state (they hold no secrets), its recordings' list, the state of
+# its captures and replays, and a send's batch that a script polls
 API_QUIET_PATTERN = re.compile(r"/api/v1/can/buses(?:/[^/]+/(?:status|ids|frames|periodic"
-                               r"|diagnosis|signals(?:/history)?|restbus"
+                               r"|send/[^/]+|diagnosis|signals(?:/history)?|restbus"
                                r"|jobs(?:/[^/]+)?|recordings|captures(?:/[^/]+)?"
                                r"|replays(?:/[^/]+)?))?")
 # What monitoring polls in the web UI: not logged while it is answered (a refusal or an
@@ -124,15 +127,17 @@ MONITORING_PATHS = {"/metrics"}
 def logs_request(mode: str, method: str, path: str, status: int) -> bool:
     """Whether a web UI request gets its "HTTP ..." line in all.log (admin_ui.request_log):
     "all" every request but the static files, the automatic refreshes (QUIET_PATHS,
-    QUIET_PATTERN) and the answered scrapes of MONITORING_PATHS; "changes" only those that
-    change something (not GET / HEAD / OPTIONS) and the refused or failed ones (400 and
-    up); "off" none."""
+    QUIET_PATTERN), the answered polls of QUIET_ANSWERED_PATTERN and the answered scrapes
+    of MONITORING_PATHS; "changes" only those that change something (not GET / HEAD /
+    OPTIONS) and the refused or failed ones (400 and up); "off" none."""
     if path.startswith("/static") or mode == "off":
         return False
     if mode == "changes":
         return method not in auth.SAFE_METHODS or status >= 400
     return not (method == "GET" and (path in QUIET_PATHS or QUIET_PATTERN.fullmatch(path)
-                                     or (path in MONITORING_PATHS and status < 400)))
+                                     or ((path in MONITORING_PATHS
+                                          or QUIET_ANSWERED_PATTERN.fullmatch(path))
+                                         and status < 400)))
 
 
 def _wants_json(request: Request) -> bool:

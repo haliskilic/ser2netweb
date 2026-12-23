@@ -94,8 +94,8 @@ def test_spec():
                 assert o["security"] == [], rel
                 continue
             assert {"401", "503"} <= codes, (method, rel, codes)
-            # (the trace files, the CAN timelines, the preview of a CAN bus's history replay
-            # and the console's commands and jobs are the GETs a viewer token may not make, a
+            # (the trace files, the CAN timelines, the preview of a CAN bus's history replay,
+            # a CAN send's batch and the console's commands and jobs are the GETs a viewer token may not make, a
             # fleet rollout's status, the Fleet updates page's GETs, the history's archive
             # destinations and the list of tokens with scopes the ones only an admin token
             # may, the bootloader environment's GETs an operator's; a search in a line's
@@ -105,6 +105,7 @@ def test_spec():
                                         or rel.startswith("/mappings/{mid}/traces")
                                         or rel.startswith("/can/timelines")
                                         or rel == "/can/buses/{bid}/replays/history/preview"
+                                        or rel == "/can/buses/{bid}/send/{batch}"
                                         or rel in ("/history/{key}/events",
                                                    "/history/{key}/export",
                                                    "/history/nodes/{node}/{key}/events",
