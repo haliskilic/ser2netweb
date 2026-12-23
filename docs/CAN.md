@@ -52,12 +52,17 @@ bus load and the frames per second are shown live.
 Frames sent through ser2netweb go through one transmit queue per client and a small window
 of frames inside the adapter (4 by default), picked lowest identifier first as the bus's
 arbitration would: a client whose frame nobody acknowledges can't fill the adapter for
-everybody else. A client that sends alone (no other client has frames waiting, no periodic
-frame runs on the bus) gets a burst instead once the bus has acknowledged its first frames:
-up to 8 ms of bus time inside the adapter (at most 32 frames, `tx.burst_ms`), so a bulk send
-keeps the bus busy rather than waiting for each echo. Another client's frame then waits at
-most that long, and the window is back at the next frame when another client or a periodic
-frame wants to send, a frame is not acknowledged (an error frame) or the path is stuck.
+everybody else. On an adapter that confirms each frame it sends (SocketCAN, a Kvaser
+through CANlib, python-can's virtual bus, the simulated bus), a client that sends alone (no
+other client has frames waiting, no periodic frame runs on the bus) gets a burst instead once
+the bus has acknowledged its first frames: up to 8 ms of bus time inside the adapter (at
+most 32 frames, `tx.burst_ms`), so a bulk send keeps the bus busy rather than waiting for
+each echo. Another client's frame then waits behind at most that much traffic already in
+the adapter (lower identifiers still go first); a periodic frame started meanwhile may have
+its first beat up to one burst late, its timing after that is unchanged; and the window is
+back at the next frame when another client or a periodic frame wants to send, a frame is not
+acknowledged (an error frame) or the path is stuck. The other python-can interfaces don't
+confirm what they send: they keep the window alone, as before.
 A frame that is not on the bus within its maximum age (2 s by default) is
 given up (`expired`), and a transmit path that has not confirmed a frame for 300 ms is shown
 as **stuck** to everybody, with the frame. Every place that can drop frames counts them and
@@ -232,9 +237,10 @@ on, the buttons stay at the bottom of the window (3.11.0).
   - *More transmission settings*: how long a frame may wait before it is given up
     (`max_age_ms`, 2000), the frames inside the adapter at a time (`window`, 1 to 8, 4), the
     bus time a client sending alone may have inside the adapter (**Burst for a lone sender**,
-    `burst_ms`, 0 to 50 ms, 8; at most 32 frames, and on Linux at most the interface's
-    `txqueuelen`, 10 by default: `ip link set can0 txqueuelen 32` lets a whole burst in; 0:
-    the window alone, as before 3.12.0), how
+    `burst_ms`, 0 to 50 ms, 8; only on an adapter that confirms each frame; at most 32
+    frames, and with SocketCAN at most the interface's `txqueuelen`, 10 by default:
+    `ip link set can0 txqueuelen 32` lets a whole burst in; 0: the window alone, as before
+    3.12.0), how
     long without a confirmation before the path counts as stuck (`stuck_ms`, 300), the frames
     one client may have waiting (`session_queue`, 1000), the bus load above which generated
     traffic (periodic frames, the load generator, the rest-bus simulation) waits
@@ -1287,11 +1293,13 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   its echo comes back, which takes about 9 ms through CANlib on Windows: a bus there sent
   about 450 frames/s, whatever the bit rate (about 900 with a window of 8). On Linux the
   same Leaf sent 3300 frames/s at 1 Mbit/s. Both were measured before 3.12.0: a client
-  sending alone now has up to 32 frames waiting for their echoes together (the burst,
-  `tx.burst_ms`; on Linux up to the interface's `txqueuelen`), which by the same arithmetic
-  is several times that, not measured on the Leaf yet. Rest-bus timing and a 100 frames/s
-  soak are well inside it; for a load test near the bus's limit, generate the load from
-  Linux.
+  sending alone now has up to 8 ms of frames, at most 32, waiting for their echoes together
+  (the burst, `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). By the same
+  arithmetic that is several times the rate at high bit rates (about 3500 frames/s at
+  1 Mbit/s), but an echo that takes longer than the burst leaves the bus idle in between:
+  through CANlib a bus of 500 kbit/s or less can't be filled (not measured on the Leaf
+  yet). Rest-bus timing and a 100 frames/s soak are well inside it; for a load test near the
+  bus's limit, generate the load from Linux.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program

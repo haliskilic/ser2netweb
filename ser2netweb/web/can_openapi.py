@@ -76,6 +76,13 @@ NOTES = {
                                   "= any.",
     ("CanTxPolicy", "operators_may_configure"): "Operators may change the bit timing and "
                                                 "modes live (PUT .../settings).",
+    ("CanTxPolicy", "burst_ms"): "(3.12.0) A session sending alone (no other one waiting, no "
+                                 "periodic frame) may have up to this much bus time inside "
+                                 "the adapter instead of the window (at most 32 frames; "
+                                 "SocketCAN: at most the interface's txqueuelen), once "
+                                 "`window` frames are confirmed; only on adapters that "
+                                 "confirm each frame (echoes). 0 to 50 ms, default 8 (on); "
+                                 "0: the window alone, the scheduling before 3.12.0.",
     ("CanTxPolicy", "periodic"): "The bus's periodic list (POST / DELETE .../periodic "
                                  "change it).",
     ("PeriodicJob", "can_id"): "\"123\", or \"18DAF110x\" for a 29-bit identifier.",
