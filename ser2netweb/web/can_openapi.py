@@ -245,8 +245,8 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             "id": {"type": "string"},
             "batch": {"type": "string", "nullable": True, "description": (
                 "the send's frames for GET and DELETE .../send/{batch} (API 1.13.0); "
-                "null when the bus has 64 sends running already (the send goes on, its "
-                "results can't be asked for later)")},
+                "null when the bus has 64 sends running already, or the caller 16 there "
+                "(the send goes on, its results can't be asked for later)")},
             "done": {"type": "boolean", "description": "every frame has its result (API "
                                                        "1.13.0)"},
             "results": {"type": "array", "items": _SEND_ROW},
@@ -255,9 +255,11 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
             "id": {"type": "string", "description": "the bus's id"},
             "batch": {"type": "string"},
             "state": {"type": "string", "enum": ["running", "done"], "description": (
-                "done: every frame has its result; a frame still queued when the send "
-                "ended (its bus stopped, restarted or was deleted; the longest max_age "
-                "and 2 s more went by) is failed with the error session-closed")},
+                "done: every frame has its final result. A send ends when every frame "
+                "has one, when its bus stops, restarts or is deleted, or once its longest "
+                "max_age and 2 s more went by; a frame without a final result then "
+                "(mostly one already in the adapter, which may still have gone out) is "
+                "failed with the error session-closed")},
             "created": {"type": "number", "description": "Unix time"},
             "finished": {"type": "number", "nullable": True,
                          "description": "Unix time (null while running)"},
@@ -412,7 +414,7 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict], save_text: str =
                 {"name": "wait", "in": "query", "schema": {
                     "type": "number", "minimum": 0, "maximum": 30, "default": 1},
                  "description": "seconds to wait for the frames' results (0: answer at "
-                                "once; API 1.13.0)"}],
+                                "once; digits, a fraction after a dot; API 1.13.0)"}],
             description="One frame or a list (or {\"frames\": [...]}). Waits up to "
                         "`wait` seconds (one by default) for the frames' echoes: each "
                         "result is sent (with seq, ts, hw of its echo), a refusal code, "
@@ -426,23 +428,34 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict], save_text: str =
                                  "description": "the `batch` of POST .../send's answer"}],
             "get": op("What became of a send's frames", ("200", "CanSendBatch",
                                                          "the send"),
-                      "NotFound", operator=True, parameters=[
+                      "BadRequest", "NotFound", operator=True, parameters=[
+                          {"name": "wait", "in": "query", "schema": {
+                              "type": "number", "minimum": 0, "maximum": 30, "default": 0},
+                           "description": "seconds to wait for the send to end first "
+                                          "(digits, a fraction after a dot)"},
                           {"name": "results", "in": "query",
                            "schema": {"type": "boolean", "default": True},
-                           "description": "false: the summary only"}],
+                           "description": "false (or 0): the summary only"}],
                       description="The send's state and each frame's result, as POST "
                                   ".../send answers them, until every frame has its final "
-                                  "one. Its sender's token or account and admin tokens; "
-                                  "another's send, one that ended more than 10 minutes "
-                                  "ago (or before a restart of ser2netweb) is 404. At most "
-                                  "64 per bus are kept, the oldest that ended goes first. "
+                                  "one; with `wait`, once the send has ended or after that "
+                                  "many seconds. Its sender's token or account and admin "
+                                  "tokens; another's send, one that ended more than 10 "
+                                  "minutes ago (or before a restart of ser2netweb) is 404. "
+                                  "At most 64 per bus are kept, the oldest that ended goes "
+                                  "first, and 16 running ones of one sender per bus. "
                                   "Operator and admin tokens."),
             "delete": op("Drop a send's queued frames", ("200", "CanSendBatch",
                                                          "the send, as GET answers it"),
-                         "NotFound", write=True,
-                         description="Its frames not on their way yet are failed with the "
-                                     "error cancelled; those in the adapter go on (the "
-                                     "answer waits up to a second for them). A send that "
+                         "BadRequest", "NotFound", write=True, parameters=[
+                             {"name": "results", "in": "query",
+                              "schema": {"type": "boolean", "default": True},
+                              "description": "false (or 0): the summary only"}],
+                         description="Its frames still queued are failed with the error "
+                                     "cancelled. Those already in the adapter can't be "
+                                     "taken back: they go out (or fail), or the send ends "
+                                     "at its time limit (failed session-closed); the "
+                                     "answer waits up to a second for them. A send that "
                                      "has ended stays as it is."),
         },
         "/can/buses/{bid}/periodic": {

@@ -291,10 +291,13 @@ var CAN = (function () {
     "bad-length": "refused: the data has a length the frame can’t have",
     "rate-limit": "refused: more frames per second than the bus allows",
     "queue-full": "refused: too many frames are waiting already",
-    "no-ack": "failed: nobody acknowledged it"
+    "no-ack": "failed: nobody acknowledged it",
+    "session-closed": "no result: the bus stopped or started anew first (it may have gone out all the same)"
   };
   function resultText(code, error) {
     var key = String(code || ""), text = RESULTS[key] !== undefined ? t("res_" + key, RESULTS[key]) : key;
+    // (a failure that has words of its own says it alone: "failed: nobody acknowledged it")
+    if (key === "failed" && error && RESULTS[error] !== undefined) return t("res_" + error, RESULTS[error]);
     if (error && error !== key && RESULTS[error] !== undefined) text += " (" + t("res_" + error, RESULTS[error]) + ")";
     else if (error && error !== key) text += " (" + error + ")";
     return text;

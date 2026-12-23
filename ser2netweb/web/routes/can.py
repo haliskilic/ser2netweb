@@ -67,9 +67,12 @@ SEND_WAIT_S, SEND_WAIT_MAX_S = 1.0, 30.0
 SEND_MAX_AGE_MS = 600_000
 # a send's batch ends this long after its longest max_age (what its frames still have in the
 # adapter then is failed session-closed); a batch that ended is kept this long, at most
-# SEND_BATCHES_MAX per bus (GET / DELETE .../send/{batch})
+# SEND_BATCHES_MAX per bus and SEND_RUNNING_MAX running ones of one sender on a bus
+# (GET / DELETE .../send/{batch})
 SEND_LINGER_S = 2.0
-SEND_KEEP_S, SEND_BATCHES_MAX = 600.0, 64
+SEND_KEEP_S, SEND_BATCHES_MAX, SEND_RUNNING_MAX = 600.0, 64, 16
+# ?wait= of POST and GET .../send: seconds as digits (ASCII), a fraction after a dot
+_WAIT_TEXT = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 # the most frames one POST .../send takes (as one SEND message of the stream)
 SEND_MAX = 4096
 # GET .../frames: frames in one answer, by default and at most
@@ -285,8 +288,8 @@ class SendBatch:
     .../send/{batch}). Its session waits on the event loop, in no thread, for their results
     (a TxResultSink) until every frame has one, the session closes (the bus stops, restarts
     or is deleted) or SEND_LINGER_S after the longest max_age; then it ends: the session
-    closes and a frame without a result is failed session-closed. Every method runs on the
-    event loop."""
+    closes and a frame without a result (mostly one in the adapter by then, which may still
+    go out) is failed session-closed. Every method runs on the event loop."""
 
     def __init__(self, bus_id: str, owner: str, refs: list[int], hub: CanHub,
                  session: Session, sink: TxResultSink, linger_s: float) -> None:
@@ -296,22 +299,30 @@ class SendBatch:
         self.refs = array("q", refs)         # the client's refs, in order
         self.sink = sink
         self.created = time.time()
-        self.finished: Optional[float] = None
+        self.finished: Optional[float] = None    # (time.time(): reported)
+        self.ended: Optional[float] = None       # (time.monotonic(): for keeping it)
         self._hub: Optional[CanHub] = hub
         self._session: Optional[Session] = session
         self._timer = asyncio.get_running_loop().call_later(linger_s, self.finish)
         sink.done.add_done_callback(lambda _f: self.finish())
 
     def finish(self) -> None:
-        """Ends the batch (once): its session closes, frames without a result fail."""
+        """Ends the batch (once): its session closes, frames without a result fail. A
+        session that fails to close goes to the event loop's error log: the batch ends all
+        the same, and the call that ended it answers."""
         if self.finished is not None:
             return
         self._timer.cancel()
         hub, session, self._hub, self._session = self._hub, self._session, None, None
-        if hub is not None and session is not None:
-            hub.close_session(session)
-        self.sink.close("failed", "session-closed")
-        self.finished = time.time()
+        try:
+            if hub is not None and session is not None:
+                hub.close_session(session)
+        except Exception as e:
+            asyncio.get_running_loop().call_exception_handler({
+                "message": "closing the session of a CAN send failed", "exception": e})
+        finally:
+            self.sink.close("failed", "session-closed")
+            self.finished, self.ended = time.time(), time.monotonic()
 
     def settle(self) -> None:
         """Ends it now when every frame has its result (the loop may not have run the
@@ -320,8 +331,9 @@ class SendBatch:
             self.finish()
 
     def cancel(self) -> int:
-        """Drops its frames still queued (failed cancelled); how many. What is in the
-        adapter already stays and reports as before."""
+        """Drops its frames still queued (failed cancelled); how many. Those in the adapter
+        already can't be taken back: they go out (or fail) and report as before, or the
+        batch ends at its time."""
         hub, session = self._hub, self._session
         if self.finished is not None or hub is None or session is None:
             return 0
@@ -337,20 +349,22 @@ class SendBatch:
              answer: bool = False) -> dict[str, Any]:
         """The batch as JSON: `answer`, POST .../send's answer (id, batch, done, results,
         summary); else GET .../send/{batch}'s (id, batch, state, created, finished,
-        summary, results unless `results` is false). A frame without its result yet is
-        queued."""
+        summary, results unless `results` is false: then O(1) in the frames). A frame
+        without its result yet is queued."""
         rows: list[dict[str, Any]] = []
-        counts: dict[str, int] = {}
-        for row, ref in zip(self.sink.rows(), self.refs, strict=True):
-            if row is None:
-                out: dict[str, Any] = {"ref": ref, "result": "queued"}
-            else:
-                result, error, seq, ts, hw = row
-                out = _tx_result({"result": result, "error": error, "seq": seq, "ts": ts,
-                                  "hw": hw}, ref)
-            counts[out["result"]] = counts.get(out["result"], 0) + 1
-            if results:
+        if results or answer:   # (the summary of the same rows: one look at the sink)
+            counts: dict[str, int] = {}
+            for row, ref in zip(self.sink.rows(), self.refs, strict=True):
+                if row is None:
+                    out: dict[str, Any] = {"ref": ref, "result": "queued"}
+                else:
+                    result, error, seq, ts, hw = row
+                    out = _tx_result({"result": result, "error": error, "seq": seq,
+                                      "ts": ts, "hw": hw}, ref)
+                counts[out["result"]] = counts.get(out["result"], 0) + 1
                 rows.append(out)
+        else:
+            counts = self.sink.summary()
         if answer:
             return {"id": bus_id, "batch": self.id, "done": self.finished is not None,
                     "results": rows, "summary": counts}
@@ -366,25 +380,31 @@ class SendBatch:
 class SendBatches:
     """The send batches of each bus, in memory, for GET / DELETE .../send/{batch}: one that
     ended is kept SEND_KEEP_S, at most SEND_BATCHES_MAX per bus (the oldest that ended goes
-    first; when all of them still run, a new send works as before but is not kept: its
-    answer's batch is null). Used on the event loop only."""
+    first) and SEND_RUNNING_MAX running ones of one sender on a bus. A send beyond that
+    (every place of the bus taken by running ones, or its sender's running ones at their
+    most) works as before but is not kept: its answer's batch is null. Used on the event
+    loop only."""
 
     def __init__(self) -> None:
         self._by_bus: dict[str, dict[str, SendBatch]] = {}
 
     def _prune(self) -> None:
-        now = time.time()
+        now = time.monotonic()
         for bus_id, batches in list(self._by_bus.items()):
             for key, b in list(batches.items()):
-                if b.finished is not None and now - b.finished > SEND_KEEP_S:
+                if b.ended is not None and now - b.ended > SEND_KEEP_S:
                     del batches[key]
             if not batches:
                 del self._by_bus[bus_id]
 
     def add(self, batch: SendBatch) -> bool:
-        """Keeps `batch`; False when the bus has SEND_BATCHES_MAX that still run."""
+        """Keeps `batch`; False when the bus's places are taken by running batches, or its
+        sender has SEND_RUNNING_MAX running there."""
         self._prune()
         batches = self._by_bus.setdefault(batch.bus_id, {})
+        if sum(1 for b in batches.values()
+               if b.owner == batch.owner and b.finished is None) >= SEND_RUNNING_MAX:
+            return False
         if len(batches) >= SEND_BATCHES_MAX:
             oldest = next((key for key, b in batches.items() if b.finished is not None), None)
             if oldest is None:
@@ -471,23 +491,23 @@ def _object(body: Any) -> Optional[JSONResponse]:
     return None
 
 
-def _wait_param(request: Request) -> Optional[float]:
-    """POST .../send's ?wait= in seconds (SEND_WAIT_S when absent); None when it is no
-    number from 0 to SEND_WAIT_MAX_S."""
+def _wait_param(request: Request, default: float) -> Optional[float]:
+    """?wait= of POST and GET .../send in seconds (`default` when absent): digits, a
+    fraction after a dot, 0 to SEND_WAIT_MAX_S; None for anything else."""
     text = request.query_params.get("wait")
     if text is None:
-        return SEND_WAIT_S
-    try:
-        value = float(text)
-    except ValueError:
+        return default
+    if not _WAIT_TEXT.fullmatch(text):
         return None
-    return value if math.isfinite(value) and 0 <= value <= SEND_WAIT_MAX_S else None
+    value = float(text)
+    return value if math.isfinite(value) and value <= SEND_WAIT_MAX_S else None
 
 
-def _results_param(request: Request) -> bool:
-    """?results=false (or 0, no): leave each frame's result out of the answer."""
-    return request.query_params.get("results", "true").strip().lower() not in ("false", "0",
-                                                                              "no")
+def _results_param(request: Request) -> Optional[bool]:
+    """?results= of GET / DELETE .../send/{batch}: true (when absent) or false, also 1 or 0
+    (any case); None for anything else."""
+    return {"true": True, "1": True, "false": False, "0": False}.get(
+        request.query_params.get("results", "true").lower())
 
 
 # ---------------------------------------------------------------- the calls
@@ -911,11 +931,9 @@ class CanCalls:
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
-        wait = _wait_param(request)
+        wait = _wait_param(request, SEND_WAIT_S)
         if wait is None:
-            return _error(400, "invalid_parameter", f"wait: 0 to {SEND_WAIT_MAX_S:g} seconds"
-                          if c.rest else _("wait must be 0 to {0} seconds.").format(
-                              f"{SEND_WAIT_MAX_S:g}"))
+            return self._bad_wait(c)
         body, bad = await _json_body(request)
         if bad is not None:
             return bad
@@ -967,6 +985,12 @@ class CanCalls:
         return found
 
     @staticmethod
+    def _bad_wait(c: Caller) -> JSONResponse:
+        return _error(400, "invalid_parameter", f"wait: 0 to {SEND_WAIT_MAX_S:g} seconds"
+                      if c.rest else _("wait must be 0 to {0} seconds.").format(
+                          f"{SEND_WAIT_MAX_S:g}"))
+
+    @staticmethod
     def _no_batch(c: Caller) -> JSONResponse:
         minutes = f"{SEND_KEEP_S / 60:g}"
         return _error(404, "not_found", f"no send of yours has this batch id (one that ended "
@@ -975,24 +999,42 @@ class CanCalls:
                       ).format(minutes))
 
     async def send_batch(self, request: Request, c: Caller) -> Response:
-        """GET .../send/{batch}?results=false: what became of the frames of a send (state
-        running or done, summary, each frame's result unless results=false)."""
+        """GET .../send/{batch}?wait=SECONDS&results=false: what became of the frames of a
+        send (state running or done, summary, each frame's result unless results=false),
+        once it is done or after `wait` seconds (0 by default, at most SEND_WAIT_MAX_S; the
+        wait runs on the event loop)."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
+        wait, results = _wait_param(request, 0.0), _results_param(request)
+        if wait is None:
+            return self._bad_wait(c)
+        if results is None:
+            return self._bad_results(c)
         batch = self._batch(request, c, bus)
         if batch is None:
             return self._no_batch(c)
+        if wait > 0 and batch.finished is None and not batch.sink.complete:
+            await asyncio.wait({batch.sink.done}, timeout=wait)
         batch.settle()
-        return JSONResponse(batch.view(bus.id, results=_results_param(request)))
+        return JSONResponse(batch.view(bus.id, results=results))
+
+    @staticmethod
+    def _bad_results(c: Caller) -> JSONResponse:
+        return _error(400, "invalid_parameter", "results: true or false" if c.rest
+                      else _("results must be true or false."))
 
     async def send_cancel(self, request: Request, c: Caller) -> Response:
         """DELETE .../send/{batch}: drops the frames of a send that are still queued (failed
         cancelled) and answers as GET does, once the frames in the adapter are done too
-        (waiting up to SEND_WAIT_S); a batch that ended stays as it is."""
+        (waiting up to SEND_WAIT_S; those can't be taken back: they go out, fail, or the
+        batch ends at its time); a batch that ended stays as it is."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
+        results = _results_param(request)
+        if results is None:
+            return self._bad_results(c)
         batch = self._batch(request, c, bus)
         if batch is None:
             return self._no_batch(c)
@@ -1003,7 +1045,7 @@ class CanCalls:
         if batch.finished is None and not batch.sink.complete:
             await asyncio.wait({batch.sink.done}, timeout=SEND_WAIT_S)
         batch.settle()
-        return JSONResponse(batch.view(bus.id, results=_results_param(request)))
+        return JSONResponse(batch.view(bus.id, results=results))
 
     # ------------------------------------------------------------ periodic list
     def _jobs_view(self, bus: CanBusConfig) -> dict[str, Any]:

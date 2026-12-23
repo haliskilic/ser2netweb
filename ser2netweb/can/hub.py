@@ -333,6 +333,24 @@ def _i64(value: Any) -> int:
     return value if isinstance(value, int) and -_I64 <= value < _I64 else 0
 
 
+class _Codes:
+    """Texts by a small number for a bytearray (0: none), at most 255 of them."""
+
+    def __init__(self, *first: str) -> None:
+        self.texts = ["", *first]
+        self._number = {text: n for n, text in enumerate(self.texts) if text}
+
+    def of(self, text: str) -> int:
+        """The number of `text` (a new one for a new text); 0 when the table is full."""
+        n = self._number.get(text)
+        if n is None:
+            if len(self.texts) > 255:
+                return 0
+            n = self._number[text] = len(self.texts)
+            self.texts.append(text)
+        return n
+
+
 class TxResultSink:
     """A FrameSink for a caller on an event loop that waits for the results of the frames
     it submitted with the refs 1..count (a REST send): it keeps the first `tx` event of
@@ -341,22 +359,25 @@ class TxResultSink:
     (call_soon_threadsafe), never per event, and nobody waits in a thread; an event costs
     O(1) under a short lock. It takes no frames.
 
-    Results are kept compactly (a frame's result code as a small number, seq, ts and hw in
-    arrays, the error texts apart): a call of 4096 frames holds about 100 kB. close() ends
-    the taking: the frames without a result get the one it gives, and what comes later is
-    not kept."""
+    Results are kept compactly: a frame's result code and error as small numbers (the hub
+    has a few dozen of each; a text beyond 255 of them is kept apart), seq, ts and hw in
+    arrays, so a call of 4096 frames holds about 115 KiB whatever its results; the frames
+    per result are counted as they come (summary()). close() ends the taking: the frames
+    without a result get the one it gives, and what comes later is not kept."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, count: int) -> None:
         self._loop = loop
         self.count = max(0, count)
         self._mutex = threading.Lock()
-        self._codes = ["", "failed"]           # result codes by their number (0: none yet)
-        self._code_of = {"failed": 1}
-        self._result = bytearray(self.count)   # per frame (ref - 1): its code's number
+        self._codes = _Codes("failed")           # result codes ("failed": 1)
+        self._counts = [0] * 256                 # frames per result code
+        self._result = bytearray(self.count)     # per frame (ref - 1): its result code
+        self._errs = _Codes()                    # error texts
+        self._error = bytearray(self.count)      # per frame: its error text (0: none)
+        self._error_apart: dict[int, str] = {}   # (errors beyond 255 texts: never)
         self._seq = array("q", bytes(8 * self.count))
         self._ts = array("q", bytes(8 * self.count))
         self._hw = array("q", bytes(8 * self.count))
-        self._errors: dict[int, str] = {}
         self.final = 0             # frames with their result
         self.closed = ""           # the reason of the session's `closed` event
         self._shut = False         # close() was called
@@ -406,18 +427,17 @@ class TxResultSink:
 
     def _put(self, i: int, result: str, error: str) -> None:
         """(under _mutex) Frame i's result."""
-        code = self._code_of.get(result)
-        if code is None:
-            if len(self._codes) > 255:   # (never: the hub has a few dozen codes)
-                result, error = "failed", error or result
-                code = self._code_of.get(result)
-            if code is None:
-                code = len(self._codes)
-                self._codes.append(result)
-                self._code_of[result] = code
+        code = self._codes.of(result)
+        if not code:   # (never: the hub has a few dozen result codes)
+            result, error, code = "failed", error or result, 1
         self._result[i] = code
+        self._counts[code] += 1
         if error:
-            self._errors[i] = error
+            number = self._errs.of(error)
+            if number:
+                self._error[i] = number
+            else:
+                self._error_apart[i] = error
         self.final += 1
 
     def _resolve(self) -> None:
@@ -436,12 +456,22 @@ class TxResultSink:
                     self._put(i, result, error)
         self._resolve()
 
+    def summary(self) -> dict[str, int]:
+        """Frames per result; "queued": those without one yet. O(1) in the frames."""
+        with self._mutex:
+            texts = self._codes.texts
+            out = {texts[n]: c for n, c in enumerate(self._counts) if c}
+            if self.final < self.count:
+                out["queued"] = self.count - self.final
+            return out
+
     def rows(self) -> list[Optional[tuple[str, str, int, int, int]]]:
         """Per frame (by ref) (result, error, seq, ts, hw), None while it has none."""
         with self._mutex:
-            codes, errors = self._codes, self._errors
-            return [(codes[c], errors.get(i, ""), self._seq[i], self._ts[i], self._hw[i])
-                    if c else None for i, c in enumerate(self._result)]
+            codes, errs, apart = self._codes.texts, self._errs.texts, self._error_apart
+            return [(codes[c], errs[self._error[i]] or apart.get(i, ""), self._seq[i],
+                     self._ts[i], self._hw[i]) if c else None
+                    for i, c in enumerate(self._result)]
 
 
 # ---------------------------------------------------------------------------- statistics

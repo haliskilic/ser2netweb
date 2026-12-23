@@ -103,6 +103,10 @@ def test_request_log_modes():
         ("GET", "/settings/backups/nope", 404, (True, True, False)),
         ("GET", "/api/status", 401, (False, True, False)),
         ("HEAD", "/", 200, (True, False, False)),
+        # a CAN send's batch, polled (3.12.0): quiet while it is answered
+        ("GET", "/api/can/buses/x/send/0123abcd", 200, (False, False, False)),
+        ("GET", "/api/can/buses/x/send/0123abcd", 404, (True, True, False)),
+        ("DELETE", "/api/can/buses/x/send/0123abcd", 200, (True, True, False)),
     ]
     for method, path, status, want in cases:
         got = tuple(logs_request(m, method, path, status) for m in ("all", "changes", "off"))
