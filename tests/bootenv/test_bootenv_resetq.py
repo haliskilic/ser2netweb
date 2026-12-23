@@ -505,7 +505,8 @@ class Pdu:
         self.server.shutdown()
 
 
-PROFILE = {"vars": {"bootdelay": "1", "s2n": "{n}"}, "params": [{"name": "n"}]}
+# (bootdelay: the boards' own, test_with_boards - what a board applied it has at its next reset)
+PROFILE = {"vars": {"bootdelay": "8", "s2n": "{n}"}, "params": [{"name": "n"}]}
 
 
 def two_step(pdu, off_s=1.5, header="X-Key: k9"):
@@ -568,11 +569,11 @@ def test_with_boards():
         "two", "stop", "crash", "sv", "x1", "x2", "late", "inf", "tok", "s1", "s2"] + [
         f"v{i}" for i in range(6)]
     # (a simulated countdown lasts bootdelay x 0.16 s at this tick, and a PDU switches before
-    # it answers: the ten boards reset at once (b*, c*) get 1.3 s, so a job that hears its
-    # power-on answer late on a loaded runner still stops the autoboot)
-    sims = {n: UBootSim(env={"bootdelay": "3" if n == "crash" else "8" if n[0] in "bc"
-                             and n[1:].isdigit() else "1",
-                             "loadaddr": "0x40200000", "serial#": n.upper()}, tick=0.02)
+    # it answers: every board gets 1.3 s - also after PROFILE was applied, for its next
+    # reset -, so a job that hears its power-on answer late on a loaded runner still stops
+    # the autoboot; with 0.16 s a single reset ("two") booted through on CI)
+    sims = {n: UBootSim(env={"bootdelay": "8", "loadaddr": "0x40200000",
+                             "serial#": n.upper()}, tick=0.02)
             for n in names}
     with Rig(sims) as r:
         bootenv = r.state.bootenv

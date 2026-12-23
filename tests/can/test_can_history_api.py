@@ -105,7 +105,12 @@ def _scenario(srv: Server) -> None:
     st, out = operator.delete(f"/buses/{LAB}/periodic/{out_id(admin)}")
     assert st == 200, (st, out)
     # frames: CAN_TX of the REST call's session on lab, CAN_RX on peer
-    t_from = time.time_ns()
+    # (the range starts 50 ms after the periodic frame was removed, once the clock is past
+    # it: Windows' wall clock before Python 3.13 ticks in ~16 ms, so a time taken right
+    # after the removal can be older than the removed frame's last send)
+    t_from = time.time_ns() + 50_000_000
+    while time.time_ns() <= t_from:
+        time.sleep(0.005)
     results = _send(operator, LAB, [{"id": "100", "data": "0102"}, {"id": "101", "data": "03"},
                                     {"id": "18DAF110x", "data": "021001"}])
     assert [r["result"] for r in results] == ["sent"] * 3, results

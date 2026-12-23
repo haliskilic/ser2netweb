@@ -758,16 +758,19 @@ def test_relay_admission(n):
     from concurrent.futures import ThreadPoolExecutor
     owner = hroutes.calls_of(n["b"].state).work
     kept_limits, kept_pool = dict(owner.limits), owner.pools["download"]
-    # (B's own limits and threads: not what is tested here)
+    # (B's own limits and threads: not what is tested here - also the places of a viewer's
+    # session lists, "list": one at a time, B would answer a 2nd one A admitted with 429)
     owner.limits["download"] = (16, 32)
+    owner.limits["list"] = (16, 32)
     owner.pools["download"] = ThreadPoolExecutor(20, thread_name_prefix="test-download")
     try:
         _admission(a, base, callers)
         # (the owning node gave every download's place back: passed on framed, ended)
         end = time.monotonic() + 10
-        while owner.held("download") and time.monotonic() < end:
+        while (owner.held("download") or owner.held("list")) and time.monotonic() < end:
             time.sleep(0.05)
-        assert owner.held("download") == 0, owner.held("download")
+        assert owner.held("download") == owner.held("list") == 0, \
+            (owner.held("download"), owner.held("list"))
     finally:
         owner.limits.update(kept_limits)
         owner.pools["download"].shutdown(wait=False)
