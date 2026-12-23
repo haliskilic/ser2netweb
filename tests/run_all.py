@@ -334,6 +334,7 @@ PORTABLE = [
     "can/test_can_manager_errors.py",  # CAN manager when parts fail: hub, extras, services, lending, history, logs
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
     "can/test_can_routes_edges.py",  # CAN REST/UI calls at their edges, in process: bodies, clashes, saves, send
+    "can/test_can_send_batch.py",  # CAN REST send's batch: GET/DELETE .../send/{batch}, ?wait=, no thread per wait
     "can/test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
     "can/test_can_stream_edges.py",  # CAN stream in process: bad messages, controls, rechecks, failing connection
     "can/test_can_pages.py",       # CAN pages: tabs by role, fragments, form fields, ring download, lending
@@ -535,6 +536,7 @@ DURATIONS = {
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
     "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
     "can/test_can_api.py": 15, "config/test_import_bootloader.py": 26,
+    "can/test_can_send_batch.py": 15,
 }
 
 # -j when none is given: one file at a time, as before. Many tests here assert times (time

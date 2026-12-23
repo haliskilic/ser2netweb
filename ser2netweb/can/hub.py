@@ -24,6 +24,7 @@ import dataclasses
 import logging
 import threading
 import time
+from array import array
 from collections import deque
 from dataclasses import dataclass, field
 from itertools import islice
@@ -287,8 +288,8 @@ class LoopSink:
 
 
 class CollectSink:
-    """A FrameSink that keeps everything, for threads (tests, a REST call that waits for
-    its results)."""
+    """A FrameSink that keeps everything, for threads (tests, a call that waits in a worker
+    thread for its result)."""
 
     def __init__(self) -> None:
         self._cv = threading.Condition()
@@ -322,6 +323,125 @@ class CollectSink:
                     return False
                 self._cv.wait(min(left, 0.05))
         return True
+
+
+_I64 = 1 << 63
+
+
+def _i64(value: Any) -> int:
+    """`value` as it fits a signed 64-bit slot (0 for anything else)."""
+    return value if isinstance(value, int) and -_I64 <= value < _I64 else 0
+
+
+class TxResultSink:
+    """A FrameSink for a caller on an event loop that waits for the results of the frames
+    it submitted with the refs 1..count (a REST send): it keeps the first `tx` event of
+    each ref and sets `done`, a future of `loop`, once every frame has its result or the
+    session closed (a `closed` event: the bus stopped). The loop is woken once
+    (call_soon_threadsafe), never per event, and nobody waits in a thread; an event costs
+    O(1) under a short lock. It takes no frames.
+
+    Results are kept compactly (a frame's result code as a small number, seq, ts and hw in
+    arrays, the error texts apart): a call of 4096 frames holds about 100 kB. close() ends
+    the taking: the frames without a result get the one it gives, and what comes later is
+    not kept."""
+
+    def __init__(self, loop: asyncio.AbstractEventLoop, count: int) -> None:
+        self._loop = loop
+        self.count = max(0, count)
+        self._mutex = threading.Lock()
+        self._codes = ["", "failed"]           # result codes by their number (0: none yet)
+        self._code_of = {"failed": 1}
+        self._result = bytearray(self.count)   # per frame (ref - 1): its code's number
+        self._seq = array("q", bytes(8 * self.count))
+        self._ts = array("q", bytes(8 * self.count))
+        self._hw = array("q", bytes(8 * self.count))
+        self._errors: dict[int, str] = {}
+        self.final = 0             # frames with their result
+        self.closed = ""           # the reason of the session's `closed` event
+        self._shut = False         # close() was called
+        self._woken = False
+        self.done: asyncio.Future[None] = loop.create_future()
+        if not self.count:
+            self._woken = True
+            self.done.set_result(None)
+
+    @property
+    def complete(self) -> bool:
+        """Every frame has its result, or the session closed."""
+        return self.final >= self.count or bool(self.closed) or self._shut
+
+    def frames(self, batch: list[Frame]) -> None:
+        pass
+
+    def event(self, kind: str, data: dict[str, Any]) -> None:
+        if kind == "tx":
+            ref = data.get("ref")
+            if not isinstance(ref, int) or not 0 < ref <= self.count:
+                return
+            i = ref - 1
+            with self._mutex:
+                if self._shut or self._result[i]:
+                    return
+                self._put(i, str(data.get("result") or "failed"), str(data.get("error") or ""))
+                self._seq[i] = _i64(data.get("seq"))
+                self._ts[i] = _i64(data.get("ts"))
+                self._hw[i] = _i64(data.get("hw"))
+                wake = self.final >= self.count and not self._woken
+                self._woken = self._woken or wake
+        elif kind == "closed":
+            with self._mutex:
+                if self._shut or self.closed:
+                    return
+                self.closed = str(data.get("reason") or "closed")
+                wake = not self._woken
+                self._woken = True
+        else:
+            return
+        if wake:
+            try:
+                self._loop.call_soon_threadsafe(self._resolve)
+            except RuntimeError:   # the loop is closed: nobody waits any more
+                pass
+
+    def _put(self, i: int, result: str, error: str) -> None:
+        """(under _mutex) Frame i's result."""
+        code = self._code_of.get(result)
+        if code is None:
+            if len(self._codes) > 255:   # (never: the hub has a few dozen codes)
+                result, error = "failed", error or result
+                code = self._code_of.get(result)
+            if code is None:
+                code = len(self._codes)
+                self._codes.append(result)
+                self._code_of[result] = code
+        self._result[i] = code
+        if error:
+            self._errors[i] = error
+        self.final += 1
+
+    def _resolve(self) -> None:
+        if not self.done.done():
+            self.done.set_result(None)
+
+    def close(self, result: str = "failed", error: str = "session-closed") -> None:
+        """Ends the taking: every frame without a result gets `result` (with `error`). On
+        the loop."""
+        with self._mutex:
+            if self._shut:
+                return
+            self._shut = True
+            for i in range(self.count):
+                if not self._result[i]:
+                    self._put(i, result, error)
+        self._resolve()
+
+    def rows(self) -> list[Optional[tuple[str, str, int, int, int]]]:
+        """Per frame (by ref) (result, error, seq, ts, hw), None while it has none."""
+        with self._mutex:
+            codes, errors = self._codes, self._errors
+            return [(codes[c], errors.get(i, ""), self._seq[i], self._ts[i], self._hw[i])
+                    if c else None for i, c in enumerate(self._result)]
 
 
 # ---------------------------------------------------------------------------- statistics
