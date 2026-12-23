@@ -53,7 +53,14 @@ yükü ve saniyedeki çerçeve sayısı canlı gösterilir.
 ser2netweb üzerinden gönderilen çerçeveler istemci başına bir gönderme kuyruğundan ve
 adaptörün içindeki küçük bir çerçeve penceresinden (varsayılan 4) geçer; hattın tahkimi
 (arbitration) gibi önce en düşük kimlik seçilir: çerçevesini kimsenin onaylamadığı bir
-istemci adaptörü herkes için dolduramaz. En uzun bekleme süresi (varsayılan 2 sn) içinde
+istemci adaptörü herkes için dolduramaz. Tek başına gönderen bir istemci (başka hiçbir
+istemcinin bekleyen çerçevesi yok, hatta periyodik çerçeve çalışmıyor), hat ilk
+çerçevelerini onayladıktan sonra bunun yerine bir grup alır: adaptörün içinde en fazla 8 ms
+hat süresi (en fazla 32 çerçeve, `tx.burst_ms`); böylece toplu bir gönderim her yankıyı
+beklemek yerine hattı meşgul tutar. Başka bir istemcinin çerçevesi o zaman en fazla bu kadar
+bekler; başka bir istemci ya da periyodik bir çerçeve göndermek istediğinde, bir çerçeve
+onaylanmadığında (bir hata çerçevesi) ya da yol takıldığında bir sonraki çerçeveden itibaren
+yeniden pencere geçerlidir. En uzun bekleme süresi (varsayılan 2 sn) içinde
 hatta çıkmayan bir çerçeveden vazgeçilir (`expired`) ve 300 ms boyunca hiçbir çerçeveyi
 doğrulamamış bir gönderme yolu, çerçevesiyle birlikte herkese **takılı** olarak gösterilir.
 Çerçeve düşürebilen her yer düşürdüklerini sayar ve söyler (başlıktaki **Kayıp**, `lost`
@@ -232,7 +239,11 @@ kalır (3.11.0).
   - **Operatörler bit zamanlamasını değiştirebilir** (yoksa yalnızca yöneticiler).
   - *Diğer gönderme ayarları*: bir çerçevenin vazgeçilmeden önce ne kadar bekleyebileceği
     (`max_age_ms`, 2000), adaptörün içinde aynı anda bulunan çerçeveler (`window`, 1 ile 8
-    arası, 4), yol takılı sayılmadan önce doğrulamasız ne kadar geçebileceği (`stuck_ms`,
+    arası, 4), tek başına gönderen bir istemcinin adaptörün içinde bulundurabileceği hat
+    süresi (**Tek gönderen için grup gönderimi**, `burst_ms`, 0 ile 50 ms arası, 8; en fazla
+    32 çerçeve, Linux'ta ayrıca en fazla arayüzün `txqueuelen` değeri, varsayılan 10:
+    `ip link set can0 txqueuelen 32` bütün bir grubu içeri alır; 0: 3.12.0 öncesindeki gibi
+    yalnızca pencere), yol takılı sayılmadan önce doğrulamasız ne kadar geçebileceği (`stuck_ms`,
     300), bir istemcinin bekletebileceği çerçeveler (`session_queue`, 1000), üstünde üretilen
     trafiğin (periyodik çerçeveler, yük üreteci, rest-bus simülasyonu) beklediği hat yükü
     (`max_load_percent`, 0: hiçbir zaman), en uzun kilit (`locks.max_minutes`, 240).
@@ -1217,7 +1228,9 @@ kablolama) demektir.
 
 Bir SocketCAN programı bunu arayüzün gönderme kuyruğu dolduğunda alır; neredeyse her zaman
 kimse onaylamadığı ve ilk çerçeve sonsuza kadar yeniden denendiği için. ser2netweb
-adaptörün kuyruğunu asla doldurmaz (4 çerçevelik bir pencere): çerçeveler her istemcinin
+adaptörün kuyruğunu asla doldurmaz (4 çerçevelik bir pencere; tek başına gönderen bir
+istemci için en fazla arayüzün `txqueuelen` değeri ve yalnızca onaylayan bir hatta):
+çerçeveler her istemcinin
 kendi kuyruğunda bekler, yol **takılı** olarak gösterilir, en uzun bekleme süresinden fazla
 bekleyen bir çerçeve `expired` olur ve kuyruğu dolu bir istemci `queue-full` alır. Onaylamayı
 düzeltin (yukarıda); `attach`'ın yerel bir vcan'inde köprünün retleri sayılır ve günlüğe
@@ -1321,10 +1334,13 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   olduğu gibi kullanılır.
 - **CANlib üzerinden gönderme hızı.** Her çerçeve yankısı geri gelene kadar pencerede
   (`tx.window`, 4) bekler; bu, Windows'ta CANlib üzerinden yaklaşık 9 ms sürer: oradaki bir
-  hat, bit hızı ne olursa olsun saniyede yaklaşık 450 çerçeve gönderir (8'lik bir pencereyle
-  yaklaşık 900). Linux'ta aynı Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. Rest-bus
-  zamanlaması ve saniyede 100 çerçevelik bir dayanıklılık testi (soak) bunun çok altında
-  kalır; hattın sınırına yakın bir yük testi için yükü Linux'tan üretin.
+  hat, bit hızı ne olursa olsun saniyede yaklaşık 450 çerçeve gönderdi (8'lik bir pencereyle
+  yaklaşık 900). Linux'ta aynı Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. İkisi de
+  3.12.0'dan önce ölçüldü: tek başına gönderen bir istemcinin artık en fazla 32 çerçevesi
+  yankılarını birlikte bekler (grup, `tx.burst_ms`; Linux'ta en fazla arayüzün
+  `txqueuelen` değeri kadar); aynı hesapla bu, bunun birkaç katıdır, Leaf'te henüz
+  ölçülmedi. Rest-bus zamanlaması ve saniyede 100 çerçevelik bir dayanıklılık testi (soak)
+  bunun çok altında kalır; hattın sınırına yakın bir yük testi için yükü Linux'tan üretin.
 - **Windows'ta bus-off.** Leaf CANlib üzerinden bus-off'tan kendiliğinden çıkar. Yeniden
   başlama süresi 0 iken ser2netweb bus-off anında tutamaçlarını hattan çeker (off bus),
   böylece hat, Linux'taki gibi, elle yeniden başlatılana kadar bus-off kalır. Bu, başka bir
@@ -1384,7 +1400,8 @@ yön, tek bir çerçeve kaybolmadan ya da sırası bozulmadan; adaptörün saati
 bir gece boyu çalıştırma (son kodla 8,7 saat), kayıpsız.
 
 Henüz denenecekler: 1 Mbit/s'te tam yük (saniyede yaklaşık 8000 çerçeve; test tezgâhı
-Linux'tan 3300'e, Windows'ta CANlib üzerinden yaklaşık 450'ye ulaştı), bit başına üç örnek
+Linux'tan 3300'e, Windows'ta CANlib üzerinden yaklaşık 450'ye ulaştı, ikisi de 3.12.0'ın tek
+gönderen için grup gönderiminden önce), bit başına üç örnek
 alan bir Leaf v3 (125 kbit/s'te reddetti), CANlib üzerinden yüksek bir örnekleme noktasında
 4'lük bir atlama genişliği (reddedildi: CANlib'in klasik parametreleri böyle bir zamanlamaya
 izin vermiyor) ve özel modda yalnızca fiziksel kanal açan üretici araçları, J2534 ve RP1210.
