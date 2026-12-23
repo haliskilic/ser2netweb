@@ -336,10 +336,17 @@ def test_only_steady_ids_go_silent():
     name = "hub-steady"
     peer = SimNode(name, "peer", RATE)
     hub = _hub(name)
-    t0 = time.perf_counter()
-    while time.perf_counter() - t0 < 1.3:          # steady for 1.3 s
+    # steady, until the hub counted every frame sent and has them as one steady run of 1 s
+    # (a loaded machine's gap of more than 3 average periods starts a new run: it goes on)
+    sent, end = 0, time.monotonic() + 20
+    while True:
         peer.send(0x123, b"\x01")
+        sent += 1
         time.sleep(0.02)
+        row = hub.ids([0x123])
+        if row and row[0]["count"] == sent and row[0]["steady_s"] >= 1.0:
+            break
+        assert time.monotonic() < end, f"0x123 never steady for 1 s: {row}"
     for _ in range(30):                             # answers for 0.3 s ...
         peer.send(0x7E8, b"\x06\x41")
         time.sleep(0.01)
