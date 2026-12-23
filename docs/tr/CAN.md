@@ -1143,6 +1143,13 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
   hattın `bus` bölümünün `manage` dışındaki her alanını alır (verilmeyenler istendiği gibi
   kalır, sürücü testleri için modlar ve TDC de) ve adaptörün çalıştırdığıyla yanıt verir,
   yapamadığında `ok: false` ve nedeniyle; ayarladığı, hattın canlı bir değişikliğidir.
+  `POST .../buses/{id}/send` her çerçevenin sonucunu yankısı gelince verir, varsayılan olarak
+  bir saniye bekler (`?wait=` ile 0–30 s); gönderim yanıttan sonra da sürer: yanıttaki
+  `batch`, her çerçevenin son sonucunu (gönderildi, süresi doldu, nedeniyle başarısız, bir ret)
+  bildiren `GET .../send/{batch}` ve henüz kuyrukta bekleyen çerçevelerini bırakan
+  `DELETE .../send/{batch}` içindir. Bekleme olay döngüsünde (event loop) yürür ve iş
+  parçacığı (thread) tutmaz; hat durursa bekleme biter ve o anda hâlâ kuyrukta bekleyen bir
+  çerçeve `failed` (`session-closed`) olur.
 - **Canlı akış:** `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket, alt protokol
   `ser2netweb.can.v1`, bir bearer token ya da web arayüzünün oturumuyla: iki zaman
   damgasıyla ikili çerçeve grupları, olaylar (sonuçlar, kayıplar, durum, ayarlar, kilitler),

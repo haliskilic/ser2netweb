@@ -1104,7 +1104,12 @@ under `/api/v1/history/c-<bus id>/...`.
   .../buses/{id}/settings` takes every field of the bus's `bus` section but `manage`
   (those left out stay as wanted, the modes for driver tests and TDC too) and answers with
   what the adapter runs, `ok: false` and the reason when it can't; what it sets is a live
-  change of the bus.
+  change of the bus. `POST .../buses/{id}/send` answers each frame's result once its echo
+  came, waiting a second by default (`?wait=` 0 to 30 s), and the send goes on after the
+  answer: its `batch` is for `GET .../send/{batch}`, which reports every frame's final result
+  (sent, expired, failed with the reason, a refusal), and for `DELETE .../send/{batch}`, which
+  drops its frames still queued. The wait runs on the event loop and holds no thread; a bus
+  that stops ends it, and a frame still queued then is `failed` (`session-closed`).
 - **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests
