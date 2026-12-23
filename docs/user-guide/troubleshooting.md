@@ -226,20 +226,21 @@ turn a line's history off ([Traffic history](traffic-history.md#sizes-and-settin
 
 ### An SFTP archive destination says "no host key type in common with the server"
 
-SFTP in ser2netweb no longer accepts SHA-1 RSA signatures (`ssh-rsa`), which SSH has phased
-out: asyncssh 2.25 and later, in the executables, the Docker image and the `.deb` / `.rpm` from
-3.12.0 on, and in a `pip install` that gets it. A server that signs its host key only that way
-— OpenSSH before 7.2 (CentOS / RHEL 6, Ubuntu 14.04, Debian 8), Dropbear before 2020.79, old
-NAS and router firmware — has no host key type in common with it, and *Test connection* and
-the uploads say so. Either:
+ser2netweb's SFTP archive destinations no longer accept SHA-1 RSA signatures (`ssh-rsa`),
+which SSH has phased out: asyncssh 2.25 and later, in the executables, the Docker image and
+the `.deb` / `.rpm` from 3.12.0 on, and in a `pip install` that gets it. A server with only an
+RSA host key that it signs only that way (OpenSSH before 7.2 or Dropbear before 2020.79 with no
+Ed25519 or ECDSA host key, for example on an old NAS or router) has no host key type in common
+with them, and *Test connection* and the uploads say so. Either:
 
 - update the server: OpenSSH 7.2 and later sign the same RSA key with SHA-2 (`rsa-sha2-256`),
   and the confirmed key goes on working; or
 - give it an Ed25519 or ECDSA host key, where its SSH server has them (OpenSSH:
   `ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key`, a `HostKey` line for it in
-  `sshd_config`, then restart sshd). The destination shows the new key as a changed one:
-  compare its fingerprint with the server's own and confirm it in the destination's form
-  (*Edit*, then *Test connection*; the password or key typed again).
+  `sshd_config`, then restart sshd). A destination that confirmed the RSA key says it can no
+  longer be used and shows the new key to confirm: compare its fingerprint with the server's
+  own and confirm it in the destination's form (*Edit*, then *Test connection*; the password
+  or key typed again).
 
 An RSA private key is refused by such a server the same way (*the server refused the user
 name, password or key*): sign in with an Ed25519 or ECDSA key, or a password
