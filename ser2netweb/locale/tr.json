@@ -2349,7 +2349,7 @@
   "not sending": "gönderilmiyor",
   "now": "şimdi",
   "off: an allowed PC may attach the adapter whenever it is free": "kapalı: izin verilen bir bilgisayar adaptörü boş olduğu her an bağlayabilir",
-  "one client alone sending, no periodic frames: up to this much bus time in the adapter; 0 = off": "tek bir istemci gönderirken ve periyodik çerçeve yokken adaptörde en fazla bu kadar hat süresi; 0 = kapalı",
+  "on an adapter that confirms each frame, one client alone sending, no periodic frames: up to this much bus time in the adapter; 0 = off": "her çerçeveyi doğrulayan bir adaptörde, tek bir istemci gönderirken ve periyodik çerçeve yokken adaptörde en fazla bu kadar hat süresi; 0 = kapalı",
   "open in another program": "başka bir programda açık",
   "optional: finds the adapter whatever it is named now": "isteğe bağlı: adaptörü şu anki adı ne olursa olsun bulur",
   "optional: the USB socket it is plugged into": "isteğe bağlı: takılı olduğu USB soketi",

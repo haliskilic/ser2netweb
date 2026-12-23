@@ -1613,7 +1613,11 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "`bootloader`); "
                                             "`config-keep` (1.12.0): PUT / DELETE "
                                             "/config/versions/{version}/keep, `kept` in "
-                                            "/config/versions).")},
+                                            "/config/versions; "
+                                            "`can-send-batch` (1.13.0): `batch` and `done` in "
+                                            "POST /can/buses/{id}/send's answer, its "
+                                            "`?wait=`, GET / DELETE "
+                                            "/can/buses/{id}/send/{batch}).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {

@@ -151,7 +151,10 @@ uzun `max_age_ms`'inden 2 s sonra biter: o anda son sonucu belli olmayan bir çe
 kuyrukta bekleyen ya da adaptöre geçmiş (yine de gitmiş olabilecek) bir çerçeve — `failed`,
 hata `session-closed` olur. Bekleme sunucunun olay
 döngüsünde (event loop) yürür ve iş parçacığı (thread) tutmaz. Bir çerçevenin 600000'i
-(10 dakika) aşan `max_age_ms`'i 600000 sayılır.
+(10 dakika) aşan `max_age_ms`'i 600000 sayılır. Hattın tek gönderen için grup gönderiminde her
+`POST …/send` ayrı bir gönderendir ([CAN](../CAN.md)): grubu ve sırayı korumak için sonraki
+parçayı öncekisi bitince gönderin (`GET …/send/{batch}?wait=`) ya da `tx.session_queue`'yu
+büyütüp tek ve daha büyük bir liste gönderin.
 Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük
 olasılıkla ters giden şey, en kötüsü önce, ne denenebileceğiyle) ve `GET /can/health` (bu
 bilgisayarın CAN tarafı: çekirdek, modüller, USB adaptörler, yardımcı; başlangıçta log'a da

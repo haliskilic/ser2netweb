@@ -61,8 +61,13 @@ each echo. Another client's frame then waits behind at most that much traffic al
 the adapter (lower identifiers still go first); a periodic frame started meanwhile may have
 its first beat up to one burst late, its timing after that is unchanged; and the window is
 back at the next frame when another client or a periodic frame wants to send, a frame is not
-acknowledged (an error frame) or the path is stuck. The other python-can interfaces don't
-confirm what they send: they keep the window alone, as before.
+acknowledged (an error frame) or the path is stuck. A client here is one stream connection,
+one service or one REST call: each `POST …/send` is a sender of its own, so a REST client
+that keeps two sends waiting at once gets no burst (send the next once the previous is done,
+or one larger send with a larger `tx.session_queue`). When the bus stops acknowledging, up to
+one burst stays in the adapter and goes out once a node acknowledges again, past its maximum
+age; **Flush** drops it. The other python-can interfaces don't confirm what they send: they
+keep the window alone, as before.
 A frame that is not on the bus within its maximum age (2 s by default) is
 given up (`expired`), and a transmit path that has not confirmed a frame for 300 ms is shown
 as **stuck** to everybody, with the frame. Every place that can drop frames counts them and

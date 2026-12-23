@@ -579,6 +579,7 @@ class CanMqttBridge:
 
     # ------------------------------------------------------------------ the publisher thread
     def _run(self) -> None:
+        self._batch_t = time.monotonic()   # (the first batch waits batch_ms too)
         while not self._stop.is_set():
             self._wake.wait(TICK_S)
             self._wake.clear()

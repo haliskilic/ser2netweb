@@ -243,7 +243,7 @@
         <div class="grid3">
           <label>{{ _("Give a frame up after (ms)") }} {{ num("tx.max_age_ms", bus.tx.max_age_ms, 10, 600000) }}</label>
           <label>{{ _("Frames in the adapter at a time") }} {{ num("tx.window", bus.tx.window, 1, 8) }}</label>
-          <label>{{ _("Burst for a lone sender (ms)") }} {{ num("tx.burst_ms", bus.tx.burst_ms, 0, 50) }}<span class="hint">{{ _("one client alone sending, no periodic frames: up to this much bus time in the adapter; 0 = off") }}</span></label>
+          <label>{{ _("Burst for a lone sender (ms)") }} {{ num("tx.burst_ms", bus.tx.burst_ms, 0, 50) }}<span class="hint">{{ _("on an adapter that confirms each frame, one client alone sending, no periodic frames: up to this much bus time in the adapter; 0 = off") }}</span></label>
           <label>{{ _("Stuck after (ms) without an echo") }} {{ num("tx.stuck_ms", bus.tx.stuck_ms, 50, 60000) }}</label>
           <label>{{ _("Frames a client may have waiting") }} {{ num("tx.session_queue", bus.tx.session_queue, 1, 100000) }}</label>
           <label>{{ _("Hold periodic frames above this bus load (in percent)") }} {{ num("tx.max_load_percent", bus.tx.max_load_percent, 0, 100, 'any', t='float') }}<span class="hint">{{ _("0 = never") }}</span></label>

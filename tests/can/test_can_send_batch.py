@@ -636,7 +636,16 @@ def test_server() -> None:
             raise
 
 
+def test_described() -> None:
+    from ser2netweb.web.api import API_FEATURES, API_VERSION, openapi_spec
+    spec = openapi_spec(None)
+    assert API_VERSION == "1.13.0" and "can-send-batch" in API_FEATURES, API_VERSION
+    assert "`can-send-batch` (1.13.0)" in spec["paths"]["/info"]["get"]["description"]
+    print("openapi.json: /info describes can-send-batch (1.13.0)  OK")
+
+
 def main() -> None:
+    test_described()
     test_sink()
     test_in_process()
     test_server()
