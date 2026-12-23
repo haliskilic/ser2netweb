@@ -433,7 +433,7 @@ def test_burst_for_a_lone_sender():
     burst_ms of bus time (8 ms at 500 kbit/s: 29 frames of 270 us); a second session's
     frame goes in as soon as fewer than `window` frames are inside, before the first
     session's next; alone again, the burst comes back."""
-    host = SignalHost(window=4, session_queue=1000)
+    host = SignalHost(window=4, session_queue=1000, max_age_ms=60000, stuck_ms=60000)
     assert host.bus.tx.burst_ms == 8, "on by default"
     s, adapter, _a = _burst_rig(host)
     _settled(s, adapter, 4)              # nothing confirmed yet: the window
@@ -472,7 +472,7 @@ def test_burst_ends_with_a_job_trouble_and_errors():
     """No burst while a periodic job runs, on a path that confirmed nothing yet (a bus
     nobody acknowledges keeps the window), after it got stuck, a lost or failed (no-ack)
     frame, or an error frame (the host's count of clean frames)."""
-    host = SignalHost(window=4, stuck_ms=200)
+    host = SignalHost(window=4, stuck_ms=200, max_age_ms=60000)
     s, adapter, a = _burst_rig(host)
     burst = 8_000_000 // FRAME_NS
     # nobody acknowledges: the window, and stuck
@@ -488,10 +488,11 @@ def test_burst_ends_with_a_job_trouble_and_errors():
     job = s.add_job(a, _req(0x010, b"\x01"), 3_600_000_000_000)
     adapter.confirm(s, burst)
     assert _wait(lambda: adapter.held() == 4, 5), adapter.held()
-    for _ in range(20):
+    for _ in range(20):                  # (each confirmed frame's place is taken again)
         adapter.confirm(s, 1)
-        time.sleep(0.002)
-        assert adapter.held() <= 4, adapter.held()
+        assert _wait(lambda: adapter.held() == 4, 5), adapter.held()
+    time.sleep(0.03)
+    assert adapter.held() == 4, adapter.held()
     assert any(f[0] == 0x010 for f in adapter.sent), "the job's beat went"
     s.remove_job(job)
     adapter.confirm(s, adapter.held())
@@ -533,18 +534,19 @@ def test_burst_caps_and_off():
     """At most BURST_MAX frames whatever burst_ms says, at most what the adapter's queue
     holds (tx_capacity, or what it held when it said TxQueueFull); burst_ms 0 keeps the
     window as before."""
-    host = SignalHost(window=4, burst_ms=50)   # 50 ms at 500k: 185 frames
+    host = SignalHost(window=4, burst_ms=50, max_age_ms=60000, stuck_ms=60000)   # 185 frames
     s, adapter, _a = _burst_rig(host)
     _settled(s, adapter, 4)
     adapter.confirm(s, 4)
     _settled(s, adapter, sched_mod.BURST_MAX)
     s.stop()
-    s, adapter, _a = _burst_rig(SignalHost(window=4), EchoAdapter(capacity=10))
+    far = {"max_age_ms": 60000, "stuck_ms": 60000}   # (not what is checked here)
+    s, adapter, _a = _burst_rig(SignalHost(window=4, **far), EchoAdapter(capacity=10))
     _settled(s, adapter, 4)
     adapter.confirm(s, 4)
     _settled(s, adapter, 10)
     s.stop()
-    s, adapter, _a = _burst_rig(SignalHost(window=4), EchoAdapter(full_at=12))
+    s, adapter, _a = _burst_rig(SignalHost(window=4, **far), EchoAdapter(full_at=12))
     _settled(s, adapter, 4)
     adapter.confirm(s, 4)
     _settled(s, adapter, 12)
@@ -557,7 +559,8 @@ def test_burst_caps_and_off():
     forget = sched_mod.BURST_FORGET_NS
     sched_mod.BURST_FORGET_NS = 300_000_000
     try:
-        s, adapter, _a = _burst_rig(SignalHost(window=4), EchoAdapter(full_at=12, fulls=1))
+        s, adapter, _a = _burst_rig(SignalHost(window=4, **far),
+                                    EchoAdapter(full_at=12, fulls=1))
         _settled(s, adapter, 4)
         adapter.confirm(s, 4)
         _settled(s, adapter, 12)
@@ -622,7 +625,7 @@ def test_burst_errors_and_max_age():
     def refusal():
         return BackendError("The adapter refused the frame: VectorOperationError: "
                             "xlCanTransmit failed (XL_ERR_QUEUE_IS_FULL)")
-    host = SignalHost(window=4)
+    host = SignalHost(window=4, max_age_ms=60000, stuck_ms=60000)
     s, adapter, _a = _burst_rig(host, EchoAdapter(full_at=12, full=refusal))
     _settled(s, adapter, 4)
     adapter.confirm(s, 4)
