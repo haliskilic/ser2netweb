@@ -20,9 +20,9 @@ Checked:
   * the preview of a file name; OpenAPI describes every call; /info has history-archive;
     /metrics has the destinations; the notification events archive_failing and
     archive_behind are offered and off by default;
-  * (#294) a reason with a text in the page's language (no SSH host key type in common) is
-    shown in it, in the status and in a Test connection's answer to the page; the REST API's
-    status keeps the English.
+  * (#294) the reasons with a text in the page's language (the SSH host key ones) are shown
+    in it: the archive page's status, Settings' summary, a Test connection's answer to the
+    page; the REST API's status keeps the English.
 
 Run: python3 tests/test_history_archive_web.py
 """
@@ -530,38 +530,63 @@ def test_restore_keeps_archive(a, sessions):
 
 
 def test_reason_in_page_language(a, sessions):
+    """(#294) The SSH host key reasons in the page's language: each of them (also inside a
+    longer status, with the key type it names), on the archive page, in the summary of
+    Settings → Traffic history and in Test connection's answer to the page; the REST API
+    keeps the English."""
+    from ser2netweb import i18n
+
+    gone = P.TYPE_GONE.format("ecdsa-sha2-nistp256")
+    reasons = {P.NO_HOST_KEY_TYPE: TR[P.NO_HOST_KEY_TYPE],
+               P.NO_COMMON_HOST_KEY: TR[P.NO_COMMON_HOST_KEY],
+               P.RSA_PIN_REFUSED: TR[P.RSA_PIN_REFUSED],
+               gone: TR[P.TYPE_GONE].format("ecdsa-sha2-nistp256")}
+    for english, turkish in reasons.items():
+        assert turkish != english, english
+        for lang, want in (("en", english), ("tr", turkish)):
+            token = i18n.set_language(lang)
+            try:
+                got = aroutes.shown_reason(f"line m-x: {english} (try 2)")
+            finally:
+                i18n.reset(token)
+            assert got == f"line m-x: {want} (try 2)", (lang, got)
+    assert aroutes.shown_reason("the SSH connection failed (KeyExchangeFailed 3)") == \
+        "the SSH connection failed (KeyExchangeFailed 3)", "the others as they are"
+
     arch = a.state.archive
     d = a.loop.run_until_complete(arch.save_destination(
         {"name": "old box", "protocol": "folder", "folder": os.path.join(a.tmp, "old-box")}))
-    turkish = TR[P.NO_HOST_KEY_TYPE]
-    assert turkish != P.NO_HOST_KEY_TYPE and "ssh-rsa (SHA-1)" in turkish
+    turkish = reasons[P.NO_HOST_KEY_TYPE]
     arch._st(d.id).update(state="failing", error=P.NO_HOST_KEY_TYPE, failures=3)
     tr_admin = sessions["admin"] + "; ser2net_lang=tr"
     for cookie, want in ((sessions["admin"], P.NO_HOST_KEY_TYPE), (tr_admin, turkish)):
         st, page, _ = ui(a, cookie, "GET", "/settings/archive")
         row = page.split(f'data-archive-row="{d.id}"', 1)[1].split("</tr>", 1)[0]
         assert st == 200 and f"⚠ {want}" in row, row
+        st, page, _ = ui(a, cookie, "GET", "/settings")
+        item = page.split(f"/settings/archive/{d.id}", 1)[1].split("</li>", 1)[0]
+        assert st == 200 and f"⚠ {want}" in item, item
     st, doc, _ = api(a, "GET", f"/api/v1/history/archive/{d.id}", TOKENS["admin"])
     assert st == 200 and doc["status"]["error"] == P.NO_HOST_KEY_TYPE, (st, doc)
     # Test connection: the page's call gets the page's language
     real = arch.test
 
     async def fails(_dest):
-        return {"ok": False, "detail": P.NO_HOST_KEY_TYPE}
+        return {"ok": False, "detail": gone}
 
     arch.test, limit = fails, aroutes.TESTS_PER_MINUTE
     aroutes.TESTS_PER_MINUTE = 100   # (the tests above had the admin's 6 a minute)
     try:
         st, doc, _ = ui(a, tr_admin, "POST", f"/api/history/archive/{d.id}/test")
-        assert st == 200 and doc == {"ok": False, "detail": turkish}, (st, doc)
+        assert st == 200 and doc == {"ok": False, "detail": reasons[gone]}, (st, doc)
         st, doc, _ = ui(a, sessions["admin"], "POST", f"/api/history/archive/{d.id}/test")
-        assert doc["detail"] == P.NO_HOST_KEY_TYPE, doc
+        assert doc["detail"] == gone, doc
     finally:
         arch.test, aroutes.TESTS_PER_MINUTE = real, limit
     arch._st(d.id).update(state="idle", error="", failures=0)
     a.loop.run_until_complete(arch.delete_destination(d.id))
-    print("no SSH host key type in common: in the page's language in the status and in "
-          "Test connection's answer, English in the REST API  OK")
+    print("the SSH host key reasons: in the page's language on the archive page, in Settings' "
+          "summary and in Test connection's answer, English in the REST API  OK")
 
 
 if __name__ == "__main__":

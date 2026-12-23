@@ -346,7 +346,7 @@
   <ul class="archive-summary">
     {% for d in archive_view.destinations %}
     <li><a href="{{ base }}/settings/archive/{{ d.id }}">{{ d.name|softbreak }}</a> <span class="muted mono">{{ d.where }}</span>
-      {% if not d.enabled %}<span class="tag">{{ _("switched off") }}</span>{% elif d.status.state in ['failing', 'host-key', 'unavailable'] %}<span class="tag-warn">⚠ {{ d.status.error }}</span>{% elif d.status.last_ok %}<span class="tag-ok">{{ _("last upload %(ago)s ago", ago=d.status.last_ok|since) }}</span>{% endif %}</li>
+      {% if not d.enabled %}<span class="tag">{{ _("switched off") }}</span>{% elif d.status.state in ['failing', 'host-key', 'unavailable'] %}<span class="tag-warn">⚠ {{ archive_reason(d.status.error) }}</span>{% elif d.status.last_ok %}<span class="tag-ok">{{ _("last upload %(ago)s ago", ago=d.status.last_ok|since) }}</span>{% endif %}</li>
     {% endfor %}
   </ul>
   {% endif %}

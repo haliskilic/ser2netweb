@@ -16,7 +16,12 @@ asyncssh's own server for SFTP):
   * SMB with smbprotocol's smbclient MOCKED (no SMB server here): register_session with
     encryption on (off only with "I trust this network"), the share and folder as UNC
     paths, a temporary name, rename;
-  * every kind: the .sha256 next to each file, Test connection writes no file.
+  * every kind: the .sha256 next to each file, Test connection writes no file;
+  * (#294) SFTP with asyncssh 2.25 on, a destination confirmed with the RSA key of a server
+    that signs it only with ssh-rsa (SHA-1) but shows an Ed25519 key too: its round says
+    the Ed25519 key waits to be confirmed (as a changed key, with why); confirmed, the
+    files go. A host key confirmed while a round connects with the one before is not undone
+    by that round's answer.
 
 Servers listen on 127.0.0.1 (run it in a network namespace locally, as the other socket
 tests). Run: python3 tests/test_history_archive_protocols.py
@@ -218,6 +223,97 @@ def test_sftp():
     print("SFTP: host key confirmed first, then temporary name + rename, .sha256; another "
           "key stops it; password, private key, OpenSSH key with a passphrase; asyncssh "
           "in a thread of its own  OK")
+
+
+def test_sftp_rsa_pin_round():
+    if not need("asyncssh", what="SFTP destinations"):
+        return
+    import asyncssh
+    if tuple(int(p) for p in asyncssh.__version__.split(".")[:2]) < (2, 25):
+        print(f"SKIP an ssh-rsa-only SFTP server's round: asyncssh {asyncssh.__version__} "
+              "still signs with SHA-1 RSA by default (2.25 on doesn't)")
+        return
+
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return True
+
+        def password_auth_supported(self):
+            return True
+
+        def validate_password(self, username, password):
+            return (username, password) == ("arch", "sftp-pass")
+
+    rsa = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
+    ed = asyncssh.generate_private_key("ssh-ed25519")
+    with tempfile.TemporaryDirectory() as root, App(config()) as a:
+        a.loop.run_until_complete(a.state.history.start())
+        _traffic(a)
+        server = a.loop.run_until_complete(asyncssh.create_server(
+            Server, "127.0.0.1", 0, server_host_keys=[rsa, ed],
+            server_host_key_algs=["ssh-rsa", "ssh-ed25519"],
+            sftp_factory=lambda chan: asyncssh.SFTPServer(chan, chroot=root)))
+        port = server.sockets[0].getsockname()[1]
+        arch = a.state.archive
+        try:
+            dest = _add(a, protocol="sftp", host="127.0.0.1", port=port, username="arch",
+                        folder="up", host_key=P.key_line(rsa),
+                        credentials={"password": "sftp-pass"})
+            assert _round(a, dest) is False
+            st = arch.status(dest.id)
+            assert st["state"] == "host-key" and st["host_key"]["changed"], st
+            assert st["host_key"]["key"] == P.key_line(ed), st["host_key"]
+            assert st["error"] == P.RSA_PIN_REFUSED, st["error"]
+            assert os.listdir(root) == [], "nothing sent"
+            # (confirmed in the destination's form, as a changed key: the password again)
+            dest = a.loop.run_until_complete(arch.save_destination(
+                {"host_key": st["host_key"]["key"], "credentials": {"password": "sftp-pass"}},
+                dest.id))
+            assert _round(a, dest) is True, arch.status(dest.id)
+            assert "up/node-p/PLC/PLC_000001.csv" in _files(root), _files(root)
+
+            # a host key confirmed while a round connects with the one before: the round's
+            # answer (the server showed another key) does not undo it
+            other = asyncssh.generate_private_key("ssh-ed25519")
+            _traffic(a, 5, seed=4)
+
+            class Racing:
+                def __init__(self, confirm):
+                    self.confirm = confirm
+
+                async def connect(self):
+                    if self.confirm:
+                        await arch.save_destination(
+                            {"host_key": P.key_line(other),
+                             "credentials": {"password": "sftp-pass"}}, dest.id)
+                    raise P.HostKeyChanged(P.key_line(other), other.get_fingerprint("sha256"),
+                                           "the server showed another host key")
+
+                async def close(self):
+                    pass
+
+            for confirm in (False, True):
+                arch._open = lambda d, *_k, confirm=confirm: Racing(confirm)
+                try:
+                    assert _round(a, dest) is False
+                finally:
+                    del arch._open
+                st = arch.status(dest.id)
+                if not confirm:   # (as before: the key to confirm)
+                    assert st["state"] == "host-key" and st["host_key"]["changed"], st
+                    a.loop.run_until_complete(arch.save_destination({"name": "dest"}, dest.id))
+                    continue
+                pinned = arch.destination(dest.id).host_key
+                assert pinned == P.key_line(other), pinned
+                assert st["state"] != "host-key" and st["host_key"] is None, st
+                assert st["next_try"] is None, "the confirmed key is tried at the next check"
+        finally:
+            server.close()
+            a.loop.run_until_complete(server.wait_closed())
+            a.loop.run_until_complete(arch.close())
+            a.loop.run_until_complete(a.state.history.close())
+    print("SFTP (#294): an RSA key the server signs only with ssh-rsa: its Ed25519 key to "
+          "confirm, then the files go; a key confirmed during a round is not undone  OK")
 
 
 _SERVER = r"""
@@ -796,5 +892,6 @@ if __name__ == "__main__":
     test_webdav()
     test_ftps_and_ftp()
     test_sftp()
+    test_sftp_rsa_pin_round()
     test_sftp_off_the_loop()
     print("\nPASS: archive destinations over SFTP, FTPS / FTP, WebDAV, S3 and SMB (mocked)")

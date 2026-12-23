@@ -18,6 +18,7 @@ edit that leaves them blank (or sends REDACTED back) keeps the stored ones; the 
 passphrase is never stored at all (only the key it gives)."""
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
@@ -29,7 +30,8 @@ from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
 from ...history import export as hx
 from ...history.archive import crypto, template
 from ...history.archive.manager import destination_from, view
-from ...history.archive.protocols import (NO_HOST_KEY_TYPE, PROTOCOLS, default_port, describe,
+from ...history.archive.protocols import (NO_COMMON_HOST_KEY, NO_HOST_KEY_TYPE, PROTOCOLS,
+                                          RSA_PIN_REFUSED, TYPE_GONE, default_port, describe,
                                           unavailable)
 from ...i18n import _, ngettext
 from .. import auth, proxy
@@ -63,15 +65,30 @@ def protocols_view() -> list[dict[str, Any]]:
     return out
 
 
+# the reasons a page shows in its language (#294; the longer one first: the other begins it)
+_SHOWN = re.compile("|".join([*map(re.escape, (NO_HOST_KEY_TYPE, NO_COMMON_HOST_KEY,
+                                               RSA_PIN_REFUSED)),
+                              re.escape(TYPE_GONE).replace(r"\{0\}", r"(?P<alg>[\w@.\-]+)")]))
+
+
 def shown_reason(text: str) -> str:
-    """A destination's error (its status, a Test connection's detail) as the page shows it:
+    """A destination's error (its status, a Test connection's detail) as the pages show it:
     the reasons that have a text in the page's language put in it, the rest as it is. The
     status, the REST API, the logs and the notifications keep protocols.reason()'s English."""
-    if NO_HOST_KEY_TYPE in text:
-        text = text.replace(NO_HOST_KEY_TYPE, _(
-            "no host key type in common with the server: an old server that signs only with "
-            "ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key"))
-    return text
+    def one(m: re.Match[str]) -> str:
+        said = m.group(0)
+        if said == NO_HOST_KEY_TYPE:
+            return _("no host key type in common with the server: an old server that signs "
+                     "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
+        if said == NO_COMMON_HOST_KEY:
+            return _("no host key type in common with the server")
+        if said == RSA_PIN_REFUSED:
+            return _("the confirmed RSA host key can no longer be used (its SHA-1 signatures "
+                     "are refused), and the server also shows another host key: compare its "
+                     "fingerprint with the server's own before confirming it")
+        return _("the server no longer shows a host key of the confirmed type ({0})").format(
+            m.group("alg"))
+    return _SHOWN.sub(one, text)
 
 
 def formats_view() -> dict[str, list[dict[str, str]]]:
@@ -452,7 +469,7 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
             protocols=protocols_view(), formats=formats_view(), schedules=ARCHIVE_SCHEDULES,
             fields=template.FIELDS, default_template=template.DEFAULT, form=form,
             lines=lines_known(), default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
-            describe=describe, shown=shown_reason, now=time.time(),
+            describe=describe, archive_reason=shown_reason, now=time.time(),
             passphrase_min=crypto.PASSPHRASE_MIN,
             page_url=PAGE)
 

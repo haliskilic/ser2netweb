@@ -1521,6 +1521,14 @@ class ArchiveManager(_Changes):
 
     def _failed(self, dest: Any, e: UploadError, host_key: Optional[HostKeyUnknown] = None) -> None:
         st = self._st(dest.id)
+        now = self.destination(dest.id)
+        if host_key is not None and now is not None and now.host_key != dest.host_key:
+            # a host key confirmed while this round connected with the one before: not
+            # undone by its answer; the next check tries the confirmed one (#294)
+            st.update(uploading=False, state="idle", host_key=None, retry=True, next_try=None,
+                      retry_at=None)
+            self.wake()
+            return
         failures = int(st.get("failures") or 0) + 1
         wait = HOST_KEY_RETRY_S if host_key is not None else backoff(failures)
         st.update(uploading=False, state="host-key" if host_key is not None else "failing",
