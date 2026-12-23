@@ -224,6 +224,35 @@ all lines first (`all.log` says so). Settings → *Traffic history* shows what t
 against the disk and warns when their sizes don't fit: lower the default or a line's size, or
 turn a line's history off ([Traffic history](traffic-history.md#sizes-and-settings)).
 
+### An SFTP archive destination says "no host key type in common with the server"
+
+ser2netweb's SFTP archive destinations no longer accept SHA-1 RSA signatures (`ssh-rsa`),
+which SSH has phased out: asyncssh 2.25 and later, in the executables, the Docker image and
+the `.deb` / `.rpm` from 3.12.0 on, and in a `pip install` that gets it. A server with only an
+RSA host key that it signs only that way (OpenSSH before 7.2 or Dropbear before 2020.79 with no
+Ed25519 or ECDSA host key, for example on an old NAS or router) has no host key type in common
+with them, and *Test connection* and the uploads say so. Either:
+
+- update the server: OpenSSH 7.2 and later sign the same RSA key with SHA-2 (`rsa-sha2-256`),
+  and the confirmed key goes on working; or
+- give it an Ed25519 or ECDSA host key, where its SSH server has them (OpenSSH:
+  `ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key`, a `HostKey` line for it in
+  `sshd_config`, then restart sshd). A destination that confirmed the RSA key says the server
+  offers it only with SHA-1 signatures and shows the new key with its fingerprint: confirm it
+  only if it is the key the server was given — compare the fingerprint with the server's own —
+  in the destination's form (*Edit*, then *Test connection*; the password or key typed again).
+
+An RSA private key is refused by such a server the same way (*the server refused the user
+name, password or key*): sign in with an Ed25519 or ECDSA key, or a password
+([Archive destinations](archives.md)).
+
+A destination that confirmed an Ed25519 or ECDSA key says *the server no longer shows a host
+key of the confirmed type (…)* when the server shows no key of that type any more: nothing is
+sent. Check on the server that its keys were changed on purpose (`ssh-keygen -lf` on its
+`/etc/ssh/ssh_host_*_key.pub`); the way out today is to delete the destination and add it
+again, then confirm the server's new key there. The destination added again sends the history
+still kept once more, as new files beside the old ones.
+
 ### Where are the logs?
 
 In the data folder (the default of each installation: `--data-dir` in

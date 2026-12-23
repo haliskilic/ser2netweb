@@ -6,8 +6,8 @@ directly (no manager), against servers in this process that answer what a real o
 
 Checked:
   * reason(): every kind of failure as one classified line, never the server's own text
-    (TLS, timeouts, refused, closed, unknown host, FTP codes, HTTP, SSH / SFTP codes, SMB
-    NT status, a local error with its file);
+    (TLS, timeouts, refused, closed, unknown host, FTP codes, HTTP, SSH / SFTP codes, no SSH
+    host key type in common, SMB NT status, a local error with its file);
   * a package whose module name is no module's is unavailable; the copy loop's reader
     (readinto, tell, stopped);
   * folder: a temporary file behind a link that leads out is never removed; one that is
@@ -28,7 +28,12 @@ Checked:
   * SFTP: a host key that can't be fetched (refused), a pinned key or a private key that
     can't be read, a folder it may not make, a stat refused, an upload refused or
     stopped, a name taken before / at the rename, a rename refused, discard; size() and
-    put() connect by themselves;
+    put() connect by themselves; (#294, asyncssh 2.25 on) a server whose RSA host key
+    signs only with ssh-rsa (SHA-1): no host key type in common, said as such when the
+    key is fetched and when it connects; given an Ed25519 key too, the destination pinned
+    to the RSA key is shown the new one to confirm (as a changed key, with why), one
+    pinned to an Ed25519 / ECDSA key is told which type the server no longer shows; the
+    same RSA key with rsa-sha2 signatures is fine;
   * open_destination of no known kind; fingerprint of no key.
 
 Run: python3 tests/history/test_history_archive_protocols_edges.py
@@ -116,6 +121,19 @@ def test_reasons():
         (mod_error("asyncssh.misc", "ConnectionLost", code=11),
          "the SSH connection failed (ConnectionLost 11)"),
         (mod_error("asyncssh.misc", "ProtocolError"), "the SSH connection failed (ProtocolError)"),
+        # (#294) asyncssh's own words when no host key type is in common: the server's RSA
+        # key signed only with ssh-rsa (SHA-1); another type (ssh-dss), or none; a key
+        # exchange that fails otherwise
+        *((mod_error("asyncssh.misc", "KeyExchangeFailed", code=3,
+                     args=("No matching host key algorithm found, sent ssh-ed25519,"
+                           f"rsa-sha2-256 and received {got}",)), want)
+          for got, want in (("ssh-rsa", P.NO_HOST_KEY_TYPE),
+                            ("ssh-dss,ssh-rsa", P.NO_HOST_KEY_TYPE),
+                            ("ssh-dss", P.NO_COMMON_HOST_KEY),
+                            ("rsa-sha2-512,ssh-rsa", P.NO_COMMON_HOST_KEY),
+                            ("<None>", P.NO_COMMON_HOST_KEY))),
+        (mod_error("asyncssh.misc", "KeyExchangeFailed", code=3),
+         "the SSH connection failed (KeyExchangeFailed 3)"),
         (mod_error("smbprotocol.exceptions", "SMBOSError", OSError, strerror="Access denied",
                    ntstatus=0xC0000022), "SMB: Access denied (0xC0000022)"),
         (mod_error("smbclient._os", "SMBOSError", OSError, strerror=None, ntstatus="x"),
@@ -131,6 +149,137 @@ def test_reasons():
         assert got == want or (want in got and "own words" not in got), (e, got, want)
         assert "own words" not in got, (e, got)
     print("reason(): every kind of failure classified, never the server's own words  OK")
+
+
+def test_sftp_sha1_rsa_server():
+    """(#294) asyncssh 2.25 no longer takes SHA-1 RSA signatures (ssh-rsa) by default: a
+    server with only an RSA host key that it signs only that way (OpenSSH before 7.2,
+    Dropbear before 2020.79) has no host key type in common with the destination, and says
+    so (not "the SSH connection failed (KeyExchangeFailed 3)"), at Test connection's first
+    look at the key and with the key pinned. With a key confirmed:
+      * an RSA one, its server signing it only with ssh-rsa but showing an Ed25519 key too
+        (an old server given one): that key is offered to confirm, as a changed one, with
+        why (else only deleting and adding the destination again would let it confirm
+        another key); what the server offers is not authenticated, so a man in the middle
+        of a modern server can say the same: the text says it as the server's offer, names
+        the key's fingerprint and warns (confirm only a key that server was given); the
+        server showing no RSA key at all: its other key offered, as any changed key; the
+        look at the other key failing, or giving the confirmed key back: no host key type
+        in common, as said before the look;
+      * an Ed25519 or ECDSA one, the server showing another type only: which type it no
+        longer shows, nothing offered;
+      * the same RSA key signed with rsa-sha2 (OpenSSH 7.2 on): it connects."""
+    if not need("asyncssh", what="SFTP destinations"):
+        return
+    import asyncssh
+    if tuple(int(p) for p in asyncssh.__version__.split(".")[:2]) < (2, 25):
+        print(f"SKIP an ssh-rsa-only SFTP server: asyncssh {asyncssh.__version__} still "
+              "signs with SHA-1 RSA by default (2.25 on doesn't)")
+        return
+
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return True
+
+        def password_auth_supported(self):
+            return True
+
+        def validate_password(self, username, password):
+            return password == "sftp-pass"
+
+    rsa = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
+    rsa2 = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
+    ed = asyncssh.generate_private_key("ssh-ed25519")
+    ec = asyncssh.generate_private_key("ecdsa-sha2-nistp256")
+
+    async def main():
+        servers = {}
+
+        async def serve(name, keys, algs=None):
+            kw = {"server_host_key_algs": algs} if algs else {}
+            servers[name] = await asyncssh.create_server(
+                Server, "127.0.0.1", 0, server_host_keys=keys, sftp_factory=True, **kw)
+            return servers[name].sockets[0].getsockname()[1]
+
+        sha1 = await serve("sha1", [rsa], ["ssh-rsa"])
+        modern = await serve("modern", [rsa])
+        sha1_ed = await serve("sha1+ed", [rsa, ed], ["ssh-rsa", "ssh-ed25519"])
+        ed_only = await serve("ed", [ed])
+        # (in front of a modern server with the RSA key confirmed: another RSA key, offered
+        # with ssh-rsa only, and an Ed25519 one)
+        mitm = await serve("mitm", [rsa2, ed], ["ssh-rsa", "ssh-ed25519"])
+
+        async def outcome(port, pin):
+            d = P.SftpDestination(_dest(protocol="sftp", host="127.0.0.1", port=port,
+                                        username="u", host_key=pin,
+                                        credentials={"password": "sftp-pass"}), timeout=10)
+            try:
+                await d.connect()
+                return "connected"
+            except P.HostKeyUnknown as e:   # (HostKeyChanged too)
+                return e
+            except P.UploadError as e:
+                assert type(e.__cause__).__name__ == "KeyExchangeFailed", repr(e.__cause__)
+                return str(e)
+            finally:
+                with contextlib.suppress(Exception):
+                    await d.close()
+
+        def offered(got, key, text):
+            assert isinstance(got, P.HostKeyChanged), got
+            assert (got.key, got.fingerprint) == (P.key_line(key), key.get_fingerprint("sha256"))
+            assert str(got) == text, str(got)
+
+        try:
+            # no key confirmed yet (Test connection's first look), and the RSA key confirmed
+            for pin in ("", P.key_line(rsa)):
+                assert await outcome(sha1, pin) == P.NO_HOST_KEY_TYPE, pin
+            # an RSA key confirmed, the server given an Ed25519 key too: offered, with why
+            fp = ed.get_fingerprint("sha256")
+            offered(await outcome(sha1_ed, P.key_line(rsa)), ed, P.RSA_PIN_REFUSED.format(fp))
+            # ... the same from a man in the middle: said as the server's offer, with the
+            # key's fingerprint and the warning
+            got = await outcome(mitm, P.key_line(rsa))
+            offered(got, ed, P.RSA_PIN_REFUSED.format(fp))
+            assert str(got).startswith("the server offers the confirmed RSA key only with "
+                                       "SHA-1") and f"({fp})" in str(got), str(got)
+            assert "confirm it only if that server was given this key" in str(got), str(got)
+            # ... the server showing no RSA key any more: its key offered, as any changed one
+            offered(await outcome(ed_only, P.key_line(rsa)), ed,
+                    f"the server showed another host key ({fp}) than the one confirmed: if it "
+                    "was changed on purpose, confirm the new one")
+            # an ECDSA or Ed25519 key confirmed, the server showing another type only: said
+            assert await outcome(ed_only, P.key_line(ec)) == \
+                P.TYPE_GONE.format("ecdsa-sha2-nistp256")
+            assert await outcome(sha1, P.key_line(ed)) == P.TYPE_GONE.format("ssh-ed25519")
+            # the second look at the server's key fails, or gives the confirmed key back:
+            # what the connection said
+            real_get = asyncssh.get_server_host_key
+
+            async def no_answer(*_a, **_k):
+                raise asyncio.TimeoutError()
+
+            async def same_key(*_a, **_k):
+                return rsa
+
+            for fake in (no_answer, same_key):
+                asyncssh.get_server_host_key = fake
+                try:
+                    assert await outcome(sha1_ed, P.key_line(rsa)) == P.NO_HOST_KEY_TYPE, fake
+                finally:
+                    asyncssh.get_server_host_key = real_get
+            # the same RSA key signed with rsa-sha2: fine
+            assert await outcome(modern, P.key_line(rsa)) == "connected"
+        finally:
+            for srv_ in servers.values():
+                srv_.close()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(srv_.wait_closed(), 10)
+    asyncio.run(main())
+    print(f"SFTP (asyncssh {asyncssh.__version__}): a server whose RSA host key signs only with "
+          "ssh-rsa: no host key type in common, said; a confirmed RSA key: the server's "
+          "Ed25519 key offered, with why; an Ed25519 / ECDSA key: the type no longer shown, "
+          "nothing offered; rsa-sha2: connects  OK")
 
 
 def test_small_parts():
@@ -871,6 +1020,7 @@ def main():
     test_webdav_edges()
     test_s3_edges()
     test_sftp_edges()
+    test_sftp_sha1_rsa_server()
     print("\nPASS: the edges of the archive destinations' protocols")
 
 

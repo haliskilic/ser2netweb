@@ -277,6 +277,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       log_days=state.config.log_max_age_days, log_days_max=LOG_DAYS_MAX,
                       backups_min=BACKUPS_MIN_KEPT, disk=disk, size_text=storage.size_text,
                       history_view=history_view, archive_view=archive_view,
+                      archive_reason=archive_routes.shown_reason,
                       pools_text=pools_text(state.config.pools), pool_rows=ops.pool_rows(state),
                       ldap=state.config.ldap, ldap_problem=ldap_problem,
                       ldap_tls_problem=state.ldap_tls_problem,
