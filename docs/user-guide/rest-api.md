@@ -127,7 +127,7 @@ changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/bu
 `.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
 `{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second, or
 `?wait=` 0 to 30 seconds; the answer's `batch` names the send and `done` says whether every
-frame has its result), `GET .../send/{batch}` (what became of each frame: `state` `running` or
+frame has its result; API 1.13.0, feature `can-send-batch`), `GET .../send/{batch}` (what became of each frame: `state` `running` or
 `done`, `summary`, `results` in the order sent, `?results=false` for the summary only,
 `?wait=` up to 30 seconds for the send to end first), `DELETE .../send/{batch}` (drops its
 frames still queued: `failed`, error `cancelled`; those already in the adapter can't be taken

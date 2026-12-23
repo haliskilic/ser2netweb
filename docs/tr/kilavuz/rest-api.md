@@ -131,7 +131,7 @@ hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATC
 `.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon), `POST .../send` (bir çerçeve ya da
 bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı geldiğinde, en çok
 bir saniye ya da `?wait=` ile 0–30 saniye içinde; yanıttaki `batch` gönderimin adıdır, `done`
-her çerçevenin sonucunun belli olup olmadığını söyler), `GET .../send/{batch}` (her çerçeveye
+her çerçevenin sonucunun belli olup olmadığını söyler; API 1.13.0, `can-send-batch` özelliği), `GET .../send/{batch}` (her çerçeveye
 ne olduğu: `state` `running` ya da `done`, `summary`, gönderim sırasıyla `results`; yalnızca
 özet için `?results=false`, önce gönderimin bitmesini 30 saniyeye kadar beklemek için
 `?wait=`), `DELETE .../send/{batch}` (henüz kuyrukta bekleyen çerçevelerini bırakır: `failed`,

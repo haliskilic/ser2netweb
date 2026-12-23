@@ -47,11 +47,12 @@ yazan sürümle listeler; indirilebilir ya da geri yüklenebilir
 ([Yapılandırma & durum dosyaları](configuration.md)). Web arayüzünden ya da `--update` ile
 kurulan bir güncelleme de, kurucu devralmadan önce `config.json`'u `backups/` içine koyar.
 
-Bir sürümün satırı, o sürüm atlansa da geçerlidir (3.5'ten 3.11'e: 3.6.0'dan itibaren her
+Bir sürümün satırı, o sürüm atlansa da geçerlidir (3.5'ten 3.12'ye: 3.6.0'dan itibaren her
 satır):
 
 | Sürüm | İlk başlatması neyi değiştirir |
 |---|---|
+| 3.12.0 | verilerde hiçbir şey; her CAN hattı *Tek gönderen için grup gönderimi* 8 ms ile gönderir (`tx.burst_ms`, `config.json` dosyasının bir sonraki kaydında yazılır): `0` önceki zamanlamayı korur ([CAN hattı](../CAN.md)) |
 | 3.11.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.10.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.9.0 | başlatmada hiçbir şey; bir yönetici [değişiklik geçmişinde](change-history.md) bir sürümü koruduğunda `backups/kept.json` oluşur |
@@ -77,7 +78,7 @@ bir istemciye, yazılımın sürümünü ayrıştırmasına gerek kalmadan neyi 
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
-# {"version": "3.11.0", "api": "1.12.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
+# {"version": "3.12.0", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
 ```
 
 | Sürüm | REST API | Eklediği özellikler |
@@ -91,6 +92,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
 | 3.6.x, 3.7.x | 1.10.0 | `traffic-history`, `history-replay`, `history-archive`, `history-fleet`, `change-history`, `content-alerts`, `console-sequences`, `bootloader-env` (önizleme) |
 | 3.8.0 | 1.11.0 | `bootloader-board` (önizleme) |
 | 3.9.0 – 3.11.0 | 1.12.0 | `change-history-bootloader`, `import-bootloader`, `config-keep` |
+| 3.12.0 | 1.13.0 | `can-send-batch` |
 
 ### Ölçüldü: 3.10.0'a karşı bir 3.6.1 istemcisi
 
@@ -166,6 +168,7 @@ eklediği ayarlar):
 
 | Geri dönüş | Kaybolan |
 |---|---|
+| 3.12 → 3.11 | CAN hatlarının *Tek gönderen için grup gönderimi* ayarı (`tx.burst_ms`): 3.11 yalnız pencereyle gönderir, daha yeni dosya geri yüklenmezse bir sonraki 3.12 başlangıcı yeniden 8 ms yapar; REST gönderimlerinin yalnız bellekte tutulan grupları |
 | 3.11 → 3.10 | hiçbir şey |
 | 3.10 → 3.9 | hiçbir şey (küme panelinin katlanmış durumu tarayıcıda tutulur) |
 | 3.9 → 3.8 ya da 3.7.2 | korunan sürümlerin işaretleri: `backups/kept.json` yok sayılır, böylece korunan bir yedek de diğerleri gibi budanır (gerekenleri önce `backups/` dışına kopyalayın); bir 3.9 dışa aktarımı önyükleyicileri olmadan içe aktarılır |

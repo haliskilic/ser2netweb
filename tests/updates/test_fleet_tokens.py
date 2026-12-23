@@ -188,7 +188,7 @@ def test_scopes_reach_their_routes_only():
         assert st == 200 and info["caller"] == {"role": "viewer", "scope": "fleet-monitor",
                                                "scopes": ["fleet-monitor"]}, info
         assert info["name"] == "line-3" and info["id"] == "f1ee7000000000a1" and \
-            "fleet" in info["features"] and info["api"] == "1.12.0", info
+            "fleet" in info["features"] and info["api"] == "1.13.0", info
         st, info = api(a, "GET", "/api/v1/info", TOKENS["admin"])
         assert info["caller"] == {"role": "admin", "scope": "", "scopes": []}, info
         # what the update scope may do: as an admin's token; the others may not
