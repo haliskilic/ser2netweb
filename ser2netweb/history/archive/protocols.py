@@ -24,7 +24,9 @@ NameTaken. Nothing is ever deleted or written over.
            (keys, the SSH crypto and the reading of the file never hold up the main loop).
            The server's host key is pinned: with none pinned yet connect() raises
            HostKeyUnknown with the key and its fingerprint, for an admin to confirm;
-           another key raises HostKeyChanged. Password or private key (OpenSSH, also with a
+           another key raises HostKeyChanged, and so does one shown when the pinned key's
+           type is no longer taken (an RSA key signed only with ssh-rsa, SHA-1: asyncssh
+           2.25 on). Password or private key (OpenSSH, also with a
            passphrase through bcrypt, or PEM). No agent, no ~/.ssh/config, no GSSAPI
   ftps     FTP with explicit TLS (AUTH TLS, the data channel protected too, its TLS
            session reused as servers such as vsftpd require), the certificate verified
@@ -240,6 +242,12 @@ def tls_context(ca_file: str = "") -> ssl.SSLContext:
 _SFTP_CODES = {2: "no such file or folder", 3: "permission denied", 4: "the server failed",
                11: "the file is there already", 14: "no space left on the server",
                15: "the server's quota is exceeded"}
+# (#294) asyncssh 2.25 no longer takes SHA-1 RSA signatures (ssh-rsa) by default: a server
+# whose host key signs only that way (OpenSSH before 7.2, Dropbear before 2020.79, old NAS
+# and router firmware) has no host key type in common with it. The archive's page shows this
+# reason in its language (web/routes/archive.py: shown_reason)
+NO_HOST_KEY_TYPE = ("no host key type in common with the server: an old server that signs "
+                    "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
 
 
 def reason(e: BaseException) -> str:
@@ -275,6 +283,8 @@ def reason(e: BaseException) -> str:
             return "SFTP: " + _SFTP_CODES.get(ssh_code, f"error {ssh_code}")
         if name in ("KeyImportError", "KeyEncryptionError"):
             return f"the private key can't be read ({name})"
+        if name == "KeyExchangeFailed" and "no matching host key" in str(e).lower():
+            return NO_HOST_KEY_TYPE
         return f"the SSH connection failed ({name}" + (f" {ssh_code}" if ssh_code else "") + ")"
     if isinstance(e, OSError):
         if mod.startswith("smbprotocol") or mod.startswith("smbclient"):
@@ -1084,6 +1094,11 @@ class _SshLoop:
         self.thread.join(10)
 
 
+def _changed(fp: str) -> str:
+    return (f"the server showed another host key ({fp}) than the one confirmed: if it was "
+            "changed on purpose, confirm the new one")
+
+
 class SftpDestination(Destination):
     """SFTP; every asyncssh call in an _SshLoop (see the module docstring)."""
 
@@ -1161,11 +1176,17 @@ class SftpDestination(Destination):
         except asyncssh.HostKeyNotVerifiable:
             await self._close()
             line, fp = await self._fetch_key()
-            raise HostKeyChanged(line, fp, f"the server showed another host key ({fp}) than "
-                                 "the one confirmed: if it was changed on purpose, confirm "
-                                 "the new one") from None
+            raise HostKeyChanged(line, fp, _changed(fp)) from None
         except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
             await self._close()
+            if reason(e) == NO_HOST_KEY_TYPE:
+                # (#294) the server no longer offers the confirmed key's type in a way taken
+                # (an RSA key it signs only with ssh-rsa, SHA-1): another host key it shows
+                # now (an old server given an Ed25519 key) is one to confirm, as a changed
+                # key; none (the look at its key fails the same way): this reason
+                line, fp = await self._fetch_key()
+                if line != key_line(pinned):
+                    raise HostKeyChanged(line, fp, _changed(fp)) from None
             raise UploadError(reason(e)) from e
 
     async def close(self) -> None:

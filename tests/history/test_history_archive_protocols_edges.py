@@ -6,8 +6,8 @@ directly (no manager), against servers in this process that answer what a real o
 
 Checked:
   * reason(): every kind of failure as one classified line, never the server's own text
-    (TLS, timeouts, refused, closed, unknown host, FTP codes, HTTP, SSH / SFTP codes, SMB
-    NT status, a local error with its file);
+    (TLS, timeouts, refused, closed, unknown host, FTP codes, HTTP, SSH / SFTP codes, no SSH
+    host key type in common, SMB NT status, a local error with its file);
   * a package whose module name is no module's is unavailable; the copy loop's reader
     (readinto, tell, stopped);
   * folder: a temporary file behind a link that leads out is never removed; one that is
@@ -28,7 +28,11 @@ Checked:
   * SFTP: a host key that can't be fetched (refused), a pinned key or a private key that
     can't be read, a folder it may not make, a stat refused, an upload refused or
     stopped, a name taken before / at the rename, a rename refused, discard; size() and
-    put() connect by themselves;
+    put() connect by themselves; (#294, asyncssh 2.25 on) a server whose RSA host key
+    signs only with ssh-rsa (SHA-1): no host key type in common, said as such when the
+    key is fetched and when it connects; given an Ed25519 key too, the destination pinned
+    to the RSA key is shown the new one to confirm (as a changed key); the same RSA key
+    with rsa-sha2 signatures is fine;
   * open_destination of no known kind; fingerprint of no key.
 
 Run: python3 tests/history/test_history_archive_protocols_edges.py
@@ -116,6 +120,13 @@ def test_reasons():
         (mod_error("asyncssh.misc", "ConnectionLost", code=11),
          "the SSH connection failed (ConnectionLost 11)"),
         (mod_error("asyncssh.misc", "ProtocolError"), "the SSH connection failed (ProtocolError)"),
+        # (#294) asyncssh's own words when no host key type is in common (a server whose
+        # host key signs only with ssh-rsa, SHA-1); a key exchange that fails otherwise
+        (mod_error("asyncssh.misc", "KeyExchangeFailed", code=3,
+                   args=("No matching host key algorithm found, sent rsa-sha2-256,"
+                         "rsa-sha2-512 and received ssh-rsa",)), P.NO_HOST_KEY_TYPE),
+        (mod_error("asyncssh.misc", "KeyExchangeFailed", code=3),
+         "the SSH connection failed (KeyExchangeFailed 3)"),
         (mod_error("smbprotocol.exceptions", "SMBOSError", OSError, strerror="Access denied",
                    ntstatus=0xC0000022), "SMB: Access denied (0xC0000022)"),
         (mod_error("smbclient._os", "SMBOSError", OSError, strerror=None, ntstatus="x"),
@@ -131,6 +142,94 @@ def test_reasons():
         assert got == want or (want in got and "own words" not in got), (e, got, want)
         assert "own words" not in got, (e, got)
     print("reason(): every kind of failure classified, never the server's own words  OK")
+
+
+def test_sftp_sha1_rsa_server():
+    """(#294) asyncssh 2.25 no longer takes SHA-1 RSA signatures (ssh-rsa) by default: a
+    server whose RSA host key signs only that way (OpenSSH before 7.2, Dropbear before
+    2020.79) has no host key type in common with the destination, and says so (not "the SSH
+    connection failed (KeyExchangeFailed 3)"), at Test connection's first look at the key and
+    with the key pinned. Such a server given an Ed25519 host key too: the destination pinned to
+    the RSA key is shown the new key to confirm, as a changed one (else only deleting and
+    adding the destination again would let it confirm another key). The same RSA key signing
+    with rsa-sha2 (OpenSSH 7.2 on) is fine."""
+    if not need("asyncssh", what="SFTP destinations"):
+        return
+    import asyncssh
+    if tuple(int(p) for p in asyncssh.__version__.split(".")[:2]) < (2, 25):
+        print(f"SKIP an ssh-rsa-only SFTP server: asyncssh {asyncssh.__version__} still "
+              "signs with SHA-1 RSA by default (2.25 on doesn't)")
+        return
+
+    class Server(asyncssh.SSHServer):
+        def begin_auth(self, username):
+            return True
+
+        def password_auth_supported(self):
+            return True
+
+        def validate_password(self, username, password):
+            return password == "sftp-pass"
+
+    rsa = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
+    ed = asyncssh.generate_private_key("ssh-ed25519")
+
+    async def main():
+        old = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[rsa],
+                                           server_host_key_algs=["ssh-rsa"], sftp_factory=True)
+        new = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[rsa],
+                                           sftp_factory=True)
+        both = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[rsa, ed],
+                                            server_host_key_algs=["ssh-rsa", "ssh-ed25519"],
+                                            sftp_factory=True)
+        ports = [s.sockets[0].getsockname()[1] for s in (old, new, both)]
+
+        def dest(port, **kw):
+            return _dest(**{"protocol": "sftp", "host": "127.0.0.1", "port": port,
+                            "username": "u", "credentials": {"password": "sftp-pass"}, **kw})
+
+        d = None
+        try:
+            for host_key in ("", P.key_line(rsa)):   # (Test connection's first look; pinned)
+                d = P.SftpDestination(dest(ports[0], host_key=host_key), timeout=10)
+                try:
+                    await d.connect()
+                except P.HostKeyUnknown as e:
+                    raise AssertionError(f"the key was fetched: {e}") from None
+                except P.UploadError as e:
+                    assert str(e) == P.NO_HOST_KEY_TYPE, str(e)
+                    assert type(e.__cause__).__name__ == "KeyExchangeFailed", repr(e.__cause__)
+                else:
+                    raise AssertionError("connected to an ssh-rsa-only server")
+                await d.close()
+            # given an Ed25519 key too: the new key to confirm, as a changed one
+            d = P.SftpDestination(dest(ports[2], host_key=P.key_line(rsa)), timeout=10)
+            try:
+                await d.connect()
+            except P.HostKeyChanged as e:
+                assert (e.key, e.fingerprint) == (P.key_line(ed), ed.get_fingerprint("sha256"))
+                assert "another host key" in str(e), str(e)
+            else:
+                raise AssertionError("connected with the RSA key signed with ssh-rsa")
+            await d.close()
+            d = P.SftpDestination(dest(ports[1]), timeout=10)
+            line, _fp = await d.fetch_key()
+            assert line == P.key_line(rsa), line
+            await d.close()
+            d = P.SftpDestination(dest(ports[1], host_key=line), timeout=10)
+            await d.connect()
+        finally:
+            if d is not None:
+                with contextlib.suppress(Exception):
+                    await d.close()
+            for s in (old, new, both):
+                s.close()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(s.wait_closed(), 10)
+    asyncio.run(main())
+    print(f"SFTP (asyncssh {asyncssh.__version__}): a server whose RSA host key signs only with "
+          "ssh-rsa: no host key type in common, said; given an Ed25519 key: that one to "
+          "confirm; rsa-sha2: connects  OK")
 
 
 def test_small_parts():
@@ -871,6 +970,7 @@ def main():
     test_webdav_edges()
     test_s3_edges()
     test_sftp_edges()
+    test_sftp_sha1_rsa_server()
     print("\nPASS: the edges of the archive destinations' protocols")
 
 

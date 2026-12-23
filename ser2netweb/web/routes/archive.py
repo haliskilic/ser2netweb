@@ -29,7 +29,8 @@ from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
 from ...history import export as hx
 from ...history.archive import crypto, template
 from ...history.archive.manager import destination_from, view
-from ...history.archive.protocols import PROTOCOLS, default_port, describe, unavailable
+from ...history.archive.protocols import (NO_HOST_KEY_TYPE, PROTOCOLS, default_port, describe,
+                                          unavailable)
 from ...i18n import _, ngettext
 from .. import auth, proxy
 from .common import Ctx, csrf_failed, current_user, read_form
@@ -60,6 +61,17 @@ def protocols_view() -> list[dict[str, Any]]:
                     "hint": problem.hint if problem is not None else "",
                     "dist": p.dist})
     return out
+
+
+def shown_reason(text: str) -> str:
+    """A destination's error (its status, a Test connection's detail) as the page shows it:
+    the reasons that have a text in the page's language put in it, the rest as it is. The
+    status, the REST API, the logs and the notifications keep protocols.reason()'s English."""
+    if NO_HOST_KEY_TYPE in text:
+        text = text.replace(NO_HOST_KEY_TYPE, _(
+            "no host key type in common with the server: an old server that signs only with "
+            "ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key"))
+    return text
 
 
 def formats_view() -> dict[str, list[dict[str, str]]]:
@@ -107,6 +119,14 @@ class ArchiveCalls:
                          f"{dest.name or '(not saved)'} ({dest.protocol}, {describe(dest)})"
                          + ("" if saved else " not saved") + ": "
                          + ("ok" if result.get("ok") else "failed"), user=who.label)
+
+    @staticmethod
+    def _shown(who: Who, result: dict[str, Any]) -> dict[str, Any]:
+        """A test's result for the page's own call in its language (shown_reason); the
+        REST API's stays English."""
+        if who.rest or not isinstance(result.get("detail"), str):
+            return result
+        return {**result, "detail": shown_reason(result["detail"])}
 
     @property
     def archive(self) -> Any:
@@ -181,7 +201,7 @@ class ArchiveCalls:
             return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
         result = await self.archive.test(dest)
         self._audit_test(who, dest, True, result)
-        return JSONResponse(result)
+        return JSONResponse(self._shown(who, result))
 
     async def test_new(self, request: Request, who: Who) -> Response:
         """Test a destination as an edit has it (not saved): `id` takes the stored one's
@@ -201,7 +221,7 @@ class ArchiveCalls:
             return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
         result = await self.archive.test(dest)
         self._audit_test(who, dest, False, result)
-        return JSONResponse(result)
+        return JSONResponse(self._shown(who, result))
 
     async def upload(self, request: Request, who: Who) -> Response:
         dest = self._dest(request)
@@ -432,7 +452,8 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
             protocols=protocols_view(), formats=formats_view(), schedules=ARCHIVE_SCHEDULES,
             fields=template.FIELDS, default_template=template.DEFAULT, form=form,
             lines=lines_known(), default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
-            describe=describe, now=time.time(), passphrase_min=crypto.PASSPHRASE_MIN,
+            describe=describe, shown=shown_reason, now=time.time(),
+            passphrase_min=crypto.PASSPHRASE_MIN,
             page_url=PAGE)
 
     async def page(request: Request) -> Response:

@@ -228,6 +228,29 @@ parçalarını siler (`all.log` bunu yazar). Ayarlar → *Trafik geçmişi* geç
 kapladığını gösterir ve boyutlar sığmıyorsa uyarır: varsayılanı ya da bir hattın boyutunu
 küçültün veya bir hattın geçmişini kapatın ([Trafik geçmişi](traffic-history.md#boyutlar-ve-ayarlar)).
 
+### Bir SFTP arşiv hedefi "sunucuyla ortak bir ana makine anahtarı türü yok" diyor
+
+ser2netweb'in SFTP'si, SSH'in kullanımdan kaldırdığı SHA-1 RSA imzalarını (`ssh-rsa`) artık
+kabul etmez: asyncssh 2.25 ve sonrası böyledir; 3.12.0'dan itibaren çalıştırılabilir
+dosyalarda, Docker imajında ve `.deb` / `.rpm` paketlerinde, ayrıca onu kuran bir
+`pip install` kurulumunda bu sürüm vardır. Ana makine anahtarını yalnızca bu yolla imzalayan
+bir sunucu — 7.2'den eski OpenSSH (CentOS / RHEL 6, Ubuntu 14.04, Debian 8), 2020.79'dan eski
+Dropbear, eski NAS ve yönlendirici yazılımları — ile ortak bir ana makine anahtarı türü
+yoktur; *Bağlantıyı sına* ve yüklemeler bunu söyler. İki yoldan biri:
+
+- sunucuyu güncelleyin: OpenSSH 7.2 ve sonrası aynı RSA anahtarını SHA-2 ile
+  (`rsa-sha2-256`) imzalar ve onaylanmış anahtar çalışmaya devam eder; ya da
+- SSH sunucusu destekliyorsa ona bir Ed25519 ya da ECDSA ana makine anahtarı verin (OpenSSH:
+  `ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key`, `sshd_config` içinde onun için bir
+  `HostKey` satırı, ardından sshd'yi yeniden başlatın). Hedef yeni anahtarı değişmiş bir
+  anahtar olarak gösterir: parmak izini sunucunun kendisindekiyle karşılaştırın ve hedefin
+  formunda onaylayın (*Düzenle*, sonra *Bağlantıyı sına*; parola ya da anahtar yeniden
+  yazılarak).
+
+Böyle bir sunucu bir RSA özel anahtarını da aynı yolla reddeder (*the server refused the user
+name, password or key*): bir Ed25519 ya da ECDSA anahtarıyla ya da parolayla oturum açın
+([Arşiv hedefleri](archives.md)).
+
 ### Günlükler nerede?
 
 Veri klasöründe (her kurulumun varsayılanı:
