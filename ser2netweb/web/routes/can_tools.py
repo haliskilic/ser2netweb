@@ -691,8 +691,9 @@ class CanToolCalls(CanCalls):
         """POST .../signals/send {"message", "values": {signal: value}, "base": "start" |
         "last", "e2e": true}: one frame of a message from signal values (the others at
         their start values, or as the bus last carried them), its counter and checksum
-        filled in; the result once its echo came (up to a second)."""
-        from ...can.hub import CollectSink
+        filled in; the result once its echo came (up to a second, waited for on the event
+        loop: a bus that stops ends the wait; queued when there is none by then)."""
+        from ...can.hub import TxResultSink
         from ...can.signals import SignalsError
         bus = self._bus(request)
         if bus is None:
@@ -716,21 +717,20 @@ class CanToolCalls(CanCalls):
             req = sig.encode(message, values, base=base, e2e=e2e, ref=1)
         except SignalsError as e:
             return _refusal(c, e.code, e.detail)
-        sink = CollectSink()
+        sink = TxResultSink(asyncio.get_running_loop(), 1)   # (req's ref is 1)
         session = self._session(hub, c, sink)
         try:
             code = hub.submit(session, [req])[0]
-            if code == "queued":
-                await asyncio.to_thread(sink.wait, lambda k: bool(k.of_kind("tx")),
-                                        SEND_WAIT_S)
+            if code == "queued" and not sink.complete:
+                await asyncio.wait({sink.done}, timeout=SEND_WAIT_S)
         finally:
             hub.close_session(session)
-        tx = (sink.of_kind("tx") or [{"result": code}])[0]
+        row = sink.rows()[0]
+        result, error, seq, ts = row[:4] if row is not None else (code, "", 0, 0)
         out = {"id": bus.id, "message": message, "can_id": fmt_id(req.can_id),
-               "data": req.data.hex(), "result": tx.get("result") or code,
-               "seq": tx.get("seq") or 0, "ts": str(tx.get("ts") or 0)}
-        if tx.get("error"):
-            out["error"] = tx["error"]
+               "data": req.data.hex(), "result": result or code, "seq": seq, "ts": str(ts)}
+        if error:
+            out["error"] = error
         return JSONResponse(out)
 
     # ------------------------------------------------------------ rest-bus simulation

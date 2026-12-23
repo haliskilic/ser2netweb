@@ -145,6 +145,53 @@ contents:
     packager: deb
     file_info:
       mode: 0644
+  # the folders of all that: the .rpm owns them, so a removal takes them away too (rpm owns
+  # only the folders a package lists; the .deb has its folders anyway)
+  - dst: /usr/share/doc/ser2netweb
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/examples
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/maintainers
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/tr
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/tr/kilavuz
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/tr/maintainers
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/tr/use-cases
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/use-cases
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
+  - dst: /usr/share/doc/ser2netweb/user-guide
+    type: dir
+    packager: rpm
+    file_info:
+      mode: 0755
 scripts:
   postinstall: packaging/linux/postinstall.sh
   preremove: packaging/linux/preremove.sh

@@ -28,6 +28,9 @@ CAN_BUSES_MAX = 32
 NAME_MAX = 64
 RING_MIN, RING_MAX = 1000, 2_000_000
 PERIODIC_MAX = 256
+# (3.12.0) tx.burst_ms: the bus time a lone sender may keep inside the adapter (0: the
+# window alone, as before 3.12.0)
+BURST_MS_MAX, BURST_MS_DEFAULT = 50, 8
 BITRATE_MIN, BITRATE_MAX = 5_000, 1_000_000
 DATA_BITRATE_MAX = 15_000_000
 # the bit timing a CAN controller takes at most (the largest of Linux's drivers: a segment
@@ -89,6 +92,9 @@ class CanTxPolicy:
     rate_limit: int = 0             # frames per second and session, 0 = none
     max_age_ms: int = 2000          # a frame not sent within this long is given up
     window: int = 4                 # frames inside the adapter at a time (1..8)
+    # (3.12.0) while one session alone has frames waiting and no periodic frame runs: up
+    # to this much bus time inside the adapter (at most 32 frames), 0..50, 0 = the window
+    burst_ms: int = BURST_MS_DEFAULT
     stuck_ms: int = 300             # no echo for this long: the bus is reported stuck
     session_queue: int = 1000       # frames a session may have waiting
     max_load_percent: float = 0.0   # generated traffic waits above this bus load, 0 = never
@@ -360,6 +366,7 @@ class CanBusConfig:
         bus.tx = CanTxPolicy(**_read_fields(CanTxPolicy, t, notes, path + "tx.",
                                             skip=("periodic",)))
         bus.tx.periodic = _periodic(t.get("periodic"), notes, path + "tx.periodic")
+        _limit_burst(bus.tx, notes, path + "tx.")
         s = _section(d, "services", path)
         services = {}
         for name, port in SERVICE_PORTS.items():
@@ -439,6 +446,10 @@ class CanBusConfig:
         for note in self.input_notes:
             if note.kind in ("invalid", "switch_text"):
                 raise ConfigError(note.error())
+            if note.kind == "replaced" and note.path == "tx.burst_ms":
+                # (read into its range, as config.json is: an edit is refused instead)
+                raise ConfigError(_("tx.{0} must be between {1} and {2}.").format(
+                    "burst_ms", 0, BURST_MS_MAX))
         name = self.name.strip() if isinstance(self.name, str) else ""
         if not name:
             raise ConfigError(_("A CAN bus needs a name."))
@@ -651,6 +662,19 @@ def lend_problem(lend: CanLend, kind: str) -> None:
     if not lend.require_lease and not lend.allowed_client_ips:
         raise ConfigError(_("Without a lease, name the client addresses that may attach the "
                             "adapter (lend.allowed_client_ips)."))
+
+
+def _limit_burst(tx: CanTxPolicy, notes: list[FieldNote], path: str) -> None:
+    """(3.12.0) tx.burst_ms outside 0..BURST_MS_MAX takes the nearest value it can have,
+    with a note: loading config.json notes it, an edit (validate_input) refuses it."""
+    value = tx.burst_ms
+    if 0 <= value <= BURST_MS_MAX:
+        return
+    used = min(max(value, 0), BURST_MS_MAX)
+    notes.append(FieldNote(
+        path + "burst_ms", "replaced", value, used,
+        why=f"{path}burst_ms {value} is not 0..{BURST_MS_MAX} ms: {used} is used"))
+    tx.burst_ms = used
 
 
 def _periodic(raw: Any, notes: list[FieldNote], path: str) -> list[PeriodicJob]:

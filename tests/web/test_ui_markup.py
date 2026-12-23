@@ -12,7 +12,8 @@ portable test guards the template side of the contract on every platform:
   * a mapping name / device path full of HTML is rendered escaped;
   * the static assets carry ?v=<a hash of the static files> (fresh CSS/JS as soon as
     one changes), and only the dashboard (where the console opens) loads xterm.js;
-  * htmx runs with eval, fragment <script>s and its injected <style> off;
+  * htmx runs with eval, fragment <script>s and its injected <style> off, and settles
+    swapped-in content at once (#292);
   * every password field says what it is (autocomplete), and the fields of a third-party
     secret (MQTT, LDAP, OIDC, SMTP, webhook, cluster key) are not taken for a sign-in
     form: new-password, the password managers' opt-outs, their user name fields off;
@@ -427,8 +428,11 @@ def test_ports_table_and_assets():
 
 def test_htmx_config():
     """htmx runs without the features the UI doesn't use: eval (hx-on, js: values, trigger
-    filters), <script> elements from fragments, the indicator <style> it would inject.
-    The meta is read when htmx starts, so it must come before the htmx script."""
+    filters), <script> elements from fragments, the indicator <style> it would inject; and
+    settles swapped-in content at once: it wires their buttons when it settles, and a click
+    on a row a refresh had just brought did nothing for its default 20 ms (#292; the click
+    itself: tests/web/test_ui_controls.py). The meta is read when htmx starts, so it must
+    come before the htmx script."""
     class Req:
         class state:
             csrf_token = "t"
@@ -441,8 +445,8 @@ def test_htmx_config():
     assert len(meta) == 1 and len(script) == 1 and meta[0] < script[0], (meta, script)
     config = json.loads(nodes[meta[0]].attrs["content"])
     assert config == {"allowEval": False, "allowScriptTags": False,
-                      "includeIndicatorStyles": False}, config
-    print("htmx: no eval, no <script> from fragments, no injected <style>  OK")
+                      "includeIndicatorStyles": False, "defaultSettleDelay": 0}, config
+    print("htmx: no eval, no <script> from fragments, no injected <style>, settles at once  OK")
 
 
 # third-party secrets and the user name / id beside each: never this UI's sign-in

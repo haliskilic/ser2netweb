@@ -191,6 +191,8 @@ class CanBackend(Protocol):
         """Leaves bus-off now."""
         ...
 
+    # (3.12.0) A backend that knows how many frames its adapter's transmit queue holds has
+    # `tx_capacity` (int; None or absent: not known): the scheduler's bursts stay below it.
     # A backend whose adapter can blink its LED (caps "identify") also has
     #     def identify(self, seconds: int) -> None
     # (raises NotPermitted / NotSupported / BackendError); CanHub.identify() looks for it.

@@ -46,10 +46,11 @@ release that wrote each, to download or restore ([Configuration & state files](c
 An update installed from the web UI or with `--update` also keeps `config.json` in `backups/`
 before the installer takes over.
 
-Each release's row applies also when you skip it (3.5 to 3.11: every row from 3.6.0 on):
+Each release's row applies also when you skip it (3.5 to 3.12: every row from 3.6.0 on):
 
 | Release | What its first start changes |
 |---|---|
+| 3.12.0 | nothing in the data; every CAN bus on an adapter that confirms each frame sends with *Burst for a lone sender* at 8 ms (`tx.burst_ms`, written at the next save of `config.json`): `0` keeps the earlier scheduling ([CAN bus](../CAN.md)) |
 | 3.11.0 | nothing in the configuration or the data |
 | 3.10.0 | nothing in the configuration or the data |
 | 3.9.0 | nothing at the start; `backups/kept.json` appears once an admin keeps a version in the [change history](change-history.md) |
@@ -75,7 +76,7 @@ version:
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
-# {"version": "3.11.0", "api": "1.12.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
+# {"version": "3.12.0", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
 ```
 
 | Release | REST API | Features it added |
@@ -89,6 +90,7 @@ curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
 | 3.6.x, 3.7.x | 1.10.0 | `traffic-history`, `history-replay`, `history-archive`, `history-fleet`, `change-history`, `content-alerts`, `console-sequences`, `bootloader-env` (preview) |
 | 3.8.0 | 1.11.0 | `bootloader-board` (preview) |
 | 3.9.0 to 3.11.0 | 1.12.0 | `change-history-bootloader`, `import-bootloader`, `config-keep` |
+| 3.12.0 | 1.13.0 | `can-send-batch` |
 
 ### Measured: a 3.6.1 client against 3.10.0
 
@@ -162,6 +164,7 @@ each step back loses (the changelog's *Going back* lines and the settings each r
 
 | Going back | What is lost |
 |---|---|
+| 3.12 → 3.11 | the CAN buses' *Burst for a lone sender* (`tx.burst_ms`): 3.11 sends with the window alone, and the next 3.12 start sets 8 ms again unless the newer file is restored; the REST sends' batches, kept only in memory |
 | 3.11 → 3.10 | nothing |
 | 3.10 → 3.9 | nothing (the cluster panel's folded state is kept in the browser) |
 | 3.9 → 3.8 or 3.7.2 | the marks of the kept versions: `backups/kept.json` is ignored, so a kept backup is pruned like any other (copy the ones you need out of `backups/` first); a 3.9 export is imported without its bootloaders |

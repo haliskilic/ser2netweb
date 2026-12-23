@@ -18,6 +18,7 @@ edit that leaves them blank (or sends REDACTED back) keeps the stored ones; the 
 passphrase is never stored at all (only the key it gives)."""
 from __future__ import annotations
 
+import re
 import time
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
@@ -29,7 +30,9 @@ from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
 from ...history import export as hx
 from ...history.archive import crypto, template
 from ...history.archive.manager import destination_from, view
-from ...history.archive.protocols import PROTOCOLS, default_port, describe, unavailable
+from ...history.archive.protocols import (NO_COMMON_HOST_KEY, NO_HOST_KEY_TYPE, PROTOCOLS,
+                                          RSA_PIN_REFUSED, TYPE_GONE, default_port, describe,
+                                          unavailable)
 from ...i18n import _, ngettext
 from .. import auth, proxy
 from .common import Ctx, csrf_failed, current_user, read_form
@@ -60,6 +63,37 @@ def protocols_view() -> list[dict[str, Any]]:
                     "hint": problem.hint if problem is not None else "",
                     "dist": p.dist})
     return out
+
+
+def _with(template: str, group: str) -> str:
+    """A reason's pattern, its {0} (a key type, a fingerprint) as the named group."""
+    return re.escape(template).replace(r"\{0\}", f"(?P<{group}>[^\\s()]+)")
+
+
+# the reasons a page shows in its language (#294; the longer one first: the other begins it)
+_SHOWN = re.compile("|".join([re.escape(NO_HOST_KEY_TYPE), re.escape(NO_COMMON_HOST_KEY),
+                              _with(RSA_PIN_REFUSED, "fp"), _with(TYPE_GONE, "alg")]))
+
+
+def shown_reason(text: Any) -> Any:
+    """A destination's error (its status, a Test connection's detail) as the pages show it:
+    the reasons that have a text in the page's language put in it, the rest (and what is no
+    text: None) as it is. The status, the REST API, the logs and the notifications keep
+    protocols.reason()'s English."""
+    def one(m: re.Match[str]) -> str:
+        if m.group("fp") is not None:
+            return _("the server offers the confirmed RSA key only with SHA-1 signatures, which "
+                     "are refused, and shows another host key ({0}): confirm it only if that "
+                     "server was given this key; compare the fingerprint with the server's "
+                     "own").format(m.group("fp"))
+        if m.group("alg") is not None:
+            return _("the server no longer shows a host key of the confirmed type ({0})").format(
+                m.group("alg"))
+        if m.group(0) == NO_HOST_KEY_TYPE:
+            return _("no host key type in common with the server: an old server that signs "
+                     "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
+        return _("no host key type in common with the server")
+    return _SHOWN.sub(one, text) if isinstance(text, str) else text
 
 
 def formats_view() -> dict[str, list[dict[str, str]]]:
@@ -107,6 +141,14 @@ class ArchiveCalls:
                          f"{dest.name or '(not saved)'} ({dest.protocol}, {describe(dest)})"
                          + ("" if saved else " not saved") + ": "
                          + ("ok" if result.get("ok") else "failed"), user=who.label)
+
+    @staticmethod
+    def _shown(who: Who, result: dict[str, Any]) -> dict[str, Any]:
+        """A test's result for the page's own call in its language (shown_reason); the
+        REST API's stays English."""
+        if who.rest or not isinstance(result.get("detail"), str):
+            return result
+        return {**result, "detail": shown_reason(result["detail"])}
 
     @property
     def archive(self) -> Any:
@@ -181,7 +223,7 @@ class ArchiveCalls:
             return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
         result = await self.archive.test(dest)
         self._audit_test(who, dest, True, result)
-        return JSONResponse(result)
+        return JSONResponse(self._shown(who, result))
 
     async def test_new(self, request: Request, who: Who) -> Response:
         """Test a destination as an edit has it (not saved): `id` takes the stored one's
@@ -201,7 +243,7 @@ class ArchiveCalls:
             return _error(429, "too_many", f"at most {TESTS_PER_MINUTE} tests a minute")
         result = await self.archive.test(dest)
         self._audit_test(who, dest, False, result)
-        return JSONResponse(result)
+        return JSONResponse(self._shown(who, result))
 
     async def upload(self, request: Request, who: Who) -> Response:
         dest = self._dest(request)
@@ -432,7 +474,8 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
             protocols=protocols_view(), formats=formats_view(), schedules=ARCHIVE_SCHEDULES,
             fields=template.FIELDS, default_template=template.DEFAULT, form=form,
             lines=lines_known(), default_ports={p: default_port(p) for p in ARCHIVE_PROTOCOLS},
-            describe=describe, now=time.time(), passphrase_min=crypto.PASSPHRASE_MIN,
+            describe=describe, archive_reason=shown_reason, now=time.time(),
+            passphrase_min=crypto.PASSPHRASE_MIN,
             page_url=PAGE)
 
     async def page(request: Request) -> Response:

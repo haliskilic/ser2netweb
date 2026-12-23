@@ -130,12 +130,31 @@ hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATC
 `POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`,
 `.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon), `POST .../send` (bir çerçeve ya da
 bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı geldiğinde, en çok
-bir saniye içinde), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings`
-(bit zamanlaması ve modlar hemen: hattın canlı bir değişikliği), `POST .../flush`, `POST .../busrestart`,
-`POST/DELETE .../lock`. Canlı trafik `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir
-(alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Bir
+bir saniye ya da `?wait=` ile 0–30 saniye içinde; yanıttaki `batch` gönderimin adıdır, `done`
+her çerçevenin sonucunun belli olup olmadığını söyler; API 1.13.0, `can-send-batch` özelliği), `GET .../send/{batch}` (her çerçeveye
+ne olduğu: `state` `running` ya da `done`, `summary`, gönderim sırasıyla `results`; yalnızca
+özet için `?results=false`, önce gönderimin bitmesini 30 saniyeye kadar beklemek için
+`?wait=`), `DELETE .../send/{batch}` (henüz kuyrukta bekleyen çerçevelerini bırakır: `failed`,
+hata `cancelled`; adaptöre geçmiş olanlar geri alınamaz), `GET/POST .../periodic`,
+`DELETE .../periodic/{job}`,
+`PUT .../settings` (bit zamanlaması ve modlar hemen: hattın canlı bir değişikliği),
+`POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. Canlı trafik
+`/api/v1/can/buses/{id}/stream` adresinde bir WebSocket'tir (alt protokol `ser2netweb.can.v1`); aynı token ya da web arayüzündeki oturumla açılır. Bir
 hattın USB adaptörünü ödünç verme (özel mod): `GET/POST/DELETE /can/buses/{id}/lend`
 (`features` içinde `can-lend`); CAN rehberi: [`docs/tr/CAN.md`](../CAN.md).
+Bir gönderimin `batch`'ini onu gönderen token ya da hesap ve yöneticiler görür (diğerleri 404
+alır); gönderim bittikten sonra 10 dakika, hat başına en çok 64 tanesi (önce en eski biten
+gider) ve bir gönderenin hat başına en çok 16 süren gönderimi yalnızca bellekte saklanır (bunun
+ötesinde yeni bir gönderim eskisi gibi çalışır, `batch`'i `null` olur). Bir gönderim, her
+çerçevenin sonucu belli olunca, hattı durunca, yeniden başlatılınca ya da silinince veya en
+uzun `max_age_ms`'inden 2 s sonra biter: o anda son sonucu belli olmayan bir çerçeve — hâlâ
+kuyrukta bekleyen ya da adaptöre geçmiş (yine de gitmiş olabilecek) bir çerçeve — `failed`,
+hata `session-closed` olur. Bekleme sunucunun olay
+döngüsünde (event loop) yürür ve iş parçacığı (thread) tutmaz. Bir çerçevenin 600000'i
+(10 dakika) aşan `max_age_ms`'i 600000 sayılır. Hattın tek gönderen için grup gönderiminde her
+`POST …/send` ayrı bir gönderendir ([CAN](../CAN.md)): grubu ve sırayı korumak için sonraki
+parçayı öncekisi bitince gönderin (`GET …/send/{batch}?wait=`) ya da `tx.session_queue`'yu
+büyütüp tek ve daha büyük bir liste gönderin.
 Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük
 olasılıkla ters giden şey, en kötüsü önce, ne denenebileceğiyle) ve `GET /can/health` (bu
 bilgisayarın CAN tarafı: çekirdek, modüller, USB adaptörler, yardımcı; başlangıçta log'a da

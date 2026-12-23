@@ -49,7 +49,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._server import Browser, Server, free_port
 from tests.config.test_upgrade_from_2_7 import walk
 from tests.config.test_upgrade_from_3_2 import (TOKEN, call, dump, expected_changes,
-                                                expected_notes)
+                                                expected_notes, later_key)
 
 from ser2netweb import __version__
 from ser2netweb.bootenv import board as boardmod
@@ -500,8 +500,9 @@ def test_downgrade(written: dict) -> None:
         # in its section or its answers
         noted = [n for n in seen["notes"]
                  if any(w in n.lower() for w in ("bootloader", "bootenv", "boards"))]
-        assert not noted and not seen["unknown"], \
-            f"3.7.2 noted the boards: {noted[:3]}; unknown keys: {seen['unknown'][:5]}"
+        unknown = [k for k in seen["unknown"] if not later_key(k)]   # (3.12.0's own)
+        assert not noted and not unknown, \
+            f"3.7.2 noted the boards: {noted[:3]}; unknown keys: {unknown[:5]}"
         assert seen["keys"] == ["mappings", "profiles", "reset_queue"], \
             f"3.7.2's bootenv section has {seen['keys']}"
         assert seen["entries"] == {PLC: ["expect", "mode", "profile", "values"],

@@ -77,7 +77,7 @@ RESYNC_S = 10.0        # how often the Kvaser clock offset is measured again
 BLINK_MS = 300         # identify: the LEDs on, then off, this long each
 INIT_PROBE_S = 5.0     # how often a channel another program set up is asked whether it let go
 MAX_PENDING = 1024     # Kvaser: own frames waiting for their echo, at most
-MATCH_DEPTH = 16       # Kvaser: how deep an echo is looked for among them
+MATCH_DEPTH = 32       # Kvaser: how deep an echo is looked for among them (a burst's)
 
 # interfaces that echo the frames this backend sends, in the order they went out
 ECHO_INTERFACES = frozenset({"kvaser", "virtual"})
@@ -1924,8 +1924,11 @@ def _open_error(e: BaseException, interface: str) -> BackendError:
     return BackendError(f"The {interface} adapter did not open: {text}")
 
 
+# (matched against the text in lower case, "_" read as a space: Vector's
+# XL_ERR_QUEUE_IS_FULL is "queue is full")
 _QUEUE_FULL_WORDS = ("buffer full", "queue full", "queue is full", "qxmtfull", "no buffer space",
                      "txbufofl", "transmit buffer")
+_VECTOR_QUEUE_FULL = 11   # XL_ERR_QUEUE_IS_FULL, a VectorOperationError's error_code
 
 
 def _tx_error(e: BaseException) -> BackendError:
@@ -1933,8 +1936,9 @@ def _tx_error(e: BaseException) -> BackendError:
         return e
     code = getattr(e, "error_code", None)
     text = str(e)
-    if code == kv.canERR_TXBUFOFL or code == 105 or any(
-            w in text.lower() for w in _QUEUE_FULL_WORDS):
+    words = text.lower().replace("_", " ")
+    if code == kv.canERR_TXBUFOFL or code == 105 or any(w in words for w in _QUEUE_FULL_WORDS) \
+            or (code == _VECTOR_QUEUE_FULL and type(e).__name__.startswith("Vector")):
         return TxQueueFull("The adapter's transmit queue is full.")
     if isinstance(code, int) and code in kv.GONE or isinstance(e, OSError):
         return AdapterMissing(f"The adapter stopped taking frames: {text}")

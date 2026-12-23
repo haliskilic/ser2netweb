@@ -24,8 +24,10 @@ NameTaken. Nothing is ever deleted or written over.
            (keys, the SSH crypto and the reading of the file never hold up the main loop).
            The server's host key is pinned: with none pinned yet connect() raises
            HostKeyUnknown with the key and its fingerprint, for an admin to confirm;
-           another key raises HostKeyChanged. Password or private key (OpenSSH, also with a
-           passphrase through bcrypt, or PEM). No agent, no ~/.ssh/config, no GSSAPI
+           another key raises HostKeyChanged, and so does another one the server shows
+           when a pinned RSA key can't be used (signed only with ssh-rsa, SHA-1: refused
+           since asyncssh 2.25). Password or private key (OpenSSH, also with a passphrase
+           through bcrypt, or PEM). No agent, no ~/.ssh/config, no GSSAPI
   ftps     FTP with explicit TLS (AUTH TLS, the data channel protected too, its TLS
            session reused as servers such as vsftpd require), the certificate verified
            against the system's CAs or the destination's CA file
@@ -63,7 +65,7 @@ import threading
 import urllib.parse
 from concurrent.futures import Executor
 from dataclasses import dataclass
-from typing import IO, Any, Optional, Union
+from typing import IO, Any, NoReturn, Optional, Union
 
 from . import sigv4
 
@@ -240,6 +242,38 @@ def tls_context(ca_file: str = "") -> ssl.SSLContext:
 _SFTP_CODES = {2: "no such file or folder", 3: "permission denied", 4: "the server failed",
                11: "the file is there already", 14: "no space left on the server",
                15: "the server's quota is exceeded"}
+# (#294) no SSH host key type in common with the server. asyncssh 2.25 no longer takes SHA-1
+# RSA signatures (ssh-rsa) by default: a server with only an RSA host key that it signs only
+# that way (OpenSSH before 7.2, Dropbear before 2020.79) offers ssh-rsa and no rsa-sha2-*
+# (NO_HOST_KEY_TYPE); any other server without a type in common: NO_COMMON_HOST_KEY. With a
+# confirmed key, SftpDestination says which type the server no longer shows (TYPE_GONE), or
+# offers an RSA pin's server's other key to confirm (RSA_PIN_REFUSED, with its fingerprint:
+# what the server offers is not authenticated yet, so it is said as the server's offer, with
+# the warning). The archive's pages show these in their language (web/routes/archive.py:
+# shown_reason)
+NO_HOST_KEY_TYPE = ("no host key type in common with the server: an old server that signs "
+                    "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
+NO_COMMON_HOST_KEY = "no host key type in common with the server"
+TYPE_GONE = "the server no longer shows a host key of the confirmed type ({0})"
+RSA_PIN_REFUSED = ("the server offers the confirmed RSA key only with SHA-1 signatures, which "
+                   "are refused, and shows another host key ({0}): confirm it only if that "
+                   "server was given this key; compare the fingerprint with the server's own")
+
+
+def _host_key_algs(e: BaseException) -> Optional[list[str]]:
+    """The host key types the server offered, when asyncssh found none in common with its
+    own (KeyExchangeFailed "No matching host key algorithm found, sent ... and received
+    ..."); None for any other failure."""
+    if type(e).__name__ != "KeyExchangeFailed" or \
+            "no matching host key" not in str(e).lower():
+        return None
+    m = re.search(r"\breceived (\S+)", str(e))
+    return [a for a in (m.group(1) if m else "").split(",") if a]
+
+
+def _sha1_rsa_only(offered: list[str]) -> bool:
+    """An RSA host key signed with ssh-rsa (SHA-1) only: no rsa-sha2-256 / -512."""
+    return "ssh-rsa" in offered and not any(a.startswith("rsa-sha2-") for a in offered)
 
 
 def reason(e: BaseException) -> str:
@@ -275,6 +309,8 @@ def reason(e: BaseException) -> str:
             return "SFTP: " + _SFTP_CODES.get(ssh_code, f"error {ssh_code}")
         if name in ("KeyImportError", "KeyEncryptionError"):
             return f"the private key can't be read ({name})"
+        if (offered := _host_key_algs(e)) is not None:
+            return NO_HOST_KEY_TYPE if _sha1_rsa_only(offered) else NO_COMMON_HOST_KEY
         return f"the SSH connection failed ({name}" + (f" {ssh_code}" if ssh_code else "") + ")"
     if isinstance(e, OSError):
         if mod.startswith("smbprotocol") or mod.startswith("smbclient"):
@@ -1084,6 +1120,11 @@ class _SshLoop:
         self.thread.join(10)
 
 
+def _changed(fp: str) -> str:
+    return (f"the server showed another host key ({fp}) than the one confirmed: if it was "
+            "changed on purpose, confirm the new one")
+
+
 class SftpDestination(Destination):
     """SFTP; every asyncssh call in an _SshLoop (see the module docstring)."""
 
@@ -1161,12 +1202,34 @@ class SftpDestination(Destination):
         except asyncssh.HostKeyNotVerifiable:
             await self._close()
             line, fp = await self._fetch_key()
-            raise HostKeyChanged(line, fp, f"the server showed another host key ({fp}) than "
-                                 "the one confirmed: if it was changed on purpose, confirm "
-                                 "the new one") from None
+            raise HostKeyChanged(line, fp, _changed(fp)) from None
         except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
             await self._close()
-            raise UploadError(reason(e)) from e
+            offered = _host_key_algs(e)
+            if offered is None:
+                raise UploadError(reason(e)) from e
+            await self._no_pinned_type(pinned, offered, e)
+
+    async def _no_pinned_type(self, pinned: Any, offered: list[str],
+                              e: BaseException) -> NoReturn:
+        """(#294) The server shows no host key of the confirmed key's type that is taken.
+        An Ed25519 / ECDSA key confirmed: said, nothing offered. An RSA key confirmed (its
+        server signs it only with ssh-rsa, SHA-1, refused since asyncssh 2.25, or shows it
+        no more): another host key the server shows now (an old server given an Ed25519
+        key) is offered to confirm, as a changed key; none, or the same: said."""
+        alg = pinned.get_algorithm()
+        sha1 = alg == "ssh-rsa" and _sha1_rsa_only(offered)
+        why = NO_HOST_KEY_TYPE if sha1 else TYPE_GONE.format(alg)
+        if alg != "ssh-rsa":
+            raise UploadError(why) from e
+        try:
+            line, fp = await self._fetch_key()
+        except UploadError:
+            raise UploadError(why) from e
+        if line == key_line(pinned):
+            raise UploadError(why) from e
+        raise HostKeyChanged(line, fp, RSA_PIN_REFUSED.format(fp) if sha1 else _changed(fp)) \
+            from None
 
     async def close(self) -> None:
         ssh, self._ssh = self._ssh, None

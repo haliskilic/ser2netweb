@@ -20,7 +20,9 @@ treats them.
     bus's, a mapping's, a port pool's, the admin UI's or the cluster's discovery port
     (validate(), the mapping edits, can_bus_problem), a stored clash is tolerated at
     start-up as for mappings; no more than CAN_BUSES_MAX buses can be added;
-  * the data directory's "can" folder is ser2netweb's own, and /can is a page of the UI.
+  * the data directory's "can" folder is ser2netweb's own, and /can is a page of the UI;
+  * tx.burst_ms (3.12.0): 8 when absent, 0 to 50 at an edit, out of range in config.json
+    the nearest value with a load note, never refused.
 
 Run: python3 tests/test_can_config.py
 """
@@ -514,6 +516,39 @@ def test_names_of_its_own():
           "any order  OK")
 
 
+def test_burst_ms():
+    """(3.12.0) tx.burst_ms: optional, 8 when absent (a file of 3.11.0 has none) and read
+    without a note; 0 to 50 at an edit; out of that range in config.json the nearest value
+    with a load note, never refused; kept through to_dict / from_dict."""
+    assert CanBusConfig().tx.burst_ms == 8 == can_config.BURST_MS_DEFAULT
+    b = CanBusConfig.from_dict(bus(tx={"enabled": True}))
+    assert b.tx.burst_ms == 8 and not b.input_notes, b.input_notes
+    for value in (0, 1, 50):
+        b = CanBusConfig.from_dict(bus(tx={"burst_ms": value}))
+        assert b.tx.burst_ms == value and not b.input_notes, (value, b.input_notes)
+        b.validate_input()
+        assert CanBusConfig.from_dict(b.to_dict()).tx.burst_ms == value
+    for value, used in ((51, 50), (10**9, 50), (-1, 0)):
+        b = CanBusConfig.from_dict(bus(tx={"burst_ms": value}))
+        assert b.tx.burst_ms == used, (value, b.tx.burst_ms)
+        assert [(n.path, n.kind, n.value, n.used) for n in b.input_notes] == \
+            [("tx.burst_ms", "replaced", value, used)], b.input_notes
+        refused(bus(tx={"burst_ms": value}), "tx.burst_ms must be between 0 and 50")
+        cfg = AppConfig.from_dict({"can_buses": [bus(tx={"burst_ms": value})]})
+        assert cfg.problems() == [], cfg.problems()
+        assert f"CAN bus 'lab-can': tx.burst_ms {value} is not 0..50 ms: {used} is used" \
+            in cfg.load_notes, cfg.load_notes
+        assert cfg.to_dict()["can_buses"][0]["tx"]["burst_ms"] == used
+    # another type: read as the setting's type where that needs no guess, as every key
+    b = CanBusConfig.from_dict(bus(tx={"burst_ms": "12"}))
+    assert b.tx.burst_ms == 12 and [n.kind for n in b.input_notes] == ["converted"]
+    b = CanBusConfig.from_dict(bus(tx={"burst_ms": "lots"}))
+    assert b.tx.burst_ms == 8 and [n.kind for n in b.input_notes] == ["invalid"]
+    refused(bus(tx={"burst_ms": "lots"}), "tx.burst_ms")
+    print("tx.burst_ms: 8 when absent, 0..50 at an edit, out of range in config.json the "
+          "nearest value with a load note (never refused)  OK")
+
+
 def main():
     test_defaults()
     test_normalised_with_notes()
@@ -525,6 +560,7 @@ def main():
     test_ids()
     test_port_clashes()
     test_names_of_its_own()
+    test_burst_ms()
     print("\nPASS: CAN bus settings")
 
 

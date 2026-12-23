@@ -13,8 +13,9 @@
 #       package named but its own (Provides / Conflicts / Replaces / Breaks / Obsoletes);
 #       --about says it is the package's, --help that its default data directory is
 #       /var/lib/ser2netweb, and --set-password without --data-dir, run as the account
-#       (su), writes config.json there. Removed: the executable and the unit are gone, the
-#       data and the account stay; installed again over them.
+#       (su), writes config.json there. Removed: the executable, the unit and the folder
+#       of the documentation are gone (the .rpm owns its folders, #293), the data and the
+#       account stay; installed again over them.
 #   tests/package_smoke.sh --host
 #       The .deb on the runner itself (systemd as PID 1, passwordless sudo: a throwaway
 #       machine only): neither enabled nor started; systemctl enable --now answers on
@@ -148,6 +149,9 @@ inside() {  # inside PACKAGE VERSION [systemd]: in the container, as root
     remove_it
     [ ! -e /usr/bin/ser2netweb ] && [ ! -e "$unit" ] && [ ! -e "$helper_unit" ] ||
         fail "the removal left files"
+    # (rpm removes only the folders a package owns: the .rpm lists those of its documentation)
+    [ ! -e /usr/share/doc/ser2netweb ] ||
+        fail "the removal left /usr/share/doc/ser2netweb: $(find /usr/share/doc/ser2netweb | head -5)"
     getent passwd ser2netweb >/dev/null || fail "the removal deleted the account"
     [ -f /var/lib/ser2netweb/config.json ] || fail "the removal deleted the data"
     install_it

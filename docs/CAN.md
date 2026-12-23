@@ -52,7 +52,23 @@ bus load and the frames per second are shown live.
 Frames sent through ser2netweb go through one transmit queue per client and a small window
 of frames inside the adapter (4 by default), picked lowest identifier first as the bus's
 arbitration would: a client whose frame nobody acknowledges can't fill the adapter for
-everybody else. A frame that is not on the bus within its maximum age (2 s by default) is
+everybody else. On an adapter that confirms each frame it sends (SocketCAN, a Kvaser
+through CANlib, python-can's virtual bus, the simulated bus), a client that sends alone (no
+other client has frames waiting, no periodic frame runs on the bus) gets a burst instead once
+the bus has acknowledged its first frames: up to 8 ms of bus time inside the adapter (at
+most 32 frames, `tx.burst_ms`), so a bulk send keeps the bus busy rather than waiting for
+each echo. Another client's frame then waits behind at most that much traffic already in
+the adapter (lower identifiers still go first); a periodic frame started meanwhile may have
+its first beat up to one burst late, its timing after that is unchanged; and the window is
+back at the next frame when another client or a periodic frame wants to send, a frame is not
+acknowledged (an error frame) or the path is stuck. A client here is one stream connection,
+one service or one REST call: each `POST …/send` is a sender of its own, so a REST client
+that keeps two sends waiting at once gets no burst (send the next once the previous is done,
+or one larger send with a larger `tx.session_queue`). When the bus stops acknowledging, up to
+one burst stays in the adapter and goes out once a node acknowledges again, past its maximum
+age; **Flush** drops it. The other python-can interfaces don't confirm what they send: they
+keep the window alone, as before.
+A frame that is not on the bus within its maximum age (2 s by default) is
 given up (`expired`), and a transmit path that has not confirmed a frame for 300 ms is shown
 as **stuck** to everybody, with the frame. Every place that can drop frames counts them and
 says so (the header's **Lost**, `lost` events, the pcapng drop counts): loss is never silent.
@@ -224,7 +240,12 @@ on, the buttons stay at the bottom of the window (3.11.0).
   - **Rate limit**: frames per second per client (0: none).
   - **Operators may change the bit timing** (else admins only).
   - *More transmission settings*: how long a frame may wait before it is given up
-    (`max_age_ms`, 2000), the frames inside the adapter at a time (`window`, 1 to 8, 4), how
+    (`max_age_ms`, 2000), the frames inside the adapter at a time (`window`, 1 to 8, 4), the
+    bus time a client sending alone may have inside the adapter (**Burst for a lone sender**,
+    `burst_ms`, 0 to 50 ms, 8; only on an adapter that confirms each frame; at most 32
+    frames, and with SocketCAN at most the interface's `txqueuelen`, 10 by default:
+    `ip link set can0 txqueuelen 32` lets a whole burst in; 0: the window alone, as before
+    3.12.0), how
     long without a confirmation before the path counts as stuck (`stuck_ms`, 300), the frames
     one client may have waiting (`session_queue`, 1000), the bus load above which generated
     traffic (periodic frames, the load generator, the rest-bus simulation) waits
@@ -1104,7 +1125,14 @@ under `/api/v1/history/c-<bus id>/...`.
   .../buses/{id}/settings` takes every field of the bus's `bus` section but `manage`
   (those left out stay as wanted, the modes for driver tests and TDC too) and answers with
   what the adapter runs, `ok: false` and the reason when it can't; what it sets is a live
-  change of the bus.
+  change of the bus. `POST .../buses/{id}/send` answers each frame's result once its echo
+  came, waiting a second by default (`?wait=` 0 to 30 s), and the send goes on after the
+  answer: its `batch` is for `GET .../send/{batch}`, which reports every frame's final result
+  (sent, expired, failed with the reason, a refusal), and for `DELETE .../send/{batch}`, which
+  drops its frames still queued (those already in the adapter can't be taken back). The wait
+  runs on the event loop and holds no thread; a bus that stops ends the send, and a frame
+  without a final result then — still queued, or already in the adapter (which may have gone
+  out all the same) — is `failed` (`session-closed`).
 - **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests
@@ -1175,7 +1203,8 @@ means a real fault (bit rate, wiring) that the restart only repeats.
 
 A SocketCAN program gets this when the interface's transmit queue is full, nearly always
 because nobody acknowledges and the first frame is retried forever. ser2netweb never fills
-the adapter's queue (a window of 4 frames): frames wait in each client's own queue, the
+the adapter's queue (a window of 4 frames; a client sending alone at most the interface's
+`txqueuelen`, and only on a bus that acknowledges): frames wait in each client's own queue, the
 path is shown as **stuck**, a frame that waited longer than its maximum age is `expired`,
 and a client whose queue is full gets `queue-full`. Fix the acknowledgement (above); on a
 local vcan from `attach`, the bridge's refusals are counted and logged.
@@ -1273,10 +1302,16 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   timing Linux's `kvaser_usb` gives it (the same quanta), so both nodes agree; sample points
   that are given are used as they are on both.
 - **Sending rate through CANlib.** Each frame waits in the window (`tx.window`, 4) until
-  its echo comes back, which takes about 9 ms through CANlib on Windows: a bus there sends
+  its echo comes back, which takes about 9 ms through CANlib on Windows: a bus there sent
   about 450 frames/s, whatever the bit rate (about 900 with a window of 8). On Linux the
-  same Leaf sent 3300 frames/s at 1 Mbit/s. Rest-bus timing and a 100 frames/s soak are
-  well inside it; for a load test near the bus's limit, generate the load from Linux.
+  same Leaf sent 3300 frames/s at 1 Mbit/s. Both were measured before 3.12.0: a client
+  sending alone now has up to 8 ms of frames, at most 32, waiting for their echoes together
+  (the burst, `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). By the same
+  arithmetic, through CANlib the bus stays below full at every rate, least at 1 Mbit/s
+  (about half: 32 frames per echo time, about 3500 frames/s), about 85 % at 500 kbit/s and
+  75 % at 125 kbit/s (not measured on the Leaf yet). Rest-bus timing and a 100 frames/s
+  soak are well inside it; for a load test near the bus's limit, generate the load from
+  Linux.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program
@@ -1332,7 +1367,8 @@ Mbit/s, 0.5 ms at 1M/8M, 1.3 ms at 125k); and an overnight run at 100 frames/s e
 hours on the final code) without a loss.
 
 Still to be checked: a full load at 1 Mbit/s (about 8000 frames per second; the bench reached
-3300 from Linux, and about 450 through CANlib on Windows), a Leaf v3 taking three samples per
+3300 from Linux, and about 450 through CANlib on Windows, both before 3.12.0's burst for a
+lone sender), a Leaf v3 taking three samples per
 bit (it refused at 125 kbit/s), a jump width of 4 at a high sample point through CANlib
 (refused: CANlib's classic parameters allow no such timing), and in exclusive mode the vendor
 tools that open only physical channels, J2534 and RP1210. Exclusive mode stays experimental.

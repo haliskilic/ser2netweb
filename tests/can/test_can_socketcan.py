@@ -624,6 +624,8 @@ def vcan_link_and_discovery():
     assert info.name == "vcan0" and info.up and info.state == "error-active", info
     assert "fd" in info.caps and info.detail["kind"] == "vcan" and info.detail["mtu"] == 72
     assert info.detail["rcvbuf"] >= 200000, info.detail
+    # (3.12.0) what a burst may put in: the interface's queue (none: the scheduler's limit)
+    assert b.tx_capacity == (info.detail["txqueuelen"] or None), (b.tx_capacity, info.detail)
     names = {a["name"]: a for a in sc.adapters()}
     assert {"vcan0", "vcan1"} <= set(names), names
     assert names["vcan1"]["kind"] == "vcan" and names["vcan1"]["fd"] and names["vcan1"]["up"]

@@ -76,6 +76,13 @@ NOTES = {
                                   "= any.",
     ("CanTxPolicy", "operators_may_configure"): "Operators may change the bit timing and "
                                                 "modes live (PUT .../settings).",
+    ("CanTxPolicy", "burst_ms"): "(3.12.0) A session sending alone (no other one waiting, no "
+                                 "periodic frame) may have up to this much bus time inside "
+                                 "the adapter instead of the window (at most 32 frames; "
+                                 "SocketCAN: at most the interface's txqueuelen), once "
+                                 "`window` frames are confirmed; only on adapters that "
+                                 "confirm each frame (echoes). 0 to 50 ms, default 8 (on); "
+                                 "0: the window alone, the scheduling before 3.12.0.",
     ("CanTxPolicy", "periodic"): "The bus's periodic list (POST / DELETE .../periodic "
                                  "change it).",
     ("PeriodicJob", "can_id"): "\"123\", or \"18DAF110x\" for a 29-bit identifier.",
@@ -133,7 +140,20 @@ _OUTGOING = {"type": "object", "required": ["id"], "properties": {
                "description": "not before this long after the previous frame of the call"},
     "max_age_ms": {"type": "integer", "default": 0,
                    "description": "given up when not sent within this long (0: the bus's "
-                                  "tx.max_age_ms)"}}}
+                                  "tx.max_age_ms); POST .../send takes more than 600000 "
+                                  "(10 minutes) as 600000"}}}
+_SEND_ROW = {"type": "object", "properties": {
+    "ref": {"type": "integer"},
+    "result": {"type": "string", "description": "sent, queued (no result yet: not out "
+               "within the time waited), expired, flushed, failed (error: no-ack, "
+               "bus-off, lost, session-closed, cancelled, ...), or a refusal: stopped, "
+               "listen-only, tx-disabled, not-allowed, locked, id-not-allowed, "
+               "fd-on-classic-bus, raw-dlc-off, bad-frame, bad-length, rate-limit, "
+               "queue-full"},
+    "seq": {"type": "integer"}, "ts": {"type": "string"},
+    "hw": {"type": "string"}, "error": {"type": "string"}}}
+_SUMMARY = {"type": "object", "additionalProperties": {"type": "integer"},
+            "description": "frames per result"}
 _OPEN = {"type": "object", "additionalProperties": True}
 _CAN_ID_ROW = {**_OPEN, "properties": {
     "id": {"type": "string"}, "can_id": {"type": "integer"},
@@ -230,16 +250,30 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
                                    "items": {"$ref": "#/components/schemas/CanOutgoing"}}]},
         "CanSendResult": {"type": "object", "properties": {
             "id": {"type": "string"},
-            "results": {"type": "array", "items": {"type": "object", "properties": {
-                "ref": {"type": "integer"},
-                "result": {"type": "string", "description": "sent, queued (not out within "
-                           "the second waited), expired, flushed, failed, or a refusal: "
-                           "stopped, listen-only, tx-disabled, not-allowed, locked, "
-                           "id-not-allowed, fd-on-classic-bus, raw-dlc-off, bad-frame, "
-                           "bad-length, rate-limit, queue-full"},
-                "seq": {"type": "integer"}, "ts": {"type": "string"},
-                "hw": {"type": "string"}, "error": {"type": "string"}}}},
-            "summary": {"type": "object", "additionalProperties": {"type": "integer"}}}},
+            "batch": {"type": "string", "nullable": True, "description": (
+                "the send's frames for GET and DELETE .../send/{batch} (API 1.13.0); "
+                "null when the bus has 64 sends running already, or the caller 16 there "
+                "(the send goes on, its results can't be asked for later)")},
+            "done": {"type": "boolean", "description": "every frame has its result (API "
+                                                       "1.13.0)"},
+            "results": {"type": "array", "items": _SEND_ROW},
+            "summary": _SUMMARY}},
+        "CanSendBatch": {"type": "object", "properties": {
+            "id": {"type": "string", "description": "the bus's id"},
+            "batch": {"type": "string"},
+            "state": {"type": "string", "enum": ["running", "done"], "description": (
+                "done: every frame has its final result. A send ends when every frame "
+                "has one, when its bus stops, restarts or is deleted, or once its longest "
+                "max_age and 2 s more went by; a frame without a final result then "
+                "(still queued, or already in the adapter, which may have gone out all "
+                "the same) is failed with the error session-closed")},
+            "created": {"type": "number", "description": "Unix time"},
+            "finished": {"type": "number", "nullable": True,
+                         "description": "Unix time (null while running)"},
+            "summary": _SUMMARY,
+            "results": {"type": "array", "items": _SEND_ROW,
+                        "description": "in the order of the frames sent (left out with "
+                                       "results=false)"}}},
         "CanPeriodicList": {"type": "object", "properties": {
             "id": {"type": "string"},
             "periodic": {"type": "array", "items": _OPEN,
@@ -383,11 +417,54 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict], save_text: str =
         "/can/buses/{bid}/send": {"parameters": [bid], "post": op(
             "Send frames", ("200", "CanSendResult", "the result of each frame"),
             "BadRequest", "NotFound", "Conflict", "TooLarge", write=True,
-            body=body("CanSendBody"),
-            description="One frame or a list (or {\"frames\": [...]}). Waits up to a "
-                        "second for the frames' echoes: each result is sent (with seq, ts, "
-                        "hw of its echo), a refusal code, expired, failed, or queued (not "
-                        "out yet).")},
+            body=body("CanSendBody"), parameters=[
+                {"name": "wait", "in": "query", "schema": {
+                    "type": "number", "minimum": 0, "maximum": 30, "default": 1},
+                 "description": "seconds to wait for the frames' results (0: answer at "
+                                "once; digits, a fraction after a dot; API 1.13.0)"}],
+            description="One frame or a list (or {\"frames\": [...]}). Waits up to "
+                        "`wait` seconds (one by default) for the frames' echoes: each "
+                        "result is sent (with seq, ts, hw of its echo), a refusal code, "
+                        "expired, failed, or queued (not out yet). The send goes on after "
+                        "the answer: `batch` names it for GET .../send/{batch}, which "
+                        "reports every frame's final result. A frame's max_age_ms above "
+                        "600000 is taken as 600000.")},
+        "/can/buses/{bid}/send/{batch}": {
+            "parameters": [bid, {"name": "batch", "in": "path", "required": True,
+                                 "schema": {"type": "string"},
+                                 "description": "the `batch` of POST .../send's answer"}],
+            "get": op("What became of a send's frames", ("200", "CanSendBatch",
+                                                         "the send"),
+                      "BadRequest", "NotFound", operator=True, parameters=[
+                          {"name": "wait", "in": "query", "schema": {
+                              "type": "number", "minimum": 0, "maximum": 30, "default": 0},
+                           "description": "seconds to wait for the send to end first "
+                                          "(digits, a fraction after a dot)"},
+                          {"name": "results", "in": "query",
+                           "schema": {"type": "boolean", "default": True},
+                           "description": "false (or 0): the summary only"}],
+                      description="The send's state and each frame's result, as POST "
+                                  ".../send answers them, until every frame has its final "
+                                  "one; with `wait`, once the send has ended or after that "
+                                  "many seconds. Its sender's token or account and admin "
+                                  "tokens; another's send, one that ended more than 10 "
+                                  "minutes ago (or before a restart of ser2netweb) is 404. "
+                                  "At most 64 per bus are kept, the oldest that ended goes "
+                                  "first, and 16 running ones of one sender per bus. "
+                                  "Operator and admin tokens."),
+            "delete": op("Drop a send's queued frames", ("200", "CanSendBatch",
+                                                         "the send, as GET answers it"),
+                         "BadRequest", "NotFound", write=True, parameters=[
+                             {"name": "results", "in": "query",
+                              "schema": {"type": "boolean", "default": True},
+                              "description": "false (or 0): the summary only"}],
+                         description="Its frames still queued are failed with the error "
+                                     "cancelled. Those already in the adapter can't be "
+                                     "taken back: they go out (or fail), or the send ends "
+                                     "at its time limit (failed session-closed); the "
+                                     "answer waits up to a second for them. A send that "
+                                     "has ended stays as it is."),
+        },
         "/can/buses/{bid}/periodic": {
             "parameters": [bid],
             "get": op("The periodic list", ("200", "CanPeriodicList", "periodic frames"),

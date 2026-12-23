@@ -53,14 +53,14 @@ _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "
 
 # The REST API's own version (OpenAPI info.version, GET /info) and what it offers beyond
 # 1.0.0, so a client can tell what it may use without parsing the software version.
-API_VERSION = "1.12.0"
+API_VERSION = "1.13.0"
 API_FEATURES = ("warnings", "changed", "if-match", "traces", "capture", "pools", "can",
                 "can-lend", "can-record", "updates", "update-install",
                 "update-auto", "update-rollout", "live-settings", "update-rings",
                 "fleet", "history-replay", "traffic-history", "history-archive",
                 "history-fleet", "console-sequences", "change-history", "content-alerts",
                 "bootloader-env", "bootloader-board", "change-history-bootloader",
-                "import-bootloader", "config-keep")
+                "import-bootloader", "config-keep", "can-send-batch")
 # (features that are a preview: they work and are tested, and may still change)
 API_PREVIEW = ("bootloader-env", "bootloader-board")
 
@@ -1613,7 +1613,11 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                             "`bootloader`); "
                                             "`config-keep` (1.12.0): PUT / DELETE "
                                             "/config/versions/{version}/keep, `kept` in "
-                                            "/config/versions).")},
+                                            "/config/versions; "
+                                            "`can-send-batch` (1.13.0): `batch` and `done` in "
+                                            "POST /can/buses/{id}/send's answer, its "
+                                            "`?wait=`, GET / DELETE "
+                                            "/can/buses/{id}/send/{batch}).")},
             "/status": {"get": op("Live status of all mappings", ("200", "StatusMap", "status map"))},
             "/ports": {"get": op("Detected serial ports", ("200", "PortList", "port list"))},
             "/pools": {

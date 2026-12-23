@@ -6,6 +6,64 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.12.0] — 2026-12-23
+### Added
+- **The outcome of every frame of a REST CAN send** (#290): `POST /api/v1/can/buses/{id}/send`
+  answers with `batch` and `done`; `GET …/send/{batch}` gives the send's state, summary and
+  each frame's final result (`?results=false` for the summary only, `?wait=` up to 30 s for
+  the send to end first); `DELETE …/send/{batch}` drops its frames still queued (`failed`,
+  `cancelled`); the send's `?wait=` takes 0–30 s (1 s by default, as before). A batch belongs
+  to its sender and admins and is kept 10 minutes after it ends, at most 64 per bus and 16
+  running per sender per bus. REST API 1.13.0, feature `can-send-batch`.
+
+### Changed
+- **A burst for a lone CAN sender** (#291): when the adapter confirms each frame it sends
+  (SocketCAN, Kvaser through CANlib, python-can's virtual bus, the simulated bus) and one
+  client sends alone, up to 8 ms of bus time (at most 32 frames) waits inside the adapter
+  instead of the window of 4 once the bus has acknowledged its first frames, so a bulk send
+  keeps the bus busy (simulated bus, loaded machine: 500 kbit/s 40–64 % → 63–98 %, 1 Mbit/s
+  22–40 % → 51–88 %). Another client's frame waits behind at most one burst; the window comes
+  back as soon as a second client or a periodic frame sends, a frame isn't acknowledged or the
+  path is stuck. New setting *Burst for a lone sender* (`tx.burst_ms`, 0–50 ms, **on by
+  default at 8 ms**; `0` restores the earlier scheduling). With SocketCAN a burst holds at most
+  the interface's `txqueuelen` (10 by default). python-can interfaces without transmit
+  confirmations keep the window as before.
+- **REST CAN sends** (#290): a frame's `max_age_ms` above 600000 (10 minutes) counts as
+  600000. When a send ends (its bus stopped, restarted or was deleted, or its time limit
+  passed), a frame without a final result — still queued, or already in the adapter, which
+  may have gone out all the same — is reported `failed` `session-closed` instead of staying
+  `queued`; the CAN page's send shows a readable text for it.
+- **SFTP archive destinations no longer accept SHA-1 RSA (`ssh-rsa`) signatures** (#294):
+  asyncssh 2.25 in the executables, the image and the .deb / .rpm. A server with only an RSA
+  host key signed that way (OpenSSH before 7.2 or Dropbear before 2020.79, e.g. an old NAS)
+  now gets "no host key type in common with the server" and what to do, instead of "the SSH
+  connection failed (KeyExchangeFailed 3)". A destination that confirmed such a server's RSA
+  key shows another host key the server offers, with its fingerprint and a warning to confirm
+  it only if the server was given that key; one whose confirmed Ed25519 or ECDSA key type the
+  server no longer shows says so. RSA private keys are refused by such servers too: use
+  Ed25519 or ECDSA.
+- Dependencies updated in the executables and the Docker image: asyncssh 2.25.0, authlib
+  1.9.12, cantools 45.4.0, PyYAML 6.0.5, urllib3 2.8.1 (#286, #287).
+- **Going back to 3.11.0:** the CAN buses' *Burst for a lone sender* (`tx.burst_ms`) is
+  reported as unknown and left out at the first save (3.11.0 sends with the window alone);
+  the REST sends' batches are kept only in memory.
+
+### Fixed
+- **REST CAN sends that wait** (#290): the wait of a send whose frames are not all out yet,
+  and of `POST …/signals/send`, runs on the event loop instead of holding one of the server's
+  worker threads, and a stopped bus ends it: many such sends on a bus nobody acknowledges no
+  longer hold up the adapter list, serial port opens, config saves and other calls. Polling a
+  send's batch adds no lines to the activity log.
+- **A click on a row just refreshed** (#292): a row's button clicked just after a periodic
+  refresh brought the row in (mappings, LAN cluster, CAN buses, logs, fleet views) did
+  nothing for 20 ms; rows now take clicks at once.
+- **The .rpm owns its documentation folders** (#293) under `/usr/share/doc/ser2netweb`, so
+  removing it removes them too (the .deb already did).
+- **SFTP host keys** (#294): a host key confirmed, or another server or port set, while an
+  archive round was connecting is no longer undone by what the old server showed.
+- **CAN over MQTT, batch mode:** the first batch after the bridge starts waits `batch_ms`
+  too (it went out at the first look).
+
 ## [3.11.0] — 2026-12-23
 ### Added
 - **Settings: an index of its sections** (#271): beside them on a wide screen (1100 px and
@@ -2788,7 +2846,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.11.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.12.0...HEAD
+[3.12.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.0
 [3.11.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.11.0
 [3.10.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.10.0
 [3.9.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.9.0

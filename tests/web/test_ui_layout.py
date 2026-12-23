@@ -737,8 +737,8 @@ def feedback_checks(browser, base, problems):
         """Click a row button. Not with the mouse: the table is replaced every 2 s while
         clients are connected, and a slow machine may not hit a button in time. Nor before
         htmx has taken in the table it is in: it wires the buttons of swapped-in content
-        when that settles (20 ms on), and a click before then does nothing (checked and
-        clicked in one go, so a refresh can't come in between)."""
+        when that settles (at once since #292, 20 ms on before), and a click before then
+        does nothing (checked and clicked in one go, so a refresh can't come in between)."""
         page.wait_for_function(
             "id => { const b = document.getElementById(id);"
             " if (!b || b.closest('.htmx-added, .htmx-settling')) return false;"

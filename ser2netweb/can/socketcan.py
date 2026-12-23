@@ -825,6 +825,11 @@ class SocketCanBackend:
         self.iface = ""
         self.index = 0
         self.rcvbuf = 0
+        # (3.12.0) for the scheduler's bursts: the frames the interface's queue holds
+        # (txqueuelen; the driver takes at least one more, so a burst alone never meets a
+        # full queue); None: txqueuelen 0, an interface without a queue, the scheduler's
+        # own limit
+        self.tx_capacity: Optional[int] = None
         self._sock: Optional[socket.socket] = None
         self._poll: Any = None
         self._ovfl: Optional[int] = None
@@ -880,6 +885,11 @@ class SocketCanBackend:
         self._ovfl = None
         self._pending_error = None
         self._sysinfo = _sys_info(name)
+        try:
+            txqueuelen = int(_read(f"/sys/class/net/{name}/tx_queue_len") or 0)
+        except ValueError:
+            txqueuelen = 0
+        self.tx_capacity = txqueuelen if txqueuelen > 0 else None
         self._hw_stamps = _hw_timestamps(sock, name)
         self._firmware = _firmware(sock, name)
         self._seen_hw = False
