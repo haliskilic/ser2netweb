@@ -1110,8 +1110,8 @@ under `/api/v1/history/c-<bus id>/...`.
   (sent, expired, failed with the reason, a refusal), and for `DELETE .../send/{batch}`, which
   drops its frames still queued (those already in the adapter can't be taken back). The wait
   runs on the event loop and holds no thread; a bus that stops ends the send, and a frame
-  without a final result then — mostly one in the adapter, which may still have gone out — is
-  `failed` (`session-closed`).
+  without a final result then — still queued, or already in the adapter (which may have gone
+  out all the same) — is `failed` (`session-closed`).
 - **Live stream:** a WebSocket at `/api/v1/can/buses/{id}/stream`, subprotocol
   `ser2netweb.can.v1`, with a bearer token or the web UI's sign-in: binary frame batches with
   both time stamps, events (results, losses, state, settings, locks), control requests

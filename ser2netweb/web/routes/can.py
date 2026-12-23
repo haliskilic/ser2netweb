@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import math
 import re
 import secrets
@@ -71,6 +72,9 @@ SEND_MAX_AGE_MS = 600_000
 # (GET / DELETE .../send/{batch})
 SEND_LINGER_S = 2.0
 SEND_KEEP_S, SEND_BATCHES_MAX, SEND_RUNNING_MAX = 600.0, 64, 16
+# an ended batch's GET answer with its results is made once and kept this long after it was
+# last asked for (every waiter and poll of it gets the same; about 90 bytes a frame)
+SEND_BODY_KEEP_S = 30.0
 # ?wait= of POST and GET .../send: seconds as digits (ASCII), a fraction after a dot
 _WAIT_TEXT = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 # the most frames one POST .../send takes (as one SEND message of the stream)
@@ -288,8 +292,9 @@ class SendBatch:
     .../send/{batch}). Its session waits on the event loop, in no thread, for their results
     (a TxResultSink) until every frame has one, the session closes (the bus stops, restarts
     or is deleted) or SEND_LINGER_S after the longest max_age; then it ends: the session
-    closes and a frame without a result (mostly one in the adapter by then, which may still
-    go out) is failed session-closed. Every method runs on the event loop."""
+    closes and a frame without a result (still queued, or already in the adapter, which may
+    have gone out all the same) is failed session-closed, and its answer no longer changes
+    (body()). Every method runs on the event loop."""
 
     def __init__(self, bus_id: str, owner: str, refs: list[int], hub: CanHub,
                  session: Session, sink: TxResultSink, linger_s: float) -> None:
@@ -303,6 +308,8 @@ class SendBatch:
         self.ended: Optional[float] = None       # (time.monotonic(): for keeping it)
         self._hub: Optional[CanHub] = hub
         self._session: Optional[Session] = session
+        self._body: Optional[bytes] = None       # (body(): the ended batch's answer)
+        self._forget: Optional[asyncio.TimerHandle] = None
         self._timer = asyncio.get_running_loop().call_later(linger_s, self.finish)
         sink.done.add_done_callback(lambda _f: self.finish())
 
@@ -353,16 +360,7 @@ class SendBatch:
         without its result yet is queued."""
         rows: list[dict[str, Any]] = []
         if results or answer:   # (the summary of the same rows: one look at the sink)
-            counts: dict[str, int] = {}
-            for row, ref in zip(self.sink.rows(), self.refs, strict=True):
-                if row is None:
-                    out: dict[str, Any] = {"ref": ref, "result": "queued"}
-                else:
-                    result, error, seq, ts, hw = row
-                    out = _tx_result({"result": result, "error": error, "seq": seq,
-                                      "ts": ts, "hw": hw}, ref)
-                counts[out["result"]] = counts.get(out["result"], 0) + 1
-                rows.append(out)
+            rows, counts = self._rows()
         else:
             counts = self.sink.summary()
         if answer:
@@ -375,6 +373,38 @@ class SendBatch:
         if results:
             view["results"] = rows
         return view
+
+    def body(self, bus_id: str, results: bool) -> bytes:
+        """GET's (and DELETE's) answer, view() as JSON. Once the batch has ended, the one
+        with the results is made once and kept while it is asked for (SEND_BODY_KEEP_S
+        after the last time): any number of waiters and polls cost one build."""
+        if not results or self.finished is None:
+            return _json_bytes(self.view(bus_id, results=results))
+        if self._body is None:
+            self._body = _json_bytes(self.view(bus_id))
+        if self._forget is not None:
+            self._forget.cancel()
+        self._forget = asyncio.get_running_loop().call_later(SEND_BODY_KEEP_S,
+                                                             self._drop_body)
+        return self._body
+
+    def _drop_body(self) -> None:
+        self._body = self._forget = None
+
+    def _rows(self) -> tuple[list[dict[str, Any]], dict[str, int]]:
+        """Each frame's result as the answers give it, in ref order, and their summary."""
+        rows: list[dict[str, Any]] = []
+        counts: dict[str, int] = {}
+        for row, ref in zip(self.sink.rows(), self.refs, strict=True):
+            if row is None:
+                out: dict[str, Any] = {"ref": ref, "result": "queued"}
+            else:
+                result, error, seq, ts, hw = row
+                out = _tx_result({"result": result, "error": error, "seq": seq, "ts": ts,
+                                  "hw": hw}, ref)
+            counts[out["result"]] = counts.get(out["result"], 0) + 1
+            rows.append(out)
+        return rows, counts
 
 
 class SendBatches:
@@ -432,6 +462,12 @@ def batches_of(state: AppState) -> SendBatches:
 
 
 # ---------------------------------------------------------------- answers
+def _json_bytes(content: Any) -> bytes:
+    """`content` as JSONResponse writes it."""
+    return json.dumps(content, ensure_ascii=False, allow_nan=False, indent=None,
+                      separators=(",", ":")).encode("utf-8")
+
+
 def _error(status: int, code: str, detail: str = "", **extra: Any) -> JSONResponse:
     return JSONResponse({"error": code, **({"detail": detail} if detail else {}), **extra},
                         status_code=status)
@@ -1017,7 +1053,7 @@ class CanCalls:
         if wait > 0 and batch.finished is None and not batch.sink.complete:
             await asyncio.wait({batch.sink.done}, timeout=wait)
         batch.settle()
-        return JSONResponse(batch.view(bus.id, results=results))
+        return Response(batch.body(bus.id, results), media_type="application/json")
 
     @staticmethod
     def _bad_results(c: Caller) -> JSONResponse:
@@ -1045,7 +1081,7 @@ class CanCalls:
         if batch.finished is None and not batch.sink.complete:
             await asyncio.wait({batch.sink.done}, timeout=SEND_WAIT_S)
         batch.settle()
-        return JSONResponse(batch.view(bus.id, results=results))
+        return Response(batch.body(bus.id, results), media_type="application/json")
 
     # ------------------------------------------------------------ periodic list
     def _jobs_view(self, bus: CanBusConfig) -> dict[str, Any]:

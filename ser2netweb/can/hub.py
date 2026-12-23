@@ -288,8 +288,9 @@ class LoopSink:
 
 
 class CollectSink:
-    """A FrameSink that keeps everything, for threads (tests, a call that waits in a worker
-    thread for its result)."""
+    """A FrameSink that keeps every frame and event it gets, for tests that collect a
+    session's traffic and results (wait() blocks: a thread's, never the event loop's; a
+    call of the web layer waits with a TxResultSink)."""
 
     def __init__(self) -> None:
         self._cv = threading.Condition()

@@ -147,9 +147,9 @@ alır); gönderim bittikten sonra 10 dakika, hat başına en çok 64 tanesi (ön
 gider) ve bir gönderenin hat başına en çok 16 süren gönderimi yalnızca bellekte saklanır (bunun
 ötesinde yeni bir gönderim eskisi gibi çalışır, `batch`'i `null` olur). Bir gönderim, her
 çerçevenin sonucu belli olunca, hattı durunca, yeniden başlatılınca ya da silinince veya en
-uzun `max_age_ms`'inden 2 s sonra biter: o anda son sonucu belli olmayan bir çerçeve — çoğu
-zaman adaptöre geçmiş, yine de gitmiş olabilecek bir çerçeve — `failed`, hata `session-closed`
-olur. Bekleme sunucunun olay
+uzun `max_age_ms`'inden 2 s sonra biter: o anda son sonucu belli olmayan bir çerçeve — hâlâ
+kuyrukta bekleyen ya da adaptöre geçmiş (yine de gitmiş olabilecek) bir çerçeve — `failed`,
+hata `session-closed` olur. Bekleme sunucunun olay
 döngüsünde (event loop) yürür ve iş parçacığı (thread) tutmaz. Bir çerçevenin 600000'i
 (10 dakika) aşan `max_age_ms`'i 600000 sayılır.
 Bir hattın araçları (sayfasında her biri için bir sekme var): `GET .../diagnosis` (büyük

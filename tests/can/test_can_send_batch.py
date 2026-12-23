@@ -9,7 +9,8 @@ TxResultSink in ser2netweb/can/hub.py).
   * in this process: a REST frame's max_age_ms above 600000 is taken as 600000; one sender
     keeps at most SEND_RUNNING_MAX running batches on a bus (others still get theirs); a
     batch ends on its own SEND_LINGER_S after its longest max_age (expired, failed
-    session-closed, no session left; GET ?wait= waits for it); a session that fails to close
+    session-closed, no session left; GET ?wait= waits for it); an ended batch's answer is
+    built once for its waiters and polls; a session that fails to close
     still ends its batch; POST .../signals/send's wait ends when the bus stops; a batch that
     ended is kept SEND_KEEP_S, at most SEND_BATCHES_MAX
     per bus (the oldest that ended goes first; with all of them running a new send works
@@ -217,6 +218,49 @@ def own_time(lab: Lab) -> None:
           "answers once it has ended  OK")
 
 
+def built_once(lab: Lab) -> None:
+    """An ended batch's answer is built once for every GET waiter and poll, and made again
+    only after SEND_BODY_KEEP_S without one."""
+    builds = []
+    real = can_routes.SendBatch._rows
+
+    def rows(self):
+        builds.append(self.id)
+        return real(self)
+
+    can_routes.SendBatch._rows = rows   # type: ignore[method-assign]
+    try:
+        st, ans = lab.api("POST", f"/buses/{ALONE}/send?wait=0",
+                          {"frames": [{"id": "2AA", "data": "01", "max_age_ms": 600_000}] * 6})
+        assert st == 200 and ans["done"] is False, ans
+        batch = ans["batch"]
+        builds.clear()
+
+        async def waiters_then_flush():
+            waiting = [asyncio.ensure_future(lab.acall(
+                "GET", f"/buses/{ALONE}/send/{batch}?wait=20")) for _ in range(5)]
+            await asyncio.sleep(0.3)
+            assert not any(w.done() for w in waiting), "they wait"
+            await lab.acall("POST", f"/buses/{ALONE}/flush")
+            return await asyncio.gather(*waiting)
+
+        got = lab.run(waiters_then_flush())
+        assert [a["state"] for _st, a in got] == ["done"] * 5, got
+        assert all(a == got[0][1] and a["summary"] == {"flushed": 6} for _st, a in got), got
+        for _ in range(3):
+            assert lab.api("GET", f"/buses/{ALONE}/send/{batch}")[1] == got[0][1]
+        assert builds == [batch], builds
+        can_routes.SEND_BODY_KEEP_S = 0.2
+        lab.api("GET", f"/buses/{ALONE}/send/{batch}")   # (kept 0.2 s from now on)
+        lab.run(asyncio.sleep(0.4))
+        assert lab.api("GET", f"/buses/{ALONE}/send/{batch}")[1] == got[0][1]
+        assert builds == [batch, batch], builds
+    finally:
+        can_routes.SendBatch._rows = real   # type: ignore[method-assign]
+    print("in process: an ended batch's answer is built once for 5 waiters and 3 polls, "
+          "again after SEND_BODY_KEEP_S without one  OK")
+
+
 def close_fails(lab: Lab) -> None:
     """A session that fails to close: the batch ends all the same, the call answers."""
     hub = lab.state.can.hub(ALONE)
@@ -337,15 +381,16 @@ def test_in_process() -> None:
         req, _ref = can_routes.send_request({"id": "123", "max_age_ms": given}, 1)
         assert req.max_age_ns == taken * 1_000_000, (given, req.max_age_ns)
     saved = (can_routes.SEND_KEEP_S, can_routes.SEND_BATCHES_MAX, can_routes.SEND_RUNNING_MAX,
-             can_routes.SEND_LINGER_S)
+             can_routes.SEND_LINGER_S, can_routes.SEND_BODY_KEEP_S)
     lab = Lab()
     try:
-        for part in (owner_cap, own_time, close_fails, signals_stop, limits):
+        for part in (owner_cap, own_time, built_once, close_fails, signals_stop, limits):
             try:
                 part(lab)
             finally:
                 (can_routes.SEND_KEEP_S, can_routes.SEND_BATCHES_MAX,
-                 can_routes.SEND_RUNNING_MAX, can_routes.SEND_LINGER_S) = saved
+                 can_routes.SEND_RUNNING_MAX, can_routes.SEND_LINGER_S,
+                 can_routes.SEND_BODY_KEEP_S) = saved
     finally:
         lab.close()
     print("in process: max_age_ms above 600000 taken as 600000  OK")

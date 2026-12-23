@@ -258,8 +258,8 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
                 "done: every frame has its final result. A send ends when every frame "
                 "has one, when its bus stops, restarts or is deleted, or once its longest "
                 "max_age and 2 s more went by; a frame without a final result then "
-                "(mostly one already in the adapter, which may still have gone out) is "
-                "failed with the error session-closed")},
+                "(still queued, or already in the adapter, which may have gone out all "
+                "the same) is failed with the error session-closed")},
             "created": {"type": "number", "description": "Unix time"},
             "finished": {"type": "number", "nullable": True,
                          "description": "Unix time (null while running)"},

@@ -1149,8 +1149,8 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
   bildiren `GET .../send/{batch}` ve henüz kuyrukta bekleyen çerçevelerini bırakan
   `DELETE .../send/{batch}` içindir (adaptöre geçmiş olanlar geri alınamaz). Bekleme olay
   döngüsünde (event loop) yürür ve iş parçacığı (thread) tutmaz; hat durursa gönderim biter ve
-  o anda son sonucu belli olmayan bir çerçeve — çoğu zaman adaptörde olan, yine de gitmiş
-  olabilecek bir çerçeve — `failed` (`session-closed`) olur.
+  o anda son sonucu belli olmayan bir çerçeve — hâlâ kuyrukta bekleyen ya da adaptöre geçmiş
+  (yine de gitmiş olabilecek) bir çerçeve — `failed` (`session-closed`) olur.
 - **Canlı akış:** `/api/v1/can/buses/{id}/stream` adresinde bir WebSocket, alt protokol
   `ser2netweb.can.v1`, bir bearer token ya da web arayüzünün oturumuyla: iki zaman
   damgasıyla ikili çerçeve grupları, olaylar (sonuçlar, kayıplar, durum, ayarlar, kilitler),

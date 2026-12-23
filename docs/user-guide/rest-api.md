@@ -142,8 +142,8 @@ kept 10 minutes after it ends, at most 64 per bus (the oldest that ended goes fi
 running ones of one sender per bus, in memory only (beyond that a new send works as before and
 its `batch` is `null`). A send ends once every frame has its result, when its bus stops,
 restarts or is deleted, or 2 s after its longest `max_age_ms`: a frame without a final result
-then — mostly one already in the adapter, which may still have gone out — is `failed` with the
-error `session-closed`. The wait runs on the server's event loop and holds no thread. A
+then — still queued, or already in the adapter (which may have gone out all the same) — is
+`failed` with the error `session-closed`. The wait runs on the server's event loop and holds no thread. A
 frame's `max_age_ms` above 600000 (10 minutes) counts as 600000.
 A bus's tools (its page has a tab for each): `GET .../diagnosis` (what is most likely wrong,
 worst first, with what to try) and `GET /can/health` (this computer's CAN side: kernel,

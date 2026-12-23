@@ -536,7 +536,7 @@ DURATIONS = {
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
     "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
     "can/test_can_api.py": 15, "config/test_import_bootloader.py": 26,
-    "can/test_can_send_batch.py": 15,
+    "can/test_can_send_batch.py": 20,
 }
 
 # -j when none is given: one file at a time, as before. Many tests here assert times (time
