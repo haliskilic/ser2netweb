@@ -15,7 +15,9 @@
     /usr/share/doc/ser2netweb and the examples of packaging/can/ in its examples/ (the
     helper's allow-list, systemd-networkd's settings of a CAN interface), takes its version
     from ser2netweb/__init__.py, and names no other package (no Provides, Conflicts,
-    Replaces, Breaks: the classic ser2net daemon's package is unrelated);
+    Replaces, Breaks: the classic ser2net daemon's package is unrelated); the .rpm owns
+    every folder of /usr/share/doc/ser2netweb that gets a file, and no other (rpm owns only
+    the folders a package lists, and leaves the others behind at a removal, #293);
   * the file names are the formats' own, with the version as tagged (no "~");
   * the scripts (POSIX sh) never enable or start a service: on an install and an upgrade
     they make the account (systemd-sysusers, else groupadd / useradd) and the folder
@@ -25,7 +27,8 @@
     remove, upgrade; 1, 2, 0),
     run with stand-ins for those programs (Linux);
   * with SER2NETWEB_NFPM=<nfpm> (and dpkg-deb for a look inside), the packages of a stand-in
-    executable: their files, version and dependencies.
+    executable: their files, version and dependencies; the .rpm's header (read here, no rpm
+    tool needed): its files, and the folders it owns.
 What only an install shows (dpkg / rpm in clean Debian, Ubuntu, Fedora and AlmaLinux
 containers, and on a real systemd) is CI's (tests/package_smoke.sh).
 
@@ -35,6 +38,8 @@ import glob
 import os
 import re
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -69,6 +74,22 @@ DOCS = sorted(os.path.relpath(os.path.join(folder, name), os.path.join(ROOT, "do
               for name in names if name.endswith(".md") and
               (folder, name) != (os.path.join(ROOT, "docs"), "README.md"))
 WANT_FILES |= {f"/usr/share/doc/ser2netweb/{page}" for page in DOCS}
+DOC = "/usr/share/doc/ser2netweb"
+
+
+def doc_folders(paths):
+    """The folders of /usr/share/doc/ser2netweb (and it itself) that `paths` put a file in."""
+    found = set()
+    for path in paths:
+        folder = os.path.dirname(path)
+        while folder == DOC or folder.startswith(DOC + "/"):
+            found.add(folder)
+            folder = os.path.dirname(folder)
+    return found
+
+
+# what the .rpm owns (rpm owns only the folders a package lists)
+WANT_DIRS = doc_folders(WANT_FILES)
 
 
 def read(*parts):
@@ -149,15 +170,17 @@ def _verify(path):
 
 
 def _config():
-    """nfpm.yaml's top-level keys and its contents' (src, dst, packager) entries (the
-    file's own simple YAML: block style, two-space indents)."""
+    """nfpm.yaml's top-level keys, its contents' file entries (src, dst, packager) and its
+    folder entries (type: dir; dst, packager, mode) (the file's own simple YAML: block
+    style, two-space indents)."""
     text = read(PKG, "nfpm.yaml")
     keys = re.findall(r"(?m)^([a-z_]+):", text)
-    entries = []
+    entries, dirs = [], []
     for block in re.split(r"(?m)^  - ", text.split("\ncontents:\n", 1)[1].split("\nscripts:", 1)[0])[1:]:
-        fields = dict(re.findall(r"(?m)^\s*(src|dst|packager|expand): (\S+)", "    " + block))
-        entries.append(fields)
-    return text, keys, entries
+        fields = dict(re.findall(r"(?m)^\s*(src|dst|packager|expand|type|mode): (\S+)",
+                                 "    " + block))
+        (dirs if fields.get("type") == "dir" else entries).append(fields)
+    return text, keys, entries, dirs
 
 
 def _is_glob(src):
@@ -179,7 +202,7 @@ def _globbed(pattern):
 
 
 def test_config():
-    text, keys, entries = _config()
+    text, keys, entries, dirs = _config()
     assert re.search(r"(?m)^name: ser2netweb$", text)
     assert re.search(r"(?m)^version: \$\{SER2NETWEB_VERSION\}$", text)
     assert re.search(r"(?m)^version_schema: semver$", text), "3.0.0-rc.1 -> 3.0.0~rc.1"
@@ -231,9 +254,17 @@ def test_config():
     assert {e["src"] for e in entries if "/examples/" in e["dst"]} == {
         "packaging/can/helper.json", "packaging/can/80-can.network",
         "packaging/can/helper-usbip.conf"}
+    # (#293) the .rpm owns the folders of the documentation: every one that gets a file (the
+    # .deb has them anyway; rpm owns only those listed, and leaves the others behind when
+    # the package is removed); nothing but those (/usr/bin and co. are the system's)
+    got, want = {d["dst"] for d in dirs}, doc_folders(dsts)
+    assert got == want, f"folders that get a file vs type: dir entries: {sorted(got ^ want)}"
+    assert want == WANT_DIRS and len(WANT_DIRS) >= 9 and len(dirs) == len(got), sorted(want)
+    for d in dirs:
+        assert d.get("packager") == "rpm" and d.get("mode") == "0755" and "src" not in d, d
     print("nfpm.yaml: the executable, the units, sysusers.d / tmpfiles.d, the licences, the "
           f"documentation ({len(DOCS)} pages of docs/, as laid out there), the CAN examples; "
-          "no other package named  OK")
+          f"the .rpm owns the {len(WANT_DIRS)} folders of {DOC}; no other package named  OK")
 
 
 def test_names():
@@ -335,6 +366,34 @@ def test_scripts():
           f"never enable or start{'' if running else ' (systemd not running here)'}  OK")
 
 
+def rpm_files(path):
+    """The entries of an .rpm, {path: mode}, from its main header (the lead, the signature
+    header padded to 8 bytes, then the main header: an index of (tag, type, offset, count)
+    and its data; BASENAMES, DIRNAMES, DIRINDEXES and FILEMODES)."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    pos = 96   # (the lead)
+    for header in range(2):
+        assert data[pos:pos + 3] == b"\x8e\xad\xe8", f"no rpm header at {pos}"
+        count, size = struct.unpack(">II", data[pos + 8:pos + 16])
+        index = data[pos + 16:pos + 16 + 16 * count]
+        store = data[pos + 16 + 16 * count:pos + 16 + 16 * count + size]
+        pos += 16 + 16 * count + size
+        if header == 0:
+            pos = (pos + 7) & ~7
+    tags = {}
+    for k in range(count):
+        tag, kind, off, n = struct.unpack(">IIII", index[16 * k:16 * k + 16])
+        if kind == 8:   # a string array
+            tags[tag] = store[off:].split(b"\0")[:n]
+        elif kind == 4:   # int32
+            tags[tag] = struct.unpack(f">{n}I", store[off:off + 4 * n])
+        elif kind == 3:   # int16
+            tags[tag] = struct.unpack(f">{n}H", store[off:off + 2 * n])
+    names, folders, which, modes = (tags[t] for t in (1117, 1118, 1116, 1030))
+    return {(folders[i] + name).decode(): mode for name, i, mode in zip(names, which, modes)}
+
+
 def test_build_with_nfpm():
     nfpm = os.environ.get("SER2NETWEB_NFPM")
     if not nfpm:
@@ -368,6 +427,15 @@ def test_build_with_nfpm():
             print(f"{os.path.basename(deb)}: files, version, Depends  OK")
         else:
             print("SKIP a look inside the .deb: no dpkg-deb here")
+        for rpm in (p for p in made if p.endswith(".rpm")):
+            entries = rpm_files(rpm)
+            files = {p for p, mode in entries.items() if not stat.S_ISDIR(mode)}
+            owned = {p: mode for p, mode in entries.items() if stat.S_ISDIR(mode)}
+            assert files == WANT_FILES, f"{os.path.basename(rpm)}'s files: {sorted(files ^ WANT_FILES)}"
+            assert set(owned) == WANT_DIRS, \
+                f"{os.path.basename(rpm)}: folders owned ^ wanted: {sorted(set(owned) ^ WANT_DIRS)}"
+            assert all(stat.S_IMODE(m) == 0o755 for m in owned.values()), owned
+        print(f"the .rpm's files, and the {len(WANT_DIRS)} folders of {DOC} it owns  OK")
     print("the packages of a stand-in executable, named as release_guard lists them  OK")
 
 
