@@ -250,7 +250,8 @@ A destination that confirmed an Ed25519 or ECDSA key says *the server no longer 
 key of the confirmed type (…)* when the server shows no key of that type any more: nothing is
 sent. Check on the server that its keys were changed on purpose (`ssh-keygen -lf` on its
 `/etc/ssh/ssh_host_*_key.pub`); the way out today is to delete the destination and add it
-again, then confirm the server's new key there.
+again, then confirm the server's new key there. The destination added again sends the history
+still kept once more, as new files beside the old ones.
 
 ### Where are the logs?
 

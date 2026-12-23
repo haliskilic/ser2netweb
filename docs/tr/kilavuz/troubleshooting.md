@@ -257,7 +257,8 @@ Bir Ed25519 ya da ECDSA anahtarı onaylamış bir hedef, sunucu artık o türde 
 göstermediğinde *sunucu artık onaylanmış türde (…) bir ana makine anahtarı göstermiyor* der:
 hiçbir şey gönderilmez. Sunucunun anahtarlarının bilerek değiştirildiğini sunucuda denetleyin
 (`/etc/ssh/ssh_host_*_key.pub` dosyalarında `ssh-keygen -lf`); bugün çıkış yolu hedefi silip
-yeniden eklemek, ardından sunucunun yeni anahtarını orada onaylamaktır.
+yeniden eklemek, ardından sunucunun yeni anahtarını orada onaylamaktır. Yeniden eklenen hedef,
+hâlâ tutulan geçmişi eski dosyaların yanına yeni dosyalar olarak bir kez daha gönderir.
 
 ### Günlükler nerede?
 
