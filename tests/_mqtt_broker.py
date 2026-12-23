@@ -8,7 +8,9 @@
         broker.drop()                          # cut every connection (their Wills go out)
 
 It answers CONNECT (CONNACK with ``connack``, 0 = accepted; any other code closes the
-connection), PUBLISH at QoS 0/1/2 (PUBACK; PUBREC, then PUBCOMP), SUBSCRIBE (SUBACK; a
+connection), PUBLISH at QoS 0/1/2 (PUBACK; PUBREC, then PUBCOMP — sent once the message is
+recorded and routed, as a broker acknowledges what it took: a client that has its PUBACK
+finds its message in ``messages``), SUBSCRIBE (SUBACK; a
 filter in ``refuse`` gets 0x80), UNSUBSCRIBE, PINGREQ and DISCONNECT, and routes what is
 published to the subscriptions it matches ('+' one level, '#' the rest), at the lower of
 the two QoS (at most 1), without the retain flag. A retained message is kept per topic (an
@@ -227,14 +229,16 @@ class MqttBroker:
                     tlen = int.from_bytes(body[:2], "big")
                     topic, pos = body[2:2 + tlen].decode(), 2 + tlen
                     refused = bytes((self.puback, 0)) if v5 and self.puback else b""
+                    mid = b""
                     if qos:
                         mid, pos = body[pos:pos + 2], pos + 2
-                        client.send(_packet(0x40 if qos == 1 else 0x50, mid + refused))
                     props: dict = {}
                     if v5:
                         props, pos = _properties(body, pos)
                     if not refused:
                         self._published(topic, bytes(body[pos:]), qos, retain, props)
+                    if qos:  # (after it was recorded: what its PUBACK says)
+                        client.send(_packet(0x40 if qos == 1 else 0x50, mid + refused))
                 elif kind == 6:  # PUBREL
                     client.send(b"\x70\x02" + body[:2])
                 elif kind == 8:  # SUBSCRIBE
