@@ -41,6 +41,9 @@ tests/test_ui_layout.py):
     is drawn again in the other theme's colours;
   * an action whose answer comes after the table was replaced (its 2-second refresh: the
     row and the button that asked are gone) still says what it did;
+  * (#292) a click on a row's button 0 or 5 ms after the table's refresh brought it reaches
+    the server (htmx wired swapped-in buttons only when it settled the swap, 20 ms later
+    by default, and a click before then did nothing);
   * (3.11.0) a CAN bus's row on /can and a peer's row in the dashboard's LAN cluster panel
     (a second node, a manual peer): their More menus by the keyboard as a mapping row's
     (Enter on the first item, ↓ ↑ Home End round, Escape gives the focus back to More);
@@ -161,9 +164,9 @@ def present(page, sel, ms=10000):
 
 def wired(page, eid, ms=5000):
     """htmx has wired the control `eid`: a refresh's swapped-in rows are wired when htmx
-    settles the swap, a timer after it (20 ms, later on a loaded machine), and a click on
-    one of their buttons before then does nothing. A person can't choose a menu item that
-    soon after a refresh (and an open menu holds the refresh back); a test's keys can."""
+    settles the swap, and a click on one of their buttons before then does nothing. Since
+    #292 it settles at once (base.html: defaultSettleDelay 0; before, a timer 20 ms after
+    the swap); the check stays, so that a test's keys never outrun it."""
     return until(page, "id => { const e = document.getElementById(id);"
                        " return !!e && !e.closest('.htmx-added, .htmx-settling'); }", ms, eid)
 
@@ -766,7 +769,8 @@ def check_late_answer(page, base, bad):
     held = []
     page.route("**/api/mappings/*/duplicate", lambda route: held.append(route))
     # clicked once htmx has taken in the table it is in (it wires swapped-in buttons when
-    # they settle; a click before then does nothing), checked and clicked in one go
+    # they settle — at once since #292; a click before then does nothing), checked and
+    # clicked in one go
     page.wait_for_function(
         "id => { const b = document.getElementById(id);"
         " if (!b || b.closest('.htmx-added, .htmx-settling')) return false;"
@@ -787,6 +791,51 @@ def check_late_answer(page, base, bad):
                  10000):
         bad.append("late answer: a copy answered after the table was replaced said nothing")
     page.unroute("**/api/mappings/*/duplicate")
+
+
+def check_fresh_rows(page, base, bad):
+    """(#292) A click on a row's button right after a refresh brought the table: htmx wires
+    swapped-in content when it settles the swap, by default 20 ms later, and a click before
+    then did nothing. The table's own refresh (refreshMappings, the hash it sends dropped so
+    the server sends the table again, as when its content changed), then gamma's Start
+    clicked 0 or 5 ms after the swap; its request is answered here (gamma stays stopped)."""
+    page.goto(base + "/")
+    run = f"m-{GAMMA}-run"
+    if not present(page, "#" + run):
+        bad.append("fresh rows: no Start button for gamma")
+        return
+    asked = []
+    path = f"**/api/mappings/{GAMMA}/start"
+    page.route(path, lambda route: (asked.append(route.request.url), route.fulfill(status=204)))
+    page.evaluate("""id => {
+        window.__fresh = {armed: false, delay: 0, clicked: 0};
+        document.addEventListener("htmx:afterSwap", function (e) {
+          const f = window.__fresh;
+          if (!f.armed || !e.target || e.target.id !== "mappings") return;
+          f.armed = false;
+          setTimeout(function () { document.getElementById(id).click(); f.clicked++; }, f.delay);
+        });
+      }""", run)
+    tries, got = 8, {}
+    for delay in (0, 5):
+        got[delay] = 0
+        for _ in range(tries):
+            before = len(asked)
+            n = page.evaluate("""d => { const f = window.__fresh; f.delay = d; f.armed = true;
+                document.getElementById("mappings").removeAttribute("data-hash");
+                htmx.trigger(document.body, "refreshMappings"); return f.clicked; }""", delay)
+            # (a refresh already on its way takes this one's place: the next one, 2 s on, swaps)
+            if not until(page, "n => window.__fresh.clicked > n", 6000, n):
+                bad.append("fresh rows: the table's refresh did not swap it")
+                break
+            t = time.monotonic()
+            while len(asked) == before and time.monotonic() - t < 2:
+                page.wait_for_timeout(20)
+            got[delay] += len(asked) > before
+    page.unroute(path)
+    if any(got[d] < tries for d in got):
+        bad.append(f"fresh rows: clicks on Start that reached the server, of {tries}, by ms "
+                   "after the refresh's swap: " + ", ".join(f"{d} ms: {got[d]}" for d in got))
 
 
 def menu_keys(page, bad, where, rid, items):
@@ -1188,6 +1237,10 @@ def main():
             print("an action answered after the table was replaced: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
             n = len(bad)
+            check_fresh_rows(page, srv.base, bad)
+            print("(#292) a click 0 or 5 ms after a refresh swapped the table in reaches the "
+                  "server: " + ("OK" if len(bad) == n else "problems"), flush=True)
+            n = len(bad)
             check_can_menu(page, srv.base, bad)
             print("a CAN bus's row menu: keyboard, refresh held while open, Restart, Edit as a link: "
                   + ("OK" if len(bad) == n else "problems"), flush=True)
@@ -1213,7 +1266,7 @@ def main():
             pair[0].wait()
     assert not bad, "UI controls:\n  " + "\n  ".join(bad)
     print("\nPASS: UI controls (menus, summary, form sections, CAN form sections, notification "
-          "areas, settings index, plot readout, late answers, rows deleted live)")
+          "areas, settings index, plot readout, late answers, fresh rows, rows deleted live)")
 
 
 if __name__ == "__main__":

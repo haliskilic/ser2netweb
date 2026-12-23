@@ -13,8 +13,10 @@
   <link rel="stylesheet" href="{{ base }}/static/app.css?v={{ asset_version }}">
   <link rel="icon" href="data:,">
   {# htmx features the UI doesn't use stay off: no eval (hx-on, js: values, trigger
-     filters), no <script> run from a fragment, no injected indicator <style> #}
-  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false}'>
+     filters), no <script> run from a fragment, no injected indicator <style>. Swapped-in
+     content settles at once (htmx wires its buttons when it settles, 20 ms later by
+     default: a click on a row a refresh had just brought did nothing, #292) #}
+  <meta name="htmx-config" content='{"allowEval":false,"allowScriptTags":false,"includeIndicatorStyles":false,"defaultSettleDelay":0}'>
   <script src="{{ base }}/static/htmx.min.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/app.js?v={{ asset_version }}" defer></script>
   <script src="{{ base }}/static/points.js?v={{ asset_version }}" defer></script>
