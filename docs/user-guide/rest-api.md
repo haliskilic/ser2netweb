@@ -128,21 +128,23 @@ changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/bu
 `{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second, or
 `?wait=` 0 to 30 seconds; the answer's `batch` names the send and `done` says whether every
 frame has its result), `GET .../send/{batch}` (what became of each frame: `state` `running` or
-`done`, `summary`, `results` in the order sent, `?results=false` for the summary only),
-`DELETE .../send/{batch}` (drops its frames still queued: `failed`, error `cancelled`),
-`GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
+`done`, `summary`, `results` in the order sent, `?results=false` for the summary only,
+`?wait=` up to 30 seconds for the send to end first), `DELETE .../send/{batch}` (drops its
+frames still queued: `failed`, error `cancelled`; those already in the adapter can't be taken
+back), `GET/POST .../periodic`, `DELETE .../periodic/{job}`, `PUT .../settings` (bit timing and
 modes now: a live change of the bus), `POST .../flush`, `POST .../busrestart`, `POST/DELETE .../lock`. The
 live traffic is a WebSocket at `/api/v1/can/buses/{id}/stream` (subprotocol
 `ser2netweb.can.v1`) with the same token, or the web UI's sign-in. Lending a bus's USB
 adapter (exclusive mode): `GET/POST/DELETE /can/buses/{id}/lend` (`can-lend` in `features`);
 the CAN guide: [`docs/CAN.md`](../CAN.md).
 A send's batch is for the token or account that sent it and for admins (others get 404); it is
-kept 10 minutes after it ends, at most 64 per bus (the oldest that ended goes first; with 64
-still running, a new send works as before and its `batch` is `null`), in memory only. A send
-ends once every frame has its result, when its bus stops, restarts or is deleted, or 2 s after
-its longest `max_age_ms`: a frame still queued then is `failed` with the error
-`session-closed`. The wait runs on the server's event loop and holds no thread. A frame's
-`max_age_ms` above 600000 (10 minutes) counts as 600000.
+kept 10 minutes after it ends, at most 64 per bus (the oldest that ended goes first) and 16
+running ones of one sender per bus, in memory only (beyond that a new send works as before and
+its `batch` is `null`). A send ends once every frame has its result, when its bus stops,
+restarts or is deleted, or 2 s after its longest `max_age_ms`: a frame without a final result
+then — mostly one already in the adapter, which may still have gone out — is `failed` with the
+error `session-closed`. The wait runs on the server's event loop and holds no thread. A
+frame's `max_age_ms` above 600000 (10 minutes) counts as 600000.
 A bus's tools (its page has a tab for each): `GET .../diagnosis` (what is most likely wrong,
 worst first, with what to try) and `GET /can/health` (this computer's CAN side: kernel,
 modules, USB adapters, the helper; also logged at start-up); the bit-timing calculator, which
