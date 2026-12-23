@@ -64,8 +64,13 @@ düşük kimlikler yine önce gider); bu sırada başlatılan periyodik bir çer
 fazla bir grup kadar gecikebilir, sonraki zamanlaması değişmez; başka bir istemci ya da
 periyodik bir çerçeve göndermek istediğinde, bir çerçeve onaylanmadığında (bir hata
 çerçevesi) ya da yol takıldığında bir sonraki çerçeveden itibaren yeniden pencere geçerlidir.
-Diğer python-can arayüzleri gönderdiklerini doğrulamaz: onlarda eskisi gibi yalnızca pencere
-geçerlidir. En uzun bekleme süresi (varsayılan 2 sn) içinde
+Burada bir istemci bir akış bağlantısı, bir hizmet ya da bir REST çağrısıdır: her
+`POST …/send` ayrı bir gönderendir, bu yüzden aynı anda iki gönderimi bekleten bir REST
+istemcisi grup almaz (bir sonrakini öncekisi bitince gönderin ya da daha büyük bir
+`tx.session_queue` ile tek ve daha büyük bir gönderim yapın). Hat onaylamayı bıraktığında en
+fazla bir grup adaptörde kalır ve bir düğüm yeniden onayladığında, en uzun bekleme süresini
+aşmış olarak gider; **Boşalt** onu bırakır. Diğer python-can arayüzleri gönderdiklerini
+doğrulamaz: onlarda eskisi gibi yalnızca pencere geçerlidir. En uzun bekleme süresi (varsayılan 2 sn) içinde
 hatta çıkmayan bir çerçeveden vazgeçilir (`expired`) ve 300 ms boyunca hiçbir çerçeveyi
 doğrulamamış bir gönderme yolu, çerçevesiyle birlikte herkese **takılı** olarak gösterilir.
 Çerçeve düşürebilen her yer düşürdüklerini sayar ve söyler (başlıktaki **Kayıp**, `lost`

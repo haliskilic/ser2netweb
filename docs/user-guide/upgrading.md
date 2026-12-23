@@ -50,7 +50,7 @@ Each release's row applies also when you skip it (3.5 to 3.12: every row from 3.
 
 | Release | What its first start changes |
 |---|---|
-| 3.12.0 | nothing in the data; every CAN bus sends with *Burst for a lone sender* at 8 ms (`tx.burst_ms`, written at the next save of `config.json`): `0` keeps the earlier scheduling ([CAN bus](../CAN.md)) |
+| 3.12.0 | nothing in the data; every CAN bus on an adapter that confirms each frame sends with *Burst for a lone sender* at 8 ms (`tx.burst_ms`, written at the next save of `config.json`): `0` keeps the earlier scheduling ([CAN bus](../CAN.md)) |
 | 3.11.0 | nothing in the configuration or the data |
 | 3.10.0 | nothing in the configuration or the data |
 | 3.9.0 | nothing at the start; `backups/kept.json` appears once an admin keeps a version in the [change history](change-history.md) |

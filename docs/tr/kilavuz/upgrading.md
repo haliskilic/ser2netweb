@@ -52,7 +52,7 @@ satır):
 
 | Sürüm | İlk başlatması neyi değiştirir |
 |---|---|
-| 3.12.0 | verilerde hiçbir şey; her CAN hattı *Tek gönderen için grup gönderimi* 8 ms ile gönderir (`tx.burst_ms`, `config.json` dosyasının bir sonraki kaydında yazılır): `0` önceki zamanlamayı korur ([CAN hattı](../CAN.md)) |
+| 3.12.0 | verilerde hiçbir şey; her çerçeveyi doğrulayan bir adaptördeki her CAN hattı *Tek gönderen için grup gönderimi* 8 ms ile gönderir (`tx.burst_ms`, `config.json` dosyasının bir sonraki kaydında yazılır): `0` önceki zamanlamayı korur ([CAN hattı](../CAN.md)) |
 | 3.11.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.10.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.9.0 | başlatmada hiçbir şey; bir yönetici [değişiklik geçmişinde](change-history.md) bir sürümü koruduğunda `backups/kept.json` oluşur |
@@ -168,7 +168,7 @@ eklediği ayarlar):
 
 | Geri dönüş | Kaybolan |
 |---|---|
-| 3.12 → 3.11 | CAN hatlarının *Tek gönderen için grup gönderimi* ayarı (`tx.burst_ms`): 3.11 yalnız pencereyle gönderir, daha yeni dosya geri yüklenmezse bir sonraki 3.12 başlangıcı yeniden 8 ms yapar; REST gönderimlerinin yalnız bellekte tutulan grupları |
+| 3.12 → 3.11 | CAN hatlarının *Tek gönderen için grup gönderimi* ayarı (`tx.burst_ms`): 3.11 yalnız pencereyle gönderir, daha yeni dosya geri yüklenmezse bir sonraki 3.12 başlangıcı yeniden 8 ms yapar; REST gönderimlerinin yalnızca bellekte tutulan kayıtları (`batch`) |
 | 3.11 → 3.10 | hiçbir şey |
 | 3.10 → 3.9 | hiçbir şey (küme panelinin katlanmış durumu tarayıcıda tutulur) |
 | 3.9 → 3.8 ya da 3.7.2 | korunan sürümlerin işaretleri: `backups/kept.json` yok sayılır, böylece korunan bir yedek de diğerleri gibi budanır (gerekenleri önce `backups/` dışına kopyalayın); bir 3.9 dışa aktarımı önyükleyicileri olmadan içe aktarılır |

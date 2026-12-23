@@ -144,7 +144,10 @@ its `batch` is `null`). A send ends once every frame has its result, when its bu
 restarts or is deleted, or 2 s after its longest `max_age_ms`: a frame without a final result
 then — still queued, or already in the adapter (which may have gone out all the same) — is
 `failed` with the error `session-closed`. The wait runs on the server's event loop and holds no thread. A
-frame's `max_age_ms` above 600000 (10 minutes) counts as 600000.
+frame's `max_age_ms` above 600000 (10 minutes) counts as 600000. Each `POST …/send` is a sender
+of its own for the bus's burst for a lone sender ([CAN](../CAN.md)): to keep the burst and
+the order, send the next part once the previous is done (`GET …/send/{batch}?wait=`), or raise
+`tx.session_queue` and send one larger list.
 A bus's tools (its page has a tab for each): `GET .../diagnosis` (what is most likely wrong,
 worst first, with what to try) and `GET /can/health` (this computer's CAN side: kernel,
 modules, USB adapters, the helper; also logged at start-up); the bit-timing calculator, which
