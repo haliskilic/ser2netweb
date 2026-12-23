@@ -245,6 +245,18 @@ def test_error_mapping():
                      (ValueError("odd"), BackendError)):
         e = pc._tx_error(exc)
         assert type(e) is cls, (exc, e)
+    # (3.12.0) Vector's way of saying it, by its text ("_" read as a space) or its code
+    # (11 only from Vector's error: another interface's 11 is something else)
+
+    class VectorOperationError(CanOperationError):
+        pass
+    for exc, cls in ((CanOperationError("xlCanTransmit failed (XL_ERR_QUEUE_IS_FULL) "
+                                        "[Error Code 11]", error_code=11), TxQueueFull),
+                     (VectorOperationError("xlCanTransmit failed", error_code=11), TxQueueFull),
+                     (CanOperationError("failed", error_code=11), BackendError),
+                     (CanOperationError("ERR_QUEUE_FULL"), TxQueueFull)):
+        e = pc._tx_error(exc)
+        assert type(e) is cls, (exc, e)
     assert "refused the frame: ValueError: odd" in str(pc._tx_error(ValueError("odd")))
     assert "stopped taking frames" in str(pc._tx_error(OSError(19, "No such device")))
     # receiving: always "missing" (the hub's watcher opens it again)

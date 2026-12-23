@@ -12,8 +12,8 @@ transmission is allowed; one-shot frames without an acknowledgement fail with `n
 bus-off fails what was in flight; transmit and settings locks (holder, admin break,
 expiry, queued frames of others refused); settings_set (roles, manage, the `settings`
 event, audit); every refusal code in its order; a backend without echoes still reports
-`sent` and shows the frames. (3.12.0) A lone sender's burst: more than the window inside
-the adapter (tx.burst_ms of bus time), in order; 1500 frames of one sender fill a 500 kbit/s
+`sent` and shows the frames. (3.12.0) A lone sender's burst on an adapter with echoes: more
+than the window inside the adapter (tx.burst_ms of bus time), in order; 1500 frames of one sender fill a 500 kbit/s
 bus at least 55 % of the time (not on Windows or under coverage); test_window keeps the
 window alone with tx.burst_ms 0.
 
