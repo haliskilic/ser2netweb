@@ -1344,12 +1344,11 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   yaklaşık 900). Linux'ta aynı Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. İkisi de
   3.12.0'dan önce ölçüldü: tek başına gönderen bir istemcinin artık en fazla 8 ms'lik, en
   fazla 32 çerçevesi yankılarını birlikte bekler (grup, `tx.burst_ms`; SocketCAN'de en fazla
-  arayüzün `txqueuelen` değeri kadar). Aynı hesapla bu, yüksek bit hızlarında hızı birkaç
-  katına çıkarır (1 Mbit/s'te saniyede yaklaşık 3500 çerçeve), ama gruptan uzun süren bir
-  yankı aradaki sürede hattı boş bırakır: CANlib üzerinden 500 kbit/s ve altındaki bir hat
-  doldurulamaz (Leaf'te henüz ölçülmedi). Rest-bus zamanlaması ve saniyede 100 çerçevelik bir
-  dayanıklılık testi (soak) bunun çok altında kalır; hattın sınırına yakın bir yük testi için
-  yükü Linux'tan üretin.
+  arayüzün `txqueuelen` değeri kadar). Aynı hesapla CANlib üzerinden hat hiçbir hızda tam
+  dolmaz; en az 1 Mbit/s'te dolar (yaklaşık yarısı: yankı süresi başına 32 çerçeve, saniyede
+  yaklaşık 3500 çerçeve), 500 kbit/s'te yaklaşık %85, 125 kbit/s'te %75 (Leaf'te henüz
+  ölçülmedi). Rest-bus zamanlaması ve saniyede 100 çerçevelik bir dayanıklılık testi (soak)
+  bunun çok altında kalır; hattın sınırına yakın bir yük testi için yükü Linux'tan üretin.
 - **Windows'ta bus-off.** Leaf CANlib üzerinden bus-off'tan kendiliğinden çıkar. Yeniden
   başlama süresi 0 iken ser2netweb bus-off anında tutamaçlarını hattan çeker (off bus),
   böylece hat, Linux'taki gibi, elle yeniden başlatılana kadar bus-off kalır. Bu, başka bir

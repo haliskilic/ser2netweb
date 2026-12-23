@@ -472,13 +472,17 @@ def test_burst_ends_with_a_job_trouble_and_errors():
     """No burst while a periodic job runs, on a path that confirmed nothing yet (a bus
     nobody acknowledges keeps the window), after it got stuck, a lost or failed (no-ack)
     frame, or an error frame (the host's count of clean frames)."""
-    host = SignalHost(window=4, stuck_ms=50)
+    host = SignalHost(window=4, stuck_ms=200)
     s, adapter, a = _burst_rig(host)
     burst = 8_000_000 // FRAME_NS
     # nobody acknowledges: the window, and stuck
     _settled(s, adapter, 4)
     assert _wait(lambda: s.stuck(), 5) and s._ok == 0
-    adapter.confirm(s, 4)                 # (the first echo ends the stuck state)
+    # the late echoes (the first ends the stuck state; the frames behind it, as old, may
+    # make it stuck again meanwhile), then `window` echoes of fresh frames: the burst
+    adapter.confirm(s, 4)
+    assert _wait(lambda: adapter.held() >= 4, 5), adapter.held()
+    adapter.confirm(s, 4)
     _settled(s, adapter, burst)
     # a periodic job starts: the window again
     job = s.add_job(a, _req(0x010, b"\x01"), 3_600_000_000_000)
@@ -568,14 +572,15 @@ def test_burst_caps_and_off():
         s.stop()
     finally:
         sched_mod.BURST_FORGET_NS = forget
-    # off: the window, frame for frame as before
-    host = SignalHost(window=4, burst_ms=0)
+    # off: the window, frame for frame as before (max_age and stuck_ms far off: Windows'
+    # coarse timers before Python 3.13 make each round take a timer tick or more)
+    host = SignalHost(window=4, burst_ms=0, max_age_ms=60000, stuck_ms=60000)
     s, adapter, _a = _burst_rig(host, frames=60)
-    for i in range(50):
+    for i in range(12):
         _settled(s, adapter, 4)
         adapter.confirm(s, 1)
     _settled(s, adapter, 4)
-    assert [f[0] for f in adapter.sent] == [0x100 + i % 32 for i in range(54)], adapter.sent
+    assert [f[0] for f in adapter.sent] == [0x100 + i % 32 for i in range(16)], adapter.sent
     s.stop()
     print(f"burst: at most {sched_mod.BURST_MAX} frames, at most the adapter's queue (its "
           "tx_capacity, or for a while what it held when full); burst_ms 0: the window "
@@ -702,10 +707,10 @@ def test_burst_stuck_time():
     most = 0
     deadline = time.monotonic() + 5
     while adapter.done < 8 and time.monotonic() < deadline:
-        assert not s.stuck(), s.snapshot()
         most = max(most, adapter.held())
         time.sleep(0.001)
     assert adapter.done == 8 and most == 2, (adapter.done, most)
+    assert host.changes == 0, "counted stuck while the echoes came"   # (tx_state_changed)
     adapter.stalled = True
     s.submit(a, [_req(0x100, bytes(8), ref=100 + i) for i in range(4)])
     assert _wait(lambda: s.stuck(), 2), s.snapshot()

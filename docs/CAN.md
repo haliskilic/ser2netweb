@@ -1295,11 +1295,11 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   same Leaf sent 3300 frames/s at 1 Mbit/s. Both were measured before 3.12.0: a client
   sending alone now has up to 8 ms of frames, at most 32, waiting for their echoes together
   (the burst, `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). By the same
-  arithmetic that is several times the rate at high bit rates (about 3500 frames/s at
-  1 Mbit/s), but an echo that takes longer than the burst leaves the bus idle in between:
-  through CANlib a bus of 500 kbit/s or less can't be filled (not measured on the Leaf
-  yet). Rest-bus timing and a 100 frames/s soak are well inside it; for a load test near the
-  bus's limit, generate the load from Linux.
+  arithmetic, through CANlib the bus stays below full at every rate, least at 1 Mbit/s
+  (about half: 32 frames per echo time, about 3500 frames/s), about 85 % at 500 kbit/s and
+  75 % at 125 kbit/s (not measured on the Leaf yet). Rest-bus timing and a 100 frames/s
+  soak are well inside it; for a load test near the bus's limit, generate the load from
+  Linux.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program
