@@ -537,9 +537,10 @@ def test_reason_in_page_language(a, sessions):
     from ser2netweb import i18n
 
     gone = P.TYPE_GONE.format("ecdsa-sha2-nistp256")
+    fp = "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
     reasons = {P.NO_HOST_KEY_TYPE: TR[P.NO_HOST_KEY_TYPE],
                P.NO_COMMON_HOST_KEY: TR[P.NO_COMMON_HOST_KEY],
-               P.RSA_PIN_REFUSED: TR[P.RSA_PIN_REFUSED],
+               P.RSA_PIN_REFUSED.format(fp): TR[P.RSA_PIN_REFUSED].format(fp),
                gone: TR[P.TYPE_GONE].format("ecdsa-sha2-nistp256")}
     for english, turkish in reasons.items():
         assert turkish != english, english
@@ -552,6 +553,7 @@ def test_reason_in_page_language(a, sessions):
             assert got == f"line m-x: {want} (try 2)", (lang, got)
     assert aroutes.shown_reason("the SSH connection failed (KeyExchangeFailed 3)") == \
         "the SSH connection failed (KeyExchangeFailed 3)", "the others as they are"
+    assert aroutes.shown_reason(None) is None and aroutes.shown_reason(3) == 3, "no text"
 
     arch = a.state.archive
     d = a.loop.run_until_complete(arch.save_destination(

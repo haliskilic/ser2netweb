@@ -20,8 +20,9 @@ asyncssh's own server for SFTP):
   * (#294) SFTP with asyncssh 2.25 on, a destination confirmed with the RSA key of a server
     that signs it only with ssh-rsa (SHA-1) but shows an Ed25519 key too: its round says
     the Ed25519 key waits to be confirmed (as a changed key, with why); confirmed, the
-    files go. A host key confirmed while a round connects with the one before is not undone
-    by that round's answer.
+    files go. A host key confirmed, or another server or port named (the form keeps the
+    confirmed key), while a round connects to the one before: what that server showed is
+    not offered; another change (a name) leaves it offered.
 
 Servers listen on 127.0.0.1 (run it in a network namespace locally, as the other socket
 tests). Run: python3 tests/test_history_archive_protocols.py
@@ -263,7 +264,8 @@ def test_sftp_rsa_pin_round():
             st = arch.status(dest.id)
             assert st["state"] == "host-key" and st["host_key"]["changed"], st
             assert st["host_key"]["key"] == P.key_line(ed), st["host_key"]
-            assert st["error"] == P.RSA_PIN_REFUSED, st["error"]
+            assert st["error"] == P.RSA_PIN_REFUSED.format(ed.get_fingerprint("sha256")), \
+                st["error"]
             assert os.listdir(root) == [], "nothing sent"
             # (confirmed in the destination's form, as a changed key: the password again)
             dest = a.loop.run_until_complete(arch.save_destination(
@@ -272,41 +274,44 @@ def test_sftp_rsa_pin_round():
             assert _round(a, dest) is True, arch.status(dest.id)
             assert "up/node-p/PLC/PLC_000001.csv" in _files(root), _files(root)
 
-            # a host key confirmed while a round connects with the one before: the round's
-            # answer (the server showed another key) does not undo it
+            # a change while a round connects to the server as it was, then that server
+            # shows another key: offered only when the destination still names that server
+            # with that key (a confirmation made meanwhile is not undone)
             other = asyncssh.generate_private_key("ssh-ed25519")
             _traffic(a, 5, seed=4)
 
             class Racing:
-                def __init__(self, confirm):
-                    self.confirm = confirm
+                def __init__(self, change):
+                    self.change = change
 
                 async def connect(self):
-                    if self.confirm:
-                        await arch.save_destination(
-                            {"host_key": P.key_line(other),
-                             "credentials": {"password": "sftp-pass"}}, dest.id)
+                    if self.change:
+                        await arch.save_destination(self.change, dest.id)
                     raise P.HostKeyChanged(P.key_line(other), other.get_fingerprint("sha256"),
                                            "the server showed another host key")
 
                 async def close(self):
                     pass
 
-            for confirm in (False, True):
-                arch._open = lambda d, *_k, confirm=confirm: Racing(confirm)
+            pw = {"credentials": {"password": "sftp-pass"}}
+            for change, offered in (
+                    (None, True), ({"name": "renamed"}, True),
+                    ({"host_key": P.key_line(other), **pw}, False),
+                    # (the form sends the confirmed key back with another port)
+                    ({"port": port + 1, "host_key": P.key_line(other), **pw}, False)):
+                arch._open = lambda d, *_k, change=change: Racing(change)
                 try:
                     assert _round(a, dest) is False
                 finally:
                     del arch._open
                 st = arch.status(dest.id)
-                if not confirm:   # (as before: the key to confirm)
-                    assert st["state"] == "host-key" and st["host_key"]["changed"], st
-                    a.loop.run_until_complete(arch.save_destination({"name": "dest"}, dest.id))
-                    continue
-                pinned = arch.destination(dest.id).host_key
-                assert pinned == P.key_line(other), pinned
-                assert st["state"] != "host-key" and st["host_key"] is None, st
-                assert st["next_try"] is None, "the confirmed key is tried at the next check"
+                if offered:
+                    assert st["state"] == "host-key" and st["host_key"]["changed"], (change, st)
+                else:
+                    assert st["state"] != "host-key" and st["host_key"] is None, (change, st)
+                    assert st["next_try"] is None, "tried at the next check, as it is now"
+                    assert arch.destination(dest.id).host_key == P.key_line(other)
+                dest = arch.destination(dest.id)
         finally:
             server.close()
             a.loop.run_until_complete(server.wait_closed())

@@ -160,9 +160,12 @@ def test_sftp_sha1_rsa_server():
       * an RSA one, its server signing it only with ssh-rsa but showing an Ed25519 key too
         (an old server given one): that key is offered to confirm, as a changed one, with
         why (else only deleting and adding the destination again would let it confirm
-        another key); the server showing no RSA key at all: its other key offered, as any
-        changed key; the look at the other key failing, or giving the confirmed key back:
-        no host key type in common, as said before the look;
+        another key); what the server offers is not authenticated, so a man in the middle
+        of a modern server can say the same: the text says it as the server's offer, names
+        the key's fingerprint and warns (confirm only a key that server was given); the
+        server showing no RSA key at all: its other key offered, as any changed key; the
+        look at the other key failing, or giving the confirmed key back: no host key type
+        in common, as said before the look;
       * an Ed25519 or ECDSA one, the server showing another type only: which type it no
         longer shows, nothing offered;
       * the same RSA key signed with rsa-sha2 (OpenSSH 7.2 on): it connects."""
@@ -185,6 +188,7 @@ def test_sftp_sha1_rsa_server():
             return password == "sftp-pass"
 
     rsa = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
+    rsa2 = asyncssh.generate_private_key("ssh-rsa", key_size=2048)
     ed = asyncssh.generate_private_key("ssh-ed25519")
     ec = asyncssh.generate_private_key("ecdsa-sha2-nistp256")
 
@@ -201,6 +205,9 @@ def test_sftp_sha1_rsa_server():
         modern = await serve("modern", [rsa])
         sha1_ed = await serve("sha1+ed", [rsa, ed], ["ssh-rsa", "ssh-ed25519"])
         ed_only = await serve("ed", [ed])
+        # (in front of a modern server with the RSA key confirmed: another RSA key, offered
+        # with ssh-rsa only, and an Ed25519 one)
+        mitm = await serve("mitm", [rsa2, ed], ["ssh-rsa", "ssh-ed25519"])
 
         async def outcome(port, pin):
             d = P.SftpDestination(_dest(protocol="sftp", host="127.0.0.1", port=port,
@@ -228,9 +235,16 @@ def test_sftp_sha1_rsa_server():
             for pin in ("", P.key_line(rsa)):
                 assert await outcome(sha1, pin) == P.NO_HOST_KEY_TYPE, pin
             # an RSA key confirmed, the server given an Ed25519 key too: offered, with why
-            offered(await outcome(sha1_ed, P.key_line(rsa)), ed, P.RSA_PIN_REFUSED)
-            # ... the server showing no RSA key any more: its key offered, as any changed one
             fp = ed.get_fingerprint("sha256")
+            offered(await outcome(sha1_ed, P.key_line(rsa)), ed, P.RSA_PIN_REFUSED.format(fp))
+            # ... the same from a man in the middle: said as the server's offer, with the
+            # key's fingerprint and the warning
+            got = await outcome(mitm, P.key_line(rsa))
+            offered(got, ed, P.RSA_PIN_REFUSED.format(fp))
+            assert str(got).startswith("the server offers the confirmed RSA key only with "
+                                       "SHA-1") and f"({fp})" in str(got), str(got)
+            assert "confirm it only if that server was given this key" in str(got), str(got)
+            # ... the server showing no RSA key any more: its key offered, as any changed one
             offered(await outcome(ed_only, P.key_line(rsa)), ed,
                     f"the server showed another host key ({fp}) than the one confirmed: if it "
                     "was changed on purpose, confirm the new one")

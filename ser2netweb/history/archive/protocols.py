@@ -247,15 +247,17 @@ _SFTP_CODES = {2: "no such file or folder", 3: "permission denied", 4: "the serv
 # that way (OpenSSH before 7.2, Dropbear before 2020.79) offers ssh-rsa and no rsa-sha2-*
 # (NO_HOST_KEY_TYPE); any other server without a type in common: NO_COMMON_HOST_KEY. With a
 # confirmed key, SftpDestination says which type the server no longer shows (TYPE_GONE), or
-# offers an RSA pin's server's other key to confirm (RSA_PIN_REFUSED). The archive's pages
-# show these in their language (web/routes/archive.py: shown_reason)
+# offers an RSA pin's server's other key to confirm (RSA_PIN_REFUSED, with its fingerprint:
+# what the server offers is not authenticated yet, so it is said as the server's offer, with
+# the warning). The archive's pages show these in their language (web/routes/archive.py:
+# shown_reason)
 NO_HOST_KEY_TYPE = ("no host key type in common with the server: an old server that signs "
                     "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
 NO_COMMON_HOST_KEY = "no host key type in common with the server"
 TYPE_GONE = "the server no longer shows a host key of the confirmed type ({0})"
-RSA_PIN_REFUSED = ("the confirmed RSA host key can no longer be used (its SHA-1 signatures are "
-                   "refused), and the server also shows another host key: compare its "
-                   "fingerprint with the server's own before confirming it")
+RSA_PIN_REFUSED = ("the server offers the confirmed RSA key only with SHA-1 signatures, which "
+                   "are refused, and shows another host key ({0}): confirm it only if that "
+                   "server was given this key; compare the fingerprint with the server's own")
 
 
 def _host_key_algs(e: BaseException) -> Optional[list[str]]:
@@ -1226,7 +1228,8 @@ class SftpDestination(Destination):
             raise UploadError(why) from e
         if line == key_line(pinned):
             raise UploadError(why) from e
-        raise HostKeyChanged(line, fp, RSA_PIN_REFUSED if sha1 else _changed(fp)) from None
+        raise HostKeyChanged(line, fp, RSA_PIN_REFUSED.format(fp) if sha1 else _changed(fp)) \
+            from None
 
     async def close(self) -> None:
         ssh, self._ssh = self._ssh, None

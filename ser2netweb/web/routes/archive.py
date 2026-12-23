@@ -65,30 +65,35 @@ def protocols_view() -> list[dict[str, Any]]:
     return out
 
 
+def _with(template: str, group: str) -> str:
+    """A reason's pattern, its {0} (a key type, a fingerprint) as the named group."""
+    return re.escape(template).replace(r"\{0\}", f"(?P<{group}>[^\\s()]+)")
+
+
 # the reasons a page shows in its language (#294; the longer one first: the other begins it)
-_SHOWN = re.compile("|".join([*map(re.escape, (NO_HOST_KEY_TYPE, NO_COMMON_HOST_KEY,
-                                               RSA_PIN_REFUSED)),
-                              re.escape(TYPE_GONE).replace(r"\{0\}", r"(?P<alg>[\w@.\-]+)")]))
+_SHOWN = re.compile("|".join([re.escape(NO_HOST_KEY_TYPE), re.escape(NO_COMMON_HOST_KEY),
+                              _with(RSA_PIN_REFUSED, "fp"), _with(TYPE_GONE, "alg")]))
 
 
-def shown_reason(text: str) -> str:
+def shown_reason(text: Any) -> Any:
     """A destination's error (its status, a Test connection's detail) as the pages show it:
-    the reasons that have a text in the page's language put in it, the rest as it is. The
-    status, the REST API, the logs and the notifications keep protocols.reason()'s English."""
+    the reasons that have a text in the page's language put in it, the rest (and what is no
+    text: None) as it is. The status, the REST API, the logs and the notifications keep
+    protocols.reason()'s English."""
     def one(m: re.Match[str]) -> str:
-        said = m.group(0)
-        if said == NO_HOST_KEY_TYPE:
+        if m.group("fp") is not None:
+            return _("the server offers the confirmed RSA key only with SHA-1 signatures, which "
+                     "are refused, and shows another host key ({0}): confirm it only if that "
+                     "server was given this key; compare the fingerprint with the server's "
+                     "own").format(m.group("fp"))
+        if m.group("alg") is not None:
+            return _("the server no longer shows a host key of the confirmed type ({0})").format(
+                m.group("alg"))
+        if m.group(0) == NO_HOST_KEY_TYPE:
             return _("no host key type in common with the server: an old server that signs "
                      "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
-        if said == NO_COMMON_HOST_KEY:
-            return _("no host key type in common with the server")
-        if said == RSA_PIN_REFUSED:
-            return _("the confirmed RSA host key can no longer be used (its SHA-1 signatures "
-                     "are refused), and the server also shows another host key: compare its "
-                     "fingerprint with the server's own before confirming it")
-        return _("the server no longer shows a host key of the confirmed type ({0})").format(
-            m.group("alg"))
-    return _SHOWN.sub(one, text)
+        return _("no host key type in common with the server")
+    return _SHOWN.sub(one, text) if isinstance(text, str) else text
 
 
 def formats_view() -> dict[str, list[dict[str, str]]]:
