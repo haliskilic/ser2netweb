@@ -237,14 +237,20 @@ with them, and *Test connection* and the uploads say so. Either:
   and the confirmed key goes on working; or
 - give it an Ed25519 or ECDSA host key, where its SSH server has them (OpenSSH:
   `ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key`, a `HostKey` line for it in
-  `sshd_config`, then restart sshd). A destination that confirmed the RSA key says it can no
-  longer be used and shows the new key to confirm: compare its fingerprint with the server's
-  own and confirm it in the destination's form (*Edit*, then *Test connection*; the password
-  or key typed again).
+  `sshd_config`, then restart sshd). A destination that confirmed the RSA key says the server
+  offers it only with SHA-1 signatures and shows the new key with its fingerprint: confirm it
+  only if it is the key the server was given — compare the fingerprint with the server's own —
+  in the destination's form (*Edit*, then *Test connection*; the password or key typed again).
 
 An RSA private key is refused by such a server the same way (*the server refused the user
 name, password or key*): sign in with an Ed25519 or ECDSA key, or a password
 ([Archive destinations](archives.md)).
+
+A destination that confirmed an Ed25519 or ECDSA key says *the server no longer shows a host
+key of the confirmed type (…)* when the server shows no key of that type any more: nothing is
+sent. Check on the server that its keys were changed on purpose (`ssh-keygen -lf` on its
+`/etc/ssh/ssh_host_*_key.pub`); the way out today is to delete the destination and add it
+again, then confirm the server's new key there.
 
 ### Where are the logs?
 

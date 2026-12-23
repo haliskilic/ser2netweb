@@ -232,8 +232,8 @@ küçültün veya bir hattın geçmişini kapatın ([Trafik geçmişi](traffic-h
 
 ser2netweb'in SFTP arşiv hedefleri, SSH'nin kullanımdan kaldırdığı SHA-1 RSA imzalarını
 (`ssh-rsa`) artık kabul etmez: asyncssh 2.25 ve sonrası böyledir; 3.12.0'dan itibaren
-çalıştırılabilir dosyalarda, Docker imajında ve `.deb` / `.rpm` paketlerinde, ayrıca onu kuran
-bir `pip install` kurulumunda bu sürüm vardır. Yalnızca bir RSA ana makine anahtarı olan ve onu
+çalıştırılabilir dosyalar, Docker imajı ve `.deb` / `.rpm` paketleri bu sürümle gelir; onu
+getiren bir `pip install` de öyle. Yalnızca bir RSA ana makine anahtarı olan ve onu
 yalnızca bu yolla imzalayan bir sunucuyla (Ed25519 ya da ECDSA ana makine anahtarı olmayan,
 7.2'den eski OpenSSH ya da 2020.79'dan eski Dropbear; örneğin eski bir NAS ya da yönlendiricide)
 bu hedeflerin ortak bir ana makine anahtarı türü yoktur; *Bağlantıyı sına* ve yüklemeler bunu
@@ -244,13 +244,20 @@ söyler. İki yoldan biri:
 - SSH sunucusu destekliyorsa ona bir Ed25519 ya da ECDSA ana makine anahtarı verin (OpenSSH:
   `ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key`, `sshd_config` içinde onun için bir
   `HostKey` satırı, ardından sshd'yi yeniden başlatın). RSA anahtarını onaylamış bir hedef,
-  onun artık kullanılamadığını söyler ve yeni anahtarı onaylanmak üzere gösterir: parmak izini
-  sunucunun kendisindekiyle karşılaştırın ve hedefin formunda onaylayın (*Düzenle*, sonra
-  *Bağlantıyı sına*; parola ya da anahtar yeniden yazılarak).
+  sunucunun onu yalnızca SHA-1 imzalarıyla sunduğunu söyler ve yeni anahtarı parmak iziyle
+  gösterir: onu yalnızca sunucuya verilen anahtarsa onaylayın — parmak izini sunucunun
+  kendisindekiyle karşılaştırın — hedefin formunda (*Düzenle*, sonra *Bağlantıyı sına*; parola
+  ya da anahtar yeniden yazılarak).
 
 Böyle bir sunucu bir RSA özel anahtarını da aynı yolla reddeder (*the server refused the user
 name, password or key*): bir Ed25519 ya da ECDSA anahtarıyla ya da parolayla oturum açın
 ([Arşiv hedefleri](archives.md)).
+
+Bir Ed25519 ya da ECDSA anahtarı onaylamış bir hedef, sunucu artık o türde bir anahtar
+göstermediğinde *sunucu artık onaylanmış türde (…) bir ana makine anahtarı göstermiyor* der:
+hiçbir şey gönderilmez. Sunucunun anahtarlarının bilerek değiştirildiğini sunucuda denetleyin
+(`/etc/ssh/ssh_host_*_key.pub` dosyalarında `ssh-keygen -lf`); bugün çıkış yolu hedefi silip
+yeniden eklemek, ardından sunucunun yeni anahtarını orada onaylamaktır.
 
 ### Günlükler nerede?
 
