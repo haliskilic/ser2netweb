@@ -361,7 +361,7 @@ def test_echo_matching():
             link.forget_pending()
             assert not link.pending and link.skipped == 3 + pc.MAX_PENDING
             link.skipped = 0
-            keys = [(0x100 + i, 0, 1, bytes([i])) for i in range(20)]
+            keys = [(0x100 + i, 0, 1, bytes([i])) for i in range(pc.MATCH_DEPTH + 4)]
             tokens = [link.expect(k) for k in keys]
             assert not link.match(keys[pc.MATCH_DEPTH + 1]), "looked deeper than MATCH_DEPTH"
             assert not link.match((0x999, 0, 1, b"\x00"))
@@ -372,7 +372,8 @@ def test_echo_matching():
             assert [k for _t, k in link.pending] == keys[4:10] + keys[11:]
             assert link.match(keys[17]) and link.skipped == 3 + 12, link.skipped
             info = b.link_info()
-            assert info.detail["lost_echoes"] == 15 and info.detail["pending_echoes"] == 2
+            assert info.detail["lost_echoes"] == 15 and \
+                info.detail["pending_echoes"] == len(keys) - 18, info.detail
         finally:
             b.close()
     print("Kvaser echo matching: at most MAX_PENDING waiting, MATCH_DEPTH deep, the ones "

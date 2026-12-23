@@ -787,6 +787,29 @@ def test_the_reader_survives_what_it_does_not_expect():
           "kept), a failing set-up of an opened adapter closes it and is tried again  OK")
 
 
+def test_tx_clean():
+    """(3.12.0) What the scheduler's burst rule reads of the hub (tx_clean()): its own
+    frames acknowledged since the last error frame; a frame nobody acknowledges brings
+    error frames, which start the count again."""
+    name = "hub-tx-clean"
+    hub = _hub(name, bus={"berr_reporting": True})
+    sink = CollectSink()
+    s = hub.open_session("api", "u", "operator", "", True, sink)
+    hub.submit(s, [_req(0x100, b"\x01", ref=1)])
+    assert _wait(lambda: hub._stats.errors > 0, 5), "error frames while nobody acknowledges"
+    assert hub.tx_clean() == 0, hub.tx_clean()
+    peer = SimNode(name, "peer", RATE)
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 1, 5), "acknowledged once a peer is on"
+    clean = hub.tx_clean()
+    hub.submit(s, [_req(0x101 + i, b"\x02", ref=i + 2) for i in range(5)])
+    assert _wait(lambda: hub.tx_clean() >= clean + 5, 5), (clean, hub.tx_clean())
+    hub.stop()
+    peer.close()
+    SimBus.discard(name)
+    print("tx_clean: own frames acknowledged since the last error frame (0 while nobody "
+          "acknowledges)  OK")
+
+
 def main():
     logging.basicConfig(level=logging.WARNING)
     test_fan_out_filters_and_sequence()
@@ -808,6 +831,7 @@ def main():
     test_identify()
     test_adapter_that_fails_right_after_opening()
     test_the_reader_survives_what_it_does_not_expect()
+    test_tx_clean()
     print("\nPASS: the CAN hub")
 
 

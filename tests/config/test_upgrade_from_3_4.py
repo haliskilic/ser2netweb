@@ -37,7 +37,7 @@ from tests._server import Browser, Server
 from tests.config.test_upgrade_from_2_7 import walk
 from tests.config.test_upgrade_from_3_2 import (ACCOUNTS, BENCH, DBC, LAB, NAMED, OP_TOKEN, TOKEN,
                                    boot_config, call, dump, expected_changes, expected_notes,
-                                   renewed_hashes)
+                                   renewed_hashes, with_later)
 
 from ser2netweb import __version__
 from ser2netweb.config import AppConfig, ConfigStore
@@ -56,7 +56,7 @@ def test_roundtrip(original: dict) -> None:
     saved = json.loads(json.dumps(cfg.to_dict()))
     diffs = {p: n for p, _o, n in walk(original, saved)}
     assert diffs == expected_changes(original), f"unexpected changes: {diffs}"
-    assert saved == {**original, "written_by": __version__}, \
+    assert saved == {**with_later(original), "written_by": __version__}, \
         f"keys added: {sorted(set(saved) - set(original))}"
     assert cfg.personal_tokens_enabled is False and len(cfg.personal_tokens) == 3
     assert (cfg.updates.ring, cfg.updates.ring_wait_days) == ("main", 0)
@@ -120,7 +120,10 @@ def run() -> None:
             fh.write(DBC)
         with srv:
             assert "Traceback" not in srv.output(), srv.output()[-3000:]
-            assert srv.saved_config() == boot, "start-up rewrote a config.json it reads as is"
+            # (the port from the environment: start-up writes config.json when this version
+            # would write it otherwise - here only the keys of later releases, LATER_DEFAULTS)
+            assert srv.saved_config() in (boot, {**with_later(boot), "written_by": __version__}), \
+                "start-up changed more of a config.json than the keys of later releases"
             for user, pw in ALL:
                 Browser(srv.base).login(user, pw)
             print("boot: config.json left as it was; the passwords of accounts made by 2.7.1 "
@@ -153,7 +156,7 @@ def run() -> None:
                 "token": TOKEN, "name": "itself"}, htmx=True)
             assert st == 200 and "fleet-added" in done, done[:1500]
             saved = srv.saved_config()
-            want = renewed_hashes(boot, saved, [user for user, _pw in ALL])
+            want = with_later(renewed_hashes(boot, saved, [user for user, _pw in ALL]))
             assert not list(walk(want, saved)), list(walk(want, saved))   # (nothing lost)
             changed = {p for p, _o, _n in walk(saved, want)}   # (and only these added)
             assert changed == {("updates", "ring"), ("updates", "ring_wait_days"),

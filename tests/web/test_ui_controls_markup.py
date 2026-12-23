@@ -246,7 +246,8 @@ def test_can_form_sections():
                     continue
                 want = ("1" if "checked" in e.attrs else "") if kind == "checkbox" else form.value(e)
                 assert defaults[k] == want, (k, defaults[k], want)
-    for key, value in (("tx.enabled", ""), ("tx.max_age_ms", "2000"), ("mqtt.protocol", "3.1.1"),
+    for key, value in (("tx.enabled", ""), ("tx.max_age_ms", "2000"), ("tx.burst_ms", "8"),
+                       ("mqtt.protocol", "3.1.1"),
                        ("services.cannelloni.udp", "1"), ("lend.require_lease", "1"),
                        ("notes", ""), ("bus.listen_only", ""), ("adapter.backend", "auto")):
         assert defaults[key] == value, (key, defaults[key])

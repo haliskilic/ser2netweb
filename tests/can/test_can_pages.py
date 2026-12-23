@@ -7,6 +7,9 @@ bus, "quiet" listens on it, "off" is switched off).
     also edit and delete, and "Add CAN bus"; 3.11.0: restart, edit and delete in the row's
     More menu); a server without buses says what a CAN bus is and that the adapter must be
     plugged in;
+  * (3.12.0) tx.burst_ms through REST and the form's calls: a PATCH without it keeps it, a
+    PUT without it gives the default, 0 to 50 else 400; in the folded transmission
+    settings with its bounds;
   * /can/{id}: the tabs a role gets (a viewer: trace, identifiers, signals, recording,
     diagnosis, bit timing, clients, history, log; an operator also transmit, replay,
     simulation and tools;
@@ -56,7 +59,8 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-from tests._can_server import LAB, OFF, PEER, PW, QUIET, Api, config, running, signed_in, until
+from tests._can_server import (ADMIN_T, LAB, OFF, PEER, PW, QUIET, Api, config, running,
+                               signed_in, until)
 from tests._server import Browser, Server, free_port
 
 from ser2netweb.can import formats
@@ -248,11 +252,12 @@ def _pages(srv: Server, pcap_port: int) -> None:
                  "mqtt.client_key_password", "mqtt.payload_format", "mqtt.commands",
                  "bus.one_shot", "bus.cc_len8_dlc", "bus.loopback", "bus.presume_ack",
                  "bus.triple_sampling", "bus.fd_non_iso", "bus.tdc_mode", "bus.tdcv",
-                 "bus.tdco", "bus.tdcf"):
+                 "bus.tdco", "bus.tdcf", "tx.window", "tx.burst_ms"):
         assert must in keys, f"the form has no {must}"
     print("form: admins only; the take-part choice is open for a new bus; every field is a "
           "bus setting of its type  OK")
     test_modes_in_the_forms(admin, adm, edit)
+    test_burst_setting(base, admin, adm)
 
     # ---------------------------------------------------------------- the download
     peer = Api(base, browser=op)
@@ -312,6 +317,41 @@ def _pages(srv: Server, pcap_port: int) -> None:
     assert f"GET /api/can/buses/{LAB}/log" not in log
     assert f"GET /can/{LAB} -> 200" in log, "pages are logged"
     print("the pages' polls stay out of the request log  OK")
+
+
+def test_burst_setting(base: str, admin: Browser, adm: Api) -> None:
+    """(3.12.0) tx.burst_ms through the REST API and the form's calls: 8 on a bus stored
+    without it; a PATCH without it (the form of an older page, a cluster peer's) keeps it,
+    a PUT without it gives the default as for every transmission setting; 0 to 50, else
+    400 and nothing changed; in the form's folded transmission settings with its bounds."""
+    rest = Api(base, token=ADMIN_T)
+    st, b = rest.get(f"/buses/{OFF}")
+    assert st == 200 and b["tx"]["burst_ms"] == 8, (st, b.get("tx"))
+    st, b = rest.patch(f"/buses/{OFF}", {"tx": {"burst_ms": 20}})
+    assert st == 200 and b["tx"]["burst_ms"] == 20, (st, b)
+    st, b = adm.patch(f"/buses/{OFF}", {"tx": {"window": 5, "max_age_ms": 5000}})
+    assert st == 200 and (b["tx"]["burst_ms"], b["tx"]["window"]) == (20, 5), (st, b)
+    body = {k: v for k, v in b.items()
+            if k not in ("status", "live_change", "saved", "changed", "warnings")}
+    del body["tx"]["burst_ms"]
+    st, b = rest.put(f"/buses/{OFF}", body)
+    assert st == 200 and (b["tx"]["burst_ms"], b["tx"]["window"]) == (8, 5), (st, b)
+    for call, value in ((rest.patch, 51), (rest.patch, -1), (adm.patch, 99)):
+        st, out = call(f"/buses/{OFF}", {"tx": {"burst_ms": value}})
+        assert st == 400 and "tx.burst_ms must be between 0 and 50" in out["detail"], (st, out)
+    st, b = rest.put(f"/buses/{OFF}", {**body, "tx": {**body["tx"], "burst_ms": 60}})
+    assert st == 400, (st, b)
+    assert rest.get(f"/buses/{OFF}")[1]["tx"]["burst_ms"] == 8, "nothing changed"
+    st, b = rest.patch(f"/buses/{OFF}", {"tx": {"burst_ms": 0, "window": 4}})
+    assert st == 200 and b["tx"]["burst_ms"] == 0, (st, b)
+    st, _h, page = admin.get(f"/can/{OFF}/edit")
+    tag = re.search(r'<input type="number" name="tx.burst_ms"[^>]*>', page).group(0)
+    assert 'value="0"' in tag and 'min="0"' in tag and 'max="50"' in tag, tag
+    fold = page[page.index("More transmission settings"):page.index('id="cf-services"')]
+    assert 'name="tx.burst_ms"' in fold and "Burst for a lone sender (ms)" in fold, fold[:300]
+    assert rest.patch(f"/buses/{OFF}", {"tx": {"burst_ms": 8}})[0] == 200
+    print("tx.burst_ms: 8 on a bus stored without it; PATCH without it keeps it, PUT without "
+          "it gives the default; 0..50 else 400; in the folded transmission settings  OK")
 
 
 def _tags(page: str, attr: str) -> dict[str, str]:
