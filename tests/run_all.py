@@ -182,6 +182,7 @@ PORTABLE = [
     "config/test_upgrade_from_3_4.py",  # a 3.4.0 config.json; 3.5.0's rings and fleet sections
     "config/test_upgrade_from_3_5.py",  # a v3.5.0 config.json: update ring, scoped tokens, a remote node; 3.6.0 scopes
     "config/test_upgrade_from_3_7.py",  # a v3.7.2 config.json: board settings moved to the mappings, and back
+    "config/test_upgrade_from_3_11.py",  # a v3.11.0 config.json: tx.burst_ms (3.12.0) added, and back
     "config/test_import_bootloader.py",  # export / import carry each mapping's bootloader; 3.7.2 / 3.8.0 importers take it
     "packaging/test_windows_service.py",  # real service part: Windows + SER2NETWEB_SERVICE_TESTS=1 (CI)
     "packaging/test_systemd_units.py",    # systemd/*.service (also ser2netweb@.service): paths, sandbox, verify

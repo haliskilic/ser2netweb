@@ -16,6 +16,20 @@ adapter does not take because it is away (AdapterMissing: an interface down, a b
 opened again) stays queued and is tried again a little later; only the hub's reader
 decides that the adapter is gone (detach()).
 
+(3.12.0) A burst for a lone sender: the window alone keeps a bus at a fraction of its rate,
+since each next frame waits for an echo to cross three threads (the adapter, the hub's
+reader, this one) and a few frames cover less than a millisecond of bus time. So while
+exactly one session has frames waiting, no periodic job runs, and the path confirmed
+frames since its last trouble (`window` echoes in a row since it was stuck, lost or failed
+a frame, and since the last error frame the hub saw: a node that stops acknowledging
+shows up as error frames at once), up to `tx.burst_ms` of bus time may be inside the
+adapter, at most BURST_MAX frames and what the adapter's queue holds (its tx_capacity, or
+the most it held when it said TxQueueFull). The window comes back at the next frame handed
+over once a second session queues, a periodic job starts or the path has trouble; what is
+inside the adapter then goes first, so another session's frame waits at most one burst.
+Each session's order, the arbitration between sessions and max_age stay as they were;
+`tx.burst_ms` 0 is the window alone.
+
 Periodic jobs run in this module's thread at absolute deadlines (t0 + n * period): the
 kernel's CAN_BCM re-arms relative to "now" and drifts (+2.6 % measured at 1 ms), and it
 would bypass the hub's queues and accounting. A beat that finds the previous frame still
@@ -35,6 +49,7 @@ from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional, Protocol
 from .backend import AdapterMissing, BackendError, CanBackend, TxQueueFull
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_BRS,
                     F_FD, F_RAW_DLC_SHIFT, TxRequest, fmt_id, frame_bits, len_ok)
+from .config import BURST_MS_MAX
 from .sim import arbitration_key
 
 # The scheduler's own clock (queue times, gaps, deadlines, periodic beats). perf_counter: the
@@ -47,6 +62,12 @@ if TYPE_CHECKING:
     from .hub import Session
 
 WINDOW_MAX = 8
+BURST_MAX = 32                       # frames inside the adapter during a burst, at most
+# a backend without echoes: what the estimate of a frame's end adds for what it can't see
+# (the adapter's delay, other nodes' frames in between; see _feed)
+_SLOT_PAD_NS = 200_000
+# ... and a burst runs only after this long without a frame of another node
+_QUIET_NS = 500_000_000
 PERIOD_MIN_NS = 100_000              # 0.1 ms, as the config's periodic list
 # frames of one periodic job inside the adapter at a time: a confirmation late by more than
 # a period (Windows, a busy computer) does not cost the next beat, a bus that takes nothing
@@ -84,7 +105,7 @@ class TxOutcome(NamedTuple):
 class Pending:
     """A request on its way: queued, then in flight."""
     __slots__ = ("sid", "ref", "can_id", "flags", "length", "data", "gap_ns", "deadline_ns",
-                 "job", "queued_ns", "sent_ns", "done_ns")
+                 "job", "queued_ns", "sent_ns", "done_ns", "bus_ns", "ahead_ns")
 
     def __init__(self, sid: int, req: TxRequest, deadline_ns: int, job: Optional[_Job],
                  now: int) -> None:
@@ -100,6 +121,8 @@ class Pending:
         self.queued_ns = now
         self.sent_ns = 0
         self.done_ns = 0
+        self.bus_ns = 0     # its time on the wire, estimated when it was handed over
+        self.ahead_ns = 0   # handed over in a burst: the bus time inside the adapter before it
 
     def outcome(self, result: str, error: str = "", seq: int = 0, ts: int = 0,
                 hw: int = 0) -> TxOutcome:
@@ -182,6 +205,9 @@ class SchedulerHost(Protocol):
     def tx_state_changed(self) -> None: ...
 
     def load_percent(self) -> float: ...
+    # (3.12.0, optional) burst_signals() -> (own frames acknowledged since the last error
+    # frame, frames received from other nodes so far): read with the scheduler's lock held,
+    # without a lock of the host's; a host without it gives the burst rule no such signal
 
 
 def frame_problem(can_id: int, flags: int, length: int, data: bytes) -> Optional[str]:
@@ -222,6 +248,10 @@ class TxScheduler:
         self._jobs: dict[str, _Job] = {}
         self._backend: Optional[CanBackend] = None
         self._confirms = True
+        self._capacity = 0           # frames the adapter's queue holds (0: not known)
+        self._ok = 0                 # frames confirmed in a row since the last trouble
+        self._rx_seen = -1           # the host's count of other nodes' frames, last seen ...
+        self._quiet_since = 0        # ... and since when it has not changed
         self._paused: set[str] = set()
         self._flush_dropped = 0      # in-flight frames a flush's down and up dropped
         self._stuck_since = 0.0           # time.time() it got stuck, 0: not stuck
@@ -260,6 +290,9 @@ class TxScheduler:
         with self._cv:
             self._backend = backend
             self._confirms = bool(getattr(backend, "confirms_tx", True))
+            capacity = getattr(backend, "tx_capacity", None)
+            self._capacity = capacity if isinstance(capacity, int) and capacity > 0 else 0
+            self._ok = 0
             self._retry_ns = 0   # (a wait for the adapter before is over)
             self._cv.notify_all()
 
@@ -403,6 +436,10 @@ class TxScheduler:
                 lost.append(skipped.outcome("failed", "lost"))
             entry = self._in_flight.popleft()
             self._done(entry, now)
+            if failed or index:
+                self._ok = 0
+            else:
+                self._ok += 1
             if failed:
                 self.failed += 1
             else:
@@ -443,6 +480,7 @@ class TxScheduler:
                 q.items.clear()
             for job in self._jobs.values():
                 job.pending = None
+            self._ok = 0
             if in_flight:
                 now = _now_ns()
                 while self._in_flight:
@@ -583,6 +621,7 @@ class TxScheduler:
         out = []
         now = _now_ns()
         flushing = "flush" in self._paused
+        self._ok = 0
         while self._in_flight:
             p = self._in_flight.popleft()
             self._done(p, now)
@@ -645,11 +684,17 @@ class TxScheduler:
         if self._stuck_since or not self._in_flight or not self._confirms:
             return False
         oldest = self._in_flight[0]
-        if now - oldest.sent_ns < max(10, self._host.bus.tx.stuck_ms) * 1_000_000:
+        if now - oldest.sent_ns < self._stuck_ns(oldest):
             return False
+        self._ok = 0
         self._stuck_since = time.time()
         self._stuck_frame = oldest.describe()
         return True
+
+    def _stuck_ns(self, p: Pending) -> int:
+        """How long a frame in flight may go without its echo before the path counts as
+        stuck: tx.stuck_ms, and for one handed over in a burst the bus time before it."""
+        return max(10, self._host.bus.tx.stuck_ms) * 1_000_000 + p.ahead_ns
 
     def _expire(self, now: int, out: list[TxOutcome]) -> None:
         if now < self._next_scan:
@@ -731,6 +776,7 @@ class TxScheduler:
             self._done(p, now)
             self._handing[p.sid] = self._handing.get(p.sid, 0) + 1   # (until tx_estimated)
             self.sent += 1
+            self._ok += 1
             if p.job is not None:
                 p.job.sent += 1
             out.append(p)
@@ -740,14 +786,37 @@ class TxScheduler:
         if backend is None or self._paused or self._stuck_since or now < self._retry_ns:
             return
         window = self._window()
-        while len(self._in_flight) < window:
+        burst_ns = self._burst_ns(now, window)
+        limit, busy = window, 0
+        if burst_ns:
+            limit, busy = self._burst_limit(window), sum(p.bus_ns for p in self._in_flight)
+        s = self._host.bus.bus
+        while True:
+            if len(self._in_flight) >= limit:
+                if burst_ns:
+                    return
+                # (the window is full: what went in may have left one session waiting)
+                burst_ns = self._burst_ns(now, window)
+                if not burst_ns:
+                    return
+                limit, busy = self._burst_limit(window), sum(p.bus_ns for p in self._in_flight)
+                continue
             pick = self._pick(now)
             if pick is None:
                 return
             q, p = pick
+            nominal, data = frame_bits(p.can_id, p.flags, p.length)
+            bus_ns = int(nominal * 1e9 / max(1, s.bitrate))
+            if data:
+                bus_ns += int(data * 1e9 / max(1, s.data_bitrate))
+            if len(self._in_flight) >= window and busy + bus_ns > burst_ns:
+                return   # (the burst's bus time is used up)
             try:
                 backend.send(p.can_id, p.flags, p.length, p.data)
             except TxQueueFull:
+                if len(self._in_flight) > window:
+                    # the most this adapter holds, as it says: no burst asks for more
+                    self._capacity = len(self._in_flight)
                 self._retry_ns = now + _FULL_RETRY_NS
                 return
             except AdapterMissing:
@@ -758,6 +827,7 @@ class TxScheduler:
                 # an error; an adapter that is really gone is the reader's to find out
                 # (detach()).
                 self._retry_ns = now + _MISSING_RETRY_NS
+                self._ok = 0
                 return
             except (BackendError, OSError) as e:
                 self._take(q, p)
@@ -769,20 +839,77 @@ class TxScheduler:
                 continue
             self._take(q, p)
             p.sent_ns = now
+            p.bus_ns = bus_ns
+            if burst_ns:
+                p.ahead_ns = busy
+            busy += bus_ns
             if p.job is not None:
                 p.job.in_flight += 1
             if not self._confirms:
-                nominal, data = frame_bits(p.can_id, p.flags, p.length)
-                s = self._host.bus.bus
-                est = nominal * 1e9 / max(1, s.bitrate)
-                if data:
-                    est += data * 1e9 / max(1, s.data_bitrate)
-                start = max(now, self._in_flight[-1].done_ns if self._in_flight else 0)
-                p.done_ns = start + int(est) + 200_000
+                # No echo: the slot frees at the frame's estimated end on the wire (worst-
+                # case stuffing: never before its real end on a bus it has to itself) plus
+                # _SLOT_PAD_NS for what the estimate can't see: the adapter's delay before
+                # it starts, other nodes' frames that win arbitration in between, a frame
+                # sent again. Outside a burst every frame pays it, which keeps the estimate
+                # behind the wire while the others take less than pad / (frame + pad) of
+                # the bus (60 % at 1 Mbit/s, 43 % at 500k): the adapter never holds more
+                # than the window. In a burst it is paid once, by the frame that finds the
+                # adapter (by the estimate) about to run dry, and the frames after it follow
+                # back to back: still safe, because a burst runs only while no other node's
+                # frame was seen for _QUIET_NS and no error frame since `window` frames
+                # (_burst_ns), so nothing comes between them and the adapter sends what it
+                # holds one after the other; the pad still covers its delay before the
+                # first. The first frame of another node or an error frame ends the burst
+                # at the next hand-over, with at most burst_ms of bus time in the adapter
+                # by the estimate, and the pad per frame is back from there on; a queue the
+                # adapter says is full (TxQueueFull) caps the bursts at what it held.
+                tail = self._in_flight[-1].done_ns if self._in_flight else 0
+                if burst_ns:
+                    p.done_ns = max(now + _SLOT_PAD_NS, tail) + bus_ns
+                else:
+                    p.done_ns = max(now, tail) + bus_ns + _SLOT_PAD_NS
             self._in_flight.append(p)
             q.in_flight += 1
             self._tick += 1
             q.served = self._tick
+
+    def _burst_limit(self, window: int) -> int:
+        """The frames a burst may have inside the adapter."""
+        return max(window, min(BURST_MAX, self._capacity or BURST_MAX))
+
+    def _burst_ns(self, now: int, window: int) -> int:
+        """The bus time a lone sender may have inside the adapter now; 0: the window alone
+        (tx.burst_ms 0, a periodic job, not exactly one session waiting, trouble since the
+        last `window` confirmed frames, an error frame since; without echoes also a frame
+        of another node within _QUIET_NS)."""
+        try:
+            ms = min(max(int(getattr(self._host.bus.tx, "burst_ms", 0)), 0), BURST_MS_MAX)
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        if not ms or self._jobs or self._ok < window:
+            return 0
+        lone = False
+        for q in self._queues.values():
+            if q.items:
+                if lone:
+                    return 0
+                lone = True
+        if not lone:
+            return 0
+        signals = getattr(self._host, "burst_signals", None)
+        if signals is not None:
+            clean, rx = signals()
+            if clean < window:
+                return 0
+            if not self._confirms:
+                if rx != self._rx_seen:
+                    # (the first look: nothing received at all is quiet; else from now)
+                    first = self._rx_seen < 0
+                    self._rx_seen = rx
+                    self._quiet_since = now - _QUIET_NS if first and not rx else now
+                if now - self._quiet_since < _QUIET_NS:
+                    return 0
+        return ms * 1_000_000
 
     def _take(self, q: _Queue, p: Pending) -> None:
         if p.job is None:
@@ -822,8 +949,8 @@ class TxScheduler:
                 times.append(job.next_ns)
         if self._in_flight:
             if self._confirms and not self._stuck_since:
-                times.append(self._in_flight[0].sent_ns
-                             + max(10, self._host.bus.tx.stuck_ms) * 1_000_000)
+                head = self._in_flight[0]
+                times.append(head.sent_ns + self._stuck_ns(head))
             elif not self._confirms:
                 times.append(self._in_flight[0].done_ns)
         queued = False

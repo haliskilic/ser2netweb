@@ -71,6 +71,30 @@ BO_ 291 EngineData: 8 Gateway
 """
 
 
+# Keys a release after the fixtures adds, at their defaults, to what an older file has: a
+# save writes them, so each "nothing added" check expects exactly these, and an older
+# release reading a newer file notes them as unknown (later_key).
+LATER_DEFAULTS = {"tx": {"burst_ms": 8}}   # in each CAN bus (3.12.0, #291)
+
+
+def with_later(doc: dict) -> dict:
+    """`doc` with the keys later releases add (LATER_DEFAULTS) at their defaults."""
+    out = copy.deepcopy(doc)
+    for bus in out.get("can_buses") or []:
+        for section, keys in LATER_DEFAULTS.items():
+            if isinstance(bus.get(section), dict):
+                for key, value in keys.items():
+                    bus[section].setdefault(key, value)
+    return out
+
+
+def later_key(path: str) -> bool:
+    """Whether an unknown key's path ("can_buses[0].tx.burst_ms") is one of LATER_DEFAULTS."""
+    head, _, rest = path.partition("].")
+    section, _, key = rest.partition(".")
+    return head.startswith("can_buses[") and key in LATER_DEFAULTS.get(section, {})
+
+
 def expected_changes(original: dict) -> dict:
     """What the current version changes in the file on purpose (path -> new value): the
     version that wrote it."""
@@ -114,7 +138,7 @@ def test_roundtrip(original: dict, release: str) -> None:
     saved = json.loads(json.dumps(cfg.to_dict()))
     diffs = {p: n for p, _o, n in walk(original, saved)}
     assert diffs == expected_changes(original), f"unexpected changes: {diffs}"
-    assert saved == {**original, "written_by": __version__}, \
+    assert saved == {**with_later(original), "written_by": __version__}, \
         f"keys added: {sorted(set(saved) - set(original))}"
     assert cfg.personal_tokens_enabled is True and len(cfg.personal_tokens) == 3
     assert [b.id for b in cfg.can_buses] == [LAB, BENCH]
@@ -226,7 +250,11 @@ def run(fixture: str, release: str, accounts=ACCOUNTS, more=None) -> None:
         with srv:
             log = srv.output()
             assert "Traceback" not in log, log[-3000:]
-            assert srv.saved_config() == boot, "start-up rewrote a config.json it reads as is"
+            # (the port comes from the environment, as in the Docker image: start-up writes
+            # config.json when this version would write it otherwise - here only the keys
+            # of later releases at their defaults, LATER_DEFAULTS)
+            assert srv.saved_config() in (boot, {**with_later(boot), "written_by": __version__}), \
+                "start-up changed more of a config.json than the keys of later releases"
             for user, pw in accounts:
                 Browser(srv.base).login(user, pw)
             st, _h, page = Browser(srv.base).get("/login")
@@ -243,7 +271,7 @@ def run(fixture: str, release: str, accounts=ACCOUNTS, more=None) -> None:
             assert admin.post("/settings/access-tokens/enabled",
                               {"personal_tokens_enabled": "on"})[0] == 200
             saved = srv.saved_config()
-            want = renewed_hashes(boot, saved, [user for user, _pw in accounts])
+            want = with_later(renewed_hashes(boot, saved, [user for user, _pw in accounts]))
             diffs = {p: n for p, _o, n in walk(boot, saved)}
             assert diffs == {p: n for p, _o, n in walk(boot, want)}, f"a save changed: {diffs}"
             assert saved == want, f"keys added: {sorted(set(saved) - set(boot))}"

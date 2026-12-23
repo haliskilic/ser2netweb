@@ -12,7 +12,10 @@ transmission is allowed; one-shot frames without an acknowledgement fail with `n
 bus-off fails what was in flight; transmit and settings locks (holder, admin break,
 expiry, queued frames of others refused); settings_set (roles, manage, the `settings`
 event, audit); every refusal code in its order; a backend without echoes still reports
-`sent` and shows the frames.
+`sent` and shows the frames. (3.12.0) A lone sender's burst: more than the window inside
+the adapter (tx.burst_ms of bus time), in order; 1500 frames of one sender fill a 500 kbit/s
+bus at least 55 % of the time (not on Windows or under coverage); test_window keeps the
+window alone with tx.burst_ms 0.
 
 And the adapter changing under the scheduler: a send that finds the adapter away
 (AdapterMissing: an interface taken down and up by hand, a bus being opened again) keeps
@@ -145,7 +148,9 @@ class _Watched(SimBackend):
 def test_window():
     name = "tx-window"
     _Watched.most = 0
-    hub = _hub(name, tx={"window": 2}, factory=lambda b: _Watched(b))
+    # (tx.burst_ms 0: the window alone, as before 3.12.0; a lone sender's burst:
+    # test_burst_for_a_lone_sender)
+    hub = _hub(name, tx={"window": 2, "burst_ms": 0}, factory=lambda b: _Watched(b))
     s, sink = _session(hub)
     hub.submit(s, [_req(0x100 + i, bytes([i])) for i in range(10)])
     assert _wait(lambda: hub.snapshot()["tx"]["in_flight"] == 2, 3)
@@ -860,6 +865,80 @@ def test_backend_resets_by_itself():
           "was in flight fails (`settings`), then it goes on  OK")
 
 
+def test_burst_for_a_lone_sender():
+    """(3.12.0) One session alone on a bus that acknowledges: once `window` frames are
+    confirmed, up to tx.burst_ms of bus time inside the adapter (8 ms at 125 kbit/s: 7
+    frames of 1.08 ms), each frame in its order."""
+    name = "tx-burst"
+    _Watched.most = 0
+    peer = SimNode(name, "peer", RATE)
+    hub = _hub(name, tx={"window": 2}, factory=lambda b: _Watched(b))
+    s, sink = _session(hub)
+    hub.submit(s, [_req(0x100 + i, bytes(8), ref=i) for i in range(40)])
+    assert sink.wait(lambda k: len(k.of_kind("tx")) == 40, 10)
+    assert all(r == "sent" for _ref, r, _e in _results(sink))
+    assert 2 < _Watched.most <= 7, _Watched.most
+    assert [f.can_id for f in peer.frames()] == [0x100 + i for i in range(40)]
+    hub.stop()
+    SimBus.discard(name)
+    print(f"burst: a lone sender had up to {_Watched.most} frames inside the adapter (8 ms "
+          "of bus time) with a window of 2, in order  OK")
+
+
+class _Counting:
+    """A sink that counts tx results only (a light one: the measurement's)."""
+
+    def __init__(self, n):
+        self.n, self.count, self.results = n, 0, {}
+        self.done = threading.Event()
+
+    def frames(self, batch):
+        pass
+
+    def event(self, kind, data):
+        if kind == "tx":
+            self.count += 1
+            self.results[data["result"]] = self.results.get(data["result"], 0) + 1
+            if self.count >= self.n:
+                self.done.set()
+
+
+def test_burst_fills_the_bus():
+    """(3.12.0) What the burst is for: 1500 frames of one sender at 500 kbit/s fill the
+    simulated bus at least 55 % of the time (the window alone: 25 to 52 % on an idle
+    computer); the best of three runs. Not on Windows or under coverage (timing)."""
+    if sys.platform == "win32" or os.environ.get("COVERAGE_PROCESS_START") \
+            or os.environ.get("SER2NETWEB_COV_DATA"):
+        print("burst fill: skipped (Windows or a coverage run)")
+        return
+    from ser2netweb.can.frame import frame_bits
+    rate, n = 500_000, 1500
+    bits = frame_bits(0x100, 0, 8)[0]
+    fills = []
+    for run in range(3):
+        name = f"tx-fill-{run}"
+        peer = SimNode(name, "peer", rate)
+        hub = _hub(name, bus={"bitrate": rate},
+                   tx={"session_queue": 5000, "max_age_ms": 60000})
+        sink = _Counting(n)
+        s = hub.open_session("api", "fill", "operator", "", True, sink)
+        reqs = [_req(0x100 + i % 0x500, bytes(8), ref=i + 1) for i in range(n)]
+        t0 = time.perf_counter()
+        hub.submit(s, reqs)
+        ok = sink.done.wait(60)
+        dt = time.perf_counter() - t0
+        hub.stop()
+        peer.close()
+        SimBus.discard(name)
+        assert ok and sink.results == {"sent": n}, sink.results
+        fills.append(100 * n * bits / rate / dt)
+        if fills[-1] >= 55:
+            break
+    assert max(fills) >= 55, f"bus fill {max(fills):.0f} % (runs {[round(f) for f in fills]})"
+    print(f"burst fill: {n} frames at 500 kbit/s fill the bus {max(fills):.0f} % "
+          "(at least 55 %)  OK")
+
+
 def main():
     logging.basicConfig(level=logging.ERROR)
     test_priority_pick_and_fifo_per_session()
@@ -883,6 +962,8 @@ def main():
     test_listen_only_off_starts_the_periodic_list()
     test_bus_restart_fails_what_was_in_flight()
     test_backend_resets_by_itself()
+    test_burst_for_a_lone_sender()
+    test_burst_fills_the_bus()
     print("\nPASS: CAN transmission (scheduler)")
 
 

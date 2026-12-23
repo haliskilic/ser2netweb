@@ -574,6 +574,11 @@ class SimBackend:
         self._dropped = 0
         self._unplugged = False
 
+    @property
+    def tx_capacity(self) -> int:
+        """The frames its transmit queue holds (the scheduler's bursts stay below)."""
+        return self.queue_depth
+
     # ------------------------------------------------------------------ CanBackend
     def open(self) -> None:
         _check_rates(self.settings)

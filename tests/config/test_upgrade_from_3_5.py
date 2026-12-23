@@ -39,7 +39,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._server import Browser, Server
 from tests.config.test_upgrade_from_2_7 import walk
 from tests.config.test_upgrade_from_3_2 import (ACCOUNTS, DBC, LAB, NAMED, TOKEN, boot_config, call,
-                                   dump, expected_changes, expected_notes, renewed_hashes)
+                                   dump, expected_changes, expected_notes, renewed_hashes,
+                                   with_later)
 from tests.config.test_upgrade_from_3_4 import check_can
 
 from ser2netweb import __version__
@@ -70,7 +71,7 @@ def test_roundtrip(original: dict) -> None:
     saved = json.loads(json.dumps(cfg.to_dict()))
     diffs = {p: n for p, _o, n in walk(original, saved)}
     assert diffs == expected_changes(original), f"unexpected changes: {diffs}"
-    assert saved == {**with_scopes(original), "written_by": __version__}, \
+    assert saved == {**with_later(with_scopes(original)), "written_by": __version__}, \
         f"keys added: {sorted(set(saved) - set(original))}"
     assert [(t.name, t.scopes) for t in cfg.scoped_api_tokens] == [
         ("fleet-watch", ("fleet-monitor",)), ("fleet-hq", ("fleet-update",))]
@@ -117,7 +118,8 @@ def run() -> None:
             # image: start-up then writes config.json when this version would write it
             # otherwise - here only "scopes" next to each token's "scope" - and keeps the
             # 3.5.0 file in backups/; without such an override it is left as it is)
-            assert srv.saved_config() in (boot, {**with_scopes(boot), "written_by": __version__}), \
+            assert srv.saved_config() in (boot, {**with_later(with_scopes(boot)),
+                                                 "written_by": __version__}), \
                 "start-up changed more of config.json than the tokens' scopes"
             store = ConfigStore(srv.config_path)
             assert dump(boot) in [store.read_backup(n) for n in store.backup_names()] or \
@@ -153,7 +155,8 @@ def run() -> None:
             assert st == 200 and doc["scopes"] == ["fleet-monitor", "history-read"] and \
                 doc["scope"] == "fleet-monitor", (st, doc)
             saved = srv.saved_config()
-            want = renewed_hashes(with_scopes(boot), saved, [user for user, _pw in ALL])
+            want = with_later(renewed_hashes(with_scopes(boot), saved,
+                                             [user for user, _pw in ALL]))
             changed = {p for p, _o, _n in walk(want, saved)}
             assert changed == {("scoped_api_tokens", 0, "scopes", 1)} or changed == {
                 ("scoped_api_tokens", 0, "scopes")}, changed

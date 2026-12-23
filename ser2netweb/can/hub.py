@@ -1014,6 +1014,12 @@ class CanHub:
     def load_percent(self) -> float:
         return self._stats.load_percent
 
+    def burst_signals(self) -> tuple[int, int]:
+        """(3.12.0) For the scheduler's burst rule (lock-free: it asks with its own lock
+        held): own frames acknowledged since the last error frame, and the frames received
+        from other nodes so far."""
+        return self._clean_tx, self._stats.rx
+
     def fd_on(self) -> bool:
         """Whether the bus carries CAN FD frames (what the adapter runs, else what is
         wanted)."""

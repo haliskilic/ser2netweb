@@ -12,7 +12,13 @@ OSError) fails that frame with the reason and goes on; an adapter without echoes
 (and periodic beats) are sent after their estimated time on the wire, the data phase of a
 CAN FD frame at the data bit rate, and handed() back without a host that does it; a host
 callback that raises is logged and transmission goes on; the Windows timer path (short
-waits slept finely) keeps a periodic job's beats.
+waits slept finely) keeps a periodic job's beats. (3.12.0) The burst for a lone sender:
+the window until `window` frames are confirmed, then tx.burst_ms of bus time; a second
+session's frame goes in at the window, ahead of the first session's next; no burst while
+a periodic job runs, after a stuck path, a lost or failed (no-ack) frame or an error frame
+until `window` frames are confirmed again; at most BURST_MAX frames and the adapter's queue
+(tx_capacity, or what it held at TxQueueFull); burst_ms 0 is the window as before; without
+echoes the 0.2 ms slot pad once per burst, on every frame while other nodes send.
 
 Pure Python. Run: python3 tests/can/test_can_scheduler_host.py
 """
@@ -348,6 +354,241 @@ def test_windows_fine_sleep_path():
     print("scheduler: the Windows timer path (short waits slept finely) keeps every beat  OK")
 
 
+# ---------------------------------------------------------------------- (3.12.0) bursts
+class SignalHost(Host):
+    """A host with the hub's burst signals: own frames acknowledged since the last error
+    frame (`clean`) and the frames received from other nodes (`rx`)."""
+
+    def __init__(self, **tx):
+        super().__init__(**tx)
+        self.clean = 10_000
+        self.rx = 0
+        self.rx_step = 0     # another node's frames at every look
+
+    def burst_signals(self):
+        self.rx += self.rx_step
+        return self.clean, self.rx
+
+
+class EchoAdapter(Adapter):
+    """Takes frames; confirm() echoes the oldest ones it holds, in order; `capacity`: what
+    its queue holds (tx_capacity), `full_at`: TxQueueFull from that many unconfirmed on."""
+
+    def __init__(self, confirms=True, capacity=None, full_at=0):
+        super().__init__(confirms)
+        self.tx_capacity = capacity
+        self.full_at = full_at
+        self.done = 0
+
+    def send(self, can_id, flags, length, data):
+        with self._lock:
+            if self.full_at and len(self.sent) - self.done >= self.full_at:
+                raise TxQueueFull()
+        super().send(can_id, flags, length, data)
+
+    def held(self):
+        with self._lock:
+            return len(self.sent) - self.done
+
+    def confirm(self, s, n=1, failed=False):
+        for _ in range(n):
+            with self._lock:
+                frame = self.sent[self.done]
+                self.done += 1
+            entry, _lost, _c = s.on_echo(*frame, failed=failed)
+            assert entry is not None, frame
+
+
+FRAME_NS = frame_bits(0x100, 0, 8)[0] * 1_000_000_000 // 500_000   # 270 us at 500 kbit/s
+
+
+def _burst_rig(host, adapter=None, frames=400, sid=1):
+    s = TxScheduler(host)
+    adapter = adapter or EchoAdapter()
+    s.attach(adapter)
+    s.start()
+    a = _session(sid)
+    assert s.submit(a, [_req(0x100 + i % 32, bytes(8), ref=i + 1) for i in range(frames)]) \
+        == ["queued"] * frames
+    return s, adapter, a
+
+
+def _settled(s, adapter, count):
+    """The adapter holds `count` frames and no more follow."""
+    assert _wait(lambda: adapter.held() == count, 5), (adapter.held(), count)
+    time.sleep(0.03)
+    assert adapter.held() == count and s.snapshot()["in_flight"] == count, \
+        (adapter.held(), s.snapshot()["in_flight"], count)
+
+
+def test_burst_for_a_lone_sender():
+    """One session alone: the window until `window` frames are confirmed, then up to
+    burst_ms of bus time (8 ms at 500 kbit/s: 29 frames of 270 us); a second session's
+    frame goes in as soon as fewer than `window` frames are inside, before the first
+    session's next; alone again, the burst comes back."""
+    host = SignalHost(window=4, session_queue=1000)
+    assert host.bus.tx.burst_ms == 8, "on by default"
+    s, adapter, _a = _burst_rig(host)
+    _settled(s, adapter, 4)              # nothing confirmed yet: the window
+    adapter.confirm(s, 4)
+    burst = 8_000_000 // FRAME_NS
+    _settled(s, adapter, burst)
+    with s._cv:
+        ahead = [p.ahead_ns for p in s._in_flight]
+    assert ahead[-1] == (burst - 1) * FRAME_NS, ahead   # (stuck later by the bus time before)
+    # a second session queues: the window from the next frame on
+    b = _session(2, "b")
+    assert s.submit(b, [_req(0x050, b"\x0b", ref=999)]) == ["queued"]
+    handed = adapter.count()
+    adapter.confirm(s, 1)
+    time.sleep(0.03)
+    assert adapter.count() == handed, "nothing goes in while the adapter holds the window"
+    adapter.confirm(s, burst - 1 - 4)
+    time.sleep(0.03)
+    assert adapter.count() == handed and adapter.held() == 4, adapter.held()
+    adapter.confirm(s, 1)                # 3 inside: the second session's frame goes next
+    assert _wait(lambda: adapter.count() > handed, 5)
+    assert adapter.sent[handed][0] == 0x050, adapter.sent[handed]
+    # alone again (its frames confirmed all along): the burst at once, 8 ms of bus time
+    # with the shorter frame of the other session among them
+    _settled(s, adapter, burst + 1)
+    with s._cv:
+        busy = sum(p.bus_ns for p in s._in_flight)
+    assert 8_000_000 - FRAME_NS < busy <= 8_000_000, busy
+    s.stop()
+    print(f"burst: one sender alone gets {burst} frames (8 ms at 500 kbit/s) inside the "
+          "adapter after `window` confirmations; a second session's frame goes at the "
+          "window, next; then the burst again  OK")
+
+
+def test_burst_ends_with_a_job_trouble_and_errors():
+    """No burst while a periodic job runs, on a path that confirmed nothing yet (a bus
+    nobody acknowledges keeps the window), after it got stuck, a lost or failed (no-ack)
+    frame, or an error frame (the host's count of clean frames)."""
+    host = SignalHost(window=4, stuck_ms=50)
+    s, adapter, a = _burst_rig(host)
+    burst = 8_000_000 // FRAME_NS
+    # nobody acknowledges: the window, and stuck
+    _settled(s, adapter, 4)
+    assert _wait(lambda: s.stuck(), 5) and s._ok == 0
+    adapter.confirm(s, 4)                 # (the first echo ends the stuck state)
+    _settled(s, adapter, burst)
+    # a periodic job starts: the window again
+    job = s.add_job(a, _req(0x010, b"\x01"), 3_600_000_000_000)
+    adapter.confirm(s, burst)
+    assert _wait(lambda: adapter.held() == 4, 5), adapter.held()
+    for _ in range(20):
+        adapter.confirm(s, 1)
+        time.sleep(0.002)
+        assert adapter.held() <= 4, adapter.held()
+    assert any(f[0] == 0x010 for f in adapter.sent), "the job's beat went"
+    s.remove_job(job)
+    adapter.confirm(s, adapter.held())
+    _settled(s, adapter, burst)
+    now = sched_mod._now_ns()
+    with s._cv:
+        assert s._burst_ns(now, 4) == 8_000_000
+    # a failed (one-shot, not acknowledged) echo: the window until 4 more are confirmed
+    adapter.confirm(s, 1, failed=True)
+    with s._cv:
+        assert s._ok == 0 and s._burst_ns(now, 4) == 0
+    adapter.confirm(s, 4)
+    with s._cv:
+        assert s._ok == 4 and s._burst_ns(now, 4) == 8_000_000
+    # an error frame on the bus (the host's clean count starts again)
+    host.clean = 3
+    with s._cv:
+        assert s._burst_ns(now, 4) == 0
+    host.clean = 4
+    # a frame lost before an echo
+    with adapter._lock:
+        adapter.done += 1                 # (its echo never comes)
+    adapter.confirm(s, 1)
+    with s._cv:
+        assert s._ok == 0 and s._burst_ns(now, 4) == 0
+    adapter.confirm(s, adapter.held())
+    # stuck in the middle of a burst
+    _settled(s, adapter, burst)
+    assert _wait(lambda: s.stuck(), 5) and s._ok == 0
+    with s._cv:
+        assert s._burst_ns(now, 4) == 0
+    s.stop()
+    print("burst: none while a periodic job runs or before `window` confirmations (a bus "
+          "nobody acknowledges keeps the window), none after stuck, lost, failed (no-ack) "
+          "or an error frame until `window` frames are confirmed again  OK")
+
+
+def test_burst_caps_and_off():
+    """At most BURST_MAX frames whatever burst_ms says, at most what the adapter's queue
+    holds (tx_capacity, or what it held when it said TxQueueFull); burst_ms 0 keeps the
+    window as before."""
+    host = SignalHost(window=4, burst_ms=50)   # 50 ms at 500k: 185 frames
+    s, adapter, _a = _burst_rig(host)
+    _settled(s, adapter, 4)
+    adapter.confirm(s, 4)
+    _settled(s, adapter, sched_mod.BURST_MAX)
+    s.stop()
+    s, adapter, _a = _burst_rig(SignalHost(window=4), EchoAdapter(capacity=10))
+    _settled(s, adapter, 4)
+    adapter.confirm(s, 4)
+    _settled(s, adapter, 10)
+    s.stop()
+    s, adapter, _a = _burst_rig(SignalHost(window=4), EchoAdapter(full_at=12))
+    _settled(s, adapter, 4)
+    adapter.confirm(s, 4)
+    _settled(s, adapter, 12)
+    assert s._capacity == 12, s._capacity
+    adapter.confirm(s, 12)
+    _settled(s, adapter, 12)
+    s.stop()
+    # off: the window, frame for frame as before
+    host = SignalHost(window=4, burst_ms=0)
+    s, adapter, _a = _burst_rig(host, frames=60)
+    for i in range(50):
+        _settled(s, adapter, 4)
+        adapter.confirm(s, 1)
+    _settled(s, adapter, 4)
+    assert [f[0] for f in adapter.sent] == [0x100 + i % 32 for i in range(54)], adapter.sent
+    s.stop()
+    print(f"burst: at most {sched_mod.BURST_MAX} frames, at most the adapter's queue (its "
+          "tx_capacity, or what it held at TxQueueFull); burst_ms 0: the window alone  OK")
+
+
+def _slots(s):
+    with s._cv:
+        ends = [p.done_ns for p in s._in_flight]
+    return [b - a for a, b in zip(ends, ends[1:])]
+
+
+def test_no_echoes_pad_once_per_burst():
+    """Without echoes a frame's slot is its time on the wire plus 0.2 ms; in a burst the
+    0.2 ms is paid once, by the frame that finds the adapter about to run dry, the others
+    follow back to back. No burst (the pad on every frame) while other nodes' frames come
+    or for 0.5 s after the last one, or with burst_ms 0."""
+    pad = sched_mod._SLOT_PAD_NS
+    host = SignalHost(window=4, session_queue=5000)
+    s, adapter, _a = _burst_rig(host, EchoAdapter(confirms=False), frames=3000)
+    burst = 8_000_000 // FRAME_NS
+
+    def in_a_burst():
+        # (one gap may be shorter or longer: where the adapter was about to run dry)
+        gaps = _slots(s)
+        return len(gaps) >= burst - 2 and gaps.count(FRAME_NS) >= len(gaps) - 1
+    assert _wait(in_a_burst, 5), _slots(s)
+    # other nodes' frames: the pad on every frame from the next hand-over on
+    host.rx_step = 1
+    assert _wait(lambda: len(_slots(s)) == 3 and set(_slots(s)) == {FRAME_NS + pad}, 5), \
+        _slots(s)
+    s.stop()
+    s, adapter, _a = _burst_rig(SignalHost(window=4, burst_ms=0), EchoAdapter(confirms=False))
+    assert _wait(lambda: len(_slots(s)) == 3, 5)
+    time.sleep(0.03)
+    assert set(_slots(s)) == {FRAME_NS + pad}, _slots(s)
+    s.stop()
+    print("no echoes: in a burst the 0.2 ms is paid once and the frames follow back to back; "
+          "other nodes' frames, or burst_ms 0: the window, 0.2 ms on every frame  OK")
+
+
 def main():
     logging.basicConfig(level=logging.CRITICAL)
     test_frame_problem()
@@ -359,6 +600,10 @@ def main():
     test_no_echoes_estimated()
     test_host_callback_raises()
     test_windows_fine_sleep_path()
+    test_burst_for_a_lone_sender()
+    test_burst_ends_with_a_job_trouble_and_errors()
+    test_burst_caps_and_off()
+    test_no_echoes_pad_once_per_burst()
     print("\nPASS: CAN transmit scheduler with a stand-in host")
 
 
