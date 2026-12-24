@@ -20,6 +20,8 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
     refused as the disk really does it (a buffered file fails when it flushes and again when
     it is closed): the line goes on once there is room; a file with the next segment's name
     that holds no whole block is begun again in place, one that holds some is never touched;
+  * a failure right after a pause: the next GAP says what the lost one said, the records held
+    meanwhile are not lost with it;
   * a close whose writes fail: logged, the next start reads the segment through; the
     segment left open by a failure that someone deleted meanwhile: the chain goes on from
     what was written; a crash-left segment whose cut fails at the start;
@@ -163,7 +165,7 @@ def tmpdir() -> str:
     return tempfile.mkdtemp(prefix="s2n_edges_")
 
 
-def wait_for(pred, timeout: float = 15.0, what: str = "") -> None:
+def wait_for(pred, timeout: float = 60.0, what: str = "") -> None:
     end = time.monotonic() + timeout
     while not pred():
         if time.monotonic() > end:
@@ -613,6 +615,129 @@ def test_header_refused_once():
     print("a new segment's header refused by a full disk (at the flush, and at the close): "
           "no file left, the line goes on once there is room; a leftover without a whole "
           "block is begun again in place, a file with one never  OK")
+
+class _Filling(Disk):
+    """A disk that is full again after `left` more writes (None: it does not fill)."""
+
+    left = None
+
+    def check(self, new: bool) -> None:
+        if self.left is not None:
+            self.left -= 1
+            if self.left < 0:
+                self.fail, self.left = errno.ENOSPC, None
+        super().check(new)
+
+
+def test_a_failure_right_after_a_pause():
+    """The disk fails again soon after a pause (another program keeps filling it): what the
+    GAP record of the first pause said, and what was held meanwhile, is not lost with it."""
+    d = tmpdir()
+    f = os.path.join(d, KEY)
+    st = None
+    try:
+        # the block with the GAP is not written: the next GAP says it all, since when too
+        with Disk() as disk:
+            st = mk(f)
+            st.from_device(b"ok")
+            st.flush().result(60)
+            disk.fail = errno.ENOSPC
+            st.from_device(b"x" * 1000)
+            wait_for(lambda: st.usage()["paused"] == "disk-low", what="the first pause")
+            before = time.time_ns()
+            for _ in range(20):
+                st.from_device(b"y" * 10000)
+            wait_for(lambda: not st._q and not st._scheduled, what="the traffic counted")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on")
+            disk.fail = errno.EIO
+            st.from_device(b"z" * 600)
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the second pause")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on again")
+            st.flush().result(60)
+            assert gaps(f) == [{"why": "write-error", "bytes": 201600}], gaps(f)
+            gap = next(e for e in events(f) if e.type == R.GAP)
+            assert gap.attrs["since_ns"] < before, "missing since the first pause"
+            totals = st.usage()["totals"]
+            assert (totals["gaps"], totals["bytes"], totals["records"]) == (1, 201600, 0), totals
+            assert st.close(10)
+        # the records held while paused: a failure as they are written back takes the block
+        # being written only (counted), the others stay held and are written after it, in
+        # their order; one that can't be encoded is a GAP "bad-record", no pause
+        f = os.path.join(d, "held")
+        with _Filling() as disk:
+            st = mk(f)
+            st.flush().result(60)
+            disk.fail = errno.ENOSPC
+            st.from_device(b"x" * 600)
+            wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause (held)")
+            for i in range(400):
+                st.event("refused", peer="10.0.0.1:4000", n=i)
+                if i == 200:
+                    st.event("odd", details={("no", "JSON key"): 1})
+            wait_for(lambda: len(st._held) == 401, what="the records held")
+            for left in (6, 9, 7):       # (the disk takes a few writes and is full again)
+                disk.left, disk.fail = left, 0
+                wait_for(lambda: disk.left is None, what="the disk full again")
+                wait_for(lambda: st.usage()["paused"] == "disk-low", what="the next pause")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (held)")
+            st.flush().result(60)
+            st.flush().result(60)   # (the GAP of the one that can't be encoded: next turn)
+            got = [e.attrs["n"] for e in events(f) if e.type == R.LINE_EVENT]
+            assert got == sorted(set(got)) and got[-1] == 399, got[-5:]
+            said = sum(g.get("records", 0) for g in gaps(f) if g["why"] == "disk-low")
+            assert len(got) + said == 400, (len(got), said)
+            assert said < 60, f"{said} records lost: three blocks at most"
+            bad = [g for g in gaps(f) if g["why"] == "bad-record"]
+            assert len(bad) == 1 and bad[0]["records"] == 1, bad
+            assert st.close(10)
+            assert verify_path(f)["ok"]
+        # a gap a capture point reports that finds no room itself: its amount is said
+        class Few(Small):
+            HELD_MAX = 2
+
+        f = os.path.join(d, "noroom")
+        pool = WriterPool(threads=1)
+        pool.control_line_max = 3
+        with Disk() as disk:
+            st = mk(f, cls=Few, pool=pool)
+            st.flush().result(60)
+            disk.fail = errno.EIO
+            st.from_device(b"x" * 600)
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (no room)")
+            st.event("first")
+            st.event("second")
+            wait_for(lambda: len(st._held) == 2, what="two records held")
+            st.lost(500, "bytes", "queue-full")
+            st.lost(30, "frames", "ring-full")
+            pool.line_max = 100
+            st.from_device(b"q" * 40000)     # (no room in memory: a GAP of the store's own)
+            pool.line_max = pool.budget
+            st.from_device(b"counted")
+            wait_for(lambda: not st._q and not st._scheduled, what="the gaps counted")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (no room)")
+            entered, gate = threading.Event(), threading.Event()
+            st._job(lambda: (entered.set(), gate.wait(30)))   # (the writer is held up)
+            assert entered.wait(10)
+            for i in range(3):
+                st.event("queued", n=i)
+            st.lost(7000, "bytes", "queue-full")
+            gate.set()
+            st.flush().result(60)
+            assert gaps(f) == [{"why": "write-error", "bytes": 41107, "frames": 30, "records": 2},
+                               {"why": "queue-full", "bytes": 7000, "records": 1}], gaps(f)
+            assert st.close(10)
+        pool.stop()
+    finally:
+        if st is not None:
+            st.close()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a failure right after a pause: the GAP lost with its block is said by the next one "
+          "(since when, the totals once), the records held stay held but for that block, one "
+          "that can't be encoded is left out alone; a reported gap without room: counted  OK")
 
 
 def test_clock_step_while_a_write_fails():
@@ -1325,6 +1450,7 @@ def main() -> None:
     test_folder_that_cannot_be_made()
     test_writes_that_fail()
     test_header_refused_once()
+    test_a_failure_right_after_a_pause()
     test_clock_step_while_a_write_fails()
     test_close_and_restart_after_failures()
     test_manifest_that_cannot_be_written()

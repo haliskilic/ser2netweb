@@ -96,6 +96,7 @@ _REC, _META, _OPEN, _CLOSE, _JSON, _CAN, _CANMIX, _SETTINGS, _BATCH, _OWN = rang
 _CONTROL = frozenset({_OPEN, _CLOSE, _JSON})   # (counted in the control budget)
 _HELD = frozenset({_OPEN, _CLOSE, _JSON, _OWN})   # (held while paused)
 _DATA_TYPES = frozenset({R.TO_DEVICE, R.FROM_DEVICE, R.PAIR})
+_UNITS = ("bytes", "frames", "records")   # what a GAP record counts
 _DISK_FULL = frozenset(e for e in (getattr(errno, "ENOSPC", None), getattr(errno, "EDQUOT", None))
                         if e is not None)   # (a write that found the disk full)
 I64 = 1 << 63
@@ -287,6 +288,11 @@ class HistoryStore:
         self._blk_since = 0.0               # time.monotonic() at its first record
         self._blk_types = [0] * 16          # its records per type
         self._blk_loss = [0, 0, 0]          # bytes, frames, records in it (lost if unwritten)
+        # what the GAP records in it say is missing (_UNITS), how many they are, and since
+        # when the oldest of the store's own says so: in the totals once the block is
+        # written, said by the next GAP when it can't be (_failed)
+        self._blk_gap = [0, 0, 0, 0]
+        self._blk_gap_since = 0
         self._blk_sess: list[tuple[int, int, int]] = []   # (record in it, 1: close, sid)
         self._blk_off: Optional[int] = None  # the offset of its CAN records (OFFSET record)
         self._wake_pending = False          # the pool will wake the writer (COALESCE_S)
@@ -744,7 +750,7 @@ class HistoryStore:
         own (WriterPool.reserve_control); past it one is counted (a GAP "queue-full")."""
         if not self._pool.reserve_control(self):
             with self._lock:
-                self._lost["records"] += 1
+                _count_out(self._lost, item)
             return
         self._put(item)
 
@@ -1218,12 +1224,7 @@ class HistoryStore:
             payload, attrs = self._json(attrs)
             self._add(rtype, ts, sid, payload)
             if rtype == R.GAP:
-                totals = self._totals
-                totals["gaps"] += 1
-                for unit in ("bytes", "frames", "records"):
-                    n = attrs.get(unit)
-                    if isinstance(n, int) and not isinstance(n, bool) and n > 0:
-                        totals[unit] += n
+                self._gap_taken(attrs, kind == _OWN)
         elif kind == _BATCH:
             self._take_batch(item[1], item[3])
             return
@@ -1233,6 +1234,19 @@ class HistoryStore:
         if len(self._raw) >= self.BLOCK_RAW_MAX:
             self._seal()
             self._after_write()
+
+    def _gap_taken(self, attrs: dict[str, Any], own: bool) -> None:
+        """A GAP record went into the block. What one of the store's own says is said again
+        by the next one when the block can't be written: it is no record lost itself."""
+        gap = self._blk_gap
+        for i, n in enumerate(_missing(attrs)):
+            gap[i] += n
+        gap[3] += 1
+        if own:
+            self._blk_loss[2] -= 1
+            since = meta_int(attrs, "since_ns", 0) or 0
+            if since and (not self._blk_gap_since or since < self._blk_gap_since):
+                self._blk_gap_since = since
 
     def _add(self, rtype: int, ts: int, sid: int, payload: bytes, n: int = 1,
              lo: Optional[int] = None, hi: Optional[int] = None,
@@ -1454,6 +1468,8 @@ class HistoryStore:
         self._blk_n = 0
         self._blk_types = [0] * 16
         self._blk_loss = [0, 0, 0]
+        self._blk_gap = [0, 0, 0, 0]
+        self._blk_gap_since = 0
         self._blk_sess = []
         self._blk_off = None
 
@@ -1466,7 +1482,7 @@ class HistoryStore:
             if len(self._held) < self.HELD_MAX:
                 self._held.append(item)
             else:
-                self._missed["records"] += 1
+                _count_out(self._missed, item)
         elif kind == _CAN or kind == _CANMIX:
             self._missed["frames"] += len(item[1])
         elif kind == _BATCH:
@@ -1478,7 +1494,7 @@ class HistoryStore:
                  ts: Optional[int] = None) -> None:
         """A record of the store's own (GAP, CLOCK, MARK, LINE_EVENT), with mono_ns."""
         attrs = {**attrs, "mono_ns": self._ref()}
-        self._take((_JSON, rtype, self._wall() if ts is None else ts, sid, attrs))
+        self._take((_OWN, rtype, self._wall() if ts is None else ts, sid, attrs))
 
     def _note_lost(self) -> None:
         """A GAP record for traffic the queue had no room for (since the last one), and
@@ -1675,8 +1691,8 @@ class HistoryStore:
         held = None
         if self._blk_n:  # (never so: every caller writes its block first)
             held = (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
-                    self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
-                    self._blk_off)
+                    self._blk_since, self._blk_types, self._blk_loss, self._blk_gap,
+                    self._blk_gap_since, self._blk_sess, self._blk_off)
             self._reset_block()
         self._add(R.SNAPSHOT, created, 0, R.json_payload(self._snapshot(seq)))
         self._seal()
@@ -1686,8 +1702,8 @@ class HistoryStore:
         _fsync_dir(self.folder)
         if held is not None:
             (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
-             self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
-             self._blk_off) = held
+             self._blk_since, self._blk_types, self._blk_loss, self._blk_gap,
+             self._blk_gap_since, self._blk_sess, self._blk_off) = held
 
     def _snapshot(self, seq: int) -> dict[str, Any]:
         with self._lock:
@@ -1719,6 +1735,9 @@ class HistoryStore:
         self._seg_hash.update(block)
         self._seg_size += len(block)
         self._totals["written"] += len(block)
+        if self._blk_gap[3]:
+            for key, amount in zip((*_UNITS, "gaps"), self._blk_gap, strict=True):
+                self._totals[key] += amount
         self._unchecked += len(block)
         self._seg_index.append(BlockRef(offset, len(block) - BLOCK_HEAD_LEN, len(raw), lo, hi,
                                         mono, first_no, n))
@@ -2003,8 +2022,8 @@ class HistoryStore:
         if fh is not None:
             with contextlib.suppress(Exception):
                 fh.close()
-        if not self._paused:
-            self._missed_since = self._wall()
+        if not self._paused:   # (a GAP lost with the block: since the pause it told of)
+            self._missed_since = self._blk_gap_since or self._wall()
         # (a disk another program filled: the retry makes room from the history's own
         # oldest segments first, as below its floor)
         low = isinstance(e, storage.LowSpace) or (
@@ -2013,10 +2032,8 @@ class HistoryStore:
             or type(e).__name__
         self._paused = "disk-low" if low else "write-error"
         self._low_space = low
-        lost_bytes, lost_frames, lost_records = self._blk_loss
-        self._missed["bytes"] += lost_bytes
-        self._missed["frames"] += lost_frames
-        self._missed["records"] += lost_records
+        for i, unit in enumerate(_UNITS):
+            self._missed[unit] += self._blk_loss[i] + self._blk_gap[i]
         self._reset_block()
         self._retry_at = time.monotonic() + self.RETRY_S
         with self._lock:
@@ -2040,11 +2057,23 @@ class HistoryStore:
         missed = {k: v for k, v in self._missed.items() if v}
         self._missed = {"bytes": 0, "frames": 0, "records": 0}
         self._control(R.GAP, {"why": why, "since_ns": self._missed_since, **missed})
-        held, self._held = self._held, []
-        for item in held:
-            self._take(item)
+        self._take_held()
         self._log(f"history {self.key}: written again")
         self._update_stat()
+
+    def _take_held(self) -> None:
+        """Write the records held while paused, in their order. Raises OSError when that
+        fails again: the ones not taken yet stay held (those of the block being written are
+        lost, and counted by _failed)."""
+        held, self._held = self._held, []
+        for n, item in enumerate(held):
+            try:
+                self._take(item)
+            except OSError:
+                self._held = held[n + 1:]
+                raise
+            except Exception as e:   # (one that can't be encoded)
+                self._bad_item(e)
 
     def _shutdown(self) -> None:
         with self._lock:
@@ -2060,9 +2089,7 @@ class HistoryStore:
                     if missed:
                         self._control(R.GAP, {"why": "shutdown",
                                               "since_ns": self._missed_since, **missed})
-                    held, self._held = self._held, []
-                    for item in held:
-                        self._take(item)
+                    self._take_held()
                 for sid in sorted(self._sessions):
                     self._take((_CLOSE, self._wall(), sid, {"reason": "shutdown",
                                                             "mono_ns": self._ref()}))
@@ -2242,6 +2269,22 @@ class _Replay:
 
 
 _I64 = struct.Struct("<q")
+
+
+def _missing(attrs: dict[str, Any]) -> tuple[int, ...]:
+    """What a GAP record says is missing (_UNITS)."""
+    return tuple(max(0, meta_int(attrs, unit, 0) or 0) for unit in _UNITS)
+
+
+def _count_out(counts: dict[str, int], item: tuple) -> None:
+    """Count a control record there is no room for; of a GAP what it says is missing too
+    (one of the store's own is no record lost itself: _gap_taken)."""
+    gap = item[0] in (_JSON, _OWN) and item[1] == R.GAP
+    if gap:
+        for unit, n in zip(_UNITS, _missing(item[4]), strict=True):
+            counts[unit] += n
+    if not gap or item[0] != _OWN:
+        counts["records"] += 1
 
 
 def _sid_of(v: Optional[int]) -> int:
