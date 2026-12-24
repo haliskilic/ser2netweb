@@ -464,6 +464,17 @@ def test_writes_that_fail():
             wait_for(lambda: st.usage()["paused"] == "", what="going on (tx)")
             st.flush().result(60)
             assert gaps(f)[-1] == {"why": "write-error", "frames": 30}, gaps(f)
+            # received frames and a sent one's result in one hand-over: also the ones after
+            # the run whose piece failed
+            disk.fail = errno.EIO
+            t = clock.wall()
+            rx = [Frame(i, t + i, 0, 0x100 + i, 0, 8, bytes(8), 0) for i in range(90)]
+            assert st.offer_can(rx[:50] + [(sid, rx[0], "ok")] + rx[50:])
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (mixed)")
+            disk.fail = 0
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (mixed)")
+            st.flush().result(60)
+            assert gaps(f)[-1] == {"why": "write-error", "frames": 91}, gaps(f)
             # a block written on time (FLUSH_S) that fails, and the tries again while the
             # disk still fails (the segment left open can't be cut back either)
             st.FLUSH_S = 0.05
@@ -511,7 +522,7 @@ def test_writes_that_fail():
             assert st.close(10)
             v = verify_path(f)
             assert v["ok"], v
-            assert [g["why"] for g in gaps(f)] == ["disk-low"] + ["write-error"] * 4 + [
+            assert [g["why"] for g in gaps(f)] == ["disk-low"] + ["write-error"] * 5 + [
                 "disk-low"], gaps(f)   # (one GAP after each pause)
         finally:
             st.close()

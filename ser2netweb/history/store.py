@@ -1413,7 +1413,11 @@ class HistoryStore:
                 run.append(item)
                 continue
             if run:
-                self._take_can(tuple(run), m, offset)
+                try:
+                    self._take_can(tuple(run), m, offset)
+                except Exception:   # (it counted its own: this one and those after it)
+                    self._missed["frames"] += len(items) - n
+                    raise
                 run = []
             try:
                 sid, frame, result = item
