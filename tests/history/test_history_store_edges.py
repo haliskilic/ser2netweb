@@ -16,7 +16,10 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
     with a GAP that says it all and writes what it held; close() of one never begun;
   * a write that fails in a data batch, in CAN frames, in sent frames, in a flush on time,
     in a new segment's header: what was not written is counted exactly (a GAP after the
-    pause), no half-made segment is left, and the history verifies afterwards;
+    pause), no half-made segment is left, and the history verifies afterwards; the header
+    refused as the disk really does it (a buffered file fails when it flushes and again when
+    it is closed): the line goes on once there is room; a file with the next segment's name
+    that holds no whole block is begun again in place, one that holds some is never touched;
   * a close whose writes fail: logged, the next start reads the segment through; the
     segment left open by a failure that someone deleted meanwhile: the chain goes on from
     what was written; a crash-left segment whose cut fails at the start;
@@ -41,6 +44,7 @@ import asyncio
 import builtins
 import errno
 import hashlib
+import io
 import os
 import shutil
 import sys
@@ -56,9 +60,9 @@ from ser2netweb.history import records as R
 from ser2netweb.history import store as store_module
 from ser2netweb.history.pool import WriterPool
 from ser2netweb.history.reader import HistoryReader, verify_path
-from ser2netweb.history.segment import (ZERO_CHAIN, build_footer, chain_next, list_segments,
-                                        parse_header, read_footer, read_manifest, scan_blocks,
-                                        segment_name, write_manifest)
+from ser2netweb.history.segment import (ZERO_CHAIN, build_footer, build_header, chain_next,
+                                        list_segments, parse_header, read_footer, read_manifest,
+                                        scan_blocks, segment_name, write_manifest)
 from ser2netweb.history.store import HistoryStore, Paused, dormant_oldest, drop_dormant
 
 KEY = "m-a00000000072"
@@ -513,6 +517,102 @@ def test_writes_that_fail():
     print("writes that fail (a batch, CAN pieces, sent frames, a flush on time, a clock step, "
           "a new segment's header): what was not written is counted exactly, no half-made "
           "segment, verified  OK")
+
+class _FullDisk:
+    """The disk under the store's files, full while `full` is set: the files are Python's
+    own buffered ones over a raw file that refuses, so a write succeeds (it only fills the
+    buffer) and the flush fails, and so does the close after it (it flushes again). With
+    `new_only`: only the files made from then on are refused."""
+
+    def __init__(self) -> None:
+        self.full = False
+        self.new_only = False
+
+    def open(self, path, mode="r", *args, **kwargs):
+        if mode == "xb":
+            return io.BufferedWriter(_RawFile(self, path, "xb", self.new_only))
+        if mode == "r+b":
+            return io.BufferedRandom(_RawFile(self, path, "r+b", False))
+        return builtins.open(path, mode, *args, **kwargs)
+
+    def __enter__(self) -> "_FullDisk":
+        store_module.open = self.open
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.full = False
+        del store_module.open
+
+
+class _RawFile(io.FileIO):
+    def __init__(self, disk: _FullDisk, path, mode: str, new: bool) -> None:
+        super().__init__(path, mode)
+        self._disk, self._new = disk, new
+
+    def write(self, b):
+        if self._disk.full and (self._new or not self._disk.new_only):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return super().write(b)
+
+
+def test_header_refused_once():
+    """The disk is full just as the next segment begins: its header is refused (the flush
+    fails, and the close after it). Once there is room the line records again."""
+    d = tmpdir()
+    f = os.path.join(d, KEY)
+    st = None
+    try:
+        with _FullDisk() as disk:
+            st = mk(f)
+            st.from_device(b"before")
+            st.flush().result(60)
+            n_segs = len(list_segments(f))
+            disk.new_only, disk.full = True, True
+            for _ in range(40):
+                st.from_device(os.urandom(200))
+            wait_for(lambda: st.usage()["paused"] == "disk-low", what="the pause")
+            assert st.usage()["error"] == os.strerror(errno.ENOSPC), st.usage()["error"]
+            assert len(list_segments(f)) == n_segs, "a half-made segment was left"
+            disk.full = False
+            wait_for(lambda: st.usage()["paused"] == "", what="going on")
+            st.from_device(b"afterwards")
+            st.flush().result(60)
+            assert b"afterwards" in [e.data for e in events(f)]
+            # a file with the next segment's name that holds nothing whole (the header's
+            # leftover where it could not be deleted: Windows, another program has it open)
+            # is begun again in place
+            for junk in (b"", b"S2NH" + bytes(16), build_header(KEY, 1, 1, ZERO_CHAIN)):
+                seq = list_segments(f)[-1][0] + 1
+                with open(os.path.join(f, segment_name(seq)), "wb") as fh:
+                    fh.write(junk)
+                for _ in range(40):
+                    st.from_device(os.urandom(200))
+                st.flush().result(60)
+                assert st.usage()["paused"] == "", (len(junk), st.usage()["error"])
+                assert parse_header(read(os.path.join(f, segment_name(seq)))).seq == seq
+            assert st.close(10)
+            assert verify_path(f)["ok"], verify_path(f)
+            # ... one that holds a whole block is not
+            st = mk(f)
+            seq = list_segments(f)[-1][0] + 1
+            path = os.path.join(f, segment_name(seq))
+            theirs = read(list_segments(f)[0][1])
+            with open(path, "wb") as fh:
+                fh.write(theirs)
+            for _ in range(40):
+                st.from_device(os.urandom(200))
+            wait_for(lambda: st.usage()["paused"] == "write-error", what="the pause (taken)")
+            assert read(path) == theirs, "a segment with records in it was written over"
+            os.remove(path)
+            wait_for(lambda: st.usage()["paused"] == "", what="going on (taken)")
+            assert st.close(10)
+    finally:
+        if st is not None:
+            st.close()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a new segment's header refused by a full disk (at the flush, and at the close): "
+          "no file left, the line goes on once there is room; a leftover without a whole "
+          "block is begun again in place, a file with one never  OK")
 
 
 def test_clock_step_while_a_write_fails():
@@ -1224,6 +1324,7 @@ def main() -> None:
     test_a_megabyte_wakes_the_writer()
     test_folder_that_cannot_be_made()
     test_writes_that_fail()
+    test_header_refused_once()
     test_clock_step_while_a_write_fails()
     test_close_and_restart_after_failures()
     test_manifest_that_cannot_be_written()

@@ -81,11 +81,11 @@ from typing import Any, Callable, NamedTuple, Optional
 from .. import clockwatch, storage
 from . import records as R
 from .records import FormatError
-from .segment import (BLOCK_HEAD_LEN, FORMAT, ZERO_CHAIN, BlockRef, block_records, build_block,
-                      build_footer, build_header, chain_next, encode_session_index,
-                      file_reader, footer_blocks, list_segments, meta_int, NO_MAX, parse_header,
-                      read_footer, read_manifest, resync, scan_blocks, scan_resync,
-                      segment_name, session_index, write_manifest)
+from .segment import (BLOCK_HEAD_LEN, FORMAT, SEGMENT_FILE_MAX, ZERO_CHAIN, BlockRef,
+                      block_records, build_block, build_footer, build_header, chain_next,
+                      encode_session_index, file_reader, footer_blocks, list_segments,
+                      meta_int, NO_MAX, parse_header, read_footer, read_manifest, resync,
+                      scan_blocks, scan_resync, segment_name, session_index, write_manifest)
 from .pool import WriterPool, default_pool
 
 MB = 1024 * 1024
@@ -278,7 +278,6 @@ class HistoryStore:
         self._last_clock: Optional[tuple[int, int, str]] = None
         self._reopen: Optional[tuple[str, int]] = None   # (path, size): written on at start
         self._reopen_close = False
-        self._renew: Optional[str] = None   # a newest segment without header: begun again
         self._unclean = False               # recovery found an unclean stop
         # the block being collected (encoded as the records come: records.put_record)
         self._raw = bytearray()
@@ -887,8 +886,7 @@ class HistoryStore:
             prev = self._chain_before_newest()
             self._unclean = True
             if resync(data, 0, -1) is None:
-                self._seq = seq - 1
-                self._renew = path
+                self._seq = seq - 1   # (_segment_file)
                 self._chain = prev
                 self._log(f"history {self.key}: segment {seq} was begun but not written "
                           f"({len(data)} bytes on disk: ser2netweb did not stop cleanly); "
@@ -1628,28 +1626,34 @@ class HistoryStore:
     def _seg_target(self) -> int:
         return min(self._segment_bytes, max(self.SEGMENT_MIN, self._limit_now // 8))
 
+    @staticmethod
+    def _segment_file(path: str) -> tuple[Any, bool]:
+        """A new segment's file, and whether it was made now. One that is there with no whole
+        block in it is begun again in place: a segment begun right before a power cut
+        (_recover_newest), or a header whose write failed and whose file could not be
+        deleted. Raises OSError (FileExistsError: it holds records)."""
+        try:
+            return open(path, "xb"), True
+        except FileExistsError:
+            if not _nothing_whole(path):
+                raise
+        return open(path, "r+b"), False
+
     def _new_segment(self) -> None:
         seq = max(self._seq + 1, self._anchor_seq)
         path = os.path.join(self.folder, segment_name(seq))
         created = self._wall()
         header = build_header(self.key, seq, created, self._chain)
-        renew = self._renew == path
-        fh: Any = None
-        if renew:   # (begun before, nothing of it on disk: begun again in place)
-            try:
-                fh = open(path, "r+b")
-            except FileNotFoundError:
-                renew = False
-        if not renew:
-            fh = open(path, "xb")
+        fh, made = self._segment_file(path)
         try:
-            if renew:
+            if not made:
                 fh.truncate(0)
             fh.write(header)
             fh.flush()
         except BaseException:
-            fh.close()
-            if not renew:
+            with contextlib.suppress(OSError):   # (it writes what it still holds once more:
+                fh.close()                       # that fails as well, the file is closed)
+            if made:
                 with contextlib.suppress(OSError):
                     os.remove(path)
             raise
@@ -1680,7 +1684,6 @@ class HistoryStore:
         # segment without its header while the one before it is closed)
         os.fsync(fh.fileno())
         _fsync_dir(self.folder)
-        self._renew = None
         if held is not None:
             (self._raw, self._blk_n, self._blk_base, self._blk_lo, self._blk_hi,
              self._blk_since, self._blk_types, self._blk_loss, self._blk_sess,
@@ -2286,6 +2289,13 @@ def _fsync_dir(folder: str) -> None:
         pass
     finally:
         os.close(fd)
+
+
+def _nothing_whole(path: str) -> bool:
+    """A segment's file that holds no whole block (a header at most). Raises OSError."""
+    with open(path, "rb") as fh:
+        data = fh.read(SEGMENT_FILE_MAX + 1)
+    return len(data) <= SEGMENT_FILE_MAX and resync(data, 0, -1) is None
 
 
 def _size(path: str) -> int:
