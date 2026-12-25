@@ -26,6 +26,7 @@ tests/can/test_can_helper.py's ops and client:
 Run: python3 tests/ops/test_helper_service.py   (Linux; binds only Unix sockets)
 """
 import contextlib
+import dataclasses
 import importlib.util
 import io
 import json
@@ -216,6 +217,14 @@ def test_allow_list_and_serial():
     assert allow.can == [] and allow.problem == f"{os.devnull} is not a file: nothing is allowed", \
         allow.problem
     assert daemon.load_allow_list(real, UID).can == [("can0", "")], "the file itself is read"
+    folder = os.path.join(TMP, "folder.json")
+    os.makedirs(folder)
+    before = len(os.listdir("/proc/self/fd"))
+    for _ in range(5):
+        allow = daemon.load_allow_list(folder, UID)
+        assert allow.problem == f"{folder} is not a file: nothing is allowed", allow.problem
+        daemon.load_allow_list(os.devnull, UID)
+    assert len(os.listdir("/proc/self/fd")) == before, "a descriptor stayed open"
 
     sysfs = os.path.join(TMP, "sys")
     dev = os.path.join(sysfs, "devices", "pci0000:00", "usb1", "1-4")
@@ -360,6 +369,44 @@ def test_request_outcomes():
           "answered and logged, serving goes on; identify that ends at once: ok  OK")
 
 
+def test_stop_waits_for_a_change():
+    """A stop in the middle of can.configure: the interface is set up again before
+    serve_forever returns (the process ends then), and no change begins after that."""
+    down, ran = threading.Event(), []
+
+    def slow(argv):
+        if "show" in argv:
+            return can0_link(argv)
+        ran.append(argv[-1] if argv[-1] in ("up", "down") else "type")
+        if ran[-1] == "down":
+            down.set()
+            time.sleep(0.3)
+        return 0, "", ""
+    h, _logs = helper(FakeRunner(slow))
+    h.socket_path = os.path.join(TMP, "stop.sock")
+    h.bind()
+    server = threading.Thread(target=h.serve_forever, daemon=True)
+    server.start()
+    request = {"op": "can.configure", "iface": "can0",
+               "settings": dataclasses.asdict(daemon.BusSettings(bitrate=500000))}
+    replies = []
+    first = threading.Thread(target=lambda: replies.append(ask(h, **request)), daemon=True)
+    first.start()
+    assert down.wait(10), ran
+    h.stop()
+    server.join(20)
+    assert not server.is_alive() and ran == ["down", "type", "up"], ran
+    first.join(10)
+    assert replies and replies[0]["ok"] is True, replies
+    late = threading.Thread(target=lambda: ask(h, **request), daemon=True)
+    late.start()
+    late.join(0.3)
+    assert ran == ["down", "type", "up"], ran
+    h.lock.release()   # (this process goes on: let that thread end)
+    late.join(10)
+    print("a stop waits for the change under way, and no other begins  OK")
+
+
 def test_command_line():
     blocker = os.path.join(TMP, "a-file")
     with open(blocker, "w") as fh:
@@ -397,6 +444,7 @@ def main():
         test_socket_folder_group_and_refusals()
         test_connection_limits()
         test_request_outcomes()
+        test_stop_waits_for_a_change()
         test_command_line()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)

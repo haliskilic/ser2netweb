@@ -416,6 +416,64 @@ def test_watcher_survives_a_failed_look():
     print("the watcher: a look that fails is logged, the watch goes on  OK")
 
 
+def test_device_that_stays_bound():
+    """A device that can't be taken back from usbip-host (its files are read-only) is tried
+    again after a growing pause, not at every look (each try holds the lock every other op
+    waits for); said once, and not reported as given back."""
+    k = Kernel("stuck")
+    k.plug("1-2", LEAF, driver="usb")
+    k.set_driver("1-2", "usbip-host")
+    k.set_status("1-2", 1)
+    for name in ("unbind", "match_busid", "rebind"):
+        k.fail[f"bus/usb/drivers/usbip-host/{name}"] = errno.EROFS
+    _h, lent, logs = lending(k, wait_s=0.02)
+    tries = 0
+    for _look in range(20):
+        assert lent.check() == [], "not given back"
+        tries += bool(k.take())
+    assert tries == 1, (tries, len(logs))
+    assert not lent.ended and not [ln for ln in logs if ln.startswith("usb: 1-2 given back")], logs
+    said = [ln for ln in logs if "could not be given back" in ln]
+    assert len(said) == 1 and "still bound to usbip-host" in said[0], logs
+    pauses = []
+    for _ in range(9):
+        lent.stuck["1-2"] = (0.0, lent.stuck["1-2"][1])   # (its pause is over)
+        lent.check()
+        assert k.take(), "tried again"
+        pauses.append(lent.stuck["1-2"][1])
+    assert pauses[0] == 2 * usb.RETRY_S[0] and pauses[-1] == usb.RETRY_S[1], pauses
+    assert len([ln for ln in logs if "could not be given back" in ln]) == 1, logs[-3:]
+    # once it can be written again it goes back, and is reported
+    k.fail = {}
+    lent.stuck["1-2"] = (0.0, usb.RETRY_S[1])
+    assert lent.check() == [("1-2", "bound to usbip-host with no lending")]
+    assert k.driver("1-2") == "usb" and len(lent.ended) == 1
+    lent.check()
+    assert not lent.stuck
+    print("a device that can't be given back: tried again after a growing pause, said once  OK")
+
+
+def test_status_while_exports_change():
+    """usb.status while another connection's export begins or ends."""
+    k = Kernel("changing")
+    _h, lent, _logs = lending(k)
+
+    def export(busid):
+        return usb.Export(busid, "0bfd", "0117", "1", "usb", "10.0.0.9", time.time() + 60,
+                          time.time())
+    for busid in ("2-1", "2-2", "2-3"):
+        lent.exports[busid] = export(busid)
+    present = lent.sysfs.present
+
+    def ends_meanwhile(busid):
+        lent.exports.pop("2-3", None)
+        lent.exports["2-9"] = export("2-9")
+        return present(busid)
+    lent.sysfs.present = ends_meanwhile
+    assert [d["busid"] for d in lent.status()["devices"]] == ["2-1", "2-2", "2-3"]
+    print("usb.status answers while lendings begin and end  OK")
+
+
 def main():
     try:
         test_sysfs_reading()
@@ -424,6 +482,8 @@ def main():
         test_give_back_when_the_kernel_resists()
         test_status_renew_release()
         test_watcher_survives_a_failed_look()
+        test_device_that_stays_bound()
+        test_status_while_exports_change()
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print("\nPASS: helper USB/IP edges")
