@@ -21,7 +21,12 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   write's echo), and after a request that got no reply in time the gateway waits until the
   line has been quiet for 250 ms (at most the response timeout) before it sends the next
   one, so a late reply is dropped, and the late slave logged, instead of being handed to
-  the next master or poll point. Bytes that are not the reply are dropped and show up in
+  the next master or poll point. A reply that comes even later can't be told from the next
+  read's when both ask for the same function and size, so after an unanswered request the
+  gateway makes such a read twice and takes only the second answer (a write is never sent
+  twice: a second reply is waited for). An RS-485 adapter that echoes what is sent is
+  noticed at the first read, and its echo is not taken for a slave's reply to a write.
+  Bytes that are not the reply are dropped and show up in
   the trace as `ser>drop`, in the console and in the hex view. A broadcast (unit 0) write
   (FC5/6/15/16/22) goes on the bus and is answered, after a 200 ms turnaround (at most the
   response timeout), with the echo a slave would send; a read of unit 0 gets `0x0B` at once
@@ -33,7 +38,9 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   clients (allowed IPs, max connections, priority IPs, kick-old-user); a **read-only**
   gateway answers every request that is not a read (writes such as FC5/6/15/16/22/23,
   diagnostics that restart or silence a slave, unknown function codes) with exception
-  `0x01` without putting it on the bus. Banner, open/close strings and `closeon` don't
+  `0x01` without putting it on the bus, and a read request that is not exactly as long as
+  its function says with `0x03`. A master that closed its connection while its request
+  waits doesn't count towards max connections. Banner, open/close strings and `closeon` don't
   apply (they would break the Modbus framing).
   **Edge mode:** also polls coils and registers on an interval and publishes the decoded
   values to MQTT (bool, uint/int 16/32/64, float 32/64, text, a register's bit, scaling,
@@ -82,7 +89,9 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   time, in the order they came, and take turns on the bus with the poll and the Modbus/TCP
   masters; the answers on `.../set/result` keep that order. At most 32 wait for the bus: a
   command beyond them gets `error: busy`, and one that waited more than 10 s for its turn
-  is not written (`error: expired: …`). A `/set` over 64 KiB gets `error: too large: …`; a
+  is not written (`error: expired: …`); Sparkplug B has no such answers, so the points of a
+  DCMD that were not written for either reason are sent in a DDATA with the value last read,
+  and logged. A `/set` over 64 KiB gets `error: too large: …`; a
   Sparkplug NCMD/DCMD over 256 KiB, a DCMD with more metrics than its device has points and
   an NCMD with more than 64 are ignored, and what a command leaves out (metrics that are not
   writable points of the device, nulls) is logged in one line, at most once a minute. A
@@ -180,7 +189,8 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   the 30 s keepalive), so `online` is sent once more 50 s after each connect. The
   connection is logged as it changes (connecting, connected, refused with the broker's
   reason, can't connect with the error — DNS, no answer, a TLS certificate — and lost; each
-  problem once until it changes), as is a subscription the broker refuses and the first
+  problem once until it changes; when the broker keeps taking and dropping the client, from
+  the third time on every 15 minutes), as is a subscription the broker refuses and the first
   failed publish to a topic. The mapping's status (`mqtt` in the REST API: state, broker,
   since, error, dropped messages) and `/metrics` carry it, and the dashboard shows
   **⚠ MQTT: no connection to …** with the reason. A base topic with `+` or `#` (no message

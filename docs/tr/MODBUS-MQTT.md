@@ -123,8 +123,8 @@ olabilir).
 | `json` | `{"value": 21.5, "ts": 1767225600000, "quality": "good"}`: `ts` epoch'tan beri ms cinsinden okuma zamanıdır, bit `true` / `false`, NaN ya da sonsuz `null`'dur |
 
 Başarısız bir okuma `text` ile hiçbir şey yayımlamaz; `json` ile nokta (ve offline olan bir
-unit'in her noktası) bir kez `"value": null, "quality": "bad"` ile yayımlanır, okununca
-yeniden.
+unit'in her noktası) bir kez `"value": null, "quality": "bad"` ile yayımlanır (QoS 0'da,
+okuma hâlâ başarısızken broker'a yeniden bağlanılınca bir kez daha), okununca yeniden.
 
 ## Yazmalar
 

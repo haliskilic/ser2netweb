@@ -122,8 +122,9 @@ registers between two points).
 | `json` | `{"value": 21.5, "ts": 1767225600000, "quality": "good"}`: `ts` is the read time in ms since the epoch, a bit is `true` / `false`, NaN or infinity is `null` |
 
 A read that fails publishes nothing with `text`; with `json`, the point (and every point of
-a unit that went offline) is published once with `"value": null, "quality": "bad"`, then
-again when it reads.
+a unit that went offline) is published once with `"value": null, "quality": "bad"`
+(once more after a reconnect to the broker while it still fails, with QoS 0), then again
+when it reads.
 
 ## Writes
 

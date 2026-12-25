@@ -20,7 +20,12 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   adede uyan bayt sayısı, yazmanın yankısı); zamanında yanıt alamayan bir istekten sonra
   gateway, sıradaki isteği göndermeden önce hattın 250 ms'ye kadar (en çok yanıt süresi
   kadar) sessiz kalmasını bekler; geç gelen bir yanıt böylece sıradaki master'a ya da poll
-  noktasına verilmez, atılır ve geç kalan slave loglanır. Yanıt olmayan baytlar atılır;
+  noktasına verilmez, atılır ve geç kalan slave loglanır. Daha da geç gelen bir yanıt, aynı
+  fonksiyon ve uzunluktaki sonraki okumanın yanıtından ayırt edilemez; bu yüzden gateway,
+  yanıtsız kalan bir istekten sonra böyle bir okumayı iki kez yapar ve yalnızca ikinci
+  yanıtı alır (yazma hiçbir zaman iki kez gönderilmez: ikinci bir yanıt beklenir).
+  Gönderileni yankılayan bir RS-485 adaptörü ilk okumada fark edilir ve yankısı, slave'in
+  bir yazmaya verdiği yanıt sayılmaz. Yanıt olmayan baytlar atılır;
   trace'te `ser>drop` olarak, konsolda ve hex görünümünde görünür. Broadcast (unit 0) bir
   yazma (FC5/6/15/16/22) hatta gönderilir ve 200 ms'lik dönüş beklemesinden (en çok yanıt
   süresi kadar) sonra bir slave'in vereceği yankıyla yanıtlanır; unit 0'a okuma hatta hiç
@@ -31,7 +36,9 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   Master'lar diğer istemciler gibi kabul edilir (izinli IP'ler, max bağlantı, öncelikli
   IP'ler, eski-kullanıcıyı-at); **salt okunur** bir gateway okuma olmayan her isteği
   (FC5/6/15/16/22/23 gibi yazmalar, slave'i yeniden başlatan ya da susturan tanılama
-  komutları, bilinmeyen fonksiyon kodları) hatta göndermeden `0x01` exception ile yanıtlar.
+  komutları, bilinmeyen fonksiyon kodları) hatta göndermeden `0x01` exception ile,
+  uzunluğu fonksiyonunun söylediğinden farklı bir okuma isteğini de `0x03` ile yanıtlar.
+  İsteği sıradayken bağlantısını kapatan bir master, max bağlantı sayısına katılmaz.
   Banner, open/close string ve `closeon` burada kullanılmaz (Modbus çerçevelerini bozar).
   **Edge modu:** coil ve register'ları periyodik okuyup MQTT'ye yayınlar (bool,
   uint/int 16/32/64, float 32/64, metin, register'ın tek biti, ölçek, kelime sırası:
@@ -80,7 +87,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   tek tek yapılır ve hatta poll ile Modbus/TCP master'larıyla sırayla erişir;
   `.../set/result` cevapları da bu sırayı korur. Hat için en çok 32 yazma bekler: fazlası
   `error: busy` alır, sırası gelene kadar 10 sn'den uzun bekleyen bir yazma yapılmaz
-  (`error: expired: …`). 64 KiB'tan büyük bir `/set` `error: too large: …` alır; 256 KiB'tan
+  (`error: expired: …`). Sparkplug B'de böyle cevaplar yoktur: bir DCMD'nin bu iki nedenle
+  yazılmayan noktaları son okunan değerleriyle DDATA olarak gönderilir ve loglanır. 64 KiB'tan büyük bir `/set` `error: too large: …` alır; 256 KiB'tan
   büyük bir Sparkplug NCMD/DCMD, cihazının nokta sayısından çok metrik taşıyan bir DCMD ve
   64'ten çok metrikli bir NCMD yok sayılır; bir komutun dışarıda bıraktıkları (cihazın
   yazılabilir noktası olmayan metrikler, null'lar) tek satırda, en çok dakikada bir
@@ -179,7 +187,7 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   yüzden `online` her bağlantıdan 50 s sonra bir kez daha gönderilir. Bağlantı her
   değiştiğinde loglanır (bağlanıyor, bağlandı, broker'ın verdiği nedenle reddedildi,
   hatasıyla bağlanamıyor — DNS, yanıt yok, TLS sertifikası — ve koptu; her sorun, değişene
-  kadar bir kez); broker'ın reddettiği abonelikler ve bir topic'e ilk başarısız yayın da
+  kadar bir kez; broker istemciyi alıp alıp düşürüyorsa üçüncüsünden sonra 15 dakikada bir); broker'ın reddettiği abonelikler ve bir topic'e ilk başarısız yayın da
   loglanır. Eşlemenin durumu (REST API'de `mqtt`: durum, broker, ne zamandan beri, hata,
   teslim edilemeyen mesajlar) ve `/metrics` bunu taşır; pano nedeniyle birlikte
   **⚠ MQTT: … ile bağlantı yok** gösterir. `+` ya da `#` içeren bir base topic (hiçbir mesaj
