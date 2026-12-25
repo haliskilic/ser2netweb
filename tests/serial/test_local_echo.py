@@ -414,7 +414,7 @@ async def main():
     await test_raw_mapping()
     await test_serial_bridge()
     test_setting()
-    print("\nLOCAL ECHO OK")
+    print("\nPASS: LOCAL ECHO")
 
 
 if __name__ == "__main__":

@@ -354,7 +354,7 @@ async def main():
     await test_split_first_request()
     await test_answers_given_up()
     test_setting()
-    print("\nMODBUS RTU CLIENTS OK")
+    print("\nPASS: MODBUS RTU CLIENTS")
 
 
 if __name__ == "__main__":

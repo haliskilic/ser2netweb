@@ -212,7 +212,7 @@ async def main():
     await test_never_held()
     await test_metrics_and_off()
     test_setting()
-    print("\nMODBUS HOLD-OFF OK")
+    print("\nPASS: MODBUS HOLD-OFF")
 
 
 if __name__ == "__main__":
