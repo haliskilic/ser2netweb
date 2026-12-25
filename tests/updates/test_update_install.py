@@ -2480,7 +2480,8 @@ def _watch_writes(event, args):
 def test_written_as_the_owner():
     """--update as root in another account's data folder (stood in for: this isn't root):
     everything in it is written and removed as that account; what only root can read in
-    --from DIR is read by root; an updates/ that is root's is said."""
+    --from DIR is read by root; a release staged before is used again, a refused one goes;
+    what is root's in updates/ is said."""
     sys.addaudithook(_watch_writes)
 
     def owner_of(hidden=""):
@@ -2497,10 +2498,12 @@ def test_written_as_the_owner():
                 _watched["owner"] = was
         return as_owner
 
-    kept = cli._as_owner_of
+    kept = cli._as_owner_of, cli._other_owner, cli._roots_updates_folder
     with tempfile.TemporaryDirectory() as tmp:
         tmp = os.path.realpath(tmp)
         mirror = _mirror(tmp, MAJOR)
+        cli._other_owner = os.stat
+        cli._roots_updates_folder = lambda folder: ""   # (tried below; root may run this)
         try:
             cases = [("verified", False, ""), ("named", True, "")]
             if os.name == "posix":   # (elsewhere nobody acts as another account)
@@ -2521,33 +2524,134 @@ def test_written_as_the_owner():
                     begin(folder, request)
                     _watched["data"] = data
                 fake.begin = unwatched
+                where = {"source_dir": mirror, "api": "http://127.0.0.1:9",
+                         "site": "http://127.0.0.1:9"}
                 with installer(fake):
-                    code, out, err = _update(config, yes=True, version=MAJOR, source_dir=mirror,
-                                             api="http://127.0.0.1:9", site="http://127.0.0.1:9")
-                _watched["data"] = ""
+                    code, out, err = _update(config, **where)
+                    assert code == 1 and "fetching" in out and "asks before" in err or github, err
+                    code, out, err = _update(config, yes=True, version=MAJOR, **where)
+                assert "is there already, verified again" in out, (name, out)
                 assert code == 0 and len(fake.calls) == 1, (name, err, out)
                 assert not _watched["outside"], (name, _watched["outside"][:6])
                 assert os.listdir(os.path.join(data, "updates", "staged")) == [MAJOR]
+            # the source's files don't agree any more: what was staged of it goes
+            install.clean_up(data)
+            stage.remove_staged(data)
+            _watched.update(data="", outside=[])
+            cli._as_owner_of = owner_of()
+            with installer(Fake(kind=install.PIP, restarts=False)):
+                assert _update(config, **where)[0] == 1
+                assert stage.read_staged(data) is not None
+                with open(os.path.join(mirror, SUMS), "w") as fh:
+                    fh.write("0" * 64 + "  " + wheel(MAJOR) + "\n")
+                _watched["data"] = data
+                code, out, err = _update(config, **where)
+            _watched["data"] = ""
+            assert code == 1 and "is refused" in err, err
+            assert stage.read_staged(data) is None and not _watched["outside"], _watched
         finally:
             _watched["data"] = ""
-            cli._as_owner_of = kept
+            cli._as_owner_of, cli._other_owner, cli._roots_updates_folder = kept
         if os.name == "posix":
             real = os.geteuid, os.stat, os.lstat
             data = os.path.join(tmp, "verified")
-            root = types.SimpleNamespace(st_uid=0, st_gid=0)
-            account = types.SimpleNamespace(st_uid=991, st_gid=990)
-            os.geteuid = lambda: 0
-            os.stat = lambda p, **k: account if p == data else real[1](p, **k)
-            os.lstat = lambda p, **k: (root if p == os.path.join(data, "updates")
-                                       else real[2](p, **k))
-            try:
-                said = cli._roots_updates_folder(data)
-            finally:
-                os.geteuid, os.stat, os.lstat = real
-            assert f"chown -R 991:990 '{os.path.join(data, 'updates')}'" in said, said
-            assert cli._roots_updates_folder(data) == ""
+            updates = os.path.join(data, "updates")
+            staged = os.path.join(updates, "staged")
+            root = types.SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFDIR)
+            account = types.SimpleNamespace(st_uid=991, st_gid=990, st_mode=stat.S_IFDIR)
+
+            def said(roots: str) -> str:
+                """What is said when `roots` is root's and all else in the folder isn't."""
+                os.geteuid = lambda: 0
+                os.stat = lambda p, **k: account if p == data else real[1](p, **k)
+                os.lstat = lambda p, **k: root if p == roots else (
+                    real[2](p, **k) and account)
+                try:
+                    return cli._roots_updates_folder(data)
+                finally:
+                    os.geteuid, os.stat, os.lstat = real
+            for path in (updates, staged, os.path.join(staged, MAJOR),
+                         os.path.join(updates, "update.lock"),
+                         os.path.join(updates, "pending.json")):
+                assert os.path.lexists(path) and said(path).startswith(f"{path} belongs to root")
+                assert f"chown -R 991:990 '{updates}'" in said(path), said(path)
+            assert said("") == ""
     print("--update as root: what it writes and removes in the data folder is the folder's "
-          "owner's; a --from folder only root can read; an updates/ of root's is said  OK")
+          "owner's; a --from folder only root can read; what is root's in updates/ is said  OK")
+
+
+# --update in an interpreter of its own, as the command line has it: what is imported, and
+# what is asked of the network, while root acts as the data folder's owner
+_AS_OWNER = """
+import contextlib, os, sys
+from ser2netweb import cli
+from ser2netweb.updates import howto, install
+found, inside = [], [False]
+def network(event, args):
+    if inside[0] and event.startswith(("socket.", "urllib.")):
+        found.append(event)
+sys.addaudithook(network)
+@contextlib.contextmanager
+def as_owner(folder):
+    before, was = set(sys.modules), inside[0]
+    inside[0] = True
+    try:
+        yield
+    finally:
+        inside[0] = was
+        found.extend(sorted(set(sys.modules) - before))
+class Fake(install.Installer):
+    def available(self):
+        return True, ""
+    def begin(self, data_dir, request):
+        pass
+cli._as_owner_of, cli._other_owner = as_owner, os.stat
+cli._roots_updates_folder = lambda folder: ""
+install.installer_for = lambda state: Fake(kind=install.PIP, restarts=False)
+howto.asset_key = lambda kind=None: "wheel"
+code = cli.update(sys.argv[1], version=sys.argv[2], yes=True)
+sys.stdout.flush()
+print("while acting as the owner:", found)
+sys.exit(code)
+"""
+
+
+def test_nothing_loaded_as_the_owner():
+    """--update as root in another account's data folder, from a web server: the sources are
+    asked as root, and no module is loaded first while root acts as that account, which may
+    be unable to read them (the files the standalone binary unpacked are root's only)."""
+    import functools
+    import http.server
+    import subprocess
+
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mirror = _mirror(tmp, MAJOR)
+        srv = http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), functools.partial(Quiet, directory=mirror))
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            config = os.path.join(tmp, "data", "config.json")
+            os.makedirs(os.path.dirname(config))
+            with open(config, "w", encoding="utf-8") as fh:
+                json.dump({"updates": {"require_github_match": False, "sources": [
+                    {"kind": "url", "url": f"http://localhost:{srv.server_port}/"}]}}, fh)
+            root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+            done = subprocess.run(
+                [sys.executable, "-c", _AS_OWNER, config, MAJOR], cwd=root, timeout=120,
+                capture_output=True, text=True, encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", "NO_PROXY": "*"})
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        assert done.returncode == 0, (done.stdout[-600:], done.stderr[-600:])
+        assert "while acting as the owner: []" in done.stdout, done.stdout[-600:]
+        assert stage.read_staged(os.path.dirname(config))["version"] == MAJOR
+    print("--update as root from a web server: nothing is asked or loaded for the first time "
+          "while root acts as the data folder's owner  OK")
 
 
 def test_outcome_already_removed():
@@ -2607,6 +2711,7 @@ def main():
     test_pages()
     test_command_line()
     test_written_as_the_owner()
+    test_nothing_loaded_as_the_owner()
     test_outcome_already_removed()
     print("\nPASS: installing a release (the flow, the check of itself, REST, pages, "
           "--update)")

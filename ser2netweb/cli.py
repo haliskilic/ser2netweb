@@ -344,23 +344,28 @@ UPDATE_ACTOR = "(command line)"
 UPDATE_OUTCOME_EXTRA_S = 300.0
 
 
+def _other_owner(folder: str) -> os.stat_result | None:
+    """The os.stat() of `folder` when this process is root and the folder is another
+    account's; else (not root, on Windows, root's own folder, none there) None."""
+    if sys.platform == "win32":
+        return None
+    try:
+        owner = os.stat(folder) if os.geteuid() == 0 else None
+    except OSError:
+        return None
+    return owner if owner is not None and owner.st_uid != 0 else None
+
+
 @contextlib.contextmanager
 def _as_owner_of(folder: str):
     """Inside the block root acts as the account `folder` belongs to (its effective user
     and group): what is written there is that account's, as the running ser2netweb needs
     it, and a link planted in the folder leads root nowhere that account could not go.
     Not root, on Windows, or root's own folder: nothing changes."""
-    if sys.platform == "win32":
+    st = _other_owner(folder)
+    if sys.platform == "win32" or st is None:
         yield
         return
-    try:
-        owner = os.stat(folder) if os.geteuid() == 0 else None
-    except OSError:
-        owner = None
-    if owner is None or owner.st_uid == 0:
-        yield
-        return
-    st = owner
     groups = os.getgroups()
     os.setgroups([])
     os.setegid(st.st_gid)
@@ -393,68 +398,76 @@ def _root_installer():
     return getattr(linux, "install_release", None)
 
 
-def _readable_release(folder: str, data_dir: str, asset_key: str | None):
-    """For --from DIR as root, where the account `data_dir` belongs to can't read the
-    release's files in `folder`: a temporary folder with a copy of them, which it can
-    (tempfile.TemporaryDirectory, the caller's to clean up); None when it reads them, or
-    root can't either (staging then says what is wrong)."""
+def _stage_for_owner(data_dir: str, own: str, settings, asset_key: str | None, **kw) -> dict:
+    """stage.stage() for root in another account's data folder; returns the staged.json.
+    The sources are asked and the file is fetched as root, into `own` (a folder of root's):
+    that account may be unable to read what this needs (the files the standalone binary
+    unpacked, a --from folder, the CA certificates). Only what is done in the data folder
+    is done as its owner. Raises StageError; the caller holds install.locked()."""
     import shutil
-    import tempfile
 
-    from ser2netweb.updates import MANIFEST, SUMS
-    from ser2netweb.updates.manifest import ManifestError, parse
+    from ser2netweb.updates import MANIFEST, SUMS, check, install, stage
 
-    def files() -> list[str]:
-        with open(os.path.join(folder, MANIFEST), "rb") as fh:
-            raw = fh.read()
-        names = [MANIFEST, SUMS]
-        with contextlib.suppress(ManifestError):   # (one that can't be read is reported later)
-            asset = parse(raw).asset(asset_key) if asset_key else None
-            names += [asset.name] if asset is not None else []
-        for name in names:
-            with open(os.path.join(folder, name), "rb"):
-                pass
-        return names
-
-    with _as_owner_of(data_dir), contextlib.suppress(OSError):
-        files()
-        return None
-    if sys.platform == "win32":
-        return None
+    # a release staged there before isn't fetched again (stage() checks its SHA-256)
+    with contextlib.suppress(OSError, install.InstallError):
+        with _as_owner_of(data_dir):
+            before = stage.read_staged(data_dir)
+            src = open(stage.staged_file(data_dir, before), "rb") if before else None
+        if before and src is not None:
+            with src:
+                os.makedirs(install.staged_dir(own, before["version"]), mode=0o700)
+                with open(stage.staged_file(own, before), "xb") as dest:
+                    shutil.copyfileobj(src, dest)
     try:
-        names = files()
-    except OSError:
-        return None
-    copy = tempfile.TemporaryDirectory(prefix="ser2netweb-release-")
-    try:
-        for name in names:
-            shutil.copyfile(os.path.join(folder, name), os.path.join(copy.name, name))
-            os.chmod(os.path.join(copy.name, name), 0o644)
-        owner = os.stat(data_dir)
-        os.chown(copy.name, owner.st_uid, owner.st_gid)
-    except BaseException:
-        copy.cleanup()
+        staged, _result = stage.stage(own, settings, __version__, asset_key, check.Cache(), **kw)
+    except stage.StageError as e:
+        if e.code == "rejected":   # (as stage() does: it is not to be installed)
+            with _as_owner_of(data_dir):
+                stage.remove_staged(data_dir)
         raise
-    return copy
+    version = staged["version"]
+    try:
+        files = {}
+        for name in (staged["asset"]["name"], MANIFEST, SUMS, install.STAGED_FILE):
+            with open(os.path.join(install.staged_dir(own, version), name), "rb") as fh:
+                files[name] = fh.read()
+        with _as_owner_of(data_dir):
+            folder = install.staged_dir(data_dir, version)
+            stage.remove_staged(data_dir, keep=version)
+            if os.path.islink(folder):
+                os.remove(folder)
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            for name, data in files.items():   # (staged.json last)
+                stage._write(os.path.join(folder, name), data)
+    except OSError as e:
+        raise stage.StageError("io", f"ser2netweb {version} could not be kept in the data "
+                               f"folder: {e.strerror or e}") from None
+    return staged
 
 
 def _roots_updates_folder(data_dir: str) -> str:
-    """What to do when <data>/updates is root's in another account's data folder (an
-    --update run as root up to 3.12.0 made it so): that account, which ser2netweb runs as
-    and an update is prepared as, can't use it. "" when it is not so."""
+    """What to do when <data>/updates, or what an update needs in it, is root's in another
+    account's data folder (an --update run as root up to 3.12.0 made it so): that account,
+    which ser2netweb runs as, can't use it. "" when it is not so."""
     from ser2netweb.updates import install
 
-    if sys.platform == "win32" or os.geteuid() != 0:
+    owner = _other_owner(data_dir)
+    if owner is None:
         return ""
     folder = install.updates_dir(data_dir)
-    try:
-        owner, st = os.stat(data_dir), os.lstat(folder)
-    except OSError:
-        return ""
-    if owner.st_uid == 0 or st.st_uid != 0:
-        return ""
-    return (f"{folder} belongs to root, so the account of the data folder can't use it: run "
-            f"chown -R {owner.st_uid}:{owner.st_gid} '{folder}', then this again")
+    staged = os.path.join(folder, install.STAGED_DIR)
+    paths = [folder, staged] + [os.path.join(folder, name)
+                                for name in (install.LOCK_FILE, install.PENDING_FILE)]
+    with contextlib.suppress(OSError):
+        if not os.path.islink(folder) and not os.path.islink(staged):
+            paths += [os.path.join(staged, name) for name in sorted(os.listdir(staged))]
+    for path in paths:
+        with contextlib.suppress(OSError):
+            if os.lstat(path).st_uid == 0:
+                return (f"{path} belongs to root, so the account of the data folder can't use "
+                        f"it: run chown -R {owner.st_uid}:{owner.st_gid} '{folder}', then "
+                        "this again")
+    return ""
 
 
 def _service_of_this_exe(name: str) -> str:
@@ -577,27 +590,28 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
     if pending is not None and not install.stale(pending):
         return fail(f"an update to {pending['to']} is under way already")
 
-    # ---- download and verify (root, for the system's binary: into a folder of its own) ----
+    # ---- download and verify (root, for the system's binary and in another account's data
+    # folder: into a folder of its own first) ----
+    direct_root = root_install is not None
+    for_owner = not direct_root and _other_owner(data_dir) is not None
     own = tempfile.TemporaryDirectory(prefix="ser2netweb-update-") \
-        if root_install is not None else None
-    stage_dir = own.name if own is not None else data_dir
-    # (else all that is written in the data folder is written as its owner)
-    acting = _as_owner_of(data_dir) if own is None else contextlib.nullcontext()
-    copy = None
+        if direct_root or for_owner else None
+    stage_dir = own.name if own is not None and direct_root else data_dir
+    asset_key = howto.asset_key(kind)
     try:
-        if own is None:
-            if why := _roots_updates_folder(data_dir):
-                return fail(why)
-            if source_dir is not None:
-                copy = _readable_release(folder, data_dir, howto.asset_key(kind))
-                if copy is not None:
-                    settings = dataclasses.replace(
-                        settings, sources=[UpdateSource("folder", path=copy.name)])
+        if for_owner and (why := _roots_updates_folder(data_dir)):
+            return fail(why)
         try:
-            with acting, install.locked(stage_dir):
-                staged, _result = stage.stage(
-                    stage_dir, settings, __version__, howto.asset_key(kind), check.Cache(),
-                    version=version, api=api, site=site, say=say)
+            with contextlib.ExitStack() as held:
+                with _as_owner_of(data_dir) if for_owner else contextlib.nullcontext():
+                    held.enter_context(install.locked(stage_dir))
+                if own is not None and for_owner:
+                    staged = _stage_for_owner(data_dir, own.name, settings, asset_key,
+                                              version=version, api=api, site=site, say=say)
+                else:
+                    staged, _result = stage.stage(
+                        stage_dir, settings, __version__, asset_key, check.Cache(),
+                        version=version, api=api, site=site, say=say)
         except stage.StageError as e:
             if e.code == "current" and not version:
                 say(f"up to date: {e}")
@@ -622,7 +636,7 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
                             "together with --yes, or answer the question on a terminal")
             elif _asked(f"Type {new} to approve installing it all the same: ", stdin) != new:
                 return fail("not approved: nothing was installed")
-            if own is None:
+            if not direct_root:
                 try:
                     with _as_owner_of(data_dir):
                         staged = stage.approve(data_dir, staged, by)
@@ -728,9 +742,8 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
         return fail(f"ser2netweb {new} was not installed ({outcome['state']}): "
                     f"{outcome.get('detail') or 'the installer gave no reason'}")
     finally:
-        for temporary in (own, copy):
-            if temporary is not None:
-                temporary.cleanup()
+        if own is not None:
+            own.cleanup()
 
 
 # what --about writes for the folders it shortens (a bug report shows which copy of a
