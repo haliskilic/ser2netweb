@@ -923,6 +923,172 @@ def test_uninstall_says_what_is_kept():
     print("--uninstall-service names the data directory it keeps and what is in it  OK")
 
 
+def test_uninstall_only_our_own():
+    """--uninstall-service leaves a service that doesn't run ser2netweb alone, whatever its
+    name, and another program's files; one of ours whose exe was renamed goes."""
+    w = winservice
+    with windows_folders() as (work, make):
+        classic = w.old_installed_exe_path("ser2net")   # (the classic ser2net's own place)
+        os.makedirs(os.path.dirname(classic))
+        with open(classic, "w") as fh:
+            fh.write("CLASSIC")
+        foreign = f'"{classic}" -c C:\\Tools\\ser2net.yaml'
+
+        def services(**more):
+            return {n: {"cmd": c, "running": True, "display": n} for n, c in more.items()}
+        scm = FakeSCM([], services=services(ser2net=foreign, Spooler=r"C:\x\spoolsv.exe",
+                                            ser2netweb=make()))
+        undo = fake_windows(scm, None, scm.calls)
+        lines = []
+        try:
+            for name in ("ser2net", "Spooler"):
+                try:
+                    w.uninstall(name, log=lines.append)
+                except w.ServiceError as e:
+                    assert "doesn't run ser2netweb" in str(e) and name in str(e), str(e)
+                else:
+                    raise AssertionError(f"{name} was uninstalled")
+            assert not [c for c in scm.calls if c[0] in ("stop", "delete")], scm.calls
+            w.uninstall("ser2netweb", log=lines.append)
+            assert not any("installed too" in ln for ln in lines), lines
+            # 2.x's own service next to ours is named, as before
+            scm.services.update(services(ser2netweb=make(), ser2net=w.service_command(
+                "ser2net", os.path.join(work, "d"), frozen=True, executable=r"C:\x\ser2net.exe")))
+            w.uninstall("ser2netweb", log=lines.append)
+            assert any("installed too" in ln for ln in lines), lines
+            # a 3.x service that is called ser2net, and one of 2.8 from an exe renamed by hand
+            scm.services.update(services(ser2net=make("ser2net"), bridge=w.service_command(
+                "bridge", os.path.join(work, "d"), frozen=True, executable=r"C:\x\serial.exe")))
+            w.uninstall("ser2net", log=lines.append)
+            w.uninstall("bridge", log=lines.append)
+        finally:
+            undo()
+        assert list(scm.services) == ["Spooler"], scm.services
+        assert os.path.exists(classic), "another program's exe was removed"
+        assert not os.path.exists(w.installed_exe_path("ser2net"))
+    print("--uninstall-service: only services that run ser2netweb, only their own exe  OK")
+
+
+def test_uninstall_names_the_right_folder():
+    """The data directory --uninstall-service names is where the service kept its state, and
+    is not to be deleted whole while it holds the named services' folders."""
+    w = winservice
+    with windows_folders() as (work, make):
+        cmds = {"ser2netweb": make(), "line2": make("line2")}
+        elsewhere = os.path.join(work, "cfg")
+        os.makedirs(elsewhere)
+        with open(os.path.join(elsewhere, "plant.json"), "w") as fh:
+            fh.write("{}")
+        data = w.default_service_data_dir("ser2netweb")
+        cmds["other"] = w.service_command("other", data, frozen=True, executable="C:\\o.exe",
+                                          config=os.path.join(elsewhere, "plant.json"))
+        scm = FakeSCM([], services={n: {"cmd": c, "running": True, "display": n}
+                                    for n, c in cmds.items()})
+        undo = fake_windows(scm, None, scm.calls)
+        said = {}
+        try:
+            for name in ("ser2netweb", "line2", "other"):
+                lines = []
+                w.uninstall(name, log=lines.append)
+                said[name] = next(ln for ln in lines if "is kept" in ln)
+        finally:
+            undo()
+        assert "not the whole folder" in said["ser2netweb"] and "holds line2 " in \
+            said["ser2netweb"] and "delete that folder" not in said["ser2netweb"], said
+        assert said["line2"].endswith("delete that folder to remove them too"), said
+        assert f"Its data directory {elsewhere} is kept" in said["other"], said
+        assert said["other"].endswith("delete that folder to remove them too"), said
+    print("--uninstall-service: the folder with the state, other services' data in it said  OK")
+
+
+def test_data_directory_of_its_own():
+    """Where a service may keep its data: not in a folder the default service keeps for
+    itself, not in one with other files (they would be restricted with it), not in one that
+    may be another account's, also when an existing service is moved there. An upgrade that
+    keeps its data directory is never refused for these."""
+    from ser2netweb import config as config_module
+
+    w = winservice
+
+    def run(scm, *a, **kw):
+        undo, lines = fake_windows(scm, None, scm.calls), []
+        real = config_module._service_folder   # (a temporary folder's real permissions)
+        config_module._service_folder = lambda folder: False
+        try:
+            return _install(lines, *a, **kw), lines
+        finally:
+            config_module._service_folder = real
+            undo()
+
+    with windows_folders() as (work, make):
+        for name in ("can", "Logs", "traces", "updates", "config.json"):
+            scm = FakeSCM([])
+            said, _lines = run(scm, name)
+            assert "Pick another --service-name" in said, (name, said)
+            assert not scm.calls, (name, scm.calls)
+            assert run(FakeSCM([]), name, os.path.join(work, "own", name))[0] == "", name
+        assert run(FakeSCM([]), "line2")[0] == ""
+        # ... one that is there already keeps working
+        cmd = make("can")
+        scm = FakeSCM([], services={"can": {"cmd": cmd, "running": True, "display": "x"}})
+        assert run(scm, "can")[0] == "" and ("adoptable" not in [c[0] for c in scm.calls])
+    with windows_folders() as (work, make):   # 2.x's stays where it is instead
+        scm = FakeSCM([], services={"can": {"cmd": make("can", old=True), "running": True,
+                                            "display": "x"}})
+        said, lines = run(scm, "can")
+        assert said == "" and os.path.isdir(w.old_default_data_dir("can")), said
+        assert any("folder of the default service's own" in ln for ln in lines), lines
+
+    with windows_folders() as (work, make):
+        shared = os.path.join(work, "Downloads")
+        os.makedirs(os.path.join(shared, "thesis"))
+        cmd = make()
+        shutil.copy(os.path.join(w.default_service_data_dir("ser2netweb"), "config.json"), shared)
+        for services in ({}, {"ser2netweb": {"cmd": cmd, "running": True, "display": "x"}}):
+            scm = FakeSCM([], services=services)
+            said, _lines = run(scm, data_dir=shared)
+            assert "holds other files (thesis)" in said and not scm.calls, (said, scm.calls)
+        # a data directory of its own, also with other services' in it, is fine
+        os.rename(os.path.join(shared, "thesis"), os.path.join(shared, "line2"))
+        shutil.copy(os.path.join(shared, "config.json"), os.path.join(shared, "line2"))
+        scm = FakeSCM([], services={"ser2netweb": {"cmd": cmd, "running": True, "display": "x"}})
+        assert run(scm, data_dir=shared)[0] == ""
+        assert scm.calls[0] == ("adoptable", shared), scm.calls   # before the stop
+        assert ("stop", "ser2netweb") in scm.calls
+        # ... and once it is the service's, what else is in it is no reason to refuse
+        with open(os.path.join(shared, "notes.txt"), "w") as fh:
+            fh.write("x")
+        for data_dir in (None, shared):
+            scm.calls.clear()
+            assert run(scm, data_dir=data_dir)[0] == "", data_dir
+            assert "adoptable" not in [c[0] for c in scm.calls], scm.calls
+        # another --config is checked as well
+        config = os.path.join(work, "cfg.json")
+        with open(config, "w") as fh:
+            fh.write("{}")
+        scm.calls.clear()
+        assert run(scm, config=config)[0] == "" and scm.calls[0][0] == "adoptable", scm.calls
+    print("a service's data directory: not a folder of the default service's own, none with "
+          "other files, a new one checked before an existing service moves there  OK")
+
+
+def test_checkout_paths():
+    """`python -m ser2netweb --install-service` checks the checkout the service will run
+    (bootstrap.py, lib/ too), as ser2netweb.py --install-service does."""
+    argv, root = sys.argv, os.path.abspath(ROOT)
+    found = []
+    try:
+        for script in (os.path.join(root, "ser2netweb.py"),
+                       os.path.join(root, "ser2netweb", "__main__.py")):
+            sys.argv = [script]
+            found.append(winservice._program_paths(False))
+    finally:
+        sys.argv = argv
+    assert os.path.join(root, "bootstrap.py") in found[1], found[1]
+    assert found[0] == found[1], found
+    print("python -m ser2netweb: the whole checkout is checked  OK")
+
+
 def test_old_service_recognised():
     """is_ours() / plan_data_move(), the pure parts of moving a 2.x service over (any OS):
     what --install-service registered is recognised by its command line, never by the
@@ -1705,6 +1871,10 @@ def main():
     test_slow_stop_and_start()
     test_new_exe_that_cannot_be_put_in_place()
     test_uninstall_says_what_is_kept()
+    test_uninstall_only_our_own()
+    test_uninstall_names_the_right_folder()
+    test_data_directory_of_its_own()
+    test_checkout_paths()
     test_old_service_recognised()
     test_move_from_2x_with_a_fake_scm()
     test_run_reports_running_when_ready()
