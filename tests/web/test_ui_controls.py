@@ -536,7 +536,7 @@ def check_settings_index(browser, page, base, bad):
         bad.append("settings index: not open beside the sections at 1280 px")
         return
     st = state()
-    if st["links"] != st["sections"] or len(st["sections"]) != 22:
+    if st["links"] != st["sections"] or len(st["sections"]) != 23:
         bad.append(f"settings index: links {st['links']} for the sections {st['sections']}")
     if not marked("account"):
         bad.append(f"settings index: at the top, {state()['current']} marked, not account")

@@ -407,6 +407,12 @@ class Event:
         return self.type in DATA_TYPES
 
     @property
+    def is_echo(self) -> bool:
+        """The adapter's copy of what was sent (serial.advanced.local_echo; 3.13.0): in a
+        FROM_DEVICE record, but not the device's output."""
+        return bool(self.meta and self.meta.get("echo"))
+
+    @property
     def data(self) -> bytes:
         """The traffic bytes of a data record (a CAN frame's data: none for a remote
         request), b"" for the others."""

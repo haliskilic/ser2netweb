@@ -153,4 +153,4 @@ async def main():
 if __name__ == "__main__":
     asyncio.run(main())
     test_tab()
-    print("\nMODBUS STATISTICS OK")
+    print("\nPASS: MODBUS STATISTICS")

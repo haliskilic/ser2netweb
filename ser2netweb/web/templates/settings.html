@@ -21,7 +21,7 @@
     of its <section>; another one, at the top), which takes the keyboard focus (app.js);
     `submitted`: what a refused form had, shown again in it #}
 {% macro feedback(name) -%}
-{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'syslog', 'updates', 'tls', 'reverse-proxy', 'api-token', 'pools', 'import', 'backups', 'traffic-history'] else 'account' -%}
+{%- set where = section if section in ['account', 'access-tokens', 'admin-interface', 'access', 'audit-log', 'retention', 'users', 'ldap', 'oidc', 'cluster-settings', 'notifications', 'syslog', 'updates', 'tls', 'reverse-proxy', 'api-token', 'ai-assistants', 'pools', 'import', 'backups', 'traffic-history'] else 'account' -%}
 {%- if where == name -%}
 {% if ok %}<div class="banner ok" role="status" tabindex="-1" data-feedback>{{ ok }}</div>{% endif %}
 {% if error %}<div class="banner error" role="alert" tabindex="-1" data-feedback>{{ error }}</div>{% endif %}

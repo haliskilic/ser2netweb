@@ -220,6 +220,7 @@ def test_limit_and_off(a, op, view):
 
 def main():
     conf = config()
+    # fixed port: the mapping is disabled, it never listens
     conf["mappings"].append({"id": LINE[2:], "name": "PLC-9", "enabled": False,
                              "serial": {"port": "/dev/s2n-marks"}, "network": {"port": 47119}})
     conf["can_buses"].append({"id": BUS[2:], "name": "rig", "enabled": False,

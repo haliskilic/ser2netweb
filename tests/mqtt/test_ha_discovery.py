@@ -54,6 +54,7 @@ POINTS = [
 
 
 def gw(points=None, name="PLC 1", mid="m1", network=None, enabled=True, **mqtt) -> MappingConfig:
+    # fixed port: Site.put() gives a mapping it starts a free one
     m = MappingConfig.from_dict({
         "id": mid, "name": name, "enabled": enabled, "serial": {"port": "fake"},
         "network": {"protocol": "modbus", "bind_ip": "127.0.0.1", "port": 1502,

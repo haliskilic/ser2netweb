@@ -146,7 +146,7 @@ async def main():
     await test_turns_cancelled()
     await test_gateway_order()
     test_setting()
-    print("\nMODBUS URGENT REQUESTS OK")
+    print("\nPASS: MODBUS URGENT REQUESTS")
 
 
 if __name__ == "__main__":

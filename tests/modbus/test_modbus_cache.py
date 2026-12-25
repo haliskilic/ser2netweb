@@ -247,7 +247,7 @@ async def main():
     await test_poll_and_mqtt()
     await test_two_masters_over_sockets()
     test_setting()
-    print("\nMODBUS CACHE OK")
+    print("\nPASS: MODBUS CACHE")
 
 
 if __name__ == "__main__":

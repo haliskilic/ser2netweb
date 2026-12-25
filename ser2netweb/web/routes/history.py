@@ -489,11 +489,12 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
             cancel: Optional[threading.Event] = None,
             size_of: Optional[Callable[[Any], int]] = None,
             max_bytes: Optional[int] = None,
-            keep: Optional[Callable[[Any], Any]] = None) -> dict[str, Any]:
+            keep: Optional[Callable[[Any], Any]] = None,
+            skip: Optional[Callable[[Any], bool]] = None) -> dict[str, Any]:
     """reader.events() with a way to end it early (`cancel`, looked at every block and
     every event): blocking. With size_of, the page also ends once the events add up to
     max_bytes (what the page holds and answers, about). `keep`: what the page holds of an
-    event (default the event)."""
+    event (default the event). `skip`: whether to leave an event out."""
     scan = _Scan()
     out: list = []
     full = cancelled = False
@@ -502,6 +503,11 @@ def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str
                             deadline=time.monotonic() + budget_s, cancel=cancel, **flt)
     try:
         for ev in it:
+            if skip is not None and skip(ev):
+                if cancel is not None and cancel.is_set():
+                    cancelled = True
+                    break
+                continue
             if size_of is not None:
                 total += size_of(ev)
             out.append(ev if keep is None else keep(ev))

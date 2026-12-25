@@ -432,6 +432,22 @@ def test_content_rules_kept():
     print("content rules: kept when the file has none, removed by an empty list (listed)  OK")
 
 
+def test_line_actions_kept():
+    m = MappingConfig.from_dict(mapping("m1", 4001, id="aa1", options={
+        "line_actions": [{"name": "Reset", "steps": "dtr off, 100 ms, dtr on"}]}))
+    without = m.to_dict()
+    del without["options"]["line_actions"]
+    plan, rows, result = merged([m], {"mappings": [without]})
+    assert len(result[0].options.line_actions) == 1, "line actions lost"
+    assert rows[0]["action"] == "same" and [n["text"] for n in rows[0]["notes"]] == [
+        "the file has no DTR / RTS actions: the mapping keeps its own (1)"], rows
+    assert not any("line_actions" in w for w in plan.warnings), plan.warnings
+    without["options"]["line_actions"] = []
+    _p, rows, result = merged([m], {"mappings": [without]})
+    assert not result[0].options.line_actions and rows[0]["action"] == "update", rows
+    print("line actions: kept when the file has none, removed by an empty list  OK")
+
+
 def test_can_bus_settings_kept():
     now = CanBusConfig.from_dict(bus("line", id="c1", bus={"listen_only": False},
                                      tx={"enabled": True, "burst_ms": 0},
@@ -576,6 +592,7 @@ def main():
     test_masked_secrets()
     test_masked_key_password()
     test_content_rules_kept()
+    test_line_actions_kept()
     test_can_bus_settings_kept()
     test_classic_merge_identity_and_signature()
     test_classic_merge_direction()

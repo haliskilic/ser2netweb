@@ -89,6 +89,7 @@ def bus(bid, name, channel, **kw):
 
 
 BOARDS = {
+    # fixed port: both mappings are disabled (mapping()): they never listen
     "mappings": [mapping("board1", 40001), mapping("board2", 40002)],
     "bootenv": {"profiles": {"lab": {"vars": {"ipaddr": "{ip}"}, "params": [{"name": "ip", "kind": "ipv4"}]},
                              "lab2": {"vars": {"bootdelay": "3"}}},

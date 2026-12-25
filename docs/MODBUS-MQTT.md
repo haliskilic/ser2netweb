@@ -293,8 +293,9 @@ one. **The adapter returns what is sent (echo)** in the mapping's *Serial line* 
 | **No** (`off`) | nothing is looked for: use it when the extra read before a write is not wanted and the adapter has no echo | the echo is passed on |
 
 With an echo, the dashboard says *the adapter echoes what is sent* under the mapping's state
-(`echo` in the status), and the trace has it as `ser>echo`. A setting that doesn't match the
-adapter is logged: with **Yes** and no echo, single writes get exception `0x0B`; with **No**
+(`echo` in the status), and the trace has it as `ser>echo`. The traffic history keeps the echo
+and names it; replays, decoded Modbus frames and AI assistants leave it out. A setting that
+doesn't match the adapter is logged: with **Yes** and no echo, single writes get exception `0x0B`; with **No**
 and an echo, a write to an absent slave is reported as done.
 
 Limits of **Yes** outside a gateway: nothing tells the echo from a device that happens to send
