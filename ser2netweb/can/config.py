@@ -16,7 +16,7 @@ from typing import Any, Optional
 import ipaddress
 import sys
 
-from ..config import (_ONLY_TRUE, _PROTECTIVE, ConfigError, FieldNote, _mapping_id_from,
+from ..config import (_ONLY_TRUE, _PROTECTIVE, ConfigError, FieldNote, _hints, _mapping_id_from,
                       _new_id, _read_fields, _section, _shown, bind_ip_problem, canonical_ip,
                       client_networks, udp_target, unstorable_text, valid_mapping_id)
 from ..i18n import _
@@ -349,53 +349,55 @@ class CanBusConfig:
         notes = [] if notes is None else notes
         sub = ("adapter", "bus", "tx", "services", "lend", "record", "locks", "signals",
                "alerts", "mqtt")
-        kw = _read_fields(CanBusConfig, d, notes, path, skip=sub + ("id", "input_notes"))
+        kw = _read_values(CanBusConfig, d, notes, path, skip=sub + ("id", "input_notes"))
         bus = CanBusConfig(**kw)
         bus.id = _mapping_id_from(d.get("id"))
         a = _section(d, "adapter", path)
-        bus.adapter = CanAdapter(**_read_fields(CanAdapter, a, notes, path + "adapter.",
+        bus.adapter = CanAdapter(**_read_values(CanAdapter, a, notes, path + "adapter.",
                                                 skip=("match", "pythoncan")))
-        bus.adapter.match = CanMatch(**_read_fields(
+        bus.adapter.match = CanMatch(**_read_values(
             CanMatch, _section(a, "match", path + "adapter."), notes, path + "adapter.match."))
-        bus.adapter.pythoncan = PythonCanSettings(**_read_fields(
+        bus.adapter.pythoncan = PythonCanSettings(**_read_values(
             PythonCanSettings, _section(a, "pythoncan", path + "adapter."), notes,
             path + "adapter.pythoncan."))
-        bus.bus = CanBusSection(**_read_fields(CanBusSection, _section(d, "bus", path), notes,
+        bus.bus = CanBusSection(**_read_values(CanBusSection, _section(d, "bus", path), notes,
                                                path + "bus."))
         t = _section(d, "tx", path)
-        bus.tx = CanTxPolicy(**_read_fields(CanTxPolicy, t, notes, path + "tx.",
-                                            skip=("periodic",)))
+        bus.tx = CanTxPolicy(**_read_values(CanTxPolicy, t, notes, path + "tx.",
+                                            skip=("periodic", "allow_ids")))
+        if "allow_ids" in t:
+            bus.tx.allow_ids = _allow_ids(t["allow_ids"], notes, path + "tx.allow_ids")
         bus.tx.periodic = _periodic(t.get("periodic"), notes, path + "tx.periodic")
         _limit_burst(bus.tx, notes, path + "tx.")
         s = _section(d, "services", path)
         services = {}
         for name, port in SERVICE_PORTS.items():
             raw = _section(s, name, path + "services.")
-            read = _read_fields(CanService, raw, notes, f"{path}services.{name}.")
+            read = _read_values(CanService, raw, notes, f"{path}services.{name}.")
             read.setdefault("port", port)
             services[name] = CanService(**read)
         for key in s:
             if key not in SERVICE_PORTS:
                 notes.append(FieldNote(f"{path}services.{key}", "unknown", s[key]))
         bus.services = CanServices(**services)
-        bus.lend = CanLend(**_read_fields(CanLend, _section(d, "lend", path), notes,
+        bus.lend = CanLend(**_read_values(CanLend, _section(d, "lend", path), notes,
                                           path + "lend."))
         if isinstance(bus.lend.bind_ip, str):
             bus.lend.bind_ip = canonical_ip(bus.lend.bind_ip)
-        bus.record = CanRecord(**_read_fields(CanRecord, _section(d, "record", path), notes,
+        bus.record = CanRecord(**_read_values(CanRecord, _section(d, "record", path), notes,
                                               path + "record."))
-        bus.locks = CanLocks(**_read_fields(CanLocks, _section(d, "locks", path), notes,
+        bus.locks = CanLocks(**_read_values(CanLocks, _section(d, "locks", path), notes,
                                             path + "locks."))
         sg = _section(d, "signals", path)
-        bus.signals = CanSignalsConfig(**_read_fields(CanSignalsConfig, sg, notes,
+        bus.signals = CanSignalsConfig(**_read_values(CanSignalsConfig, sg, notes,
                                                       path + "signals.", skip=("e2e",)))
         bus.signals.e2e = _objects(E2eRule, sg.get("e2e"), notes, path + "signals.e2e")
         al = _section(d, "alerts", path)
-        bus.alerts = CanAlerts(**_read_fields(CanAlerts, al, notes, path + "alerts.",
+        bus.alerts = CanAlerts(**_read_values(CanAlerts, al, notes, path + "alerts.",
                                               skip=("rules",)))
         bus.alerts.rules = _objects(AlertRule, al.get("rules"), notes, path + "alerts.rules",
                                     with_id=True)
-        bus.mqtt = CanMqtt(**_read_fields(CanMqtt, _section(d, "mqtt", path), notes,
+        bus.mqtt = CanMqtt(**_read_values(CanMqtt, _section(d, "mqtt", path), notes,
                                           path + "mqtt."))
         for svc in services.values():
             if isinstance(svc.bind_ip, str):
@@ -664,6 +666,40 @@ def lend_problem(lend: CanLend, kind: str) -> None:
                             "adapter (lend.allowed_client_ips)."))
 
 
+def _read_values(cls: Any, d: dict[str, Any], notes: list[FieldNote], path: str = "",
+                 skip: tuple[str, ...] = ()) -> dict[str, Any]:
+    """_read_fields(), and a fraction where a whole number belongs is cut to one with a note:
+    loading config.json notes it, an edit (validate_input) refuses it. What is above 0 stays
+    above it (0 often means "no limit" or "off")."""
+    before = len(notes)
+    out = _read_fields(cls, d, notes, path, skip=skip)
+    hints = _hints(cls)
+    for name, value in out.items():
+        if hints[name] is int and isinstance(value, float):
+            out[name] = used = int(value) or (1 if value > 0 else 0)
+            notes[before:] = [n for n in notes[before:] if n.path != path + name]
+            notes.append(FieldNote(path + name, "invalid", d[name], used, "int"))
+    return out
+
+
+def _allow_ids(value: Any, notes: list[FieldNote], path: str) -> str:
+    """tx.allow_ids from JSON. "" allows every identifier, so what is no text must not become
+    that: a list (as allowed_client_ips is one) is read as its entries, anything else as a
+    text that names no identifier, and the hub then allows none. An edit refuses both."""
+    if value is None or isinstance(value, str):
+        return value or ""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        used, kind = str(value), "converted"
+    else:
+        used, kind = _shown(value, 200), "invalid"
+        if isinstance(value, list):
+            texts = [v if isinstance(v, str) else _shown(v) for v in value]
+            if not value or any(v.strip(" ,;") for v in texts):
+                used = ", ".join(texts)
+    notes.append(FieldNote(path, kind, value, used, "str"))
+    return used
+
+
 def _limit_burst(tx: CanTxPolicy, notes: list[FieldNote], path: str) -> None:
     """(3.12.0) tx.burst_ms outside 0..BURST_MS_MAX takes the nearest value it can have,
     with a note: loading config.json notes it, an edit (validate_input) refuses it."""
@@ -684,44 +720,54 @@ def _periodic(raw: Any, notes: list[FieldNote], path: str) -> list[PeriodicJob]:
         notes.append(FieldNote(path, "invalid", raw, [], "list"))
         return []
     out: list[PeriodicJob] = []
-    seen: dict[str, int] = {}
+    ids = _EntryIds()
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
             continue
-        job = PeriodicJob(**_read_fields(PeriodicJob, item, notes, f"{path}[{i}].",
+        job = PeriodicJob(**_read_values(PeriodicJob, item, notes, f"{path}[{i}].",
                                          skip=("id",)))
-        job.id = _entry_id(item, out, seen)
+        job.id = ids.of(item)
         out.append(job)
     return out
 
 
-def _entry_id(item: dict[str, Any], out: list[Any], seen: dict[str, int]) -> str:
-    """The id of a list entry (a periodic frame, an alert rule): its own when it has one
-    (one that is no valid id: derived from it), else one derived from its content (and,
-    among entries alike, their order): the same at every load of the same entries, also
-    after edits of the others (a change of its own content gives it another). One id per
-    entry of the list."""
-    given = item.get("id")
-    if given:
-        entry_id = _mapping_id_from(given)
-    else:
-        content = json.dumps({k: v for k, v in item.items() if k != "id"}, sort_keys=True,
-                             default=str)
-        n = seen.get(content, 0)
-        seen[content] = n + 1
-        entry_id = _mapping_id_from(f"{content} #{n}")
-    k = 0
-    while any(o.id == entry_id for o in out):
-        k += 1
-        entry_id = _mapping_id_from(f"{entry_id} #{k}")
-    return entry_id
+class _EntryIds:
+    """The ids of the entries of one list (periodic frames, alert rules), in their order. Each
+    entry costs the same, however many there are (the limit on their number is an edit's)."""
+
+    def __init__(self) -> None:
+        self._used: set[str] = set()
+        self._alike: dict[str, int] = {}               # content -> entries with it so far
+        self._last: dict[str, tuple[int, str]] = {}    # an id -> the last one derived from it
+
+    def of(self, item: dict[str, Any]) -> str:
+        """The id of an entry: its own when it has one (one that is no valid id: derived from
+        it), else one derived from its content (and, among entries alike, their order): the
+        same at every load of the same entries, also after edits of the others (a change of
+        its own content gives it another). One id per entry of the list."""
+        given = item.get("id")
+        if given:
+            wanted = _mapping_id_from(given)
+        else:
+            content = json.dumps({k: v for k, v in item.items() if k != "id"}, sort_keys=True,
+                                 default=str)
+            n = self._alike.get(content, 0)
+            self._alike[content] = n + 1
+            wanted = _mapping_id_from(f"{content} #{n}")
+        k, entry_id = self._last.get(wanted, (0, wanted))
+        while entry_id in self._used:
+            k += 1
+            entry_id = _mapping_id_from(f"{entry_id} #{k}")
+        self._last[wanted] = k, entry_id
+        self._used.add(entry_id)
+        return entry_id
 
 
 def _objects(cls: Any, raw: Any, notes: list[FieldNote], path: str, *,
              with_id: bool = False) -> list[Any]:
     """A JSON list of objects read as `cls` (an entry that is no object is left out, with
-    a note); `with_id`: each gets an id (_entry_id: the same at every load, one per entry),
+    a note); `with_id`: each gets an id (_EntryIds: the same at every load, one per entry),
     as the periodic list's."""
     if raw is None:
         return []
@@ -729,15 +775,15 @@ def _objects(cls: Any, raw: Any, notes: list[FieldNote], path: str, *,
         notes.append(FieldNote(path, "invalid", raw, [], "list"))
         return []
     out: list[Any] = []
-    seen: dict[str, int] = {}
+    ids = _EntryIds()
     for i, item in enumerate(raw):
         if not isinstance(item, dict):
             notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
             continue
-        obj = cls(**_read_fields(cls, item, notes, f"{path}[{i}].",
+        obj = cls(**_read_values(cls, item, notes, f"{path}[{i}].",
                                  skip=("id",) if with_id else ()))
         if with_id:
-            obj.id = _entry_id(item, out, seen)
+            obj.id = ids.of(item)
         out.append(obj)
     return out
 
