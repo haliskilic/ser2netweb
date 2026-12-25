@@ -844,7 +844,8 @@ def _reset_unfitting(m: MappingConfig, existing: MappingConfig | None, form: For
         reset("network", "max_connections", 1, "RFC 2217 takes a single connection",
               _("Max connections is 1 now: RFC 2217 takes a single connection."))
     if (not gateway and mq.enabled and mq.payload_format == "sparkplug_b"
-            and "mqtt_payload_format" not in form):
+            # (a serial bridge's hidden MQTT section is posted all the same)
+            and (m.kind == "serialbridge" or "mqtt_payload_format" not in form)):
         reset("mqtt", "payload_format", "plain", "only a Modbus gateway publishes Sparkplug B",
               _("The MQTT payload format is plain now: only a Modbus gateway publishes "
                 "Sparkplug B."))
