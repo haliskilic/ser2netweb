@@ -787,7 +787,7 @@ def test_round_failures():
             # an error of no known kind in the round: the destination fails with its name
             real_pending = arch._pending
 
-            async def strange(dest_, conn):
+            async def strange(dest_, conn, waiting=()):
                 raise KeyError("strange")
 
             arch._pending = strange

@@ -297,9 +297,10 @@ def test_sftp_rsa_pin_round():
             for change, offered in (
                     (None, True), ({"name": "renamed"}, True),
                     ({"host_key": P.key_line(other), **pw}, False),
-                    # (the form sends the confirmed key back with another port)
+                    # (the form sends the confirmed key back with another port, where it is
+                    # to be confirmed again)
                     ({"port": port + 1, "host_key": P.key_line(other), **pw}, False)):
-                arch._open = lambda d, *_k, change=change: Racing(change)
+                arch._open = lambda d, *_a, change=change, **_k: Racing(change)
                 try:
                     assert _round(a, dest) is False
                 finally:
@@ -310,7 +311,8 @@ def test_sftp_rsa_pin_round():
                 else:
                     assert st["state"] != "host-key" and st["host_key"] is None, (change, st)
                     assert st["next_try"] is None, "tried at the next check, as it is now"
-                    assert arch.destination(dest.id).host_key == P.key_line(other)
+                    assert arch.destination(dest.id).host_key == (
+                        "" if "port" in change else P.key_line(other)), change
                 dest = arch.destination(dest.id)
         finally:
             server.close()
