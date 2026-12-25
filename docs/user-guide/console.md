@@ -79,7 +79,9 @@ elsewhere or to the REST API). A U-Boot example:
 
 An item is at most 1 MB (its JSON) and the three lists together at most 5 MB; more is
 refused (413) with a message. A change that makes the library smaller is always saved (a
-library over 5 MB, from a hand edit or a restored backup, can be cleaned up).
+library over 5 MB, from a hand edit or a restored backup, can be cleaned up). With the
+values of a run filled in, a step has at most 65536 characters, and the values add at most
+1 MB to a sequence.
 
 **Regular expressions** (waits, verifies, error patterns, parameter patterns) are compiled
 and run in a separate worker process, never in ser2netweb's own: compiling one may take
@@ -150,7 +152,7 @@ line plus 0.25 s — and dropped, so no answer is taken for the next block's (th
 receiver that answers a block it already has at once, as U-Boot's `loadx` / `loady`, `rx` /
 `rb` and common bootloaders do); the transfer is *done* only once the receiver acknowledged
 every block and the end; **Stop** cancels it
-(CAN CAN to the receiver), and so does a receiver that cancels. A line that loses bytes of
+(a run of CAN characters to the receiver), and so does a receiver that cancels. A line that loses bytes of
 a binary file — XON/XOFF flow control, fewer than 8 data bits — is refused before the file
 is uploaded. The progress shows in the job; the upload is deleted once sent (`transfers/`
 in the data folder holds it meanwhile; one file goes straight there, the files of a YMODEM

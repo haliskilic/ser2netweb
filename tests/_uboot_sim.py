@@ -800,7 +800,7 @@ class _Receiver:
         while self.buf and not self.done:
             b = self.buf[0]
             if b == CAN:
-                if len(self.buf) >= 2 and self.buf[1] == CAN:
+                if self.buf[:3] == bytes([CAN]) * 3:   # (xyzModem_CAN_COUNT)
                     self.done = True
                     if self.task is not None:
                         self.task.cancel()

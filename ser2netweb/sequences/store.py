@@ -13,7 +13,9 @@ At most JOBS_KEEP jobs and BYTES_KEEP bytes of these files are kept, the oldest 
 The summaries (a status without its steps) of the jobs kept are held in memory for the
 list; a job's status with its steps and its transcript are read from disk when asked for.
 Every method does file I/O: call it in a worker thread (jobs.Jobs does). A write that
-fails (a full or read-only disk) returns False and the job stays in memory instead.
+fails (a full or read-only disk) returns False, leaves no part of the job's files behind,
+and the job stays in memory instead. An interrupted job that can't be written at the start
+is listed from memory and its marker stays for the next start.
 """
 from __future__ import annotations
 
@@ -30,6 +32,7 @@ from typing import Any, Optional
 JOBS_KEEP = 500
 BYTES_KEEP = 200 * 1024 * 1024
 _NAME = re.compile(r"(\d{13})-([0-9a-f]{16})\.json")
+_TRANSCRIPT = re.compile(r"(\d{13}-[0-9a-f]{16})\.transcript\.gz")
 _RUNNING = re.compile(r"running-([0-9a-f]{16})\.json")
 
 
@@ -57,9 +60,14 @@ class JobStore:
 
     def _write(self, name: str, data: bytes) -> int:
         tmp = self._path(name + ".tmp")
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-        os.replace(tmp, self._path(name))
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(data)
+            os.replace(tmp, self._path(name))
+        except OSError:   # (no half-written file is left on a full disk)
+            with contextlib.suppress(OSError):
+                os.remove(tmp)
+            raise
         return len(data)
 
     def _ensure(self) -> None:
@@ -82,15 +90,22 @@ class JobStore:
             except OSError as e:
                 self.notes.append(f"console jobs: {self.folder} can't be read: {e}")
                 return []
+            unsaved: list[tuple[str, dict[str, Any]]] = []
             for name in names:
                 if name.endswith(".tmp"):
                     with contextlib.suppress(OSError):
                         os.remove(self._path(name))
                     continue
                 m = _RUNNING.fullmatch(name)
-                if m:
-                    self._interrupted(name, m.group(1))
-            for name in sorted(os.listdir(self.folder)):
+                if m and (status := self._interrupted(name, m.group(1))) is not None:
+                    unsaved.append((m.group(1), status))
+            names = sorted(os.listdir(self.folder))
+            kept = set(names)
+            for name in names:
+                m = _TRANSCRIPT.fullmatch(name)
+                if m and m.group(1) + ".json" not in kept:   # (its status was never written)
+                    with contextlib.suppress(OSError):
+                        os.remove(self._path(name))
                 m = _NAME.fullmatch(name)
                 if not m:
                     continue
@@ -103,11 +118,16 @@ class JobStore:
                     self.notes.append(f"console jobs: {name} left out: {e}")
                     continue
                 self._add(m.group(2), name[:-len(".json")], status)
+            for jid, status in unsaved:
+                if jid not in self._index:
+                    self._index[jid] = summary_of(status)
             for base in self._prune():
                 self._remove(base)
             return list(self._index.values())
 
-    def _interrupted(self, name: str, jid: str) -> None:
+    def _interrupted(self, name: str, jid: str) -> Optional[dict[str, Any]]:
+        """A marker left by a stopped process becomes an interrupted job on disk; its status
+        when that can't be written now (the marker stays for the next start), else None."""
         path = self._path(name)
         try:
             with open(path, encoding="utf-8") as fh:
@@ -116,20 +136,26 @@ class JobStore:
         except (OSError, ValueError):
             with contextlib.suppress(OSError):
                 os.remove(path)
-            return
+            return None
         if not isinstance(status, dict):
             status = {"id": jid}
         status.update(id=jid, state="interrupted", ended=round(ended, 3))
         status["result"] = {"state": "interrupted", "reason": "interrupted",
                             "detail": "ser2netweb stopped while it ran (its transcript is "
                                       "lost)", "step": status.get("step"), "bytes_sent": 0}
-        base, size = self._write_files(status, [])
+        note = (f"console jobs: {status.get('kind', 'job')} “{status.get('title', jid)}” on "
+                f"{status.get('mapping_name', '?')} (job {jid}) was interrupted when "
+                "ser2netweb stopped")
+        try:
+            base, size = self._write_files(status, [])
+        except (OSError, ValueError, TypeError) as e:
+            self.notes.append(f"{note}; it could not be written to {self.folder}: {e}")
+            return status
         self._add(jid, base, status, size)
         with contextlib.suppress(OSError):
             os.remove(path)
-        self.notes.append(f"console jobs: {status.get('kind', 'job')} "
-                          f"“{status.get('title', jid)}” on {status.get('mapping_name', '?')} "
-                          f"(job {jid}) was interrupted when ser2netweb stopped")
+        self.notes.append(note)
+        return None
 
     # ---------------- a job
     def started(self, status: dict[str, Any]) -> None:
@@ -144,7 +170,7 @@ class JobStore:
         try:   # (the files are written without the lock: the list never waits for a disk)
             self._ensure()
             base, size = self._write_files(status, entries)
-        except OSError:
+        except (OSError, ValueError, TypeError):
             with contextlib.suppress(OSError):
                 os.remove(self._path(f"running-{status['id']}.json"))
             return False
@@ -154,14 +180,20 @@ class JobStore:
         return True
 
     def _write_files(self, status: dict[str, Any], entries: list) -> tuple[str, int]:
-        """A job's two files (no lock); their base name and size."""
+        """A job's two files (no lock); their base name and size. Neither stays when one can't
+        be written. (Half a surrogate pair in a text is written as "?".)"""
         jid = str(status["id"])
         ended = status.get("ended") or time.time()
         base = f"{int(ended * 1000):013d}-{jid}"
         lines = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries)
-        size = self._write(base + ".transcript.gz",
-                           gzip.compress(lines.encode("utf-8"), compresslevel=6))
-        size += self._write(base + ".json", json.dumps(status, ensure_ascii=False).encode())
+        try:
+            size = self._write(base + ".transcript.gz",
+                               gzip.compress(lines.encode("utf-8", "replace"), compresslevel=6))
+            size += self._write(base + ".json", json.dumps(status, ensure_ascii=False).encode(
+                "utf-8", "replace"))
+        except (OSError, ValueError, TypeError):
+            self._remove(base)
+            raise
         return base, size
 
     def _index_and_prune(self, jid: str, base: str, status: dict[str, Any], size: int) -> None:
@@ -219,8 +251,9 @@ class JobStore:
         """A kept job's whole status (with its steps), or None."""
         with self._lock:
             entry = self._files.get(jid)
-        if entry is None:
-            return None
+            unsaved = self._index.get(jid)
+        if entry is None:   # (an interrupted job that could not be written: load())
+            return dict(unsaved) if unsaved is not None else None
         try:
             with open(self._path(entry[0] + ".json"), encoding="utf-8") as fh:
                 return json.load(fh)

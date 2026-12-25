@@ -515,6 +515,117 @@ def test_start_failures():
           "an abort starts and asks nothing until resume()  OK")
 
 
+def test_died_at_start():
+    """A process that ends before it is ready counts as one that can't be started: said once
+    with its exit status, no new start within RETRY_S, and nobody waits for it."""
+    logs: list[str] = []
+    w = contentworker.RegexWorker(logs.append)
+    w.start_wait = 30.0
+
+    def dies():
+        proc = FakeProc(ready=False)
+        proc.exit(3)
+        return proc
+
+    begun = time.monotonic()
+    with spawning(dies) as made:
+        for _ in range(3):
+            res = w.run(SEGS, RULES)
+            assert res[0].found.total == 0 and w.skipped == {"a": contentworker.NOT_READY}
+    assert time.monotonic() - begun < 10 and len(made) == 1, (time.monotonic() - begun, made)
+    assert len(logs) == 1 and "ended at its start (exit status 3)" in logs[0], logs
+    print("RegexWorker: a process that ends before it is ready: logged once with its exit "
+          "status, not started again within RETRY_S  OK")
+
+
+def matches(pattern: str, parts: list[str], pauses: bool = False) -> int:
+    """The matches counted of a stream that comes in `parts` (`pauses`: the line so far is
+    looked at after each), as the watcher runs the process."""
+    feed, touch, total = Lines(), -1, 0
+    regex = re.compile(pattern, re.MULTILINE)
+    for i, part in enumerate(parts):
+        looks = [feed.feed([(part, i + 1)])]
+        if pauses and (seg := feed.idle()) is not None:
+            looks.append([seg])
+        for segs in looks:
+            for request_ in contentrules.split(segs, contentworker.PIECE):
+                s = contentworker._Search(regex, pattern, 10, False, 10.0, Quiet(), 3, touch)
+                for k, g in enumerate(request_):
+                    s.segment(k, [g.text, g.cut0, g.cut1, g.skip, g.defer, g.base, g.start0],
+                              contentworker._line_ranges(g.text), False)
+                total, touch = total + s.count, s.touch
+    return total
+
+
+def test_long_and_paused_lines():
+    # a match that runs past its window (a greedy end), wherever it begins, read at once or
+    # as it arrives: counted once
+    for length in (1025, 1500, 3000, 4097, 9000):
+        for at in (0, 1, 500, 511, 512, 1000, 1023, 1024, 2047, 2990, 5000, 8990):
+            if at + 10 > length:
+                continue
+            line = "x" * at + "ERROR" + "y" * (length - at - 5) + "\n"
+            for pattern in ("ERROR", "ERROR.*", ".*ERROR.*", "ERROR.*$", r"ERROR\w+"):
+                for size in (len(line), 700):
+                    parts = [line[i:i + size] for i in range(0, len(line), size)]
+                    got = matches(pattern, parts)
+                    assert got == 1, (got, pattern, length, at, size)
+    # ... a match its window sees, but not the whole line, is none
+    assert matches(r"OK[^,]*$", ["OK" + "x" * 2000 + ", degraded\n"]) == 0
+    assert matches(r"OK[^,]*$", ["OK" + "x" * 2000 + "\n"]) == 1
+    # one that goes on over several windows is one; the others in the line are found too
+    assert matches(r"\w+", ["a" * 3000 + " " + "b" * 3000 + " c\n"]) == 3
+    assert matches(r"A\d+", ["A" + "1" * 700 + " A2 " + "x" * 900 + " A3\n"]) == 3
+    # a stream without line ends: an alarm in it is found (it can't wait for the line's end)
+    record = "<STX>" + "r" * 40 + "<ETX>"
+    stream = [record] * 200 + ["<STX>ALARM 7<ETX>"] + [record] * 200
+    assert matches(r"ALARM.*", stream) == 1
+    # a pause in a line: a lookahead that needed what came after it, and a match that grew
+    for pattern, parts, want in ((r"panic(?=:)", ["kernel panic", ": oops\n"], 1),
+                                 (r"panic(?=:)", ["x" * 2000 + "panic", ": oops\n"], 1),
+                                 (r"A.*B", ["AB ", "AB\n"], 1),
+                                 (r"TEMP=\d+.*ALARM", ["TEMP=9 ALARM ", "TEMP=8 ALARM\n"], 1),
+                                 (r"(?:AB)+", ["ABA", "B\n"], 1),
+                                 (r"ERROR \d+", ["ERROR 1 x", " ERROR 2\n", "ERROR 3\n"], 3),
+                                 (r".*ERROR.*", ["x" * 900, "x" * 900 + "ERROR", "y" * 3000,
+                                                 "z\n"], 1)):
+        got = matches(pattern, parts, pauses=True)
+        assert got == want, (got, want, pattern)
+    print("matches in long lines (a greedy end, wherever it begins, whole or in parts) and "
+          "in lines that pause (a lookahead, a match that grows): each once  OK")
+
+
+def test_compile_in_the_process():
+    """An expression that isn't valid or takes too long to compile is the process's to find
+    out: said why, and a slow one is a strike each time (compiled once)."""
+    code, out = worker([request([["x\n"]], [["k", "("]])])
+    assert code == 0 and "unterminated" in out[1]["bad"] and out[1]["n"] == 0, out[1]
+    real, calls = re.compile, []
+
+    def slow(pattern, flags=0):
+        if pattern == "SLOW":
+            calls.append(pattern)
+            spin(0.1)
+        return real(pattern, flags)
+
+    with mock.patch.object(contentworker, "COMPILE_S", 0.04), \
+            mock.patch.object(contentworker.re, "compile", slow):
+        code, out = worker([request([["SLOW\n"]], [["k", "SLOW"], ["n", "OW"]], i=TIMER)] * 2)
+    assert code == 0 and len(calls) == 1, calls
+    for k, n in (out[1:3], out[4:6]):
+        assert k["x"].startswith("compiling it took more than") and k["n"] == 0 and \
+            k["c"] == 1, k
+        assert n["n"] == 1 and n["x"] == "", n
+    bad = json.dumps({"k": "a", "n": 0, "s": [], "bad": "no good"})
+    w = contentworker.RegexWorker(lambda msg: None)
+    with spawning(lambda: FakeProc(lines(bad, '{"end": true}'))):
+        w.run(SEGS, RULES)
+        w.stop()
+    assert w.skipped == {"a": "not a valid regular expression: no good"}, w.skipped
+    print("worker_main: an expression that isn't valid says why; one slow to compile is a "
+          "strike, compiled once  OK")
+
+
 def test_process_trouble():
     w = contentworker.RegexWorker(lambda msg: None)
     w.kill_s = 0.2
@@ -711,6 +822,9 @@ def main() -> None:
     test_search_windows_and_stop()
     test_cpu_s()
     test_start_failures()
+    test_died_at_start()
+    test_long_and_paused_lines()
+    test_compile_in_the_process()
     test_process_trouble()
     test_end_marker()
     test_answer_fields_and_batches()

@@ -22,7 +22,9 @@ it used last. Each match gets LIMIT_S of processor time: on POSIX a CPU timer
 (ITIMER_VIRTUAL) stops it when it is up (re looks for signals while it matches);
 elsewhere the time is measured when it ends. A request without an answer within KILL_S
 kills the process (the next request starts a new one). Both raise RegexTimeout here, and
-the caller fails the step or refuses the pattern with a clear message. A process that ended
+the caller fails the step or refuses the pattern with a clear message. A process that
+hardly used the processor meanwhile is held up by the machine (it swaps, it was paused),
+not by the expression: it gets up to HELD_UP_S, and is then RegexUnavailable. A process that ended
 (or can't be started) raises RegexUnavailable. POOL holds WORKERS processes (started when
 first needed), each used by one request at a time from one of the pool's own WORKERS
 threads: the event loop only waits, a request waiting for its turn is a future (it holds
@@ -65,6 +67,8 @@ _WORKER = "ser2netweb.sequences.regexwork:worker_main"
 LIMIT_S = 0.1         # processor time one match may take
 COMPILE_S = 0.25      # ... and compiling a pattern
 KILL_S = 1.0          # a request without an answer this long kills the process
+HELD_UP_S = 5.0       # ... this long when the process hardly worked meanwhile
+BUSY_S = LIMIT_S + COMPILE_S   # ... (it is the expression when it worked this long)
 START_S = 15.0        # the process says it is ready within this long, or it is no use
 RETRY_S = 30.0        # ... and is not started again before this long
 WORKERS = 2
@@ -164,6 +168,7 @@ class _Proc:
             self.stop()          # (one that ended: its pipes closed)
             self._start()
         req["i"] = self.interrupt
+        proc, cpu = self._proc, _cpu_s(self._proc)
         try:
             stdin = self._proc.stdin if self._proc is not None else None
             if stdin is None:
@@ -174,12 +179,19 @@ class _Proc:
             self.stop()
             raise RegexUnavailable("its process ended") from None
         try:
-            line = self._next(KILL_S)
+            line, end, held = None, time.monotonic() + HELD_UP_S, True
+            while line is None and held and time.monotonic() < end:
+                line = self._next(KILL_S)
+                used = _cpu_s(proc) if line is None else None
+                held = cpu is not None and used is not None and used - cpu < BUSY_S
         except _Ended:        # gone (it crashed, or was ended from outside)
             self.stop()
             raise RegexUnavailable("its process ended") from None
         if line is None:      # stuck past the timer: killed, started afresh next time
             self.kill()
+            if held:
+                raise RegexUnavailable(f"gave no answer within {HELD_UP_S:g} s (the machine "
+                                       "held it up)")
             raise RegexTimeout(f"no answer within {KILL_S:g} s")
         try:
             out = json.loads(line)
@@ -191,6 +203,12 @@ class _Proc:
         if "err" in out:
             raise RegexInvalid(str(out["err"]))
         return out
+
+
+def _cpu_s(proc: Any) -> Optional[float]:
+    """The processor time process `proc` used so far (None: can't be told)."""
+    from ..contentworker import _cpu_s as used   # (here: the process itself needs none of it)
+    return used(proc)
 
 
 def _read(proc: subprocess.Popen[str], lines: queue.Queue[Optional[str]]) -> None:
