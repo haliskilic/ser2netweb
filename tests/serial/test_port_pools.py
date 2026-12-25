@@ -122,6 +122,13 @@ def test_config():
     for bad in (("", "0.0.0.0", 3000), ("a b", "0.0.0.0", 3000), ("x" * 65, "0.0.0.0", 3000),
                 ("lab", "nowhere", 3000), ("lab", "0.0.0.0", 0), ("lab", "0.0.0.0", "3000")):
         assert problem(bad), bad
+    # an address that is no text (ipaddress would take 0 for 0.0.0.0, a listener would not):
+    # an edit refuses it, a stored pool with it is left out, so it can't end a start
+    for odd in (0, 5, True, None):
+        raw = [{"name": "lab", "port": 3000, "bind_ip": odd}]
+        assert "bind IP" in cfg.pools_problem(pools_from_json(raw)), odd
+        loaded = AppConfig.from_dict({"pools": raw})
+        assert loaded.pools == [] and any("was left out" in n for n in loaded.load_notes), odd
     # a mapping can't take a pool's port either (where the admin UI's port is checked)
     cfg.pools = [PortPool("lab", "0.0.0.0", 3000)]
     clash = MappingConfig.from_dict(mapping("g", 3000))
@@ -544,6 +551,8 @@ def test_web():
         for bad, code in (({"pools": [{"name": "lab", "port": map_port,
                                        "bind_ip": "127.0.0.1"}]}, "validation"),
                           ({"pools": [{"name": "a b", "port": pool2}]}, "validation"),
+                          ({"pools": [{"name": "lab", "port": pool2, "bind_ip": 0}]},
+                           "validation"),
                           ({"pools": "lab"}, "validation"), ({}, "validation"),
                           ([1], "invalid_json")):
             st, body = call(base, "PUT", "/pools", bad)

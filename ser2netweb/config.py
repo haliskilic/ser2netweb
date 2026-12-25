@@ -833,8 +833,11 @@ def bind_ip_problem(value: Any) -> str:
     address, or it is a multicast address or a reserved one other than the wildcard
     and loopback addresses (0.0.0.0, ::, ::1). An IPv4-mapped IPv6 address is judged by
     its IPv4 address (Python releases differ in how is_reserved reads one). The one rule
-    for a mapping's bind IP and for the console's custom admin UI address."""
+    for a mapping's bind IP and for the console's custom admin UI address. Only text is
+    one (ip_address() would take a number too: 0 as 0.0.0.0)."""
     try:
+        if not isinstance(value, str):
+            raise ValueError
         ip = ipaddress.ip_address(value)
     except ValueError:
         return _("Invalid bind IP: {0}.").format(repr(value))
@@ -1329,7 +1332,7 @@ def udp_peer_timeout(net: NetworkSettings) -> float:
 REMOTE_TARGETS_MAX = 8
 FAILOVER_RETURN_RANGE_S = (5, 86400)
 PORT_LINGER_MAX_S = 3600
-_HOST_NAME = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_.])?")
+_TARGET_HOST = re.compile(r"[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_.])?")
 
 
 def remote_target(entry: Any) -> tuple[str, int]:
@@ -1346,7 +1349,7 @@ def remote_target(entry: Any) -> tuple[str, int]:
         if bracketed or ":" in host:  # an IPv6 address, which needs its brackets
             if not bracketed or ipaddress.ip_address(host).version != 6:
                 raise ValueError
-        elif not _HOST_NAME.fullmatch(host):
+        elif not _TARGET_HOST.fullmatch(host):
             raise ValueError
         number = int(port)
         if not 1 <= number <= 65535:
