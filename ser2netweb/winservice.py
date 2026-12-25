@@ -1468,8 +1468,8 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
 def _roll_back_move(api, old, done, name: str) -> str:
     """Undo a failed move of a 2.x service to the new name: the new service goes, the data
     directory and the program copy too, and the 2.x service is started again. A new one
-    that is still starting and can't be stopped is kept, with the data: the 2.x service no
-    longer starts by itself then (it would start with an empty data directory)."""
+    that is still starting and can't be stopped is kept, with the data: the 2.x service is
+    set not to start by itself then (it would start with an empty data directory)."""
     left = done.created is not None
     try:
         if done.created is not None:
@@ -1493,12 +1493,14 @@ def _roll_back_move(api, old, done, name: str) -> str:
         return f"the 2.x service '{old.name}' was put back but did not start; see its all.log"
     except Exception as e:  # report it; the first failure stays the error
         if left:
-            api.dll.ChangeServiceConfigW(old.handle, SERVICE_NO_CHANGE, SERVICE_DEMAND_START,
-                                         SERVICE_NO_CHANGE, None, None, None, None, None, None,
-                                         None)
+            manual = api.dll.ChangeServiceConfigW(
+                old.handle, SERVICE_NO_CHANGE, SERVICE_DEMAND_START, SERVICE_NO_CHANGE, None,
+                None, None, None, None, None, None)
+            boot = ("no longer starts at boot" if manual else
+                    "still starts at boot, without its data: turn that off with sc config "
+                    f"\"{old.name}\" start= demand")
             return (f"the new service could not be stopped: {e}; '{name}' stays installed, "
-                    f"with the data, and the 2.x service '{old.name}' no longer starts at "
-                    f"boot. Once '{name}' runs, remove the old one with --uninstall-service "
+                    f"with the data, and the 2.x service '{old.name}' {boot}. Once '{name}' runs, remove the old one with --uninstall-service "
                     f"--service-name {old.name}")
         return (f"putting the 2.x service back failed too: {e}; check it with sc qc {old.name} "
                 f"and sc qc {name}")

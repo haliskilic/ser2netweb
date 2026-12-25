@@ -618,6 +618,7 @@ class TimedSCM(FakeSCM):
         self.programs, self.now, self.error = programs, 0.0, 0
         self.runs = {}      # name -> {"since", "program", "stop_at"} of the last start
         self.start_types = {}
+        self.fail_start_type = False   # (changing only the start type is refused)
 
     def program(self, name):
         try:
@@ -675,6 +676,9 @@ class TimedSCM(FakeSCM):
         return 1
 
     def ChangeServiceConfigW(self, svc, kind, start, err, cmd, *rest):
+        if not cmd and self.fail_start_type:
+            self.error = 5
+            return 0
         self.start_types[self.handles[svc]] = start
         return super().ChangeServiceConfigW(svc, kind, start, err, cmd, *rest) if cmd else 1
 
@@ -846,6 +850,7 @@ def test_slow_stop_and_start():
         assert "did not reach RUNNING within 300 s" in said, said
         assert "--uninstall-service --service-name ser2net" in said, said
         assert scm.start_types["ser2net"] == w.SERVICE_DEMAND_START, scm.start_types
+        assert "'ser2net' no longer starts at boot" in said, said
         assert os.path.isfile(os.path.join(w.default_service_data_dir("ser2netweb"),
                                            "config.json"))
         # the next run, once it works, still names the service that was left
@@ -855,6 +860,18 @@ def test_slow_stop_and_start():
             assert _install(lines) == ""
         assert any("--uninstall-service --service-name ser2net" in ln for ln in lines), lines
         assert "ser2net" in scm.services
+    # ... and 2.x's service can't be set to manual start: that is said, with the command
+    with windows_folders() as (_work, make):
+        scm = TimedSCM({"OLD": (4, 1, "ok"), "NEW": (1e9, 1, "ok")},
+                       {"ser2net": {"cmd": make("ser2net", old=True), "running": True,
+                                    "display": "ser2net"}})
+        scm.begin("ser2net")
+        scm.now = 60
+        scm.fail_start_type = True
+        with timed_windows(scm):
+            said = _install([])
+        assert "no longer starts at boot" not in said and "still starts at boot" in said, said
+        assert 'sc config "ser2net" start= demand' in said, said
     print("a stop of up to 169 s is waited for, a longer one undone; a start of minutes is "
           "waited for; one that never ends leaves one service with the data  OK")
 
