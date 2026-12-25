@@ -20,7 +20,7 @@
   --amber: #d29922;
   /* text in a status colour (badges, client chips, banners, short errors) and links:
      per theme, each at least 4.5:1 on the panels and on its own tint (the WCAG AA
-     level for small text; tests/test_ui_contrast.py checks it) */
+     level for small text; tests/web/test_ui_contrast.py checks it) */
   --ok: #4dd069;
   --warn: #e3b341;
   --err: #ff7b72;

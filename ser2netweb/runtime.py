@@ -483,7 +483,7 @@ _service_name = ""   # (and the service's name, for the Settings page's hints)
 # saveenv answer, up to 110 s for power-on requests) and the traffic history's own close
 # (SHUTDOWN_HISTORY_TIMEOUT_S): 5 + 20 + 30 + 110 + 4 = 169 s at most. docker-compose.yml's
 # stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it with a
-# margin of SHUTDOWN_MARGIN_S (tests/test_shutdown.py checks both).
+# margin of SHUTDOWN_MARGIN_S (tests/ops/test_shutdown.py checks both).
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
 # ... and when that ran out before the traffic history was closed, it gets this long of its

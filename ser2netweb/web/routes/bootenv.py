@@ -223,7 +223,7 @@ class _Taken(ConfigError):
 
 class BootenvCalls:
     """The handlers for both route sets (built without reading `state`: the route
-    builders are called with a stand-in by tests/test_route_access.py)."""
+    builders are called with a stand-in by tests/web/test_route_access.py)."""
 
     def __init__(self, state: AppState) -> None:
         self.state = state
