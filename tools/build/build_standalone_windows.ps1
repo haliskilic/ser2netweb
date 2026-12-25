@@ -49,6 +49,7 @@ New-Item -ItemType Directory -Force -Path $licdir | Out-Null
 foreach ($lic in "bzip2","expat","libffi","liblzma","mpdecimal","openssl-3","sqlite","tcl","tix","zlib") {
     curl.exe -fsSL --retry 3 -o "$licdir\LICENSE.$lic.txt" `
         "https://raw.githubusercontent.com/astral-sh/python-build-standalone/$PBS_RELEASE/LICENSE.$lic.txt"
+    if ($LASTEXITCODE -ne 0) { throw "the license text of $lic could not be downloaded" }
 }
 
 & $PY tools\build\win_version_info.py build\win_version.txt
