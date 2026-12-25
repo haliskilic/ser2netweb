@@ -431,11 +431,14 @@ bir admin web arayüzünde yapar, onun sayfası aynı çağrıları `/api/histor
 altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kaydına yazılır.
 `GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
 token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
-partial (bazı hatlar başarısız), failing, host-key, unavailable, off; `last_ok`, `error`,
-`failures`, `next_try`, `next_due`,
+waiting (hâlâ yazılan segmentler dışında her şeyi almış bir ham arşiv: bir sorun yok),
+partial (bazı hatlar başarısız: `line_errors` her birini nedeniyle verir),
+failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
 `files`, `bytes`, `missed` ve `missed_acknowledged` (gönderilmeden silinen kayıtlar ve
-onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
-kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
+onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `waiting` (kalanı
+yazılmakta olan segmentte bulunan hatlar), `behind`, `lines`: her hatta
+kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`, `backup_at`: son yapılandırma
+yedeğinin gittiği zaman (Unix zamanı; yoksa `null`)), hangi türlerin olduğunu (ve
 hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
 `GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
 bir dosyanın şu an alacağı adı verir. Bir hedefin yanıtında sırları, belirlenmişse `********`
@@ -461,7 +464,8 @@ durumunda `line_next_try` olarak, okunamayan bir bloğun kayıtları `damaged` o
 **Diğer düğümlerin geçmişi** (özellik `history-fleet`; [Diğer düğümler ve Tüm
 geçmiş](traffic-history.md#diğer-düğümler-ve-tüm-geçmiş)): `GET /history/overview` her düğümü listeler
 (`node`: bu düğümün ve bir cluster düğümünün düğüm kimliği, *Filo güncellemeleri*'ndeki uzak bir
-düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
+düğüm için `fleet:<id>`, elle eklenmiş ve henüz hiç yanıt vermemiş bir cluster düğümü için
+`""`; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` /
 `unreachable` / `forbidden` / `busy` / `error`, `detail`; diğer düğümlerin `addr`, `url`, `version` ve
 `detail`'i yalnızca bir adminin token'ı için, diğerlerine boş) ve onun `lines`'ını (`GET
 /history` gibi, artı `archived`: bir arşiv hedefine son yükleme, epoch saniye, ya da `null`);
@@ -469,15 +473,22 @@ düğüm için `fleet:<id>`; `name`, `kind` `self` / `peer` / `remote`, `status`
 her düğümün hatlarının oturumlarında arar (yalnızca üst veri, en yeniden başlayarak; `nodes`:
 `all`, `local` ya da düğüm kimlikleri; `truncated`: `limit`'ten (en çok 1000) fazlası
 eşleşti; `complete: false` (en üstte ve o düğümün `nodes` girdisinde): bir düğümün araması 3
-saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (orada şimdi ona yer yok) ya da
-`error` (yanıt yok); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
+saniyelik süresinde durdu ya da orada çalışmadı — `status` `busy` (şimdi ona yer yok),
+`error` (yanıt yok) ya da `unreachable` (düğüm kapalı ya da `nodes`'taki bir kimlik şu anda
+hiçbir düğümün değil); kullanıcı başına aynı anda bir arama). `GET /history/nodes/{node}`,
 `/history/nodes/{node}/{key}` ve onun `/sessions`, `/events`, `/export`, `/verify` çağrıları,
 başka bir düğümün hattı için bu düğüm üzerinden yukarıdaki çağrılardır: token'ın rolü burada
 da geçerlidir (viewer token trafik almaz), o düğümün kuralları da orada. 3.6.0 öncesi bir
 düğüm `501` `old_node` ("history needs 3.6 on <node>"), yanıt vermeyen bir düğüm `502`,
 token'ında orada Geçmiş: okuma olmayan uzak bir düğüm `403`, bu düğümün alabileceğinden büyük
-başka bir düğüm yanıtı `413` (daha az kayıt isteyin), bu düğüm üzerinden aynı anda 8'den
-fazla ya da bir kullanıcının veya token'ın 3'ten fazla indirmesi `429` yanıtını verir.
+başka bir düğüm yanıtı `413` (daha az kayıt isteyin), veri diskinde
+bir indirme için yer olmayan bir düğüm `507` yanıtını verir. Bu düğüm üzerinden aynı
+anda toplam 8'den ya da bir kullanıcı veya token için 3'ten fazla indirme ve zincir denetimi
+(`/verify`) `429` alır; cluster düğümlerinin hatlarından birkaç saniye içinde yer bulamayan
+okumalar da (`/sessions`, `/events`): aynı anda kullanıcı ya da token başına 2, cluster
+düğümlerine geçmişleri için giden tüm istekler için 6. Bir zincir denetimi orada ne kadar
+sürerse o kadar sürer, birkaç GB'lık bir hatta dakikalarca; eski sürümlü bir düğüm zamanında
+yanıt vermeyebilir (`502` `timeout`): denetimi orada sürer, sonucu hattın `chain`'inde bulunur.
 `/export`'un bir `HEAD`'i orada bir `HEAD`'dir: başlıklar, hiçbir şey üretilmez, denetim kaydına
 yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
 metni, diğerleri için sade bir metindir ("<node> does not answer").

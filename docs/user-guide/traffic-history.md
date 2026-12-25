@@ -256,8 +256,12 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
   (a filtered download that finds nothing for minutes goes on). A download that breaks on the
   way — altered, cut off, the owning node failing half-way — ends broken (the browser shows
   it failed), never as a complete file. At most 8 run through a node at a time, 3 of them for
-  one user or token (then `429`). Both nodes' audit logs have it (`history_export` here names
-  the node).
+  one user or token (then `429`); chain checks of other nodes' lines share these places. Both
+  nodes' audit logs have it (`history_export` here names the node).
+- **Reading a cluster node's line** (its sessions and events) has 2 places per user or token
+  at a time; all requests to cluster nodes for their history together have 6, so they don't
+  hold up the rest of the cluster. A read that finds no place within a few seconds answers
+  `429`: try again in a moment.
 - **A node before 3.6.0** has no history to read: its line's page and All history say
   *History needs 3.6 on <node>* (REST: `501 old_node`).
 

@@ -61,10 +61,14 @@
     for (var i = 1; i < arguments.length; i++) s = String(s).split("{" + (i - 1) + "}").join(arguments[i]);
     return s;
   };
-  // a node that can't be read now, as a sentence (old, forbidden, unreachable, busy, error)
+  // a node that can't be read now, as a sentence (old, forbidden, unreachable, busy, error);
+  // why it doesn't answer only where there is a reason to say (an admin's, of a remote node:
+  // of a cluster node all that is known is that it doesn't)
   Overview.prototype.nodeNote = function (n) {
     var key = {old: "old", forbidden: "forbidden", unreachable: "unreachable", busy: "busy"}[n.status] || "error";
-    return this.t(key, n.name, n.detail || n.status);
+    if (key === "unreachable" && (n.kind !== "remote" || !n.detail)) key = "down";
+    if (key === "error" && !n.detail) key = "unread";
+    return this.t(key, n.name, n.detail);
   };
   Overview.prototype.size = function (n) {
     var u = ["B", "KB", "MB", "GB", "TB"], i = 0;

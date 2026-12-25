@@ -402,12 +402,14 @@ whose page makes the same calls under `/api/history/archive/...` (an admin's ses
 `X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
 admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
-ok, partial (some lines failed), failing, host-key, unavailable, off; `last_ok`, `error`,
-`failures`, `next_try`,
+ok, waiting (a raw archive that has everything but the segments still being written: nothing
+is wrong), partial (some lines failed: `line_errors` has each with why), failing, host-key,
+unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
 `next_due`, `files`, `bytes`, `missed` and `missed_acknowledged` (the records dropped before
 they were sent, and of them what an admin acknowledged), `last_file`, `unsent` per line,
-`behind`, `lines`:
-each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
+`waiting` (the lines whose rest is in the segment being written), `behind`, `lines`:
+each line's watermark `no` and file number `seq`, `backup_at`: when the last configuration
+backup went (Unix time; `null`: none)), what kinds there are (and which miss their
 package), the formats, schedules and template fields; `GET /history/archive/{id}` one
 destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
 would get now. A destination's answer has its secrets as `********` where set. The web UI's
@@ -432,7 +434,8 @@ as `line_next_try`, records of a block that can't be read as `damaged`.
 **Other nodes' history** (feature `history-fleet`; [Other nodes and All
 history](traffic-history.md#other-nodes-and-all-history)): `GET /history/overview` lists every node
 (`node`: this node's and a cluster node's node ID, `fleet:<id>` for a remote node of *Fleet
-updates*; `name`, `kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
+updates*, `""` for a cluster node added by hand that has not answered yet; `name`,
+`kind` `self` / `peer` / `remote`, `status` `ok` / `old` / `unreachable` /
 `forbidden` / `busy` / `error`, `detail`; `addr`, `url`, `version` and `detail` of the other nodes for
 an admin's token only, empty for any other) with its `lines` (as `GET /history`, plus
 `archived`: the last upload to an archive destination, epoch seconds, or `null`);
@@ -440,14 +443,21 @@ an admin's token only, empty for any other) with its `lines` (as `GET /history`,
 searches the sessions of every node's lines (metadata only, newest first; `nodes`: `all`,
 `local` or node IDs; `truncated`: more matched than `limit` (at most 1000); `complete: false`
 (at the top and in that node's `nodes` entry): a node's search stopped at its 3-second budget,
-or it did not run there - `status` `busy` (no place for it there now) or `error` (no answer);
-one search per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
+or it did not run there - `status` `busy` (no place for it now), `error` (no answer) or
+`unreachable` (the node is down, or `nodes` has an ID that no node has now); one search
+per user at a time). `GET /history/nodes/{node}`, `/history/nodes/{node}/{key}` and
 its `/sessions`, `/events`, `/export`, `/verify` are the calls above for another node's line,
 through this node: the token's role applies here too (a viewer token gets no traffic), and that
 node's rules there. A node before 3.6.0 answers `501` `old_node` ("history needs 3.6 on
 <node>"), one that does not answer `502`; a remote node whose token has no History: read there
 `403`; an answer of another node larger than this node takes `413` (ask for fewer records);
-more than 8 downloads through this node at a time, or more than 3 of one user or token, `429`.
+one without room on its data disk for a download `507`. More than 8 downloads and chain checks
+(`/verify`) through this node at a time, or more than 3 of one user or token, answer `429`; so
+do reads of cluster nodes' lines (`/sessions`, `/events`) that find no place within a few
+seconds: 2 at a time per user or token, 6 for all requests to cluster nodes for their history.
+A chain check takes as long as it takes there, minutes for a line of several GB; a node of an
+older release may not answer in time (`502` `timeout`): its check goes on there, and the
+line's `chain` has the result.
 A `HEAD` of `/export` is a `HEAD` there: the headers, nothing made, not audited.
 The `detail` of another node's error is that node's own text for an admin's token, a plain
 one ("<node> does not answer") for any other.
