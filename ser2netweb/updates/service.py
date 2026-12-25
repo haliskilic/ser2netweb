@@ -133,6 +133,7 @@ PEER_RETRY_S = 300.0     # a `peer` source without this node's file: checked aga
 PEER_RETRIES = 6         # ... this many times for a release, then as planned
 PEER_CHECK_WAIT_S = 3.0  # a cluster node's request waits this long for a check here (its
                          # answer has to be there within 6 s); the check goes on by itself
+ASKED_KEPT_S = 180.0     # what such a check found answers that node's next request this long
 RECHECK_S = 5.0          # the sources or the comparison changed: checked again this soon
 RESUME_DOWNLOAD_S = 60.0  # after a start: when a release found before is downloaded
 RETRY_AT_MAX_S = 86400.0  # GitHub's "ask again" is a day away at most (net.retry_at)
@@ -371,6 +372,8 @@ class UpdateChecker:
         self._fetch_at: Optional[float] = None
         self._peer_tries: tuple[str, int] = ("", 0)   # (version, checks that waited for it)
         self._asked_check: Optional[asyncio.Task] = None   # a check a cluster node asked for
+        self._asked_ended: Optional[float] = None   # time.monotonic() of its end
+        self._asked_busy = False   # a request to install was answered "busy" because of it
 
     # ---- what the others read ----
     @property
@@ -1106,6 +1109,8 @@ class UpdateChecker:
                                         "args": ["ser2netweb", f"{type(e).__name__}: {e}"]}]}
             await self._took(result, cache)
             await self._found(result, kept.get("source"), kept.get("found"))
+        if self._working():   # (what was found is looked at again when that ended)
+            self._fetch_at = time.monotonic()
         self._download_found()
         self._relay_found(0.0)
         return result
@@ -1616,8 +1621,12 @@ class UpdateChecker:
         asked does not wait for the answer any more."""
         task = self._asked_check
         if task is None or task.done():
+            def ended(_task: asyncio.Task) -> None:
+                self._asked_ended = time.monotonic()
+            self._asked_ended = None
             task = self._asked_check = asyncio.create_task(work(), name="update-check-asked")
             task.add_done_callback(self._said_if_failed)
+            task.add_done_callback(ended)
         await asyncio.wait({task}, timeout=PEER_CHECK_WAIT_S)
         return task.done()
 
@@ -1645,19 +1654,33 @@ class UpdateChecker:
                 ((offered.get("latest") or {}).get("version") == version)
         if not offers():
             now, running = time.monotonic(), self._asked_check
-            if not self._manual_at or now - self._manual_at >= MANUAL_MIN_S \
-                    or (running is not None and not running.done()):
+            # (the check this request was told to wait for ended without the release: a
+            # slow one would be under way at each request, and the answer always "busy")
+            waited = self._asked_busy and self._asked_ended is not None \
+                and now - self._asked_ended < ASKED_KEPT_S
+            self._asked_busy = False
+            if not waited and (not self._manual_at or now - self._manual_at >= MANUAL_MIN_S
+                               or (running is not None and not running.done())):
                 if running is None or running.done():
                     self._manual_at = now
                 if not await self._ask_check(self.check):
                     # (a coordinator asks a busy node again in a minute)
+                    self._asked_busy = True
                     raise InstallRefused("busy", "its update check, which has not found "
                                                  f"ser2netweb {version} yet, runs now")
             if not offers():
                 latest = ((self.offered() or {}).get("latest") or {}).get("version")
+                why = ""
+                if self.result.get("state") == "failed":
+                    with i18n.english():
+                        texts = "; ".join(_check.problem_text(p["code"], p["args"])
+                                          for p in self.result.get("problems") or [])
+                    why = "; its last check failed: " + (without_places(texts, self._places())
+                                                         or "no source")
                 raise InstallRefused("not-found", f"ser2netweb {version} is not the release "
                                                   "this node's update check offers"
-                                                  + (f" (it offers {latest})" if latest else ""))
+                                                  + (f" (it offers {latest})" if latest else "")
+                                                  + why)
         await self.refresh(force=True)
         ok, why = self._available
         if not ok or not self.installer.restarts:
@@ -1987,9 +2010,13 @@ class UpdateChecker:
                 self.state.log(f"updates: ser2netweb {version} could not be downloaded: {why}")
             return
         finally:
-            # (staging asked the sources itself: that check's release was tried too)
-            self._download_tried = (version, (self.offered() or self.result
-                                              or {}).get("checked_at"))
+            # (staging asked the sources itself: that check's release was tried too; not
+            # what another check found meanwhile, which the loop looks at now)
+            if self._fetch_at is None:
+                self._download_tried = (version, (self.offered() or self.result
+                                                  or {}).get("checked_at"))
+            else:
+                self.nudge()
         self._set("idle")   # (staged: install_status() says so)
         self.state.log(f"updates: ser2netweb {version} is downloaded and verified: install "
                        "it in Settings → Updates" + (" (the mode auto decides now whether "

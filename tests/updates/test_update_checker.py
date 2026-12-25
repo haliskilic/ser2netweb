@@ -440,6 +440,44 @@ def test_check_during_downloads():
     print("Check now is answered while this node's file, or one for a peer, is downloaded  OK")
 
 
+def test_newer_during_a_download():
+    """What a check finds while a file is downloaded counts once that download ended: a
+    newer release is fetched then, and the same one again when its download failed."""
+    newer = PATCH.rsplit(".", 1)[0] + "." + str(int(PATCH.rsplit(".", 1)[1]) + 1)
+    for release, broken in ((newer, False), (PATCH, True)):
+        with tempfile.TemporaryDirectory() as tmp, \
+                SlowGitHub(f"/files/v{PATCH}/{T.wheel(PATCH)}") as gh:
+            files = gh.publish(PATCH)
+
+            async def scenario(tmp=tmp, gh=gh, files=files, release=release, broken=broken):
+                st = T.make_state(tmp, mode="download")
+                with T.installer(T.Fake()), constant("RESUME_DOWNLOAD_S", 0.0):
+                    c = T.checker(st, gh)
+                    await c.start()
+                    await until(lambda: c._loaded and c._fetch_at is None, "the loop runs")
+                    await c.check()
+                    await until(gh.held.is_set, "the download began")
+                    if not broken:
+                        gh.publish(release)
+                    out, asked = await c.check_now()
+                    assert asked and out["latest"]["version"] == release, out["latest"]
+                    good = files[T.wheel(PATCH)]
+                    if broken:   # (this download's bytes are not the manifest's)
+                        gh.releases[f"v{PATCH}"]["files"] = {
+                            **files, T.wheel(PATCH): b"x" * len(good)}
+                    work = c._work
+                    gh.go.set()
+                    if broken:
+                        await until(work.done, "the first download ended")
+                        gh.releases[f"v{PATCH}"]["files"] = files
+                    await until(lambda: (c.staged() or {}).get("version") == release,
+                                f"{release} is downloaded after the first one ended "
+                                f"({'failed' if broken else 'staged'})", 8)
+                    await c.stop()
+            asyncio.run(scenario())
+    print("a check during a download: what it found is downloaded once that one ended  OK")
+
+
 def test_slow_check_for_a_node():
     """A cluster node's request does not wait for a slow check: the node that asked gives up
     after a few seconds, and would take this one for offline while it installs."""
@@ -470,6 +508,46 @@ def test_slow_check_for_a_node():
         asyncio.run(scenario())
     print("a cluster node that asks for an installation or a check while a slow check runs "
           "is answered (busy, checking); the check goes on  OK")
+
+
+def test_slow_check_without_the_release():
+    """A slow check that does not find the release: "busy" while it runs, then "not-found"
+    with what it said, not one slow check after the other."""
+    class Dead(FakeGitHub):
+        def answer(self, h):
+            time.sleep(0.5)
+            h.send_response(503)
+            h.send_header("Content-Length", "0")
+            h.end_headers()
+    with tempfile.TemporaryDirectory() as tmp, Dead() as gh:
+        async def scenario():
+            st = T.make_state(tmp, mode="notify", allow_peer_install=True)
+            with T.installer(T.Fake()), constant("PEER_CHECK_WAIT_S", 0.1), \
+                    constant("MANUAL_MIN_S", 0.2):
+                c = T.checker(st, gh)
+
+                def install():
+                    return c.peer_install(PATCH, rollout="0" * 16, force=False, actor="ayse",
+                                          node="node-2", ip="10.0.0.9")
+
+                async def ended():
+                    await until(lambda: c._asked_check.done(), "the check ended")
+                    await asyncio.sleep(0.3)   # (longer than MANUAL_MIN_S)
+                await T.refused("busy", install())
+                await ended()
+                n = len(gh.requests)
+                await T.refused("not-found", install(), "check failed", "503")
+                assert len(gh.requests) == n, "no other check for it"
+                # said once: the next request (another rollout) has the sources asked again
+                await T.refused("busy", install())
+                await ended()
+                # ... and so has one that comes long after the check
+                with constant("ASKED_KEPT_S", 0.1):
+                    await T.refused("busy", install())
+                await c.stop()
+        asyncio.run(scenario())
+    print("a slow check that does not find the release a cluster node asks for: busy, then "
+          "not-found with what it said  OK")
 
 
 # ---------------------------------------------------------------------------- the window
@@ -537,7 +615,9 @@ def main():
     test_syslog_once()
     test_english_log()
     test_check_during_downloads()
+    test_newer_during_a_download()
     test_slow_check_for_a_node()
+    test_slow_check_without_the_release()
     test_missed_windows()
     print("\nPASS: the update checker from one check to the next")
 
