@@ -289,8 +289,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       oidc_open_to_google=oidc_auth.open_to_google(state.config.oidc),
                       oidc_accounts=sum(u.source == "oidc" for u in state.config.users),
                       # (their sessions and tokens outlast a refusal: nobody knows whose)
-                      oidc_unknown=any(u.source == "oidc" and not u.oidc_sub
-                                       for u in state.config.users),
+                      oidc_unknown=any(u.source == "oidc" and not (
+                          u.oidc_sub and oidc_auth.noted_here(u.oidc_from, state.config.oidc))
+                          for u in state.config.users),
                       oidc_redirect_auto=not state.config.oidc.redirect_uri.strip() and not published,
                       oidc_redirect_public=not state.config.oidc.redirect_uri.strip() and bool(published),
                       oidc_redirect_http=oidc_auth.redirect_uri_is_plain_http(oidc_redirect),
@@ -1227,7 +1228,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     def _directory_off_problem(before: int, name: str) -> str | None:
         """Switching LDAP/OIDC off signs its accounts out (auth.session_user): refuse
         when that would leave no admin who can sign in."""
-        if before and not state.config.usable_admin_count():
+        if before and not state.config.admins_let_in():
             return _("Not saved: no admin could sign in any more, because every admin account "
                      "comes from {0}. Add a local admin account first (Users), or keep {0} "
                      "sign-in on.").format(name)
@@ -1281,7 +1282,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             async with state.edit_config():
                 old = state.config.ldap
-                before = state.config.usable_admin_count()
+                before = state.config.admins_let_in()
                 state.config.ldap = new = _ldap_from_form(form, old)
                 if problem := (_directory_off_problem(before, "LDAP")
                                or _ca_file_problem(state.config.ldap)):
@@ -1314,7 +1315,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         try:
             async with state.edit_config():
                 old = state.config.oidc
-                before = state.config.usable_admin_count()
+                before = state.config.admins_let_in()
                 state.config.oidc = new = _oidc_from_form(form, old)
                 if problem := (_oidc_rules_problem(new) or _directory_off_problem(before, "OIDC")):
                     raise ConfigError(problem)
@@ -2510,7 +2511,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 previous["mappings"] = list(cur.mappings)    # (rebased in place below)
                 previous["can_buses"] = list(cur.can_buses)
                 applied_from = reload.capture(cur)
-                usable_before = cur.usable_admin_count()
+                usable_before = cur.admins_let_in()
                 # a backup made before the data directory moved (or on another machine) names
                 # TLS files of the old one: those of this data directory's tls folder are used
                 # (the backup's own admin UI and mappings, before they are taken)
@@ -2547,7 +2548,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                         cur.cluster.enabled = False
                         notes.append(_("The cluster stays off: this backup had it on, but its "
                                        "key was not restored."))
-                if usable_before and not cur.usable_admin_count():
+                if usable_before and not cur.admins_let_in():
                     raise ConfigError(_("no admin could sign in afterwards (LDAP/OIDC accounts "
                                         "need their sign-in method on)"))
         except ConfigError as e:  # nothing restored

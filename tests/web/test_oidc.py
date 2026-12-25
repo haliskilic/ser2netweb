@@ -148,6 +148,16 @@ def test_admission():
     assert oidc_auth.domain_name("bu\u0308cher.example") == "xn--bcher-kva.example"   # (NFD)
     assert oidc_auth.identity({"iss": ISSUER, "sub": "s"}, s(client_id="c")) == (f"{ISSUER} c", "s")
     assert oidc_auth.identity({"sub": 5}, s())[1] == oidc_auth.identity({}, s())[1] == ""
+    assert oidc_auth.short_sub("x" * 30) == "'xxxxxxxx…xxxx'" and oidc_auth.short_sub("") == "none"
+    # whether an account was noted at the provider and client set now
+    now = s(client_id="c", issuer=ISSUER + "/")
+    oidc_auth._DISCOVERY_CACHE.clear()
+    assert oidc_auth.noted_here(f"{ISSUER} c", now)
+    for other in ("", f"{ISSUER} d", "https://old c", f"{ISSUER}x c"):
+        assert not oidc_auth.noted_here(other, now), other
+    oidc_auth._DISCOVERY_CACHE[ISSUER] = ({"issuer": "https://public.example/"}, 0.0)
+    assert oidc_auth.noted_here("https://public.example/ c", now)
+    oidc_auth._DISCOVERY_CACHE.clear()
     # Google: only hd; a private account with a company address stays out
     for iss in (google, "accounts.google.com"):
         g = {"iss": iss, "email": "a@example.com", "email_verified": True}

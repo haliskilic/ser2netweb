@@ -139,7 +139,10 @@ hesap, kimlik sağlayıcında başka birine ait*) ve hesaba hiçbir şey yapmaz.
   hesaplarına giriş yapanları unut**'u kullanın; tek bir kişi için satırındaki **Giriş yapanı
   unut**'u. Her adla yapılan ilk giriş kaydedilir; hesaplar erişim token'larını ve kayıtlı konsol
   komutlarını korur. Hiçbir yönetici giremiyorsa önce yerel bir tane oluşturun: `ser2netweb
-  --set-password rescue` (yukarıda).
+  --set-password rescue` (yukarıda). **Önce** gerçekten aynı kişi olduğunu **kontrol edin**:
+  `all.log`, reddedilen bir girişin kayıtlı ve sunulan `sub` değerlerini yazar; bunları
+  sağlayıcıdakiyle karşılaştırın. Unutulan bir hesap, kendi kişisi giriş yapana kadar, kuralların ve
+  grupların o adla içeri aldığı herkese açıktır: yöneticiler hemen giriş yapsın.
 - **Artık başkasının olan bir ad:** hesabı silin. Bu, oturumlarını kapatır, erişim token'larını ve
   kendi kayıtlı konsol komutlarını kalıcı olarak siler; sonraki giriş yeni bir hesap açar.
 - **Başka bir issuer ya da client ID:** her hesap, onun adıyla ilk giren kişiye geçer. Bu başka biri
@@ -148,7 +151,8 @@ hesap, kimlik sağlayıcında başka birine ait*) ve hesaba hiçbir şey yapmaz.
   biliyorsanız, yeni sağlayıcıda kimse giriş yapmadan önce tüm hesaplara giriş yapanları unutun:
   token'lar o zaman kalır.
 - 3.13.0'dan önceki hesaplar bir sonraki girişlerinde kaydedilir. O zamana kadar reddedilen bir
-  giriş oturumlarını kapatmaz; bu yüzden böyle hesaplar varken kuralları değiştirdiğinizde
+  giriş oturumlarını kapatmaz; bu yüzden böyle hesaplar ya da başka bir issuer veya client
+  ID'de kaydedilmiş hesaplar varken kuralları değiştirdiğinizde
   **Kaydederken benimki dışındaki tüm SSO hesaplarının oturumunu kapat** işaretlenir.
 - 3.12 ya da öncesine dönmek hesapların kime ait olduğunu unutur: sonraki güncellemeden sonra bir
   sonraki girişte yeniden kaydedilir.

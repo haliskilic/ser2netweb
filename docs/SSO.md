@@ -135,6 +135,10 @@ your identity provider*), whatever the rules and groups say, and does nothing to
   accounts**; for one person, **Forget who signed in** in their row. The next sign-in under each
   name is noted, and the accounts keep their access tokens and saved console commands. If no admin
   can sign in, make a local one first: `ser2netweb --set-password rescue` (above).
+  **Check first** that it really is the same person: `all.log` names the noted and the offered
+  `sub` of a refused sign-in, to compare with the provider's. Once forgotten, the account is open
+  to whoever the rules and groups let in under its name until its own person has signed in: have
+  the admins sign in at once.
 - **A name that is somebody else's now:** delete the account. That ends its sessions and drops its
   access tokens and its own saved console commands for good; the next sign-in makes a new one.
 - **Another issuer or client ID:** each account goes to whoever signs in first under its name. As
@@ -144,7 +148,7 @@ your identity provider*), whatever the rules and groups say, and does nothing to
   new provider: the tokens then stay.
 - Accounts from before 3.13.0 are noted at their next sign-in. Until then a refused sign-in doesn't
   sign them out; when you change the rules, **Sign out all SSO accounts but mine** is therefore
-  ticked while there are such accounts.
+  ticked while there are such accounts, or some that were noted at another issuer or client ID.
 - Going back to 3.12 or earlier forgets whose the accounts are: after the next update they are
   noted again at the next sign-in.
 

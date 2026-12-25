@@ -535,6 +535,7 @@ def test_mask_personal_data():
             fwd.emit_audit("10.0.5.77", "login_failed", "user 'secretuser' from 10.0.5.77",
                            user="secretuser")
             fwd.emit_audit("10.0.5.77", "user_delete", "alice (operator)", user="admin")
+            fwd.emit_audit("10.0.5.77", "user_forget_identity", "erin", user="admin")
             fwd.emit_audit("10.0.5.77", "mapping_save",
                            "tty0 updated from 10.0.5.78 by user 'dave'", user="dave")
             fwd.emit_alert("client_connected", mapping="m1", detail="10.0.5.99:54321")
@@ -553,9 +554,9 @@ def test_mask_personal_data():
             fwd.emit_system("client 10.20.30.40 connected")
             fwd.emit_system("[m1] content rule 'pw' matched from device: RAW_SECRET_EXCERPT")
             fwd.emit_system("login: carol (admin, local) from 10.20.30.41")
-            assert _wait_for(lambda: b"".join(chunks).count(b"\n") >= 12)
+            assert _wait_for(lambda: b"".join(chunks).count(b"\n") >= 13)
             blob = b"".join(chunks).decode("utf-8")
-            for forbidden in ("secretuser", "alice", "dave", "O'Brien", "carol",
+            for forbidden in ("secretuser", "alice", "erin", "dave", "O'Brien", "carol",
                               "10.0.5.77", "10.0.5.78", "10.0.5.88", "10.0.5.99", "192.0.2.128",
                               "2001:db8:5:1234::9", "2001:db8:1:2:3:4:5:6",
                               "192.168.9.44", "topsecret", "SECOND_SECRET",

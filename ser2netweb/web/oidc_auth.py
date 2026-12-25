@@ -451,6 +451,21 @@ def identity(claims: Mapping[str, Any], settings: OidcSettings) -> tuple[str, st
             sub if isinstance(sub, str) and len(sub) <= 255 else "")
 
 
+def noted_here(oidc_from: str, settings: OidcSettings) -> bool:
+    """Whether User.oidc_from is the provider and client set now (by the issuer's address, or
+    the name its discovery document, when it was read lately, gives itself)."""
+    issuer, _space, client = oidc_from.rpartition(" ")
+    configured = settings.issuer.strip().rstrip("/")
+    cached = _DISCOVERY_CACHE.get(configured)
+    names = {configured, str(cached[0].get("issuer") or "").rstrip("/") if cached else configured}
+    return client == settings.client_id and issuer.rstrip("/") in names
+
+
+def short_sub(sub: str) -> str:
+    """A `sub` for the log: enough of it to compare with the provider's."""
+    return repr(sub if len(sub) <= 16 else f"{sub[:8]}…{sub[-4:]}") if sub else "none"
+
+
 def groups_from_claims(claims: dict, settings: OidcSettings) -> list[str]:
     """The values of the groups claim (a list, or one value)."""
     groups = claims.get(settings.groups_claim) or []

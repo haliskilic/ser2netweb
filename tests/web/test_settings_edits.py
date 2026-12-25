@@ -38,6 +38,7 @@ import jinja2
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App, header
 
+from ser2netweb import reload
 from ser2netweb.config import AppConfig
 from ser2netweb.web import auth, selfsigned
 from ser2netweb.web.routes import forms
@@ -281,6 +282,28 @@ def test_suspended_admin_does_not_count() -> None:
         start(a)
         st, _h, page = Ui(a, None).post("/settings/users/delete", {"username": "ann"})
         assert st == 400 and "Cannot delete the last admin." in page, st
+        # LDAP off, a restore, a reload: the suspended one is no admin who is left either
+        st, _h, page = Ui(a, None).post("/settings/ldap", {
+            "ldap_server_uri": "ldaps://x", "ldap_user_dn_template": "{username}"})
+        assert st == 400 and "no admin could sign in any more" in page, st
+        assert a.state.config.ldap.enabled
+        off = AppConfig.from_dict(json.loads(json.dumps(a.state.config.to_dict())))
+        off.ldap.enabled = False
+        assert any("no admin could sign in" in p for p in reload._refusals(a.state.config, off)[0])
+        folder = os.path.join(a.state.data_dir, "backups")
+        with open(os.path.join(folder, "config-20260101T000000Z.json"), "w",
+                  encoding="utf-8") as fh:
+            json.dump(off.to_dict(), fh)
+        st, _h, page = Ui(a, None).post("/settings/backups/restore",
+                                        {"name": "config-20260101T000000Z.json"})
+        assert st == 400 and "no admin could sign in afterwards" in page, (st, page[:200])
+    # the sign-out box offers itself for accounts noted elsewhere, too
+    for source, want in (("https://idp.example c", False), ("https://old c", True),
+                         ("https://idp.example d", True)):
+        with App({"users": [USERS[0], sso(oidc_sub="b", oidc_from=source)], "oidc": oidc}) as a:
+            start(a)
+            page = Ui(a).get("/settings")[2]
+            assert ("data-tick-on-change" in page) is want, source
     print("the last admin: one whose sign-in was refused doesn't count  OK")
 
 

@@ -264,10 +264,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not state.config.other_oidc_person(username, identity):
             return None
         why = "the account is another person's at the identity provider (another sub)"
-        state.log(f"OIDC login denied for {username!r}: {why}. If the provider gave this person a "
-                  f"new sub (it was set up anew, say), use Settings → Users → Forget who signed "
-                  f"in: the next sign-in is noted again. If the name is somebody else's now, "
-                  f"delete the account there. Else set a Username claim that is one person's.")
+        noted = next(u.oidc_sub for u in state.config.external_accounts(username, "oidc")
+                     if u.oidc_sub)
+        state.log(f"OIDC login denied for {username!r}: {why}: noted {oidc_auth.short_sub(noted)}, "
+                  f"offered {oidc_auth.short_sub(identity[1])}. Check at the provider whose they "
+                  f"are first. If it gave this person a new sub (it was set up anew, say), use "
+                  f"Settings → Users → Forget who signed in: the next sign-in is noted "
+                  f"again. If the name is somebody else's now, delete the account there. "
+                  f"Else set a Username claim that is one person's.")
         _warn_no_admin("oidc", username, "use Settings → Users → Forget who signed in, if the "
                        "provider was set up anew")
         _record_failure(client_ip(request), username, "OIDC", why, "oidc_login_denied", why)

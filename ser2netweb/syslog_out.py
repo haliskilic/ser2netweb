@@ -87,7 +87,7 @@ _AUDIT_IDENTITY_ACTIONS = frozenset({
     "sessions_signout_others", "user_create", "user_role", "user_delete",
     "user_signout", "user_password_set", "user_totp_reset", "user_expired",
     "config_backup_account_remove", "ldap_login_denied", "oidc_login_denied",
-    "access_token_revoke",
+    "access_token_revoke", "user_forget_identity",
 })
 _LOGIN_USER_RE = re.compile(r"""\buser\s+(?P<n>'[^']*'|"[^"]*")""")
 _CONTENT_LOG_RE = re.compile(r"(content rule .+?\bmatched\b[^:]*):\s*.*$")

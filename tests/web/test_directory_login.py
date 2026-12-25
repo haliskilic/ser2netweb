@@ -565,6 +565,8 @@ def oidc_whose_account(provider, config, env):
             assert b.get("/settings")[0] == 200, f"signed out by {more}"
             assert user_of(srv, "boss") == now, more
         assert "another person's at the identity provider" in all_log(srv)
+        assert "noted 'b-1', offered 'b-2'. Check at the provider" in all_log(srv)
+        assert "noted 'b-1', offered none." in all_log(srv)
         assert "\toidc_login_denied\tthe account is another person's" in audit_log(srv)
         # the person: refused, signed out
         assert oidc_sign_in(srv, provider, {**boss, "email": "boss@evil.org"})[0] == 403
