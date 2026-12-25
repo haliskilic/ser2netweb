@@ -61,9 +61,10 @@ configuration backup is restored.
   Files are made and sent in the archive's own threads, never in the ones the History tab or
   the serial ports use.
 - **When:** hourly (the default; a minute or two after the full hour), daily (after local
-  midnight) or when a segment of a line closes. Whatever the schedule, a line uploads **at
-  once when what the destination has not got yet reaches half of the line's size**, and
-  *Upload now* sends at once. When the backups are ticked, a change of `config.json` sends one
+  midnight) or when a segment of a line closes. When such a time went by while ser2netweb was
+  not running (a computer that is off at night), the round goes at the next start. Whatever
+  the schedule, a line uploads **at once when what the destination has not got yet reaches
+  half of the line's size**, and *Upload now* sends at once. When the backups are ticked, a change of `config.json` sends one
   at the next check.
 - **No gap, no overlap:** a destination keeps, per line, the number of the last record it got
   and the identity of the line's history (`data/history/archive.json`), and each upload begins
@@ -100,7 +101,8 @@ configuration backup is restored.
   up the serial bridges; sending them runs in parallel.
 - **A destination that can't be reached** (or where no line went) is tried again by a round
   of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
-  change tries it at the next check; the waits run on a clock that a clock set back or
+  change tries it at the next check, and ends a round still under way with the settings of
+  before, as switching the destination off does; the waits run on a clock that a clock set back or
   forward does not move; a pending retry survives a restart); from the third failure in a row
   it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
   go (its oldest segment holds records a destination has not got, and the line is within two
@@ -121,14 +123,16 @@ configuration backup is restored.
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.
 - **On the destination:** each file goes under a temporary name first
-  (`.<name>.<token>.part`, the same for every try of that file from this node, renamed into
-  place without replacing anything; S3 objects appear whole anyway), and a
+  (`.<name>.<token>.part`, on WebDAV `.<name>.<token>.tmp`, since Nextcloud refuses `.part`;
+  the same for every try of that file from this node, renamed into place without replacing anything; S3 objects appear whole anyway), and a
   **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum -c <file>.sha256`
   checks, then comment lines: the line, the records and times in the file, its format, the
   line's **chain head** at the upload (an independent copy of the audit log's
   `history_anchor`: `ser2netweb history verify --anchor "<the text after chain head:>"
   data/history/<line>` finds what was cut or changed in the line since) and what was not
-  archived. **ser2netweb never deletes or writes over a file there**: a name that is taken
+  archived. A `.sha256` that did not go up (refused, or ser2netweb was stopped just then) is
+  tried again at the next rounds; neither the other lines nor the backups wait for it.
+  **ser2netweb never deletes or writes over a file there**: a name that is taken
   gets `-2`, `-3` …; keeping the destination's size in bounds is up to the destination (a
   lifecycle rule, a cleanup job). A temporary file a failed try left behind is written over by
   the next try of the same file; one whose name turned out to be taken is deleted (only this

@@ -63,7 +63,8 @@ kalır.
   dosyaya gider). Dosyalar arşivin kendi iş parçacıklarında hazırlanır ve gönderilir; Geçmiş
   sekmesinin ya da seri portların kullandıklarında asla.
 - **Ne zaman:** saatlik (varsayılan; tam saatten bir iki dakika sonra), günlük (yerel gece
-  yarısından sonra) ya da bir hattın bir segmenti kapandığında. Zamanlama ne olursa olsun,
+  yarısından sonra) ya da bir hattın bir segmenti kapandığında. Böyle bir an ser2netweb
+  çalışmıyorken geçtiyse (geceleri kapalı bir bilgisayar) tur bir sonraki başlangıçta yapılır. Zamanlama ne olursa olsun,
   **hedefin henüz almadığı kısım hattın boyutunun yarısına ulaştığında hat hemen yükler**;
   *Şimdi yükle* hemen gönderir. Yedekler işaretliyse `config.json`'daki bir değişiklik bir
   sonraki denetimde bir yedek gönderir.
@@ -103,7 +104,8 @@ kalır.
   hazırlanmaları seri köprüleri hiçbir zaman bekletmez; gönderilmeleri paralel yürür.
 - **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) zamanlaması ne olursa
   olsun 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada bir kendi turuyla
-  yeniden denenir (bir değişiklik bir sonraki denetimde dener; beklemeler geri ya da ileri
+  yeniden denenir (bir değişiklik bir sonraki denetimde dener ve önceki ayarlarla süren bir
+  turu bitirir, hedefi kapatmak da öyle; beklemeler geri ya da ileri
   alınan bir saatin etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden
   başlatmadan sonra da sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing*
   bildirimini, sürdüğü sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek
@@ -122,14 +124,16 @@ kalır.
   sayısıyla yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve bildirimlere
   yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
   durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
-- **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`; bu düğümden o
-  dosyanın her denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır;
+- **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`, WebDAV'da
+  `.<ad>.<belirteç>.tmp`, çünkü Nextcloud `.part`'ı reddeder; bu düğümden o dosyanın her denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır;
   S3 nesneleri zaten bütün olarak görünür) ve yanına bir **`<dosya>.sha256`** konur:
   `sha256sum -c <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı, ardından açıklama
   satırları: hat, dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki hattın **zincir
   başı** (denetim kaydındaki `history_anchor`'ın bağımsız bir kopyası: `ser2netweb history
   verify --anchor "<chain head: sonrasındaki metin>" data/history/<hat>` hatta o zamandan beri
-  neyin kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. **ser2netweb oradaki
+  neyin kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. Gönderilemeyen
+  bir `.sha256` (reddedildi ya da ser2netweb tam o sırada durduruldu) sonraki turlarda yeniden
+  denenir; ne diğer hatlar ne de yedekler onu bekler. **ser2netweb oradaki
   hiçbir dosyayı silmez ya da üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin
   boyutunu sınırda tutmak hedefe kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi).
   Başarısız bir denemenin bıraktığı geçici dosyanın üzerine aynı dosyanın sonraki denemesi
