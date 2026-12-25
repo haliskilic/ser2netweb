@@ -229,7 +229,8 @@ def test_segment_not_opened_once():
                     assert "Input/output error" in refused_export(r, fmt), (seq, fmt)
         # a range that begins within the segment's time, a page after a cursor within it
         with HistoryReader(folder) as r:
-            info = r.segments()[1]
+            info, info4 = r.segments()[1], r.segments()[3]
+            info4.blocks = list(info4.blocks)
         with HistoryReader(Failing(folder, s2=99)) as r:
             evs = list(r.iter_events(info.max_ts, None))
             assert unread(evs)[0] == ("damaged", "io", 2), unread(evs)
@@ -237,6 +238,29 @@ def test_segment_not_opened_once():
             assert unread(page["events"]) == [("damaged", "io", 2)], page
             page = r.events(cursor=page["next"], limit=1)   # (said once, then on)
             assert unread(page["events"]) == [] and page["events"][0].no > spans[1][1], page
+        # one read before and then written on, that fails: _read says so each time (the
+        # archive's index asks it), a listing keeps what was read of it
+        with open(os.path.join(folder, S.segment_name(4)), "rb") as fh:
+            data = fh.read()
+        ends = [b.offset for b in info4.blocks]
+        cut = os.path.join(tmp, "cut")
+        shutil.copytree(folder, cut)
+        newest = os.path.join(cut, S.segment_name(4))
+        with open(newest, "wb") as fh:
+            fh.write(data[:ends[-1]])
+        with HistoryReader(Failing(cut)) as r:
+            before = [tuple(b) for b in r.segments()[3].blocks]
+            assert len(before) == len(ends) - 1 > 0, (len(before), len(ends))
+            with open(newest, "wb") as fh:
+                fh.write(data)
+            r._src.fail[S.segment_name(4)] = 3
+            seg = r.segments()[3]
+            assert [tuple(b) for b in seg.blocks] == before and not seg.problem, seg.problem
+            for _ in range(2):
+                seg.problem = ""
+                r._read(seg)
+                assert seg.problem and seg.io and len(seg.blocks) == len(before), seg.problem
+            assert [len(i.blocks) for i in r.segments()][3] == len(ends), "read again"
         # the archive: the watermark is not above the newest record, nothing is passed over
         mark = {"no": spans[3][1], "gen": 1}
         with HistoryReader(Failing(folder, s4=1)) as r:

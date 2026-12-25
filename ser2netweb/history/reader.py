@@ -37,7 +37,10 @@ What can't be read is said, never left out without a word: a block, the damaged 
 between two whole blocks and a segment that can't be opened are each one GAP event
 ("damaged", or "dropped" when the limit dropped the segment meanwhile), so that a page
 shows it and an export stops there. A segment that could not be opened is tried again
-each time the segments are listed. A damaged segment header holds no record: the blocks
+each time the segments are listed. A list of sessions has no place for such a gap: it is
+made from the segments that can be read, so sessions that began and ended in the others are
+not in it, and one that ended in the newest of them is still open there (an export of the
+list fails instead). A damaged segment header holds no record: the blocks
 after it are read (verify() names it).
 """
 from __future__ import annotations
@@ -429,7 +432,9 @@ class HistoryReader:
                     info = new
                 elif not info.closed and size > info.size:
                     self._read(info)
-                    info.mtime = mtime
+                    if info.problem and info.blocks:   # (what was read of it before stays;
+                        info.problem, info.io, info.missing = "", False, False   # again at
+                    info.mtime = mtime                                 # the next listing)
                 infos[seq] = info
             self._infos = infos
             out = list(infos.values())
@@ -495,8 +500,7 @@ class HistoryReader:
 
     def _read(self, info: SegInfo) -> None:
         """Read (or read on) a segment's header, footer and blocks. What fails is in
-        info.problem of a segment not read before; one read before stays as it was."""
-        known = info.header is not None or bool(info.blocks)
+        info.problem, also of one read before (its blocks stay as they were)."""
         try:
             with self._src.open(info.name) as fh:
                 size = info.size
@@ -507,10 +511,9 @@ class HistoryReader:
                 self._read_from(info, file_reader(fh), size)
                 info.size = size
         except (OSError, FormatError) as e:
-            if not known:
-                info.problem = str(e) or type(e).__name__
-                info.io = isinstance(e, OSError)
-                info.missing = isinstance(e, FileNotFoundError)
+            info.problem = str(e) or type(e).__name__
+            info.io = isinstance(e, OSError)
+            info.missing = isinstance(e, FileNotFoundError)
 
     def _read_from(self, info: SegInfo, read_at: Callable[[int, int], bytes],
                    size: int) -> None:

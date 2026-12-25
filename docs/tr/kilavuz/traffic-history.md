@@ -74,7 +74,10 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
   kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
   boyut formuyla birlikte.
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
-  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Liste
+  okunabilenlerden hazırlanır: bir segment açılamadığı sürece, onun içinde başlayıp biten bir
+  oturum listede yer almaz, yalnızca onun içinde biten bir oturum ise açık görünebilir
+  (olaylarda orada bir boşluk görünür, listenin indirilmesi de yarıda kesilir). Oturumlarda ve
   olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
   *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token]* ya da *[küme düğümü, hub
   üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
@@ -120,8 +123,7 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
 aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, açılamayan ya da
 sınırın bu arada sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme
-bildirir, asla
-tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
+bildirir, asla tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
 başladığı dosyayı siler.
 
 Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi

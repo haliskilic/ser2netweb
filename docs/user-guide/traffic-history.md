@@ -72,7 +72,10 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
   **Download**. When the size covers less than an hour at the rate written so far (a busy
   CAN bus), a hint says how long it covers, with the size form for admins.
 - **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
-  (frames) in and out, close reason. A click shows that session's events. Next to a user's
+  (frames) in and out, close reason. A click shows that session's events. The list is made
+  from what can be read: while a segment can't be opened, a session that began and ended in it
+  is missing, and one that only ended in it may show as open (the events show a gap there,
+  and downloading the list breaks off). Next to a user's
   name, in the sessions and in the events, is how it acted: *[local account]*, *[LDAP]*,
   *[Single sign-on (OIDC)]*, *[no sign-in]*, *[API token]* or *[cluster node, via hub]* (a
   call another node passed on): an account whose name only reads like another (`ali (via hub)`,
