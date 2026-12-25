@@ -3,7 +3,8 @@
 On first run (or with --reconfigure) we ask, on the terminal, which local IP the
 configuration web UI should listen on — chosen from the machine's own addresses
 (every interface for IPv4, IPv6 or both, loopback, each NIC address) or a custom one.
-Every interface of both families is stored as "" (asyncio's every interface). In a
+Every interface of both families is stored as "" (asyncio's every interface). Enter keeps
+the address there is (127.0.0.1 at a first start). In a
 non-interactive context (service/headless) we keep the address configured, else
 127.0.0.1 (see choose_admin_bind).
 
@@ -123,6 +124,18 @@ def choose_admin_bind(current: AdminUI | None = None,
                 notes.append(warning)
         return default_ip, default_port
 
+    # Enter keeps the current address: its entry, or one of its own when the machine's list
+    # has none for it (a custom address, one of an interface that is down)
+    default_choice = 1
+    if current is not None:
+        value = default_ip or netinfo.BOTH_FAMILIES
+        values = [c["value"] for c in candidates]
+        if value not in values:
+            candidates = [*candidates, {
+                "value": value, "label": f"{shown_host(default_ip)} (configured now)"}]
+            values.append(value)
+        default_choice = values.index(value) + 1
+
     print("\n=== ser2netweb — configuration interface setup ===")
     print("Choose which local IP address the web config UI should listen on:\n")
     for i, c in enumerate(candidates, 1):
@@ -131,7 +144,8 @@ def choose_admin_bind(current: AdminUI | None = None,
 
     ip = default_ip
     while True:
-        raw = input(f"\nSelection [1-{len(candidates)} or C] (default 1): ").strip() or "1"
+        raw = input(f"\nSelection [1-{len(candidates)} or C] (default {default_choice}): ").strip() \
+            or str(default_choice)
         if raw.lower() == "c":
             custom = input("  Enter custom IP: ").strip()
             try:
@@ -175,7 +189,7 @@ def choose_admin_bind(current: AdminUI | None = None,
         print(f"  NOTE: {note.removeprefix('WARNING: ')}")
     print(f"\n[ser2netweb] Configuration UI will listen on  http://{host_port(ip, port)}")
     if ip not in ("127.0.0.1", "localhost", "::1"):
-        print("[ser2netweb] NOTE: this is reachable from the network. You will set an "
-              "admin password on first access.")
+        print("[ser2netweb] NOTE: this is reachable from the network. While there is no "
+              "account yet, the first page sets the admin password.")
     print()
     return ip, port

@@ -75,6 +75,17 @@ FRAME_MAX_BYTES = 64 * 1024
 FLUSH_S = 0.016  # about one screen refresh: what comes this soon after a chunk goes with it
 STALL_S = 30.0
 CLOSE_WAIT_S = 5.0  # a close the client takes nothing of is given up after this long
+# What is typed waits here for the port (_Typed): written TYPED_PIECE_BYTES at a time, so
+# that closing the console ends a large paste; past TYPED_MAX_BYTES or TYPED_MAX_ITEMS no
+# more is read from the browser until the port took some. What was typed right before the
+# close still gets TYPED_LAST_S.
+TYPED_PIECE_BYTES = 4096
+TYPED_MAX_BYTES = 1024 * 1024
+TYPED_MAX_ITEMS = 4096
+TYPED_LAST_S = 0.5
+# a mapping being restarted (or replaced by an import) has no runner while its old one
+# stops: a viewer that connects then waits this long for the new one
+RESTART_WAIT_S = 5.0
 # close codes after the handshake (app.js says what they mean)
 CLOSE_BUSY = 1013     # past a VIEWERS_* limit ("try again later")
 CLOSE_STOPPED = 4001  # the mapping stopped or restarted (its runner let the viewer go)
@@ -145,10 +156,18 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # looked up once accepted, with nothing awaited until the monitor is in: the
         # runner that feeds it is the mapping's current one (a restart replaces it)
         mid = websocket.path_params["mid"]
-        runner = state.supervisor.get_runner(mid)
-        mapping = state.config.get_mapping(mid)
-        if runner is None or mapping is None:
+        waited_until = time.monotonic() + RESTART_WAIT_S
+        while True:
+            runner = state.supervisor.get_runner(mid)
+            mapping = state.config.get_mapping(mid)
+            if runner is not None or mapping is None or time.monotonic() >= waited_until:
+                break
+            await asyncio.sleep(0.1)
+        if mapping is None:
             await _close(websocket, CLOSE_GONE, "no such mapping")
+            return None
+        if runner is None:   # (still restarting: the page tries again)
+            await _close(websocket, CLOSE_STOPPED, "mapping stopped or restarted")
             return None
         peer = websocket.client.host if websocket.client else "?"
         who = _who(websocket)
@@ -227,7 +246,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # viewers get an observe-only console; writing to the device needs operator+
         interactive = console_interactive(v.user, v.mapping)
         mon, (code, reason) = _Monitor(), (1000, "")
-        written = [0]  # how many bytes were typed to the device (never what)
+        written = [0]  # how many bytes typed here the port took (never what)
         session = Session(line_of(state, mapping_key(v.mapping.id)), "console",
                           client_ip(websocket), acting_user(websocket), v.user.role,
                           may_write=interactive)
@@ -250,7 +269,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if ended:  # mapping stopped
                     return
 
-        async def receiver() -> None:
+        typed = _Typed()
+
+        async def read_typed() -> None:
             while True:
                 msg = await websocket.receive()
                 if msg.get("type") == "websocket.disconnect":
@@ -259,10 +280,43 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 if data is None and msg.get("text") is not None:
                     data = msg["text"].encode("utf-8", "replace")
                 if data and interactive:
+                    await typed.put(data)
+
+        async def write_typed() -> None:
+            while True:
+                piece = await typed.take()
+                taken = True   # (a write cut off while the port was full: the port has it)
+                try:
                     # (the runner records it in the session's name once the port has it)
-                    if await v.runner.serial_write(data, source, sid=session.sid):
-                        session.bytes_in += len(data)
-                    written[0] += len(data)
+                    taken = await v.runner.serial_write(piece, source, sid=session.sid)
+                except Exception:
+                    taken = False
+                    raise
+                finally:
+                    if taken:
+                        session.bytes_in += len(piece)
+                        written[0] += len(piece)
+
+        async def receiver() -> None:
+            """Until the browser closes the console: a write that waits for the port does
+            not keep that from being seen, and is given up then."""
+            reader = asyncio.create_task(read_typed())
+            writer = asyncio.create_task(write_typed())
+            try:
+                await asyncio.wait({reader, writer}, return_when=asyncio.FIRST_COMPLETED)
+                if writer.done():
+                    writer.result()   # (the port went away meanwhile: raises)
+                reader.result()
+                idle = asyncio.create_task(typed.idle.wait())
+                try:
+                    await asyncio.wait({idle, writer}, timeout=TYPED_LAST_S,
+                                       return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    idle.cancel()
+            finally:
+                reader.cancel()
+                writer.cancel()
+                await asyncio.gather(reader, writer, return_exceptions=True)
 
         try:
             v.runner.add_monitor(mon)
@@ -336,23 +390,31 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         whoever may type in the console (operators and admins, a network mapping that is
         not read-only); audited as mapping_break. 204 when sent (its X-Notice says so in
         the console's feedback area); 400 read-only or not a serial-to-network mapping,
-        409 the port is not open (or can't send one): their text is shown there."""
+        409 the port is not open (or can't send one) or a job holds it: their text is shown
+        there."""
         if deny := ctx.require_role(request, "operator"):
             return deny
         mid = request.path_params["mid"]
         mapping = state.config.get_mapping(mid)
         runner = state.supervisor.get_runner(mid)
-        if mapping is None or runner is None:
+        if mapping is None:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         if (mapping.kind != "net" or mapping.network.protocol not in _BREAK_PROTOCOLS
-                or not hasattr(runner, "send_break")):
+                or (runner is not None and not hasattr(runner, "send_break"))):
             return PlainTextResponse(_("A serial BREAK can't be sent on this mapping."),
                                      status_code=400)
         if not console_interactive(current_user(request), mapping):
             return PlainTextResponse(_("The mapping is read-only: no serial BREAK is sent."),
                                      status_code=400)
-        if not await runner.send_break(f"web console, {ctx.actor(request)}",
-                                       user=acting_user(request)):
+        # (no runner: the mapping is being restarted, its port is not open)
+        send = getattr(runner, "send_break", None)
+        if send is None or not await send(f"web console, {ctx.actor(request)}",
+                                          user=acting_user(request)):
+            held = getattr(runner, "writer_hold", None)
+            if held is not None:
+                return PlainTextResponse(
+                    _("Another job holds the serial port: {0}").format(held.label),
+                    status_code=409)
             return PlainTextResponse(_("No serial BREAK was sent: the serial port is not open, "
                                        "or it can't send one (see the mapping's log)."),
                                      status_code=409)
@@ -486,6 +548,42 @@ class _Feed:
     def sent(self) -> None:
         """The sender got a message out: it is not stuck."""
         self._busy_since = time.monotonic()
+
+
+class _Typed:
+    """What a console's user typed and the port has not been given yet, message by message
+    (`put` waits while it is full), taken a piece at a time. `idle`: nothing waits and the
+    piece taken last was written."""
+
+    def __init__(self) -> None:
+        self._items: collections.deque[memoryview] = collections.deque()
+        self._bytes = 0
+        self._some, self._room, self.idle = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        self.idle.set()
+
+    async def put(self, data: bytes) -> None:
+        while self._items and (self._bytes >= TYPED_MAX_BYTES
+                               or len(self._items) >= TYPED_MAX_ITEMS):
+            self._room.clear()
+            await self._room.wait()
+        self._items.append(memoryview(data))
+        self._bytes += len(data)
+        self.idle.clear()
+        self._some.set()
+
+    async def take(self) -> bytes:
+        if not self._items:
+            self.idle.set()
+        while not self._items:
+            self._some.clear()
+            await self._some.wait()
+        data = self._items.popleft()
+        piece = bytes(data[:TYPED_PIECE_BYTES])
+        if len(data) > len(piece):
+            self._items.appendleft(data[len(piece):])
+        self._bytes -= len(piece)
+        self._room.set()
+        return piece
 
 
 class _Monitor(_Feed):

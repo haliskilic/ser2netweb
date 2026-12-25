@@ -667,7 +667,7 @@ def _apply_refusals(a, c):
     assert "long" not in a.state.config.bootenv["profiles"]
     with failing_write(a):
         st, out = post(admin, {"vars": {"a": "1"}, "save_as_profile": "never"})
-        check(st, out, 409, "conflict", "No space left on device")
+        check(st, out, 500, "save_failed", "No space left on device")
     assert "never" not in a.state.config.bootenv["profiles"]
     print("apply and factory: every refusal before a job, multipart and text bodies, who "
           "may, save_as_profile  OK")
