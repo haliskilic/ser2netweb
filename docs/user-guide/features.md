@@ -367,7 +367,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   and e-mail can go to each recipient separately. Messages are in the default language set
   under *Web UI access* (English while that is the browser's language). SMTP user names and passwords and webhook URLs may contain Turkish
   (any non-ASCII) letters: the credentials are sent UTF-8 encoded (SMTP AUTH PLAIN / LOGIN /
-  CRAM-MD5), the URL IDNA- and percent-encoded.
+  CRAM-MD5), the URL IDNA- and percent-encoded. A user name and password in the webhook URL
+  (`https://user:password@host/path`) are sent as HTTP Basic authentication.
 
 ## Security and accounts
 

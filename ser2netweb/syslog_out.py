@@ -219,7 +219,8 @@ def _known_names(names: frozenset[str]) -> tuple[Optional[re.Pattern[str]],
     repr() or a URL writes them): (anywhere, only where an account is named). The second is
     for names that are ordinary words of these lines: a role ("admin UI", "role: viewer"), a
     number, one or two letters."""
-    anywhere, placed = set(), set()
+    anywhere: set[str] = set()
+    placed: set[str] = set()
     for name in names:
         plain = name.lower() not in ROLES and len(name) > 2 and not name.isdigit()
         (anywhere if plain else placed).update(

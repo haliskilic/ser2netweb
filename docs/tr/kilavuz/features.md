@@ -375,7 +375,9 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   alıntılarını hiç göndermez; e-posta her alıcıya ayrı da gönderilebilir. Mesajlar *Web arayüzü erişimi*
   altında seçilen varsayılan dilde yazılır (o ayar tarayıcının dili iken İngilizce). SMTP kullanıcı adı ve parolasında ya da webhook
   adresinde Türkçe (ASCII dışı) harfler olabilir: kimlik bilgileri UTF-8 olarak (SMTP AUTH
-  PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir.
+  PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir. Webhook adresindeki
+  kullanıcı adı ve parola (`https://kullanıcı:parola@sunucu/yol`) HTTP Basic kimlik
+  doğrulamasıyla gönderilir.
 
 ## Güvenlik ve hesaplar
 
