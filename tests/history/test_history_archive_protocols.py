@@ -517,7 +517,7 @@ def test_webdav():
             methods = [r[0] for r in server.requests]
             assert "MKCOL" in methods and "MOVE" in methods, methods
             puts = [r[1] for r in server.requests if r[0] == "PUT"]
-            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.part$", puts[0]), puts
+            assert re.search(r"/\.PLC_000001\.csv\.[0-9a-f]{8}\.tmp$", puts[0]), puts
             data = open(os.path.join(root, files[0]), "rb").read()
             _sidecar_ok(data, open(os.path.join(root, files[1]), "rb").read(), "PLC_000001.csv")
             # MOVE never writes over a file: the name taken meanwhile is refused
