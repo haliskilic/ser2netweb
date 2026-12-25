@@ -70,9 +70,16 @@
     var cards = {};
     return function (items, make) {
       return CAN.redraw(box, function () {
-        if (!items.length) { box.textContent = ""; box.appendChild(el("p", "muted", empty)); cards = {}; return; }
-        var p = box.querySelector("p.muted");
-        if (p && p.parentNode === box) box.removeChild(p);
+        if (!items.length) {   // (a live region: its text is put in once, not at every poll)
+          var only = box.children.length === 1 ? box.firstElementChild : null;
+          cards = {};
+          if (only && only.className === "muted" && only.textContent === empty) return;
+          box.textContent = "";
+          box.appendChild(el("p", "muted", empty));
+          return;
+        }
+        // (what is no card: the empty list's text, why an earlier poll failed)
+        Array.prototype.slice.call(box.children).forEach(function (x) { if (!x.hasAttribute("data-card")) box.removeChild(x); });
         var keep = {};
         items.forEach(function (it, i) {
           var key = JSON.stringify(it), c = cards[it.id];
@@ -86,11 +93,18 @@
           }
           if (box.children[i] !== c) box.insertBefore(c, box.children[i] || null);
         });
-        Array.prototype.slice.call(box.querySelectorAll("[data-card]")).forEach(function (c) {
-          if (!keep[c.getAttribute("data-card")]) { box.removeChild(c); delete cards[c.getAttribute("data-card")]; }
+        Object.keys(cards).forEach(function (id) {
+          if (keep[id]) return;
+          if (cards[id].parentNode === box) box.removeChild(cards[id]);
+          delete cards[id];
         });
       });
     };
+  }
+  // why a list's poll failed, in its place until one answers (said once, not at every poll)
+  function trouble(box, res) {
+    var text = CAN.failText(res), b = box.children.length === 1 ? box.querySelector(".banner.error") : null;
+    if (res.status !== 401 && !(b && b.parentNode === box && b.textContent === text)) CAN.banner(box, "error", text);
   }
   // a GET under /api/can as a file to save (its name from the answer), or why not
   function download(path, fallback) {
@@ -155,7 +169,10 @@
         busy(b, true);
         api("DELETE", busPath(page) + "/recordings/" + encodeURIComponent(f.name)).then(function (res) {
           busy(b, false);
-          if (!res.ok && res.status !== 401) CAN.say("error", CAN.failText(res));
+          // (a file that can't go now: 409 with the reason in `failed`)
+          var not = !res.ok && res.data && res.data.failed && res.data.failed[0];
+          if (!res.ok && res.status !== 401)
+            CAN.say("error", not && not.detail ? t("rec_not_deleted", "Not deleted: {0}", not.name + " (" + not.detail + ")") : CAN.failText(res));
           self.refresh();
         });
       }));
@@ -166,7 +183,8 @@
     function traceText(tr, rec) {
       if (!rec || rec.trace !== true) return t("rec_trace_off", "The continuous trace is off.");
       if (!tr) return t("rec_trace_waiting", "The continuous trace is on; it runs while the bus runs.");
-      var text = tr.state === "running" ? t("rec_trace_on", "Continuous trace: on, {0} frames written, {1} lost.", tr.frames, tr.lost)
+      var text = tr.state === "running" ? tn("rec_trace_on", "Continuous trace: on, {0} frame written, {1} lost.",
+                                           "Continuous trace: on, {0} frames written, {1} lost.", tr.frames, tr.lost)
                                         : t("rec_trace_stopped", "Continuous trace: stopped.");
       if (tr.file) text += " " + t("rec_trace_file", "Now: {0}.", tr.file);
       if (tr.paused) text += " " + t("rec_trace_paused", "Paused: the disk is almost full.");
@@ -194,7 +212,10 @@
       Array.prototype.forEach.call(page.querySelectorAll("[data-rec-format] option"), function (o) {
         var have = (d.formats || {})[o.value];
         o.disabled = have === false;
-        if (have === false && !/ \(/.test(o.textContent)) o.textContent += " (" + t("rec_needs_pycan", "needs python-can") + ")";
+        if (have === false && !o.hasAttribute("data-noted")) {
+          o.setAttribute("data-noted", "");
+          o.textContent += " (" + t("rec_needs_pycan", "needs python-can") + ")";
+        }
       });
       document.dispatchEvent(new CustomEvent("can:recordings", {detail: d}));
     }
@@ -380,10 +401,11 @@
                    : p.post_s !== null && p.post_s !== undefined ? t("cap_ends_after", "ends {0} s after it", p.post_s)
                                                                  : t("cap_ends_stop", "ends when stopped")));
       if (r.trigger) line(t("cap_triggered", "Triggered at {0}: {1}", nsClock(r.trigger.ts), r.trigger.detail || r.trigger.kind));
-      if (p.pre_s && r.trigger) line(t("cap_pre", "Before the trigger: {0} frames from the ring ({1} s of {2} s asked).", r.pre_frames || 0,
+      if (p.pre_s && r.trigger) line(tn("cap_pre", "Before the trigger: {0} frame from the ring ({1} s of {2} s asked).",
+                          "Before the trigger: {0} frames from the ring ({1} s of {2} s asked).", r.pre_frames || 0,
                           +(+(r.pre_from_ring || 0)).toFixed(3), p.pre_s));
       if (r.stop_trigger) line(t("cap_stop_at", "Stop trigger at {0}: {1}", nsClock(r.stop_trigger.ts), r.stop_trigger.detail || r.stop_trigger.kind));
-      line(t("cap_stats", "{0} frames recorded, {1} lost, {2}.", r.frames || 0, r.lost || 0, bytes(r.bytes || 0)) +
+      line(tn("cap_stats", "{0} frame recorded, {1} lost, {2}.", "{0} frames recorded, {1} lost, {2}.", r.frames || 0, r.lost || 0, bytes(r.bytes || 0)) +
            (r.paused ? " " + t("rec_trace_paused", "Paused: the disk is almost full.") : ""));
       if (r.end_reason) line(t("cap_end", "Ended: {0}", r.end_reason));
       c.appendChild(lines);
@@ -412,7 +434,7 @@
       inFlight = true;
       api("GET", busPath(page) + "/captures").then(function (res) {
         inFlight = false;
-        if (!res.ok) { if (res.status !== 401) CAN.banner(box, "error", CAN.failText(res)); return; }
+        if (!res.ok) { trouble(box, res); return; }
         var caps = res.data.captures || [];
         // (the files table follows when a capture begins a file or ends)
         var shape = JSON.stringify(caps.map(function (j) { return [j.id, j.state, (j.result || {}).files]; }));
@@ -546,8 +568,13 @@
       function line(text) { lines.appendChild(el("li", "", text)); }
       if (r.estimated) line(t("rp_stats_about", "{0} frames sent (loop {1}), at {2} s; the range holds at most about {3} records.", r.sent || 0,
                               r.loop || 0, (+(r.position_s || 0)).toFixed(3), r.frames || 0));
-      else line(t("rp_stats", "{0} of {1} frames sent (loop {2}), at {3} s of {4} s.", r.sent || 0, (r.frames || 0) * (p.loops || 1) || r.frames || 0,
-                  r.loop || 0, (+(r.position_s || 0)).toFixed(3), (+(r.duration_s || 0)).toFixed(3)));
+      else if (p.loops === 0)   // (until stopped: no total to count towards)
+        line(tn("rp_stats_endless", "{0} frame sent (loop {1}), at {2} s; {3} frames and {4} s per loop.",
+                "{0} frames sent (loop {1}), at {2} s; {3} frames and {4} s per loop.", r.sent || 0, r.loop || 0,
+                (+(r.position_s || 0)).toFixed(3), r.frames || 0, (+(r.duration_s || 0)).toFixed(3)));
+      // (its position counts on over the loops, as its frames do)
+      else line(t("rp_stats", "{0} of {1} frames sent (loop {2}), at {3} s of {4} s.", r.sent || 0, (r.frames || 0) * (p.loops || 1),
+                  r.loop || 0, (+(r.position_s || 0)).toFixed(3), ((r.duration_s || 0) * (p.loops || 1)).toFixed(3)));
       var lagAvg = r.lag_avg_ms === null || r.lag_avg_ms === undefined ? "–" : r.lag_avg_ms;
       if (p.asap) line(t("rp_timing_asap", "On the bus {0} ms after they were handed over on average, {1} ms at most.", lagAvg, r.lag_max_ms || 0));
       else line(t("rp_timing", "{0} late (at most {1} ms); on the bus {2} ms after their time on average, {3} ms at most.", r.late || 0,
@@ -589,7 +616,7 @@
       inFlight = true;
       api("GET", busPath(page) + "/replays").then(function (res) {
         inFlight = false;
-        if (!res.ok) { if (res.status !== 401) CAN.banner(box, "error", CAN.failText(res)); return; }
+        if (!res.ok) { trouble(box, res); return; }
         draw(res.data.replays || [], card);
       });
     };
@@ -662,13 +689,13 @@
   }
 
   // ------------------------------------------------------------ the timeline
-  var MAX_ROWS = 2000;
+  var MAX_ROWS = 2000, ASK = 1000;   // rows kept in the page; items asked for at once
   function Timeline(page) {
     var view = page.querySelector("[data-tl-view]"), rows = view.querySelector("[data-tl-rows]");
     var title = view.querySelector("[data-tl-title]"), status = view.querySelector("[data-tl-status]");
     var follow = view.querySelector("[data-tl-follow]"), paused = view.querySelector("[data-tl-pause]");
     var srcSel = view.querySelector("[data-tl-source]"), scroll = view.querySelector("[data-tl-scroll]");
-    var self = this, current = null, after = 0, labels = {}, inFlight = false, held = 0, shownCount = 0;
+    var self = this, current = null, after = 0, labels = {}, inFlight = null, held = 0, shownCount = 0, fresh = false;
     this.current = function () { return current; };
     function sourceName(src) { return labels[src] || src; }
     function row(it) {
@@ -700,6 +727,8 @@
       if (!current || current.id !== tl.id) {
         current = tl;
         after = 0;
+        fresh = true;
+        inFlight = null;   // (an answer on its way is the other timeline's: poll drops it)
         rows.textContent = "";
         held = 0;
         labels = tl.labels || {};
@@ -719,11 +748,31 @@
     };
     this.poll = function () {
       if (!current || inFlight || (paused && paused.getAttribute("aria-pressed") === "true")) return;
-      inFlight = true;
-      api("GET", "/timelines/" + encodeURIComponent(current.id) + "/items?after=" + after + "&limit=1000").then(function (res) {
-        inFlight = false;
+      var me = inFlight = {}, first = fresh;
+      api("GET", "/timelines/" + encodeURIComponent(current.id) + "/items?after=" + after + "&limit=" + (first ? 1 : ASK)).then(function (res) {
+        if (inFlight !== me) return;
+        inFlight = null;
         if (!res.ok) { if (res.status !== 401) status.textContent = CAN.failText(res); return; }
         var d = res.data, items = d.items || [], atEnd = scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 4;
+        if (first) {   // (only how many there are: the view begins with the newest ones)
+          fresh = false;
+          after = Math.max(0, d.first_seq - 1, d.last_seq - MAX_ROWS);
+          self.poll();
+          return;
+        }
+        // more items came than are fetched, or than the page keeps (a busy bus, a pause, a
+        // background tab): a view that follows the newest goes on with them (one that was just
+        // opened is MAX_ROWS behind, and a little more by now: it fetches those)
+        if (follow.checked && d.last_seq - after > MAX_ROWS + ASK) {
+          var skipped = d.last_seq - ASK - after;
+          rows.appendChild(row({kind: "lost", ts: String(Date.now()) + "000000", source: "",
+                                text: tn("tl_skipped", "{0} item not shown here: the view went on with the newest ones.",
+                                         "{0} items not shown here: the view went on with the newest ones.", skipped)}));
+          if (atEnd) scroll.scrollTop = scroll.scrollHeight;
+          after = d.last_seq - ASK;
+          self.poll();
+          return;
+        }
         if (d.first_seq > after + 1 && after) rows.appendChild(row({kind: "lost", ts: String(Date.now()) + "000000", source: "",
                                                                      text: t("tl_gap", "Some items were dropped for the timeline’s memory limit before they were shown.")}));
         var frag = document.createDocumentFragment(), want = srcSel.value;
@@ -738,10 +787,12 @@
         else if (d.last_seq > after && d.first_seq > after) after = d.last_seq;
         held = d.last_seq >= d.first_seq ? d.last_seq - d.first_seq + 1 : 0;
         filterRows();
-        status.textContent = t("tl_status", "{0} · {1} items kept, {2} shown here (the newest {3}).", stateText(d.state), held, shownCount, MAX_ROWS) +
-                             (d.dropped ? " " + t("tl_dropped", "{0} older items dropped for its memory limit.", d.dropped) : "");
+        status.textContent = tn("tl_status", "{1} · {0} item kept, {2} shown here (the newest {3}).",
+                                "{1} · {0} items kept, {2} shown here (the newest {3}).", held, stateText(d.state), shownCount, MAX_ROWS) +
+                             (d.dropped ? " " + tn("tl_dropped", "{0} older item dropped for its memory limit.", "{0} older items dropped for its memory limit.", d.dropped) : "");
         if (items.length && follow.checked && atEnd) scroll.scrollTop = scroll.scrollHeight;
         if (d.state !== "running" && !items.length && current) current._ended = true;
+        if (items.length >= ASK) self.poll();   // (there is more)
       });
     };
     if (paused) paused.addEventListener("click", function () {
@@ -829,9 +880,10 @@
       var names = Object.keys(tl.labels || {}).map(function (k) { return tl.labels[k]; });
       var lines = el("ul", "cell-list rec-lines");
       lines.appendChild(el("li", "", t("tl_sources", "Sources: {0}", names.join(", "))));
-      lines.appendChild(el("li", "", t("tl_held", "{0} items kept ({1}); {2} older ones dropped for its memory limit.", r.items || 0, bytes(r.bytes || 0), r.dropped || 0)));
+      lines.appendChild(el("li", "", tn("tl_held", "{0} item kept ({1}); {2} older ones dropped for its memory limit.",
+                                       "{0} items kept ({1}); {2} older ones dropped for its memory limit.", r.items || 0, bytes(r.bytes || 0), r.dropped || 0)));
       ((tl.params || {}).rules || []).forEach(function (rule) {
-        lines.appendChild(el("li", "", t("tl_rule", "{0}: fired {1} times", rule.label || rule.id, rule.fired || 0) +
+        lines.appendChild(el("li", "", tn("tl_rule", "{1}: fired {0} time", "{1}: fired {0} times", rule.fired || 0, rule.label || rule.id) +
                                        (rule.captures && rule.captures.length ? " · " + t("tl_rule_caps", "captures {0}", rule.captures.join(", ")) : "")));
       });
       if (r.end_reason) lines.appendChild(el("li", "", t("cap_end", "Ended: {0}", r.end_reason)));
@@ -861,7 +913,7 @@
       inFlight = true;
       api("GET", "/timelines").then(function (res) {
         inFlight = false;
-        if (!res.ok) { if (res.status !== 401) CAN.banner(list, "error", CAN.failText(res)); return; }
+        if (!res.ok) { trouble(list, res); return; }
         var tls = res.data.timelines || [], cur = viewer.current();
         tls.forEach(function (x) { x._shown = !!cur && cur.id === x.id; });
         draw(tls, card);

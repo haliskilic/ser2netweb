@@ -1,5 +1,6 @@
 """The web UI's Turkish translation is complete and consistent.
 
+  * the codes a console or bootloader job ends with have words in the pages' texts;
   * every string wrapped for translation — _("...") in the templates and in the Python
     sources, and both forms of an ngettext("...", "...", n) — has an entry in
     ser2netweb/locale/tr.json, and every entry is still used; the two forms of a text with a
@@ -167,6 +168,28 @@ def test_turkish_wording():
     print(f"Turkish: {len(cat)} texts informal, one name for a thing, buttons named as they are  OK")
 
 
+def test_reason_codes():
+    """Every code a job of the console or of the bootloader ends with, and every CAN send
+    result, has its words in the pages (the scripts show a code without them as it is)."""
+    def read(*path):
+        with open(os.path.join(ROOT, "ser2netweb", *path), encoding="utf-8") as f:
+            return f.read()
+    codes = {"failed", "invalid", "busy", "interrupted", "stopped"}   # (set without an exception)
+    for folder in ("sequences", "bootenv"):
+        for path in glob.glob(os.path.join(ROOT, "ser2netweb", folder, "*.py")):
+            codes |= set(re.findall(r"\b(?:StepFailed|LinkError)\(\s*\"([a-z_]+)\"",
+                                    read(folder, os.path.basename(path))))
+    assert {"precheck", "identity", "prompt", "timeout", "port"} <= codes, codes
+    for name in ("_console_commands.html", "_bootenv_texts.html"):
+        missing = sorted(c for c in codes if f"'r_{c}'" not in read("web", "templates", name))
+        assert not missing, f"{name}: no words for {missing}"
+    results = set(re.findall(r'return "(bad-[a-z]+)"', read("can", "scheduler.py")))
+    assert "bad-frame" in results, results
+    can = read("web", "templates", "_can_texts.html")
+    assert not (missing := sorted(r for r in results if f"'res_{r}'" not in can)), missing
+    print(f"words for the {len(codes)} codes a job ends with and for refused CAN frames  OK")
+
+
 def test_language_registry():
     from ser2netweb.config import UI_LANGUAGES
     assert UI_LANGUAGES == ("auto", *i18n.LANGUAGES), UI_LANGUAGES
@@ -310,6 +333,7 @@ def test_pages():
 def main():
     test_catalog_complete()
     test_turkish_wording()
+    test_reason_codes()
     test_language_registry()
     test_negotiation()
     test_missing_catalog_reported()

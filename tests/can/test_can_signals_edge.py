@@ -161,6 +161,20 @@ def test_values_bits_and_multiplexers():
                      f"needed, not {'-' if v < 0 else ''}1000000000")
                 assert "(401 digits)" in str(_err(lambda s=sig, v=v: sg.raw_value(s, v),
                                                   dbc.EncodeError))
+    # the number of a named raw value goes past minimum..maximum (the only way to give one of
+    # several equal names), also when it lies at the maximum but for its rounding; a number
+    # that only rounds to such a raw value does not
+    torque = dbc.SignalDef("Torque", 0, 8, scale=0.4, minimum=0, maximum=100,
+                           choices={254: "SNA", 255: "SNA"})
+    for raw in (254, 255):
+        assert sg.raw_value(torque, raw * 0.4) == raw
+    assert sg.raw_value(torque, 100) == 250
+    for v in (101.2, 101.5, 101.7, 102.1, -0.4):
+        _err(lambda v=v: sg.raw_value(torque, v), dbc.EncodeError,
+             text=f"signal Torque: {v:g} is outside 0..100")
+    tenths = dbc.SignalDef("Tenths", 0, 10, scale=0.1, minimum=0, maximum=102.3,
+                           choices={1022: "x", 1023: "x"})
+    assert 1023 * 0.1 > 102.3 and sg.raw_value(tenths, 1023 * 0.1) == 1023
     # a frame too short for the multiplexer: the signals it switches are not there
     got = {s.name: v for s, _r, v in sg.unpack(muxed, bytes([9, 7, 0, 0]))}
     assert got == {"Low": 7}, got

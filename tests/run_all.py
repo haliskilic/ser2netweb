@@ -156,6 +156,7 @@ PORTABLE = [
     "web/test_ui_layout.py",      # browser layout check; skips without Playwright (CI 'ui' job runs it)
     "web/test_ui_controls.py",    # 3.10.0 controls in a browser (menu, summary, form sections); skips without Playwright
     "web/test_ui_pages.py",       # the pages' scripts with late, failed and missing answers; skips without Playwright
+    "web/test_ui_scripts.py",     # the console's, bootloader's and CAN bus's scripts in a browser, the app in process; skips without Playwright
     "web/test_ui_controls_markup.py",  # ... their markup: summary counts, row menu, form defaults, notification areas
     "web/test_ui_feedback.py",    # what the dashboard's htmx requests answer (notices, 286, next=)
     "web/test_ui_contrast.py",    # status colours readable in both themes (WCAG AA)
@@ -551,6 +552,7 @@ DURATIONS = {
     "modbus/test_modbus_mqtt_broker.py": 36, "web/test_account_recovery.py": 34,
     "web/test_ui_markup.py": 34, "config/test_config_reload.py": 32,
     "web/test_ui_controls.py": 100, "web/test_ui_pages.py": 90,
+    "web/test_ui_controls.py": 100, "web/test_ui_scripts.py": 200,
     "web/test_external_accounts.py": 31, "serial/test_serial_compat.py": 29,
     "can/test_can_pythoncan.py": 29, "updates/test_fleet_tokens.py": 27,
     "web/test_session_revocation.py": 27, "config/test_change_history.py": 26,
