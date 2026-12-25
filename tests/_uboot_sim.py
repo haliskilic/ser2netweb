@@ -722,7 +722,7 @@ class UBootSim:
         name = argv[0]
         self.rc = 0
         if name == "echo":
-            return " ".join(argv[1:]) + "\r\n"
+            return " ".join(argv[1:]).replace('"', "") + "\r\n"
         if name == "command" and argv[1:2] == ["-v"]:
             found = [a for a in argv[2:] if a in ("fw_printenv", "fw_setenv", "base64",
                                                   "cksum")]

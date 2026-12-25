@@ -125,6 +125,7 @@ _PASSWORD = re.compile(r"(?i)password:\s*$")
 _CKSUM = re.compile(r"(?m)^(\d+)\s+(\d+)")
 _RC = re.compile(r"s2n-rc=(\d+)")
 _LAST_RC = re.compile(r"(?m)^s2n-rc=(\d+)\s*\Z")
+_READ_START = re.compile(r"(?m)^s2n-env[ \t]*$")   # (as printed, never as typed: read_env)
 _DEFAULT_ENV = re.compile(r"(?i)bad CRC|using default environment")
 # (Linux's tools: u-boot-tools' "Warning: Bad CRC, using default environment",
 # libubootenv's "Cannot read environment, using default")
@@ -911,8 +912,16 @@ class Console:
         timeout = self.read_timeout(size)
         if self.mode == "linux":
             lx = self.o.get("linux") or {}
-            out = await self.cmd(f"{self._sudo()}{lx.get('fw_printenv')}; echo s2n-rc=$?",
-                                 timeout=timeout, errors=False)
+            # (a shell's line editor may break the echo of this line anywhere, and its rest
+            # would read as a variable: only what follows the first echo's answer counts; the
+            # quotes keep the typed line from looking like that answer)
+            out = await self.cmd(f"echo s2n-\"\"env; {self._sudo()}{lx.get('fw_printenv')}; "
+                                 "echo s2n-rc=$?", timeout=timeout, errors=False)
+            start = _READ_START.search(out)
+            if start is None:
+                raise StepFailed("device", "the shell's answer to fw_printenv did not come "
+                                           "whole: " + (out.strip()[:200] or "nothing came"))
+            out = out[start.end():].lstrip("\n")
             # (its return code says whether it failed, never the variables' own text)
             rc = _LAST_RC.search(out)
             out = out[:rc.start()] if rc else out

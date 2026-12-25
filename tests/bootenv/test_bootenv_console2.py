@@ -9,7 +9,7 @@ wired straight to an engine Session (in-process on any OS).
     bracketed paste, busybox's question for the cursor, colours): the prompt named or learnt,
     a read, a missing fw_printenv, method C;
   * reading in Linux: the variables' own text never decides whether fw_printenv failed or
-    shows a default environment;
+    shows a default environment, and the echo of a line the shell wraps is no variable;
   * a login prompt nobody has seen (it takes the blank line as a user name), a login that
     takes its time, a login and a shell behind another prompt than the one named, "> " as
     another bootloader's prompt;
@@ -78,6 +78,23 @@ class Terminal(Board):
         if "2004h" in self.before:
             super().say("\x1b[?2004l\r")
         super()._shell(line)
+
+
+class Wrapping(Board):
+    """A shell with a prompt of `width` characters whose line editor breaks the echo of what
+    is typed at 80 columns (busybox ash)."""
+
+    def __init__(self, width, **kw):
+        super().__init__(linux=True, **kw)
+        self.shown = "b" * (width - 2) + "# "
+
+    def say(self, text):
+        super().say(self.shown if text == "# " and self.state == "shell" else text)
+
+    def _edit(self, c):
+        super()._edit(c)
+        if c.isprintable() and (len(self.shown) + len(self.line)) % 80 == 0:
+            super().say("\r\n")
 
 
 class Getty(Board):
@@ -226,6 +243,27 @@ def test_linux_read():
     run(main())
     print("reading in Linux: values that say error or Bad CRC, the tools' warnings, return "
           "codes, no variables  OK")
+
+
+def test_wrapped_echo():
+    """Wherever the echo of the read's line breaks, nothing of it is taken for a variable,
+    and the tool's warning is still found before the first one."""
+    async def read(width, **kw):
+        sim = Wrapping(width, **kw)
+        async with console(sim, state="shell", prompt=sim.shown, mode="linux") as con:
+            return await con.read_env()
+
+    async def main():
+        widths = range(20, 81)
+        for width, got in zip(widths, await asyncio.gather(*(
+                read(w, env=ENV) for w in widths)), strict=True):
+            assert got.vars == ENV and not got.default_shown and not got.notes, (width, got)
+        for width, got in zip(widths, await asyncio.gather(*(
+                read(w, env={}, bad_crc=True, tool_defaults={"a": "1"}) for w in widths)),
+                strict=True):
+            assert got.vars == {"a": "1"} and got.default_shown, (width, got)
+    run(main())
+    print("reading in Linux: the typed line's echo wrapped at any place  OK")
 
 
 # ------------------------------------------------------------------ prompts
@@ -463,6 +501,7 @@ def main():
     test_help_blank_lines()
     test_shell_escapes()
     test_linux_read()
+    test_wrapped_echo()
     test_logins()
     test_method_c_cut_off()
     test_script_syntax()

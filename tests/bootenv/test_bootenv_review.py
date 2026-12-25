@@ -33,6 +33,7 @@ from tests.bootenv.test_bootenv_sim import WHO, Rig
 from ser2netweb.bootenv import resetq, service
 from ser2netweb.bootenv.service import SCOPE_ROLE, Source, Target
 from ser2netweb.sequences.jobs import Bulk, Who
+from ser2netweb.sequences.model import SequenceError
 
 OP = Who("op", "operator", "op", "127.0.0.1")
 SCOPED = Who("prov", SCOPE_ROLE, "prov", "127.0.0.1", rest=True)
@@ -188,6 +189,14 @@ def test_bulk_by_serial():
                            values={"ip": "10.9.9.9"}))
         assert any("(ip) were not used" in w for w in out["warnings"]), out["warnings"]
         assert r.sims["a"].stored["ipaddr"] == f"10.0.0.{ord('a')}"
+        # an `expect` that is no object (a hand edit) is refused by name, never ignored
+        r.state.config.bootenv["mappings"]["c"]["expect"] = ["serial#"]
+        try:
+            r.start(env.start_apply, "c", OP, Source("default"))
+        except SequenceError as e:
+            assert e.path == "expect" and "must be a JSON object" in str(e), e
+        else:
+            raise AssertionError("an expect that is a list was not refused")
         # two boards on one switched outlet, and one elsewhere: none waits for the other
         for m, n in (("a", "1"), ("b", "1"), ("d", "2")):
             r.board(m, **webhook(f"http://pdu.test/cycle/{n}"))

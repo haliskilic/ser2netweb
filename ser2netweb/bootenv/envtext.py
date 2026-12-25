@@ -63,7 +63,8 @@ class EnvText:
     size: Optional[tuple[int, int]] = None              # (used, limit) bytes, U-Boot's
     multiline: set[str] = field(default_factory=set)    # values that spanned lines
     # names that can't be written back (a name safe_name refuses, a value with a control
-    # character or a byte the console's encoding can't decode): kept as read, never written, left out of a profile made from it
+    # character or a byte the console's encoding can't decode): kept as read, never written,
+    # left out of a profile made from it
     unsafe: set[str] = field(default_factory=set)
     notes: list[str] = field(default_factory=list)      # lines left out, names doubled
     default_shown: bool = False   # fw_printenv: "Bad CRC, using default environment"
