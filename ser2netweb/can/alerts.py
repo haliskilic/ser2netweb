@@ -4,7 +4,8 @@ the path the mappings' alarms take: events "can_alert" and "can_alert_cleared", 
 rule, so the Notifier's repeat interval and per-minute limit hold for them too).
 
 Rules (config: alerts.rules, all off while alerts.enabled is not true):
-  * bus_off        - the adapter is bus-off;
+  * bus_off        - the adapter is bus-off, or was since the step before (it restarts by
+                     itself after bus.restart_ms; with a delay_s only one that lasts);
   * error_passive  - it is error passive (or bus-off), or a counter is at 128 or more;
   * silent         - no frame from another node for `seconds` while the bus runs;
   * id_missing     - an identifier has not come for `periods` times its period
@@ -85,6 +86,7 @@ class _State:
         self.prev: Optional[float] = None    # change: the value before
         self.last_change: Optional[float] = None
         self.samples: deque[tuple[float, int]] = deque()   # error_rate: (clock, errors)
+        self.bus_offs: Optional[int] = None    # bus_off: those the hub had counted last
         self.can_id: Optional[int] = None
         self.waiting = False             # a report of it waits for the minute (counted once)
         if rule.kind == "id_missing":
@@ -299,13 +301,23 @@ class AlertEngine:
         link = snap.get("link") or {}
         state, tec, rec = link.get("state"), link.get("tec"), link.get("rec")
         if r.kind in ("bus_off", "error_passive"):
-            if not running or state in (None, "unknown", "stopped"):
+            short = 0      # bus-offs since the step before, over already
+            if running and r.kind == "bus_off":
+                n = int(((snap.get("totals") or {}).get("error_classes") or {}).get(
+                    "bus-off") or 0)
+                if st.bus_offs is not None and state != "bus-off" and not r.delay_s:
+                    short = n - st.bus_offs
+                st.bus_offs = n
+            if not running or state in (None, "unknown", "stopped") and short <= 0:
                 return None
             counts = f"TEC {tec}, REC {rec}" if tec is not None else "no error counters"
             st.value = state
             st.text = f"{state} ({counts})"
             if r.kind == "bus_off":
-                return state == "bus-off"
+                if short > 0:
+                    st.value = "bus-off"
+                    st.text = f"bus-off, restarted by itself ({state} now, {counts})"
+                return state == "bus-off" or short > 0
             high = any(isinstance(c, int) and c >= 128 for c in (tec, rec))
             return state in ("error-passive", "bus-off") or high
         if r.kind == "silent":

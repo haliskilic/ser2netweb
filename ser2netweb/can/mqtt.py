@@ -246,6 +246,14 @@ def metric_value(datatype: int, value: Any) -> Any:
     return float(value)
 
 
+def _node_spec(bridge: CanMqttBridge) -> Any:
+    """What SparkplugNode reads of a mapping, of the bridge's bus."""
+    mq = bridge.cfg
+    return SimpleNamespace(mqtt=mq, name=bridge.hub.bus.label(),
+                           modbus_poll=SimpleNamespace(points=[]),
+                           network=SimpleNamespace(read_only=not mq.commands))
+
+
 def _node_class() -> Any:
     """CanSparkplugNode, made when first needed (engine.sparkplug_node imports the
     mapping config)."""
@@ -258,13 +266,9 @@ def _node_class() -> Any:
         """SparkplugNode with the messages of the bus's databases as devices and their
         signals as metrics (metric keys "<device>/<signal>")."""
 
-        def __init__(self, bridge: CanMqttBridge) -> None:
-            mq = bridge.cfg
-            spec = SimpleNamespace(mqtt=mq, name=bridge.hub.bus.label(),
-                                   modbus_poll=SimpleNamespace(points=[]),
-                                   network=SimpleNamespace(read_only=not mq.commands))
-            super().__init__(spec, bridge.say, lambda *a, **k: None,
-                             state_dir=bridge.state_dir or None)
+        def __init__(self, bridge: CanMqttBridge, first: Any = None) -> None:
+            super().__init__(_node_spec(bridge), bridge.say, lambda *a, **k: None,
+                             state_dir=bridge.state_dir or None, first=first)
             self.bridge = bridge
             self.points: dict[str, tuple[MessageDef, SignalDef, int]] = {}
             self.devices: dict[str, list[str]] = {}
@@ -459,7 +463,7 @@ class CanMqttBridge:
         self._queued = 0
         self._batch: list[dict[str, Any]] = []
         self._batch_t = 0.0
-        self._pending: dict[str, SignalUpdate] = {}    # message -> its latest update
+        self._pending: dict[str, _Update] = {}         # message -> the latest of each signal
         self._published: dict[str, float] = {}         # message -> when it was published
         self._sent_values: dict[tuple[str, str], Any] = {}
         self._resend = False
@@ -493,7 +497,10 @@ class CanMqttBridge:
         if self.base and cfg.commands is True:
             extra[f"{self.base}/send"] = self._on_command
         if self.sparkplug:
-            self.node = _node_class()(self)
+            from ..engine.sparkplug_node import first_bdseq
+            # (it reads and writes a file: not on the event loop)
+            first = await asyncio.to_thread(first_bdseq, _node_spec(self), self.state_dir or None)
+            self.node = _node_class()(self, first)
             if self.signals is not None:
                 self.node.take_index(self.signals.index)
             self.pub = self.node.publisher_with(extra, self._on_connect)
@@ -576,12 +583,20 @@ class CanMqttBridge:
             self._wake.set()
 
     def _on_updates(self, updates: list[SignalUpdate]) -> None:
-        """The decoder's thread: the latest decoded frame of each message."""
+        """The decoder's thread: the latest decoded value of each signal (a frame of a
+        multiplexed message carries only the signals of one multiplexer value)."""
         if not (self.cfg.signals or self.sparkplug):
             return
         with self._lock:
             for u in updates:
-                self._pending[u.message.name] = u
+                name, values = u.message.name, {}
+                if len(u.values) < len(u.message.signals):
+                    before = self._pending.get(name)
+                    if before is not None and before.message is u.message:
+                        values = before.values
+                for sig, raw, value in u.values:
+                    values[sig.name] = (sig, raw, value, u.ts)
+                self._pending[name] = _Update(u.message, values)
 
     def _on_index(self, index: SignalIndex) -> None:
         """The databases were read again (the loader's thread)."""
@@ -754,10 +769,9 @@ class CanMqttBridge:
         if resend and self.signals is not None and plain:
             # the latest values of everything seen, not only what changes from now on
             for m in self.signals.index.messages():
-                if m.name not in due:
-                    last = self._last_update(m)
-                    if last is not None:
-                        due[m.name] = last
+                last = self._last_update(m)
+                if last is not None:
+                    due[m.name] = last
         if not due:
             return
         if self.sparkplug:
@@ -765,26 +779,20 @@ class CanMqttBridge:
             return
         fmt, retain = self.cfg.value_format, self.cfg.retain is True
         for name, u in due.items():
-            for sig, raw, value in u.values:
+            for sig, raw, value, ts in u.values.values():
                 key = (name, sig.name)
                 if self._sent_values.get(key, _UNSET) == value and not (
                         isinstance(value, float) and math.isnan(value)):
                     continue
                 self._sent_values[key] = value
                 self._out(f"{self.base}/signals/{topic_part(name)}/{topic_part(sig.name)}",
-                          value_payload(fmt, sig, raw, value, u.ts), retain=retain)
+                          value_payload(fmt, sig, raw, value, ts), retain=retain)
                 self.counts["signals"] += 1
 
     def _last_update(self, m: MessageDef) -> Optional[_Update]:
-        """The values of the last frame of `m` with the time it came, None before one."""
-        sig = self.signals
-        data = sig.last_data(m.name) if sig is not None else None
-        if sig is None or data is None:
-            return None
-        values = unpack(m, data)
-        # (every signal the last frame carried has the frame's time)
-        shown = sig.value(m.name, values[0][0].name) if values else None
-        return _Update(m, int(shown["ts"]) if shown is not None else time.time_ns(), values)
+        """The latest value of each signal of `m` with the time it came, None before one."""
+        rows = self.signals.latest(m.name) if self.signals is not None else []
+        return _Update(m, {row[0].name: row for row in rows}) if rows else None
 
     def _sparkplug_values(self, due: dict[str, Any], force: tuple[str, ...] = ()) -> None:
         node, loop = self.node, self._loop
@@ -796,10 +804,10 @@ class CanMqttBridge:
             dev = node.message_device.get(name)
             if dev is None:
                 continue
-            for sig, _raw, value in u.values:
+            for sig, _raw, value, ts in u.values.values():
                 key = f"{dev}/{sig.name}"
                 values[key] = value
-                stamps[key] = u.ts // 1_000_000
+                stamps[key] = ts // 1_000_000
         if values:
             self.counts["signals"] += len(values)
             with contextlib.suppress(RuntimeError):   # (the loop is closing)
@@ -1039,8 +1047,9 @@ class CanMqttBridge:
             self._read_back(msg, keys)
             return
         # what was sent goes back as it is (its echo is decoded later, maybe unchanged)
-        self._sparkplug_values({msg.name: _Update(msg, time.time_ns(), unpack(msg, req.data))},
-                               keys)
+        now = time.time_ns()
+        self._sparkplug_values({msg.name: _Update(msg, {
+            sig.name: (sig, raw, value, now) for sig, raw, value in unpack(msg, req.data)})}, keys)
 
     def _read_back(self, msg: MessageDef, keys: tuple[str, ...]) -> None:
         u = self._last_update(msg)
@@ -1049,12 +1058,12 @@ class CanMqttBridge:
 
 
 class _Update:
-    """What _publish_signals needs of a SignalUpdate."""
-    __slots__ = ("message", "ts", "values")
+    """What _publish_signals publishes of a message: signal name -> (signal, raw value,
+    physical value, time in ns)."""
+    __slots__ = ("message", "values")
 
-    def __init__(self, message: MessageDef, ts: int, values: list[Any]) -> None:
+    def __init__(self, message: MessageDef, values: dict[str, Any]) -> None:
         self.message = message
-        self.ts = ts
         self.values = values
 
 

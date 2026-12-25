@@ -88,7 +88,9 @@
       var mods = Object.keys(r.modules).map(function (name) {
         var m = r.modules[name];
         return name + ": " + (m.loaded ? t("h_loaded", "loaded") : m.builtin ? t("h_builtin", "built in")
-                              : m.available ? t("h_available", "available") : t("h_missing", "missing"));
+                              : m.available ? t("h_available", "available")
+                              : m.available === null ? t("h_unseen", "not loaded (this service can’t see which modules are installed)")
+                              : t("h_missing", "missing"));
       });
       row(body, t("h_modules", "Kernel modules"), list(mods));
     }

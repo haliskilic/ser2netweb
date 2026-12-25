@@ -271,6 +271,20 @@ def test_presume_ack():
     print("presume-ack: a lone node's frame counts as sent (no ACK error, sent once)  OK")
 
 
+def test_lone_node_reports_until_passive():
+    """Nobody acknowledges: 16 error frames, then the retries go on without one each."""
+    name = "sim-lone"
+    tx = _backend(name, berr_reporting=True)
+    tx.send(0x123, 0, 1, b"x")
+    got = _collect(tx, lambda g: False, 1.0)
+    acks = [r for r in got if r.can_id & CAN_ERR_FLAG and r.can_id & CAN_ERR_ACK]
+    assert len(acks) == 16 and SimBus.get(name).attempts > 50, (len(acks),
+                                                                SimBus.get(name).attempts)
+    tx.close()
+    SimBus.discard(name)
+    print("a lone node: an error frame per try until it is error passive, none after  OK")
+
+
 def test_fd_non_iso():
     name = "sim-noniso"
     tx = _backend(name, fd=True, data_bitrate=1000000, fd_non_iso=True, berr_reporting=True,
@@ -541,6 +555,7 @@ def main():
     test_one_shot()
     test_loopback()
     test_presume_ack()
+    test_lone_node_reports_until_passive()
     test_fd_non_iso()
     test_cc_len8_dlc_and_others()
     test_device_queue_and_flush()

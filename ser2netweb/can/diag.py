@@ -540,7 +540,7 @@ def _bus_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     if f.restart_ms == 0 and f.lstate == "bus-off":
         evidence.append(_("restart_ms is 0: the adapter stays bus-off until it is "
                           "restarted by hand."))
-        tips.insert(0, _("Restart the bus by hand (Bus restart) once the cause is fixed."))
+        tips.insert(0, _("Restart the bus by hand (Restart after bus-off) once the cause is fixed."))
     elif loop:
         tips.append(_("While debugging, set restart_ms to 0: the adapter then stays "
                       "bus-off after the first time, and the frames before it show why."))
@@ -1380,14 +1380,17 @@ def health_report(*, sysfs: str = "/sys", modules_dir: str = "/lib/modules",
     ok, why = (af_can or _af_can)()
     report["af_can"] = {"ok": ok, "error": why}
     dep, builtin = _module_files(modules_dir, rel)
+    # (a service with ProtectKernelModules can't read the lists: then a module that is not
+    # loaded may well be installed, its `available` is None)
+    seen = bool(dep or builtin)
     modules = {}
     for name in KERNEL_MODULES:
         file_name = name.replace("_", "[_-]")
         present = bool(re.search(rf"/{file_name}\.ko", dep)) or bool(
             re.search(rf"/{file_name}\.ko", builtin))
-        modules[name] = {"loaded": os.path.isdir(os.path.join(sysfs, "module", name)),
-                         "available": present or os.path.isdir(os.path.join(sysfs, "module",
-                                                                            name)),
+        loaded = os.path.isdir(os.path.join(sysfs, "module", name))
+        modules[name] = {"loaded": loaded,
+                         "available": True if present or loaded else False if seen else None,
                          "builtin": bool(re.search(rf"/{file_name}\.ko", builtin))}
     report["modules"] = modules
     linuxcan = [m for m in LINUXCAN_MODULES if os.path.isdir(os.path.join(sysfs, "module", m))]
@@ -1499,7 +1502,9 @@ def health_lines(report: dict[str, Any]) -> list[str]:
         kv = mods.get("kvaser_usb") or {}
         lines.append("CAN: Linux {0}, kvaser_usb {1}, helper {2}".format(
             kernel.get("release", "?"),
-            "loaded" if kv.get("loaded") else ("available" if kv.get("available") else "missing"),
+            "loaded" if kv.get("loaded") else "available" if kv.get("available") else
+            "missing" if kv.get("available") is not None else
+            "not loaded (which modules are installed can't be seen from here)",
             "yes" if (report.get("helper") or {}).get("available") else "no"))
     else:   # (elsewhere the adapters are python-can's: a line even when all is well)
         lines.append("CAN: {0}, python-can {1}".format(

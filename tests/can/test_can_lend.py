@@ -547,6 +547,37 @@ def test_lease_and_attach():
           "starts  OK")
 
 
+def test_clock_set():
+    """The system clock is set while an adapter is lent: the lease lasts as long as before."""
+    with Lab(bus()) as lab:
+        steady = [5000.0]
+        lab.lend.steady = lambda: steady[0]
+        lab.lend._ahead = lab.clock.t - steady[0]
+
+        def passes(seconds):
+            lab.clock.t += seconds
+            steady[0] += seconds
+        assert lab.take({"minutes": 60})[0] == 201
+        for step in (7200, -30 * 86400):
+            lab.clock.t += step
+            until = lab.lend.lease("lab").until
+            lab.run(lab.lend.tick())
+            lease = lab.lend.lease("lab")
+            assert lease is not None and lease.until == until + step, step
+        passes(3590)
+        lab.run(lab.lend.tick())
+        assert lab.lend.lease("lab") is not None
+        passes(20)
+        lab.run(lab.lend.tick())
+        assert lab.lend.lease("lab") is None, "over after its 60 minutes"
+        schemas = lab.app.call("GET", "/api/v1/openapi.json", headers={
+            "Authorization": f"Bearer {OP_TOKEN}"})[2]
+        schemas = json.loads(schemas)["components"]["schemas"]
+        assert "bind_ip" in schemas["CanLend"]["properties"], "the bus's lend settings"
+        assert "lease" in schemas["CanLendState"]["properties"], "the lending now"
+    print("a lease lasts its minutes also when the system clock is set  OK")
+
+
 def test_ends():
     with Lab(bus(), bus("lab2", reattach_seconds=0)) as lab:
         st = lab.state
@@ -1023,6 +1054,7 @@ if __name__ == "__main__":
     test_config()
     if linux:
         test_lease_and_attach()
+        test_clock_set()
         test_ends()
         test_ends_with_its_holder()
         test_end_waits_for_an_extension()

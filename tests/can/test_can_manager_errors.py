@@ -349,6 +349,18 @@ def test_logs_that_fail():
         assert "[lab] still logged" in env.lines
     finally:
         env.close()
+    # the file itself can't be opened (another account's): the bus receives all the same
+    env = Env({"can_buses": [bus("a", "lab")]})
+    try:
+        os.makedirs(env.state.can.log_path("a"))    # (a folder: refused to every account)
+        env.apply()
+        _until(env, lambda: env.state.can.hub("a").state == "running", what="running")
+        env.state.can.hub("a").log.info("one more")
+        assert sum("could not open the log of CAN bus 'a'" in ln for ln in env.lines) == 1, \
+            env.lines
+        assert "[lab] one more" in env.lines
+    finally:
+        env.close()
     # a line all.log can't take: logging's error handler, not an exception
     errors = []
 

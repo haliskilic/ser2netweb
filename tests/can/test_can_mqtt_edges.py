@@ -15,8 +15,9 @@
     still sends what it has, frames wait here (OUT_MAX bytes handed over at a time, the
     oldest dropped and counted), those that come while the broker is away are counted as
     dropped (QoS 0), at QoS 1 what paho keeps unacknowledged is limited, with room for the
-    rest, and what it refuses is dropped, not published; a value published again after a reconnect or a refused DCMD keeps the time
-    of its frame;
+    rest, and what it refuses is dropped, not published; a value published again after a
+    reconnect or a refused DCMD keeps the time of its frame; every page of a multiplexed
+    message is published, also at a reconnect; the listeners go with the bridge;
   * Sparkplug B through the test broker (paho-mqtt): with a primary host, the node
     subscribes to its STATE topics and births only once it is online (values seen before
     are in the DBIRTH); DCMDs for an unknown device, that can't be decoded, with an unknown
@@ -502,8 +503,8 @@ async def values_keep_their_time():
         reported = []
         bridge._sparkplug_values = lambda due, keys=(): reported.append(due)
         bridge._read_back(db.message("Fast"), ("Fast/Speed",))
-        assert reported[0]["Fast"].ts // 1_000_000 == first["ts"], (
-            "reported back with another time", reported[0]["Fast"].ts, first["ts"])
+        ts = reported[0]["Fast"].values["Speed"][3]
+        assert ts // 1_000_000 == first["ts"], ("reported back with another time", ts, first["ts"])
         del bridge._sparkplug_values
         await bridge.stop()
     finally:
@@ -953,10 +954,56 @@ def test_commands_wait_for_the_reading():
           "restart); handed on one per loop step; too large: refused at once  OK")
 
 
+MUX_DBC = '''VERSION ""
+BU_: BMS
+BO_ 256 Cells: 2 BMS
+ SG_ Page M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+''' + "".join(f' SG_ Cell{i} m{i - 1} : 8|8@1+ (1,0) [0|255] "" Vector__XXX\n'
+              for i in range(1, 5))
+
+
+def test_multiplexed_pages():
+    async def run():
+        name = "mqtte-mux"
+        hub = make_hub(name, mqtt={"enabled": True, "host": "h", "port": 1883, "base_topic": "t",
+                                   "signals": True, "signals_ms": 100_000})
+        sig = sg.BusSignals(hub)
+        sig.start()
+        sig.attach_models([("bus.dbc", load_db(MUX_DBC))])
+        assert sig.wait_loaded(10)
+        bridge = cm.CanMqttBridge(hub, signals=sig, publisher_factory=FakePub)
+        for _ in range(2):    # (a bridge before it leaves no listener behind)
+            assert await bridge.start()
+            assert (len(sig._listeners), len(sig._index_listeners)) == (1, 1)
+            await bridge.stop()
+            assert not sig._listeners and not sig._index_listeners
+        bridge = cm.CanMqttBridge(hub, signals=sig, publisher_factory=FakePub)
+        assert await bridge.start()
+        pub = bridge.pub
+
+        def page(i, value):
+            return Frame(i, 10**18 + i, 0, 0x100, 0, 2, bytes([i, value]), 0)
+
+        def cells():
+            return [len(pub.payloads(f"t/signals/Cells/Cell{i}")) for i in range(1, 5)]
+        sig.feed([page(i, 10 + i) for i in range(4)])
+        assert await until(lambda: cells() == [1] * 4), cells()
+        bridge._on_connect()      # (connected again: every page's latest value)
+        assert await until(lambda: cells() == [2] * 4), cells()
+        await bridge.stop()
+        sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+    asyncio.run(run())
+    print("a multiplexed message: the values of every page are published; no listener stays "
+          "behind  OK")
+
+
 def main():
     assert DBC
     test_pure_parts()
     test_plain_bridge()
+    test_multiplexed_pages()
     test_sparkplug_with_broker()
     test_sparkplug_devices_at_start()
     test_commands_wait_for_the_reading()

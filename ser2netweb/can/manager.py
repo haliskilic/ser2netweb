@@ -96,6 +96,25 @@ class _LevelText(logging.Filter):
         return True
 
 
+class _BusLogFile(logging.FileHandler):
+    """A bus's log file, opened with its first line. One that can't be opened (it belongs to
+    another account) costs its lines, told once, never the thread that logs."""
+
+    def __init__(self, path: str, failed: Callable[[OSError], None]) -> None:
+        super().__init__(path, encoding="utf-8", delay=True)
+        self._failed, self._told = failed, False
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            super().emit(record)
+        except OSError as e:   # (of the opening; writing has handleError)
+            if not self._told:
+                self._told = True
+                self._failed(e)
+        else:
+            self._told = False
+
+
 class _ToAllLog(logging.Handler):
     """all.log's copy of a bus's log lines, with the bus's name in front (as a mapping's)."""
 
@@ -271,7 +290,8 @@ class CanManager:
         try:
             path = self.log_path(bus.id)
             os.makedirs(self.logs_dir, exist_ok=True)
-            fh = logging.FileHandler(path, encoding="utf-8", delay=True)
+            fh = _BusLogFile(path, lambda e: self.log(
+                f"could not open the log of CAN bus {bus.id!r}: {e}"))
             fh.setFormatter(LineFormatter())
             lg.addHandler(fh)
         except (OSError, ValueError) as e:

@@ -1954,7 +1954,7 @@
   "Let ser2netweb set the interface up: that needs the ser2netweb helper (or ser2netweb running with CAP_NET_ADMIN).": "Arayüzü ser2netweb kursun: bunun için ser2netweb yardımcısı (helper) gerekir (ya da ser2netweb'in CAP_NET_ADMIN ile çalışması).",
   "No valid frame came from another node meanwhile.": "Bu arada başka bir düğümden geçerli bir çerçeve gelmedi.",
   "restart_ms is 0: the adapter stays bus-off until it is restarted by hand.": "restart_ms 0: adaptör elle yeniden başlatılana kadar bus-off durumunda kalır.",
-  "Restart the bus by hand (Bus restart) once the cause is fixed.": "Neden giderilince hattı elle yeniden başlat (Bus-off sonrası yeniden başlat).",
+  "Restart the bus by hand (Restart after bus-off) once the cause is fixed.": "Neden giderilince hattı elle yeniden başlat (Bus-off sonrası yeniden başlat).",
   "The adapter goes bus-off again and again": "Adaptör tekrar tekrar bus-off oluyor",
   "Its frames keep being destroyed: the transmit error counter passes 255 (bus-off), the adapter restarts after restart_ms and fails again.": "Çerçeveleri sürekli bozuluyor: gönderme hata sayacı 255'i geçiyor (bus-off), adaptör restart_ms sonra yeniden başlıyor ve yine başarısız oluyor.",
   "Connect and power the other node. It must take part in the bus: not in listen-only (silent) mode, not in its configuration or initialisation mode, its CAN peripheral started.": "Diğer düğümü bağla ve besle. Hatta katılmalı: sadece dinle (silent) modunda değil, yapılandırma ya da başlatma modunda değil, CAN çevre birimi çalıştırılmış olmalı.",
@@ -5179,5 +5179,6 @@
   "{0} came outside its time tolerance.": "{0} tanesi zaman toleransının dışında geldi.",
   "{0} came outside their time tolerance.": "{0} tanesi zaman toleransının dışında geldi.",
   "{0} line of the file could not be read and is not among them ({1}).": "Dosyanın {0} satırı okunamadı, bunların arasında yok ({1}).",
-  "{0} lines of the file could not be read and are not among them ({1}).": "Dosyanın {0} satırı okunamadı, bunların arasında yok ({1})."
+  "{0} lines of the file could not be read and are not among them ({1}).": "Dosyanın {0} satırı okunamadı, bunların arasında yok ({1}).",
+  "not loaded (this service can’t see which modules are installed)": "yüklü değil (bu servis hangi modüllerin kurulu olduğunu göremiyor)"
 }

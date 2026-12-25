@@ -322,6 +322,8 @@ async def commands_off(broker):
     bridge = cm.CanMqttBridge(hub, signals=sig, state_dir="")
     assert await bridge.start()
     db = load_db()
+    # (a value decoded before the births would be in them, and no DDATA would come)
+    assert await until(lambda: _metrics(broker, "DBIRTH", "Slow"))
     peer.send(0x102, dbc.encode(db, "Slow", {"Flag": 0, "Value": 4}))
     assert await until(lambda: _metrics(broker, "DDATA", "Slow"))
     n = len(_metrics(broker, "DDATA", "Slow"))

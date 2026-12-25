@@ -149,6 +149,15 @@ def test_pure_parts():
     assert dev["busid"] == "1-3" and why == ""
     dev, why = lend_mod.resolve(_bus_cfg(channel="can0", match={"usb_path": "9-9"}), devices)
     assert dev is None and "no USB device at USB path 9-9" in why and "bus id 1-2" in why, why
+    # with a channel's ":N", as the bus opens it; a Kvaser by its serial number alone
+    kvasers = [dict(_device("1-2", "can0", "014244-27449"), vid="0bfd"),
+               dict(_device("1-3", "can1", "27449"), vid="1234")]
+    for match, want in (({"usb_path": "1-3:1"}, "1-3"), ({"serial": "014244-27449:1"}, "1-2"),
+                        ({"serial": "27449"}, "1-3")):
+        dev, why = lend_mod.resolve(_bus_cfg(match=match), kvasers)
+        assert dev is not None and dev["busid"] == want, (match, why)
+    dev, why = lend_mod.resolve(_bus_cfg(match={"serial": "27449:0"}), kvasers[:1])
+    assert dev is not None and dev["busid"] == "1-2", why
     dev, why = lend_mod.resolve(_bus_cfg(channel="can0"), devices)
     assert dev is None and why == ("More than one USB device behind can0: set "
                                    "adapter.match.serial."), why

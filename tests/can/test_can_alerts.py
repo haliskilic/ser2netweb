@@ -184,6 +184,26 @@ def test_bus_state_rules():
           "delay and clear times  OK")
 
 
+def test_short_bus_offs():
+    """A bus-off the adapter left by itself between two looks is reported all the same."""
+    hub, clock, eng, sent = _engine([
+        {"id": "busoff000001", "kind": "bus_off", "repeat_s": 0},
+        {"id": "longoff00001", "kind": "bus_off", "delay_s": 1, "repeat_s": 0}])
+
+    def seen(n):
+        hub.snap = dict(hub.snap, totals={"rx": 1, "errors": n, "error_classes": {"bus-off": n}})
+        sent.clear()
+        _run(eng, clock, 1.0)
+        return [(e[0], e[1].rsplit(":", 1)[1]) for e in sent]
+    assert seen(3) == [], "those before the engine started"
+    for n in (4, 6):
+        assert seen(n) == [(EVENT_RAISED, "busoff000001"), (EVENT_CLEARED, "busoff000001")], sent
+        assert "restarted by itself (error-active now" in sent[0][3], sent[0]
+    assert seen(0) == [], "the bus started afresh"
+    assert seen(1) == [(EVENT_RAISED, "busoff000001"), (EVENT_CLEARED, "busoff000001")], sent
+    print("bus-off: one that is over before the next look is reported (not with delay_s)  OK")
+
+
 def _feed(sig, msg, values, ts=None):
     db = load_db()
     data = dbc.encode(db, msg, values, strict=False)
@@ -642,6 +662,7 @@ def test_on_the_simulated_bus():
 def main():
     logging.basicConfig(level=logging.ERROR)
     test_bus_state_rules()
+    test_short_bus_offs()
     test_signal_rules()
     test_rate_limits()
     test_held_counts_reports()
