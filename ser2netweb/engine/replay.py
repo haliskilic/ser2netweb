@@ -1526,8 +1526,10 @@ def _gone_line(folder: str) -> tuple[str, bool]:
     gateway (its sessions were Modbus/TCP masters). Blocking."""
     with _reader(folder) as reader:
         label = str((reader.manifest() or {}).get("label") or "")
-        kinds = {s.get("kind") for s in reader.session_table().values()}
-    return label, "modbus-tcp" in kinds
+        infos = reader.segments()   # (one session at a time: a line may have very many)
+        modbus = any((reader.session(sid, infos) or {}).get("kind") == "modbus-tcp"
+                     for sid in reader._sids(infos, None))
+    return label, modbus
 
 
 # ---------------------------------------------------------------------------- the manager
