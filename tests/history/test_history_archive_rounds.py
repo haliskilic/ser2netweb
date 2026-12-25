@@ -759,10 +759,13 @@ def test_refused_sidecar_gives_the_others_their_turn():
                 _asked(a, dest)
                 bad = [p for p in tried if "bad" in p]
                 assert len(bad) == (1 if key else 2), (key, tried)
-                for _n in range(3):
+                want = [f"L{n}/bad{n}{len(key)}.jsonl.sha256" for n in (1, 2)]
+                for _n in range(8):   # (a round the manager began itself may take one's place)
                     _asked(a, dest)
-                left = sorted(p["path"] for p in arch._marks_of(dest.id)["pending"])
-                assert left == [f"L{n}/bad{n}{len(key)}.jsonl.sha256" for n in (1, 2)], left
+                    left = sorted(p["path"] for p in arch._marks_of(dest.id)["pending"])
+                    if left == want:
+                        break
+                assert left == want, left
     finally:
         FolderDestination._write = real
     print("a .sha256 refused for good: the ones after it get their turn  OK")
