@@ -32,7 +32,9 @@
     quoting (\\ " $ ` escaped, ! refused) and no value starting with -, {{name}} as a
     literal, the reset webhook's parameters (URL-encoded, JSON strings, never in the host);
   * section: config.json's bootenv section normalized, pruned, a default environment
-    checked.
+    checked;
+  * the 3.13 review's: values over very many lines, lost and undecodable characters, the
+    board's own baudrate, webhook URLs no request can be sent to.
 
 Run: python3 tests/test_bootenv_unit.py
 """
@@ -40,10 +42,11 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests import _server  # noqa: F401  (puts the repo root on sys.path)
 
-from ser2netweb.bootenv import envtext, escape, plan, profile, section
+from ser2netweb.bootenv import board, envtext, escape, plan, profile, resetq, section
 from ser2netweb.bootenv.escape import Unescapable
 from ser2netweb.bootenv.plan import Probe, make_plan
 from ser2netweb.config import AppConfig
@@ -587,7 +590,6 @@ def test_preview_defaults():
     else:
         raise AssertionError("reset_board ran without a reset in the profile")
     # (3.8.0: the reset is the mapping's board's — none by default there too)
-    from ser2netweb.bootenv import board
     for kind in board.TYPES:
         assert board.default_board(kind)["options"]["reset"]["method"] == "none"
     assert board.parse_board({"type": "uboot"})["options"]["reset"]["method"] == "none"
@@ -604,6 +606,89 @@ def test_preview_defaults():
           "same-board marks, quiet saveenv answers unknown  OK")
 
 
+def test_review_313():
+    # ---- envtext: a value over very many lines (its text joined once), bounded notes
+    t0 = time.process_time()
+    env = envtext.parse("a=1\n" + "x\n" * 400000 + "\nb=2\n")
+    took = time.process_time() - t0
+    assert took < 10 and len(env.vars["a"]) == 1 + 2 * 400000, (took, len(env.vars["a"]))
+    assert env.vars["b"] == "2" and env.multiline == {"a"} and not env.notes, env.notes
+    env = envtext.parse("junk\n" * 1000)
+    assert len(env.notes) == envtext.NOTES_MAX + 1 and "950 more" in env.notes[-1], env.notes
+    env = envtext.parse("a=1\ncont\na=2\nmore\n# c\nb=3\n")
+    assert env.vars == {"a": "2\nmore", "b": "3"}, env.vars
+    # ---- ... bytes the console's encoding can't decode are never written back
+    env = envtext.parse("owner=caf\ufffd\nx=1\n")
+    assert env.unsafe == {"owner"} and "can't decode" in env.notes[0], env
+    # ---- ... the list's length against U-Boot's "Environment size" line (its escapes and a
+    # NUL counted; an old one without the NUL)
+    text = "a=1\r\nb=x\\\\y\r\n\r\nEnvironment size: 12/100 bytes\r\n"
+    assert envtext.size_fits(text, 12) and not envtext.size_fits(text, 11)
+    assert envtext.size_fits(text, 11, exact=False) and not envtext.size_fits(text, 13)
+    assert not envtext.size_fits(text.replace("x", ""), 12)
+    # ---- ... a deletion of what is not there is no difference
+    assert envtext.diff({"a": "1"}, {"a": "1", "gone": ""}) == []
+    assert [d["name"] for d in envtext.diff({"a": "1", "gone": "2"}, {"a": "1", "gone": ""})] \
+        == ["gone"]
+    assert envtext.fw_script({"a": "1 2"}, ["b"], equals=True) == "a=1 2\nb=\n"
+    # ---- escape: a shell's brackets too
+    assert escape.custom_value("eth[12]^", "backslash") == "eth\\[12\\]\\^"
+    # ---- plan: the board's own baudrate is no change of it; what can't be written as meant
+    board_ = {**BOARD, "baudrate": "115200"}
+    for mode in ("merge", "exact", "factory"):
+        pl = make_plan({"baudrate": "115200"}, mode, board_, probe(), opts())
+        assert not pl.problems, (mode, pl.problems)
+        pl = make_plan({"baudrate": "9600"}, mode, board_, probe(), opts())
+        assert [c for c, _t in pl.problems] == ["baudrate"], (mode, pl.problems)
+    pl = make_plan({"x": "\u0130"}, "merge", BOARD, probe(), opts(), encoding="cp1252")
+    assert "x: the value has characters" in pl.problems[0][1] and "cp1252" in \
+        pl.problems[0][1], pl.problems
+    pl = make_plan({"x": "a\ufffd"}, "merge", BOARD, probe(), opts())
+    assert "could not be decoded" in pl.problems[0][1], pl.problems
+    pl = make_plan({"x": "a\ufffd"}, "merge", {**BOARD, "x": "a\ufffd"}, probe(), opts())
+    assert not pl.problems, pl.problems   # (left as it is)
+    # ---- profile: credentials that are no object (a hand edit) are none
+    bad = {"type": "uboot", "vars": {"a": "1"}, "credentials": "x"}
+    assert profile.view(bad, "p")["credentials"] == {} and profile.credentials_of(bad) == {}
+    item, _w = profile.parse_profile({"vars": {"a": "2"}}, bad)
+    assert item["vars"] == {"a": "2"} and not any(item["credentials"].values())
+    # ---- webhook URLs: one that can't be split names its field, never itself; one no
+    # request can be sent to is refused when it is new and loads when it is stored
+    for url, why in (("http://[::1/off", "is not a URL a request can be sent to"),
+                     ("http://admin:S3CRET@pdu/off", "can't hold a user name and password"),
+                     ("http://pdu:S3CRET/off", "is not a URL a request can be sent to")):
+        e = raises(profile.parse_credentials, {"webhook_url": url}, None, exc=SequenceError)
+        assert e.path == "credentials.webhook_url" and why in str(e), e
+        assert "S3CRET" not in str(e), e
+        if "::1" not in url:
+            stored = profile.parse_credentials({"webhook_url": url}, {"webhook_url": url})
+            kept = profile.parse_credentials({}, stored)
+            assert kept["webhook_url"] == url
+        e = raises(profile.webhook_url, url, {}, exc=ValueError)
+        assert "S3CRET" not in str(e), e
+    raises(profile.parse_credentials, {"webhook_header": "X-Key: \u0130"}, None,
+           exc=SequenceError)
+    assert profile.webhook_url("http://pdu/Power On?a={n}&b=\u00e9#x ", {"n": "1 2"}) \
+        == "http://pdu/Power%20On?a=1%202&b=%C3%A9#x"
+    # ... a stored board with such a URL is kept: used where it can be, its problem said
+    # where not (config.json's load never fails on it)
+    def board_with(url):
+        raw = board.default_board("uboot")
+        raw["options"]["reset"]["method"] = "webhook"
+        raw["credentials"]["webhook_url"] = url
+        return raw
+    notes: list = []
+    s = section.normalize({"boards": {"m1": board_with("http://u:S3CRET@pdu/x"),
+                                      "m2": board_with("http://[::1/off")}}, notes)
+    assert set(s["boards"]) == {"m1", "m2"} and board.problem(s["boards"]["m1"]) == ""
+    assert len(notes) == 1 and "m2" in notes[0] and "S3CRET" not in notes[0], notes
+    shown = board.readable({**board_with("http://u:S3CRET@pdu/x"), "unknown": 1})
+    assert shown["options"]["reset"]["method"] == "webhook", shown["options"]["reset"]
+    assert resetq.target_of("http://[::1/off") == "unknown"
+    print("review: long values, lost and undecodable characters, brackets, the board's own "
+          "baudrate, webhook URLs that can't be sent  OK")
+
+
 def main():
     test_envtext()
     test_names_values()
@@ -614,6 +699,7 @@ def main():
     test_section()
     test_rereview()
     test_preview_defaults()
+    test_review_313()
 
 
 if __name__ == "__main__":

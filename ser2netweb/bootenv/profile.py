@@ -353,9 +353,38 @@ def parse_vars(raw: Any, path: str = "vars") -> dict[str, str]:
     return out
 
 
+def url_fault(url: str) -> str:
+    """Why no request can be sent to a webhook's URL ("" when one can), never with a part of
+    it (it is a secret): "syntax", "host" (none, or a parameter in it) or "userinfo"
+    (user:password@: it belongs in the header line)."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        if "@" in parts.netloc:
+            return "userinfo"
+        if "{" in parts.netloc or "}" in parts.netloc or not parts.hostname:
+            return "host"
+        _port = parts.port   # (ValueError: no number, out of range)
+    except ValueError:
+        return "syntax"
+    return "syntax" if re.search(r"[\x00-\x20\x7f]", parts.netloc) else ""
+
+
+def header_ok(line: str) -> bool:
+    """Can the webhook's header line be sent as it is (a name, a colon, a Latin-1 value)?"""
+    name, sep, value = line.partition(":")
+    try:
+        value.encode("latin-1")
+        name.encode("ascii")
+    except UnicodeError:
+        return False
+    return bool(sep and name.strip())
+
+
 def parse_credentials(raw: Any, old: Optional[dict[str, str]],
                       path: str = "credentials") -> dict[str, str]:
-    """The secrets: REDACTED (or left out) keeps the stored one, "" clears it."""
+    """The secrets: REDACTED (or left out) keeps the stored one, "" clears it. Whether a
+    request can be sent to a URL is checked for a new one only: a stored one still loads
+    (its reset is refused before anything is sent: resetq.build)."""
     d = _obj(raw if raw is not None else {}, path)
     _keys(d, set(CREDENTIALS), path)
     old = old or {}
@@ -373,11 +402,25 @@ def parse_credentials(raw: Any, old: Optional[dict[str, str]],
         if out[key] and not re.match(r"https?://", out[key], re.I):
             raise SequenceError(f"{path}.{key}", _("must be an http:// or https:// URL"))
         if out[key]:
-            netloc = urllib.parse.urlsplit(out[key]).netloc
-            if "{" in netloc or "}" in netloc or not netloc:
+            new = out[key] != old.get(key)
+            fault = url_fault(out[key])
+            try:
+                netloc = urllib.parse.urlsplit(out[key]).netloc
+            except ValueError:   # (its text may show the URL: a secret)
+                fault, new, netloc = "syntax", True, "?"
+            if "{" in netloc or "}" in netloc or not netloc or (new and fault == "host"):
                 raise SequenceError(f"{path}.{key}", _(
                     "needs a fixed host: parameters can only be in its path or query"))
-    if out["webhook_header"] and ":" not in out["webhook_header"]:
+            if new and fault == "userinfo":
+                raise SequenceError(f"{path}.{key}", _(
+                    "can't hold a user name and password (user:password@): put them in the "
+                    "header line, as “Authorization: Basic …”"))
+            if new and fault:
+                raise SequenceError(f"{path}.{key}", _(
+                    "is not a URL a request can be sent to (check its host and port)"))
+    if out["webhook_header"] and (":" not in out["webhook_header"] or (
+            out["webhook_header"] != old.get("webhook_header")
+            and not header_ok(out["webhook_header"]))):
         raise SequenceError(f"{path}.webhook_header", _("must be a header line such as "
                                                         "“Authorization: Bearer …”"))
     return out
@@ -422,8 +465,7 @@ def parse_profile(raw: Any, old: Optional[dict[str, Any]] = None,
                            "description": _text(d, "description", p, "", DESCRIPTION_MAX),
            "vars": vars_, "params": [x.to_dict() for x in params],
            "options": parse_options(d.get("options"), f"{p}options"),
-           "credentials": parse_credentials(d.get("credentials"),
-                                            (old or {}).get("credentials"),
+           "credentials": parse_credentials(d.get("credentials"), credentials_of(old or {}),
                                             f"{p}credentials")}
     if kind == "custom":
         out["custom"] = parse_custom(d.get("custom"), f"{p}custom")
@@ -459,7 +501,7 @@ def check_webhook(options: dict[str, Any], credentials: dict[str, str], p: str) 
 def _templates(profile: dict[str, Any]) -> list[str]:
     o = profile.get("options") or {}
     r = o.get("reset") or {}
-    c = profile.get("credentials") or {}
+    c = credentials_of(profile)
     return [r.get("command", ""), r.get("webhook_body", ""), r.get("off_body", ""),
             r.get("on_body", ""), *(c.get(k, "") for k in HOOK_URLS)]
 
@@ -498,12 +540,22 @@ def literal(text: str) -> str:
 
 def webhook_url(url: str, values: dict[str, str]) -> str:
     """The reset webhook's URL with its parameters URL-encoded (its scheme and host have
-    none: parse_credentials). Raises LookupError (a parameter without a value),
-    ValueError."""
-    parts = urllib.parse.urlsplit(url)
-    if "{" in parts.scheme + parts.netloc or "}" in parts.netloc:
-        raise ValueError("parameters can't be in the URL's scheme or host")
-    return _fill(url, values, lambda v: urllib.parse.quote(v, safe=""), strict=True)
+    none: parse_credentials) and, as a browser does, the blanks and other characters of its
+    path and query that no request line carries. Raises LookupError (a parameter without a
+    value), ValueError (no request can be sent to it: why, without the URL's text)."""
+    fault = url_fault(url)
+    if fault:
+        raise ValueError({
+            "host": "parameters can't be in the URL's scheme or host",
+            "userinfo": "its URL holds a user name and password (user:password@), which are "
+                        "not sent: an admin puts them in the header line (Authorization: "
+                        "Basic ...)"}.get(fault, "no request can be sent to its URL (its host "
+                                                 "or port is not valid)"))
+    url = _fill(url, values, lambda v: urllib.parse.quote(v, safe=""), strict=True).strip()
+    m = re.match(r"[^:/?#]*://[^/?#]*", url)
+    at = m.end() if m else 0
+    return url[:at] + re.sub(r"[^!-~]", lambda c: urllib.parse.quote(c.group(0), safe=""),
+                             url[at:])
 
 
 def webhook_body(body: str, values: dict[str, str]) -> str:
@@ -530,15 +582,17 @@ def params_of(profile: dict[str, Any]) -> list[Param]:
 
 
 def resolve_values(profile: dict[str, Any], given: Any, path: str = "values",
-                   partial: bool = False) -> dict[str, str]:
+                   partial: bool = False, params: Optional[list[Param]] = None
+                   ) -> dict[str, str]:
     """The values of a run: `given` checked (sequences.model.check_value), a missing one
     from its default. `partial`: a missing value without a default is left out (a diff
-    that shows {name} as it is). Raises SequenceError."""
+    that shows {name} as it is). `params`: the profile's, already read (many rows). Raises
+    SequenceError."""
     if given is None:
         given = {}
     if not isinstance(given, dict):
         raise SequenceError(path, _("must be an object of parameter values"))
-    params = params_of(profile)
+    params = params_of(profile) if params is None else params
     known = {x.name for x in params}
     unknown = sorted(set(given) - known)
     if unknown:
@@ -568,9 +622,11 @@ def view(profile: dict[str, Any], name: str) -> dict[str, Any]:
     out = copy.deepcopy(profile)
     out["name"] = name
     out["credentials"] = {k: (REDACTED if v else "")
-                          for k, v in (profile.get("credentials") or {}).items()}
+                          for k, v in credentials_of(profile).items()}
     return out
 
 
 def credentials_of(profile: dict[str, Any]) -> dict[str, str]:
-    return dict(profile.get("credentials") or {})
+    """The profile's secrets as stored (none when they are no object: a hand edit)."""
+    given = profile.get("credentials")
+    return dict(given) if isinstance(given, dict) else {}

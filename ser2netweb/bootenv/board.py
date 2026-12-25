@@ -182,14 +182,14 @@ def readable(raw: Any) -> dict[str, Any]:
     usable = {}
     for k in CREDENTIALS:
         try:
-            parse_credentials({**{c: "" for c in CREDENTIALS}, k: secrets[k]}, None)
+            parse_credentials({**{c: "" for c in CREDENTIALS}, k: secrets[k]}, secrets)
             usable[k] = secrets[k]
         except SequenceError:
             usable[k] = ""
 
     def fits(candidate: dict[str, Any]) -> bool:
         try:
-            parse_board({**candidate, "credentials": usable}, None)
+            parse_board({**candidate, "credentials": usable}, {"credentials": usable})
         except SequenceError:
             return False
         return True
@@ -221,7 +221,7 @@ def readable(raw: Any) -> dict[str, Any]:
         if isinstance(out["options"][key], dict) and isinstance(options.get(key), dict):
             taken(("options", key), options[key])
     taken(("custom",), raw.get("custom") if isinstance(raw.get("custom"), dict) else {})
-    board = parse_board({**out, "credentials": usable}, None)
+    board = parse_board({**out, "credentials": usable}, {"credentials": usable})
     board["credentials"] = secrets   # (as stored: a page sees only whether one is set)
     return board
 

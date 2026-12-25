@@ -4226,6 +4226,8 @@
   "regular expressions could not be run: their worker process ended or did not start": "düzenli ifadeler çalıştırılamadı: işçi süreçleri sona erdi ya da başlamadı",
   "its regular expressions are longer than {0} characters together": "düzenli ifadeleri toplamda {0} karakterden uzun",
   "Its console commands were not copied: {0}": "Konsol komutları kopyalanmadı: {0}",
+  "can't hold a user name and password (user:password@): put them in the header line, as “Authorization: Basic …”": "kullanıcı adı ve parola (kullanici:parola@) içeremez: bunları “Authorization: Basic …” biçiminde başlık satırına yazın",
+  "is not a URL a request can be sent to (check its host and port)": "istek gönderilebilecek bir URL değil (sunucu adını ve portunu kontrol edin)",
   "is not CSV that can be read: {0}": "okunabilen bir CSV değil: {0}",
   "regular expressions can't be checked now: {0}": "düzenli ifadeler şu an denetlenemiyor: {0}",
   "the regular expression {0} is too slow (it took more than {1} ms on a test text): make it simpler": "{0} düzenli ifadesi çok yavaş (bir deneme metninde {1} ms'den uzun sürdü): onu basitleştir",
