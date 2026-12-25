@@ -50,8 +50,10 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import dataclasses
+import errno
 import importlib
 import logging
+import math
 import queue
 import sys
 import threading
@@ -71,13 +73,17 @@ from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_
 if TYPE_CHECKING:
     from .config import CanBusConfig
 
+LOG = logging.getLogger("ser2net.can.pythoncan")
+
 MAX_BATCH = 256        # frames one recv() returns at most
 WAIT_SLICE = 0.1       # recv() waits in slices this long: apply() and close() never wait longer
 RESYNC_S = 10.0        # how often the Kvaser clock offset is measured again
 BLINK_MS = 300         # identify: the LEDs on, then off, this long each
 INIT_PROBE_S = 5.0     # how often a channel another program set up is asked whether it let go
 MAX_PENDING = 1024     # Kvaser: own frames waiting for their echo, at most
-MATCH_DEPTH = 32       # Kvaser: how deep an echo is looked for among them (a burst's)
+# Kvaser: how deep an echo is looked for among them: past a full burst and a window of frames
+# whose echoes never come (scheduler.BURST_MAX + WINDOW_MAX)
+MATCH_DEPTH = 64
 
 # interfaces that echo the frames this backend sends, in the order they went out
 ECHO_INTERFACES = frozenset({"kvaser", "virtual"})
@@ -86,6 +92,8 @@ LINUX_ERROR_LAYOUT = frozenset({"socketcan", "virtual"})
 # interfaces whose channel is a number (a text of digits is passed as int)
 INT_CHANNEL = frozenset({"kvaser", "ixxat", "gs_usb", "canalystii", "systec", "vector", "cantact",
                          "neousys"})
+# the argument that names one device of several to an interface: adapter.match.serial
+DEVICE_ARGS = {"vector": "serial", "neovi": "serial", "ixxat": "unique_hardware_id"}
 # interfaces python-can's detect_available_configs is asked about for the adapter list:
 # not kvaser (listed from CANlib), virtual, socketcan (the Linux backend's), socketcand
 # (it listens for beacons), serial / slcan (every serial port of the computer would show)
@@ -109,6 +117,12 @@ KVASER_CLASSIC_CLOCK = 8_000_000
 # gives canSetBusParams 62500 and 83333); with quanta of our own, the rate they really run
 KVASER_PRESET_RATE = {62_000: 62_500, 83_000: 83_333}
 
+# PCAN: the bit rates python-can has a preset for (any other one it opens at 500 kbit/s
+# without a word), and the clocks its timings are for
+PCAN_RATES = frozenset({1_000_000, 800_000, 500_000, 250_000, 125_000, 100_000, 95_000, 83_000,
+                        50_000, 47_000, 33_000, 20_000, 10_000, 5_000})
+PCAN_CLOCK, PCAN_FD_CLOCK = 8_000_000, 80_000_000
+SLCAN_DATA_RATES = (2_000_000, 5_000_000)     # python-can's slcan has a command for
 
 # interfaces with a listen-only (silent) switch of their own (see _listen_kwargs)
 LISTEN_ONLY_INTERFACES = frozenset({"kvaser", "pcan", "systec", "vector", "slcan", "nixnet",
@@ -272,11 +286,13 @@ def custom_timing(s: BusSettings) -> bool:
 
 
 def _brp(tq: int, f_clock: int) -> int:
-    brp = tq * f_clock / 1e9
-    if brp < 1 or abs(brp - round(brp)) > 1e-6:
+    """The clock periods of a time quantum: `tq` comes in whole ns, so one of 12.5 ns (80 MHz)
+    is told as 13 (Timing.settings(), Linux: 12)."""
+    brp = round(tq * f_clock / 1e9)
+    if brp < 1 or abs(brp * 1e9 / f_clock - tq) >= 1:
         raise NotSupported(f"A time quantum of {tq} ns is not a whole number of clock periods "
                            f"of {f_clock} Hz.")
-    return round(brp)
+    return brp
 
 
 def bit_timing(s: BusSettings, can: Any, f_clock: int) -> Any:
@@ -356,6 +372,26 @@ def kvaser_classic_quanta(bitrate: int, sample_point: float, sjw: int,
     return best[1]
 
 
+def quanta_bitrate(tq: int, quanta: int, f_clock: int = 0) -> int:
+    """The bit rate of a bit of `quanta` time quanta: with tq as given, or, where that is a
+    quantum rounded to whole ns, with the exact one of the adapter's clock (80 MHz when not
+    given). Raises NotSupported when it is no whole number."""
+    if (10**9) % (tq * quanta) == 0:
+        return 10**9 // (tq * quanta)
+    clock = f_clock or KVASER_FD_CLOCK
+    if (tq * clock) % 10**9:
+        with contextlib.suppress(NotSupported):
+            rate, rest = divmod(clock, _brp(tq, clock) * quanta)
+            if not rest:
+                return rate
+    raise NotSupported(f"A bit of {quanta} quanta of {tq} ns is not a whole bit rate.")
+
+
+def kvaser_segments_bitrate(s: BusSettings, f_clock: int = 0) -> int:
+    """The bit rate the segments of the nominal phase make (quanta_bitrate)."""
+    return quanta_bitrate(s.tq, 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2, f_clock)
+
+
 def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str, Any]:
     """python-can's KvaserBus arguments for the bit timing of the settings: classic, the
     predefined CANlib bit rates where they fit, else the bit rate with the quanta of each
@@ -371,11 +407,7 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
             return {"bitrate": s.bitrate}
         if s.tq:
             tseg1, tseg2 = s.prop_seg + s.phase_seg1, s.phase_seg2
-            quanta = 1 + tseg1 + tseg2
-            if (10**9) % (s.tq * quanta):
-                raise NotSupported(f"A bit of {quanta} quanta of {s.tq} ns is not a whole bit "
-                                   "rate.")
-            return {"bitrate": 10**9 // (s.tq * quanta), "tseg1": tseg1, "tseg2": tseg2,
+            return {"bitrate": kvaser_segments_bitrate(s, f_clock), "tseg1": tseg1, "tseg2": tseg2,
                     "sjw": s.sjw or _default_sjw(s.phase_seg1, tseg2), "no_samp": samples}
         rate = KVASER_PRESET_RATE.get(s.bitrate, s.bitrate)
         tseg1, tseg2, sjw = kvaser_classic_quanta(
@@ -397,23 +429,70 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
     return {"fd": True, "timing": bit_timing(s, can, f_clock or KVASER_FD_CLOCK)}
 
 
-def generic_timing_kwargs(s: BusSettings, can: Any,
-                          f_clock: int = 0) -> tuple[dict[str, Any], list[str]]:
+def slcan_fd_rates(s: BusSettings, f_clock: int = 0) -> tuple[int, int]:
+    """The nominal and the data bit rate the settings ask an SLCAN adapter for: what the
+    segments give for a phase that has them (CanBusConfig.validate checks that rate), else
+    the bit rate itself. Raises NotSupported when segments give no whole bit rate."""
+    nominal, data = s.bitrate, s.data_bitrate
+    if s.tq:
+        nominal = quanta_bitrate(s.tq, 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2, f_clock)
+    if s.data_tq:
+        data = quanta_bitrate(s.data_tq, 1 + s.data_prop_seg + s.data_phase_seg1
+                              + s.data_phase_seg2, f_clock)
+    return nominal, data
+
+
+def slcan_fd_timing(bitrate: int, data_bitrate: int, can: Any) -> Any:
+    """A BitTimingFd that makes both bit rates exactly: python-can's slcan looks them up in
+    its table of commands and takes nothing else from it, so the clock and the segments are
+    only the ones that give whole numbers."""
+    clock = 8 * math.lcm(bitrate, data_bitrate)
+    return can.BitTimingFd(f_clock=clock, nom_brp=1, nom_tseg1=clock // bitrate - 2,
+                           nom_tseg2=1, nom_sjw=1, data_brp=1,
+                           data_tseg1=clock // data_bitrate - 2, data_tseg2=1, data_sjw=1)
+
+
+def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
+                          interface: str = "") -> tuple[dict[str, Any], list[str]]:
     """The bit timing arguments for any other python-can interface, and what could not be
     passed on. Interfaces take their own clock, so a sample point, jump width or segments
-    go to them (as `timing`) only with the clock given as the adapter argument f_clock."""
+    go to them (as `timing`) only with the clock given as the adapter argument f_clock.
+    PCAN gets a `timing` for its known clock where python-can would set up something else
+    from the bit rates alone (a bit rate without a preset, CAN FD), and SLCAN with CAN FD
+    one for the bit rates (slcan_fd_rates, slcan_fd_timing), none for a data bit rate it has
+    no command for: that opens as classic CAN."""
     kw: dict[str, Any] = {"bitrate": s.bitrate}
     if s.fd:
         kw.update(fd=True, data_bitrate=s.data_bitrate)
-    warnings = []
-    if custom_timing(s):
-        if f_clock:
-            kw["timing"] = bit_timing(s, can, f_clock)
-        else:
-            warnings.append("The sample point, jump width and segments were not passed to the "
-                            "python-can interface: give its clock (in Hz) as the adapter "
-                            "argument f_clock to have them used.")
-    return kw, warnings
+    custom = custom_timing(s)
+    if interface == "slcan" and s.fd:
+        nominal, data = slcan_fd_rates(s, f_clock)
+        kw.update(bitrate=nominal, data_bitrate=data)
+        rates = f"the bit rate, {nominal} bit/s"
+        if data in SLCAN_DATA_RATES:
+            kw["timing"] = slcan_fd_timing(nominal, data, can)
+            rates += f", and the data bit rate, {data} bit/s"
+        return kw, [f"The adapter is told only {rates}: its sample point, jump width and "
+                    "segments can't be set through python-can's slcan with CAN FD."
+                    ] if custom else []
+    clock = 0
+    if interface == "pcan" and (s.fd or s.bitrate not in PCAN_RATES):
+        clock = PCAN_FD_CLOCK if s.fd else PCAN_CLOCK
+    if f_clock and (custom or clock):
+        kw["timing"] = bit_timing(s, can, f_clock)
+        return kw, []
+    if clock:
+        with contextlib.suppress(NotSupported):
+            kw["timing"] = bit_timing(s, can, clock)
+            return kw, []
+        # the bit rates at least, or the reason why not
+        kw["timing"] = bit_timing(BusSettings(bitrate=s.bitrate, fd=s.fd,
+                                              data_bitrate=s.data_bitrate), can, clock)
+    if not custom:
+        return kw, []
+    return kw, ["The sample point, jump width and segments were not passed to the "
+                "python-can interface: give its clock (in Hz) as the adapter "
+                "argument f_clock to have them used."]
 
 
 # ---------------------------------------------------------------------------- frames
@@ -1200,6 +1279,10 @@ class KvaserLink:
                 change = errframe.state_frame(self.state, state, link.tec, link.rec)
                 if change is not None:
                     frames.append(change)
+            if state == "bus-off" != self.state:
+                # (the hub gives up what is in flight then: the controller drops its queue,
+                # and those echoes would hide the ones of the frames sent after it)
+                self.forget_pending()
             if state != "unknown":
                 self.state = state
                 self.saw_state = self.saw_state or state != "bus-off"
@@ -1254,6 +1337,40 @@ class KvaserLink:
 
 
 # ---------------------------------------------------------------------------- the backend
+class _ReaderLock:
+    """The lock recv() holds while it reads, which steps aside for everybody else: before
+    Python 3.13 a thread that takes a lock again right after it let go of it gets it nearly
+    every time, whoever waits. `with lock:` for the others, `with lock.reader():` in recv()."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._count = threading.Lock()     # guards _waiting
+        self._waiting = 0
+        self._nobody = threading.Event()   # nobody waits
+        self._nobody.set()
+
+    def __enter__(self) -> None:
+        with self._count:
+            self._waiting += 1
+            self._nobody.clear()
+        try:
+            self._lock.acquire()
+        finally:
+            with self._count:
+                self._waiting -= 1
+                if not self._waiting:
+                    self._nobody.set()
+
+    def __exit__(self, *_exc: object) -> None:
+        self._lock.release()
+
+    @contextlib.contextmanager
+    def reader(self) -> Iterator[None]:
+        self._nobody.wait(WAIT_SLICE)
+        with self._lock:
+            yield
+
+
 class PythonCanBackend:
     """A CAN adapter through python-can (backend.CanBackend)."""
 
@@ -1276,10 +1393,13 @@ class PythonCanBackend:
         self._error = ""
         self._warnings: list[str] = []    # what the open bus could not take of the settings
         self._lock = threading.RLock()    # open, close, apply, restart, flush
-        self._rx_lock = threading.Lock()  # held by recv() while it reads
+        self._rx_lock = _ReaderLock()     # held by recv() while it reads
         self._tx_lock = threading.Lock()  # held by send() while it hands over a frame
         self._ready = threading.Event()   # set when the bus is open (or closed for good)
         self._injected: deque[RawRx] = deque()   # error frames of state changes, to deliver
+        # (the bus's number, what a failed send said) of an adapter that is gone: recv() tells
+        self._gone: tuple[int, BaseException] | None = None
+        self._slcan_fd = False            # the open slcan bus was given a CAN FD data bit rate
         self._dropped = 0                 # lost frames not yet told (no frame to tell them with)
         # Kvaser: modes the device was seen not to take (caps' names): no longer offered;
         # whose verdict that is (device_key: forgotten when the channel is another device)
@@ -1404,12 +1524,14 @@ class PythonCanBackend:
         end = time.monotonic() + max(0.0, timeout)
         out: list[RawRx] = []
         while True:
-            while self._injected and len(out) < MAX_BATCH:
-                out.append(self._injected.popleft())
             failure: BaseException | None = None
-            with self._rx_lock:
+            with self._rx_lock.reader():
+                while self._injected and len(out) < MAX_BATCH:
+                    out.append(self._injected.popleft())
                 bus, gen = self._bus, self._gen
-                if bus is not None:
+                if self._gone is not None and self._gone[0] == gen and bus is not None:
+                    failure = self._gone[1]
+                elif bus is not None:
                     wait = 0.0 if out else max(0.0, min(end - time.monotonic(), WAIT_SLICE))
                     try:
                         self._read(bus, wait, out)
@@ -1452,7 +1574,9 @@ class PythonCanBackend:
         msg = bus.recv(wait)
         while msg is not None:
             raw = message_to_raw(msg, self.interface, berr, time.time_ns())
-            if raw is not None:
+            # (the echo of a frame sent here, from an interface not known to give them all, as
+            # gs_usb's: the hub has shown the frame already)
+            if raw is not None and not (raw.own and not self.confirms_tx):
                 out.append(raw)
             if len(out) >= MAX_BATCH:
                 break
@@ -1501,7 +1625,10 @@ class PythonCanBackend:
             except Exception as e:
                 if link is not None and token is not None:
                     link.unexpect(token)
-                raise _tx_error(e) from None
+                error = _tx_error(e)
+                if self.interface == "gs_usb" and isinstance(error, AdapterMissing):
+                    self._gone = self._gen, error    # (its reads never raise)
+                raise error from None
 
     def _check_raw_dlc(self, link: KvaserLink | None) -> None:
         """Raises NotSupported unless a classic frame can go out with a DLC of 9..15: a
@@ -1570,7 +1697,8 @@ class PythonCanBackend:
         if self.interface in LISTEN_ONLY_INTERFACES:
             caps.add("listen-only")
         if getattr(bus, "protocol", None) in (self._can.CanProtocol.CAN_FD,
-                                              self._can.CanProtocol.CAN_FD_NON_ISO):
+                                              self._can.CanProtocol.CAN_FD_NON_ISO) \
+                or self._slcan_fd:      # (python-can's slcan calls itself a classic bus)
             caps.add("fd")
         return LinkInfo(state="error-active" if virtual else "unknown", up=True,
                         settings=dataclasses.replace(_settings_of(self.settings), **NOT_ASKED)
@@ -1586,7 +1714,10 @@ class PythonCanBackend:
     def _want_bitrate(self) -> int:
         s = self.settings
         if s.tq:
-            return 10**9 // (s.tq * (1 + s.prop_seg + s.phase_seg1 + s.phase_seg2))
+            try:
+                return kvaser_segments_bitrate(s, self._f_clock())
+            except NotSupported:
+                return 10**9 // (s.tq * (1 + s.prop_seg + s.phase_seg1 + s.phase_seg2))
         return s.bitrate
 
     # ------------------------------------------------------------ opening and closing
@@ -1714,10 +1845,26 @@ class PythonCanBackend:
         s = self.settings
         kw = {k: v for k, v in self.args.items() if k != "f_clock"}
         if self.manage:
-            timing, self._warnings = generic_timing_kwargs(s, can, self._f_clock())
+            timing, self._warnings = generic_timing_kwargs(s, can, self._f_clock(),
+                                                           self.interface)
+            if self.interface == "pcan" and any(k.startswith("nom_") for k in kw):
+                timing.pop("timing", None)       # (the segments given as adapter arguments)
             kw.update(timing)
         elif s.fd:
             kw["fd"] = True
+        self._slcan_fd = self.interface == "slcan" and "timing" in kw and s.fd
+        if self.serial_match:
+            device = DEVICE_ARGS.get(self.interface)
+            if device is None:
+                self._warnings.append(f"The serial number {self.serial_match} is not used: "
+                                      f"python-can's interface {self.interface} takes none, it "
+                                      "opens the channel.")
+            elif self.interface != "vector":
+                kw.setdefault(device, self.serial_match)
+            elif self.serial_match.isdigit():
+                kw.setdefault(device, int(self.serial_match))
+            else:
+                raise NotSupported(f"Not a Vector serial number: {self.serial_match!r} (digits).")
         listen = _listen_kwargs(can, self.interface, s.listen_only)
         kw.update(listen or {})
         if self.interface in ECHO_INTERFACES:
@@ -1732,10 +1879,20 @@ class PythonCanBackend:
         if problem := _test_modes_problem(dataclasses.replace(s, loopback=False)):
             self._warnings.append(problem)
         try:
-            return can.Bus(interface=self.interface, channel=self._channel_arg(),
-                           ignore_config=True, **kw)
+            bus = can.Bus(interface=self.interface, channel=self._channel_arg(),
+                          ignore_config=True, **kw)
         except Exception as e:
             raise _open_error(e, self.interface) from None
+        if s.fd and not self._slcan_fd and \
+                getattr(bus, "protocol", None) == can.CanProtocol.CAN_20:
+            why = (f"has no command for a data bit rate of {kw['data_bitrate']} bit/s (only "
+                   f"{' and '.join(str(n) for n in SLCAN_DATA_RATES)})"
+                   if self.interface == "slcan" and self.manage else "opened it without CAN FD")
+            self._warnings.append(f"The bus runs classic CAN, no CAN FD frame can be sent: "
+                                  f"python-can's interface {self.interface} {why}.")
+        if self.interface == "gs_usb" and hasattr(bus, "gs_usb"):
+            _watch_gs_usb(bus)
+        return bus
 
     def _kvaser_bus(self, can: Any, module: Any, cl: kv.Canlib, channel: int,
                     kw: dict[str, Any]) -> tuple[Any, dict[str, Any], BaseException | None]:
@@ -1940,7 +2097,8 @@ def _tx_error(e: BaseException) -> BackendError:
     if code == kv.canERR_TXBUFOFL or code == 105 or any(w in words for w in _QUEUE_FULL_WORDS) \
             or (code == _VECTOR_QUEUE_FULL and type(e).__name__.startswith("Vector")):
         return TxQueueFull("The adapter's transmit queue is full.")
-    if isinstance(code, int) and code in kv.GONE or isinstance(e, OSError):
+    if (isinstance(code, int) and code in kv.GONE or isinstance(e, OSError)
+            or getattr(e.__cause__, "errno", None) == errno.ENODEV):    # (gs_usb: a USBError)
         return AdapterMissing(f"The adapter stopped taking frames: {text}")
     return BackendError(f"The adapter refused the frame: {type(e).__name__}: {text}")
 
@@ -1951,6 +2109,52 @@ def _rx_error(e: BaseException) -> BackendError:
     if isinstance(e, kv.CanlibError):
         return AdapterMissing(f"The Kvaser channel stopped answering: {e}")
     return AdapterMissing(f"The adapter stopped answering: {type(e).__name__}: {e}")
+
+
+# ---------------------------------------------------------------------------- gs_usb
+GS_USB_EMPTY = 20         # reads of a gs_usb device that end too soon, in a row, before ...
+GS_USB_PAUSE_S = 0.01     # ... it is looked for; and the pause after each of them
+
+
+def _gs_usb_there(bus: Any) -> bool:
+    """Whether the device of a python-can `gs_usb` bus is still plugged in: found again, at
+    the same place when the gs_usb package tells it (a new address is another plugging)."""
+    def place(device: Any) -> tuple[Any, Any]:
+        return getattr(device, "bus", None), getattr(device, "address", None)
+
+    try:
+        found = importlib.import_module(type(bus).__module__).GsUsb.scan()
+    except Exception:
+        return False
+    return any(place(d) == place(bus.gs_usb) for d in found)
+
+
+def _watch_gs_usb(bus: Any) -> None:
+    """Makes a python-can `gs_usb` bus raise when its device is gone. Its reads never raise:
+    one of a device that isn't there ends at once with nothing, and python-can asks again
+    without a pause."""
+    read = bus._recv_internal
+    empty = 0
+
+    def recv_internal(timeout: float | None) -> Any:
+        nonlocal empty
+        started = time.monotonic()
+        result = read(timeout)
+        if result[0] is not None:
+            empty = 0
+        elif timeout and timeout > 2 * GS_USB_PAUSE_S:
+            if time.monotonic() - started > timeout / 2:
+                empty = 0
+                return result
+            empty += 1
+            if empty >= GS_USB_EMPTY:
+                empty = 0
+                if not _gs_usb_there(bus):
+                    raise AdapterMissing("The gs_usb adapter is no longer plugged in.")
+            time.sleep(GS_USB_PAUSE_S)
+        return result
+
+    bus._recv_internal = recv_internal
 
 
 # ---------------------------------------------------------------------------- adapter list
@@ -2034,6 +2238,36 @@ def _json_value(v: Any) -> bool:
     return isinstance(v, (str, int, float, bool)) or v is None
 
 
+def _detect(can: Any, timeout: float) -> list[Any]:
+    """What python-can's detect_available_configs finds. It passes on what one interface's
+    search raises, and nothing of the others: they are then asked one by one, those that
+    fail left out."""
+    def search(interfaces: tuple[str, ...], seconds: float) -> list[Any]:
+        try:
+            return list(can.detect_available_configs(interfaces=interfaces, timeout=seconds))
+        except TypeError:    # python-can before 4.6 has no timeout
+            return list(can.detect_available_configs(interfaces=interfaces))
+
+    end = time.monotonic() + timeout
+    try:
+        return search(DETECT_INTERFACES, timeout)
+    except Exception as e:
+        LOG.debug("python-can's search for adapters failed (%s: %s): asking each interface",
+                  type(e).__name__, e)
+    found: list[Any] = []
+    for interface in DETECT_INTERFACES:
+        left = end - time.monotonic()
+        if left <= 0:
+            LOG.debug("no time left to look for %s adapters", interface)
+            break
+        try:
+            found.extend(search((interface,), left))
+        except Exception as e:
+            LOG.debug("python-can's search for %s adapters failed: %s: %s", interface,
+                      type(e).__name__, e)
+    return found
+
+
 def list_adapters(*, timeout: float = 3.0, max_age: float = 5.0) -> list[dict[str, Any]]:
     """The adapters python-can can open on this computer, for the bus form: the Kvaser
     CANlib channels (name, serial number, EAN, virtual or not, capabilities), then what
@@ -2053,18 +2287,13 @@ def list_adapters(*, timeout: float = 3.0, max_age: float = 5.0) -> list[dict[st
                     out.extend(kvaser_adapters(canlib_of(kvaser_module(can))))
                 except (BackendError, OSError):
                     pass
-            try:
-                try:
-                    found = can.detect_available_configs(interfaces=DETECT_INTERFACES,
-                                                         timeout=timeout)
-                except TypeError:    # python-can before 4.6 has no timeout
-                    found = can.detect_available_configs(interfaces=DETECT_INTERFACES)
-            except Exception:
-                found = []
+            found = _detect(can, timeout)
         for cfg in found:
             iface = str(cfg.get("interface", ""))
             channel = str(cfg.get("channel", ""))
-            serial = str(cfg.get("serial", "") or "")
+            # (what tells one device of several: the bus opens the one picked by it)
+            match = str(cfg.get(DEVICE_ARGS.get(iface, ""), "") or "")
+            serial = str(cfg.get("serial", "") or "") or match
             out.append({
                 "backend": "pythoncan", "interface": iface, "channel": channel,
                 "label": f"{iface} {channel}".strip(), "hardware": "", "serial": serial,
@@ -2073,7 +2302,7 @@ def list_adapters(*, timeout: float = 3.0, max_age: float = 5.0) -> list[dict[st
                                               else []),
                 "detail": {k: v for k, v in cfg.items()
                            if k not in ("interface", "channel") and _json_value(v)},
-                "adapter": {"backend": "pythoncan", "match": {"serial": ""},
+                "adapter": {"backend": "pythoncan", "match": {"serial": match},
                             "pythoncan": {"interface": iface, "channel": channel}},
             })
         _list_cache[:] = [time.monotonic(), out]

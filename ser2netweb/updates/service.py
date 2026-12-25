@@ -80,7 +80,8 @@ page or the REST API asks (refresh()), with the same limit; an early-ring node n
 they said is kept in update-state.json ("rings": each early-ring node as it last answered,
 and per release when this node found it, when an early-ring node was first seen running it
 well and which ones failed it). The mode auto installs a release by itself only while its
-gate is open (decide(): waiting-ring); the log and the audit log say when the gate of a
+gate is open (decide(): waiting-ring); its loop also asks once after each scheduled check,
+so that the early ring is known before the next release is found; the log and the audit log say when the gate of a
 release opens (update_ring_open) or holds it (update_ring_hold). In the other modes the gate
 is shown for information. An admin's Install and a fleet rollout don't ask it.
 """
@@ -95,7 +96,7 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Coroutine, Iterable
 from typing import Any, Optional
 
 from .. import __version__, asyncwait, i18n
@@ -129,6 +130,14 @@ INSTALL_STATES = ("idle", "downloading", "staged", "installing", "waiting-restar
                   "installed", "failed", "rolled-back")
 DOWNLOAD_MODES = ("download", "auto")    # a newer release is downloaded when it is found
 PEER_RETRY_S = 300.0     # a `peer` source without this node's file: checked again this soon
+PEER_RETRIES = 6         # ... this many times for a release, then as planned
+PEER_CHECK_WAIT_S = 3.0  # a cluster node's request waits this long for a check here (its
+                         # answer has to be there within 6 s); the check goes on by itself
+ASKED_KEPT_S = 180.0     # what such a check found answers that node's next request this long
+RECHECK_S = 5.0          # the sources or the comparison changed: checked again this soon
+RESUME_DOWNLOAD_S = 60.0  # after a start: when a release found before is downloaded
+RETRY_AT_MAX_S = 86400.0  # GitHub's "ask again" is a day away at most (net.retry_at)
+AWAKE_GAP_S = 300.0      # no pass of update-follow for longer: this computer slept
 SAID_KEPT = 100          # the relay's log lines remembered (each is said once)
 AUTO_MIN_SLEEP_S = 30.0  # the mode auto: the loop looks again at most this often
 FOLLOW_S = 3.0           # how often pending.json is looked at (another process's hand-over)
@@ -215,7 +224,13 @@ def save_state(path: str, data: dict[str, Any]) -> None:
         os.replace(tmp, path)
 
 
-def cache_from(data: dict[str, Any]) -> Cache:
+def cache_from(data: dict[str, Any], now: Optional[float] = None) -> Cache:
+    """What the state file keeps for a check. (GitHub's "ask again" time further away than
+    it can be was kept while the clock ran ahead: it is dropped.)"""
+    retry_at = _number((data.get("github") or {}).get("retry_at")) \
+        if isinstance(data.get("github"), dict) else 0.0
+    if retry_at > (time.time() if now is None else now) + RETRY_AT_MAX_S + 60.0:
+        retry_at = 0.0
     g: dict[str, Any] = data["github"] if isinstance(data.get("github"), dict) else {}
     attested: dict[str, Any] = data["attested"] if isinstance(data.get("attested"), dict) else {}
 
@@ -229,7 +244,7 @@ def cache_from(data: dict[str, Any]) -> Cache:
                           if isinstance(k, str) and isinstance(v, str)},
                  attested={k: v for k, v in attested.items()
                            if isinstance(k, str) and v == "ok"},
-                 retry_at=_number(g.get("retry_at")))
+                 retry_at=retry_at)
 
 
 def cache_to(cache: Cache) -> dict[str, Any]:
@@ -248,7 +263,24 @@ def recheck(result: dict[str, Any], current: str = __version__) -> dict[str, Any
         result = dict(result, state="current", problems=[])
     if latest and latest.get("version"):
         result = dict(result, latest=dict(latest, kind=classify(current, latest["version"])))
+    if any(isinstance(e, dict) and e.get("problem") for e in result.get("sources") or []):
+        # (why a source failed, in the reader's language)
+        result = dict(result, sources=[
+            dict(e, error=_check.problem_text(e["problem"]["code"], e["problem"]["args"]))
+            if e.get("problem") else e for e in result["sources"]])
     return result
+
+
+def _keeps(result: dict[str, Any], offer: dict[str, Any]) -> bool:
+    """Whether a check that found `result` leaves the release `offer` (an earlier check's
+    result) offered: no source answered, or only one after the source that had it, which
+    did not answer now and has nothing newer than this version."""
+    if result.get("state") == "failed":
+        return True
+    had = offer.get("source") or {}
+    return result.get("state") == "current" and any(
+        e.get("state") == "failed" and (e.get("kind"), e.get("where")) ==
+        (had.get("kind"), had.get("where")) for e in result.get("sources") or [])
 
 
 _DRIVE = re.compile(r"[A-Za-z]:[\\/]")
@@ -292,6 +324,7 @@ class UpdateChecker:
         self._wake: Optional[asyncio.Event] = None
         self._check_lock: Optional[asyncio.Lock] = None
         self._load_lock: Optional[asyncio.Lock] = None
+        self._saving: Optional[asyncio.Lock] = None   # one write of the state file at a time
         self._manual_at = 0.0                 # time.monotonic() of the last "Check now"
         self._save_failed = False
         self._rng = random.Random()  # noqa: S311 (when to check, no secret)
@@ -333,6 +366,14 @@ class UpdateChecker:
         self._snapshot_said = False
         self._ring_saved_at = 0.0     # (self.clock) the early-ring nodes' answers last saved
         self._ring_polled_at = 0.0    # (self.clock) the cluster's nodes last asked (rings)
+        self._awake_at = 0.0          # (self.clock) the last pass of update-follow
+        # time.monotonic() at which the loop starts the download of the release found (after
+        # a start, and when a staged file turned out to be another one), None: not
+        self._fetch_at: Optional[float] = None
+        self._peer_tries: tuple[str, int] = ("", 0)   # (version, checks that waited for it)
+        self._asked_check: Optional[asyncio.Task] = None   # a check a cluster node asked for
+        self._asked_ended: Optional[float] = None   # time.monotonic() of its end
+        self._asked_busy = False   # a request to install was answered "busy" because of it
 
     # ---- what the others read ----
     @property
@@ -381,11 +422,45 @@ class UpdateChecker:
         return out
 
     def offered(self) -> Optional[dict[str, Any]]:
-        """The newer release to show (available, unverified or rejected), else None."""
+        """The newer release to show (available, unverified or rejected), else None: the
+        last check's, or, when that check did not reach the source that had it, the one
+        found before (the state file's "offer")."""
         if not self.settings.active or not self.result:
             return None
         r = recheck(self.result)
-        return r if r.get("state") in ("available", "unverified", "rejected") else None
+        if r.get("state") in ("available", "unverified", "rejected"):
+            return r if self._fits(r) else None
+        offer = self._data.get("offer")
+        if not isinstance(offer, dict) or not _keeps(r, offer) or not self._fits(offer):
+            return None
+        offer = recheck(offer)
+        return offer if offer.get("state") in ("available", "unverified") else None
+
+    def _fits(self, found: dict[str, Any]) -> bool:
+        """Whether what a check found, or a staged release, is what the settings ask for
+        now: its source is still one of the sources, and it was compared with GitHub when
+        that is wanted. (One that names no source fits.)"""
+        source, s = found.get("source"), self.settings
+        if not isinstance(source, dict) or not source.get("kind"):
+            return True
+        kind, where = source["kind"], str(source.get("where") or "")
+        if not any(x.kind == kind and _policy._same_place(x.where(), where)
+                   for x in s.sources):
+            return False
+        return kind == "github" or not s.require_github_match or \
+            (found.get("verification") or {}).get("github") != "skipped"
+
+    def _drop_unfit(self) -> bool:
+        """After a change of the sources or the comparison with GitHub: what a check found
+        by the settings before is not shown or installed any more, and the sources are asked
+        again soon. Whether it was dropped."""
+        if not self.result or self._fits(self.result):
+            return False
+        self.result = {}
+        self.next_at = time.time() + RECHECK_S
+        self.state.log("updates: the sources, or the comparison with GitHub, changed since the "
+                       "last check: they are asked again")
+        return True
 
     def summary(self) -> dict[str, Any]:
         """What other cluster nodes are told (/api/cluster/local): the mode, the state, the
@@ -410,7 +485,8 @@ class UpdateChecker:
             return {"mode": s.mode, "state": "off", "ring": s.ring,
                     "ring_wait_days": s.ring_wait_days, "peer_manage": False}
         r = recheck(self.result) if self.result else {}
-        latest = r.get("latest") or {}
+        offered = self.offered()   # (also when the last check did not reach its source)
+        latest = (offered or r).get("latest") or {}
         inst = self.installer
         last = self.last()
         ist = self.install_status()
@@ -593,6 +669,8 @@ class UpdateChecker:
         offered = self.offered()
         version = str(((offered or {}).get("latest") or {}).get("version") or "")
         a = self.approved(version) if version else None
+        if d.state == "approval-needed":   # (an approval for other reasons is none for these)
+            a = None
         why = without_places(d.why, self._places()) if public else d.why
         seen = _number(self._auto_data().get("seen"))
         node = str(getattr(self.state.config, "instance_id", "") or "")
@@ -660,31 +738,38 @@ class UpdateChecker:
         busy = _policy.in_use(self._data.get("rings"), s.ring_wait_days, now)
         return since >= (RING_POLL_S if busy else RING_IDLE_POLL_S)
 
-    async def _ring_look(self, fresh: bool = False) -> None:
+    async def _ring_look(self, fresh: bool = False, check: bool = False) -> None:
         """A main-ring node, while a release is offered: note when the check found it; when
         due (_ring_due), what the cluster's nodes say of their ring (their
         /api/cluster/local answers, shared with the fleet view: a link that is not signed
         is not taken; an id that several nodes use is marked); and say once when the gate
         of the release opens or holds it (the mode auto). The mode auto's loop calls it on
         every pass, refresh() in the modes notify and download (the pages, the REST API);
-        an early-ring node never. The state file is saved when more than the times they
-        were heard from changed, and those at most every RING_SAVE_S."""
+        an early-ring node never. `check`: after a scheduled check in the mode auto, also
+        without a release, so that a node marked early meanwhile is known before the next
+        one is found. The state file is saved when more than the times they were heard from
+        changed, and those at most every RING_SAVE_S."""
         s = self.settings
         if not s.active or s.ring != "main":
             return
         now = self.clock()
         version = self._ring_version()
+        if not version and not check:
+            return   # (what the nodes say of a release is all the gate needs)
         cluster = getattr(self.state, "cluster", None)
         reports: list[dict[str, Any]] = []
         shared: set[str] = set()
-        # (only while a release is offered: what the nodes say of it is all the gate needs)
-        if version and cluster is not None and self._cluster_on() \
-                and self._ring_due(now, fresh):
+        asked = cluster is not None and self._cluster_on() and self._ring_due(now, fresh)
+        if cluster is not None and asked:
             self._ring_polled_at = now
+            if "rings" in self._data:   # (the time nobody asked them is no silence)
+                self._data["rings"] = _policy.listen(self._data["rings"], now, bool(version))
             reports, shared = await self._ring_reports(cluster)
         # (the record as it is now: a check may have noted a release meanwhile)
         rec, changed = _policy.note_found(self._data.get("rings"), version, now)
-        heard = bool(reports)
+        if asked and rec["asked_at"] is None:
+            rec["asked_at"] = now
+        heard = bool(reports) or (asked and bool(rec["early"]))
         if reports:
             own = str(getattr(self.state.config, "instance_id", "") or "")
             rec, new = _policy.observe(rec, reports, now, own, shared=shared)
@@ -798,7 +883,7 @@ class UpdateChecker:
         self._wake = asyncio.Event()
         self._nudge = asyncio.Event()
         self._check_lock = asyncio.Lock()
-        self.started_at = self.clock()
+        self.started_at = self._awake_at = self.clock()
         await self._resume()   # (an update under way, whatever the mode)
         self._follow_sig = _signature(_install.file_path(self.state.data_dir,
                                                          _install.PENDING_FILE))
@@ -808,8 +893,8 @@ class UpdateChecker:
     async def stop(self) -> None:
         self._stopping = True
         tasks = [t for t in (self._task, self._work, self._relaying, self._follow,
-                             *self._after) if t is not None]
-        self._task = self._work = self._relaying = self._follow = None
+                             self._asked_check, *self._after) if t is not None]
+        self._task = self._work = self._relaying = self._follow = self._asked_check = None
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -831,7 +916,9 @@ class UpdateChecker:
         self.state.log(f"WARNING: updates: {task.get_name()} stopped: {type(e).__name__}: {e}")
 
     def settings_changed(self) -> None:
-        """Settings -> Updates was saved, or config.json reloaded: look again now."""
+        """Settings -> Updates was saved, or config.json reloaded: look again now (and ask
+        the sources again soon when what was found does not fit the settings any more)."""
+        self._drop_unfit()
         if self._wake is not None:
             self._wake.set()
             with contextlib.suppress(RuntimeError):   # (no event loop: nothing runs yet)
@@ -854,6 +941,7 @@ class UpdateChecker:
         self._data = await asyncio.to_thread(load_state, self.path)
         result = self._data.get("result")
         self.result = recheck(result) if isinstance(result, dict) else {}
+        unfit = self._drop_unfit()   # (config.json was changed while it did not run)
         before = self._data.get("version")
         # (an update this node installed itself is reported by its check of itself)
         own = self._pending is not None and self._pending.get("to") == __version__
@@ -868,15 +956,24 @@ class UpdateChecker:
             await self._save()
         now = time.time()
         planned = _number(self._data.get("next_at"))
+        if unfit or planned - now > self._furthest():
+            planned = 0.0
         self.next_at = max(planned, now + self._rng.uniform(*FIRST_DELAY_S))
+        self._fetch_at = time.monotonic() + RESUME_DOWNLOAD_S
+
+    def _furthest(self) -> float:
+        """How far away a planned check can be (seconds): one further away was planned while
+        the clock ran ahead."""
+        return max(self.settings.check_every_h * 3600.0, RETRY_AT_MAX_S) + JITTER_MAX_S + 60.0
 
     def _plan(self, now: float, last_check: Any = None) -> None:
         """The next scheduled check: check_every_h (plus jitter) after the last one (or
-        `last_check`), not before GitHub's rate limit ends when GitHub is the only source."""
+        `last_check`; one later than `now` was made while the clock ran ahead: now), not
+        before GitHub's rate limit ends when GitHub is the only source."""
         interval = self.settings.check_every_h * 3600.0
         if last_check is None:
             last_check = (self.result or {}).get("checked_at")
-        last = _number(last_check) or now
+        last = min(_number(last_check) or now, now)
         self.next_at = max(last + interval + jitter(interval, self._rng), now + 60.0)
         retry = cache_from(self._data).retry_at
         if retry and all(s.kind == "github" for s in self.settings.sources):
@@ -899,12 +996,15 @@ class UpdateChecker:
                 except Exception as e:  # (a bug of the mode auto delays no check)
                     self.state.log(f"WARNING: updates: auto: {type(e).__name__}: {e}")
                     at = None
+                fetch_in = self._fetch_due()
                 now = time.time()
-                if self.next_at is None:
+                if self.next_at is None and not self.result:
+                    self.next_at = now + RECHECK_S   # (switched on again, nothing found yet)
+                elif self.next_at is None or self.next_at - now > self._furthest():
                     self._plan(now)
                 due = self.next_at if self.next_at is not None else now
                 if now < due:
-                    wait = min(due - now, IDLE_S)
+                    wait = min(due - now, IDLE_S if fetch_in is None else fetch_in, IDLE_S)
                     if at is not None:   # (the mode auto: when it decides again)
                         wait = min(wait, max(AUTO_MIN_SLEEP_S, at - self.clock()))
                     woke = await self._sleep(wait)
@@ -914,11 +1014,30 @@ class UpdateChecker:
                         await self._save()
                     continue
                 await self.check()
+                if self.settings.mode == "auto":
+                    try:
+                        await self._ring_look(check=True)
+                    except Exception as e:  # (the ring stops no check)
+                        self.state.log(f"WARNING: updates: ring: {type(e).__name__}: {e}")
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # never let the loop die
                 self.state.log(f"updates: check failed: {type(e).__name__}: {e}")
                 self.next_at = time.time() + self.settings.check_every_h * 3600.0
+
+    def _fetch_due(self) -> Optional[float]:
+        """Start the download of the release found (_download_found) when the loop is to
+        (_fetch_at); in how many seconds that is, None when it is not planned."""
+        if self._fetch_at is None:
+            return None
+        left = self._fetch_at - time.monotonic()
+        if left > 0:
+            return left
+        if self._working():
+            return 1.0
+        self._fetch_at = None
+        self._download_found()
+        return None
 
     async def _sleep(self, seconds: float) -> bool:
         """Sleep, or less when the settings change; whether they did. (Asked of the event
@@ -979,9 +1098,10 @@ class UpdateChecker:
             key = self.asset_key()
             kept: dict[str, Any] = {}
             try:
-                result = await asyncio.to_thread(_check.run_check, settings, __version__, key,
-                                                 cache, api=self.api, site=self.site,
-                                                 keep=kept, peers=self._peers())
+                with i18n.english():   # (what is kept and logged, whoever asked for it)
+                    result = await asyncio.to_thread(
+                        _check.run_check, settings, __version__, key, cache, api=self.api,
+                        site=self.site, keep=kept, peers=self._peers())
             except Exception as e:  # a bug: said, and the next check comes as planned
                 result = {"state": "failed", "checked_at": time.time(), "source": None,
                           "latest": None, "verification": {}, "sources": [],
@@ -989,6 +1109,8 @@ class UpdateChecker:
                                         "args": ["ser2netweb", f"{type(e).__name__}: {e}"]}]}
             await self._took(result, cache)
             await self._found(result, kept.get("source"), kept.get("found"))
+        if self._working():   # (what was found is looked at again when that ended)
+            self._fetch_at = time.monotonic()
         self._download_found()
         self._relay_found(0.0)
         return result
@@ -1016,23 +1138,46 @@ class UpdateChecker:
 
     async def _took(self, result: dict[str, Any], cache: Cache) -> None:
         """Keep what a check found: the state file, the log, a notification."""
-        previous = self.result
+        previous, offer = self.result, self.offered()
         self._data.update(cache_to(cache))
         self._data["result"] = result
+        # (the release found before stays offered while its source does not answer)
+        if offer is not None and offer.get("state") != "rejected" and _keeps(result, offer):
+            self._data["offer"] = offer
+        else:
+            self._data.pop("offer", None)
         self._plan(time.time(), result.get("checked_at"))
-        if _waits_for_peer(result) and self.next_at is not None:
+        if self._again_soon(result) and self.next_at is not None:
             self.next_at = min(self.next_at, time.time() + PEER_RETRY_S)
         self._data["next_at"] = self.next_at
-        self._report(previous, result)
-        self._drop_approval(result=result)
+        with i18n.english():
+            self._report(previous, result)
+        self._drop_approval(result=self._data.get("offer") or result)
         version = str((result.get("latest") or {}).get("version") or "")
         if self.settings.ring == "main" and result.get("state") in ("available", "unverified") \
                 and newer(version, __version__):
             # (the main ring's wait counts from it when no early-ring node runs it)
             self._data["rings"], _new = _policy.note_found(self._data.get("rings"), version,
-                                                           self.clock())
+                                                           self.clock(), trim=False)
         await self._save()
         self.result = result   # (shown once it is kept)
+        if self._drop_unfit():   # (the settings changed while the sources were asked)
+            self.nudge()
+
+    def _again_soon(self, result: dict[str, Any]) -> bool:
+        """Whether a check that waits for a cluster node (_waits_for_peer) is made again
+        PEER_RETRY_S later: PEER_RETRIES times for a release (or for none), and not for the
+        file of an installation that installs nothing by itself (a relay keeps none)."""
+        if not _waits_for_peer(result):
+            self._peer_tries = ("", 0)
+            return False
+        if result.get("state") != "failed" and self._installer is not None \
+                and self._installer.kind not in _install.KINDS:
+            return False
+        version = str((result.get("latest") or {}).get("version") or "")
+        tries = self._peer_tries[1] if self._peer_tries[0] == version else 0
+        self._peer_tries = (version, tries + 1)
+        return tries < PEER_RETRIES
 
     def _drop_approval(self, installed: str = "",
                        result: Optional[dict[str, Any]] = None) -> bool:
@@ -1044,7 +1189,7 @@ class UpdateChecker:
         if a is None:
             self._data.pop("approved", None)
             return False
-        r = recheck(result if result is not None else self.result or {})
+        r = recheck(result if result is not None else self.offered() or self.result or {})
         version = str((r.get("latest") or {}).get("version") or "")
         done = a["version"] == installed or not newer(a["version"], __version__)
         other = r.get("state") in ("current", "available", "unverified", "rejected") and \
@@ -1082,7 +1227,9 @@ class UpdateChecker:
                                + (f"; {approval}" if approval else "") + ")"
                                + (f": {texts}" if texts else ""))
             notified = [v for v in self._data.get("notified") or [] if isinstance(v, str)]
-            if version not in notified:
+            # (the notifier sends the Syslog alert also with the event off: once per version)
+            alerted = [v for v in self._data.get("alerted") or [] if isinstance(v, str)]
+            if version not in notified and (version not in alerted or self._event_on()):
                 detail = (f"{version} ({latest.get('kind')} release; this node runs "
                           f"{__version__}" + (f"; {approval}" if approval else "")
                           + f") https://github.com/{REPO}/releases/tag/v{version}"
@@ -1090,26 +1237,38 @@ class UpdateChecker:
                 notifier = getattr(self.state, "notifier", None)
                 # (remembered once it is queued: with the event off it goes out at the
                 # first check after it is turned on)
-                if notifier is not None and notifier.emit("update_available",
-                                                          f"update:{version}", "", detail):
-                    self._data["notified"] = (notified + [version])[-NOTIFIED_KEPT:]
+                if notifier is not None:
+                    if notifier.emit("update_available", f"update:{version}", "", detail):
+                        self._data["notified"] = (notified + [version])[-NOTIFIED_KEPT:]
+                    if version not in alerted:
+                        self._data["alerted"] = (alerted + [version])[-NOTIFIED_KEPT:]
         elif state == "rejected" and not same:
             self.state.log(f"WARNING: updates: ser2netweb {version} from {source} is not "
                            f"offered: {texts}")
         elif state == "failed" and previous.get("state") != "failed":
             self.state.log(f"updates: no update source answered: {texts or 'no source'}")
 
+    def _event_on(self) -> bool:
+        """Whether the notifications send update_available."""
+        s = getattr(getattr(self.state, "notifier", None), "settings", None)
+        return s is None or (bool(getattr(s, "enabled", True))
+                             and "update_available" in (getattr(s, "events", None) or []))
+
     async def _save(self) -> None:
         self._data["format"] = STATE_FORMAT
         self._data.setdefault("version", __version__)
-        try:
-            await asyncio.to_thread(save_state, self.path, dict(self._data))
-            self._save_failed = False
-        except OSError as e:
-            if not self._save_failed:
-                self._save_failed = True
-                self.state.log(f"updates: {STATE_FILE} could not be written ({e.strerror or e}): "
-                               "after a restart the next check may come early")
+        if self._saving is None:
+            self._saving = asyncio.Lock()
+        async with self._saving:   # (the latest last)
+            try:
+                await asyncio.to_thread(save_state, self.path, dict(self._data))
+                self._save_failed = False
+            except OSError as e:
+                if not self._save_failed:
+                    self._save_failed = True
+                    self.state.log(f"updates: {STATE_FILE} could not be written "
+                                   f"({e.strerror or e}): after a restart the next check may "
+                                   "come early")
 
     # ---- installing ----
     def _set(self, state: str, version: str = "", detail: str = "") -> None:
@@ -1230,6 +1389,7 @@ class UpdateChecker:
         while True:
             await asyncio.sleep(FOLLOW_S)
             try:
+                self._note_awake()
                 sig = _signature(path)
                 if sig is None or sig == self._follow_sig or self._under_way():
                     continue   # (a new one is looked at once this process's own has ended)
@@ -1242,6 +1402,14 @@ class UpdateChecker:
             except Exception as e:  # never let it die
                 self.state.log(f"updates: pending.json could not be followed: "
                                f"{type(e).__name__}: {e}")
+
+    def _note_awake(self) -> None:
+        """This computer runs now; after a sleep (or a clock set ahead) it counts as started
+        just now: a window that passed meanwhile was missed (policy.catch_up_from)."""
+        now = self.clock()
+        if self._awake_at and now - self._awake_at > AWAKE_GAP_S:
+            self.started_at = now
+        self._awake_at = now
 
     # ---- the mode auto ----
     async def _auto(self) -> Optional[float]:
@@ -1263,7 +1431,9 @@ class UpdateChecker:
         auto = self._auto_data()
         cur = _policy.window_at(s.window, now)
         changed = self._drop_approval()
-        if cur is not None and _number(auto.get("seen")) < cur.start:
+        # (in its last minutes nothing is installed any more: not a window it ran in)
+        if cur is not None and now < cur.end - _policy.AUTO_END_MARGIN_S \
+                and _number(auto.get("seen")) < cur.start:
             auto["seen"] = cur.start
             changed = True
         if changed:
@@ -1288,10 +1458,12 @@ class UpdateChecker:
         approval = self.approved(version)
         by = "auto" if approval is None else f"auto (approved by {approval.get('by')})"
         key = _policy.window_key(s.window, now)
+        # (an approval holds for what it was given for, whatever the download finds)
+        reasons = set((approval or {}).get("reasons") or [])
         try:
             await self.install(version, by=by, ip="local", force=False,
-                               approve_unverified=approval is not None,
-                               verified_only=approval is None, drop_live=True)
+                               approve_unverified="unverified" in reasons,
+                               verified_only=not reasons - {"minor", "major"}, drop_live=True)
         except InstallRefused as e:
             if e.code == "busy":   # (retried, not counted)
                 return now + _policy.AUTO_RETRY_S
@@ -1409,13 +1581,22 @@ class UpdateChecker:
     async def peer_check(self, *, actor: str, node: str, ip: str) -> dict[str, Any]:
         """A cluster node's Fleet updates page asks this node to check now (3.5.0): only
         with updates.allow_peer_install; at most once a minute, as Check now. Returns
-        {"checked": whether the sources were asked, "state", "latest"}. Raises
+        {"checked": whether the sources were asked, "state", "latest"}; the state "checking"
+        when the check takes longer than that node waits: it goes on here. Raises
         InstallRefused ("not-allowed", "off")."""
         self._peer_allowed()
-        out, asked = await self.check_now()
         who = f"{actor}@{node}"
-        if asked:
-            self._audit(ip, "update_check", f"{out.get('state', '')} (asked by {who})", who)
+
+        asked = True   # (also when a check another node asked for runs already)
+
+        async def work() -> None:
+            nonlocal asked
+            out, asked = await self.check_now()
+            if asked:
+                self._audit(ip, "update_check", f"{out.get('state', '')} (asked by {who})", who)
+        if not await self._ask_check(work):
+            return {"checked": True, "state": "checking", "latest": ""}
+        out = self.status(public=False)
         latest = out.get("latest") or {}
         return {"checked": asked, "state": out.get("state", ""),
                 "latest": latest.get("version", "") if isinstance(latest, dict) else ""}
@@ -1432,6 +1613,22 @@ class UpdateChecker:
                                  verified_only=True)
         auto = (out.get("install") or {}).get("auto") or {}
         return {"state": auto.get("state", ""), "approved": bool(auto.get("approved"))}
+
+    async def _ask_check(self, work: Callable[[], Coroutine[Any, Any, Any]]) -> bool:
+        """Have `work` (a check) done for a cluster node's request, one at a time (one under
+        way is waited for instead): whether it is done after PEER_CHECK_WAIT_S
+        (_asked_check: its task). It goes on by itself when not, also when the node that
+        asked does not wait for the answer any more."""
+        task = self._asked_check
+        if task is None or task.done():
+            def ended(_task: asyncio.Task) -> None:
+                self._asked_ended = time.monotonic()
+            self._asked_ended = None
+            task = self._asked_check = asyncio.create_task(work(), name="update-check-asked")
+            task.add_done_callback(self._said_if_failed)
+            task.add_done_callback(ended)
+        await asyncio.wait({task}, timeout=PEER_CHECK_WAIT_S)
+        return task.done()
 
     async def peer_install(self, version: str, *, actor: str, node: str, rollout: str,
                            force: bool, ip: str) -> dict[str, Any]:
@@ -1456,15 +1653,34 @@ class UpdateChecker:
             return offered is not None and offered.get("state") != "rejected" and \
                 ((offered.get("latest") or {}).get("version") == version)
         if not offers():
-            now = time.monotonic()
-            if not self._manual_at or now - self._manual_at >= MANUAL_MIN_S:
-                self._manual_at = now
-                await self.check()
+            now, running = time.monotonic(), self._asked_check
+            # (the check this request was told to wait for ended without the release: a
+            # slow one would be under way at each request, and the answer always "busy")
+            waited = self._asked_busy and self._asked_ended is not None \
+                and now - self._asked_ended < ASKED_KEPT_S
+            self._asked_busy = False
+            if not waited and (not self._manual_at or now - self._manual_at >= MANUAL_MIN_S
+                               or (running is not None and not running.done())):
+                if running is None or running.done():
+                    self._manual_at = now
+                if not await self._ask_check(self.check):
+                    # (a coordinator asks a busy node again in a minute)
+                    self._asked_busy = True
+                    raise InstallRefused("busy", "its update check, which has not found "
+                                                 f"ser2netweb {version} yet, runs now")
             if not offers():
                 latest = ((self.offered() or {}).get("latest") or {}).get("version")
+                why = ""
+                if self.result.get("state") == "failed":
+                    with i18n.english():
+                        texts = "; ".join(_check.problem_text(p["code"], p["args"])
+                                          for p in self.result.get("problems") or [])
+                    why = "; its last check failed: " + (without_places(texts, self._places())
+                                                         or "no source")
                 raise InstallRefused("not-found", f"ser2netweb {version} is not the release "
                                                   "this node's update check offers"
-                                                  + (f" (it offers {latest})" if latest else ""))
+                                                  + (f" (it offers {latest})" if latest else "")
+                                                  + why)
         await self.refresh(force=True)
         ok, why = self._available
         if not ok or not self.installer.restarts:
@@ -1585,29 +1801,47 @@ class UpdateChecker:
         if self._check_lock is None:
             self._check_lock = asyncio.Lock()
         data_dir = self.state.data_dir
-        cache = cache_from(self._data)
         log = self.state.log
         peers = self._peers()
+        loop = asyncio.get_running_loop()
+        asked: asyncio.Future = loop.create_future()   # the check's result, once it is there
+
+        def answered(result: dict[str, Any]) -> None:
+            if not asked.done():
+                asked.set_result(result)
+
+        def checked(result: dict[str, Any]) -> None:   # (in the thread)
+            loop.call_soon_threadsafe(answered, result)
 
         def progress(done: int, total: int) -> None:
             if self._stopping:   # (ends the download: a stop does not wait for it)
                 raise _stage.StageError("io", "ser2netweb is stopping")
             self._progress = (done, total)
 
-        def work() -> tuple[dict[str, Any], dict[str, Any]]:
+        def work(cache: Cache) -> tuple[dict[str, Any], dict[str, Any]]:
             with _install.locked(data_dir):
                 return _stage.stage(data_dir, self.settings, __version__, self.asset_key(),
                                     cache, version=version, api=self.api, site=self.site,
                                     progress=progress, say=lambda line: log(f"updates: {line}"),
-                                    peers=peers)
-        async with self._check_lock:
-            try:
-                staged, result = await asyncio.to_thread(work)
-            except _stage.StageError as e:
-                if e.result is not None:   # (the sources were asked: what they said counts)
+                                    peers=peers, checked=checked)
+        # (the lock keeps two checks apart, not a check and this download)
+        task: Optional[asyncio.Task] = None
+        try:
+            async with self._check_lock:
+                cache = cache_from(self._data)
+                with i18n.english():
+                    task = asyncio.create_task(asyncio.to_thread(work, cache))
+                await asyncio.wait({task, asked}, return_when=asyncio.FIRST_COMPLETED)
+                if asked.done():
+                    await self._took(asked.result(), cache)
+                elif isinstance(e := task.exception(), _stage.StageError) \
+                        and e.result is not None:   # (what the sources said counts)
                     await self._took(e.result, cache)
-                raise
-            await self._took(result, cache)
+            staged, _result = await task
+        except BaseException:
+            if task is not None:
+                task.cancel()
+            raise
         self._staged = staged
         return staged
 
@@ -1616,8 +1850,8 @@ class UpdateChecker:
         completely (`mine`: by this node itself, policy.self_verified), else staged now.
         Raises StageError, InstallError."""
         have = await asyncio.to_thread(_stage.read_staged, self.state.data_dir)
-        if have is not None and (have["version"] != version):
-            have = None
+        if have is not None and (have["version"] != version or not self._fits(have)):
+            have = None   # (another release's, or staged by the settings before)
         if have is not None and have["state"] == _stage.AVAILABLE \
                 and (not mine or _self_verified(have)[0]):
             self._staged = have
@@ -1634,13 +1868,20 @@ class UpdateChecker:
     def _hand_over(self, staged: dict[str, Any], kind: str, by: str,
                    snapshot: dict[str, list[str]]) -> dict[str, Any]:
         """Blocking: with the data folder's lock, check the staged file once more and
-        write pending.json and request.json. Raises StageError, InstallError, OSError."""
+        write pending.json and request.json. A staged file that is not the one verified is
+        removed: the next try fetches it again. Raises StageError, InstallError, OSError."""
         data_dir = self.state.data_dir
         with _install.locked(data_dir):
             pending = _install.read_pending(data_dir)
             if pending is not None and not _install.stale(pending):
                 raise _install.InstallError(f"an update to {pending['to']} is under way")
-            _stage.verify_staged(data_dir, staged)
+            try:
+                _stage.verify_staged(data_dir, staged)
+            except _stage.StageError:
+                _stage.remove_staged(data_dir)
+                self._staged, self._download_tried = None, ("", None)
+                self._fetch_at = time.monotonic()
+                raise
             return _install.hand_over(
                 data_dir, staged, kind, by, running=__version__,
                 service=str(getattr(self.state, "service_name", "") or ""), snapshot=snapshot)
@@ -1693,6 +1934,8 @@ class UpdateChecker:
                 why = f"{type(e).__name__}: {e}"
             self._set("failed", version, why)
             log(f"updates: ser2netweb {version} was not installed: {why}")
+            if self._fetch_at is not None:   # (its file is fetched again)
+                self.nudge()
             return
         pending = {"id": request["id"], "from": request["from"], "to": version,
                    "installer": installer.kind, "started_at": request["requested_at"],
@@ -1741,7 +1984,7 @@ class UpdateChecker:
         # release it did not is fetched again, once for what a check found)
         if tried == self._download_tried or (
                 staged is not None and staged["version"] == version
-                and staged["state"] == _stage.AVAILABLE
+                and staged["state"] == _stage.AVAILABLE and self._fits(staged)
                 and (self.settings.mode != "auto" or _self_verified(staged)[0])):
             return
         self._work = asyncio.create_task(self._download(version), name="update-download")
@@ -1767,8 +2010,13 @@ class UpdateChecker:
                 self.state.log(f"updates: ser2netweb {version} could not be downloaded: {why}")
             return
         finally:
-            # (staging asked the sources itself: that check's release was tried too)
-            self._download_tried = (version, (self.result or {}).get("checked_at"))
+            # (staging asked the sources itself: that check's release was tried too; not
+            # what another check found meanwhile, which the loop looks at now)
+            if self._fetch_at is None:
+                self._download_tried = (version, (self.offered() or self.result
+                                                  or {}).get("checked_at"))
+            else:
+                self.nudge()
         self._set("idle")   # (staged: install_status() says so)
         self.state.log(f"updates: ser2netweb {version} is downloaded and verified: install "
                        "it in Settings → Updates" + (" (the mode auto decides now whether "
@@ -1858,20 +2106,23 @@ class UpdateChecker:
             if own is not None and own.get("version") == version else {}
         skip = self._relay_skip.setdefault(version, set())
         said: list[str] = []
-        if self._check_lock is None:
-            self._check_lock = asyncio.Lock()
-        async with self._check_lock:   # (GitHub's cache is the checks' too)
-            cache = cache_from(self._data)
-            try:
-                await asyncio.to_thread(
-                    _relay.keep, data_dir, source, found, verification, need, cache, at=at,
-                    local=local, api=self.api, site=self.site, say=said.append, skip=skip)
-            except (_relay.RelayError, OSError, ValueError) as e:
-                why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
-                said.append(f"ser2netweb {version} is not relayed to other cluster nodes: "
-                            f"{why}")
-            self._data.update(cache_to(cache))
-            await self._save()
+        cache = cache_from(self._data)
+        limited = cache.retry_at
+        try:   # (without the checks' lock: this may download for minutes)
+            await asyncio.to_thread(
+                _relay.keep, data_dir, source, found, verification, need, cache, at=at,
+                local=local, api=self.api, site=self.site, say=said.append, skip=skip)
+        except (_relay.RelayError, OSError, ValueError) as e:
+            why = (e.strerror or str(e)) if isinstance(e, OSError) else str(e)
+            said.append(f"ser2netweb {version} is not relayed to other cluster nodes: "
+                        f"{why}")
+        # (GitHub's cache is the checks' too: only what was learned here goes into it)
+        now = cache_from(self._data)
+        now.attested.update(cache.attested)
+        if cache.retry_at != limited:
+            now.retry_at = cache.retry_at
+        self._data.update(cache_to(now))
+        await self._save()
         for line in said:
             self._say_once(f"updates: relay: {line}")
 

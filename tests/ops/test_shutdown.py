@@ -250,6 +250,8 @@ def test_service_managers_wait_long_enough():
     # the Homebrew formula's service (launchd's ExitTimeOut, systemd's TimeoutStopSec)
     brew = re.search(r"(?m)^    stop_timeout (\d+)$", read("packaging", "homebrew", "make_formula.py"))
     assert brew and int(brew.group(1)) >= longest, brew
+    from ser2netweb import winservice   # (--install-service / --uninstall-service, an update)
+    assert winservice.STOP_TIMEOUT_S >= longest, (winservice.STOP_TIMEOUT_S, longest)
     # where the service manager can't be told (FreeBSD's shutdown, MacPorts' daemondo), the
     # recipe says what limits a stop
     assert "rcshutdown_timeout" in read("packaging", "freebsd", "net", "ser2netweb", "files",

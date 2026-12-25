@@ -12,9 +12,11 @@ from typing import NamedTuple, Optional
 PATCH, MINOR, MAJOR = "patch", "minor", "major"
 KINDS = (PATCH, MINOR, MAJOR)
 
-_N = r"(?:0|[1-9][0-9]*)"
+# (a number and a pre-release of a sane length only: int() refuses a text of thousands of
+# digits with an error of its own, Python 3.11+)
+_N = r"(?:0|[1-9][0-9]{0,8})"
 _VERSION = re.compile(rf"v?(?P<major>{_N})\.(?P<minor>{_N})\.(?P<patch>{_N})"
-                      r"(?:-(?P<pre>[0-9A-Za-z.-]+))?")
+                      r"(?:-(?P<pre>[0-9A-Za-z.-]{1,64}))?")
 
 
 class Version(NamedTuple):

@@ -27,11 +27,14 @@ from __future__ import annotations
 import dataclasses
 import functools
 import heapq
+import itertools
 import random
+import re
 import time
+from bisect import bisect_left
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional, Sequence
 
 from ..config import ConfigError
 from ..i18n import _, ngettext
@@ -51,6 +54,11 @@ PUBLISH_S = 0.2          # how often a running job's result is updated for statu
 PUBLISH_SHARE = 0.05
 SAMPLES_MAX = 100_000    # latencies / intervals kept for the statistics
 ROWS_MAX = 4096          # per-probe rows an id sweep lists
+EXPECT_KEPT = 200        # missing, different, extra and timed frames an expectation lists each
+GIVE_UP_S = 3.0          # a generator waits this long for results that don't come any more
+# a generator without a gap: a pass at most every PASS_S, of so many frames per second (more
+# than any CAN bus carries), however fast an adapter without a real bus confirms them
+PASS_S, PASS_FPS = 0.001, 32_000
 NO_FRAMES = ((CAN_ERR_FLAG, CAN_ERR_FLAG),)   # a filter no data frame passes (errors do)
 
 
@@ -70,6 +78,17 @@ def _hex(text: str, name: str) -> bytes:
         return hex_bytes(text)
     except ConfigError:
         raise bad(f"{name}: not hex bytes: {text!r}.") from None
+
+
+def _whole(value: Any, name: str, low: int, high: Optional[int] = None) -> int:
+    """A whole number of a JSON object ("" and null: 0)."""
+    try:
+        number = int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        raise bad(f"{name}: expected a whole number.") from None
+    if number < low or high is not None and number > high:
+        raise bad(f"{name}: {low} or more." if high is None else f"{name}: {low} to {high}.")
+    return number
 
 
 def _mask(text: str, name: str, can_id: int) -> int:
@@ -133,7 +152,8 @@ def _ranges(ids: list[int]) -> list[str]:
 
 
 class _Base(Job):
-    """What the tools share: publishing the partial result, the hub's drop counter."""
+    """What the tools share: publishing the partial result, the hub's drop counter, the
+    bus's bit rates, whether its adapter confirms what it sends."""
 
     _published = 0.0
     _publish_every = PUBLISH_S
@@ -157,6 +177,29 @@ class _Base(Job):
             return int(self.hub.snapshot()["totals"].get("dropped") or 0)
         except Exception:
             return 0
+
+    def _bit_rates(self) -> tuple[int, int]:
+        """(bit rate, data bit rate) the bus runs, as far as the adapter says, else the ones
+        wanted."""
+        settings = self.hub.snapshot().get("settings") or {}
+        runs = settings.get("actual") or settings.get("wanted") or {}
+        bitrate = max(1, int(runs.get("bitrate") or 500000))
+        return bitrate, max(1, int(runs.get("data_bitrate") or bitrate))
+
+    def _confirms(self) -> bool:
+        """Whether the bus's adapter confirms the frames it sends: a frame's echo is then the
+        moment it was on the wire. Of an adapter that doesn't (most python-can interfaces)
+        the hub shows a frame as sent once its estimated time on the wire is over, and the
+        answer of a quick device is there before that."""
+        return (self.hub.snapshot().get("tx") or {}).get("confirms") is not False
+
+
+def _least_ns(can_id: int, flags: int, length: int, rates: tuple[int, int]) -> int:
+    """The shortest time (ns) a frame may take on the wire: frame_bits() counts the most
+    stuff bits it can have, at most a fifth of it. Nothing that comes sooner after it was
+    queued is an answer to it."""
+    nominal, data = frame_bits(can_id, flags, length)
+    return int(0.75e9 * (nominal / rates[0] + data / rates[1]))
 
 
 # ---------------------------------------------------------------------------- canfdtest
@@ -685,7 +728,7 @@ class SweepParams:
 
 class _Probe:
     __slots__ = ("can_id", "ref", "expected", "reacted", "late", "latency_us", "echo",
-                 "deadline", "refused", "reply")
+                 "deadline", "refused", "reply", "earliest")
 
     def __init__(self, can_id: int, expected: Optional[bool]) -> None:
         self.can_id = can_id
@@ -698,6 +741,7 @@ class _Probe:
         self.refused = ""
         self.ref = 0
         self.reply = 0
+        self.earliest = 0     # (perf_counter_ns) it can't have been answered before then
 
 
 class IdSweep(_Base):
@@ -716,24 +760,35 @@ class IdSweep(_Base):
             raise bad("data: at most 8 bytes.")
         self.fixed_reply = _id(p.reply_id, "reply_id") if p.reply_id else 0
         self.probes, self.truncated = self._probes(p)
-        filters = (exact_filter(self.fixed_reply),) if self.fixed_reply else ()
-        self.p = self.port(filters=filters)
-        if self.probes:
-            self.require_tx(self.p, self.probes[0].can_id)
+        # (no filter, not for a fixed answer identifier either: a session's filters go for
+        # its own echoes too, and each probe's has the probe's identifier)
+        self.p = self.port()
+        # (a probe that may not be sent is listed as refused; none may: no sweep)
+        code: Optional[str] = None
+        for pr in self.probes:
+            code = self.p.refusal(pr.can_id)
+            if code != "id-not-allowed":
+                break
+        if code:
+            raise refusal_error(code)
         self.progress(0, len(self.probes))
 
     def _probes(self, p: SweepParams) -> tuple[list[_Probe], bool]:
+        """The probes, at most max_probes, and whether that left identifiers out."""
         ids: list[int] = []
+        cut = False
         if p.ids.strip():
             try:
                 ranges = allow_ids_ranges(p.ids)
             except ConfigError as e:
                 raise bad(f"ids: {e}") from None
-            for low, high in ranges:
+            for n, (low, high) in enumerate(ranges, 1):
                 if high - low + 1 > p.max_probes:
                     high = low + p.max_probes - 1
+                    cut = True
                 ids.extend(range(low, high + 1))
                 if len(ids) > 4 * p.max_probes:
+                    cut = cut or n < len(ranges)
                     break
         for flt in self.filters:
             ids.append(flt.can_id)
@@ -760,8 +815,7 @@ class IdSweep(_Base):
             seen.add(can_id)
             expected = any(f.accepts(can_id) for f in self.filters) if self.filters else None
             out.append(_Probe(can_id, expected))
-        truncated = len(out) > p.max_probes
-        return out[:p.max_probes], truncated
+        return out[:p.max_probes], cut or len(out) > p.max_probes
 
     def _reply_id(self, can_id: int) -> int:
         if self.fixed_reply:
@@ -772,6 +826,7 @@ class IdSweep(_Base):
     def run(self) -> None:
         p: SweepParams = self.params
         in_flight = 1 if self.fixed_reply else p.in_flight
+        confirms, rates = self._confirms(), self._bit_rates()
         timeout = p.reply_timeout_ms * 1_000_000
         max_age = max(1, int(self.hub.bus.tx.max_age_ms)) * 1_000_000
         out: list[_Probe] = []
@@ -791,6 +846,8 @@ class IdSweep(_Base):
                 rtr = bool(pr.can_id & CAN_RTR_FLAG)
                 req = self.p.request(pr.can_id, b"" if rtr else self.data,
                                      length=len(self.data), max_age_ns=max_age)
+                pr.earliest = time.perf_counter_ns() + _least_ns(pr.can_id, 0, len(self.data),
+                                                                 rates)
                 code = self.p.send([req])[0]
                 if code != "queued":
                     if code in ("id-not-allowed", "bad-frame", "bad-length"):
@@ -827,8 +884,11 @@ class IdSweep(_Base):
                             o.deadline = t + timeout
                             break
                     continue
-                hit = next((o for o in out if o.reply == f.can_id
-                            and (o.echo is not None or self.fixed_reply == 0)), None)
+                # (a fixed answer identifier: only after the probe went out, else it is the
+                # answer to the one before)
+                hit = next((o for o in out if o.reply == f.can_id and (
+                    o.echo is not None or not self.fixed_reply
+                    or not confirms and time.perf_counter_ns() >= o.earliest)), None)
                 if hit is not None:
                     hit.reacted = True
                     if hit.echo is not None:
@@ -856,7 +916,7 @@ class IdSweep(_Base):
         if self.filters:
             if r["unexpected_accept_count"] or r["unexpected_reject_count"]:
                 self.verdict = "fail"
-            elif not self.stopping():
+            elif not self.stopping() and not self.truncated:
                 self.verdict = "pass"
 
     def _result(self, others: int) -> dict[str, Any]:
@@ -888,6 +948,12 @@ class IdSweep(_Base):
         if self.filters:
             text += " " + _("{0} should have been filtered out, {1} should have passed.").format(
                 r.get("unexpected_accept_count", 0), r.get("unexpected_reject_count", 0))
+        if self.truncated:
+            count = r.get("probes", 0)
+            text += " " + ngettext(
+                "Not every identifier was tried: the sweep was cut at {0} probe.",
+                "Not every identifier was tried: the sweep was cut at {0} probes.",
+                count).format(count)
         return text
 
 
@@ -949,15 +1015,18 @@ class Generator(_Base):
     def prepare(self) -> None:
         p: GeneratorParams = self.params
         self.ident = _id(p.id, "id", p.extended)
-        self.low = plain_id(_id(p.id_min, "id_min"))
-        self.high = plain_id(_id(p.id_max, "id_max"))
+        low, high = _id(p.id_min, "id_min"), _id(p.id_max, "id_max")
+        self.low, self.high = plain_id(low), plain_id(high)
+        # (29 bit for one limit is 29 bit for the range)
+        self.ext = p.extended or bool((low | high | self.ident) & CAN_EFF_FLAG)
         if self.high < self.low:
             raise bad("id_max must not be below id_min.")
         self.fixed = _hex(p.data, "data")
         self.flags = _flags(p.fd, p.brs)
         self.rng = random.Random(p.seed or None)  # noqa: S311 (test traffic, not secrets)
         self.p = self.port(filters=NO_FRAMES, want_own=False)
-        self.require_tx(self.p, self.ident if p.id_mode == "fixed" else self.low, self.flags)
+        self.require_tx(self.p, self.ident if p.id_mode == "fixed" else
+                        self.low | (CAN_EFF_FLAG if self.ext else 0), self.flags)
         self.n = 0
         self.next_id = self.low
         self.counter = 0
@@ -965,7 +1034,7 @@ class Generator(_Base):
 
     def _frame(self) -> tuple[int, int, int, bytes]:
         p: GeneratorParams = self.params
-        ext = p.extended or bool(self.ident & CAN_EFF_FLAG)
+        ext = self.ext
         if p.id_mode == "fixed":
             can_id = self.ident
         else:
@@ -1009,12 +1078,9 @@ class Generator(_Base):
 
     def run(self) -> None:
         p: GeneratorParams = self.params
-        snap = self.hub.snapshot()
-        actual = (snap.get("settings") or {}).get("actual") or \
-            (snap.get("settings") or {}).get("wanted") or {}
-        bitrate = max(1, int(actual.get("bitrate") or 500000))
-        data_rate = max(1, int(actual.get("data_bitrate") or bitrate))
+        bitrate, data_rate = self._bit_rates()
         ceiling = float(self.hub.bus.tx.max_load_percent or 0)
+        patience = GIVE_UP_S + max(0, int(self.hub.bus.tx.max_age_ms)) / 1000
         pending: dict[int, float] = {}       # ref -> busy seconds of the frame
         results = {"sent": 0, "expired": 0, "flushed": 0}
         refused: dict[str, int] = {}
@@ -1024,7 +1090,8 @@ class Generator(_Base):
         busy_queued = 0.0
         load_max = 0.0
         t0 = time.monotonic()
-        next_burst = t0
+        next_burst = last_pass = t0
+        last_result = t0                     # when a frame was queued or had its result, lately
         end = t0 + p.duration_s if p.duration_s else 0.0
         stop_submit = False
         while not self.stopping():
@@ -1033,15 +1100,19 @@ class Generator(_Base):
                 stop_submit = True
             if stop_submit and not pending:
                 break
-            if stop_submit and end and now >= end + 3.0:
+            if stop_submit and ((end and now >= end + GIVE_UP_S)
+                                or now - last_result >= patience):
                 break   # what is still queued: reported as outstanding
             wait = 0.05
             if not stop_submit:
                 held = ceiling and self.hub.load_percent() > ceiling
+                allowed = p.target_load_percent / 100 * (now - t0)
+                if held or allowed - busy_queued > p.target_load_percent / 100:
+                    # (held back, or more than 1 s behind: no catching up)
+                    busy_queued = max(busy_queued, allowed)
                 if held:
                     counts["held"] += 1
                 elif p.target_load_percent:
-                    allowed = p.target_load_percent / 100 * (now - t0)
                     batch: list[tuple[int, int, int, bytes]] = []
                     while (busy_queued < allowed + 0.002 and len(pending) + len(batch)
                            < p.max_outstanding
@@ -1054,7 +1125,10 @@ class Generator(_Base):
                     wait = 0.002
                 elif now >= next_burst:
                     room = p.max_outstanding - len(pending)
-                    size = min(p.burst, room)
+                    burst = p.burst if p.gap_ms else max(p.burst, int((now - last_pass)
+                                                                      * PASS_FPS))
+                    size = min(burst, room)
+                    last_pass = now
                     if p.count:
                         size = min(size, p.count - counts["requested"])
                     if size < p.burst and not p.count:
@@ -1067,9 +1141,17 @@ class Generator(_Base):
                     next_burst += p.gap_ms / 1000
                     if next_burst < now - 1.0:
                         next_burst = now     # (fell far behind: no catching-up burst)
-                    wait = max(0.0, min(wait, next_burst - time.monotonic()))
-                else:
+                    if not p.gap_ms:
+                        next_burst = now + PASS_S
+                    if p.gap_ms or room > 0:    # (none: until a result comes)
+                        wait = max(0.0, min(wait, next_burst - time.monotonic()))
+                elif p.gap_ms:
                     wait = max(0.0, min(wait, next_burst - now))
+                else:    # (every result would end a take(): they come together after it)
+                    self.sleep(next_burst - now)
+                    wait = 0.0
+            if not stop_submit:
+                last_result = time.monotonic()
             for kind, payload in _each(self.p.take(wait, self._stop)):
                 if kind == "frame":
                     if payload.can_id & CAN_ERR_FLAG:
@@ -1080,6 +1162,7 @@ class Generator(_Base):
                 busy = pending.pop(payload.get("ref"), None)
                 if busy is None:
                     continue
+                last_result = time.monotonic()
                 result = str(payload.get("result"))
                 if result == "sent":
                     results["sent"] += 1
@@ -1386,7 +1469,9 @@ class LatencyParams:
 
 class Latency(_Base):
     """Request -> response time: sends the request, waits for its echo (the moment it
-    completed on the wire) and for the first matching response after it."""
+    completed on the wire) and for the first matching response after it. An adapter without
+    transmit echoes doesn't tell that moment: it is estimated from when the request was
+    handed over and how long it takes on the wire ("clock": "estimated")."""
 
     kind = "latency"
     Params = LatencyParams
@@ -1416,12 +1501,16 @@ class Latency(_Base):
         clocks: dict[str, int] = {}
         counts = {"sent": 0, "ok": 0, "timeouts": 0, "early": 0, "tx_failed": 0}
         max_age = max(1, int(self.hub.bus.tx.max_age_ms)) * 1_000_000
+        confirms = self._confirms()
+        on_wire = _least_ns(self.req_id, self.flags, len(self.req_data), self._bit_rates())
         for i in range(p.count):
             if self.stopping() or self.p.closed:
                 break
             started = time.monotonic()
             req = self.p.request(self.req_id, self.req_data, flags=self.flags,
                                  max_age_ns=max_age)
+            completed = time.time_ns() + on_wire        # (without echoes: the earliest)
+            earliest = time.perf_counter_ns() + on_wire
             code = self.p.send([req])[0]
             if code != "queued":
                 raise refusal_error(code)
@@ -1429,14 +1518,17 @@ class Latency(_Base):
             echo: Optional[Frame] = None
             give_up = time.monotonic() + max_age / 1e9 + p.timeout_ms / 1000
             answered = False
-            while not self.stopping() and not answered:
+            # (without echoes the answer may come before the request shows as sent: that is
+            # waited for too, else it would be taken for the next request's)
+            while not self.stopping() and not (answered and echo is not None):
                 left = give_up - time.monotonic()
                 if left <= 0:
                     break
                 for kind, payload in _each(self.p.take(min(left, 0.05), self._stop)):
                     if kind == "tx":
                         if payload.get("ref") == req.ref and payload.get("result") != "sent":
-                            counts["tx_failed"] += 1
+                            if not answered:
+                                counts["tx_failed"] += 1
                             give_up = 0.0
                         continue
                     if kind != "frame" or payload.can_id & CAN_ERR_FLAG:
@@ -1449,10 +1541,14 @@ class Latency(_Base):
                         continue
                     if answered or not self._matches(f):
                         continue
-                    if echo is None:
+                    if echo is not None:
+                        ns, clock = _hw_or_ts(echo, f, p.clock)
+                        clock = clock if confirms else "estimated"
+                    elif not confirms and time.perf_counter_ns() >= earliest:
+                        ns, clock = max(0, f.ts - completed), "estimated"
+                    else:
                         counts["early"] += 1
                         continue
-                    ns, clock = _hw_or_ts(echo, f, p.clock)
                     clocks[clock] = clocks.get(clock, 0) + 1
                     values.append(ns / 1000)
                     counts["ok"] += 1
@@ -1518,7 +1614,8 @@ class Expected:
 
 def parse_frame(item: Any, name: str = "frame") -> Expected:
     """A frame from JSON: {"id", "data", "fd", "brs", "rtr", "len", "t_ms"} or candump's
-    text "123#0102", "123#R", "123#R4", "123##1AABB" (CAN FD, flags digit: 1 = BRS)."""
+    text "123#0102", "123#R", "123#R4", "123##1AABB" (CAN FD, flags digit: 1 = BRS), a
+    classic frame of 8 bytes with a DLC of 9 to 15 as "123#1122334455667788_C", "123#R8_C"."""
     t_ms: Optional[float] = None
     if isinstance(item, str):
         text = item.strip()
@@ -1528,22 +1625,36 @@ def parse_frame(item: Any, name: str = "frame") -> Expected:
         can_id = _id(ident, name)
         flags = 0
         if rest.startswith("#"):
-            if len(rest) < 2:
+            if rest[1:2] not in set("0123456789abcdefABCDEF"):
                 raise bad(f"{name}: CAN FD form ID##FDATA expected: {item!r}.")
             flags = F_FD | (F_BRS if int(rest[1], 16) & 1 else 0)
             data = _hex(rest[2:], name)
         elif rest[:1] in ("R", "r"):
-            can_id |= CAN_RTR_FLAG
-            length = int(rest[1:] or "0", 16) if rest[1:] else 0
-            return Expected(can_id, 0, length, b"", None)
+            m = re.fullmatch(r"([0-8]?)|8_([9A-Fa-f])", rest[1:].strip())
+            if m is None:
+                raise bad(f"{name}: remote request form ID#R, ID#R4 or ID#R8_C expected: "
+                          f"{item!r}.")
+            raw = int(m[2] or "0", 16)
+            return Expected(can_id | CAN_RTR_FLAG, raw << F_RAW_DLC_SHIFT,
+                            8 if raw else int(m[1] or "0"), b"", None)
         else:
-            data = _hex(rest, name)
+            m = re.fullmatch(r"(.*)_([9A-Fa-f])", rest)
+            data = b""
+            if m is not None:
+                try:
+                    data = hex_bytes(m[1])
+                except ConfigError:
+                    pass          # (an "_" between the digits of a byte's text, or no hex)
+            if m is not None and len(data) == 8:
+                flags = int(m[2], 16) << F_RAW_DLC_SHIFT
+            else:
+                data = _hex(rest, name)
     elif isinstance(item, dict):
         can_id = _id(str(item.get("id", "")), name)
         flags = _flags(bool(item.get("fd")), bool(item.get("brs")))
         if item.get("rtr"):
             can_id |= CAN_RTR_FLAG
-            return Expected(can_id, 0, int(item.get("len") or 0), b"",
+            return Expected(can_id, 0, _whole(item.get("len"), f"{name}.len", 0, 8), b"",
                             _ms(item.get("t_ms"), name))
         data = _hex(str(item.get("data", "")), name)
         t_ms = _ms(item.get("t_ms"), name)
@@ -1596,77 +1707,103 @@ def expected_from_file(path: Any, *, timing: bool = True, limit: int = 10_000) -
     return read_expected(path, timing=timing, limit=limit)[0]
 
 
+def _first(values: Iterator[Any], keep: int) -> list[Any]:
+    return list(itertools.islice(values, keep))
+
+
 def compare(expected: list[Expected], received: list[Frame], *, t0_ns: int = 0,
-            ordered: bool = True, tolerance_ms: float = 10.0) -> dict[str, Any]:
+            ordered: bool = True, tolerance_ms: float = 10.0, others: Sequence[Frame] = (),
+            others_count: int = 0, keep: int = EXPECT_KEPT) -> dict[str, Any]:
     """Expected frames against received ones: matched, missing, extra, different bytes,
-    timing. Pure (the ring buffer's frames can be checked with it too)."""
+    timing. Pure (the ring buffer's frames can be checked with it too). Of the missing,
+    different, extra and timed frames the first `keep` each are listed (of the timed ones
+    those out of tolerance first), all are counted. `others_count` frames came besides
+    `received` whose identifiers nobody expects, extra ones (`others`: the first of them)."""
     used = [False] * len(received)
     pairs: list[tuple[int, int]] = []          # (expected index, received index)
     missing: list[int] = []
-
-    def key(f: Frame) -> tuple[int, int]:
-        return f.can_id, f.flags & F_FD
+    by_key: dict[tuple[int, int], list[int]] = {}      # where in `received`, ascending
+    for j, f in enumerate(received):
+        by_key.setdefault((f.can_id, f.flags & F_FD), []).append(j)
+    none: list[int] = []
 
     if ordered:
         pos = 0
         for i, e in enumerate(expected):
-            j = next((k for k in range(pos, len(received)) if not used[k]
-                      and key(received[k]) == e.key()), None)
-            if j is None:
+            places = by_key.get(e.key(), none)
+            n = bisect_left(places, pos)
+            if n == len(places):
                 missing.append(i)
                 continue
-            used[j] = True
-            pos = j + 1
-            pairs.append((i, j))
+            used[places[n]] = True
+            pos = places[n] + 1
+            pairs.append((i, places[n]))
     else:
+        exact: dict[tuple[Any, ...], deque[int]] = {}
+        for j, f in enumerate(received):
+            exact.setdefault((f.can_id, f.flags & F_FD, f.length, f.data), deque()).append(j)
         rest: list[int] = []
         for i, e in enumerate(expected):
-            j = next((k for k, f in enumerate(received) if not used[k] and key(f) == e.key()
-                      and f.data == e.data and f.length == e.length), None)
-            if j is None:
+            same = exact.get((*e.key(), e.length, e.data))
+            if same:
+                j = same.popleft()
+                used[j] = True
+                pairs.append((i, j))
+            else:
                 rest.append(i)
-            else:
-                used[j] = True
-                pairs.append((i, j))
+        free = {k: deque(j for j in places if not used[j]) for k, places in by_key.items()}
         for i in rest:
-            e = expected[i]
-            j = next((k for k, f in enumerate(received) if not used[k] and key(f) == e.key()),
-                     None)
-            if j is None:
-                missing.append(i)
-            else:
+            left = free.get(expected[i].key())
+            if left:
+                j = left.popleft()
                 used[j] = True
                 pairs.append((i, j))
+            else:
+                missing.append(i)
         pairs.sort()
-    different = []
-    timing = []
-    matched = 0
+    different: list[dict[str, Any]] = []
+    different_count = timing_count = 0
+    on_time: list[dict[str, Any]] = []
+    off_time: list[dict[str, Any]] = []
+    timing_failures = 0
     for i, j in pairs:
         e, f = expected[i], received[j]
-        if f.data == e.data and f.length == e.length:
-            matched += 1
-        else:
-            diff = _diff(f.data, e.data)
-            different.append({"index": i, "id": fmt_id(e.can_id), "expected": e.data.hex(),
-                              "got": f.data.hex(), "len_expected": e.length,
-                              "len_got": f.length, "seq": f.seq,
-                              "bytes": [{"i": k,
-                                         "expected": f"{e.data[k]:02X}" if k < len(e.data) else None,
-                                         "got": f"{f.data[k]:02X}" if k < len(f.data) else None}
-                                        for k in diff[:64]]})
+        if f.data != e.data or f.length != e.length:
+            different_count += 1
+            if len(different) < keep:
+                diff = _diff(f.data, e.data)
+                different.append({
+                    "index": i, "id": fmt_id(e.can_id), "expected": e.data.hex(),
+                    "got": f.data.hex(), "len_expected": e.length, "len_got": f.length,
+                    "seq": f.seq,
+                    "bytes": [{"i": k,
+                               "expected": f"{e.data[k]:02X}" if k < len(e.data) else None,
+                               "got": f"{f.data[k]:02X}" if k < len(f.data) else None}
+                              for k in diff[:64]]})
         if e.t_ms is not None and t0_ns:
             got = (f.ts - t0_ns) / 1e6
             dev = got - e.t_ms
-            timing.append({"index": i, "id": fmt_id(e.can_id), "expected_ms": e.t_ms,
-                           "got_ms": round(got, 3), "deviation_ms": round(dev, 3),
-                           "ok": abs(dev) <= tolerance_ms})
-    extra = [{"id": fmt_id(f.can_id), "data": f.data.hex(), "len": f.length, "seq": f.seq,
-              "t_ms": round((f.ts - t0_ns) / 1e6, 3) if t0_ns else None}
-             for k, f in enumerate(received) if not used[k]]
-    return {"expected": len(expected), "received": len(received), "matched": matched,
-            "missing": [{"index": i, **expected[i].to_dict()} for i in missing],
-            "different": different, "extra": extra, "timing": timing,
-            "timing_failures": sum(1 for t in timing if not t["ok"])}
+            ok = abs(dev) <= tolerance_ms
+            timing_count += 1
+            timing_failures += not ok
+            kept = on_time if ok else off_time
+            if len(kept) < keep:
+                kept.append({"index": i, "id": fmt_id(e.can_id), "expected_ms": e.t_ms,
+                             "got_ms": round(got, 3), "deviation_ms": round(dev, 3), "ok": ok})
+    timing = sorted((off_time + on_time)[:keep], key=lambda t: t["index"])
+    extra = _first((f for k, f in enumerate(received) if not used[k]), keep)
+    extra = sorted([*extra, *others], key=lambda f: f.seq)[:keep]
+    return {"expected": len(expected), "received": len(received) + others_count,
+            "matched": len(pairs) - different_count,
+            "missing": [{"index": i, **expected[i].to_dict()} for i in missing[:keep]],
+            "missing_count": len(missing),
+            "different": different, "different_count": different_count,
+            "extra": [{"id": fmt_id(f.can_id), "data": f.data.hex(), "len": f.length,
+                       "seq": f.seq,
+                       "t_ms": round((f.ts - t0_ns) / 1e6, 3) if t0_ns else None}
+                      for f in extra],
+            "extra_count": len(received) - len(pairs) + others_count,
+            "timing": timing, "timing_count": timing_count, "timing_failures": timing_failures}
 
 
 @dataclass
@@ -1690,7 +1827,8 @@ class ExpectParams:
 class ExpectationCheck(_Base):
     """Sends the stimulus (if any), listens, and compares what came with the expected
     frames byte by byte; times count from the first stimulus frame's echo (else from
-    the start)."""
+    the start). The result lists the first EXPECT_KEPT missing, different, extra and timed
+    frames each and counts them all; the job's parameters show as many of the frames."""
 
     kind = "expect"
     Params = ExpectParams
@@ -1714,11 +1852,17 @@ class ExpectationCheck(_Base):
         last = max((e.t_ms for e in self.expected if e.t_ms is not None), default=None)
         self.window = p.window_ms / 1000 if p.window_ms else (
             (last + 500 + p.tolerance_ms) / 1000 if last is not None else 2.0)
+        # (what status() copies for every look at the jobs: not a log file's 10 000 frames)
+        self.params = dataclasses.replace(p, expected=p.expected[:EXPECT_KEPT],
+                                          stimulus=p.stimulus[:EXPECT_KEPT])
         self.progress(0, int(self.window * 1000))
 
     def run(self) -> None:
         p: ExpectParams = self.params
         received: list[Frame] = []
+        keys = {e.key() for e in self.expected}
+        others: list[Frame] = []        # of identifiers nobody expects: the first ones ...
+        others_count = 0                # ... and how many
         t0_ns = time.time_ns()
         first_ref = 0
         if self.stimulus:
@@ -1754,17 +1898,23 @@ class ExpectationCheck(_Base):
                 f: Frame = payload
                 if f.can_id & CAN_ERR_FLAG or f.origin == self.p.session.id:
                     continue
-                received.append(f)
+                if (f.can_id, f.flags & F_FD) in keys:
+                    received.append(f)
+                    continue
+                others_count += 1
+                if len(others) < EXPECT_KEPT:
+                    others.append(f)
             if self.p.closed:
                 break
             self.progress(min(int((time.monotonic() - start) * 1000), int(self.window * 1000)))
         result = compare(self.expected, received, t0_ns=t0_ns, ordered=p.ordered,
-                         tolerance_ms=p.tolerance_ms)
+                         tolerance_ms=p.tolerance_ms, others=others,
+                         others_count=others_count)
         self._publish(result, True)
         if self.stopping():
             return
-        failed = (result["missing"] or result["different"] or result["timing_failures"]
-                  or result["extra"])
+        failed = (result["missing_count"] or result["different_count"]
+                  or result["timing_failures"] or result["extra_count"])
         self.verdict = "fail" if failed else "pass"
 
     def summary(self) -> str:
@@ -1775,8 +1925,8 @@ class ExpectationCheck(_Base):
         return ngettext(
             "{0} of {1} expected frame matched; {2} missing, {3} different, {4} extra.",
             "{0} of {1} expected frames matched; {2} missing, {3} different, {4} extra.",
-            n).format(r.get("matched", 0), n, len(r.get("missing", [])),
-                      len(r.get("different", [])), len(r.get("extra", [])))
+            n).format(r.get("matched", 0), n, r.get("missing_count", 0),
+                      r.get("different_count", 0), r.get("extra_count", 0))
 
 
 # ---------------------------------------------------------------------------- responder
@@ -1802,22 +1952,22 @@ class _Rule:
         if len(self.data_mask) != len(self.data):
             raise bad(f"{name}: data_mask must be as long as data.")
         self.reply_id = _id(str(d["reply_id"]), f"{name}.reply_id") if d.get("reply_id") else 0
-        self.offset = int(d.get("reply_offset") or 0)
+        self.offset = _whole(d.get("reply_offset"), f"{name}.reply_offset", -CAN_EFF_MASK,
+                             CAN_EFF_MASK)
         self.reply_data = _hex(str(d.get("reply_data", "")), f"{name}.reply_data")
         self.mode = str(d.get("reply_mode") or "fixed")
         if self.mode not in ("fixed", "copy", "increment"):
             raise bad(f"{name}.reply_mode: fixed, copy or increment.")
-        self.reply_len = int(d.get("reply_len") or 0)
+        self.reply_len = _whole(d.get("reply_len"), f"{name}.reply_len", 0, 64)
         self.flags = _flags(bool(d.get("fd")), bool(d.get("brs")))
         delay = d.get("delay_ms") or 0
         if isinstance(delay, bool) or not isinstance(delay, (int, float)) or \
                 not 0 <= delay <= 3_600_000:
             raise bad(f"{name}.delay_ms: 0 to 3600000.")
         self.delay_ns = int(delay * 1_000_000)
-        self.max_count = int(d.get("max_count") or 0)
-        if self.max_count < 0 or self.reply_len < 0 or not len_ok(
-                self.reply_len, bool(self.flags & F_FD)) and self.reply_len:
-            raise bad(f"{name}: max_count 0 or more; reply_len a frame length.")
+        self.max_count = _whole(d.get("max_count"), f"{name}.max_count", 0)
+        if not len_ok(self.reply_len, bool(self.flags & F_FD)):
+            raise bad(f"{name}: reply_len a frame length.")
         self.triggers = self.sent = self.failed = self.refused = self.skipped = 0
         self.latency: list[float] = []
 
@@ -1858,6 +2008,15 @@ class _Rule:
         data = (data + bytes(length))[:length]
         return can_id, self.flags, length, data
 
+    def replies_with(self) -> Optional[int]:
+        """The identifier of every reply; None when it varies with the frame answered."""
+        if self.reply_id:
+            return self.reply_id
+        width = CAN_EFF_MASK if self.can_id & CAN_EFF_FLAG else CAN_SFF_MASK
+        if self.mask & width != width:
+            return None
+        return (self.can_id & CAN_EFF_FLAG) | ((plain_id(self.can_id) + self.offset) & width)
+
     def describe(self) -> dict[str, Any]:
         return {"index": self.index, "id": fmt_id(self.can_id), "triggers": self.triggers,
                 "sent": self.sent, "failed": self.failed, "refused": self.refused,
@@ -1892,7 +2051,11 @@ class Responder(_Base):
         self.p = self.port(filters=tuple((r.can_id & ~CAN_RTR_FLAG, r.mask) for r in self.rules),
                            want_errors=False)
         first = self.rules[0]
-        self.require_tx(self.p, first.reply_id or first.can_id & ~CAN_RTR_FLAG, first.flags)
+        reply = first.replies_with()
+        code = self.p.refusal(first.can_id & ~CAN_RTR_FLAG if reply is None else reply,
+                              first.flags)
+        if code and not (reply is None and code == "id-not-allowed"):
+            raise refusal_error(code)
         self.progress(0, p.max_total or None)
 
     def run(self) -> None:

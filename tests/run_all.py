@@ -385,6 +385,7 @@ PORTABLE = [
     "packaging/test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
     "can/test_can_pythoncan_units.py",  # python-can backend's pure parts: bit timing, errors, CANlib frames (seeded)
+    "can/test_can_pythoncan_vendors.py",  # python-can's PCAN, SLCAN, Vector and gs_usb classes on stand-in drivers
     "can/test_can_pythoncan_generic.py",  # python-can backend on scripted interfaces: open, rx/tx failures, flush, restart
     "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
     "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
@@ -450,6 +451,7 @@ PORTABLE = [
     "updates/test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
     "updates/test_update_linux_edges.py",  # ... its edges: trust, sources, lock, faults, finishing, signals
     "updates/test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
+    "updates/test_update_checker.py",   # ... from one check to the next: failed checks, changed settings, clocks, languages
     "updates/test_update_auto.py",      # the mode auto: the window, approvals, a rollout's request, REST
     "updates/test_update_auto_edges.py",  # ... at the install, rings with a failing cluster, approvals, peers' requests
     "updates/test_update_follow.py",    # an update another process handed over is followed at once

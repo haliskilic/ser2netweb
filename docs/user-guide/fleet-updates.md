@@ -44,7 +44,8 @@ all of this holds:
 It then installs as an admin's *Install* does (the backup, the hand-over, the new version's
 check of itself, the rollback), with `auto` as who asked in the audit log (`update_install`).
 It tries once per version and window: an installation that could not be handed over (a
-staged file that changed after it was verified, say) is tried again in the next window; one
+staged file that changed after it was verified, say: it is downloaded again) is tried again
+in the next window; one
 that was rolled back or failed is not tried again by itself (an admin may install it).
 Settings → *Updates* and the dashboard's banner say what it waits for and from when.
 
@@ -54,15 +55,19 @@ for an admin's approval: the banner and Settings → *Updates* say why (*a minor
 **Approve for the window** beside *Install* (now). An approved release is installed in the
 next window by the rules above (as `auto (approved by <admin>)`; one that is not verified is
 downloaded then, and the approval kept in its `staged.json`); **Withdraw the approval** takes
-it back. An approval is for one version on this node: it is kept in `update-state.json` and
+it back. An approval is for one version on this node and for the reasons it was given for: when
+another comes to them (a minor release approved while it was verified is *not verified* at a
+later check, say), it waits for a new approval. It is kept in `update-state.json` and
 the audit log (`update_approve`, `update_unapprove`) and dropped when that version is
 installed or the check offers another release. The notification *New ser2netweb release*
 and the log say "approval needed" for such a release.
 
 **A node that is switched off at night.** *If this node was off during its window*
 (`window.missed`): *wait for the next window* (`wait`, the default), or *install soon after
-it starts* (`at-start`): a node that did not run during its last window installs ten minutes
-after its start, by the same rules, until the next window begins.
+it starts* (`at-start`): a node that did not run during its last window (or only in its last
+five minutes), or slept through it, installs ten minutes after its start, by the same rules,
+until the next window begins. One that ran then has missed nothing, also when its mode or
+its window was another one.
 
 **Other nodes.** *Let an admin of another node of the LAN cluster have a release installed
 here* (`allow_peer_install`, off by default) is for a rollout from the cluster panel. Such a
@@ -127,7 +132,8 @@ server, another node); only *when* the mode *Automatic* installs one differs. Se
 - An early-ring node not heard from for more than 24 hours is not waited for (it is listed
   as *not heard from*), unless the last time it was heard from it was installing that
   release, or running it with its check of itself still under way: that holds it. One not
-  heard from for a week is forgotten (what it failed stays remembered, and so does a release
+  heard from for a week while a release is offered (the time without one does not count) is
+  forgotten (what it failed stays remembered, and so does a release
   it went silent installing: that release stays held until that node's own later
   installation of it holds); once every early-ring node is forgotten, the cluster counts as
   having no early ring.
@@ -156,8 +162,9 @@ audit log has `update_ring_open` and `update_ring_hold` (the mode *Automatic*).
 **How the nodes know.** Each node tells the cluster its ring in the answer the cluster panel
 already reads (`/api/cluster/local`: the cap `update-rings`, `updates.ring` — also while its
 updates are *Off* — and `updates.failed`, the releases whose installation failed there). A
-main-ring node reads those answers only while a release is offered, and only from nodes
-whose link is signed with the cluster key; nothing else is asked and nothing leaves the
+main-ring node reads those answers only while a release is offered (in the mode *Automatic*
+also once after each scheduled check, to know the early ring before the next release comes),
+and only from nodes whose link is signed with the cluster key; nothing else is asked and nothing leaves the
 LAN. In the mode *Automatic* it asks at most every 15 minutes — once an hour while the ring
 changes nothing (no wait, no early-ring node known, no failure noted) — and once more just
 before it installs a release by itself. In the modes *Notify* and *Download* it asks only

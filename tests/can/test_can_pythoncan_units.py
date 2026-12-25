@@ -23,7 +23,10 @@ import logging
 import os
 import random
 import sys
+import threading
+import time
 import types
+from collections import deque
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._optional import need
@@ -162,6 +165,69 @@ def test_bit_timing_segments():
     print("bit timing: segments of both phases, jump widths, quanta that don't fit  OK")
 
 
+def test_calculated_segments_are_taken():
+    """What the bit timing calculator offers for a Kvaser goes through CANlib with exactly its
+    segments: its tq of 12.5 ns (one period at 80 MHz) is told as 13."""
+    import can
+
+    from ser2netweb.can import bittiming as bt
+    for controller in ("kvaser-rt", "kvaser-kcan"):
+        for rate, data_rate in ((1_000_000, 0), (800_000, 0), (500_000, 0), (1_000_000, 8_000_000),
+                                (500_000, 5_000_000), (500_000, 2_000_000)):
+            r = bt.calculate(controller, rate, data_bitrate=data_rate, limit=2000)
+            best = dict(r["best"]["settings"])
+            if data_rate:
+                best.update(r["data"]["best"]["settings"], fd=True)
+            s = BusSettings(**best)
+            kw = pc.kvaser_timing_kwargs(s, can)
+            t = kw.get("timing")
+            got = (kw["bitrate"], 0) if t is None else (t.nom_bitrate, t.data_bitrate)
+            assert got == (rate, data_rate), (controller, best, kw)
+            assert pc.kvaser_segments_bitrate(s) == rate, best
+    print("the calculator's best settings for a Kvaser are taken by the CANlib path  OK")
+
+
+def test_reader_lock():
+    """Who wants the lock gets it after the reader's current read, however fast that one takes
+    it again; a frame queue emptied by another thread meanwhile is no error."""
+    lock = pc._ReaderLock()
+    stop = threading.Event()
+
+    def reader():
+        while not stop.is_set():
+            with lock.reader():
+                time.sleep(0.05)
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        started = time.monotonic()
+        for _ in range(20):
+            with lock:
+                pass
+        took = time.monotonic() - started
+    finally:
+        stop.set()
+        t.join(10)
+    assert took < 5, f"{took:.1f} s for 20 turns of a 0.05 s read"
+    assert lock._nobody.is_set() and not lock._waiting
+
+    b = pc.PythonCanBackend(CanBusConfig.from_dict({
+        "name": "x", "adapter": {"backend": "pythoncan", "pythoncan": {
+            "interface": "virtual", "channel": "units-reader"}}}), lambda text: None)
+    b.open()
+
+    class Queue(deque):       # (looked at only while nobody else may empty it)
+        def popleft(self):
+            assert b._rx_lock._lock.locked(), "taken without the lock"
+            return super().popleft()
+
+    b._injected = Queue([pc.RawRx(1, 0, 0x20000004, 0, 8, bytes(8), False, 0)])
+    assert len(b.recv(0.01)) == 1
+    b.close()
+    print("the reader's lock: others get their turn; waiting frames are taken under it  OK")
+
+
 def test_bit_timing_fuzz():
     """Any classic segments: exactly those segments, or NotSupported (never another error);
     those inside the ranges every controller takes always fit."""
@@ -178,10 +244,12 @@ def test_bit_timing_fuzz():
             prop, ph1, ph2 = rng.randint(0, 9), rng.randint(1, 9), rng.randint(1, 9)
             sjw = rng.choice((0, 0, 1, 2, 3, 4, 5))
             s = BusSettings(tq=tq, prop_seg=prop, phase_seg1=ph1, phase_seg2=ph2, sjw=sjw)
-            whole = (tq * f_clock) % 10**9 == 0 and tq * f_clock // 10**9 >= 1
+            # (tq is told in whole ns: within 1 ns of a whole number of periods is that many)
+            periods = round(tq * f_clock / 1e9)
+            whole = periods >= 1 and abs(periods * 1e9 / f_clock - tq) < 1
             want_sjw = sjw or max(1, min(ph1, ph2 // 2))
             tseg1, nbt = prop + ph1, 1 + prop + ph1 + ph2
-            safe = (whole and 1 <= tq * f_clock // 10**9 <= 32 and 1 <= tseg1 <= 16
+            safe = (whole and periods <= 32 and 1 <= tseg1 <= 16
                     and ph2 <= 8 and want_sjw <= min(4, ph2) and (1 + tseg1) / nbt >= 0.5)
             try:
                 t = pc.bit_timing(s, can, f_clock)
@@ -191,8 +259,8 @@ def test_bit_timing_fuzz():
                 outcomes["refused"] += 1
                 continue
             assert whole, (s, f_clock, t)
-            assert (t.brp, t.tseg1, t.tseg2, t.sjw) == (tq * f_clock // 10**9, tseg1, ph2,
-                                                        want_sjw), (s, f_clock, t)
+            assert (t.brp, t.tseg1, t.tseg2, t.sjw) == (periods, tseg1, ph2, want_sjw), (
+                s, f_clock, t)
             outcomes["fit"] += 1
         assert min(outcomes.values()) > 40, outcomes
     except AssertionError:
@@ -569,6 +637,8 @@ def main():
     if need("can", what="the python-can backend's parts that need python-can"):
         test_listen_switches_and_args()
         test_bit_timing_segments()
+        test_calculated_segments_are_taken()
+        test_reader_lock()
         test_bit_timing_fuzz()
         test_error_mapping()
         test_frames()

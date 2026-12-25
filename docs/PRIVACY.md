@@ -119,7 +119,8 @@ itself.
   it takes such a request, and since 3.5.0 its update ring (early or main) and the versions
   whose installation failed there (not why); a main-ring node keeps the early-ring nodes'
   names, versions, last installations, failed versions and when it last heard from them in
-  `update-state.json` (a node not heard from for a week is dropped).
+  `update-state.json` (a node not heard from for a week while a release is offered is
+  dropped).
 
 - **Notifications** (Settings → *Notifications*, off by default): to the webhook (Slack,
   Microsoft Teams, Discord, Telegram, any JSON service) and/or by e-mail. Every message

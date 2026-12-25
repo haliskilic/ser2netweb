@@ -18,7 +18,8 @@ was rolled back from it (remembered per version), none went silent while it inst
 or checked itself after it, none answers under a node ID several nodes use, an early-ring
 node was seen running it at all (an early ring that is only silent opens nothing), and
 updates.ring_wait_days have passed since then (with no early-ring node, or all of them
-silent for RING_FORGET_S and forgotten: since this node found it). With no early-ring node
+silent for RING_FORGET_S and forgotten: since this node found it; the time in which no
+release was offered, so nobody asked them, is no silence: listen()). With no early-ring node
 and no wait the gate is open at once, as before. An admin's approval does not open it; an
 admin's Install and a fleet rollout don't ask it. What the nodes said is kept in the record
 of observe() (the update state file's "rings").
@@ -32,6 +33,7 @@ import datetime
 import hashlib
 import os
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -130,6 +132,22 @@ def approval_reasons(current: str, version: str, source_kind: str, state: str,
     return out
 
 
+def approval_covers(approved: Any, version: str, reasons: Iterable[str]) -> bool:
+    """Whether the admin's approval `approved` ({"version", "reasons", ...}) is for
+    `version` and for every one of `reasons` (approval_reasons() now): a minor release
+    approved while it was verified is not approved once it is not. An approval of a release
+    that was not verified at all covers one a relay vouches for; one that names no reasons
+    (none was kept) covers a minor or major release."""
+    if not isinstance(approved, dict) or approved.get("version") != version:
+        return False
+    given = approved.get("reasons")
+    covers = {r for r in given if isinstance(r, str)} if isinstance(given, (list, tuple)) \
+        else {"minor", "major"}
+    if "unverified" in covers:
+        covers.add("relay")
+    return set(reasons) <= covers
+
+
 # ---- the window ----
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")   # (config.WEEKDAYS)
 _LOOK_BACK_DAYS = 9    # last_window() looks this far back (eight days, and a day's margin)
@@ -224,12 +242,15 @@ def _number(value: Any) -> float:
 def catch_up_from(w: Any, now: float, seen: float, started_at: float, *,
                   localtime=time.localtime, mktime=time.mktime) -> Optional[float]:
     """With w.missed "at-start", when this node did not run during its last window (`seen`
-    is older than that window's start) and the next window has not begun: from when it
-    catches up (CATCH_UP_DELAY_S after `started_at`, its start); else None."""
+    is older than that window's start, and it started, `started_at`, only when nothing
+    could be installed in that window any more: a node that ran through it in another mode,
+    or with other days or times set, missed nothing) and the next window has not begun: from
+    when it catches up (CATCH_UP_DELAY_S after its start); else None."""
     if getattr(w, "missed", "wait") != "at-start" or any_time(w):
         return None
     last = last_window(w, now, localtime=localtime, mktime=mktime)
-    if last is None or _number(seen) >= last.start:
+    if last is None or _number(seen) >= last.start \
+            or 0.0 < _number(started_at) < last.end - AUTO_END_MARGIN_S:
         return None
     # (the window after the one it missed: it may run now, or come later)
     if now >= next_window(w, last.start, localtime=localtime, mktime=mktime).start:
@@ -292,6 +313,7 @@ RINGS = ("early", "main")        # (config.UPDATE_RINGS)
 RING_CAP = "update-rings"        # a node's cap: its "updates" summary says its "ring"
 RING_HEARD_S = 86400.0           # an early-ring node silent for longer is not waited for
 RING_FORGET_S = 7 * 86400.0      # ... and one silent for longer than this is forgotten
+RING_PAUSE_S = 2 * 86400.0       # not asked for longer than this: that time is no silence
 RING_SETTLE_S = 1800.0           # a node runs a release well once it has been up this long
 GATES = ("open", "waiting", "held")
 EARLY_STATES = ("healthy", "checking", "installing", "behind", "failed", "rolled-back",
@@ -392,9 +414,11 @@ def _when(value: Any, now: Optional[float]) -> Optional[float]:
 def ring_record(value: Any, now: Optional[float] = None) -> dict[str, Any]:
     """The ring's record as the update state file keeps it ("rings"), whatever it holds:
       early     node id -> {"name", "version", "install", "latest", "last", "failed",
-                "uptime_s", "shared", "heard_at"}: each early-ring node as it last
-                answered (heard_at by this node's clock; shared: its id was used by more
+                "uptime_s", "shared", "heard_at", "unasked_s"}: each early-ring node as
+                it last answered (heard_at by this node's clock; unasked_s: how much of the
+                time since then nobody asked it, listen(); shared: its id was used by more
                 than one node);
+      asked_at  when this node last asked the cluster's nodes (None: not noted);
       versions  version -> {"found_at" (this node's check found it), "healthy_at" (an
                 early-ring node was first seen running it well), "failed": node id ->
                 {"name", "state", "at" (by its clock), "seen"}, "said" (the gate last
@@ -416,7 +440,8 @@ def ring_record(value: Any, now: Optional[float] = None) -> dict[str, Any]:
                                  if isinstance(e.get("failed"), dict) else e.get("failed")),
                              "uptime_s": _time(e.get("uptime_s")) or 0.0,
                              "shared": e.get("shared") is True,
-                             "heard_at": _when(e.get("heard_at"), now)}
+                             "heard_at": _when(e.get("heard_at"), now),
+                             "unasked_s": _time(e.get("unasked_s")) or 0.0}
     versions: dict[str, dict[str, Any]] = {}
     raw_versions = v["versions"] if isinstance(v.get("versions"), dict) else {}
     for ver, x in raw_versions.items():
@@ -432,7 +457,7 @@ def ring_record(value: Any, now: Optional[float] = None) -> dict[str, Any]:
         versions[ver] = {"found_at": _when(x.get("found_at"), now),
                          "healthy_at": _when(x.get("healthy_at"), now), "failed": failed,
                          "said": x["said"] if x.get("said") in GATES else ""}
-    return {"early": early, "versions": versions}
+    return {"early": early, "versions": versions, "asked_at": _when(v.get("asked_at"), now)}
 
 
 def _of(rec: dict[str, Any], version: str) -> dict[str, Any]:
@@ -446,6 +471,28 @@ def _order(version: str) -> tuple:
     return v.key() if v is not None else ()
 
 
+def _silent_s(e: dict[str, Any], now: float) -> float:
+    """How long an early-ring node (an entry of the record) has not answered this node,
+    without the time nobody asked it (listen())."""
+    return now - (e["heard_at"] or 0.0) - (e.get("unasked_s") or 0.0)
+
+
+def listen(record: Any, now: float, offered: bool = True) -> dict[str, Any]:
+    """The record as the cluster's nodes are asked again at `now`. Only silence while they
+    are asked, and while a release is `offered`, counts towards forgetting an early-ring
+    node: the time since they were asked last ("asked_at"; without it, since any of them was
+    heard from) is taken off when it was longer than RING_PAUSE_S or nothing is offered."""
+    rec = ring_record(record, now)
+    heard = [e["heard_at"] for e in rec["early"].values() if e["heard_at"]]
+    before = rec["asked_at"] or max(heard, default=now)
+    pause = max(0.0, now - before)
+    if pause > RING_PAUSE_S or not offered:
+        for e in rec["early"].values():
+            e["unasked_s"] += min(pause, max(0.0, _silent_s(e, now)))
+    rec["asked_at"] = now
+    return rec
+
+
 def _trim(rec: dict[str, Any], now: float) -> None:
     """Forget the early-ring nodes not heard from for RING_FORGET_S (what they failed
     stays under versions, and so does each release of the record such a node was
@@ -453,10 +500,10 @@ def _trim(rec: dict[str, Any], now: float) -> None:
     _forget_silent), keep the last RING_EARLY_KEPT and the newest RING_VERSIONS_KEPT
     releases."""
     for nid, e in list(rec["early"].items()):
-        if now - (e["heard_at"] or 0.0) > RING_FORGET_S:
+        if _silent_s(e, now) > RING_FORGET_S:
             _forget_silent(rec, nid, e, now)
     early = sorted(((nid, e) for nid, e in rec["early"].items()
-                    if now - (e["heard_at"] or 0.0) <= RING_FORGET_S),
+                    if _silent_s(e, now) <= RING_FORGET_S),
                    key=lambda kv: kv[1]["heard_at"] or 0.0)
     rec["early"] = dict(early[-RING_EARLY_KEPT:])
     keep = sorted(rec["versions"], key=_order)[-RING_VERSIONS_KEPT:]
@@ -570,7 +617,8 @@ def observe(record: Any, reports: list[dict[str, Any]], now: float, own_id: str 
         before = rec["early"].get(nid)
         if before is None or any(before.get(k) != v for k, v in entry.items()):
             changed = True
-        rec["early"][nid] = {**entry, "uptime_s": r.get("uptime_s") or 0.0, "heard_at": now}
+        rec["early"][nid] = {**entry, "uptime_s": r.get("uptime_s") or 0.0, "heard_at": now,
+                             "unasked_s": 0.0}
         name = str(r.get("name") or nid)
         last = r.get("last") or {}
         if parse(str(last.get("to") or "")) is not None and last.get("state") in _FAILED:
@@ -589,20 +637,18 @@ def observe(record: Any, reports: list[dict[str, Any]], now: float, own_id: str 
     return rec, changed
 
 
-def note_found(record: Any, version: str, now: float) -> tuple[dict[str, Any], bool]:
+def note_found(record: Any, version: str, now: float,
+               trim: bool = True) -> tuple[dict[str, Any], bool]:
     """The record with when this node's check first found `version` (the main ring's wait
-    counts from it when there is no early-ring node); whether that was new."""
+    counts from it when there is no early-ring node); whether that was new. `trim`: forget
+    the nodes that are silent for too long (not before they were asked again: listen())."""
     rec = ring_record(record, now)
-    if parse(version) is None:
+    new = parse(version) is not None and _of(rec, version)["found_at"] is None
+    if new:
+        _of(rec, version)["found_at"] = now
+    if trim:
         _trim(rec, now)
-        return rec, False
-    x = _of(rec, version)
-    if x["found_at"] is not None:
-        _trim(rec, now)
-        return rec, False
-    x["found_at"] = now
-    _trim(rec, now)
-    return rec, True
+    return rec, new
 
 
 def in_use(record: Any, wait_days: Any, now: float) -> bool:
@@ -611,7 +657,7 @@ def in_use(record: Any, wait_days: Any, now: float) -> bool:
     rec = ring_record(record, now)
     return bool(isinstance(wait_days, int) and not isinstance(wait_days, bool)
                 and wait_days > 0) \
-        or any(now - (e["heard_at"] or 0.0) <= RING_FORGET_S for e in rec["early"].values()) \
+        or any(_silent_s(e, now) <= RING_FORGET_S for e in rec["early"].values()) \
         or any(x["failed"] for x in rec["versions"].values())
 
 
@@ -657,9 +703,9 @@ def ring_gate(*, ring: str, wait_days: Any, version: str, record: Any, now: floa
     fresh: list[tuple[dict[str, Any], str]] = []
     silent: list[dict[str, Any]] = []
     known = [(nid, e) for nid, e in rec["early"].items()
-             if now - (e["heard_at"] or 0.0) <= RING_FORGET_S]
+             if _silent_s(e, now) <= RING_FORGET_S]
     for nid, e in sorted(known, key=lambda kv: (kv[1]["name"].lower(), kv[0])):
-        heard = cluster and now - (e["heard_at"] or 0.0) <= RING_HEARD_S
+        heard = cluster and _silent_s(e, now) <= RING_HEARD_S
         state = "shared" if e["shared"] else _state_of(e, version)
         early.append({"id": nid, "node": e["name"], "version": e["version"],
                       "state": state if heard else "silent", "heard_at": e["heard_at"]})
@@ -679,7 +725,7 @@ def ring_gate(*, ring: str, wait_days: Any, version: str, record: Any, now: floa
                     held_at=f.get("at") if f["state"] == "silent" else None)
     # (one silent for longer than RING_FORGET_S that the record has not forgotten yet holds
     # it the same way: _trim notes it as a lasting failure when it forgets it)
-    gone = [e for e in rec["early"].values() if now - (e["heard_at"] or 0.0) > RING_FORGET_S]
+    gone = [e for e in rec["early"].values() if _silent_s(e, now) > RING_FORGET_S]
     for e in silent + gone:
         if cluster and _installs(e, version):
             return Gate("held", f"early-ring node {e['name']} was installing ser2netweb "
@@ -768,7 +814,7 @@ def decide(*, mode: str, offered: Optional[dict], staged: Optional[dict],
     installation's installer; `trusted`: the sources root's updater accepts (the Linux
     binary under systemd; None for any other installation); `failed`: {"version", "at",
     "reason"} when installing the offered version failed before; `approved`: the admin's
-    approval {"version", "by", "at", "reasons"}; `busy`: guards.busy(); `window`:
+    approval {"version", "by", "at", "reasons"}, good for those reasons only; `busy`: guards.busy(); `window`:
     config.UpdateWindow; `seen`: the start of the latest window this node's loop ran in;
     `started_at`: when this process started; `node_id`: config.instance_id (the spread);
     `current`: the version that runs; `gate`: the ring gate of the offered release
@@ -823,7 +869,7 @@ def decide(*, mode: str, offered: Optional[dict], staged: Optional[dict],
     # ---- what waits for an admin's approval ----
     reasons = approval_reasons(current, version, str(source.get("kind") or ""),
                                str(state), verification)
-    ok = isinstance(approved, dict) and approved.get("version") == version
+    ok = approval_covers(approved, version, reasons)
     if reasons and not ok:
         said = ", ".join(REASON_TEXTS.get(x, x) for x in reasons)
         return Decision("approval-needed", f"ser2netweb {version} needs an admin's approval "

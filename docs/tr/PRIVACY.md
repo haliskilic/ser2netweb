@@ -120,8 +120,8 @@ başka hiçbiri varsayılan olarak açık değildir.
   de söyler. 3.5.0'dan beri güncelleme halkasını da (erken ya da ana) ve kurulumu kendisinde
   başarısız olan sürümleri (nedenini değil) söyler; ana halkadaki bir düğüm erken halka
   düğümlerinin adlarını, sürümlerini, son kurulumlarını, başarısız sürümlerini ve onlardan en
-  son ne zaman ses geldiğini `update-state.json` içinde tutar (bir haftadır ses gelmeyen
-  düğüm silinir).
+  son ne zaman ses geldiğini `update-state.json` içinde tutar (bir sürüm önerilirken bir
+  hafta boyunca ses gelmeyen düğüm silinir).
 
 - **Bildirimler** (Ayarlar → *Bildirimler*, varsayılan kapalı): webhook'a (Slack, Microsoft
   Teams, Discord, Telegram, herhangi bir JSON servisi) ve/veya e-postayla. Her mesaj host'u,
