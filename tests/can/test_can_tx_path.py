@@ -277,6 +277,53 @@ def test_echo_lost_with_received_frames():
           "one nobody acknowledges is still found, a late echo still counts  OK")
 
 
+def test_echo_lost_inside_send():
+    # the adapter has the frame, its send() has not returned yet: its echo may be lost too
+    adapter, host, s, a = _hung(window=1, stuck_ms=50)
+    s.echoes_lost()
+    adapter.go()
+
+    def read_on():
+        s.read_ts = time.time_ns()
+        return host.results() == [(1, "failed", "lost")] and len(adapter.taken) == 2
+    assert _wait(read_on), (host.results(), s.snapshot())
+    s.stop()
+    # an adapter without echoes has none to lose: frames it took are not failed
+    adapter = Takes()
+    adapter.confirms_tx = False
+    host, s = _rig(adapter, window=8, stuck_ms=50)
+    host.bus.bus.bitrate = 1000   # (a frame takes about 0.1 s)
+    s.submit(_session(1), [_req(0x100, bytes(8), i) for i in range(4)])
+    assert _wait(lambda: len(adapter.taken) == 4)
+    s.echoes_lost()
+    deadline = time.monotonic() + 0.3
+    while time.monotonic() < deadline:
+        s.read_ts = time.time_ns()
+        time.sleep(0.005)
+    assert not host.results() and s.snapshot()["failed"] == 0, host.results()
+    s.stop()
+    print("echoes lost while send() runs: that frame fails as `lost` too; without echoes "
+          "none does  OK")
+
+
+def test_stuck_again_after_a_flush():
+    adapter, host, s, a = _hung(stuck_ms=50)
+
+    def stuck():
+        s.check()
+        return s.stuck()
+    assert _wait(stuck)
+    _at_once("flush()", s.flush)
+    assert not s.stuck() and s.snapshot()["in_flight"] == 0
+    s.submit(a, [_req(0x102, b"", 3)])
+    assert _wait(stuck, 2), "the adapter still hangs: nothing can go out"
+    assert s.snapshot()["stuck_frame"]["id"] == "100"
+    adapter.go()
+    assert _wait(lambda: len(adapter.taken) == 2 and not s.stuck()), s.snapshot()
+    s.stop()
+    print("flushed while send() hangs: the path is shown as stuck again  OK")
+
+
 def test_echo_ends_the_windows_sleep():
     """With the Windows value, an echo gets the next frame going soon (before, the thread slept
     up to 10 ms while frames waited). The best of many, so a busy computer does not matter."""
@@ -532,6 +579,8 @@ def main():
     test_send_that_hangs_then_ends()
     test_waiting_for_the_hand_over()
     test_echo_lost_with_received_frames()
+    test_echo_lost_inside_send()
+    test_stuck_again_after_a_flush()
     test_echo_ends_the_windows_sleep()
     test_waiting_beats_are_refused()
     test_long_queue_is_not_looked_through()
