@@ -471,6 +471,36 @@ async def _stop_while_binding():
             await sup.stop_all()
 
 
+async def _order_after_changes():
+    """The members are tried in the configuration's order, also after one was taken out and
+    put back (a reload, Back to default) or the file's order changed."""
+    cfg = AppConfig.from_dict({"mappings": [
+        {**mapping(name, free_port()), "enabled": False}
+        for name in ("first", "second", "third")]})
+    sup = Supervisor(lookup=cfg.get_mapping)
+
+    def members():
+        return [r.mapping.name for r in sup._pool_members("lab")]
+    await sup.start_all(cfg)
+    try:
+        assert members() == ["first", "second", "third"], members()
+        first = cfg.mappings.pop(0)
+        await sup.remove_mapping(first.id)
+        assert members() == ["second", "third"], members()
+        cfg.mappings.insert(0, first)
+        await sup.apply_mapping(first)
+        assert members() == ["first", "second", "third"], members()
+        cfg.mappings.reverse()
+        assert members() == ["third", "second", "first"], members()
+    finally:
+        await sup.stop_all()
+
+
+def test_order_after_changes():
+    asyncio.run(_order_after_changes())
+    print("engine: a pool's members in the configuration's order after one was put back  OK")
+
+
 def test_engine():
     asyncio.run(_rotate())
     print("engine: rotate begins after the mapping that got the last client; without it "
@@ -588,6 +618,7 @@ def test_web():
 
 def main():
     test_config()
+    test_order_after_changes()
     test_engine()
     test_web()
     print("\nPASS: port pools")
