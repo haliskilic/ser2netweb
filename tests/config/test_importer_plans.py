@@ -324,6 +324,10 @@ def test_classic_held_connections():
     _p, rows, result = merged(here, HELD, "ser2net.yaml")
     assert [m.enabled for m in result] == [True, False, True, False], result
     assert [r["action"] for r in rows] == ["same", "same", "same", "update"], rows
+    # ... and the rows of those that stay enabled say so, next to why the file's are not
+    stays = "this mapping is enabled here and stays enabled: the file does not turn it off"
+    assert [stays in [n["text"] for n in r["notes"]] for r in rows] == [
+        True, False, True, False], rows
     # ... the one the file has first on the device was deleted here: it comes back disabled
     _p, rows, result = merged([here[0], here[2]], HELD, "ser2net.yaml")
     by = {m.name: m.enabled for m in result}
@@ -333,14 +337,52 @@ def test_classic_held_connections():
     # a mapping that shares the device with another enabled one from now on is disabled
     a = MappingConfig.from_dict(mapping("first", 4002, serial={"port": "/dev/ttyS2"}))
     b = MappingConfig.from_dict(mapping("second", 4003, serial={"port": "/dev/ttyS3"}))
-    _p, _r, result = merged([a, b], HELD, "ser2net.yaml")
+    _p, rows, result = merged([a, b], HELD, "ser2net.yaml")
     assert {m.name: m.enabled for m in result if m.name in ("first", "second")} == {
         "first": True, "second": False}, result
+    assert not any(stays in [n["text"] for n in r["notes"]] for r in rows), rows
     print("classic merge: only what the file turns off is disabled; one held for its TLS "
           "files or a shared device stays as it was set here  OK")
 
 
 MASK = "********"
+
+
+def test_masked_key_password():
+    try:
+        from tests._pki import TestCA
+        folder = tempfile.mkdtemp(prefix="s2n_plans_")
+        ca = TestCA(folder)
+    except ImportError:
+        print("SKIP (part): the certificates need cryptography")
+        return
+    try:
+        cert, key = ca.issue(folder, "gw", ["gateway"], password=b"pw")
+        m = MappingConfig.from_dict(mapping("m1", 4001, id="aa1", network={
+            "mode": "server", "protocol": "raw", "bind_ip": "127.0.0.1", "port": 4001,
+            "tls": True, "tls_cert": cert, "tls_key": key, "tls_key_password": "pw"},
+            mqtt={"enabled": True, "host": "broker", "tls": True, "client_cert": cert,
+                  "client_key": key, "client_key_password": "pw"}))
+        seen = m.to_dict()
+
+        def said():
+            plan, rows, _result = merged([m], {"mappings": [seen]})
+            return rows[0]["action"], [w for w in plan.warnings if "key" in w or "TLS" in w]
+        assert said() == ("same", []), said()
+        seen["network"]["tls_key_password"] = seen["mqtt"]["client_key_password"] = MASK
+        action, warnings = said()   # (the mask is no wrong password)
+        assert action == "same" and len(warnings) == 1 and MASK in warnings[0], warnings
+        # a wrong password, and a file that is not here, are still named
+        seen["network"]["tls_key_password"] = seen["mqtt"]["client_key_password"] = "no"
+        assert len([w for w in said()[1] if "can't be used with its key" in w]) == 2, said()
+        seen["mqtt"]["client_key_password"] = MASK
+        seen["network"].update(tls=False, tls_cert="", tls_key="", tls_key_password="")
+        os.unlink(cert)
+        assert len([w for w in said()[1] if "can't be read" in w]) == 1, said()
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print("a masked key password: no warning about the certificate's key, one about a file "
+          "that is not here  OK")
 
 
 def test_masked_secrets():
@@ -532,6 +574,7 @@ def main():
     test_merge_targets()
     test_classic_held_connections()
     test_masked_secrets()
+    test_masked_key_password()
     test_content_rules_kept()
     test_can_bus_settings_kept()
     test_classic_merge_identity_and_signature()

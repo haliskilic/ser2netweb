@@ -210,8 +210,9 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "",
         try:  # files of another machine: the mapping is taken, its MQTT stays off
             m.check_mqtt_tls_files()
         except ConfigError as e:
-            warnings.append(_("Mapping #{0} ({1}): {2} It runs without MQTT until that is "
-                              "fixed.").format(i, m.name, e))
+            if not _for_the_mask(e, m.mqtt.client_key_password):
+                warnings.append(_("Mapping #{0} ({1}): {2} It runs without MQTT until that is "
+                                  "fixed.").format(i, m.name, e))
         warnings.extend(_("Mapping #{0} ({1}): {2}").format(i, m.name, w)
                         for w in m.input_warnings() + m.ignored_settings())
         if item.get("id") and item["id"] != m.id:
@@ -475,9 +476,19 @@ def _tls_warning(i: int, m: MappingConfig) -> list[str]:
     try:
         m.check_tls_files()
     except ConfigError as e:
-        return [_("Mapping #{0} ({1}): {2} It can't start until that is fixed.").format(
-            i, m.name, e)]
+        if not _for_the_mask(e, m.network.tls_key_password):
+            return [_("Mapping #{0} ({1}): {2} It can't start until that is fixed.").format(
+                i, m.name, e)]
     return []
+
+
+def _for_the_mask(e: ConfigError, password: str) -> bool:
+    """Whether check_tls_files() / check_mqtt_tls_files() refused a certificate with its key
+    while the file has only the mask of the key's password: that is no password to try, and
+    the warning about the mask says what to do (_masked). A file that is not here is
+    reported all the same."""
+    return password == REDACTED and getattr(e.__context__, "kind", "") in (
+        "unusable", "cert_unusable")
 
 
 def _targets(current: Sequence[Item], incoming: Sequence[Item]) -> list[Optional[Item]]:
@@ -677,6 +688,11 @@ def _steps(current: list[MappingConfig], incoming: list[MappingConfig], mode: st
         steps.append(_Step(target, m, notes))
     if classic and mode == "merge" and absent:
         _one_per_device(current, steps, absent)
+        for step, kept in zip(steps, absent, strict=False):
+            # (next to the file's note, which says why it "is imported disabled")
+            if step.target is not None and step.result.enabled and "enabled" in kept:
+                step.notes.append(_("this mapping is enabled here and stays enabled: the file "
+                                    "does not turn it off"))
     return steps
 
 
