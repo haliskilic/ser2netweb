@@ -39,8 +39,13 @@ dosyaları, süreli kayıtlar ve CAN kayıtlarıyla yan yana çalışır.
   hattın en yenisi kalır (canlı olarak silinmiş bir hattınki de, silme kaydedilene kadar);
   all.log ilk silmeyi, sonra en fazla dakikada bir satırı yazar. Başka bir programın
   doldurduğu disk de aynı şekilde ele alınır: geçmiş ortak tabana yazmak yerine kendi en eski
-  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında duraklar (bir
-  boşluk kaydı ne kadarının eksik olduğunu söyler).
+  segmentlerini siler ve bir hat ancak geçmişten silinecek bir şey kalmadığında ya da silmek
+  yer açmadığında duraklar (bir boşluk kaydı ne kadarının eksik olduğunu söyler). Bazı dosya
+  sistemleri (btrfs, ZFS) silinen bir dosyanın yerini ancak saniyeler sonra gösterir: bu yer o
+  arada boş sayılır, böylece gerekenden fazlası silinmez. Bir dakika sonra hâlâ görünmüyorsa
+  (dosya sistemi anlık görüntüleri dosyaları tutuyordur) başka segment silinmez, all.log bunu
+  yazar ve hatlar diskte daha çok boş yer olunca devam eder; her saat bir segment daha
+  denenir.
 - **Özet zinciri:** her segment kendinden öncekinin üzerine bir SHA-256 zincir değeri taşır
   ve her saat her hattın zincir başı satırları da kendi aralarında bir özet zinciri olan
   `data/history/anchors.log` dosyasına, en yeni satırının özeti denetim kaydına yazılır
@@ -69,7 +74,10 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
   kapsıyorsa (yoğun bir CAN hattı) bir ipucu ne kadarını kapsadığını söyler; adminler için
   boyut formuyla birlikte.
 - **Oturumlar:** numara, tür, kim (hesap ya da token), adres, açılış, kapanış, süre, gelen ve
-  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Oturumlarda ve
+  giden bayt (çerçeve), kapanma nedeni. Tıklamak o oturumun olaylarını gösterir. Liste
+  okunabilenlerden hazırlanır: bir segment açılamadığı sürece, onun içinde başlayıp biten bir
+  oturum listede yer almaz, yalnızca onun içinde biten bir oturum ise açık görünebilir
+  (olaylarda orada bir boşluk görünür, listenin indirilmesi de yarıda kesilir). Oturumlarda ve
   olaylarda bir kullanıcının adının yanında nasıl davrandığı yazar: *[yerel hesap]*, *[LDAP]*,
   *[Tek oturum açma (OIDC)]*, *[oturum açmadan]*, *[API token]* ya da *[küme düğümü, hub
   üzerinden]* (başka bir düğümün ilettiği bir çağrı): adı yalnızca bir başkasınınkine benzeyen
@@ -113,9 +121,9 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 | Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan; oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
 
 Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
-aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, sınırın bu arada
-sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme bildirir, asla
-tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
+aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, açılamayan ya da
+sınırın bu arada sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme
+bildirir, asla tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
 başladığı dosyayı siler.
 
 Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi

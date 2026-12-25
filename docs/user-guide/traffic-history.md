@@ -40,7 +40,12 @@ timed captures and CAN recordings, which stay as they are.
   says the first deletion and then at most one line a minute. A disk another program filled
   is handled the same way: the history deletes its own oldest segments rather than write
   into the shared floor, and a line pauses (a gap record says how much is missing) only when
-  nothing of the history is left to delete.
+  nothing of the history is left to delete, or when deleting frees nothing. Some file systems
+  (btrfs, ZFS) show the space of a deleted file only seconds later: it counts as free
+  meanwhile, so no more is deleted than is needed. Where it has not shown after a minute
+  (file-system snapshots still hold the files), no more segments are deleted, all.log says
+  so, and the lines go on once the disk has more free space; one more segment is tried every
+  hour.
 - **Hash chain:** each segment carries a SHA-256 chain value over the one before it, and
   every hour each line's chain head goes into `data/history/anchors.log`, whose lines are a
   hash chain of their own; the audit log keeps the hash of its newest line
@@ -67,7 +72,10 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
   **Download**. When the size covers less than an hour at the rate written so far (a busy
   CAN bus), a hint says how long it covers, with the size form for admins.
 - **Sessions:** number, kind, who (account or token), address, opened, closed, duration, bytes
-  (frames) in and out, close reason. A click shows that session's events. Next to a user's
+  (frames) in and out, close reason. A click shows that session's events. The list is made
+  from what can be read: while a segment can't be opened, a session that began and ended in it
+  is missing, and one that only ended in it may show as open (the events show a gap there,
+  and downloading the list breaks off). Next to a user's
   name, in the sessions and in the events, is how it acted: *[local account]*, *[LDAP]*,
   *[Single sign-on (OIDC)]*, *[no sign-in]*, *[API token]* or *[cluster node, via hub]* (a
   call another node passed on): an account whose name only reads like another (`ali (via hub)`,
@@ -110,9 +118,9 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 
 Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
 line, the format, the range, the filters). A download that can't be read to its end (a block
-that is damaged, a segment the limit deleted meanwhile) breaks off: the browser or client
-reports an incomplete download, never a whole one, and all.log says `broken off`;
-`ser2netweb history export` exits with 2 and deletes the file it had begun.
+that is damaged, a segment that can't be opened or that the limit deleted meanwhile) breaks
+off: the browser or client reports an incomplete download, never a whole one, and all.log
+says `broken off`; `ser2netweb history export` exits with 2 and deletes the file it had begun.
 
 Reading the history never holds up the bridges: pages, chain checks and downloads run in
 threads of their own, at most 2 reads (pages, chain checks) and 2 downloads per user at a
