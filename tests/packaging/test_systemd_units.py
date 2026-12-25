@@ -13,6 +13,9 @@ and any other one added later; the privileged helper's, below):
 - netlink is allowed, which lists the network interfaces (the bind-IP pickers, the cluster's
   directed broadcasts), AF_CAN (the CAN buses' SocketCAN adapters), and ProcSubset=pid stays;
 - a system call the filter denies fails with EPERM instead of killing the process;
+- the serial ports stay open to it on every systemd: nothing in the unit names a device or
+  sets a device policy (ProtectClock= does, with the clock's device); the filter refuses to
+  set the clock without it;
 - `systemctl reload` reads config.json again (ExecReload= sends SIGHUP);
 - systemd-analyze verify accepts the file, and the template as an instance of it (Linux,
   where systemd-analyze is installed);
@@ -194,6 +197,26 @@ def test_denied_calls_fail_with_eperm():
         assert values(unit, "SystemCallFilter")[:1] == ["@system-service"], name
         assert one(unit, "SystemCallErrorNumber") == "EPERM", name
         print(f"{name}: a denied system call fails with EPERM  OK")
+
+
+def test_serial_ports_not_closed():
+    # DeviceAllow= closes every device it doesn't list, and ProtectClock= implies
+    # DeviceAllow=char-rtc (man systemd.exec); PrivateDevices= hides the ports altogether.
+    # (DeviceAllow=char-* is no way out: before systemd 240, on RHEL 8, it means the drivers
+    # loaded when the service starts, not the one of an adapter plugged in later.)
+    for path in UNITS:
+        unit, name = parse(path), os.path.basename(path)
+        for key in ("ProtectClock", "DeviceAllow", "DevicePolicy", "PrivateDevices"):
+            assert not values(unit, key), f"{key}= in {name}: may close the serial ports"
+        assert "~@privileged @resources" in values(unit, "SystemCallFilter"), \
+            f"{name}: @clock (in @privileged) must stay refused"
+        print(f"{name}: no device rule, the clock's calls refused by the filter  OK")
+    exe = shutil.which("systemd-analyze")
+    if sys.platform.startswith("linux") and exe is not None:
+        p = subprocess.run([exe, "syscall-filter", "--no-pager", "@privileged"],
+                           capture_output=True, text=True, timeout=60)
+        if p.returncode == 0:   # (a container without the filter's list)
+            assert "@clock" in p.stdout.split(), p.stdout[:300]
 
 
 def test_reload():
@@ -482,6 +505,7 @@ if __name__ == "__main__":
     test_unprivileged()
     test_interfaces_readable()
     test_denied_calls_fail_with_eperm()
+    test_serial_ports_not_closed()
     test_reload()
     test_template()
     test_helper_units()

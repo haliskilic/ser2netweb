@@ -293,8 +293,8 @@ profiles.
 
 ## Time synchronisation
 
-ser2netweb takes every date from the system clock and never sets it (the systemd unit
-forbids it: `ProtectClock=true`). A wrong clock puts wrong times in `all.log`, `audit.log`,
+ser2netweb takes every date from the system clock and never sets it (the systemd unit's
+system call filter refuses that). A wrong clock puts wrong times in `all.log`, `audit.log`,
 traces and backup names, can make the 15-day log trim and, with a retention period, the
 deletion of old logs and backups keep or drop the wrong ones (the newest 50 backups are
 chosen by name, which a clock that went back doesn't change), and makes date checks fail: sign-in sessions, two-factor

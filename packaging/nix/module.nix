@@ -124,7 +124,9 @@ in
         NoNewPrivileges = true;
         PrivateTmp = true;
         ProcSubset = "pid";
-        ProtectClock = true;
+        # No ProtectClock= here: it puts the clock's device into DeviceAllow=, and a systemd that
+        # then allows only the devices listed would keep the serial ports closed. The clock is out
+        # of reach anyway: no capability, and the call filter below leaves out @clock (@privileged).
         ProtectControlGroups = true;
         ProtectHome = true;
         ProtectHostname = true;

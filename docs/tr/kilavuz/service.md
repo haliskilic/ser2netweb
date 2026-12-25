@@ -297,8 +297,8 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
 
 ## Saat senkronizasyonu
 
-ser2netweb her tarihi sistem saatinden alır ve saati hiçbir zaman ayarlamaz (systemd unit'i
-bunu yasaklar: `ProtectClock=true`). Yanlış bir saat `all.log`, `audit.log`, trace'ler ve
+ser2netweb her tarihi sistem saatinden alır ve saati hiçbir zaman ayarlamaz (systemd unit'inin
+sistem çağrısı filtresi buna izin vermez). Yanlış bir saat `all.log`, `audit.log`, trace'ler ve
 yedek adlarına yanlış zaman yazar; 15 günlük log kırpmasında ve bir saklama süresi ayarlıysa
 eski log'ların ve yedeklerin silinmesinde yanlış satırların ya da yedeklerin kalmasına veya
 silinmesine yol açabilir (en yeni 50 yedek adlarına göre seçilir, geri giden saat bunu
