@@ -28,7 +28,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   master'lar bu sürede hemen `0x0A` (gateway yolu yok) alır (o anda yanıt bekleyen istek
   de) ve port, her eşlemede olduğu gibi yeniden açılır (durum `reconnecting`, cihaz
   kayboldu/geri geldi bildirimleri).
-  Master'lar diğer istemciler gibi kabul edilir (izinli IP'ler, max bağlantı, öncelikli
+  Master'lar diğer istemciler gibi kabul edilir (izinli IP'ler, max bağlantı: varsayılan 1,
+  öncelikli
   IP'ler, eski-kullanıcıyı-at); **salt okunur** bir gateway okuma olmayan her isteği
   (FC5/6/15/16/22/23 gibi yazmalar, slave'i yeniden başlatan ya da susturan tanılama
   komutları, bilinmeyen fonksiyon kodları) hatta göndermeden `0x01` exception ile yanıtlar.
@@ -239,8 +240,8 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   düz metindir; **Değer biçimi: JSON** `{"value": 21.5, "ts": 1731400000123, "quality":
   "good"}` yayınlar (`ts`: okunduğu an, epoch'tan beri ms; bit `true` / `false`, NaN okuma
   `null`) ve okuması başarısız olan ya da unit'i yanıt vermeyi kesen bir nokta için, yeniden
-  okunana kadar bir kez `{"value": null, …, "quality": "bad"}` gönderir. İstemci MQTT 3.1.1
-  konuşur. `paho-mqtt` gerektirir (opsiyonel; yoksa köprü normal çalışır). Bir satır
+  okunana kadar bir kez `{"value": null, …, "quality": "bad"}` gönderir.
+  `paho-mqtt` gerektirir (opsiyonel; yoksa köprü normal çalışır). Bir satır
   **LF**'de (varsayılan; önündeki CR satıra dahil edilmez), **CR**'de (kayıtlarını CR ile
   bitiren terazi, analizör
   gibi cihazlar; yanındaki LF dahil edilmez) ya da **CR ya da LF**'de biter

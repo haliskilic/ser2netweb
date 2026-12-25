@@ -98,7 +98,7 @@ sonunda bulunur.
 
 **Bir dizi çalışırken cihaza yalnızca o yazar** (dosya aktarımı da). Başlatma bölmesi şu an
 başka kimlerin yazabileceğini listeler; bu sırada TCP ve UDP istemcilerinin, web
-konsollarının ve yoklama metninin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
+konsollarının ve sorgu dizesinin gönderdiği atılır, bir MQTT yazması (`<base topic>/tx`)
 `…/tx/result`'ta `error: … holds the serial port` ile reddedilir, seri BREAK ve hat
 ayarlarını (baud hızı, parite, akış kontrolü, DTR / RTS) değiştiren bir RFC 2217 isteği
 uygulanmaz (salt okunur bir eşlemedeki gibi yanıtlanır), bir port havuzu yeni istemcilerini

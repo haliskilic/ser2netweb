@@ -1229,7 +1229,7 @@ def build_exe(out, version, python=""):
     """Build the standalone exe of this tree as version `version` into the folder `out`
     (dist/ is not touched): a copy of the sources with that version number, nothing else
     changed, built with ser2netweb.spec by the Python the release build used (build/pbs,
-    tools/build_standalone_windows.ps1: it has PyInstaller and the pinned dependencies),
+    tools/build/build_standalone_windows.ps1: it has PyInstaller and the pinned dependencies),
     else by this one. Returns the exe."""
     began = time.time()
     if not python:

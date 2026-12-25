@@ -291,7 +291,8 @@ Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match
 "direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği
 `content-alerts`; hiç yoksa
 yanıtta yer almaz): kullanılamayan bir kural `400` ve nedeniyle reddedilir (`Content rule 1:
-its search took longer than 100 ms on a test text, ...`), düzenli ifadesi uzun sürebilecek
+one search of a test text took longer than 1 s on this machine ...`),
+düzenli ifadesi uzun sürebilecek
 bir kural bir `warnings` girdisiyle kabul edilir; bkz.
 [Trafik içeriği uyarıları](content-alerts.md).
 Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğrulanmıyorsa — örneğin
@@ -430,7 +431,8 @@ bir admin web arayüzünde yapar, onun sayfası aynı çağrıları `/api/histor
 altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kaydına yazılır.
 `GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
 token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
-failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
+partial (bazı hatlar başarısız), failing, host-key, unavailable, off; `last_ok`, `error`,
+`failures`, `next_try`, `next_due`,
 `files`, `bytes`, `missed` ve `missed_acknowledged` (gönderilmeden silinen kayıtlar ve
 onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
 kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve

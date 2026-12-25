@@ -165,7 +165,7 @@ nothing else (also `GET /api/v1/info`): for a collector or a SIEM.
 100000 MB, 100 by default), each line's own size or *off* (what it has stays readable), the
 deleted lines' histories, and the disk: what the histories take, what their sizes add up to,
 and a warning when that is more than the disk has room for (above the history's own floor,
-[On disk](#traffic-history)). A line's setting is also on its
+*On disk* above). A line's setting is also on its
 History tab. Sizes are not in the mapping form or the mapping REST calls: an operator who
 changes a mapping can't turn its history off or make it smaller. Every change is written to
 `config.json` at once (not a live change), recorded in the line's history and in the audit
@@ -265,7 +265,7 @@ Each node keeps its own lines' history; any node shows the others' too, read thr
 page before 3.8.0) is every line of every node
 — this one, the cluster's and the remote nodes — with its node, kind, size used of its limit,
 coverage, hash chain state and its **last archive** (the last upload to an [archive
-destination](#traffic-history), where there is one; blank otherwise); deleted lines are
+destination](archives.md), where there is one; blank otherwise); deleted lines are
 marked, and a node that can't be read is named with the reason. A line opens its History
 tab. **Search the sessions** finds sessions on every node by address, user, kind and time
 range — who talked on which line, from where and when, never the traffic itself — newest

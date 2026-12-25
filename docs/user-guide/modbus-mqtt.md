@@ -30,7 +30,7 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   unavailable) at once meanwhile (so does a request waiting for its reply at that moment)
   and the port is reopened like any mapping's (state `reconnecting`, device lost/back
   notifications). Masters are admitted like other
-  clients (allowed IPs, max connections, priority IPs, kick-old-user); a **read-only**
+  clients (allowed IPs, max connections: 1 by default, priority IPs, kick-old-user); a **read-only**
   gateway answers every request that is not a read (writes such as FC5/6/15/16/22/23,
   diagnostics that restart or silence a slave, unknown function codes) with exception
   `0x01` without putting it on the bus. Banner, open/close strings and `closeon` don't
@@ -241,7 +241,7 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   `{"value": 21.5, "ts": 1731400000123, "quality": "good"}` (`ts`: when it was read, in ms
   since the epoch; a bit is `true` / `false`, a NaN reading `null`), and once
   `{"value": null, …, "quality": "bad"}` for a point whose read fails or whose unit stops
-  answering, until it reads again. The client speaks MQTT 3.1.1.
+  answering, until it reads again.
   Needs `paho-mqtt` (optional; the bridge runs normally without it). A line ends at **LF**
   (the default; a CR before it is left out), **CR** (scales, analyzers and other devices
   that end their records with CR; an LF next to it is left out) or **CR or LF**

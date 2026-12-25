@@ -263,7 +263,9 @@ bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
 süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
 adaptörleri), `dbc` (cantools: ARXML, KCD ve SYM veritabanları; DBC dosyaları için
-gerekmez) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
+gerekmez), trafik geçmişinin SFTP ve Windows ya da Samba paylaşımı üzerindeki
+[arşiv hedefleri](archives.md) için `sftp` (asyncssh) ile `smb` (smbprotocol) ve `all` ekleri isteğe bağlı
+paketleri ekler (sonradan:
 `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 

@@ -280,8 +280,8 @@ are asked through their REST API with the token this node keeps for them.
 - **Certificates.** From the first contact on, this node talks to the remote node only while
   it presents the certificate confirmed then (its fingerprint is kept as `tls_sha256`) — a
   self-signed certificate is fine — or one a CA this system trusts issued for the address's
-  host name. Another certificate (a new self-signed one after *Generate*, or a man in the
-  middle) is refused before anything is sent, the token included: the table says
+  host name. Another certificate (a new self-signed one after *Generate*, or another
+  server in between) is refused before anything is sent, the token included: the table says
   *certificate changed*, shows the new fingerprint and offers **Confirm this certificate**
   (compare it with that node's Settings → *Admin TLS* first; audited as
   `fleet_node_certificate`).

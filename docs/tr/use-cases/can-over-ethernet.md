@@ -37,7 +37,7 @@ da standart ağ servisleriyle.
 3. **Gönderme** (varsayılan olarak kapalı): **Çerçeve gönderilebilir**, **Gönderilebilecek
    kimlikler** (`100-1FF, 7DF, 18DA0000x-18DAFFFFx`; boş: hepsi) ve istemci başına bir hız
    sınırı.
-4. **Uygula ve varsayılan olarak kaydet** (bir hattın değişiklikleri varsayılan olarak
+4. **Oluştur ve varsayılan olarak kaydet** (bir hattın değişiklikleri varsayılan olarak
    kaydedilene kadar canlıdır).
 5. **PC için bir token oluşturun:** **Ayarlar → Erişim token'ları** (bir kez gösterilir).
    Token sizin adınıza, en fazla sizin rolünüzle çalışır: *viewer* token'ı izler, göndermek
@@ -87,7 +87,9 @@ da standart ağ servisleriyle.
   bir token okunabilir: güvenmediğiniz bir ağda HTTPS kullanın.
 - python-can'in `socketcand` arayüzü yalnızca klasik CAN'dir.
 - Donanımda henüz denenmedi: 1 Mbit/s'de tam yük (test düzeneği Linux'tan saniyede
-  yaklaşık 3300, Windows'ta CANlib üzerinden yaklaşık 450 çerçeveye ulaştı).
+  yaklaşık 3300, Windows'ta CANlib üzerinden yaklaşık 450 çerçeveye ulaştı; ikisi de tek
+  başına gönderen istemci için 3.12.0'da gelen grup gönderiminden önce: [CANlib üzerinden
+  gönderme hızı](../CAN.md#kvaser-leaf-v3-uygulamada)).
 - Windows bir host, ağ servisleri için bir güvenlik duvarı kuralı ister.
 
 ## Başvuru

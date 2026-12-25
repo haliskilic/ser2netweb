@@ -251,8 +251,10 @@ pip installs the dependencies from PyPI (ranges around the pins of `requirements
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
 (cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
-a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing)
-and `all` add the optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
+a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing),
+`sftp` (asyncssh) and `smb` (smbprotocol), for the traffic history's [archive
+destinations](archives.md) over SFTP and on a Windows or Samba share, and `all` add the
+optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
 pipx install keeps its data in the user's data folder, never next to the package:
 
 | OS | Data folder |

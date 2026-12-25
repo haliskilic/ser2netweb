@@ -271,7 +271,7 @@ A mapping's content rules are `options.content_rules` (a list of `{"name", "matc
 "pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
 `content-alerts`; left
 out of an answer when there are none): one that can't be used is refused with `400` and
-the reason (`Content rule 1: its search took longer than 100 ms on a test text, ...`), one
+the reason (`Content rule 1: one search of a test text took longer than 1 s on this machine ...`), one
 whose regular expression may take long is taken with a `warnings` entry; see
 [Content alerts](content-alerts.md).
 A change that can't be saved changes nothing: `400` (`validation`) when the configuration
@@ -402,7 +402,8 @@ whose page makes the same calls under `/api/history/archive/...` (an admin's ses
 `X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
 admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
-ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
+ok, partial (some lines failed), failing, host-key, unavailable, off; `last_ok`, `error`,
+`failures`, `next_try`,
 `next_due`, `files`, `bytes`, `missed` and `missed_acknowledged` (the records dropped before
 they were sent, and of them what an admin acknowledged), `last_file`, `unsent` per line,
 `behind`, `lines`:

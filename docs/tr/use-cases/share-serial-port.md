@@ -58,11 +58,12 @@ bilgisayarlardaki programların bağlandığı bir TCP portu olur.
    **Adı değişirse bu cihazı USB kimliğiyle bul** (**Seri hat** bölümünde) işaretlenirse
    adaptör başka bir `ttyUSB` ya da COM numarasıyla gelse de doğru cihaz açılır.
 4. **Kimin bağlanacağını sınırlayın:** formun **İstemciler ve erişim** bölümünde eşlemenin
-   **İzin verilen istemci IP’leri** (IP ya da CIDR), **En fazla bağlantı** ve istemciler
+   **İzin verilen istemci IP’leri** (IP ya da CIDR), **En fazla bağlantı** (varsayılan 1) ve
+   istemciler
    cihazı yalnızca izleyecekse **Salt okunur**. Şifreli bağlantı için eşlemeye **TLS**
    bölümünde bir TLS sertifikası ve anahtarı verin (eşleme başına TLS; bir istemci CA
    dosyasıyla yalnızca sertifikalı istemcileri kabul eder).
-5. **Kalıcı yapın:** **Uygula ve varsayılan olarak kaydet**. Bir değişiklik varsayılan olarak
+5. **Kalıcı yapın:** **Oluştur ve varsayılan olarak kaydet**. Bir değişiklik varsayılan olarak
    kaydedilene kadar canlıdır; yeniden başlatma varsayılana döner.
 6. **Yalnızca Windows — güvenlik duvarını açın** (servis güvenlik duvarının sorusunu hiç
    almaz):

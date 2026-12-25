@@ -35,7 +35,7 @@ or through standard network services.
    frames be acknowledged.
 3. **Transmission** (off by default): **Frames may be sent**, the identifiers that may be
    sent (`100-1FF, 7DF, 18DA0000x-18DAFFFFx`; blank: all) and a rate limit per client.
-4. **Apply and save as default** (a bus's changes are live until saved as default).
+4. **Create and save as default** (a bus's changes are live until saved as default).
 5. **Make a token** for the PC: **Settings → Access tokens** (shown once). It acts as you,
    with at most your role: a *viewer* token watches, sending needs *operator*.
 6. **On the developer PC** (`lab-can` is the bus's name; the URL is the web UI's, as the
@@ -82,7 +82,9 @@ or through standard network services.
   travels readable: use HTTPS on a network you don't trust.
 - python-can's `socketcand` interface is classic CAN only.
 - Not checked on hardware yet: a full load at 1 Mbit/s (the bench reached about 3300 frames
-  per second from Linux and about 450 through CANlib on Windows).
+  per second from Linux and about 450 through CANlib on Windows, both before 3.12.0's burst
+  for a client that sends alone: [Sending rate through
+  CANlib](../CAN.md#the-kvaser-leaf-v3-in-practice)).
 - A Windows host needs a firewall rule for the network services.
 
 ## Reference

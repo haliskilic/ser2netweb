@@ -252,8 +252,10 @@ gelen bir kullanıcı adı) all.log'a, stdout'a, eşleme log'larına, denetim ka
 başlıklarına boşluk olarak yazılır; böylece kendi başına bir satır başlatamazlar. 256
 karakterden uzun adlar denenmez. İstek gövdeleri de sınırlıdır: giriş, iki adımlı giriş,
 kurulum ve çıkış formları 64 KB, yapılandırma içe aktarma (form ya da REST API) 16 MB, bir
-küme düğümünün isteği 1 MB, geri kalan her şey (formlar, REST API) 2 MB; daha büyüğü HTTP
-413 alır.
+CAN veritabanı ya da çerçeveleri alınacak bir CAN log'u 16 MB, konsoldan gönderilecek bir
+dosya (XMODEM / YMODEM) 64 MB, oynatılacak bir CAN log'u 256 MB, bir küme düğümünün isteği
+1 MB, diğerlerinin çoğu (formlar, REST API) 2 MB, gövdesi kısa olan birkaçı daha az; daha
+büyüğü HTTP 413 alır. Kendi gövde sınırı olan bir reverse proxy bunları geçirmelidir.
 
 **LDAP / OIDC grupları → roller:** bir grup ayarı (admin / operator / viewer grubu) tek bir
 grubu adlandırır ve yalnızca o grubun adının tamamıyla eşleşir, asla bir parçasıyla değil.

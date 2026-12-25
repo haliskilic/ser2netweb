@@ -163,8 +163,8 @@ durur (ayrıntılar Ayarlar → *Güncellemeler*'de ve `all.log`'da). Admin toke
 `POST /api/v1/updates/install` `{"version": "X.Y.Z"}` (ayrıca `"force"`,
 `"approve_unverified"`) kurulum başlayınca 202, aksi halde 409 döner: `busy` (bir kurulum
 sürüyor, ya da `busy` neyi yarıda keseceğini listeler), `not_found` (önerilen sürüm bu
-değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API
-sürümü 1.6.0'dır, özellikleri `update-install` ve `update-auto` (`install.auto` ve
+değil), `not_installable` (nedeni `detail`'de), `approval_needed`, `updates_off`. REST API'de
+1.6.0'dan beri vardır (özellikler `update-install` ve `update-auto`; `install.auto` ve
 `POST /api/v1/updates/approve`: [*Otomatik kurulumlar*](fleet-updates.md#otomatik-kurulumlar)).
 
 **Komut satırı.** `ser2netweb --update` aynı kurallarla kontrol eder, indirir, doğrular ve
@@ -312,7 +312,8 @@ kendi güncelleme kontrolünün önerdiği ve kendisinin doğruladığı sürüm
   Ayarlar → *LAN cluster*; bu düğümün kendisi için kendi ID'si) —, 202 ya da 409
   `cluster_off`, `busy` (biri sürüyor), `not_found` (hiçbir düğümün kontrolü o sürümü
   bulmadı), `not_eligible` (`nodes`: her birinin nedeni); `POST
-  /api/v1/updates/rollout/stop`. REST API 1.6.0'ın `update-rollout` özelliği vardır.
+  /api/v1/updates/rollout/stop`. REST API'de 1.6.0'dan beri vardır
+  (özellik `update-rollout`).
 
 ## Linux binary'si: güncelleyici
 

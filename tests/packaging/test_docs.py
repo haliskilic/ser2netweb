@@ -18,7 +18,8 @@
     language (the Turkish page the Turkish twins);
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
-    (#anchor) to a heading that file has (GitHub's anchors);
+    (#anchor) to a heading that file has (GitHub's anchors); none leads to the title of its
+    own page;
   * SECURITY.md's English and Turkish halves name the same settings, files and headers
     (`code`) in each section, the stored secrets with the archive destinations', the boards'
     and the remote nodes'; docs/user-guide/configuration.md names those settings too;
@@ -27,7 +28,11 @@
   * docs/MONITORING.md gives ser2netweb's own default syslog port;
   * every script of tools/ and tests/ that the tools' usage lines, the workflows, the smoke
     test scripts, the guides and CONTRIBUTING.md name is there;
-  * the bug report form names the folder labels `ser2netweb --about` prints.
+  * the bug report form names the folder labels `ser2netweb --about` prints;
+  * the files of the repository that the pages' commands name (/opt/ser2netweb/..., packaging/,
+    tools/) exist, and in the user guide and the use cases the pip extras, the archive
+    destinations' states, the bootloader's RAM address fallbacks, the notifications' defaults,
+    the buttons of a new entry's form and the Modbus example's connection limit match the code.
 
 Pure file checks (no sockets).
 
@@ -36,6 +41,7 @@ Run: python3 tests/packaging/test_docs.py
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 
@@ -372,17 +378,128 @@ def test_bug_report_labels():
     print("the bug report form names the labels --about prints, in both languages  OK")
 
 
+def topic_page(name: str) -> tuple[tuple[str, str], tuple[str, str]]:
+    """(path, text with single spaces) of a page of the user guide or the use cases, in
+    English and Turkish."""
+    folder, _sep, page = name.rpartition("/")
+    return tuple((rel, " ".join(read(rel).split()))  # type: ignore[return-value]
+                 for rel in (f"{folder}/{page}", f"{TOPICS[folder]}/{page}"))
+
+
+def test_no_link_to_own_title():
+    wrong = []
+    for rel in PAGES:
+        text = read(rel)
+        title = next(ln for ln in text.splitlines() if ln.startswith("# "))
+        own = f"#{next(iter(anchors(title)))}"
+        wrong += [f"{rel}: {t}" for t in LINK.findall(text) if t == own]
+    assert not wrong, "links to the page they are on:\n  " + "\n  ".join(wrong)
+    print("no link of the guide leads to the title of its own page  OK")
+
+
+def test_repository_paths():
+    """What a source checkout in /opt/ser2netweb is said to hold is in the repository (but
+    data/ and lib/, which the first start makes), and so are the paths under packaging/ and
+    tools/ (with / or, for Windows, \\)."""
+    missing = []
+    for rel in CHECKED:
+        text = read(rel)
+        named = re.findall(r"/opt/ser2netweb/([\w@./-]*\w)", text)
+        named = [p for p in named if p.split("/")[0] not in ("data", "lib")]
+        named += [p.replace("\\", "/") for p in
+                  re.findall(r"(?<![\w./\\-])((?:packaging|tools)[/\\][\w@.\\/-]*\w)", text)]
+        missing += [f"{rel}: {p}" for p in sorted(set(named))
+                    if not os.path.exists(os.path.join(ROOT, *p.split("/")))]
+    assert not missing, "not in the repository:\n  " + "\n  ".join(missing)
+    print("the repository's files that the pages name exist  OK")
+
+
+def test_instance_upgrade_steps():
+    """2.9.x's ser2net@.service instances: before one is moved, the page makes what the new
+    template unit needs (its User=, the checkout in its WorkingDirectory=, and the
+    dependencies, as it starts with --no-bootstrap)."""
+    unit = read("packaging/systemd/ser2netweb@.service")
+    user, folder = (re.search(rf"(?m)^{k}=(.+)$", unit).group(1)
+                    for k in ("User", "WorkingDirectory"))
+    assert "--no-bootstrap" in unit
+    for rel in ("docs/user-guide/service.md", "docs/tr/kilavuz/service.md"):
+        blocks = re.findall(r"```bash\n(.*?)```", read(rel), re.S)
+        i = next(i for i, b in enumerate(blocks) if "mv /var/lib/ser2net/line1" in b)
+        before = blocks[i - 1]
+        for step in ("disable --now ser2net@line1", f"nologin {user}", f"mv /opt/ser2net {folder}",
+                     f"{folder}/bootstrap.py", "ser2netweb@.service /etc/systemd/system/"):
+            assert step in before, f"{rel}: not before an instance is moved: {step}"
+    print("the steps for 2.9.x's instances make what the template unit needs first  OK")
+
+
+def test_pages_match_code():
+    from ser2netweb.bootenv.plan import ADDR_FALLBACKS
+    from ser2netweb.config import NOTIFY_DEFAULT_EVENTS
+
+    extras = re.search(r"(?ms)^\[project\.optional-dependencies\]\n(.*?)^\[",
+                       read("pyproject.toml"))
+    names = re.findall(r"(?m)^([a-z]+) = \[", extras.group(1))
+    assert "sftp" in names and "all" in names, names
+    for rel, text in topic_page("docs/user-guide/install.md"):
+        lacks = [n for n in names if f"`{n}`" not in text]
+        assert not lacks, f"{rel}: no pip extra {lacks}"
+
+    states = re.search(r"state\s+\((idle \|[^)]*)\)",
+                       read("ser2netweb/history/archive/manager.py")).group(1).split(" | ")
+    for rel, text in topic_page("docs/user-guide/rest-api.md"):
+        got = re.search(r"`state`: (idle[^;]*);", text)
+        assert got and set(re.findall(r"[a-z-]+", re.sub(r"\([^)]*\)", "", got.group(1)))) \
+            == set(states), f"{rel}: archive states {got and got.group(1)}, not {states}"
+
+    for rel, text in topic_page("docs/user-guide/bootloader.md"):
+        lacks = [a for a in ADDR_FALLBACKS if f"`${{{a}}}`" not in text]
+        assert not lacks, f"{rel}: no RAM address fallback {lacks}"
+
+    assert "board_power_off" in NOTIFY_DEFAULT_EVENTS
+    en, tr = topic_page("docs/user-guide/features.md")
+    for (rel, text), begin, end, event in (
+            (en, "On by default:", "Ticked in Settings", "board may be powered off"),
+            (tr, "Varsayılan olarak açık olanlar:", "Ayarlar'da istenirse", "kartın gücü kapalı olabilir")):
+        default = text.partition(begin)[2].partition(end)[0]
+        assert event in default, f"{rel}: on by default lacks {event!r}: {default}"
+    print("the pip extras, archive states, RAM address fallbacks and default notifications "
+          "are the code's  OK")
+
+
+def test_use_case_steps():
+    """The use cases make a new mapping or bus, whose form has other buttons than an edit's;
+    the Modbus one is for several masters, so its example must admit them."""
+    catalog = json.loads(read("ser2netweb/locale/tr.json"))
+    for name in ("can-over-ethernet", "console-server", "modbus-gateway-mqtt",
+                 "rfc2217-virtual-com", "share-serial-port"):
+        en, tr = topic_page(f"docs/use-cases/{name}.md")
+        for (rel, text), label in ((en, lambda s: s), (tr, catalog.__getitem__)):
+            assert label("Create and save as default") in text \
+                and label("Apply and save as default") not in text, \
+                f"{rel}: not the button of a new entry's form"
+    for rel in ("docs/use-cases/modbus-gateway-mqtt.md", "docs/tr/use-cases/modbus-gateway-mqtt.md"):
+        body = json.loads(re.search(r"/api/v1/mappings -d '(\{.*?\})'\n", read(rel), re.S).group(1))
+        n = body["network"].get("max_connections", 1)
+        assert n > 1, f"{rel}: the example admits {n} master"
+    print("the use cases name a new entry's buttons and admit several Modbus masters  OK")
+
+
 def main():
     test_cli_options()
     test_guides_linked()
     test_links()
+    test_no_link_to_own_title()
+    test_repository_paths()
+    test_instance_upgrade_steps()
+    test_pages_match_code()
+    test_use_case_steps()
     test_twins()
     test_security_halves()
     test_contributing()
     test_syslog_port()
     test_script_paths()
     test_bug_report_labels()
-    print("\nPASS: the READMEs and docs/ point at what exists")
+    print("\nPASS: the READMEs and docs/ point at what exists and say what the code does")
 
 
 if __name__ == "__main__":

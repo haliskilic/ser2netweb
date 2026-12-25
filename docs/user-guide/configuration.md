@@ -50,8 +50,10 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   ([personal data](../PRIVACY.md)). `backups/kept.json` names the versions kept for good (the
   note, who kept them, when); a release before 3.9.0 leaves it as it is.
 - `all.log` — global activity (size-rotated): also every REST API request but the
-  successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json`, with the
-  token's name, and the warnings and errors of the web server and other libraries (an
+  successful polls of `/status`, `/health`, `/ports`, `/metrics` and `/openapi.json` and
+  of the CAN buses (`/can/buses`, and of one bus the live state a script polls: `status`,
+  `ids`, `frames`, `periodic`, `signals`, `jobs`, `captures` and the like), with the token's
+  name, and the warnings and errors of the web server and other libraries (an
   address the admin UI can't use, a request it can't parse, the traceback of a request that
   failed; each message at most once a minute). On Windows, when another program holds it
   open and it can't be rotated, it is written on and rotated later, its older files kept.
@@ -152,8 +154,12 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   an installation is under way also the small files its processes hand to each other
   (`request.json`, `pending.json`, `result.json`, `outcome.json`), and `update.lock`, which
   keeps two updates apart. One staged release is kept; it and the hand-over files go once
-  the update has ended. Deleted while no update runs, a release is downloaded again when it
-  is installed.
+  the update has ended. Also here: `previous/`, the wheel of the version before a pip / pipx
+  update ([the way back](updates.md)), `rollout.json`, the last rollout to the cluster,
+  `relay/<version>/`, the files kept for the cluster's other nodes, and on Windows
+  `update.log`, the service update's steps. Deleted while no update runs, a release is
+  downloaded again when it is installed, but `previous/` is not made again before the next
+  update: without it pip has no kept version to go back to.
 - `jobs/` — the console's finished jobs (commands, sequences, file transfers): per job its
   status and result (`<ended>-<id>.json`) and its transcript (`<ended>-<id>.transcript.gz`),
   the last 500 jobs or 200 MB, the oldest deleted first; `running-<id>.json` while a job

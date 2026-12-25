@@ -232,8 +232,9 @@ hiçbir şey kurmaz: tablo o düğümde çalıştırılacak **komutu** gösterir
 *Kur* da onları bu komutla atlar.
 
 **Cluster düğümlerine**, küme panelinin sorduğu gibi imzalı cluster çağrılarıyla sorulur:
-*Kur* ve *Dağıt* yalnızca o düğümün admini izin verdiyse (*Kümenin başka bir düğümünün
-admini … buraya kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et* ve *Onayla* da aynı
+*Kur* ve *Dağıt* yalnızca o düğümün admini izin verdiyse (*LAN cluster'ın başka bir
+düğümünün bir admini burada bir sürüm kurdurabilsin*, `allow_peer_install`); *Şimdi kontrol et*
+ve *Onayla* da aynı
 ayar açıkken 3.5.0 ve sonrası düğümlerde (daha eski bir düğümde aynı kuralla yalnızca Kur ve
 Dağıt).
 
@@ -292,7 +293,7 @@ düğümün onlar için sakladığı token'la REST API'leri üzerinden sorulur.
   sertifikayı sunduğu sürece konuşur (parmak izi `tls_sha256` olarak tutulur) — self-signed
   bir sertifika olabilir — ya da bu sistemin güvendiği bir CA'nın adresteki sunucu adı için
   verdiği bir sertifikayı. Başka bir sertifika (*Üret*'ten sonra yeni bir self-signed ya da
-  aradaki bir saldırgan) daha hiçbir şey, token da gönderilmeden reddedilir: tablo
+  araya giren başka bir sunucu) daha hiçbir şey, token da gönderilmeden reddedilir: tablo
   *sertifika değişti* der, yeni parmak izini gösterir ve **Bu sertifikayı onayla**'yı sunar
   (önce o düğümün Ayarlar → *Yönetim arayüzü için TLS* bölümüyle karşılaştırın; denetim
   kaydında `fleet_node_certificate`).

@@ -244,8 +244,10 @@ a user name from the directory) are written as spaces in all.log, stdout, the ma
 the audit log and notification titles, so they can't start a line of their own.
 Names over 256 characters aren't tried. Request bodies are limited too: the sign-in,
 two-factor, setup and sign-out forms to 64 KB, a configuration import (form or REST API) to
-16 MB, a cluster node's request to 1 MB and everything else (forms, the REST API) to 2 MB; a
-larger one gets HTTP 413.
+16 MB, a CAN database or a CAN log to take frames from to 16 MB, a file to send from the console
+(XMODEM / YMODEM) to 64 MB, a CAN log to replay to 256 MB, a cluster node's request to 1 MB
+and most others (forms, the REST API) to 2 MB, a few with short bodies to less; a larger one
+gets HTTP 413. A reverse proxy with a body limit of its own has to let these through.
 
 **LDAP / OIDC groups → roles:** a group setting (admin / operator / viewer group) names one
 group and matches only its whole name, never a part of it. For LDAP that is the group's

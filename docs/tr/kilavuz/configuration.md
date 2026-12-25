@@ -52,7 +52,9 @@ klasörünü verin:
   `backups/kept.json` kalıcı olarak korunan sürümleri (not, onları kimin ne zaman koruduğu)
   sayar; 3.9.0'dan önceki bir sürüm dosyayı olduğu gibi bırakır.
 - `all.log` — global etkinlik (boyutla döner): `/status`, `/health`, `/ports`, `/metrics` ve
-  `/openapi.json`'ın başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
+  `/openapi.json`'ın ve CAN hatlarının (`/can/buses` ile bir hattın betiklerce sorgulanan canlı
+  durumu: `status`, `ids`, `frames`, `periodic`, `signals`, `jobs`, `captures` ve benzerleri)
+  başarılı sorguları dışında her REST API isteği de, token'ın adıyla;
   web sunucusunun ve diğer kütüphanelerin uyarı ve hataları da (yönetim arayüzünün
   kullanamadığı bir adres, çözemediği bir istek, başarısız bir isteğin traceback'i; her mesaj
   dakikada en fazla bir kez). Windows'ta başka bir program onu açık tuttuğu için
@@ -62,8 +64,8 @@ klasörünü verin:
   günlüğüne bir kayıt ekler;
   `audit.log` — girişler ve başarısız girişler, config değişiklikleri, konsol / hex görünümü
   açılışları, cihaza yazan konsollar, trace indirmeleri, eşleme ve denetim kaydı dışa
-  aktarmaları ve reddedilen REST API token'ları: kim/nereden/ne (döner). Ayarlar → *Audit
-  log*'da aranabilir (panodaki gibi büyük/küçük harfe ve aksanlara bakılmaz), CSV (UTF-8,
+  aktarmaları ve reddedilen REST API token'ları: kim/nereden/ne (döner). Ayarlar → *Denetim
+  kaydı*'nda aranabilir (panodaki gibi büyük/küçük harfe ve aksanlara bakılmaz), CSV (UTF-8,
   virgüllü, betikler için) ya da *Excel için CSV* (sekmeli UTF-16: bölge ayarları ne olursa
   olsun Excel'de çift tıklayınca Türkçe harfler ve sütunlar bozulmadan açılır) olarak
   indirilebilir. `all.log`'un her satırı stdout'a da
@@ -162,8 +164,13 @@ klasörünü verin:
   doğrulandığı, doğrulanamayan bir sürümü kimin onayladığı) bulunur; bir kurulum sürerken
   ayrıca süreçlerinin birbirine verdiği küçük dosyalar (`request.json`, `pending.json`,
   `result.json`, `outcome.json`) ve iki güncellemeyi birbirinden ayıran `update.lock`.
-  İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Güncelleme
-  yokken silinirse sürüm, kurulurken yeniden indirilir.
+  İndirilmiş tek bir sürüm tutulur; o ve devir dosyaları güncelleme bitince silinir. Şunlar da
+  buradadır: `previous/`, bir pip / pipx güncellemesinden önceki sürümün wheel'i ([geri dönüş
+  yolu](updates.md)); `rollout.json`, kümeye yapılan son dağıtım; `relay/<sürüm>/`, kümenin
+  diğer düğümleri için tutulan dosyalar; Windows'ta `update.log`, servis güncellemesinin
+  adımları. Güncelleme yokken silinirse sürüm, kurulurken yeniden indirilir; ama `previous/`
+  bir sonraki güncellemeye kadar yeniden oluşmaz: o olmadan pip'in geri döneceği saklanmış bir
+  sürüm kalmaz.
 - `jobs/` — konsolun biten işleri (komutlar, diziler, dosya aktarımları): her iş için durumu
   ve sonucu (`<bitiş>-<kimlik>.json`) ile dökümü (`<bitiş>-<kimlik>.transcript.gz`); son 500
   iş ya da 200 MB, en eskiler önce silinir; bir iş çalışırken `running-<kimlik>.json` (geride

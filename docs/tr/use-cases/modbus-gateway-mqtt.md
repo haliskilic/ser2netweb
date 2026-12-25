@@ -33,8 +33,9 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
 2. **Veri işleme:** **Yanıt süresi (sn)** (varsayılan 1 sn, 0,01–60 sn; istek hatta
    gittiğinde başlar). İsteğe bağlı **Birim yönlendirme**: `255=1, 0=1`, bir master'ın birim
    255 ve birim 0 isteklerini RTU birimi 1'e gönderir.
-3. **Master'lar** (**İstemciler ve erişim**): **İzin verilen istemci IP’leri**, **En fazla
-   bağlantı**; **Salt okunur** okuma olmayan her isteği hatta koymadan `0x01` istisnasıyla
+3. **Master'lar** (**İstemciler ve erişim**): **İzin verilen istemci IP’leri**; **En fazla
+   bağlantı** (varsayılan 1: master sayısına ayarlayın, fazlasının bağlantısı hemen
+   kesilir); **Salt okunur** okuma olmayan her isteği hatta koymadan `0x01` istisnasıyla
    yanıtlar.
 4. **Sorgu noktaları** (edge modu, **Modbus register okuma → MQTT**): formdaki noktalar
    JSON'u ya da **Noktaları alanlarla düzenle**. Örneğin:
@@ -51,7 +52,7 @@ aynı ağ geçidi seçilen register'ları sorgular ve bir MQTT broker'ına yayı
    durumunu `<topic>/unit<N>/status`'a yayınla**. Bunun yerine Sparkplug B için **Yük biçimi** *Sparkplug B
    (edge düğümü)*, bir **Sparkplug grup ID'si** (varsayılan `ser2net`) ve **Sparkplug edge
    düğüm ID'si**.
-6. **Uygula ve varsayılan olarak kaydet.** Ardından çalışan ağ geçidinin düzenleme
+6. **Oluştur ve varsayılan olarak kaydet.** Ardından çalışan ağ geçidinin düzenleme
    formunda **Bu noktaları şimdi oku**, noktaları yazıldığı gibi, kaydetmeden ve
    yayımlamadan okur.
 
@@ -62,7 +63,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   http://ser2netweb.example.com:8080/api/v1/mappings -d '{
   "name": "line-3-plc",
   "serial": {"port": "/dev/ttyUSB0", "baudrate": 19200, "parity": "E"},
-  "network": {"mode": "server", "protocol": "modbus", "bind_ip": "0.0.0.0", "port": 1502},
+  "network": {"mode": "server", "protocol": "modbus", "bind_ip": "0.0.0.0", "port": 1502,
+              "max_connections": 4},
   "options": {"modbus_response_timeout_s": 0.5, "modbus_unit_map": {"255": 1}},
   "mqtt": {"enabled": true, "host": "broker.example.com", "port": 8883, "tls": true,
            "username": "line3", "password": "change-me", "base_topic": "plant/line3",
