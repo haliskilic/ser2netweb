@@ -109,12 +109,12 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 | Format | For |
 |---|---|
 | Text (`.log`) | the trace format with ms, the UTC offset, the session and its address: `2026-12-12 19:52:07.123+03:00 #3 10.0.0.5:51234 net>ser [8] 01 03 ...`; sessions, line events and gaps on lines of their own, Modbus decoded after ` \| ` |
-| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
+| CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, also after a `;` within the cell (where a spreadsheet with Turkish or German regional settings splits the line), so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
 | JSON Lines | every field, one object a line (scripts, a SIEM); line separators, bidi and other control characters written as `\uXXXX`, as in the text format, so that every record is one line |
-| pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments; a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
+| pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments (what came after the last one on a packet without data at the end); a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
 | candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
 | Raw archive (`.zip`) | the segments and `manifest.json` as stored: `ser2netweb history verify <zip>` checks it offline, `ser2netweb history export <zip>` converts it |
-| Sessions (CSV, JSON) | the session list only, without the traffic, in the order the sessions ended (those still open last) |
+| Sessions (CSV, JSON) | the session list only, without the traffic (of the filters the time range and the session apply), in the order the sessions ended (those still open last) |
 
 Every download is recorded in the audit log (`history_export`, `api_history_export`: who, the
 line, the format, the range, the filters). A download that can't be read to its end (a block
@@ -214,11 +214,13 @@ ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 
 `ser2netweb history verify <folder | data/history | zip> [--anchor TEXT] [--json]` checks one
 line, every line or an archive (with `--anchor`, against a chain head from the audit log;
-`--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable);
+`--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable or no traffic history);
 `ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
 --text --hex --can-id --can-mask --modbus --content hex|text|both --encoding ENC --utc --gzip
 -o FILE]` writes any download format (`--content` and `--encoding`: the bytes of the text
-format as hex, text or both, and the text's encoding, as a mapping's console has it).
+format as hex, text or both, and the text's encoding, as a mapping's console has it). A file
+that `-o` names is replaced once the new one is whole, and stays as it was when the export
+fails (the new one is made in the same folder, which must be writable); the history that is read can't be the output.
 
 ## Other nodes and All history
 

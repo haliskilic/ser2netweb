@@ -128,6 +128,8 @@ def build_many(folder: str, key: str = "m-a00000000009", n: int = 3000) -> str:
             st.to_device(sid, b"cmd %05d " % i + rng.randbytes(24))
         else:
             st.from_device(b"reply %05d " % i + rng.randbytes(40))
+        if i % 100 == 99:   # (the writer keeps up: a segment's SNAPSHOT has the time of the
+            st.flush().result(30)   # records around it)
     st.close_session(sid, "client-closed")
     st.close()
     return key

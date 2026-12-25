@@ -736,6 +736,71 @@ def test_delete_resets_the_chain_head():
           "is not checked against the old one, also after a restart  OK")
 
 
+def test_delete_that_fails_deletes_nothing():
+    """A history whose files can't be deleted now (Windows: a download has one open) is as
+    it was; what a deletion cut short left is removed at the next start."""
+    env = Env({"mappings": [mapping(A, "PLC-1", 24141)]})
+    h, key = env.state.history, mapping_key(A)
+    folder = os.path.join(h.folder, key)
+    real_rename, real_unlink = os.rename, os.unlink
+    try:
+        env.run(h.start())
+        for i in range(300):
+            h.line(key).from_device(b"before %d " % i + bytes(200))
+        assert env.run(h.write_anchors()) == 1
+        env.run(h.set_line(key, {"off": True}, user="admin"))
+        before, head = sorted(os.listdir(folder)), h.anchor(key)
+        assert head is not None and len(before) >= 2, (before, head)
+
+        def in_use(src, dst, **kw):   # (as Windows for a folder with an open file in it)
+            raise PermissionError(13, "in use", str(src))
+
+        def unlink_in_use(path, *a, **kw):
+            if str(path).endswith(".s2h"):
+                raise PermissionError(13, "in use", str(path))
+            return real_unlink(path, *a, **kw)
+
+        os.rename, os.unlink = in_use, unlink_in_use
+        try:
+            env.run(h.delete(key, user="admin"))
+        except OSError:
+            pass
+        else:
+            raise AssertionError("deleted although a file was in use")
+        finally:
+            os.rename, os.unlink = real_rename, real_unlink
+        assert sorted(os.listdir(folder)) == before, sorted(os.listdir(folder))
+        assert h.anchor(key) == head, h.anchor(key)
+        assert env.run(h.verify(key))["ok"]
+        # the folder gets its other name, but no file of it can be deleted
+        os.unlink = unlink_in_use
+        try:
+            env.run(h.delete(key, user="admin"))
+        except OSError:
+            pass
+        else:
+            raise AssertionError("deleted although no file could be")
+        finally:
+            os.unlink = real_unlink
+        assert sorted(os.listdir(folder)) == before, sorted(os.listdir(folder))
+        assert h.anchor(key) == head, h.anchor(key)
+        saved = read_anchors(os.path.join(h.folder, "anchors.log"))[key]
+        assert (saved["seq"], saved["chain"]) == (head["seq"], head["chain"]), saved
+        v = env.run(h.verify(key))
+        assert v["ok"] and "anchors_log" not in v, v
+        # a stop right after the folder got its other name
+        env.run(h.close())
+        left = os.path.join(h.folder, manager_module.DELETED + key + "-0123abcd")
+        os.rename(folder, left)
+        h._anchors.clear()
+        env.run(h.start())
+        assert not os.path.exists(left) and h.anchor(key) is None, os.listdir(h.folder)
+    finally:
+        env.close()
+    print("a history that can't be deleted now is as it was, its chain head too; a deletion "
+          "cut short is finished at the next start  OK")
+
+
 def test_readers_are_bounded():
     env = Env({"mappings": [mapping(A, "PLC-1", 24151)]})
     h = env.state.history
@@ -842,6 +907,7 @@ if __name__ == "__main__":
     test_anchors_log_tamper_evident()
     test_manager_edges()
     test_delete_resets_the_chain_head()
+    test_delete_that_fails_deletes_nothing()
     test_readers_are_bounded()
     test_close_in_time_and_opens_after_close()
     test_engine_starts_and_stops_it()
