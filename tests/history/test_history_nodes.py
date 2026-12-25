@@ -1583,13 +1583,13 @@ def test_limits_and_nits(n):
     finally:
         hn.RELAY_MAX, hn.SEARCH_BUDGET_S, hn.PEER_REPLY_MAX = kept
     assert rest(a, "GET", f"/history/nodes/{IDS['b']}/{K}/events?limit=5", tok)[0] == 200
-    # ---- a viewer's events: only what Event.to_dict(content=False) has
+    # ---- a viewer's events: only what this node's own lines give one (no meta)
     viewer = hroutes.Who("v", "viewer", "v", "127.0.0.1", True)
     got = hn.strip_content("events", {"events": [
         {"no": 1, "ts": 2, "type": "to_device", "sid": 3, "dir": "to", "len": 4, "hex": "aa",
          "text": "x", "secret_from_a_later_release": 1, "meta": {"unit": 1}}]}, viewer)
     assert got["events"] == [{"no": 1, "ts": 2, "type": "to_device", "sid": 3, "dir": "to",
-                              "len": 4, "meta": {"unit": 1}}] and got["content"] is False, got
+                              "len": 4}] and got["content"] is False, got
     # ---- a peer's user name and node name without control characters (audit lines)
     who = cluster_routes._peer_actor(PeerAuth(ok=True, sender="x"),
                                      {"_actor": "al\r\ni\x1b", "_actor_node": "no\x00de\n"})
@@ -1598,6 +1598,56 @@ def test_limits_and_nits(n):
           "cluster answer too large refused on its node (413); the remote node audits who "
           "read as this node's claim; viewers' events an allow list; no control characters "
           "in a peer's user name  OK")
+
+
+def test_long_check(n):
+    """The chain check of another node's line that takes longer than an answer is waited for
+    there: its result still comes, with keep-alives until then, from one check."""
+    from ser2netweb.engine import cluster as cl
+    from ser2netweb.web.routes import history_nodes as hn
+
+    a, runs, keeps = n["a"], [], []
+    real_frame = cl.StreamSigner.frame
+
+    def frame(self, kind, *args):
+        if kind == cl.FRAME_KEEP:
+            keeps.append(kind)
+        return real_frame(self, kind, *args)
+
+    def slow(history):
+        real = history.verify
+
+        async def verify(*args, **kw):
+            runs.append(args[0])
+            await asyncio.sleep(3.0)
+            return await real(*args, **kw)
+        return verify
+    kept = hn.PEER_TIMEOUT_S, cl.STREAM_KEEPALIVE_S
+    hn.PEER_TIMEOUT_S, cl.STREAM_KEEPALIVE_S = 1.0, 0.3
+    cl.StreamSigner.frame = frame
+    try:
+        for node, key in ((n["b"], IDS["b"]), (n["c"], n["c_key"])):
+            del runs[:], keeps[:]
+            node.state.history.verify = slow(node.state.history)
+            # (a result of the last few seconds would be given again: not of this line)
+            calls = hroutes_of(node.state)
+            calls._verified.clear()
+            try:
+                st, doc = rest(a, "GET", f"/history/nodes/{key}/{K}/verify", TOKENS["operator"])
+            finally:
+                del node.state.history.verify
+            assert st == 200 and doc["status"] == "verified", (key, st, doc)
+            assert runs == [K] and keeps, (key, runs, len(keeps))
+    finally:
+        hn.PEER_TIMEOUT_S, cl.STREAM_KEEPALIVE_S = kept
+        cl.StreamSigner.frame = real_frame
+    print("a chain check of a cluster and a remote node's line that takes longer than an "
+          "answer is waited for: its result, kept alive until then, checked once  OK")
+
+
+def hroutes_of(state):
+    from ser2netweb.web.routes import history as hroutes
+    return hroutes.calls_of(state)
 
 
 def test_relay_texts_translated():
@@ -1642,6 +1692,7 @@ def main():
         test_token_rules(nodes)
         test_overview_and_search(nodes, browsers)
         test_limits_and_nits(nodes)
+        test_long_check(nodes)
         test_relay_admission(nodes)
         test_remote_search_and_errors(nodes)
         test_remote_keepalive(nodes)
