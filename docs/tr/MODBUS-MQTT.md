@@ -206,7 +206,8 @@ veremediğinde bu değer yazılır:
 - Süre eşlemenin başlangıcından da işler: başlayan (ya da kaydedilen; kayıt onu yeniden
   başlatır) ve `safe_after_s` içinde broker'ına ulaşamayan ya da primary host'unu online
   göremeyen bir ağ geçidi güvenli değerleri yazar.
-- Her nokta kesinti başına bir kez, yazma kuyruğundaki sırasıyla yazılır (her yazma gibi geri
+- Her nokta kesinti başına bir kez (kesintiyi bitirmeye yetmeyecek kadar kısa bir bağlantıda
+  bir komut onu değiştirdiyse, bir sonraki kopmadan `safe_after_s` sonra bir kez daha), yazma kuyruğundaki sırasıyla yazılır (her yazma gibi geri
   okunur). Değer noktanın alabileceği bir değer olmalıdır: tipine ve aralığına uygun (ölçekten
   sonra) ve `min` / `max` / `allowed` içinde (bir düzenleme başkasını reddeder; kayıtlı böyle
   bir değer kullanılmaz, açılışta log'a bir uyarı yazılır). Başarısız olan bir yazma (unit yanıt
