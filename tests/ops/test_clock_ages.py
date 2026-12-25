@@ -216,7 +216,9 @@ def test_discovery_cache():
 
     def fetch(url):
         fetched.append(url)
-        return {"issuer": "https://idp.example.com"}
+        return {"issuer": "https://idp.example.com", **{   # (only a usable one is cached)
+            name: "https://idp.example.com/x"
+            for name in ("authorization_endpoint", "token_endpoint", "jwks_uri")}}
 
     oidc_auth._DISCOVERY_CACHE.clear()
     try:

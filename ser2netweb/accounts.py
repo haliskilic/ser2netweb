@@ -172,7 +172,8 @@ def provision_from_env(config, environ) -> tuple[Optional[str], Optional[str]]:
     if problem := _username_problem(name):
         return None, f"ERROR: {user_var}: {problem}"
     try:
-        with open(path, encoding="utf-8") as fh:
+        # (-sig: Windows editors and PowerShell 5.1 begin a UTF-8 file with a byte order mark)
+        with open(path, encoding="utf-8-sig") as fh:
             password = fh.read(4096)
     except (OSError, UnicodeDecodeError) as e:
         return None, f"ERROR: {file_var}: cannot read {path}: {e}"
@@ -305,7 +306,9 @@ def read_password(stdin) -> str:
         password = getpass.getpass("New password (at least 8 characters): ")
         again = getpass.getpass("The same again: ")
     else:
-        password = again = (stdin.readline() if stdin is not None else "").rstrip("\r\n")
+        # (a file piped in may begin with a byte order mark)
+        password = again = (stdin.readline() if stdin is not None else "").removeprefix(
+            "\ufeff").rstrip("\r\n")
     if problem := _password_problem(password, again):
         raise AccountError(problem)
     return password

@@ -383,15 +383,20 @@ def _claimed_hosts(headers: Mapping[str, str]) -> list[str]:
     """Every host name the request claims: Host, plus X-Forwarded-Host / Forwarded
     host= when a reverse proxy sets them. All must be this machine for open access
     (requiring more names to match can only narrow it, so a client-supplied header
-    can't widen anything)."""
+    can't widen anything): every line of these headers, as a proxy may add one of its own
+    after the client's."""
     hosts = [headers.get("host") or ""]
-    xfh = headers.get("x-forwarded-host")
-    if xfh:
+    for xfh in _lines(headers, "x-forwarded-host"):
         hosts += [h.strip() for h in xfh.split(",")]
-    fwd = headers.get("forwarded")
-    if fwd:
+    for fwd in _lines(headers, "forwarded"):
         hosts += _FORWARDED_HOST.findall(fwd)
     return hosts
+
+
+def _lines(headers: Mapping[str, str], name: str) -> list[str]:
+    """The values of every line of a header that has any (a plain mapping has one)."""
+    getlist = getattr(headers, "getlist", None)
+    return [v for v in (getlist(name) if getlist else [headers.get(name)]) if v]
 
 
 def claims_own_host(headers: Mapping[str, str]) -> bool:
@@ -423,7 +428,9 @@ def _host_port(netloc: str, scheme: str) -> tuple[str, str] | None:
         host, rest = n.split(":")[0], n[n.find(":"):]
     else:
         host, rest = ("", "") if ":" in n else (n, "")
-    if not host or (rest and not (rest[0] == ":" and rest[1:].isascii() and rest[1:].isdigit())):
+    # (no port has more than 5 digits; int() refuses more than 4300)
+    if not host or (rest and not (rest[0] == ":" and len(rest) <= 6 and rest[1:].isascii()
+                                  and rest[1:].isdigit())):
         return None
     return host, str(int(rest[1:])) if rest else _DEFAULT_PORTS.get(scheme, "")
 

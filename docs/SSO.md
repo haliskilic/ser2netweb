@@ -53,6 +53,10 @@ enter instead.
   Windows exports it; enter its full path, in Docker for example `/data/corp-ca.pem`).
   **Don't check the server certificate** turns that off (a warning stays on the page).
   Plain `ldap://` without StartTLS sends passwords unencrypted (warned too).
+- When the user's groups can't be read (the directory doesn't answer the search, say), they
+  are not taken for lost: a sign-in that would give no role, or a lower one than the account
+  has, is refused with a message of its own, and the account and its open sessions stay as
+  they are.
 - A failed bind, a user not found, a refused certificate and which groups a user had when
   none matched are written to `all.log` (`LDAP login denied for 'name': no group setting
   matches their groups: …`); the password is never logged.

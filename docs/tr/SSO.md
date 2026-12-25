@@ -54,6 +54,9 @@ yerine girilecek değerle birlikte gösterilir.
   aktardığı DER; tam yolunu girin, Docker'da örneğin `/data/corp-ca.pem`) göre denetler.
   **Sunucu sertifikasını denetleme** bunu kapatır (sayfada bir uyarı kalır).
   StartTLS'siz düz `ldap://` parolaları şifrelenmeden gönderir (bu da uyarılır).
+- Kullanıcının grupları okunamadığında (örneğin dizin aramaya yanıt vermediğinde) grupları
+  kaybettiği varsayılmaz: rol vermeyecek ya da hesabın rolünden daha düşük bir rol verecek
+  giriş kendi mesajıyla reddedilir; hesap ve açık oturumları olduğu gibi kalır.
 - Başarısız bir bind, bulunamayan bir kullanıcı, reddedilen bir sertifika ve hiçbiri
   eşleşmediğinde kullanıcının hangi gruplarda olduğu `all.log`'a yazılır (`LDAP login denied for 'name': no group setting
   matches their groups: …`); parola hiçbir zaman loglanmaz.

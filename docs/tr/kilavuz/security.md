@@ -219,10 +219,12 @@ istemcilerin paylaştığı proxy adresiyle), kullanıcı adı başına da hangi
 adresten gelirse gelsin ve büyük/küçük harf fark etmeksizin 15 dakikada 10 ile sınırlıdır;
 sınırı aşan adres ya da ad, en eski başarısız denemeleri bu süreden eskiyene kadar HTTP 429
 alır. Hiçbir şey kalıcı olarak kilitlenmez; LDAP'ta dizine de daha sık sorulmaz, böylece bu
-denemeler dizinin kendi hesap kilitleme eşiğinin altında kalır. *Parolanı değiştir*
-bölümünde yanlış girilen mevcut parola da hesabın adına sayılır, all.log'a ve denetim
-kaydına (`password_change_failed`) yazılır. Parola kontrolleri aynı anda en çok iki, dizin
-girişleri dört tane çalışır; çok sayıda istek bekliyorsa yeni bir giriş denenmeden HTTP 429
+denemeler dizinin kendi hesap kilitleme eşiğinin altında kalır. *Parolanı değiştir* ve
+*İki adımlı giriş* bölümlerinde yanlış girilen mevcut parola da hesabın adına sayılır,
+all.log'a ve denetim kaydına (`password_change_failed`, `totp_failed`) yazılır. Kimlik
+sağlayıcıdan dönüp başarısız olan SSO girişleri adrese sayılır; başarılı bir SSO girişi bu
+sınıra takılmaz. Parola kontrolleri aynı anda en çok iki, dizin ve SSO girişleri dörder
+tane çalışır; çok sayıda istek bekliyorsa yeni bir giriş denenmeden HTTP 429
 (*Aynı anda çok fazla giriş deneniyor*) alır. Yerel hesabı olmayan bir adın reddedilmesi de
 yanlış bir parola kadar sürer. all.log her başarısız giriş için bir satır tutar, denetim
 kaydı da bunları kaydeder; hiçbir hesaba ait olmayan bir kullanıcı adı yazıldığı gibi değil

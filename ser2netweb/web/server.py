@@ -640,7 +640,7 @@ async def server_error(request: Request, exc: Exception) -> PlainTextResponse | 
     """The answer to a request that failed with an unexpected exception (the server logs
     its traceback): JSON under the REST API, whose clients expect nothing else, else the
     usual plain text."""
-    if request.url.path.startswith("/api/v1"):
+    if proxy.route_path(request).startswith("/api/v1"):
         return JSONResponse({"error": "internal", "detail": "internal server error"},
                             status_code=500)
     return PlainTextResponse("Internal Server Error", status_code=500)
