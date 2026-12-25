@@ -476,7 +476,19 @@ def test_braces():
         assert sent(text) == text, text
     assert sent('{"net":{"ip":"{ip}"}}', ["ip"], ip="10.0.0.5") == '{"net":{"ip":"10.0.0.5"}}'
     assert sent("{{ip}} {ip}", ["ip"], ip="x") == "{ip} x"
-    print("braces: nested JSON and Lua tables go out as typed, {{name}} is {name}  OK")
+    # three braces: the value in braces, as in 3.12.0
+    assert sent("set {{{ip}}} ${{{ip}}}", ["ip"], ip="x") == "set {x} ${x}"
+    assert sent('{"a":{"b":{{{ip}}}}}', ["ip"], ip="1") == '{"a":{"b":{1}}}'
+    assert sent("{{{{ip}}}}", ["ip"], ip="x") == "{{{ip}}}", "four: the text, in braces"
+    assert model.substitute("{{{ip}}}", {"ip": "."}, quote=lambda v: "\\" + v) == "{\\.}"
+    assert model.placeholders("{{{a}}} {{b}} {c}") == {"a", "c"}
+    # what goes out otherwise than with 3.12.0
+    for text in ('{{"led":1}}', r"\d{{2}}", '{"c":{"led":1}}', "{{{{ip}}}}", "a }}"):
+        assert model.braces_changed(text), text
+    for text in ("", "{ip}", "{{ip}}", "{{{ip}}}", '{"a":1}', r"\d{2}", '{"ip":{ip}}'):
+        assert not model.braces_changed(text), text
+    print("braces: nested JSON and Lua tables go out as typed, {{name}} is {name}, "
+          "{{{name}}} the value in braces  OK")
 
 
 def test_sequence_run():

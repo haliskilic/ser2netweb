@@ -477,6 +477,14 @@ def test_linux_custom_single_bulk():
             states
         assert sims["c"].stored["ipaddr"] == "10.0.1.1" and sims["d"].stored["ipaddr"] == "10.0.1.2"
         assert "ipaddr" not in sims["e"].stored
+        # the bulk's status (and apply-bulk's answer) has the boards' results whole; only
+        # the job list, which pages poll, goes without the environments
+        parts = {"plan", "probe", "diff"}
+        row = next(j for j in group.status()["jobs"] if j["mapping"] == "c")
+        assert parts <= set(row["result"]["bootenv"]), sorted(row["result"]["bootenv"])
+        assert "steps" not in row["result"], sorted(row["result"])
+        listed = next(j for j in r.state.sequences.listing("c") if j["id"] == row["id"])
+        assert not parts & set(listed["result"]["bootenv"]), sorted(listed["result"]["bootenv"])
     print("Linux method C, custom profile, single variables, bulk by serial#  OK")
 
 

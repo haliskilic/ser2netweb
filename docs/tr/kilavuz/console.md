@@ -59,7 +59,11 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
   karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
   eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
   `{ipaddr}` metninin kendisi için `{{ipaddr}}` yazın; diğer her süslü parantez, komutlarda
-  da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`).
+  da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`); `{{{ipaddr}}}` süslü parantez içinde
+  değerdir. 3.12.0'a kadar her `{{` ve `}}` tek parantez olarak gönderilirdi: o zaman çift
+  parantezle kaydedilmiş bir komut ya da dizi (`{{"led":1}}`, `\d{{2}}`) 3.12.1'den beri
+  onları çift gönderir. Kayıt değiştirilmez; günlük her açılışta böyle öğelerin adlarını
+  yazar: tek parantez gerekiyorsa tek yazın.
 
 Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JSON**'u vardır
 (başka yere ya da REST API'ye kopyalamak için). Bir U-Boot örneği:

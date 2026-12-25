@@ -77,6 +77,7 @@ SCAN_BUDGET_S = 3.0
 CACHE_BYTES = 32 * 1024 * 1024   # decoded blocks kept, all readers of the process together
 INDEX_BYTES = 32 * 1024 * 1024   # block indexes of closed segments kept, all readers together
 USAGES_MAX = 256      # folders whose usage() is kept while their files stay the same
+MARK_BLOCKS = 4      # a segment's first blocks looked through for its "unclean-stop" MARK
 INDEX_RETRY_S = 1.0   # a session index with a block that could not be read is made again after
 VERIFY_TRIES = 5      # verify() reads again while segments are dropped under it
 GROW_READ = 1024 * 1024   # ... reading a segment up to this much past its listed size
@@ -287,7 +288,8 @@ class SegInfo:
 
     __slots__ = ("seq", "name", "size", "mtime", "header", "footer", "blocks", "min_ts",
                  "max_ts", "body_end", "problem", "io", "missing", "begun", "sx", "sx_open",
-                 "sx_built", "summarized", "retry_at", "snapshot", "snap_sids")
+                 "sx_built", "summarized", "retry_at", "snapshot", "snap_sids",
+                 "goes_on")
 
     def __init__(self, seq: int, name: str, size: int, mtime: int = 0) -> None:
         self.seq = seq
@@ -314,6 +316,8 @@ class SegInfo:
         self.retry_at = 0.0         # a block of them could not be read: again from then on
         self.snapshot: Optional[dict[str, Any]] = None
         self.snap_sids: Optional[dict[int, dict[str, Any]]] = None
+        self.goes_on: Optional[int] = None   # the next segment's first record, found to
+        #                                      follow its last (_cut_short)
 
     @property
     def closed(self) -> bool:
@@ -441,21 +445,54 @@ class HistoryReader:
         for info, after in zip(out, out[1:], strict=False):
             if info.footer is None and not info.problem and info.blocks and after.blocks \
                     and not after.problem:
-                self._cut_short(info, after.blocks[0])
+                self._cut_short(info, after)
         if any(i.problem for i in out):
             self._stand_ins(out)
         return out
 
-    @staticmethod
-    def _cut_short(info: SegInfo, after: BlockRef) -> None:
+    def _cut_short(self, info: SegInfo, following: SegInfo) -> None:
         """A segment before the newest that lost its end (no footer, and the next segment's
-        first block does not go on from its last): one block for the records missing."""
-        last = info.blocks[-1]
-        if after.first_no > last.last_no + 1:
-            times = (last.max_ts, after.min_ts)
-            info.take(BlockIndex.of(info.blocks).plus([BlockRef(
-                info.body_end, 0, 0, min(times), max(times), last.mono_ns, last.last_no + 1,
-                after.first_no - last.last_no - 1)]))
+        first block does not go on from its last): one block for the records missing. The
+        numbers an unclean stop skipped are no records (skipped_numbers)."""
+        last, after = info.blocks[-1], following.blocks[0]
+        first, end = last.last_no + 1, after.first_no - 1
+        if end < first or info.goes_on == after.first_no:
+            return
+        try:
+            skipped = self.skipped_numbers(following)
+        except OSError:   # (that may go by: seen at the next listing, its block is said)
+            return
+        missing = [(first, end)]
+        if skipped is not None and skipped[0] <= end and skipped[1] >= first:
+            missing = [(a, b) for a, b in ((first, skipped[0] - 1), (skipped[1] + 1, end))
+                       if a <= b]
+        if not missing:
+            info.goes_on = after.first_no
+            return
+        times = (last.max_ts, after.min_ts)
+        info.take(BlockIndex.of(info.blocks).plus([BlockRef(
+            info.body_end, 0, 0, min(times), max(times), last.mono_ns, a, b - a + 1)
+            for a, b in missing]))
+        info.goes_on = after.first_no
+
+    def skipped_numbers(self, info: SegInfo) -> Optional[tuple[int, int]]:
+        """The record numbers (first, last) that the "unclean-stop" MARK among a segment's
+        first records says were skipped before it; None without one. Raises OSError."""
+        for ref in itertools.islice(self._blocks(info), MARK_BLOCKS):
+            try:
+                recs = self._records(info, ref)
+            except FormatError:
+                continue
+            for i, (rtype, ts, sid, payload) in enumerate(recs):
+                if rtype != R.MARK:
+                    continue
+                attrs = Event(ref.first_no + i, ts, rtype, sid, payload).attrs
+                nos = attrs.get("skipped_no")
+                if attrs.get("why") == "unclean-stop" and isinstance(nos, list) and \
+                        len(nos) == 2 and all(type(n) is int for n in nos) and \
+                        0 <= nos[0] <= nos[1] < ref.first_no + i:
+                    return nos[0], nos[1]
+        return None
 
     @staticmethod
     def _stale(info: Optional[SegInfo], name: str, size: int, mtime: int) -> bool:

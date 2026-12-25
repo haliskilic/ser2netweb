@@ -67,6 +67,7 @@ from ser2netweb.history.archive import manager as AM
 from ser2netweb.history import reader as RD
 from ser2netweb.history import records as R
 from ser2netweb.history import segment as S
+from ser2netweb.history import store as ST
 from ser2netweb.history.reader import HistoryReader, write_archive
 from ser2netweb.history.store import HistoryStore
 
@@ -356,6 +357,51 @@ def test_segment_that_lost_its_end():
             assert (gap.no, gap.attrs["records"]) == (last.first_no, last.nrec), gap.attrs
             assert len(evs) == total - last.nrec + 1
             assert "segment 2" in refused_export(r)
+
+
+def test_numbers_skipped_after_a_lost_end():
+    """An unclean stop with no footer in the segment before the one begun then: the record
+    numbers the store skipped (its MARK) are no missing records, exports go on; records
+    really missing there are still said, and only those."""
+    real = open
+    for how in ("begun", "in use"):   # (the newest segment: nothing written, not opened)
+        with Tmp() as tmp:
+            folder = many_blocks(tmp)
+            cut_footer(folder)
+            path = os.path.join(folder, S.segment_name(1))
+            if how == "begun":
+                real(os.path.join(folder, S.segment_name(2)), "wb").close()
+
+            def fails(name, *args, _path=path, _how=how, **kw):
+                if _how == "in use" and str(name) == _path:
+                    raise PermissionError(13, "in use", _path)
+                return real(name, *args, **kw)
+
+            with mock.patch.object(ST, "open", fails, create=True), \
+                    mock.patch.object(HistoryStore, "OPEN_WAIT_S", 0):
+                st = new_store(tmp, Clock())
+                st.from_device(b"after")
+                st.close()
+            with HistoryReader(folder) as r:
+                infos = r.segments()
+                assert [i.closed for i in infos] == [False, True], how
+                last, after = infos[0].blocks[-1], infos[1].blocks[0]
+                assert after.first_no - last.last_no > 900_000, (how, last, after)
+                for _again in range(2):
+                    assert unread(list(r.iter_events())) == [], how
+                assert any(e.payload == b"after" for e in r.iter_events()), how
+                assert text_lines(r), how   # (an export is made to its end)
+            if how == "in use":   # (the MARK's numbers begin at 1 there: nothing to tell)
+                continue
+            with real(path, "r+b") as fh:
+                fh.truncate(last.offset + 5)
+            with HistoryReader(folder) as r:
+                for _again in range(2):
+                    evs = list(r.iter_events())
+                    assert unread(evs) == [("damaged", "format", last.nrec)], unread(evs)
+                gap = next(e for e in evs if X.damage_of(e))
+                assert gap.no == last.first_no, (gap.no, last)
+                assert "segment 1" in refused_export(r)
 
 
 def test_damage_in_a_segment_without_footer():

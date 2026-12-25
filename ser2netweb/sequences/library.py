@@ -11,7 +11,8 @@ An item is a command or a sequence as model.py reads it, plus "id" (16 hex digit
 "kind". Items are kept as they are stored: one this version can't use (written by a newer
 one, edited by hand) stays, is listed with why it can't run (`problem`) and is written back
 unchanged. Loading only fixes the shape (normalize: a part that is not a list or an object
-is left out, an item without a usable id gets one), with a load note each.
+is left out, an item without a usable id gets one), with a load note each; one more note per
+list names the items whose doubled braces go out otherwise than with 3.12.0.
 
 Who may do what (the web layer checks it with `may_edit`):
   read and run   operators and admins (viewers can't type to a device, so they see none);
@@ -31,12 +32,13 @@ import secrets
 from typing import Any, Optional
 
 from ..i18n import _, current
-from .model import ITEM_KINDS, SequenceError, parse_item
+from .model import ITEM_KINDS, NAME_MAX, SequenceError, braces_changed, parse_item
 
 LEVELS = ("shared", "mapping", "personal")
 ITEMS_PER_LIST_MAX = 200
 ITEM_MAX_BYTES = 1024 * 1024          # one item's JSON in config.json
 LIBRARY_MAX_BYTES = 5 * 1024 * 1024   # every list's items together
+BRACES_NAMED = 20                     # items a load note about braces names
 _ID = re.compile(r"[0-9a-f]{16}")
 
 
@@ -46,6 +48,27 @@ def new_id() -> str:
 
 def empty() -> dict[str, Any]:
     return {"shared": [], "mappings": {}, "users": {}}
+
+
+def _braces_changed(item: dict[str, Any]) -> bool:
+    """Does the stored item send, or wait for, other braces than with 3.12.0
+    (model.braces_changed)?"""
+    steps = item.get("steps")
+    parts = [item, *(s for s in (steps if isinstance(steps, list) else [])
+                     if isinstance(s, dict))]
+    return any(isinstance(value := part.get(key), str) and braces_changed(value)
+               for part in parts for key in ("text", "regex"))
+
+
+def _braces_note(items: list[dict[str, Any]], where: str) -> list[str]:
+    """The load note (none or one) for a list's items that _braces_changed."""
+    names = [repr(str(i.get("name") or i["id"])[:NAME_MAX]) for i in items
+             if _braces_changed(i)]
+    if not names:
+        return []
+    more = f" and {len(names) - BRACES_NAMED} more" if len(names) > BRACES_NAMED else ""
+    return [f"console library: {where}: {{{{ or }}}} in {', '.join(names[:BRACES_NAMED])}{more} "
+            "is sent as typed since 3.12.1; 3.12.0 sent one brace. Where one is meant, write one"]
 
 
 def normalize(raw: Any, notes: list[str]) -> dict[str, Any]:
@@ -77,6 +100,7 @@ def normalize(raw: Any, notes: list[str]) -> dict[str, Any]:
                              f"{item['id']}")
             seen.add(item["id"])
             out.append(item)
+        notes.extend(_braces_note(out, where))
         return out
 
     lib["shared"] = items(raw.get("shared", []), "shared")

@@ -540,6 +540,9 @@ def test_rereview():
     assert profile.placeholders("{{x}} {y} ${z}") == {"y"}
     assert profile.substitute("{{x}} {y}", {"x": "1", "y": "2"}) == "{x} 2"
     assert profile.literal("{x} }{ ${y} {{z}}") == "{{x}} }{ ${y} {{{z}}}"
+    # (three braces are what literal() writes for the text {{z}}: no value in braces here)
+    assert profile.substitute(profile.literal("{x} }{ ${y} {{z}}"), {"x": "1", "z": "2"}) == \
+        "{x} }{ ${y} {{z}}"
     assert profile.substitute(profile.literal("{x} }{ ${y}"), {"x": "1"}) == "{x} }{ ${y}"
     # the reset webhook
     url = profile.webhook_url("http://pdu.lan/outlet/{outlet}?a={act}",

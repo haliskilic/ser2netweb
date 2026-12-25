@@ -35,8 +35,8 @@ Steps:
 Each step may have a "note" (shown in the results).
 
 Parameters: {name} in a send's text or hex and in a wait's or verify's pattern is replaced
-by the value given when the sequence runs ({{name}} is the text {name}; every other brace
-stays as it is typed, as in the bootloader profiles; in a regex the value is matched
+by the value given when the sequence runs ({{name}} is the text {name}, {{{name}}} the
+value in braces; every other brace stays as it is typed; in a regex the value is matched
 literally). A value is at most PARAM_VALUE_MAX characters without control
 characters, of its kind (PARAM_KINDS) and matches the parameter's own pattern, if any (in the
 regex worker, regexwork.check_params). No user's regular expression is compiled or matched
@@ -88,7 +88,12 @@ KEYS: dict[str, bytes] = {
 ITEM_KINDS = ("command", "sequence")
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
-_PLACEHOLDER = re.compile(r"\{(\{[A-Za-z_][A-Za-z0-9_]{0,31}\})\}|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+# {{{name}}} (the value in braces), {{name}} (the text {name}), {name} (the value)
+_PLACEHOLDER = re.compile(r"(?<!\{)\{\{\{([A-Za-z_][A-Za-z0-9_]{0,31})\}\}\}"
+                          r"|\{(\{[A-Za-z_][A-Za-z0-9_]{0,31}\})\}"
+                          r"|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+# what ser2netweb 3.12.0 and earlier replaced: every {{ and }} was one brace
+_PLACEHOLDER_3_12_0 = re.compile(r"\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
 _HEX_SEP = re.compile(r"[\s:,-]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
@@ -482,25 +487,40 @@ def item_kind(item: Command | Sequence) -> str:
 # ------------------------------------------------------------------ parameters
 def placeholders(text: str) -> set[str]:
     """The parameter names {name} in `text`."""
-    return {m.group(2) for m in _PLACEHOLDER.finditer(text or "") if m.group(2)}
+    return {m.group(1) or m.group(3) for m in _PLACEHOLDER.finditer(text or "")
+            if not m.group(2)}
 
 
 def substitute(text: str, values: dict[str, str], quote=None, missing=None) -> str:
     """`text` with each {name} replaced by values[name] (through `quote`, e.g. re.escape;
-    `missing(name)` for a name without a value, else KeyError) and {{name}} written
-    {name}; every other brace stays (JSON, Lua, ...)."""
+    `missing(name)` for a name without a value, else KeyError), {{name}} written {name}
+    and {{{name}}} the value in braces; every other brace stays (JSON, Lua, ...)."""
     def repl(m: re.Match[str]) -> str:
-        if m.group(1):
-            return m.group(1)
-        name = m.group(2)
+        if m.group(2):
+            return m.group(2)
+        name = m.group(1) or m.group(3)
         if name in values:
             value = values[name]
         elif missing is not None:
             value = missing(name)
         else:
             raise KeyError(name)
-        return quote(value) if quote is not None else value
+        if quote is not None:
+            value = quote(value)
+        return "{" + value + "}" if m.group(1) else value
     return _PLACEHOLDER.sub(repl, text)
+
+
+def braces_changed(text: str) -> bool:
+    """Does `text` go out otherwise than with ser2netweb 3.12.0, which sent one brace for
+    every {{ and }}?"""
+    if "{{" not in text and "}}" not in text:
+        return False
+
+    def before(m: re.Match[str]) -> str:
+        return f"\0{m.group(1)}\0" if m.group(1) else m.group(0)[0]
+    return _PLACEHOLDER_3_12_0.sub(before, text) != substitute(
+        text, {}, missing=lambda name: f"\0{name}\0")
 
 
 def check_value(param: Param, value: Any, path: str = "") -> str:
