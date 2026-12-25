@@ -124,7 +124,9 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/buses/{id}`,
 `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
 `POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`, `.../ids`,
-`.../frames?after=SEQ&limit=N` (the ring buffer), `POST .../send` (one frame or a list,
+`.../frames?after=SEQ&limit=N` (the ring buffer; ask again with its `next`: a bus that started
+anew numbers its frames from 1 again, and a `SEQ` past its last frame then gives the ring from
+its start, with a `last_seq` below that `SEQ`), `POST .../send` (one frame or a list,
 `{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second, or
 `?wait=` 0 to 30 seconds; the answer's `batch` names the send and `done` says whether every
 frame has its result; API 1.13.0, feature `can-send-batch`), `GET .../send/{batch}` (what became of each frame: `state` `running` or
@@ -180,7 +182,9 @@ pcapng&last_s=60` (the recent frames as a file), `POST .../captures {"start": {"
 or the log file as the body), `/can/timelines` (operator tokens); a live pcapng stream:
 `GET .../pcap`; `POST .../identify` blinks the adapter's LED. A bus's `alerts` and `mqtt` sections are
 settings (`PATCH /can/buses/{id}`); the MQTT passwords are never in an answer (`********`),
-and a blank or masked one sent back keeps the stored one (`null` removes it). The web UI's own endpoints
+and a blank or masked one sent back keeps the stored one (`null` removes it);
+a token or password among an adapter's python-can `args` is masked too, and kept when it is sent
+back masked. The web UI's own endpoints
 (`/api/status`, the dashboard's table, which answers `204` or only the changed counters to a
 page that sends back its `X-Content-Hash`) are for the browser: scripts use `/api/v1`.
 

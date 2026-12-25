@@ -335,6 +335,7 @@ PORTABLE = [
     "can/test_can_manager_errors.py",  # CAN manager when parts fail: hub, extras, services, lending, history, logs
     "can/test_can_api.py",         # CAN REST API and its web UI twin: roles, personal tokens, calls
     "can/test_can_routes_edges.py",  # CAN REST/UI calls at their edges, in process: bodies, clashes, saves, send
+    "can/test_can_routes_bounds.py",  # CAN calls' limits and places, secrets in arguments, restart answers, off the loop
     "can/test_can_send_batch.py",  # CAN REST send's batch: GET/DELETE .../send/{batch}, ?wait=, no thread per wait
     "can/test_can_ws.py",          # CAN stream: auth both ways, SEND, CONTROL, replay, loss, limits
     "can/test_can_stream_edges.py",  # CAN stream in process: bad messages, controls, rechecks, failing connection

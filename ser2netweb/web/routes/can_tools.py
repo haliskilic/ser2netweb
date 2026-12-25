@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from starlette.requests import Request
 
     from ...can.config import CanBusConfig
+    from ...state import AppState
 
 # a database file in one request at most (signals.DB_FILE_MAX: what the store takes)
 DB_UPLOAD_MAX = 16 << 20
@@ -174,6 +175,10 @@ class CanToolCalls(CanCalls):
     """The handlers of the tools' calls (both route sets). Built without reading
     `state`."""
 
+    def __init__(self, state: AppState) -> None:
+        super().__init__(state)
+        self._calculating = asyncio.Semaphore(1)
+
     def _extras(self, bus: CanBusConfig) -> Any:
         return self.state.can.extras(bus.id)
 
@@ -248,7 +253,7 @@ class CanToolCalls(CanCalls):
         """GET /bittiming?controller=&clock=&bitrate=&sample_point=&sjw=&data_bitrate=
         &data_sample_point=&max_error=&limit=(&bus= with controller=adapter): every valid
         setting for the bit rate, best first, and the CAN FD data phase's (bittiming
-        .calculate). No bus needed."""
+        .calculate), computed in a worker thread, one question at a time. No bus needed."""
         from ...can.bittiming import calculate, controller
         q = request.query_params
         try:
@@ -262,14 +267,17 @@ class CanToolCalls(CanCalls):
             bitrate = _number(q, "bitrate", 0.0, low=1, high=1_000_000)
             if not bitrate:
                 raise ValueError("bitrate is needed")
-            out = calculate(
-                ctrl, bitrate, clock=int(_number(q, "clock", 0, high=1e9)) or None,
+            wanted: dict[str, Any] = dict(
+                clock=int(_number(q, "clock", 0, high=1e9)) or None,
                 sample_point=_number(q, "sample_point", 0, high=0.95) or None,
                 sjw=int(_number(q, "sjw", 0, high=256)) or None,
                 data_bitrate=_number(q, "data_bitrate", 0, high=15_000_000),
                 data_sample_point=_number(q, "data_sample_point", 0, high=0.95) or None,
                 max_error=_number(q, "max_error", 0.005, high=0.05),
                 limit=int(_number(q, "limit", 200, low=1, high=2000)))
+            # (it tries every prescaler and segment: up to seconds of computing)
+            async with self._calculating:
+                out = await asyncio.to_thread(calculate, ctrl, bitrate, **wanted)
         except _BAD_INPUT as e:
             return _error(400, "invalid_parameter", str(e) if c.rest else _(
                 "The calculator can’t take that: {0}").format(e))
@@ -692,8 +700,8 @@ class CanToolCalls(CanCalls):
         "last", "e2e": true}: one frame of a message from signal values (the others at
         their start values, or as the bus last carried them), its counter and checksum
         filled in; the result once its echo came (up to a second, waited for on the event
-        loop: a bus that stops ends the wait; queued when there is none by then)."""
-        from ...can.hub import TxResultSink
+        loop: a bus that stops ends the wait; queued when there is none by then: it may
+        still go out until its max_age, as a frame of POST .../send)."""
         from ...can.signals import SignalsError
         bus = self._bus(request)
         if bus is None:
@@ -717,18 +725,14 @@ class CanToolCalls(CanCalls):
             req = sig.encode(message, values, base=base, e2e=e2e, ref=1)
         except SignalsError as e:
             return _refusal(c, e.code, e.detail)
-        sink = TxResultSink(asyncio.get_running_loop(), 1)   # (req's ref is 1)
-        session = self._session(hub, c, sink)
-        try:
-            code = hub.submit(session, [req])[0]
-            if code == "queued" and not sink.complete:
-                await asyncio.wait({sink.done}, timeout=SEND_WAIT_S)
-        finally:
-            hub.close_session(session)
-        row = sink.rows()[0]
-        result, error, seq, ts = row[:4] if row is not None else (code, "", 0, 0)
+        batch = self._submit(hub, bus, c, [req], [1])   # (req's ref is 1)
+        if not batch.sink.complete:
+            await asyncio.wait({batch.sink.done}, timeout=SEND_WAIT_S)
+        batch.settle()
+        row = batch.sink.rows()[0]
+        result, error, seq, ts = row[:4] if row is not None else ("queued", "", 0, 0)
         out = {"id": bus.id, "message": message, "can_id": fmt_id(req.can_id),
-               "data": req.data.hex(), "result": result or code, "seq": seq, "ts": str(ts)}
+               "data": req.data.hex(), "result": result, "seq": seq, "ts": str(ts)}
         if error:
             out["error"] = error
         return JSONResponse(out)
