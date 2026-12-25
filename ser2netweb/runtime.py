@@ -37,7 +37,7 @@ from . import (
     watchdog,
 )
 from .config import (NODE_NAME_ENV, ConfigError, ConfigStore, data_path, host_port, node_name,
-                     node_name_problem)
+                     node_name_problem, unstorable_text)
 from .bootenv import board as bootenv_board
 from .engine import bindhint, netguard
 from .engine.serial_link import Backoff
@@ -190,7 +190,8 @@ def prepare_config(config_path: str, reconfigure: bool = False):
     except OSError as e:
         raise SystemExit(
             f"ser2netweb: cannot read the configuration: {_os_error(e, data_dir)}") from None
-    except (ValueError, TypeError, AttributeError) as e:  # not JSON, or not shaped like it
+    except (ValueError, TypeError, AttributeError, OverflowError, RecursionError) as e:
+        # not JSON, or not shaped like it; a number too large, nested too deeply
         newest = store.backup_names()[:1]
         restore = (f", or put back its newest backup ({os.path.join(store.backup_dir, newest[0])})"
                    if newest else "")
@@ -240,6 +241,13 @@ def prepare_config(config_path: str, reconfigure: bool = False):
             # not stop the start either (under a restart policy: over and over)
             store.save(config, validate=False,  # (its author: ser2netweb itself, changes.py)
                        author={"user": "", "via": "system", "ip": "", "what": "start-up"})
+        except UnicodeError:   # (an unpaired surrogate: "\\ud83d" in config.json)
+            spot = unstorable_text(config.to_dict()) or "?"
+            notes.append(f"WARNING: could not update config.json at start-up: {spot} has a "
+                         "character that can't be stored (an unpaired surrogate escape, "
+                         "\\ud800 to \\udfff) — ser2netweb runs with these settings, but can't "
+                         "keep any change until it is fixed in config.json")
+            migrated = {}
         except OSError as e:  # read-only/full data dir, config.json mounted on its own
             if first_run:
                 raise SystemExit(f"ser2netweb: cannot create the configuration: "
