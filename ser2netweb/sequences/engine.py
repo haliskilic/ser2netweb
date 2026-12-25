@@ -121,7 +121,7 @@ class StepFailed(Exception):
 class Link(Protocol):
     async def write(self, data: bytes) -> None: ...
 
-    async def send_break(self) -> None: ...
+    async def send_break(self, ms: Optional[int] = None) -> None: ...
 
     async def play_lines(self, what: str, action: bool = False) -> None: ...
 
@@ -659,12 +659,13 @@ class Session:
         await self.write_paced(eol)
         await self.delay(self.options.line_delay)
 
-    async def send_break(self) -> None:
+    async def send_break(self, ms: int = 0) -> None:
+        """A serial BREAK of `ms` milliseconds (0: the mapping's length)."""
         self.check()
         self._marks()
-        self.transcript.add("sent", "BREAK")
+        self.transcript.add("sent", f"BREAK {ms} ms" if ms else "BREAK")
         try:
-            await self.race(self.link.send_break())
+            await self.race(self.link.send_break(ms) if ms else self.link.send_break())
         except LinkError as e:
             raise StepFailed(e.reason, str(e)) from None
 
@@ -722,7 +723,7 @@ class SequenceRun:
         s = self.session
         if a.type == "send":
             if a.brk:
-                await s.send_break()
+                await s.send_break(a.ms)
             elif not a.lines:
                 await s.send(a.data, a.shown)
             else:

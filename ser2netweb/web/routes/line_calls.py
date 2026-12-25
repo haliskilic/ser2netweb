@@ -1,6 +1,7 @@
 """REST calls that act on one mapping's serial line (3.13.0), under /api/v1/mappings/{mid}:
 
   GET  /lines     DTR and RTS as they stand (any token)
+  POST /break     a serial BREAK of a chosen length, repeated, or with a Linux SysRq key
   POST /lines     switch them, play a pulse, a named line action or a pattern
                   (linesteps.py), and with capture_s answer what the device sent then
 
@@ -19,9 +20,10 @@ from typing import TYPE_CHECKING, Any, Optional, TypeVar
 from starlette.responses import JSONResponse, Response
 
 from ... import asyncwait, linesteps
-from ...config import MappingConfig, console_encoding, line_action
+from ...config import BREAK_RANGE_MS, MappingConfig, console_encoding, line_action
 from ...engine.bridge import LineRefused, MappingRunner
 from ...linesteps import LineStep
+from ...sequences.jobs import BREAK_REPEAT_MAX_S, JobRefused, is_sysrq
 from ...sequences.port import PORT_OPEN_WAIT_S, unsupported_code
 from .common import acting_user
 from .console_seq import _error, _json, who_of_token
@@ -37,6 +39,7 @@ BODY_MAX = 256 * 1024
 CAPTURE_MAX_S = 30.0
 CAPTURE_MAX_BYTES = 64 * 1024
 CALLS_MAX = 32          # calls waiting on a device at once, all mappings together
+SYSRQ_WAIT_S = 10.0     # for a BREAK and its SysRq key to go out
 GONE_POLL_S = 0.25      # how often a waiting call looks whether its client hung up
 
 
@@ -211,9 +214,8 @@ class LineCalls:
                                             user=acting_user(request), action=action)
                 except LineRefused as e:
                     held = runner.writer_hold
-                    return _error(409, e.code, str(e),
-                                  **({"job": held.job} if e.code == "busy" and held is not None
-                                     and held.job else {}))
+                    return busy(held) if e.code == "busy" and held is not None \
+                        else _error(409, e.code, str(e))
                 self._audit(request, "mapping_lines",
                             f"{mapping.name}: {action or linesteps.to_text(steps)}")
                 out: dict[str, Any] = {}
@@ -231,10 +233,83 @@ class LineCalls:
             return _error(499, "client_closed")
 
 
+    # ---------------- serial BREAK
+    async def break_post(self, request: Request) -> Response:
+        raw = await request.body()
+        body: dict[str, Any] = {}
+        if raw.strip():   # (no body: one BREAK of the mapping's length)
+            body, bad = await _json(request)
+            if bad is not None:
+                return bad
+        mapping, runner, bad = self._target(request)
+        if bad is not None or mapping is None:
+            return bad or _error(404, "not_found")
+        try:
+            if unknown := sorted(set(body) - {"ms", "repeat_for_s", "sysrq"}):
+                raise ValueError(f"unknown fields: {', '.join(unknown)}")
+            low, high = BREAK_RANGE_MS
+            ms = int(number(body, "ms", low, high, 0))
+            repeat = number(body, "repeat_for_s", 1, BREAK_REPEAT_MAX_S, 0)
+            key = body.get("sysrq")
+            if key is not None and not is_sysrq(key):
+                raise ValueError("sysrq must be one lower-case letter or digit")
+            if key is not None and repeat:
+                raise ValueError("give repeat_for_s or sysrq, not both")
+        except ValueError as e:
+            return _error(400, "validation", str(e))
+        who, jobs = who_of_token(request), self.state.sequences
+        try:
+            if repeat:
+                job = jobs.start_break(mapping.id, who, ms=ms, repeat_for_s=repeat)
+                self._audit(request, "mapping_break",
+                            f"{mapping.name} (repeated for {repeat:g} s, job {job.id})")
+                return JSONResponse({"job": job.status()}, status_code=202)
+            if key is not None:
+                job = await jobs.start_sysrq(mapping.id, key, who, ms=ms)
+                self._audit(request, "mapping_break", f"{mapping.name} (SysRq {key}, job {job.id})")
+                ended = await jobs.wait(job, SYSRQ_WAIT_S)
+                if job.state == "failed":
+                    return _error(409, str(job.result.get("reason") or "failed"),
+                                  str(job.result.get("detail") or ""), job=job.id)
+                return JSONResponse({"job": job.status()}, status_code=200 if ended else 202)
+        except JobRefused as e:
+            return refusal(e)
+        if self.waiting >= CALLS_MAX:
+            return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
+
+        async def send() -> Response:
+            async with tapped(runner):
+                if not await runner.send_break(f"REST API, {who.label}",
+                                               user=acting_user(request), ms=ms or None):
+                    if (held := runner.writer_hold) is not None:
+                        return busy(held)
+                    return _error(409, "port", "no serial BREAK was sent: the serial port is not "
+                                               "open, or it can't send one")
+            length = ms or mapping.options.break_ms
+            self._audit(request, "mapping_break", f"{mapping.name} ({length} ms)")
+            return JSONResponse({"sent": True, "ms": length})
+        with self._counted():
+            return await send()
+
+
+def busy(held: Any) -> Response:
+    """409 busy: the job that holds the port."""
+    return _error(409, "busy", f"{held.label} holds the serial port",
+                  **({"job": held.job} if held.job else {}))
+
+
+def refusal(e: JobRefused) -> Response:
+    """A job that was not started, as POST /console/run answers it."""
+    status = {"not_found": 404, "invalid": 400, "limit": 429}.get(e.code, 409)
+    return _error(status, e.code, str(e), **({"reason": e.why} if e.why else {}),
+                  **({"job": e.job} if e.job else {}))
+
+
 # ---------------------------------------------------------------- the routes
 CALLS: tuple[tuple[str, str, str], ...] = (
     ("GET", "/lines", "lines_get"),
     ("POST", "/lines", "lines_post"),
+    ("POST", "/break", "break_post"),
 )
 
 
@@ -258,6 +333,19 @@ def openapi_schemas() -> dict[str, Any]:
         "bytes": {"type": "integer"},
         "dropped": {"type": "integer", "description": "bytes past the first 64 KB"}}}
     return {
+        "Break": {"type": "object", "properties": {
+            "ms": {"type": "integer", "minimum": BREAK_RANGE_MS[0], "maximum": BREAK_RANGE_MS[1],
+                   "description": "its length (default: the mapping's options.break_ms)"},
+            "repeat_for_s": {"type": "number", "minimum": 1, "maximum": BREAK_REPEAT_MAX_S,
+                             "description": "one every second (a longer one: with half a "
+                                            "second between) for this long, as a job"},
+            "sysrq": {"type": "string", "example": "s",
+                      "description": "then this Linux SysRq key, nothing between them "
+                                     "(not with repeat_for_s)"}}},
+        "BreakSent": {"type": "object", "properties": {
+            "sent": {"type": "boolean"}, "ms": {"type": "integer"},
+            "job": {"$ref": "#/components/schemas/ConsoleJob"}},
+            "description": "sent and ms; with repeat_for_s or sysrq: job"},
         "Lines": {"type": "object", "properties": {
             "dtr": line, "rts": line,
             "open": {"type": "boolean", "description": "GET: the serial port is open"},
@@ -289,6 +377,18 @@ def openapi_paths(op: Any) -> dict[str, Any]:
         return {"required": True, "content": {"application/json": {
             "schema": {"$ref": f"#/components/schemas/{schema}"}}}}
     return {
+        "/mappings/{mid}/break": {
+            "parameters": [mid],
+            "post": op("Send a serial BREAK, also repeated or with a Linux SysRq key",
+                       ("200", "BreakSent", "sent (202: the job of a repeated one runs; POST "
+                                            "/console/jobs/{jid}/stop ends it)"),
+                       "BadRequest", "NotFound", "Conflict", write=True,
+                       body={**body("Break"), "required": False},
+                       description="No body: one BREAK of the mapping's length. SysRq b, c, "
+                                   "e, i and o restart, crash or empty the machine at once: "
+                                   "nothing asks first. 409: unsupported (`reason`), busy "
+                                   "(`job`), port (not open, or it can't send one); 429 "
+                                   "limit. API feature `break`.")},
         "/mappings/{mid}/lines": {
             "parameters": [mid],
             "get": op("The serial port's DTR and RTS lines", ("200", "Lines", "as they stand"),

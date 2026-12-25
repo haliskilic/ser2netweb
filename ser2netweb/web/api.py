@@ -1095,6 +1095,9 @@ _NOTES = {
                                              "the device sent last (0-256, 0 = off; API "
                                              "feature console-replay). Not on a Modbus "
                                              "gateway.",
+    ("MappingOptions", "break_ms"): "How long a serial BREAK lasts (50-3000): a telnet "
+                                    "client's, the console's, a sequence's, POST "
+                                    "/mappings/{mid}/break's (API feature break).",
     ("MappingOptions", "line_actions"): "Named patterns on DTR / RTS, such as a board's "
                                         "reset (at most 16, API feature lines): POST "
                                         "/mappings/{mid}/lines plays one. Left out of an "

@@ -132,11 +132,11 @@ class RunnerLink:
         if self.session is not None:
             self.session.bytes_in += len(data)
 
-    async def send_break(self) -> None:
+    async def send_break(self, ms: Optional[int] = None) -> None:
         self._check()
         if not await self.runner.send_break(
                 self.label, self._sid(),
-                self.session.user if self.session is not None else "", hold=self.hold):
+                self.session.user if self.session is not None else "", hold=self.hold, ms=ms):
             raise LinkError("port", "no serial BREAK was sent: the serial port is not open, "
                                     "or it can't send one")
 

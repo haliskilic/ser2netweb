@@ -31,8 +31,8 @@ then be over its 5 MB, when the mapping is copied without its commands and a war
 so.
 
 **A command** sends text (with a line ending: CR, LF, CR LF or none), hex bytes or a key —
-Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK) —
-at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) for as long as
+Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK, with
+its own length since 3.13.0) — at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) for as long as
 chosen when it starts — 1 hour unless told otherwise, 24 hours at most, and optionally at
 most a number of times; the job shows when it ends — or until its button is clicked again,
 the job is stopped, the mapping stops, or a few seconds after its user's last console of
@@ -196,6 +196,40 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 - Only the web console's text view shows it: network clients and the hex view get live data
   only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
   ports sent, as that console shows live.
+
+## BREAK and SysRq
+
+**Send BREAK** above an operator's console holds the serial line in the break condition, for
+0.25 s unless the mapping's *BREAK length (ms)* says otherwise (3.13.0; 50 to 3000, under *Data
+handling*; `options.break_ms`). The same length goes for a telnet client's BREAK and a
+sequence's; an RFC 2217 client switches the condition on and off itself. The **▾** next to the
+button has more:
+
+- **Long BREAK**: 1 second.
+- **Repeat every second**: until *Stop repeating*, a few seconds after your last console of the
+  mapping closed, or 60 seconds at most. It runs on the server and shows under **Jobs**. This is
+  for a device that only listens at one moment of its start, such as a Cisco router's ROM monitor
+  (password recovery): start it, then switch the device on.
+- **Linux SysRq**: a BREAK and right after it one key, alone on the port, so that nothing else
+  typed is taken for the key. `s` writes the disks, `u` makes them read-only, `b` restarts at once:
+  sent in that order they restart a hung server with the least damage. `b`, `c`, `e`, `i` and `o`
+  ask first.
+
+SysRq works when the server's kernel has this serial port as its console (`console=ttyS0,115200`)
+and allows the key: `sysctl kernel.sysrq` is a sum of the allowed groups, `1` allows all of them,
+and many distributions allow only a few (`echo 1 > /proc/sys/kernel/sysrq`, or `kernel.sysrq = 1`
+under `/etc/sysctl.d/`). The answer, `sysrq: HELP : …`, comes on the console. Limits:
+
+- Not on a read-only mapping, a Modbus gateway or a serial-to-serial bridge, nor while a job holds
+  the port.
+- Some equipment halts on a BREAK (Sun and older Cisco), and a device sends nothing itself while
+  one lasts.
+- Some USB adapters can't send a BREAK (the console says so) or send one of a fixed length (that
+  is not noticed).
+
+The audit log has each of them as `mapping_break`, with the length or the SysRq key, and the
+line's history the BREAK with its length. The REST API sends them too
+([REST API](rest-api.md)).
 
 ## DTR, RTS and reset patterns
 

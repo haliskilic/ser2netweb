@@ -518,6 +518,15 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   -d '{"action":"ESP32 reset","capture_s":5}' http://HOST:8080/api/v1/mappings/<id>/lines
 ```
 
+`POST /api/v1/mappings/<id>/break` (özellik `break`) bir seri BREAK gönderir: gövdesiz çağrı
+eşlemenin süresinde (`options.break_ms`), `{"ms": 500}` o kadar uzun (50 ile 3000 arası) bir
+BREAK; yanıt `{"sent": true, "ms": 500}` olur. `{"sysrq": "s"}` bir BREAK ve o Linux SysRq
+tuşunu gönderir (küçük bir harf ya da rakam; `b` ya da `c` için kimse sormaz) ve ikisi de gidince
+`job` ile yanıtlar. `{"repeat_for_s": 30}` (1 ile 60) o süre boyunca her saniye bir tane gönderir
+ve 202 ile `job`'u yanıtlar; `POST /console/jobs/<iş id>/stop` onu bitirir. Reddedilirse: 409
+`unsupported`, `busy`, `port` (açık değil ya da gönderemiyor), 429 `limit` ([BREAK ve
+SysRq](console.md#break-ve-sysrq)).
+
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](console.md)): operator ya da admin token'ı gerekir (viewer
 token'ı okurken de 403 alır). `GET /api/v1/console/library?mapping=<kimlik>` ortak öğeleri, o

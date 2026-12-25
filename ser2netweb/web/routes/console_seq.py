@@ -782,14 +782,14 @@ def openapi_schemas() -> dict[str, Any]:
             "\"action\" (a line action of the mapping) | \"set\" (a DTR / RTS pattern; feature "
             "lines)}; each may have a \"note\". "
             "Keys: ctrl-a .. ctrl-z, esc, enter, tab, backspace, delete, space, break (a "
-            "serial BREAK). {name} in a send's text or hex and in a pattern is a parameter.",
+            "serial BREAK, \"ms\" milliseconds long, feature break). {name} in a send's text or hex and in a pattern is a parameter.",
             "properties": {
                 "type": {"type": "string", "enum": ["send", "wait", "verify", "delay", "line"]},
                 "text": {"type": "string"}, "hex": {"type": "string"},
                 "key": {"type": "string"}, "regex": {"type": "string"},
                 "eol": {"type": "string", "enum": ["cr", "lf", "crlf", "none"]},
                 "echo": {"type": "boolean"}, "timeout_s": {"type": "number"},
-                "action": {"type": "string"}, "set": {"type": "string"},
+                "ms": {"type": "integer"}, "action": {"type": "string"}, "set": {"type": "string"},
                 "seconds": {"type": "number"}, "note": {"type": "string"}}}
     pattern = {"type": "object", "properties": {"text": {"type": "string"},
                                                 "regex": {"type": "string"}}}

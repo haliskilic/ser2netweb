@@ -397,6 +397,20 @@ async def console_lines(w):
     await page.click("#console-lines")
     await page.click("#console-line-action-0")
     assert await w.wait(lambda: posted[1:] == ["action=Reset"]) and asked == ["Play?"], (posted, asked)
+    # the BREAK menu: read anew as well, a SysRq key that restarts asks first
+    breaks = []
+
+    async def brk(req, path):
+        breaks.append(req.post_data)
+        return 204, ""
+    w.on("POST", r"/api/mappings/board1/break$", brk)
+    page.once("dialog", dialog)
+    await page.click("#console-break-more")
+    await page.click("#console-break-sysrq-b")
+    assert await w.wait(lambda: breaks == ["how=sysrq&key=b"]) and "SysRq" in asked[1], (breaks, asked)
+    await page.click("#console-break-more")
+    await page.click("#console-break-long")
+    assert await w.wait(lambda: breaks[1:] == ["how=long"]), breaks
     # a sequence's step: the mapping's action, or steps of its own
     pane = page.locator("#cmds-pane")
     await page.click("[data-cmd-new]")

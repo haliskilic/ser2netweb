@@ -211,6 +211,7 @@ ROUTES = {
     # ---- routes/line_calls.py: the serial line ----
     ("GET", "/api/v1/mappings/{mid}/lines"): (TOKEN_READ, NONE),
     ("POST", "/api/v1/mappings/{mid}/lines"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/break"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
@@ -640,6 +641,7 @@ ROUTES = {
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
     ("GET", "/api/mappings/{mid}/lines"): (OPERATOR, NONE),  # the console's DTR / RTS menu
     ("POST", "/api/mappings/{mid}/lines"): (OPERATOR, HEADER),
+    ("GET", "/api/mappings/{mid}/break"): (OPERATOR, NONE),  # its menu
     ("POST", "/api/mappings/{mid}/break"): (OPERATOR, HEADER),  # the console's serial BREAK
     # ---- routes/cluster.py ----
     ("GET", "/api/cluster/status"): (VIEWER, NONE),  # open-access visitors: this node only

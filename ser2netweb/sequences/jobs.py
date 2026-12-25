@@ -52,8 +52,8 @@ from ..config import console_encoding
 from ..i18n import _
 from . import hooks
 from .engine import Options, RunResult, Session, SequenceRun, StepFailed, Transcript
-from .model import (Command, Sequence, SequenceError, compile_errors, compile_sequence,
-                    resolve_params)
+from .model import (BREAK_KEY, Command, Sequence, SequenceError, Step, compile_errors,
+                    compile_sequence, resolve_params)
 from .port import Busy, Gone, attach, unsupported_code
 from .regexwork import POOL as REGEX_POOL
 from .regexwork import check_params, check_regexes
@@ -78,6 +78,15 @@ CONSOLE_GRACE_S = 5.0      # a console closed: its user's repeats end unless one
 STOP_WAIT_S = 5.0          # at shutdown, for the jobs to end
 TRANSFERS_DIR = "transfers"  # uploads waiting to be sent (data folder)
 CSV_MAX_BYTES = 1024 * 1024
+BREAK_NAME = "BREAK"       # the title of a repeated BREAK's job
+BREAK_REPEAT_S = 1.0
+BREAK_REPEAT_MAX_S = 60.0  # (a BREAK stops some devices: never for longer by one click)
+
+
+def is_sysrq(key: object) -> bool:
+    """One of the keys Linux takes after a BREAK (Documentation/admin-guide/sysrq)."""
+    return isinstance(key, str) and len(key) == 1 and key.isascii() and (
+        key.isdigit() or key.islower())
 
 
 @dataclass(frozen=True)
@@ -640,7 +649,7 @@ class Jobs:
                                                     "token deleted, role changed)")
                     try:
                         if action.brk:
-                            await session.send_break()
+                            await session.send_break(action.ms)
                         elif action.lines:
                             for line in action.lines:
                                 await session.write(line + action.eol)
@@ -670,6 +679,32 @@ class Jobs:
         return self._add(job, self._attached(job, runner, mapping,
                                              repeat if cmd.repeat_s else once,
                                              exclusive=False))
+
+    # ---------------- serial BREAKs (3.13.0)
+    def start_break(self, mapping_id: str, who: Who, *, ms: int = 0,
+                    repeat_for_s: float = BREAK_REPEAT_MAX_S) -> Job:
+        """A BREAK every second (BREAK_REPEAT_S; a longer one with a pause after it), e.g. to
+        reach a device's monitor while it boots: a repeating command, so it ends as one does,
+        and after BREAK_REPEAT_MAX_S at the latest. Raises JobRefused."""
+        every = max(BREAK_REPEAT_S, ms / 1000 + 0.5)
+        return self.start_command(
+            mapping_id, Command(BREAK_NAME, key=BREAK_KEY, repeat_s=every, ms=ms), who,
+            repeat_for_s=min(repeat_for_s, BREAK_REPEAT_MAX_S))
+
+    def repeated_break(self, user: str, mapping_id: str) -> Optional[Job]:
+        """The repeated BREAK `user` started on the mapping from the web UI, if one runs."""
+        return next((j for j in self._jobs.values() if j.running and j.kind == "repeat"
+                     and j.title == BREAK_NAME and not j.item and j.mapping_id == mapping_id
+                     and j.who.user == user and not j.who.rest), None)
+
+    async def start_sysrq(self, mapping_id: str, key: str, who: Who, *, ms: int = 0) -> Job:
+        """A BREAK and the SysRq key `key` (is_sysrq) for a Linux console, alone on the port, so
+        that nothing another writer sends is taken for the key. Raises JobRefused."""
+        seq = Sequence(name=f"SysRq {key}", steps=[
+            Step("send", key=BREAK_KEY, ms=ms),
+            Step("delay", seconds=0.05),   # (the receiver is past the break condition)
+            Step("send", text=key, eol="none")])
+        return await self.start_sequence(mapping_id, seq, {}, who)
 
     def may_still_write(self, who: Who) -> bool:
         """Does whoever started a long job still have write permission? (A repeat ends when

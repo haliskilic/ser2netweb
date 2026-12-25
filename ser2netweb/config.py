@@ -67,6 +67,9 @@ NO_DATA_MAX_S = 7 * 86400
 # (MappingOptions.console_replay_kb)
 CONSOLE_REPLAY_KB = 16
 CONSOLE_REPLAY_MAX_KB = 256
+# how long a serial BREAK lasts (MappingOptions.break_ms), and how long one may
+BREAK_MS = 250
+BREAK_RANGE_MS = (50, 3000)
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
@@ -1743,6 +1746,10 @@ class MappingOptions:
     # memory while the mapping runs (0 = off, at most CONSOLE_REPLAY_MAX_KB). Not for a
     # Modbus gateway. A release before 3.13.0 drops the key (its console opens empty).
     console_replay_kb: int = CONSOLE_REPLAY_KB
+    # How long a serial BREAK holds the line: a telnet client's, the console's, a sequence's
+    # (not an RFC 2217 client's, which switches it on and off itself). Within
+    # BREAK_RANGE_MS. A release before 3.13.0 drops the key (250 ms again).
+    break_ms: int = BREAK_MS
     # RFC2217 interop knobs for non-compliant peers:
     rfc2217_poll_modem_interval_s: float = 1.0
     rfc2217_net_timeout_s: float = 3.0
@@ -1813,6 +1820,7 @@ class MappingOptions:
             opts.trace_until = 0.0  # (never a reason to refuse a stored config)
         opts._limit_no_data_alarm(notes, path)
         opts._limit_console_replay(notes, path)
+        opts._limit_break(notes, path)
         if isinstance(opts.modbus_unit_map, dict):  # (JSON keys are text)
             opts.modbus_unit_map = {str(k): v for k, v in opts.modbus_unit_map.items()}
         return opts
@@ -1846,6 +1854,20 @@ class MappingOptions:
             warning=_("The earlier output in the console must be 0 (off) to {0} KB: {1} is "
                       "used.").format(CONSOLE_REPLAY_MAX_KB, used)))
         self.console_replay_kb = used
+
+    def _limit_break(self, notes: list[FieldNote], path: str) -> None:
+        """A break_ms outside BREAK_RANGE_MS takes the nearest value, with a note."""
+        low, high = BREAK_RANGE_MS
+        value = self.break_ms
+        used = min(max(value, low), high)
+        if used == value:
+            return
+        notes.append(FieldNote(
+            path + "break_ms", "replaced", value, used,
+            why=f"{path}break_ms {value} is not {low}..{high}: {used} is used",
+            warning=_("The BREAK length must be {0} to {1} milliseconds: {2} is used.").format(
+                low, high, used)))
+        self.break_ms = used
 
     @property
     def trace_file(self) -> str:

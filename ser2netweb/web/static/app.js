@@ -1463,6 +1463,7 @@ var panelFocus = (function () {
     var r = t.getBoundingClientRect(), w = list.offsetWidth, h = list.offsetHeight;
     var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)), top = r.bottom + 4;
     if (top + h > window.innerHeight - 8 && r.top - h - 4 > 8) top = r.top - h - 4;
+    top = Math.max(8, Math.min(top, window.innerHeight - h - 8));   // (a long one: in the window)
     list.style.left = Math.round(left) + "px";
     list.style.top = Math.round(top) + "px";
   }

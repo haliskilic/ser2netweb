@@ -113,7 +113,7 @@ from .. import asyncwait, i18n, storage
 from ..linesteps import LineStep, final, to_text
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from ..config import (
-    MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip, connect_targets, failover_return, host_port,
+    BREAK_MS, MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip, connect_targets, failover_return, host_port,
     mapping_file, mqtt_topic_problem, pack_settings, poll_bytes, pool_member, port_linger,
     udp_peer_address, udp_peer_timeout, udp_targets,
 )
@@ -165,8 +165,9 @@ TCP_CLOSE_TIMEOUT_S = 5.0
 # what it has not read yet
 CLOSE_LINGER_S = 2.0
 # a serial BREAK (telnet IAC BRK, the web console): the line is held in the break condition
-# this long, as pyserial's send_break() and most terminal programs do
-BREAK_S = 0.25
+# this long, as pyserial's send_break() and most terminal programs do, unless the mapping
+# says otherwise (options.break_ms)
+BREAK_S = BREAK_MS / 1000
 # before a BREAK or an RFC 2217 setting change, the data the client sent ahead of it gets
 # up to this long to leave the port (its line time, twice, plus 0.2 s): a port that holds
 # its output (flow control, a driver that never reports an empty queue) delays the command
@@ -2186,10 +2187,10 @@ class MappingRunner:
         await sent_within(w, min(SETTLE_MAX_S, 0.2 + 2 * line_time))
 
     async def send_break(self, who: str, sid: int = 0, user: str = "", *,
-                         hold: Optional[WriterHold] = None) -> bool:
+                         hold: Optional[WriterHold] = None, ms: Optional[int] = None) -> bool:
         """Send a serial BREAK (a telnet client's IAC BRK, the web console; ``who`` for the
-        log): the line is held in the break condition for BREAK_S, on the event loop's
-        timer. One at a time; False when none was sent (a read-only mapping, the port not
+        log): the line is held in the break condition for ``ms`` milliseconds (None:
+        options.break_ms), on the event loop's timer. One at a time; False when none was sent (a read-only mapping, the port not
         open, a port that can't, another writer's hold: hold_writers). Logged at most once
         a minute, with a count; one sent is a LINE_EVENT "break" by the session ``sid`` /
         ``user``."""
@@ -2205,6 +2206,7 @@ class MappingRunner:
             self._break_log(f"serial BREAK from {who} not sent: {held.label} holds the serial "
                             "port")
             return False
+        ms = ms or self.mapping.options.break_ms
         async with self._break_lock:
             ser = self._link.serial
             if ser is None or self._stop.is_set():
@@ -2216,9 +2218,9 @@ class MappingRunner:
             except Exception as e:  # (a stand-in or a port without break control)
                 self._break_log(f"serial BREAK from {who} not sent: {type(e).__name__}: {e}")
                 return False
-            self.history.event("break", user, sid, ms=int(BREAK_S * 1000))
+            self.history.event("break", user, sid, ms=ms)
             try:
-                await asyncio.sleep(BREAK_S)
+                await asyncio.sleep(ms / 1000)
             finally:
                 with contextlib.suppress(Exception):
                     ser.break_condition = False

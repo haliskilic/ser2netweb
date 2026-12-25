@@ -31,7 +31,7 @@ kopyasına da kopyalar (ortak ve kişisel listeler olduğu gibi kalır) — kita
 
 **Komut** bir tıkla metin (satır sonuyla: CR, LF, CR LF ya da hiçbiri), hex baytlar ya da bir
 tuş gönderir — Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space ya da **BREAK**
-(seri BREAK). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası), başlarken
+(seri BREAK; 3.13.0'dan beri kendi süresiyle). *Şu sıklıkla tekrarla* ile her N saniyede (0,1 ile 86400 arası), başlarken
 seçilen süre boyunca gönderilir — söylenmezse 1 saat, en fazla 24 saat, isteğe bağlı olarak en
 fazla belli bir sayıda; iş ne zaman biteceğini gösterir — ya da düğmesine yeniden tıklanınca,
 iş durdurulunca, eşleme durunca ya da kullanıcısının o eşlemedeki son konsolu kapandıktan
@@ -195,6 +195,41 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 - Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
   canlı veriyi alır, Modbus gateway hiç tutmaz. Seri↔seri köprüde, o konsolun canlı
   gösterdiği gibi, iki portun da gönderdiklerini tutar.
+
+## BREAK ve SysRq
+
+Operatör konsolunun üstündeki **BREAK gönder**, seri hattı break durumunda tutar: eşlemenin
+*BREAK süresi (ms)* ayarı başka bir şey demedikçe 0,25 sn (3.13.0; 50 ile 3000 arası, *Veri
+işleme* altında; `options.break_ms`). Aynı süre bir telnet istemcisinin ve bir dizinin BREAK'i
+için de geçerlidir; RFC 2217 istemcisi durumu kendisi açıp kapatır. Düğmenin yanındaki **▾**
+menüsünde dahası var:
+
+- **Uzun BREAK**: 1 saniye.
+- **Her saniye tekrarla**: *Tekrarlamayı durdur* seçilene, eşlemedeki son konsolun kapandıktan
+  birkaç saniye sonrasına ya da en çok 60 saniyeye kadar. Sunucuda çalışır ve **İşler** altında
+  görünür. Açılışının yalnızca bir anında dinleyen cihazlar içindir, örneğin bir Cisco
+  yönlendiricinin ROM monitörü (parola kurtarma): önce bunu başlat, sonra cihazı aç.
+- **Linux SysRq**: bir BREAK ve hemen ardından tek bir tuş; port o sırada başkasına kapalıdır,
+  böylece yazılan başka bir şey tuş yerine geçmez. `s` diskleri yazar, `u` onları salt okunur
+  yapar, `b` hemen yeniden başlatır: bu sırayla gönderilince takılmış bir sunucu en az zararla
+  yeniden başlar. `b`, `c`, `e`, `i` ve `o` önce sorar.
+
+SysRq'nun çalışması için sunucunun çekirdeği bu seri portu konsol olarak kullanmalı
+(`console=ttyS0,115200`) ve tuşa izin vermelidir: `sysctl kernel.sysrq` izin verilen grupların
+toplamıdır, `1` hepsine izin verir; birçok dağıtım yalnızca birkaçına izin verir
+(`echo 1 > /proc/sys/kernel/sysrq` ya da `/etc/sysctl.d/` altında `kernel.sysrq = 1`). Yanıt,
+`sysrq: HELP : …`, konsola gelir. Sınırları:
+
+- Salt okunur bir eşlemede, Modbus gateway'de, seri↔seri köprüde ve bir iş portu tutarken
+  gönderilmez.
+- Bazı donanımlar BREAK gelince durur (Sun ve eski Cisco'lar); BREAK sürerken cihaz da bir şey
+  gönderemez.
+- Bazı USB adaptörleri BREAK gönderemez (konsol bunu söyler) ya da hep aynı sürede gönderir (bu
+  fark edilmez).
+
+Her biri denetim kaydında, süresiyle ya da SysRq tuşuyla `mapping_break` olarak, hattın
+geçmişinde de süresiyle BREAK olarak yer alır. REST API de bunları gönderir
+([REST API](rest-api.md)).
 
 ## DTR, RTS ve sıfırlama desenleri
 

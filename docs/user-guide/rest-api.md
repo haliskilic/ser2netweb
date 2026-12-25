@@ -487,6 +487,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   -d '{"action":"ESP32 reset","capture_s":5}' http://HOST:8080/api/v1/mappings/<id>/lines
 ```
 
+`POST /api/v1/mappings/<id>/break` (feature `break`) sends a serial BREAK: without a body one of the
+mapping's length (`options.break_ms`), `{"ms": 500}` one that long (50 to 3000); the answer is
+`{"sent": true, "ms": 500}`. `{"sysrq": "s"}` sends a BREAK and that Linux SysRq key (a lower-case
+letter or a digit; nothing asks before `b` or `c`), and answers with its `job` once both went out.
+`{"repeat_for_s": 30}` (1 to 60) sends one every second for that long and answers 202 with the
+`job`, which `POST /console/jobs/<job id>/stop` ends. Refusals: 409 `unsupported`, `busy`, `port`
+(not open, or it can't send one), 429 `limit` ([BREAK and SysRq](console.md#break-and-sysrq)).
+
 **Console commands, sequences and file transfers** (API 1.10.0, feature
 `console-sequences`; [the user side](console.md)): an operator or admin
 token (a viewer token gets 403, reading too). `GET /api/v1/console/library?mapping=<id>`
