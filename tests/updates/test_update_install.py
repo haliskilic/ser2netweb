@@ -803,6 +803,14 @@ def test_selfcheck():
     e.mappings["m2"].enabled = True
     del e.status["m2"]
     assert selfcheck.unmet(e, snap) == ["the mapping 'Line 2' does not run (not started)"]
+    # it runs from when it listens: not before its port was opened (or a client has to open it)
+    e.status["m2"] = {"state": "running", "device": "", "waiting": False}
+    assert selfcheck.unmet(e, snap) == ["the mapping 'Line 2' has not opened its serial port "
+                                        "yet"], selfcheck.unmet(e, snap)
+    e.status["m2"]["waiting"] = True
+    assert selfcheck.unmet(e, snap) == []
+    e.status["m2"] = {"state": "running", "device": "/dev/ttyUSB7", "waiting": False}
+    assert selfcheck.unmet(e, snap) == []
     e.status["m2"] = {"state": "running"}
     # the admin UI must listen, where there is one
     e.admin_guard = types.SimpleNamespace(server=None)
