@@ -138,7 +138,7 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   ends that). Its serial port and MQTT connection are opened only once its listener is up,
   so the retries don't touch the device.
 - **Per-mapping access control:** allowed IP/CIDR list, **high-priority** client IPs
-  (a priority client evicts the oldest when the port is full), max connections,
+  (a priority client evicts the oldest when the port is full), max connections (1 by default),
   kick-old-user (a new client evicts the oldest non-priority one, never a priority
   client: while only priority clients are connected it is refused), read-only, banner,
   open/close strings, `closeon` (a Modbus gateway uses no banner, open/close strings or
@@ -326,7 +326,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
 
 - **Notifications:** a webhook (JSON, Slack, Microsoft Teams, Discord, Telegram) and/or
   e-mail (SMTP). On by default: a device is lost or comes back, a mapping fails to start, a
-  connect-out mapping loses or regains its remote server. Ticked in Settings when wanted:
+  connect-out mapping loses or regains its remote server, a **board may be powered off** (a
+  reset's power-on request failed: [Bootloader environment](bootloader.md)). Ticked in Settings
+  when wanted:
   clients come and go, a sign-in fails, the data disk is almost full (below the free space
   at which traces pause; all.log warns in any case), **no data from a device** (a mapping's *No-data alarm*, in its
   form's *Alarms*: the port is open but the device has sent nothing for that many seconds, or, for
@@ -350,8 +352,11 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   (once per release), **ser2netweb updated** (the first start of a newer version), an
   **update failed** (see [*Updates*](updates.md)), **traffic content matched** (a mapping's content
   rules: a text, regular expression or hex bytes in what the device sends or is sent, with
-  a short excerpt) and a **content rule switched off** (its regular expression took too
-  long; see [Content alerts](content-alerts.md)).
+  a short excerpt), a **content rule switched off** (its regular expression took too
+  long; see [Content alerts](content-alerts.md)), a **CAN bus alert** raised or over
+  ([CAN buses](can.md)), a line's **traffic history** not recording, with a gap or with a
+  broken chain ([Traffic history](traffic-history.md)), and an **archive destination** failing
+  or behind ([Archive destinations](archives.md)).
   Settings → *Notifications* lists the events in eight areas — *Serial lines*, *Network and
   clients*, *LAN cluster*, *Updates*, *Traffic history and archive*, *CAN buses*,
   *Bootloader and power* and *System* — each with an **All** box that ticks or clears its

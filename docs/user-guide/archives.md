@@ -167,7 +167,7 @@ configuration backup is restored.
   ```bash
   ser2netweb backup decrypt node-a_config_2026-12-13_095800.json.enc   # asks for the passphrase
   ser2netweb backup decrypt FILE.json.enc -o config.json --passphrase-file pass.txt
-  # → config.json: …, backup #12 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
+  # → config.json: …, backup #1797155880 of node 4157e0c2a1b9d3f0, made 2026-12-13T10:58:00+01:00
   #   (and a NOTE when a backup of the same node made later lies next to it)
   ```
 

@@ -39,7 +39,7 @@ başlar.
 | `job` | çalıştığı sürece bir konsol komutu, dizisi ya da dosya aktarımı veya bir önyükleyici ortamı işi (`job`: kimliği; gönderdikleri, BREAK'leri, aldıkları) | onu başlatan (bir hesap ya da bir token) |
 
 **Trafik.** Seri porta ulaşan her şey, gönderen oturumun adına *cihaza* olarak kaydedilir;
-ser2netweb'in kendisininkiler (yoklama metni, `openstr`, `closestr`, bir Modbus geçidinin
+ser2netweb'in kendisininkiler (sorgu dizesi, `openstr`, `closestr`, bir Modbus geçidinin
 yoklaması, bir darbenin kapatma yazması, bir güvenli değer) 0 numaralı oturumdur. Cihazın
 gönderdiği *cihazdan* olarak 0 numaralı oturuma kaydedilir (her istemci almıştır). Bir
 Modbus geçidinin yanıtı tek bir isteyene gider: o oturumun adına, master'ın gönderdiği unit

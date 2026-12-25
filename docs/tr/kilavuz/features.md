@@ -144,7 +144,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   bunu bitirir). Seri portu ve MQTT bağlantısı ancak dinleyicisi açıldıktan sonra açılır;
   denemeler cihaza dokunmaz.
 - **Erişim kontrolü (eşleme başına):** izinli IP/CIDR listesi, **yüksek-öncelikli**
-  istemci IP'leri (doluyken eski istemciyi atar), max bağlantı, eski-kullanıcıyı-at (yeni
+  istemci IP'leri (doluyken eski istemciyi atar), max bağlantı (varsayılan 1),
+  eski-kullanıcıyı-at (yeni
   istemci öncelikli olmayan en eskiyi atar, öncelikli bir istemciyi asla: yalnızca
   öncelikli istemciler bağlıyken reddedilir), salt-okunur, banner, open/close string,
   `closeon` (Modbus gateway banner, open/close string ve `closeon` kullanmaz).
@@ -335,7 +336,9 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
 - **Bildirimler:** webhook (JSON, Slack, Microsoft Teams, Discord, Telegram) ve/veya e-posta
   (SMTP). Varsayılan olarak açık olanlar: cihaz koptuğunda/geri geldiğinde, eşleme
   başlamadığında, dışa bağlanan bir eşleme uzak sunucusunu kaybettiğinde/yeniden
-  bulduğunda. Ayarlar'da istenirse işaretlenenler: istemci bağlanıp düştüğünde, hatalı
+  bulduğunda ve **kartın gücü kapalı olabilir** (bir sıfırlamanın gücü açma
+  isteği başarısız oldu: [Önyükleyici ortamı](bootloader.md)). Ayarlar'da istenirse
+  işaretlenenler: istemci bağlanıp düştüğünde, hatalı
   girişte, veri diski neredeyse dolduğunda (trace'lerin beklediği boş alanın altına inince;
   all.log her durumda uyarır), **cihazdan veri gelmemesi** (eşlemenin formundaki *Alarmlar*
   bölümünde *Veri yok alarmı*: port açık ama cihaz o kadar saniyedir hiçbir şey göndermedi ya da
@@ -360,8 +363,11 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   (daha yeni bir sürümün ilk açılışı), **güncelleme başarısız** (bkz. [*Güncellemeler*](updates.md)),
   **trafik içeriği eşleşti** (bir eşlemenin içerik kuralları: cihazın gönderdiklerinde ya da
   ona gönderilenlerde bir metin, düzenli ifade ya da hex baytlar, kısa bir alıntıyla; bkz.
-  [Trafik içeriği uyarıları](content-alerts.md)) ve **içerik kuralı kapatıldı**
-  (düzenli ifadesi çok uzun sürdü).
+  [Trafik içeriği uyarıları](content-alerts.md)), **içerik kuralı kapatıldı**
+  (düzenli ifadesi çok uzun sürdü), bir **CAN hattı alarmı** ve geçmesi
+  ([CAN hatları](can.md)), bir hattın **trafik geçmişinin** kaydedilmemesi, boşluğu ya da
+  bozuk zinciri ([Trafik geçmişi](traffic-history.md)) ve bir **arşiv hedefinin** başarısız
+  olması ya da geride kalması ([Arşiv hedefleri](archives.md)).
   Ayarlar → *Bildirimler* olayları sekiz alanda listeler: *Seri hatlar*, *Ağ ve
   istemciler*, *LAN cluster*, *Güncellemeler*, *Trafik geçmişi ve arşiv*, *CAN hatları*,
   *Önyükleyici ve güç* ve *Sistem*. Her alanın, olaylarını işaretleyen ya da temizleyen

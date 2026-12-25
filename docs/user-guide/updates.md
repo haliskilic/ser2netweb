@@ -160,8 +160,9 @@ them). `POST /api/v1/updates/install` with `{"version": "X.Y.Z"}` (and `"force"`
 `"approve_unverified"`; an admin token) answers 202 once the installation has started, or
 409: `busy` (one is under way, or `busy` lists what it would interrupt), `not_found` (not
 the release that is offered), `not_installable` (`detail` says why), `approval_needed`,
-`updates_off`. The REST API is 1.6.0 with the features `update-install` and `update-auto`
-(`install.auto` and `POST /api/v1/updates/approve`: [*Automatic installs*](fleet-updates.md#automatic-installs)).
+`updates_off`. The REST API has this since 1.6.0 (features `update-install` and
+`update-auto`; `install.auto` and `POST /api/v1/updates/approve`: [*Automatic
+installs*](fleet-updates.md#automatic-installs)).
 
 **Command line.** `ser2netweb --update` checks, downloads, verifies and installs with the
 same rules, also while the mode is *Off* and while ser2netweb runs. It asks before it
@@ -302,8 +303,8 @@ installs only what its own update check offers and verified itself.
   …], "canary": "<id>", "batch": 1, "force": false}` — the nodes' IDs (Settings → *LAN
   cluster* on each; this node's own for itself) —, 202, or 409 `cluster_off`, `busy` (one
   runs), `not_found` (no node's check found that version), `not_eligible` (`nodes`: each
-  one's reason); `POST /api/v1/updates/rollout/stop`. The REST API 1.6.0 has the feature
-  `update-rollout`.
+  one's reason); `POST /api/v1/updates/rollout/stop`. In the REST API since 1.6.0
+  (feature `update-rollout`).
 
 ## Linux binary: the updater
 

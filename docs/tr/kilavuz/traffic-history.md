@@ -94,7 +94,7 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 - **Adminler** sekmede hattın boyutunu da (varsayılan, kendi boyutu ya da kapalı) ve **Bu
   geçmişi sil** düğmesini bulur.
 - **Yeniden oynatma:** geçmişin yeniden oynatılması varsa (bir eşleme: *Sanal cihaz olarak
-  yeniden oynat*; bir CAN hattı: *Trafik geçmişinden yeniden oynat*, operatörler), her oturum
+  oynat*; bir CAN hattı: *Trafik geçmişinden oynat*, operatörler), her oturum
   satırında **Yeniden oynat…**, Olaylar görünümünde **Bu aralığı yeniden oynat…** (gösterilen
   olaylar) bulunur ve yeniden oynatmayı doldurur.
 
@@ -160,7 +160,7 @@ kartta hatlar meşgulken büyük indirmeler daha uzun sürer.
 Bir izleyicinin Olaylar görünümü hangi yöne ne kadar gittiğini gösterir, neyin gittiğini asla.
 API token'ları rollerine uyar (viewer, operator); **hiçbir token boyut değiştirmez ya da
 silmez** (bir adminin token'ı da: bunu bir admin web arayüzünde yapar). **Geçmiş: okuma**
-(History: read) kapsamlı bir token (*Ayarlar → REST API token → Diğer token'lar*) her hattın
+(History: read) kapsamlı bir token (*Ayarlar → REST API token'ı → Diğer token'lar*) her hattın
 geçmişini trafiği ve indirmeleri dahil okur, başka hiçbir şeyi okuyamaz (`GET /api/v1/info`
 de): bir toplayıcı ya da SIEM için.
 
@@ -233,8 +233,8 @@ okuyarak gösterir:
   da trafik almaz — ve bir indirmeyi denetim kaydına `cluster-peer:<bu düğüm>/<kullanıcı>`
   olarak yazar. Bağlantıya dikkat: düz HTTP sunan cluster düğümleri başka bir düğümün
   hattının trafiğini (yazılan parolalar dahil), eşlemelerin ayarlarını zaten taşıdıkları gibi,
-  ağda açık metin olarak taşır — bunun önemli olduğu yerde cluster düğümlerinde *Admin TLS*'i
-  açın.
+  ağda açık metin olarak taşır — bunun önemli olduğu yerde cluster düğümlerinde *Yönetim
+  arayüzü için TLS*'i açın.
 - **Uzak düğümler** ([Filo güncellemeleri](fleet-updates.md#filo-güncellemeleri)'nde adres ve token'la
   eklenenler): geçmişleri, bu düğümün onlar için tuttuğu token'la, onlar için onaylanan
   sertifika üzerinden (düz HTTP yalnızca *Bu ağa güveniyorum* ile) ve **yalnızca o token'ın
@@ -273,7 +273,7 @@ okuyarak gösterir:
 Üst çubuktaki **Tüm geçmiş** (`/history`; 3.8.0 öncesinde *Geçmiş* bağlantısı ve *Geçmişe
 genel bakış* sayfası) her düğümün — bu düğüm,
 cluster'ınkiler ve uzak düğümler — her hattını gösterir: düğümü, türü, sınırından kullanılan boyutu,
-kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](#trafik-geçmişi) son
+kapsamı, özet zinciri durumu ve **son arşivi** ile (bir [arşiv hedefine](archives.md) son
 yükleme, varsa; yoksa boş). Silinen hatlar işaretlenir, okunamayan bir düğüm nedeniyle
 adlandırılır. Bir hat, Geçmiş sekmesini açar. **Oturumlarda ara**, her düğümdeki oturumları
 adrese, kullanıcıya, türe ve zaman aralığına göre bulur — kim hangi hatta, nereden ve ne zaman
