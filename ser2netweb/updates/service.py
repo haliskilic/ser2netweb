@@ -1947,7 +1947,7 @@ class UpdateChecker:
             f"mapping(s) and {len(snapshot['can_buses'])} CAN bus(es) run")
         self._set("installing", version)
         try:
-            await asyncio.to_thread(installer.begin, data_dir, request)
+            await asyncio.to_thread(_install.to_its_end, installer.begin, data_dir, request)
         except Exception as e:  # InstallError, or an installer's bug: nothing was handed over
             await self._ended(pending, _install.FAILED, str(e) or type(e).__name__)
             return
@@ -2272,7 +2272,7 @@ class UpdateChecker:
                 raise _install.InstallError("this is not the pip installation it was")
             return str(roll_back(data_dir, pending))
         try:
-            await asyncio.to_thread(back)
+            await asyncio.to_thread(_install.to_its_end, back)
         except Exception as e:  # InstallError, or a bug: what to do by hand is said
             said = str(e) if isinstance(e, _install.InstallError) else \
                 f"{type(e).__name__}: {e}"

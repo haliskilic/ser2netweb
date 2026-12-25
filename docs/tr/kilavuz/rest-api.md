@@ -307,7 +307,8 @@ Durdurma her zaman durdurur.
 yazdığını ya da `GET /mappings`'in döndürdüğünü (`{"mappings": [...]}`), bütün bir
 `config.json`'u (yalnızca eşlemeleri kullanılır) ya da klasik bir `ser2net.yaml` /
 `ser2net.conf`'u alır. `?mode=merge` (varsayılan) aynı id'li, yoksa aynı adlı eşlemeyi
-günceller (güncellenen bir eşleme gövdede olmayan ayarlarını korur), diğerlerini ekler;
+günceller (güncellenen bir eşleme gövdede olmayan ayarlarını, gövdede `********` maskesi olan
+yerde de kayıtlı parolasını korur; eklenen eşlemede o parola boş kalır), diğerlerini ekler;
 `?mode=replace` mevcut eşlemelerin hepsini gövdedekilerle
 değiştirir. Tek bir kayıttır — tek yedek, ya hep ya hiç: geçerli olmayan bir sonuç (aynı portta
 iki eşleme gibi) bütünüyle reddedilir (HTTP 400) ve hiçbir şey değişmez. Bir dışa aktarmanın ya

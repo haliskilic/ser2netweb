@@ -5179,5 +5179,15 @@
   "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">with a client</span>": "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">istemcisi bağlı</span>",
   "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">with clients</span>": "<span class=\"sum-n\">%(num)s</span> <span class=\"sum-k\">istemcisi bağlı</span>",
   "<span class=\"sum-n\">%(running)s/%(total)s</span> <span class=\"sum-k\">CAN buses running</span>": "<span class=\"sum-n\">%(running)s/%(total)s</span> <span class=\"sum-k\">CAN hattı çalışıyor</span>",
-  "only for an encrypted key": "yalnızca şifreli bir anahtar için"
+  "only for an encrypted key": "yalnızca şifreli bir anahtar için",
+  "MQTT writes to the device": "MQTT ile cihaza yazma",
+  "disabled: {0} is used by '{1}' here": "devre dışı: {0} burada '{1}' tarafından kullanılıyor",
+  "the file has no content alerts: the mapping keeps its own ({0})": "dosyada içerik uyarısı yok: eşleme kendininkileri korur ({0})",
+  "the file has no {0} (an export of an older version?). Merged into a CAN bus that is here already, they keep their current values; otherwise they take the defaults.": "dosyada {0} yok (daha eski bir sürümün dışa aktarımı mı?). Burada zaten olan bir CAN hattıyla birleştirilirse bunlar mevcut değerlerini korur, yoksa varsayılanları alır.",
+  "the file has only {0} for {1}, the mask of a password it doesn't show. What is here already keeps its own; what the import adds has none, so set it afterwards.": "dosyada {1} için yalnızca {0} var: gösterilmeyen bir parolanın maskesi. Burada zaten olan kendi parolasını korur; içe aktarmayla eklenende parola olmaz, sonradan gir.",
+  "the file names another serial port, so the mapping is no longer bound to the USB device {0}": "dosya başka bir seri port belirtiyor, bu yüzden eşleme artık {0} USB cihazına bağlı değil",
+  "this mapping connects out here and goes on doing so: the file’s listener is not taken over": "bu eşleme burada dışarı bağlanıyor ve öyle kalır: dosyadaki dinleme ayarları alınmaz",
+  "this mapping is enabled here and stays enabled: the file does not turn it off": "bu eşleme burada etkin ve etkin kalır: dosya onu kapatmıyor",
+  "this mapping is a serial-to-serial bridge here and stays one: the file’s listener is not taken over": "bu eşleme burada bir seri-seri köprü ve öyle kalır: dosyadaki dinleme ayarları alınmaz",
+  "{0} takes its default: the value it has here does not fit the file’s settings ({1})": "{0} varsayılan değerini alır: buradaki değeri dosyadaki ayarlarla uyuşmuyor ({1})"
 }

@@ -335,7 +335,10 @@ konsoldan çıkarır (Tab cihaza gider).
 yenileri ekle) ya da *Değiştir* seçilir. Daha eski bir sürümün dışa aktarımında
 olmayan ayarlar (ör. 2.7'nin Modbus noktalarında `writable`, trace rotasyonu, Sparkplug B)
 önizlemede adlarıyla gösterilir; birleştirmede mevcut değerlerini korur, *Değiştir*
-ile varsayılanları alır. 2.7 betiklerinin tek adımlı içe aktarması (`step=preview` olmadan
+ile varsayılanları alır. Bir eşlemenin içerik uyarıları da böyle korunur: dışa aktarma onları
+yalnızca varsa yazar; birleştirerek kaldırmak için dosyaya `"content_rules": []` yaz. Dosyada
+yalnızca `********` olarak duran bir parola (REST API'nin bir yanıtı) kayıtlı olanı korur.
+2.7 betiklerinin tek adımlı içe aktarması (`step=preview` olmadan
 gelen POST) JSON dosyasıyla yine bütün eşlemeleri değiştirir; klasik ser2net dosyası
 yalnızca önizlemeyle alınır.
 **Dışa aktarma** eşlemeleri UTF-8 bir JSON dosyası olarak verir (Türkçe adlar ve topic'ler

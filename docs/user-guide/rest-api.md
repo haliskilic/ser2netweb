@@ -284,7 +284,8 @@ that brings port pools or bootloaders). A stop always stops.
 writes or `GET /mappings` answers (`{"mappings": [...]}`), a whole `config.json` (only its
 mappings are used) or a classic `ser2net.yaml` / `ser2net.conf`. `?mode=merge` (the default)
 updates a mapping with the same id, else the same name, and adds the others (a mapping it
-updates keeps the settings the body doesn't have);
+updates keeps the settings the body doesn't have, and the stored password where the body has
+the mask `********`; a mapping it adds then has none);
 `?mode=replace` makes the body's mappings the only ones. It is one save — one backup, all
 or nothing: a result that isn't valid (two mappings on one port, ...) is refused whole
 (HTTP 400) and nothing changes. The CAN buses of an export or a `config.json` (`can_buses`)
