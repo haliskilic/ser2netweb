@@ -173,12 +173,21 @@ async def metrics_text(state: AppState) -> str:
     units = [(m, u) for m in state.config.mappings
              for u in (statuses.get(m.id) or {}).get("units") or []]
     for m, u in units:
-        if u.get("state") in ("online", "offline"):
+        if u.get("state") in ("online", "offline") and u.get("polled", True):
             lines.append(f"ser2net_modbus_unit_up{{{_unit_label(m, u)}}} "
                          f"{1 if u['state'] == 'online' else 0}")
     for m, u in units:
-        lines.append(f"ser2net_modbus_unit_poll_errors_total{{{_unit_label(m, u)}}} "
-                     f"{u.get('errors', 0)}")
+        if u.get("polled", True):
+            lines.append(f"ser2net_modbus_unit_poll_errors_total{{{_unit_label(m, u)}}} "
+                         f"{u.get('errors', 0)}")
+    # ... with a pause for units that don't answer (modbus_holdoff_s), masters' units too
+    paused = [(m, u) for m, u in units if "held_requests" in u]
+    for m, u in paused:
+        lines.append(f"ser2net_modbus_unit_held_off{{{_unit_label(m, u)}}} "
+                     f"{1 if u.get('held_until') else 0}")
+    for m, u in paused:
+        lines.append(f"ser2net_modbus_unit_held_requests_total{{{_unit_label(m, u)}}} "
+                     f"{u['held_requests']}")
     # mappings that publish to MQTT (while they run): connected to the broker, and the
     # messages not handed to it (see MqttPublisher.state)
     brokers = [(m, mq) for m in state.config.mappings
@@ -370,6 +379,10 @@ METRIC_INFO = {
     "ser2net_mapping_connect_failures_total": ("counter", "Failed connect-out attempts"),
     "ser2net_modbus_unit_up": ("gauge", "1 while a polled Modbus unit answers"),
     "ser2net_modbus_unit_poll_errors_total": ("counter", "Failed point reads of a Modbus unit"),
+    "ser2net_modbus_unit_held_off": ("gauge", "1 while masters' requests for a Modbus unit "
+                                              "that doesn't answer are answered at once"),
+    "ser2net_modbus_unit_held_requests_total": ("counter", "Requests answered 0x0B at once, "
+                                                           "without the bus"),
     "ser2net_mqtt_connected": ("gauge", "1 while the mapping is connected to its MQTT broker"),
     "ser2net_mqtt_messages_dropped_total": ("counter", "MQTT messages not handed to the "
                                                        "broker"),

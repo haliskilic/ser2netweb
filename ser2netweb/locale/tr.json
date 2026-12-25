@@ -5251,5 +5251,11 @@
   "Many two-wire RS-485 adapters do. Automatic: a Modbus gateway notices it by itself; other mappings pass the echo on. Works with RS-485 mode on or off.": "İki telli RS-485 adaptörlerinin çoğu böyledir. Otomatik: Modbus ağ geçidi bunu kendisi fark eder, diğer eşlemeler yankıyı olduğu gibi iletir. RS-485 modu açık da olsa kapalı da olsa çalışır.",
   "Its echo is taken out and not passed on (the mapping’s serial settings, RS-485).": "Yankısı ayıklanır, kimseye iletilmez (eşlemenin seri ayarları, RS-485).",
   "the adapter echoes what is sent": "adaptör gönderileni yankılıyor",
-  "No": "Hayır"
+  "No": "Hayır",
+  "The pause for a unit that doesn’t answer must be 0 (off) or 1 to {0} seconds.": "Yanıt vermeyen unit için ara 0 (kapalı) ya da 1 ile {0} saniye arasında olmalı.",
+  "Pause for a unit that doesn’t answer (s)": "Yanıt vermeyen unit için ara (sn)",
+  "After three requests without a reply, masters get exception 0x0B for that unit at once for this long, so it doesn’t hold up the others. 0: off.": "Üç istek yanıtsız kalınca master’lar bu unit için bu süre boyunca hemen 0x0B exception alır; böylece diğerlerini bekletmez. 0: kapalı.",
+  "No reply to several requests in a row: masters get exception 0x0B for them at once, and they are asked again now and then (the mapping’s pause for a unit that doesn’t answer).": "Art arda birkaç istek yanıtsız kaldı: master’lar bunlar için hemen 0x0B exception alır ve unit’lere arada bir yeniden sorulur (eşlemenin yanıt vermeyen unit için ara ayarı).",
+  "Modbus unit paused, it doesn’t answer: %(units)s": "Yanıt vermediği için ara verilen Modbus unit’i: %(units)s",
+  "Modbus units paused, they don’t answer: %(units)s": "Yanıt vermedikleri için ara verilen Modbus unit’leri: %(units)s"
 }

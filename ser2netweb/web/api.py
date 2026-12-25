@@ -1085,6 +1085,11 @@ _NOTES = {
                                               "remote_targets, try the first target again "
                                               "every this many seconds (5-86400) and move "
                                               "back once it answers; 0 = off.",
+    ("MappingOptions", "modbus_holdoff_s"): "Modbus gateway: once a unit gave no reply to "
+                                            "three requests in a row, masters' requests for "
+                                            "it get exception 0x0B at once for this many "
+                                            "seconds (1-600), then the next one asks it "
+                                            "again; 0 = off.",
     ("MappingOptions", "pack_gap_ms"): "raw: forward the device's output as one frame once "
                                        "it has sent nothing for this many milliseconds (one "
                                        "datagram per frame over UDP); 0 = off.",
@@ -1379,6 +1384,15 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                 "protocol (3.1.1 or 5); with MQTT 5 also reason_code (the broker's reason "
                 "code for refusing or ending the connection, else null) and rejected "
                 "(publications the broker refused).")},
+            "units": {"type": "array", "items": {"type": "object",
+                                                 "additionalProperties": True},
+                      "description": (
+                "A Modbus gateway's polled units: unit, state (unknown, online, offline), "
+                "cause (no reply or port down), since (Unix time), errors (failed point "
+                "reads). With modbus_holdoff_s also held_until (Unix time while the unit's "
+                "requests are answered 0x0B at once, else null) and held_requests (how many "
+                "were), and the units that only masters ask and that have answered once, with "
+                "polled false and the state online or held-off.")},
             "safe": {"type": "object", "additionalProperties": True, "description": (
                 "A Modbus gateway whose points have a safe value ({}: none): state (ok, "
                 "waiting: the broker or the Sparkplug primary host is away, applied: every "

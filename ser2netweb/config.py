@@ -67,6 +67,7 @@ NO_DATA_MAX_S = 7 * 86400
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
+MODBUS_HOLDOFF_MAX_S = 600  # options.modbus_holdoff_s: 0 (off) or 1 to this
 # web-UI sign-in session lifetime (AppConfig.session_timeout_s)
 SESSION_TIMEOUT_DEFAULT_S = 8 * 3600
 SESSION_TIMEOUT_MIN_S = 5 * 60
@@ -1711,6 +1712,11 @@ class MappingOptions:
     # (the default): each request goes to the unit it names, as before. Read through
     # modbus_unit_map().
     modbus_unit_map: dict = field(default_factory=dict)
+    # Modbus gateway (3.13): after three requests in a row without a reply from a unit, a
+    # master's requests for it are answered 0x0B at once for this many seconds, without
+    # taking the line from the others; then the next one asks the unit again. 0 = off. Read
+    # through modbus_holdoff().
+    modbus_holdoff_s: int = 0
     # Serial-to-network mappings (not a Modbus gateway): send poll_string to the device
     # every poll_interval_s seconds while its port is open (0 = off), e.g. a scale's or an
     # analyzer's query, so its answers reach MQTT, a trace or a UDP target without a
@@ -1812,6 +1818,13 @@ def modbus_response_timeout(opts: MappingOptions) -> float:
     if _is_number(t) and math.isfinite(t) and t > 0:
         return float(min(t, MAX_TIMER_S))
     return MODBUS_TIMEOUT_DEFAULT_S
+
+
+def modbus_holdoff(opts: MappingOptions) -> int:
+    """options.modbus_holdoff_s as it is used (seconds; 0: off, also for a stored value the
+    edits refuse)."""
+    s = opts.modbus_holdoff_s
+    return s if _is_int(s) and 1 <= s <= MODBUS_HOLDOFF_MAX_S else 0
 
 
 def modbus_unit_map(opts: MappingOptions) -> dict[int, int]:
@@ -2608,6 +2621,9 @@ class MappingConfig:
             if self.mqtt.value_format not in MQTT_VALUE_FORMATS:
                 raise ConfigError(_("MQTT value format must be one of {0}.").format(
                     _choices(MQTT_VALUE_FORMATS)))
+            if self.options.modbus_holdoff_s != 0 and not modbus_holdoff(self.options):
+                raise ConfigError(_("The pause for a unit that doesn’t answer must be 0 (off) or "
+                                    "1 to {0} seconds.").format(MODBUS_HOLDOFF_MAX_S))
             umap = self.options.modbus_unit_map
             if not isinstance(umap, dict) or len(modbus_unit_map(self.options)) != len(umap):
                 raise ConfigError(_("The unit map sends unit ids 0-255 to RTU units 1-255, "

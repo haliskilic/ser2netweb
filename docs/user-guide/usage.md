@@ -126,7 +126,9 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   UI's and each enabled TLS mapping's; also `certificates` in `/api/v1/status`, with the
   days left); for a Modbus gateway's
   polled units whether each answers (`ser2net_modbus_unit_up`) and its failed reads
-  (`ser2net_modbus_unit_poll_errors_total`); for a mapping that publishes to MQTT whether
+  (`ser2net_modbus_unit_poll_errors_total`), and with a pause for units that don't answer
+  whether each is paused (`ser2net_modbus_unit_held_off`) and the requests answered meanwhile
+  (`ser2net_modbus_unit_held_requests_total`); for a mapping that publishes to MQTT whether
   it is connected to its broker (`ser2net_mqtt_connected`) and the messages it could not
   hand to it (`ser2net_mqtt_messages_dropped_total`); also `ser2net_up`, the steps of the system clock seen since the start
   (`ser2net_clock_steps_total`), the number of

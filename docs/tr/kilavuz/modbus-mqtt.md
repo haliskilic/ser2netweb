@@ -63,7 +63,9 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   bütün noktaları yeniden okunur. Bir slave exception'ı (olmayan bir register için `0x02`
   gibi) da yanıttır; böyle bir nokta hata vermeye başladığında (en çok dakikada bir) ve
   yeniden okunduğunda unit'iyle birlikte loglanır. Modbus/TCP master'larının istekleri
-  bundan etkilenmez. Her unit'in durumu status'ta (REST API) ve `/metrics`'te yer alır;
+  bundan etkilenmez; ağ geçidinde
+  [yanıt vermeyen unit'ler için ara](../MODBUS-MQTT.md#yanıt-vermeyen-unitler) ayarlıysa o
+  geçerlidir. Her unit'in durumu status'ta (REST API) ve `/metrics`'te yer alır;
   pano yanıt vermeyen unit'leri gösterir, **Modbus unit'i yanıt vermeyi kesti** bildirimleri
   (ve yeniden yanıt vermesi; işaretlenene kadar kapalı) haber verir ve düz MQTT bu durumu
   `<topic>/unit<N>/status`'a retained olarak yayınlayabilir (`online` / `offline`; eşleme

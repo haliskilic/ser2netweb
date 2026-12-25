@@ -283,6 +283,27 @@ an echo, loses that answer. A copy is looked for until half a second after the b
 out; a short echo that arrives damaged is passed on. Each port of a serial-to-serial mapping
 has its own setting.
 
+### Units that don't answer
+
+The line carries one request at a time, so each request for a slave that is switched off holds
+up everybody else for the response timeout. **Pause for a unit that doesn't answer (s)** in
+*Data handling* (`options.modbus_holdoff_s`, 1–600; 0, the default, is off) limits that: once
+three requests in a row for a unit got no reply, whoever sent them, masters get exception `0x0B`
+for that unit at once, for this many seconds, without the line being used. The next request
+after that asks the unit again; no reply begins the next pause, any reply (a slave's own
+exception too) ends it. Writes from MQTT, the off-write of a pulse, safe values, the poll and
+broadcasts always go out.
+
+The dashboard names the paused units, the log says when a pause begins and ends, and the
+status has `held_until` and `held_requests` for each unit in `units`, where with this setting
+the units that only masters ask are listed too (`"polled": false`) once they have answered.
+`/metrics` has `ser2net_modbus_unit_held_off` and `ser2net_modbus_unit_held_requests_total`.
+
+Limits: a slow slave that answers only now and then is paused too although it lives; give it a
+longer response timeout first. A master's write to a paused unit is refused (`0x0B`) without
+being tried. A paused unit that comes back is noticed only at the end of the pause, or earlier
+by the poll or an MQTT write.
+
 ## A Modbus gateway over the REST API
 
 ```bash

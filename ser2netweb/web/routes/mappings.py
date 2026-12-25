@@ -85,7 +85,8 @@ def _shown_status(st: dict, key: str) -> object:
     and error (not its count of dropped messages)."""
     value = st.get(key)
     if key == "units":
-        return tuple(u.get("unit") for u in value or () if u.get("state") == "offline")
+        return tuple((u.get("unit"), u.get("state") == "offline") for u in value or ()
+                     if u.get("state") == "offline" or u.get("held_until"))
     if key == "mqtt":
         return tuple((value or {}).get(k) for k in ("state", "broker", "error"))
     if key == "safe":

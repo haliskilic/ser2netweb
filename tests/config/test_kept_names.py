@@ -80,7 +80,7 @@ def test_cluster_protocol():
 
 # every series /metrics answers, as 2.9 named them (tls_certificate_expiry_seconds and
 # clock_steps_total: added in 3.1; the can_* names: 3.2; the history_* and archive_* names:
-# 3.6; the syslog_* names: 3.7):
+# 3.6; the syslog_* names: 3.7; the other modbus_* names: 3.13):
 # OLD + "_" + one of these
 METRICS = [f"{OLD}_{name}" for name in """
 up build_info start_time_seconds event_loop_lag_seconds event_loop_stalls_total
@@ -91,6 +91,7 @@ mapping_no_data mapping_clients mapping_bytes_in_total mapping_bytes_out_total
 mapping_bytes_dropped_total mapping_reconnects_total mapping_open_failures_total
 mapping_device_lost_total mapping_dropped_clients_total mapping_link_up
 mapping_connect_failures_total modbus_unit_up modbus_unit_poll_errors_total mqtt_connected
+modbus_unit_held_off modbus_unit_held_requests_total
 mqtt_messages_dropped_total
 tls_certificate_expiry_seconds clock_steps_total
 can_buses can_bus_state can_link_state can_frames_rx_total can_frames_tx_total

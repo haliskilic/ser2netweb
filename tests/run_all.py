@@ -147,6 +147,7 @@ PORTABLE = [
     "modbus/test_modbus_point_reads.py",  # word order, 64-bit, strings, bits, block reads, unit map
     "modbus/test_modbus_poll.py",
     "modbus/test_modbus_unit_health.py",
+    "modbus/test_modbus_holdoff.py",     # the pause for a unit that does not answer
     "web/test_ldap.py",
     "web/test_oidc.py",
     "web/test_directory_login.py",  # LDAP/OIDC sign-in end to end; skips without ldap3 / authlib

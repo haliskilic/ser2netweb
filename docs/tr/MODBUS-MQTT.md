@@ -284,6 +284,27 @@ aynısıyla yanıt veren bir cihazın yanıtı kaybolur. Kopya, baytlar hatta ç
 sonrasına kadar aranır; bozuk gelen kısa bir yankı olduğu gibi iletilir. Seri-seri bir eşlemede
 her portun ayarı ayrıdır.
 
+### Yanıt vermeyen unit'ler
+
+Hat aynı anda tek istek taşır; bu yüzden kapalı bir slave'e giden her istek, yanıt süresi
+boyunca herkesi bekletir. *Veri işleme* bölümündeki **Yanıt vermeyen unit için ara (sn)**
+(`options.modbus_holdoff_s`, 1–600; varsayılan 0 kapalıdır) bunu sınırlar: bir unit'e art arda
+giden üç istek yanıtsız kalınca, istekleri kim göndermiş olursa olsun, master'lar bu unit için o
+kadar saniye boyunca hattı hiç kullanmadan hemen `0x0B` exception alır. Süre dolunca gelen ilk
+istek unit'e yeniden sorulur; yanıt gelmezse yeni bir ara başlar, herhangi bir yanıt (slave'in
+kendi exception'ı da) arayı bitirir. MQTT yazmaları, bir darbenin kapatma yazması, güvenli
+değerler, poll ve broadcast'ler her zaman hatta gider.
+
+Pano ara verilen unit'leri gösterir, log aranın başladığını ve bittiğini yazar. Durumda `units`
+içindeki her unit için `held_until` ve `held_requests` bulunur; bu ayar açıkken yalnızca
+master'ların sorduğu unit'ler de, bir kez yanıt verdikten sonra, orada listelenir
+(`"polled": false`). `/metrics`'te `ser2net_modbus_unit_held_off` ve
+`ser2net_modbus_unit_held_requests_total` vardır.
+
+Sınırlar: yalnızca arada bir yanıt veren yavaş bir slave'e de, çalıştığı hâlde ara verilir; önce
+yanıt süresini uzat. Bir master'ın ara verilen bir unit'e yazması denenmeden reddedilir (`0x0B`).
+Geri gelen bir unit ancak ara bitince fark edilir; poll ya da bir MQTT yazması varsa daha erken.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash

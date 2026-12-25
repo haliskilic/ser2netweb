@@ -64,7 +64,8 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   answers, all its points are read again. A slave exception (such as `0x02` for a register
   it doesn't have) is an answer; such a point is logged with its unit when it starts
   failing (at most once a minute) and when it reads again. Requests from Modbus/TCP
-  masters are not affected. Each unit's state is in the status (REST API) and `/metrics`,
+  masters are not affected, unless the gateway has a
+  [pause for units that don't answer](../MODBUS-MQTT.md#units-that-dont-answer). Each unit's state is in the status (REST API) and `/metrics`,
   the dashboard names the units that stopped answering, the **Modbus unit stopped
   answering** notifications (and answering again; off until ticked) report them, and plain MQTT can
   publish it, retained, to `<topic>/unit<N>/status` (`online` / `offline`; **Publish each
