@@ -29,8 +29,10 @@ komut satırından kontrol eder (çıkış 0: güncel, 2: daha yeni bir sürüm 
 başarısız ya da sürüm reddedildi), mod *Kapalı* iken ve ser2netweb çalışırken de. Bir kontrol
 GitHub'ın API'sine en son sürümü `User-Agent: ser2netweb` ve önceki yanıtın ETag'iyle sorar,
 bu kurulum hakkında hiçbir şey göndermez; GitHub'ın adres başına saatte 60 API isteği sınırına
-uyulur (sınıra takılan bir kontrol GitHub'ın verdiği zamana kadar bekler). Tam olarak neyin
-gönderildiği: [PRIVACY.md](../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
+uyulur (sınıra takılan bir kontrol GitHub'ın verdiği zamana kadar bekler). Bulunan bir sürüm,
+sonraki bir kontrol onun kaynağına ulaşamasa da önerilmeye devam eder. Kaynaklar ya da
+GitHub'la karşılaştırma değiştirilince önceki ayarlarla bulunan ve indirilen artık önerilmez,
+kurulmaz; kaynaklara birkaç saniye içinde yeniden sorulur. Tam olarak neyin gönderildiği: [PRIVACY.md](../PRIVACY.md#host-dışına-neler-çıkar). *Kapalı*
 (`"updates": {"mode": "off"}`): hiçbir şey kontrol edilmez, gönderilmez, dosya yazılmaz.
 Hiçbir zaman önerilmez: bir ön sürüm, daha yeni olmayan bir sürüm.
 
@@ -89,7 +91,10 @@ doğrulanmış sayılır; karşılaştırmamış bir düğüm (karşılaştırma
 *doğrulanamadı* olarak bırakır, bir admin'in onayına. Yalnızca cluster anahtarı olan düğümler
 sorabilir (istekleri ve yanıtlar onunla imzalanır); bir oturum ya da API token'ı hiçbir şey
 alamaz. Aktaran düğüm dosyasını edinmeden soran bir düğüme bu söylenir; aktaran düğüm dosyayı o
-zaman indirir ve soran düğüm beş dakika sonra yeniden kontrol eder. **systemd altındaki Linux
+zaman indirir ve soran düğüm beş dakika sonra yeniden kontrol eder (en çok altı kez, sonra
+*Kontrol aralığı*na göre). Kendisi güncel olduğu için aktaracak bir şeyi olmayan bir düğüm de
+yanıt vermiş sayılır: başka bir kaynağında daha yeni bir sürüm yoksa soran düğüm de günceldir.
+**systemd altındaki Linux
 ikili dosyası** başka bir düğümden gelen sürümü sözüne güvenerek almaz: root'un kurulum
 programı onu ancak güvendiği kaynaklardan birinde (`/etc/ser2netweb/update-trust.json` başka
 kaynak saymıyorsa GitHub) aynı sürüm varsa kurar ve düğümden gelen dosyayı o kaynağın
@@ -292,12 +297,15 @@ kendi güncelleme kontrolünün önerdiği ve kendisinin doğruladığı sürüm
   `update_install` kaydı kimin istediğini adlandırır (`KULLANICI@DÜĞÜM (rollout KİMLİK)`).
 - **Sıra.** *İlk* olarak seçilen düğüm (yoksa ilki) tek başına güncellenir; yeni sürümü
   çalıştırıp kendi kontrolü iyi geçince diğerleri panelin sırasıyla, *İlkinden sonra aynı
-  anda düğüm sayısı* (1 ile 5) kadarı birlikte, bu düğüm en son gelir. Bir kurulumun yarıda
+  anda düğüm sayısı* (1 ile 5) kadarı birlikte, bu düğüm en son gelir. İlk düğüm atlanırsa
+  yerini sıradaki alır: bir düğüm yeni sürümü çalıştırana kadar aynı anda yalnızca bir düğüme
+  sorulur. Bir kurulumun yarıda
   keseceği bir şeyin çalıştığı bir düğüme (bir kayıt, bir oynatma, ödünç verilmiş bir CAN
   adaptörü) yarım saat boyunca her dakika yeniden sorulur, sonra atlanır — ya da *Bir
   düğümde kurulumun yarıda keseceği bir şey çalışıyorsa da* ile yine de güncellenir. Sırası
   geldiğinde çevrimdışı olan, reddeden (nedeniyle) ya da meşgul kalan bir düğüm *atlanır*;
-  bu bir başarısızlık değildir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika
+  bu bir başarısızlık değildir. İsteğe yanıtı gelmeyen bir düğüme birkaç dakika boyunca bakılır
+  ve yeniden sorulur; isteği almışsa o da diğerleri gibi beklenir. Güncellemesi başarısız olan, geri alınan ya da 20 dakika
   boyunca bir şey söylemeyen bir düğüm dağıtımı durdurur: başka hiçbir düğüme sorulmaz ve
   isteğe bağlı *Güncelleme başarısız* (`update_failed`) bildirimi onu adlandırır.
 - **İlerleme.** Panel her düğümün durumunu — bekliyor, soruldu, kuruluyor, kuruldu,

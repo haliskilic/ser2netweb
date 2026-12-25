@@ -238,6 +238,12 @@ def test_spread_and_catching_up():
     assert not up(window(), now, before, now - 601), "missed: wait"
     assert not up(w, day + 86400 + 10, before, now), "the next window has begun"
     assert not up(window(length=1440, missed="at-start"), now, before, now - 601)
+    # a node that ran through the window missed nothing, whatever its mode or its settings
+    # were then; one started when nothing could be installed in it any more did
+    end = day + 3600
+    assert not up(w, now, 0.0, day - 3 * 86400) and not up(w, now, before, day + 60)
+    assert not up(w, now, before, end - policy.AUTO_END_MARGIN_S - 1)
+    assert up(w, now, before, end - policy.AUTO_END_MARGIN_S + 60)
     print("spread: deterministic, below half the window and 30 minutes, none for any time; "
           "catching up after a missed window, from ten minutes after the start until the "
           "next window  OK")
@@ -309,7 +315,7 @@ def test_decide():
     is_(decide(**linux, trusted=[{"kind": "folder", "path": "/srv/updates/ser2netweb/"}],
                offered=offered(source=folder, verification=skipped),
                staged=staged(source=folder, verification=skipped),
-               approved={"version": PATCH}), "install")
+               approved={"version": PATCH, "reasons": ["unchecked"]}), "install")
     match = {"github": "match", "sums": "ok"}
     is_(decide(**linux, trusted=[{"kind": "github"}], offered=offered(source=folder,
                verification=match), staged=staged(source=folder, verification=match)),
@@ -335,7 +341,17 @@ def test_decide():
     is_(decide(offered=offered(MINOR), staged=None, approved={"version": MINOR}), "install")
     is_(decide(offered=offered(state="unverified", source=folder,
                                verification={"github": "unreachable"}), staged=None,
-               approved={"version": PATCH}), "install")
+               approved={"version": PATCH, "reasons": ["unverified"]}), "install")
+    # ... for what it was approved for only
+    away = offered(MINOR, state="unverified", source=folder,
+                   verification={"github": "unreachable"})
+    for given in ({}, {"reasons": ["minor"]}, {"reasons": ["minor", "unchecked"]}):
+        is_(decide(offered=away, approved={"version": MINOR, **given}), "approval-needed",
+            reasons=["minor", "unverified"])
+    is_(decide(offered=away, approved={"version": MINOR, "reasons": ["minor", "unverified"]}),
+        "install")
+    is_(decide(offered=offered(source=peer, verification=vouched),
+               approved={"version": PATCH, "reasons": ["unverified"]}), "install")
     # waiting-download: not staged, or staged without this node's own verification
     is_(decide(staged=None), "waiting-download", "not downloaded")
     is_(decide(staged=staged(MINOR)), "waiting-download")

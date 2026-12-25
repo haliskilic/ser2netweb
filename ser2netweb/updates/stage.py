@@ -318,14 +318,16 @@ def _fetch(source: Any, tag: str, asset: Asset, dest: str, site: Optional[str],
 def stage(data_dir: str, settings: Any, current: str, asset_key: Optional[str],
           cache: check.Cache, *, version: Optional[str] = None, api: Optional[str] = None,
           site: Optional[str] = None, progress: Optional[Callable[[int, int], None]] = None,
-          say: Optional[Callable[[str], None]] = None, peers: Any = None
+          say: Optional[Callable[[str], None]] = None, peers: Any = None,
+          checked: Optional[Callable[[dict[str, Any]], None]] = None
           ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage the release the sources of `settings` (UpdateSettings) have for an
     installation that runs `current` and needs the manifest's file `asset_key`; with
     `version`, only that version. `cache` is the check's (updated in place); `api` /
     `site`: GitHub's addresses (tests); `progress(done, total)`: bytes of the file so far;
     `say(line)`: what is being done (the log); `peers`: how cluster nodes are asked
-    (relay.Peers; None: a `peer` source is not). Returns (the staged.json written, the
+    (relay.Peers; None: a `peer` source is not); `checked(result)`: called once everything
+    was asked (`cache` changes no more), before the file is fetched. Returns (the staged.json written, the
     check's result it was decided from). Raises StageError; the caller holds
     install.locked()."""
     kept: dict[str, Any] = {}
@@ -334,7 +336,7 @@ def stage(data_dir: str, settings: Any, current: str, asset_key: Optional[str],
     try:
         staged = _stage(data_dir, current, asset_key, cache, result, kept.get("source"),
                         kept.get("found"), version, api, site, progress,
-                        say or (lambda _line: None), peers)
+                        say or (lambda _line: None), peers, checked)
     except StageError as e:
         e.result = result
         raise
@@ -345,7 +347,8 @@ def _stage(data_dir: str, current: str, asset_key: Optional[str], cache: check.C
            result: dict[str, Any], source: Any, found: Optional[check.Found],
            version: Optional[str], api: Optional[str], site: Optional[str],
            progress: Optional[Callable[[int, int], None]],
-           say: Callable[[str], None], peers: Any = None) -> dict[str, Any]:
+           say: Callable[[str], None], peers: Any = None,
+           checked: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
     """stage(), once the sources were asked: `result` is what the check found, `source`
     the one that answered and `found` what it has."""
     state = result.get("state")
@@ -387,6 +390,8 @@ def _stage(data_dir: str, current: str, asset_key: Optional[str], cache: check.C
         folder = staged_dir(data_dir, m.version)
     except InstallError as e:
         raise StageError("current", str(e)) from None
+    if checked is not None:
+        checked(result)
     wanted = {"key": asset.key, "name": asset.name, "sha256": asset.sha256, "size": asset.size}
     path = os.path.join(folder, asset.name)
     try:

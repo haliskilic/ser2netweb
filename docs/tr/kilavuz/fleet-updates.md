@@ -45,8 +45,8 @@ kurar:
 
 Sonra bir adminin *Kur*'u gibi kurar (yedek, devir, yeni sürümün kendi kontrolü, geri alma);
 denetim kaydında (`update_install`) isteyen olarak `auto` yazar. Her sürüm için her pencerede
-bir kez dener: devredilemeyen bir kurulum (örneğin doğrulandıktan sonra değişmiş bir
-indirilmiş dosya) bir sonraki pencerede yeniden denenir; geri alınan ya da başarısız olan
+bir kez dener: devredilemeyen bir kurulum (örneğin indirilmiş dosya doğrulandıktan sonra
+değişmiştir: yeniden indirilir) bir sonraki pencerede yeniden denenir; geri alınan ya da başarısız olan
 kendiliğinden yeniden denenmez (bir admin kurabilir). Ayarlar → *Güncellemeler* ve panodaki
 şerit neyi ve ne zamandan itibaren beklediğini söyler.
 
@@ -56,15 +56,19 @@ adminin onayını bekler: şerit ve Ayarlar → *Güncellemeler* nedenini söyle
 karşılaştırılmadı*); *Kur*'un (şimdi) yanında **Bakım penceresi için onayla** vardır.
 Onaylanan bir sürüm bir sonraki pencerede yukarıdaki kurallarla kurulur (`auto (approved by
 <admin>)` olarak; doğrulanamamış olan o zaman indirilir ve onay `staged.json`'unda tutulur);
-**Onayı geri çek** onu geri alır. Bir onay bu düğümde tek bir sürüm içindir: `update-state.json`'da
+**Onayı geri çek** onu geri alır. Bir onay bu düğümde tek bir sürüm ve verildiği nedenler
+içindir: bunlara bir yenisi eklenirse (örneğin doğrulanmışken onaylanan bir ara sürüm sonraki
+bir kontrolde *doğrulanmadı* olursa) sürüm yeni bir onay bekler. Onay `update-state.json`'da
 ve denetim kaydında (`update_approve`, `update_unapprove`) tutulur; o sürüm kurulunca ya da
 kontrol başka bir sürüm önerince düşer. *Yeni ser2netweb sürümü* bildirimi ve log böyle bir
 sürüm için "approval needed" der.
 
 **Geceleri kapatılan bir düğüm.** *Bu düğüm penceresi sırasında kapalıysa*
 (`window.missed`): *bir sonraki pencereyi bekle* (`wait`, varsayılan) ya da *başladıktan kısa
-süre sonra kur* (`at-start`): son penceresi sırasında çalışmayan bir düğüm, açılışından on
-dakika sonra, aynı kurallarla, bir sonraki pencere başlayana kadar kurar.
+süre sonra kur* (`at-start`): son penceresi sırasında çalışmayan (ya da yalnızca son beş
+dakikasında çalışan) veya onu uykuda geçiren bir düğüm, açılışından on dakika sonra, aynı
+kurallarla, bir sonraki pencere başlayana kadar kurar. O sırada çalışan bir düğüm, modu ya da
+penceresi o zaman başka olsa da, hiçbir şey kaçırmamıştır.
 
 **Başka düğümler.** *LAN cluster'ın başka bir düğümünün bir admini burada bir sürüm
 kurdurabilsin* (`allow_peer_install`, varsayılan kapalı) küme panelinden bir dağıtım
@@ -131,7 +135,8 @@ sunucusu, başka bir düğüm); yalnızca *Otomatik* modun onu *ne zaman* kurdu�
     bulduğu andan.
 - 24 saatten uzun süredir ses gelmeyen bir erken halka düğümü beklenmez (*ses yok* olarak
   listelenir); ancak son ses geldiğinde o sürümü kuruyorduysa ya da onu çalıştırıp kendi
-  kontrolü hâlâ sürüyorduysa sürümü bekletir. Bir haftadır ses gelmeyen düğüm unutulur
+  kontrolü hâlâ sürüyorduysa sürümü bekletir. Bir sürüm önerilirken bir hafta boyunca ses
+  gelmeyen düğüm unutulur; önerilen sürüm olmadan geçen süre sayılmaz
   (başarısız olduğu sürümler hatırlanmaya devam eder, kurarken sesi kesildiği sürüm de:
   o sürüm, o düğümün daha sonra onu tutan bir kurulumuna kadar bekletilir); bütün erken halka
   düğümleri
@@ -161,8 +166,9 @@ beklediğini ve kapısının açıldığını ya da onu beklettiğini söyler; d
 **Düğümler nereden bilir.** Her düğüm halkasını, küme panelinin zaten okuduğu yanıtında kümeye
 söyler (`/api/cluster/local`: `update-rings` yeteneği, `updates.ring` — güncellemeleri
 *Kapalı* iken de — ve `updates.failed`, kurulumu kendisinde başarısız olan sürümler). Ana
-halkadaki bir düğüm bu yanıtları yalnızca bir sürüm önerilirken ve yalnızca bağlantısı küme
-anahtarıyla imzalı düğümlerden okur; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına
+halkadaki bir düğüm bu yanıtları yalnızca bir sürüm önerilirken (*Otomatik* modda, erken
+halkayı bir sonraki sürüm gelmeden tanımak için, her zamanlanmış kontrolden sonra da bir kez)
+ve yalnızca bağlantısı küme anahtarıyla imzalı düğümlerden okur; başka hiçbir şey sorulmaz, hiçbir şey LAN'ın dışına
 çıkmaz. *Otomatik* modda en çok 15 dakikada bir sorar — halka hiçbir şeyi değiştirmezken
 (bekleme yok, bilinen erken halka düğümü yok, not edilmiş başarısızlık yok) saatte bir — ve bir
 sürümü kendiliğinden kurmadan hemen önce bir kez daha. *Bildir* ve *İndir* modlarında yalnızca
