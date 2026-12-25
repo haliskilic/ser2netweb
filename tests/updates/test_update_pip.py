@@ -8,7 +8,9 @@ leaves them, in a temporary folder.
     user's; a Python that can't say where its library is), a Python without a user site or
     without site.getsitepackages() (an embedded one: the user's own packages still do);
   * how pip is started: a session of its own (POSIX), no console and a process group of
-    its own (Windows, the service has none) - with a stand-in for subprocess;
+    its own (Windows, the service has none) - with a stand-in for subprocess; in a neutral
+    folder (no module of the current one is run), not ended by a service's SIGTERM; the
+    server's own modules loaded before it; the command to run by hand;
   * the copy of the version that runs (wheel_of_installed): refused without pip's RECORD,
     with a WHEEL that names no tag, a .dist-info folder that gives no wheel's name, a
     RECORD entry without a SHA-256, a folder or a FIFO in a file's place, a file that is
@@ -29,9 +31,12 @@ import errno
 import hashlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import types
 import zipfile
 
@@ -165,7 +170,7 @@ def test_environment():
             assert not ok and "--target" in why, why
             pipmod.site.getusersitepackages = lambda: site_dir   # (the user's own packages)
             assert inst.available() == (True, "")
-            assert inst.command("w.whl") == ["py", "-m", "pip", "install", "--upgrade",
+            assert inst.command("w.whl") == ["py", "-c", pipmod._PIP, "install", "--upgrade",
                                              "--no-input", "--disable-pip-version-check",
                                              "--user", "w.whl"]
     print("the environment: no pip (a module without a spec), a Python the system manages "
@@ -198,11 +203,138 @@ def test_how_pip_starts():
                             ("linux", {"start_new_session": True})):
         _Popen.started.clear()
         with patched((pipmod, "sys", _Sys(platform=platform)), (pipmod, "subprocess", fake)):
+            extra["cwd"] = pipmod.neutral_dir()
             assert pipmod._run(["py", "-m", "pip", "install", "x.whl"], 30.0) == (0, "done\n")
         assert _Popen.started == [(["py", "-m", "pip", "install", "x.whl"], subprocess.DEVNULL,
                                    subprocess.STDOUT, extra)], (platform, _Popen.started)
     print("pip starts with no input and its output caught: a session of its own (POSIX), no "
           "console and a process group of its own (Windows)  OK")
+
+
+@contextlib.contextmanager
+def env_vars(**values):
+    kept = {k: os.environ.get(k) for k in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for k, v in kept.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+
+def test_working_directory():
+    """Files named like modules in the folder ser2netweb was started in are not run."""
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        for name in ("pip.py", "random.py", "runpy.py", "signal.py", "importlib.py"):
+            write(os.path.join(tmp, name), b"print('PLANTED'); raise SystemExit(3)\n")
+        os.chdir(tmp)
+        try:
+            for cmd in ([sys.executable, "-c", pipmod._PIP, "--version"],
+                        [sys.executable, "-c", pipmod._PROBE],
+                        [sys.executable, "-m", "pip", "--version"]):
+                _code, said = pipmod._run(cmd, 60.0)   # (an environment may have neither)
+                assert "PLANTED" not in said, (cmd[1:], said[-300:])
+            # ... nor by the boot line alone, were the working directory that folder
+            with patched((pipmod, "neutral_dir", lambda: tmp)):
+                for code in (pipmod._PIP, pipmod._PROBE):
+                    _code, said = pipmod._run([sys.executable, "-c", code, "--version"], 60.0)
+                    assert "PLANTED" not in said, said[-300:]
+            _code, said = pipmod._run([sys.executable, "-c",
+                                       "import os; print(os.getcwd())"], 60.0)
+            assert os.path.realpath(said.strip()) != tmp, said
+        finally:
+            os.chdir(here)
+    if pipmod._has_pip():
+        code, said = pipmod._run([sys.executable, "-c", pipmod._PIP, "--version"], 60.0)
+        assert code == 0 and said.startswith("pip "), (code, said[-300:])
+    print("pip and the version check load nothing from the folder ser2netweb was started "
+          "in  OK")
+
+
+def until(cond, what, seconds=30.0):
+    end = time.monotonic() + seconds
+    while not cond():
+        assert time.monotonic() < end, what
+        time.sleep(0.02)
+
+
+def test_stop_does_not_end_pip():
+    """A service's stop sends SIGTERM to every process of the unit: pip (a stand-in) goes on
+    to its own end."""
+    if not POSIX:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        ready, go = os.path.join(tmp, "ready"), os.path.join(tmp, "go")
+        write(os.path.join(tmp, "pip", "__init__.py"), b"")
+        write(os.path.join(tmp, "pip", "__main__.py"), f"""
+import os, sys, time
+with open({ready + ".tmp"!r}, "w") as fh:
+    fh.write(str(os.getpid()))
+os.rename({ready + ".tmp"!r}, {ready!r})
+end = time.monotonic() + 30
+while not os.path.exists({go!r}) and time.monotonic() < end:
+    time.sleep(0.02)
+print("whole", sys.argv[1:], flush=True)
+raise SystemExit(7)
+""".encode())
+        got = []
+        inst = pipmod.PipInstaller(executable=sys.executable, package_dir=tmp)
+        with env_vars(PYTHONPATH=tmp):
+            t = threading.Thread(target=lambda: got.append(pipmod._run(
+                [*inst.command("x.whl")[:4], "x.whl"], 60.0)))
+            t.start()
+            until(lambda: os.path.exists(ready) or got, "pip never started")
+            assert not got, got
+            with open(ready, encoding="ascii") as fh:
+                pid = int(fh.read())
+            for sig in (signal.SIGTERM, signal.SIGHUP):
+                os.kill(pid, sig)
+            time.sleep(0.2)     # (a signal that ends it has done so by then)
+            write(go, b"")
+            t.join(60)
+        assert got == [(7, "whole ['install', 'x.whl']\n")], got
+    print("a stop's SIGTERM (and SIGHUP) does not end pip halfway  OK")
+
+
+def test_own_modules_loaded_first():
+    """The server loads its own modules before pip replaces their files."""
+    later = "ser2netweb.can.hub"
+    if later in sys.modules:
+        raise AssertionError(f"{later} is loaded already: choose another module")
+    seen = []
+
+    def run(_cmd, _timeout):
+        seen.append(later in sys.modules)
+        return 0, "9.9.9\n"
+    with tempfile.TemporaryDirectory() as tmp:
+        name, content = "ser2netweb-9.9.9-py3-none-any.whl", b"the wheel"
+        write(os.path.join(install.staged_dir(tmp, "9.9.9"), name), content)
+        request = install.new_request("9.9.9", {
+            "key": "wheel", "name": name, "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest()}, "admin", running="9.9.8")
+        inst = pipmod.PipInstaller(executable="py", run=run)
+        with patched((pipmod.PipInstaller, "available", lambda self: (True, "")),
+                     (pipmod.PipInstaller, "keep", lambda self, *_a: "kept")):
+            inst.as_owner = contextlib.nullcontext
+            inst.begin(tmp, request)
+            assert seen[0] is False, "--update ends after it: nothing to load"
+            seen.clear()
+            inst.as_owner = None
+            inst.begin(tmp, request)
+    assert seen[0] is True, f"{later} is loaded from the new release's files"
+    assert "ser2netweb.__main__" not in sys.modules
+    print("ser2netweb's own modules are loaded before pip replaces their files  OK")
+
+
+def test_command_by_hand():
+    with tempfile.TemporaryDirectory() as tmp:
+        python = os.path.join(tmp, "Jane Doe", "python")
+        said = pipmod.back_command(tmp, "9.9.8", python)
+        quoted = f'"{python}"' if os.name == "nt" else f"'{python}'"
+        assert said == f"{quoted} -m pip install ser2netweb==9.9.8", said
+    print("the command by hand: a Python's path with a space is one word  OK")
 
 
 # ---------------------------------------------------------------------------- the kept copy
@@ -424,6 +556,10 @@ def test_private_copy_unreadable():
 def main():
     test_environment()
     test_how_pip_starts()
+    test_working_directory()
+    test_stop_does_not_end_pip()
+    test_command_by_hand()
+    test_own_modules_loaded_first()
     test_copy_refused()
     test_previous_folder()
     test_private_copy_unreadable()
