@@ -84,6 +84,7 @@ from .bridge import (
     log_ignored_settings, open_tracer, retrace,
 )
 from .modbus_cache import AnswerStore
+from .modbus_stats import BusStats
 from .mqtt_pub import shown
 from .serial_link import SerialLink
 
@@ -384,6 +385,11 @@ class ModbusGatewayRunner:
         # the pause for units that don't answer (modbus_holdoff_s), and how each has answered
         # on the port that is open (its reader)
         self._holdoff = modbus_holdoff(mapping.options)
+        # what became of the requests on the line, per unit; of the one on it now: how long
+        # its reply took, and whether one came that could not be used
+        self._stats = BusStats()
+        self._took: Optional[float] = None
+        self._damaged = False
         # the last answers to reads (modbus_cache_ms), of the open port (its reader)
         cache_ms = modbus_cache_ms(mapping.options)
         self._answers = AnswerStore(cache_ms / 1000) if cache_ms else None
@@ -695,6 +701,8 @@ class ModbusGatewayRunner:
         except (ConnectionError, OSError):  # the port went away meanwhile
             return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
         self._unit_answered(unit, rpdu is not None)
+        if unit != modbus.BROADCAST:
+            self._stats.count(unit, rpdu, self._took, self._damaged)
         if self._answers is not None and rpdu is not None:
             if self._answers_of is not reader:  # (another port: maybe other units)
                 self._answers.drop(modbus.BROADCAST)
@@ -715,6 +723,10 @@ class ModbusGatewayRunner:
             self._from_memory += 1
         return known
 
+    def reset_stats(self) -> None:
+        """Count the requests of each unit afresh from now on."""
+        self._stats.reset()
+
     def _goes_first(self, pdu: bytes, master: Optional[_Master]) -> bool:
         """options.modbus_urgent: whether a request goes ahead of the others that wait."""
         return ((self._urgent in ("writes", "both") and not modbus.is_read_request(pdu))
@@ -722,9 +734,12 @@ class ModbusGatewayRunner:
                     and master is not None and master.priority))
 
     def _bus_status(self) -> dict:
-        """RunnerStatus.bus: how long requests waited for their turn, in the last minute."""
+        """RunnerStatus.bus: the line in the last minute (how busy it was, how long requests
+        waited for it), and what became of the requests of each unit since the start."""
         waits = self._bus_lock.waits()
-        return {"wait_ms": None if waits is None else round(waits[0] * 1000),
+        return {"since": int(self._stats.since), "busy_percent": self._bus_lock.busy_percent(),
+                "busy_s": round(self._bus_lock.busy_s, 3), "units": self._stats.as_list(),
+                "wait_ms": None if waits is None else round(waits[0] * 1000),
                 "wait_max_ms": None if waits is None else round(waits[1] * 1000),
                 **({"from_memory": self._from_memory} if self._answers is not None else {})}
 
@@ -825,12 +840,14 @@ class ModbusGatewayRunner:
         rtu_req = modbus.rtu_wrap(unit, pdu)
         buf = bytearray()
         again = False  # an answer to this read, sent twice, is still on its way
+        self._took, self._damaged = None, False
         try:
             sent = await self._send(writer, rtu_req, job)
             if unit == modbus.BROADCAST:
                 await self._turnaround(reader, sent)
                 return modbus.broadcast_reply(pdu)  # (a write: what each slave would answer)
             frame = await self._read_reply(reader, buf, unit, pdu, sent)
+            self._took = loop.time() - sent
             if frame is not None and not self._could_be_late(unit, frame):
                 self._slowest[unit] = max(self._slowest.get(unit, 0.0), loop.time() - sent)
             elif frame is not None and (modbus.is_read_request(pdu)
@@ -847,6 +864,7 @@ class ModbusGatewayRunner:
                 again = self._owed.pop(unit, None) is not None  # (none came meanwhile)
                 sent = await self._send(writer, rtu_req, job)
                 frame = await self._read_reply(reader, buf, unit, pdu, sent)
+                self._took = loop.time() - sent
                 again = again and frame is not None and frame != first
                 if frame is not None and frame != first:
                     self._note("doubt", unit, f"unit {unit}: a reply to FC{pdu[0]} came while "
@@ -1828,6 +1846,7 @@ class ModbusGatewayRunner:
         late = self._late_replies(got)
         if late is not None:
             unit, request = late
+            self._stats.late(unit)
             self._note("late", unit, f"unit {unit} answered FC{request[0]} after the response "
                        f"timeout ({self._resp_timeout:g} s); the late reply was dropped. Raise "
                        "the mapping's response timeout if the slave needs longer")
@@ -1916,6 +1935,9 @@ class ModbusGatewayRunner:
         elif not alike and not buf and not dropped and self._echo_known is not reader:
             self._learn_echo(reader, False)
         if buf or dropped:
+            # (the adapter's echo alone is no damaged reply)
+            rest = bytes(buf).replace(rtu_req, b"", 1)
+            self._damaged = modbus.find_reply(rest, unit, request, quiet=True).started
             self._dropped(buf, rtu_req)
             what = scan.rejected or ("a frame from it that is cut short or fails its CRC"
                                      if scan.started else "none of them answers it")

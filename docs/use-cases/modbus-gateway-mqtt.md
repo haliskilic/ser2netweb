@@ -79,6 +79,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 - A master reads through the gateway's port. A slave that doesn't answer within the
   response timeout gives exception `0x0B` (gateway timeout); while the serial port is gone,
   masters get `0x0A` at once.
+- Which slave gives trouble: the **Modbus** tab of the row's **History**
+  ([Statistics per unit](../MODBUS-MQTT.md#statistics-per-unit)).
 - On the broker: `<topic>/status` reads `online`, `<topic>/<point>` carries each value at
   every poll, `<topic>/unit<N>/status` each unit's `online` / `offline`. Sparkplug B: an
   NBIRTH, a DBIRTH per unit, then DDATA.

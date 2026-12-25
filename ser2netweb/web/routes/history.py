@@ -1258,6 +1258,7 @@ def ui_routes(ctx: Ctx) -> list[BaseRoute]:
         key = mapping_key(m.id)
         return await ctx.arender(request, "_history_panel.html", mapping_name=m.name, mid=m.id,
                                  traces=has_role(current_user(request), "operator"),
+                                 modbus=m.kind == "net" and m.network.protocol == "modbus",
                                  history=history_context(state, request, key, m.name))
 
     return [

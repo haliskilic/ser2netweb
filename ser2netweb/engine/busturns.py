@@ -1,7 +1,7 @@
 """Turns on a line that carries one request at a time (a Modbus gateway's serial bus): first
 come, first served, but urgent requests go ahead of the others that wait, at most
 URGENT_IN_A_ROW of them in a row while any other waits. How long each waited for its turn is
-kept for WAITS_KEPT_S (waits()).
+kept for WAITS_KEPT_S (waits()), and how long the line was taken (busy_s, busy_percent()).
 
 An asyncio.Lock with two queues: a waiter that is cancelled gives its place, or the turn it was
 just handed, to the next one.
@@ -26,6 +26,9 @@ class BusTurns:
         self._others: deque[asyncio.Future] = deque()
         self._in_a_row = 0      # urgent turns in a row while others waited
         self._waits: deque[tuple[float, float]] = deque(maxlen=WAITS_MAX)  # (when, seconds)
+        self._used: deque[tuple[float, float]] = deque(maxlen=WAITS_MAX)   # turns: (from, to)
+        self._began = time.monotonic()
+        self.busy_s = 0.0       # how long the line was taken, in all
 
     def locked(self) -> bool:
         return self._taken
@@ -40,7 +43,22 @@ class BusTurns:
         try:
             yield
         finally:
+            over = time.monotonic()
+            self._used.append((now, over))
+            self.busy_s += over - now
             self.release()
+
+    def busy_percent(self) -> float:
+        """The share of the last minute (since the start, if that is less) in which the line
+        was taken, by the turns that are over."""
+        now = time.monotonic()
+        since = max(self._began, now - WAITS_KEPT_S)
+        while self._used and self._used[0][1] <= since:
+            self._used.popleft()
+        if len(self._used) == WAITS_MAX:    # (so many short turns: as far back as they go)
+            since = max(since, self._used[0][0])
+        used = sum(end - max(start, since) for start, end in self._used)
+        return round(min(100.0, 100 * used / max(now - since, 0.001)), 1)
 
     def waits(self) -> Optional[tuple[float, float]]:
         """The median and the longest wait of the last minute's turns, in seconds (None: there

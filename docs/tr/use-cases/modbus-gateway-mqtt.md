@@ -82,6 +82,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 - Bir master ağ geçidinin portundan okur. Yanıt süresi içinde yanıt vermeyen slave `0x0B`
   (gateway timeout) istisnası verir; seri port yokken master'lar hemen `0x0A` alır.
+- Hangi slave sorun çıkarıyor: satırın **Geçmiş** panelindeki **Modbus** sekmesi
+  ([Unit başına istatistikler](../MODBUS-MQTT.md#unit-başına-istatistikler)).
 - Broker'da: `<topic>/status` `online` okur, `<topic>/<point>` her sorguda değeri taşır,
   `<topic>/unit<N>/status` her birimin `online` / `offline` durumunu. Sparkplug B: bir
   NBIRTH, birim başına bir DBIRTH, sonra DDATA.

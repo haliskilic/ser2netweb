@@ -129,7 +129,9 @@ Working with the web UI: adding a mapping, starting, stopping, copying and editi
   (`ser2net_modbus_unit_poll_errors_total`), and with a pause for units that don't answer
   whether each is paused (`ser2net_modbus_unit_held_off`) and the requests answered meanwhile
   (`ser2net_modbus_unit_held_requests_total`), and the reads answered from memory
-  (`ser2net_modbus_from_memory_total`); for a mapping that publishes to MQTT whether
+  (`ser2net_modbus_from_memory_total`); for every running Modbus gateway the requests per unit
+  and result, response times and the line's use
+  ([Statistics per unit](../MODBUS-MQTT.md#statistics-per-unit)); for a mapping that publishes to MQTT whether
   it is connected to its broker (`ser2net_mqtt_connected`) and the messages it could not
   hand to it (`ser2net_mqtt_messages_dropped_total`); also `ser2net_up`, the steps of the system clock seen since the start
   (`ser2net_clock_steps_total`), the number of

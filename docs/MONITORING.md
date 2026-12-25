@@ -59,7 +59,8 @@ The dashboard uses built-in Grafana panels only (no third-party plugins) and is 
    TLS certificate days remaining.
 2. **Serial Bridges & Clients** — RX/TX throughput per mapping, connected clients, no-data alarms,
    serial reconnects, device losses, open/connect failures, dropped bytes/clients, and outbound link state.
-3. **Modbus & MQTT Gateways** — polled Modbus unit reachability and error rates, MQTT broker connection
+3. **Modbus & MQTT Gateways** — polled Modbus unit reachability and error rates, requests
+   without a good reply and response times per unit, how busy the line is, MQTT broker connection
    state, and dropped MQTT messages.
 4. **CAN Buses** — RX/TX frame rates, bus load %, active sessions, error/dropped frames, adapter TEC/REC
    error counters, and degraded link states (`bus-off`, `error-passive`, `error-warning`).

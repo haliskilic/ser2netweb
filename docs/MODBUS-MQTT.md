@@ -379,6 +379,35 @@ needs. Leave it off for registers that change when they are read (counters that 
 latches): a second master would not notice, and the first would get the value twice. A write on
 a panel or by another device on the line is not seen by the gateway.
 
+### Statistics per unit
+
+Which slave, or which cable, is the bad one? The **Modbus** tab of a gateway's *History* panel
+(the row's **History** button) lists what became of the requests on the line, per unit, the
+worst first: good replies, exceptions by code, requests without a reply, damaged replies (cut
+short, a wrong CRC, or an answer to something else: often the cable, the termination, or two
+devices with one address), replies that came after the response timeout, and the response time.
+Above it: how busy the line was in the last minute, how long requests waited for it and, with
+*Answers from memory*, how many were answered so. **Start counting afresh** (operators) sets
+the table back to zero, for instance after changing a cable.
+
+The units are the ones on the line, after the unit map, polled or not. Those that have not
+answered once share the row *never answered*, so a master that scans all ids doesn't fill the
+table. Requests answered without the line, broadcasts, and a request cut off when the port went
+away are not counted.
+
+The same numbers are in `GET /api/v1/status` (`bus`) and in `/metrics`:
+
+| Metric | What |
+|---|---|
+| `ser2net_modbus_requests_total{unit,result}` | requests by result: `ok`, `exception`, `no-reply`, `damaged` |
+| `ser2net_modbus_exceptions_total{unit,code}` | exception replies by code |
+| `ser2net_modbus_late_replies_total{unit}` | replies after the response timeout |
+| `ser2net_modbus_response_seconds{unit}` | a histogram of the response times, 10 ms to 5 s |
+| `ser2net_modbus_bus_busy_seconds_total` | how long the line was in use |
+
+Limits: the times are as seen here, from the end of the request to the end of the reply; a USB
+adapter adds up to 16 ms. The numbers are kept in memory: they start again with the mapping.
+
 ## A Modbus gateway over the REST API
 
 ```bash

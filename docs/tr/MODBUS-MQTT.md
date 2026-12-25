@@ -378,6 +378,35 @@ gerektirdiğinden kısasını seç. Okununca değişen register'lar (okununca s�
 mandalları) varsa kapalı bırak: ikinci master değişikliği fark etmez, ilki de değeri iki kez alır.
 Bir panelden ya da hattaki başka bir cihazdan yapılan yazmayı ağ geçidi göremez.
 
+### Unit başına istatistikler
+
+Sorun hangi slave'de ya da hangi kabloda? Bir ağ geçidinin *Geçmiş* panelindeki (satırın
+**Geçmiş** düğmesi) **Modbus** sekmesi, hatta giden isteklerin sonucunu unit başına, en kötüsü
+başta olacak şekilde listeler: iyi yanıtlar, koduna göre exception'lar, yanıtsız kalan istekler,
+bozuk yanıtlar (yarım kalmış, CRC'si yanlış ya da başka bir şeyin yanıtı: çoğu zaman kablo,
+sonlandırma direnci ya da aynı adresli iki cihaz), yanıt süresi dolduktan sonra gelenler ve yanıt
+zamanı. Üstünde hattın son bir dakikadaki doluluğu, isteklerin hattı ne kadar beklediği ve
+*Bellekten verilen yanıtlar* açıksa kaç isteğin böyle yanıtlandığı yazar. **Saymaya baştan
+başla** (operatörler) tabloyu sıfırlar; örneğin bir kabloyu değiştirdikten sonra kullan.
+
+Unit'ler, unit map uygulandıktan sonra hatta kullanılanlardır; poll edilmeleri gerekmez. Bir kez
+bile yanıt vermeyenler *hiç yanıt vermedi* satırında toplanır; böylece bütün adresleri tarayan
+bir master tabloyu doldurmaz. Hat kullanılmadan yanıtlanan istekler, broadcast'ler ve port
+gidince yarıda kalan bir istek sayılmaz.
+
+Aynı sayılar `GET /api/v1/status` içinde (`bus`) ve `/metrics`'te bulunur:
+
+| Metrik | Ne |
+|---|---|
+| `ser2net_modbus_requests_total{unit,result}` | sonucuna göre istekler: `ok`, `exception`, `no-reply`, `damaged` |
+| `ser2net_modbus_exceptions_total{unit,code}` | koduna göre exception yanıtları |
+| `ser2net_modbus_late_replies_total{unit}` | yanıt süresi dolduktan sonra gelen yanıtlar |
+| `ser2net_modbus_response_seconds{unit}` | yanıt zamanlarının histogramı, 10 ms ile 5 sn arası |
+| `ser2net_modbus_bus_busy_seconds_total` | hattın kullanıldığı süre |
+
+Sınırlar: süreler buradan görüldüğü gibidir, isteğin sonundan yanıtın sonuna kadar; bir USB
+adaptör 16 ms'ye kadar ekler. Sayılar bellekte tutulur: eşlemeyle birlikte yeniden başlar.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash

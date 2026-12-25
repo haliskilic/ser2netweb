@@ -1408,7 +1408,12 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                 "were), and the units that only masters ask and that have answered once, with "
                 "polled false and the state online or held-off.")},
             "bus": {"type": "object", "additionalProperties": True, "description": (
-                "A Modbus gateway's line while it runs ({}: another mapping): wait_ms and "
+                "A Modbus gateway's line while it runs ({}: another mapping): since (Unix "
+                "time of the first count), busy_percent (of the last minute), busy_s (in "
+                "all), units: per unit on the line that has answered (unit null: the others "
+                "together) requests, ok, exceptions (code -> how many), no_reply, damaged, "
+                "late, last_ms, mean_ms and times (count, sum_s and buckets: how many took at "
+                "most 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1 and 5 s); wait_ms and "
                 "wait_max_ms, how long requests waited for their turn in the last minute "
                 "(the median and the longest; null: there were none); with "
                 "modbus_cache_ms also from_memory, how many reads were answered from "
