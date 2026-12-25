@@ -316,7 +316,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   where, what went to the device and came back, and what happened on the line, in a
   circular store of a size per line with a hash chain; a History tab with filters, follow
   mode and Modbus decoding, downloads as text, CSV, JSON Lines, pcapng, CAN log formats or
-  a raw archive ([Traffic history](traffic-history.md)); the history sent to a folder, SFTP,
+  a raw archive ([Traffic history](traffic-history.md)); [marks](traffic-history.md#marks)
+  (3.13.0) that name a moment, and downloads between two of them; the history sent to a folder, SFTP,
   FTPS, SMB, WebDAV or S3-compatible storage file after file, and encrypted configuration
   backups ([Archive destinations](archives.md)).
 - **Console commands and sequences** (3.6.0): saved commands (shared, per mapping, per

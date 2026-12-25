@@ -264,6 +264,8 @@ ROUTES = {
     ("GET", "/api/v1/history/{key}/events"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/marks"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/history/{key}/marks"): (TOKEN_WRITE, NONE),
     ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
     # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
     #      admin token; changing, testing or running one an admin's web session only (no
@@ -690,6 +692,8 @@ ROUTES = {
     ("GET", "/api/history/{key}/events"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/marks"): (VIEWER, NONE),
+    ("POST", "/api/history/{key}/marks"): (OPERATOR, HEADER),
     ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
     # ---- routes/archive.py: the archive destinations page's calls (admins)
     ("GET", "/api/history/archive"): (ADMIN, NONE),

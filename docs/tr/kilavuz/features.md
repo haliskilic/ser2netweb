@@ -326,7 +326,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   cihaza neyin gidip geri geldiğini ve hatta ne olduğunu, hat başına bir boyuta kadar,
   özet zinciriyle döngüsel bir depoda tutar; süzgeçli, canlı izlemeli ve Modbus çözen bir
   Geçmiş sekmesi; metin, CSV, JSON Lines, pcapng, CAN kayıt biçimleri ya da ham arşiv olarak
-  indirme ([Trafik geçmişi](traffic-history.md)); geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
+  indirme ([Trafik geçmişi](traffic-history.md)); bir âna ad veren
+  [işaretler](traffic-history.md#işaretler) (3.13.0) ve ikisinin arasını indirme; geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
   da S3 uyumlu depolamaya dosya dosya gönderilmesi ve şifrelenmiş yapılandırma yedekleri
   ([Arşiv hedefleri](archives.md)).
 - **Konsol komutları ve diziler** (3.6.0): kayıtlı komutlar (ortak, eşlemeye özel, hesaba

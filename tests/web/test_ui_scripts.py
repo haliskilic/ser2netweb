@@ -388,12 +388,7 @@ async def console_lines(w):
     await page.click("#console-line-dtr")
     assert await w.wait(lambda: posted == ["dtr=off"]), posted
     assert await w.until("() => document.getElementById('console-lines-menu').hidden")
-    asked = []
-
-    async def dialog(d):
-        asked.append(d.message)
-        await d.accept()
-    page.once("dialog", dialog)
+    asked = w.dialogs
     await page.click("#console-lines")
     await page.click("#console-line-action-0")
     assert await w.wait(lambda: posted[1:] == ["action=Reset"]) and asked == ["Play?"], (posted, asked)
@@ -404,7 +399,6 @@ async def console_lines(w):
         breaks.append(req.post_data)
         return 204, ""
     w.on("POST", r"/api/mappings/board1/break$", brk)
-    page.once("dialog", dialog)
     await page.click("#console-break-more")
     await page.click("#console-break-sysrq-b")
     assert await w.wait(lambda: breaks == ["how=sysrq&key=b"]) and "SysRq" in asked[1], (breaks, asked)
@@ -455,6 +449,40 @@ async def console_lines(w):
     _st, html = await w.call("GET", "/api/mappings/board1/form")
     assert re.findall(r'name="opt_la\d_(?:name|steps)" value="([^"]*)"', html) == [
         "ESP32 reset", "dtr off, rts on, 100 ms, rts off", "Mine", "dtr on"], html[:300]
+
+
+async def history_marks(w):
+    """(3.13.0) A mark set from the console and the History tab, shown among the events, and
+    its time put into the filters."""
+    page = w.page
+    await w.app.state.history.start()
+    try:
+        await console(w)
+
+        w.reply = "test 12 <b>"
+        await page.click("#console-mark")
+        assert await w.until("() => /The mark “test 12 <b>” was set/.test(document.body.textContent)", ms=5000), \
+            await page.evaluate("() => [...document.querySelectorAll('[role=alert], [role=status], [aria-live]')].map(e => e.textContent).join(' / ')")
+        await page.goto(BASE + "/history/m-board1")
+        await page.click("[data-h-tab=events]")
+        row = page.locator("tr.h-marked")
+        await row.first.wait_for()
+        assert "mark: test 12 <b>" in await row.first.text_content(), await row.first.text_content()
+        w.reply = "second"
+        await page.click("[data-history-mark]")
+        assert await w.until("() => document.querySelectorAll('tr.h-marked').length === 2"), "not shown at once"
+        texts = [t for t in await row.all_text_contents()]
+        second = next(i for i, t in enumerate(texts) if "second" in t)
+        await row.nth(second).locator(".h-mark-from").click()
+        assert await w.until("() => document.querySelectorAll('tr.h-marked').length === 1"), "from here"
+        assert "second" in await row.first.text_content()
+        # a "to" is the moment of the mark too (rounded up: the mark itself is in it)
+        await row.first.locator(".h-mark-to").click()
+        assert await w.until("() => document.querySelectorAll('tr.h-marked').length === 1")
+        got = await page.evaluate("() => { const f = document.querySelector('[data-h-filters]').elements; return [f.from.value, f.to.value]; }")
+        assert got[0] and got[1] and got[0] <= got[1], got
+    finally:
+        await w.app.state.history.close()
 
 
 async def console_late_library(w):
@@ -1091,6 +1119,7 @@ async def can_trace(w):
 CHECKS = [
     (console_editor, BOARDS, {}), (console_bulk, BOARDS, {}), (console_jobs, BOARDS, {}),
     (console_replay, BOARDS, {}), (console_lines, BOARDS, {}),
+    (history_marks, BOARDS, {}),
     (console_late_library, BOARDS, {}), (boot_polls, BOARDS, {}), (boot_jobs_list, BOARDS, {}),
     (boot_refusals, BOARDS, {}), (boot_late_default, BOARDS, {}), (turkish_words, BOARDS, {"lang": "tr"}),
     (can_timeline, buses("uis1"), {"can": True}), (can_recording, buses("uis2"), {"can": True}),

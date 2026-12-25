@@ -17,6 +17,7 @@
       <div class="menu-list" id="console-lines-menu" role="menu" aria-labelledby="console-lines" hidden>{% include "_console_lines.html" %}</div>
     </div>
     {% else %}<span class="muted">{{ _("read-only") }}</span>{% endif %}
+    {% if may_mark|default(false) %}<button type="button" class="btn sm" id="console-mark" data-history-mark="m-{{ mid }}" title="{{ _('Set a mark with a text in the traffic history at this moment') }}">{{ _("Mark…") }}</button>{% endif %}
     {#- the board's bootloader environment (static/bootenv.js: #bootenv-pane below): 3.8.0,
         a mapping with a bootloader (not type none), operators and admins; on a console
         that can't type (read-only, a Modbus gateway, a serial↔serial bridge) only what is

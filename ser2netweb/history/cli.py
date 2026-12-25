@@ -33,7 +33,7 @@ import sys
 import zipfile
 from typing import Any, Iterable, Optional
 
-from . import export
+from . import export, marks
 from .export import line_kind
 from .reader import (HistoryReader, anchors_log, parse_anchor, parse_anchors_digest,
                      verify_path)
@@ -182,8 +182,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     e.add_argument("--format", "-f", required=True, choices=list(export.FORMATS))
     e.add_argument("--output", "-o", metavar="FILE", help="the file (default: the standard "
                                                           "output)")
-    e.add_argument("--from", dest="start", metavar="TIME", help="records from this time")
-    e.add_argument("--to", dest="end", metavar="TIME", help="records up to this time")
+    e.add_argument("--from", dest="start", metavar="TIME", help="records from this time, or from "
+                                                             "mark:<id> / no:<record number>")
+    e.add_argument("--to", dest="end", metavar="TIME", help="records up to this time (or as "
+                                                         "--from)")
     e.add_argument("--session", type=int, help="one session's records (and the device's of "
                                                "its time)")
     e.add_argument("--dir", choices=["to", "from", "A>B", "B>A"],
@@ -325,7 +327,9 @@ def _export(args: argparse.Namespace) -> int:
         print(f"ser2netweb history: {path}: no such file or folder", file=sys.stderr)
         return 2
     try:
-        start, end = export.parse_time(args.start), export.parse_time(args.end)
+        refs = [marks.is_reference(t) for t in (args.start, args.end)]
+        start, end = (None if ref else export.parse_time(t)
+                      for ref, t in zip(refs, (args.start, args.end), strict=True))
         can_id = can_mask = None
         if args.can_id:
             from ..can.frame import parse_id
@@ -344,6 +348,10 @@ def _export(args: argparse.Namespace) -> int:
         if args.output:
             _check_output(path, args.output)
         with HistoryReader(path) as reader:
+            if refs[0]:   # (mark:<id>, no:<record>)
+                start = marks.time_of(reader, args.start, None)
+            if refs[1]:
+                end = marks.time_of(reader, args.end, None)
             pieces = export.iter_export(reader, args.format, start, end, filters, args.gzip,
                                         modbus=args.modbus, content=args.content,
                                         encoding=args.encoding, utc=args.utc)
@@ -355,7 +363,7 @@ def _export(args: argparse.Namespace) -> int:
                     out.write(piece)
                 out.flush()
     except (OSError, EOFError, zipfile.BadZipFile, ValueError, export.FormatUnavailable,
-            export.ExportError) as e:
+            export.ExportError, marks.NoMark) as e:
         print(f"ser2netweb history: {path}: {e}", file=sys.stderr)
         return 2
     return 0

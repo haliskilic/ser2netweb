@@ -1332,6 +1332,24 @@ document.addEventListener("htmx:configRequest", function (e) {
   feedback.stale = setStale;
 })();
 
+// 7a) (3.13.0) [data-history-mark="<line>"], over a console and in the History tab: asks for a
+//     text and sets a mark in the line's traffic history at this moment; the tab, when it is
+//     open, shows the newest events then ("historyMarked", history.js).
+document.addEventListener("click", function (e) {
+  var b = e.target.closest ? e.target.closest("[data-history-mark]") : null;
+  if (!b) return;
+  var key = b.getAttribute("data-history-mark");
+  var text = window.prompt(tr("mark_ask", "The mark’s text (such as “test 12 begins”). It stays in the history for good:"), "");
+  if (text === null || !text.trim()) return;
+  b.disabled = true;
+  feedback.call("POST", basePath() + "/api/history/" + encodeURIComponent(key) + "/marks", {text: text.trim()}).then(function (r) {
+    b.disabled = false;
+    if (!r.ok) { var why = feedback.why(r); if (why) feedback.show(null, "error", why); return; }
+    feedback.show(null, "ok", tr("mark_set", "The mark “{0}” was set in the history.", r.data.text));
+    document.dispatchEvent(new CustomEvent("historyMarked", {detail: {key: key}}));
+  });
+});
+
 // 7b) Copy a one-time token or key: a [data-copy] button copies the .token-box next to
 //     it. The clipboard API works only on a secure page (https, localhost): on plain
 //     http the text is selected for Ctrl+C.

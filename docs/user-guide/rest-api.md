@@ -389,7 +389,13 @@ session list: `from`, `to` and `session`; the others are ignored),
 `gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
 as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
 of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).
-`from` and `to` are times of the years 1 to 9999 (else `400`). Every reading call answers
+`from` and `to` are times of the years 1 to 9999 (else `400`), or (3.13.0, feature
+`history-marks`) `mark:<id>`, the newest mark with that id, or `no:<record number>`; `404`
+`no_mark` when there is none. `POST /history/{key}/marks` `{"text": "run 812 begins", "id":
+"run-812-start"}` (`id` may be left out; an operator or admin token) sets a [mark](traffic-history.md#marks)
+now and answers `201` with its `no`, `time` (ns), `text`, `id` and `user` once it is written; `409` `off`
+when the line's history doesn't record, `429` past 60 a minute on the line, `503` when it could not be
+written. `GET /history/{key}/marks?from&to&cursor&limit` lists them, newest first. Every reading call answers
 `429` while the token runs 2 of them (2 downloads) or everybody 8 (4, one of them kept for
 operator and admin tokens; a viewer token's session lists: 1, and 2 for all viewers): try
 again after `Retry-After`. A download whose client takes less than 1 KB/s for a minute is

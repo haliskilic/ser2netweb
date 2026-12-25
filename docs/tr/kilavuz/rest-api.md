@@ -417,7 +417,14 @@ listesinde `from`, `to` ve `session`; diğerleri dikkate alınmaz), `gzip=1`, `u
 `content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
 olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
 500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
-`507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`). Okuyan her çağrı,
+`507`). `from` ve `to` 1 ile 9999 yılları arasında bir zamandır (yoksa `400`) ya da
+(3.13.0, özellik `history-marks`) `mark:<id>`, o id'li en yeni işaret, ya da `no:<kayıt numarası>`; böyle
+bir şey yoksa `404` `no_mark`. `POST /history/{key}/marks` `{"text": "812 başlıyor", "id":
+"run-812-start"}` (`id` verilmeyebilir; operatör ya da admin token'ı) o âna bir
+[işaret](traffic-history.md#işaretler) koyar ve yazılınca `201` ile `no`, `time` (ns), `text`, `id` ve `user`
+alanlarını verir; hattın geçmişi kayıt yapmıyorsa `409` `off`, hatta dakikada 60'ı geçince `429`,
+yazılamadıysa `503`. `GET /history/{key}/marks?from&to&cursor&limit` onları en yeniden başlayarak
+listeler. Okuyan her çağrı,
 token aynı anda 2'sini (2 indirme) ya da herkes 8'ini (4; biri operatör ve admin token'larına
 ayrılmış; bir viewer token'ın oturum listeleri: 1, tüm izleyiciler için 2) çalıştırırken `429`
 verir: `Retry-After` sonra yeniden deneyin. İstemcisi bir dakika boyunca 1 KB/sn'den azını

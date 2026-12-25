@@ -16,7 +16,7 @@ For the web UI, a self-contained piece the History tab includes (hx-get, hx-trig
 from __future__ import annotations
 
 import time
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute
@@ -24,6 +24,7 @@ from starlette.routing import BaseRoute
 from ...engine.replay import (IDLE_DEFAULT_S, MODES, REPLAY_DEFAULT_S, REPLAY_MAX_S,
                               REPLAYS_MAX, ReplayRefused, ReplaySpec, parse_time)
 from ...config import ROLE_RANK
+from ...history import marks
 from ...i18n import _
 from .. import proxy
 from ..starlette_compat import Route
@@ -71,6 +72,30 @@ def _form_spec(key: str, form: Any) -> ReplaySpec:
                 raise ReplayRefused("invalid", _("{0} is not a number.").format(name)) \
                     from None
     return ReplaySpec.of(key, given)
+
+
+async def _marks_to_times(request: Request, state: AppState, key: str,
+                          body: dict[str, Any]) -> Optional[JSONResponse]:
+    """from / to of a replay's body that name a mark or a record (history/marks.py) replaced
+    by its time; the refusal when one can't be."""
+    from . import history as hr
+    if not _operator(request, state) or await hr.quick_line(state, key) is None:
+        return None   # (ReplaySpec / the start refuses it)
+    calls, who = hr.calls_of(state), hr.who_of_token(request)
+    try:
+        for k in ("from", "to"):
+            if marks.is_reference(body.get(k)):
+                body[k] = await calls.time_of(key, body[k], hr.acting(request, who))
+    except hr.Busy:
+        return JSONResponse(hr.busy_body(), status_code=429)
+    except marks.NoMark as e:
+        return JSONResponse({"error": "no_mark", "detail": str(e)}, status_code=404)
+    except ValueError as e:
+        return JSONResponse({"error": "invalid", "detail": str(e)}, status_code=400)
+    except OSError as e:
+        return JSONResponse({"error": "unavailable", "detail": type(e).__name__},
+                            status_code=503)
+    return None
 
 
 def _token_role(request: Request, state: AppState) -> str:
@@ -161,6 +186,9 @@ def api_routes(state: AppState) -> list[Route]:
         if not isinstance(body, dict):
             return JSONResponse({"error": "invalid_json", "detail": "object expected"},
                                 status_code=400)
+        if any(marks.is_reference(body.get(k)) for k in ("from", "to")):
+            if (bad := await _marks_to_times(request, state, key, body)) is not None:
+                return bad
         try:
             job = await state.replays.start(ReplaySpec.of(key, body), user=acting_user(request),
                                             ip=client_ip(request),
@@ -250,7 +278,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
     jid = {"name": "jid", "in": "path", "required": True, "schema": {"type": "string"}}
     body = {"required": True, "content": {"application/json": {"schema": {
         "type": "object", "properties": {
-            "from": {"description": "RFC 3339 or epoch ns"},
+            "from": {"description": "RFC 3339, epoch ns, mark:<id> or no:<record number>"},
             "to": {"description": "RFC 3339 or epoch ns"},
             "session": {"type": "integer"},
             "mode": {"type": "string", "enum": list(MODES)},

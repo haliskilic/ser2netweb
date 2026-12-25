@@ -576,6 +576,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return render(request, "_console.html", mid=mid, mapping_name=m.name,
                       lines=lines_now(state.supervisor.get_runner(mid)),
                       actions=m.options.line_actions,
+                      may_mark=(has_role(me, "operator")
+                                and state.history.limit(f"m-{mid}") is not None),
                       interactive=interactive, to_device=sees_to_device(me, m),
                       # the commands panel (routes/console_seq.py): whoever types here
                       commands=interactive, cmd_admin=has_role(me, "admin"),

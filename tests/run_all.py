@@ -487,6 +487,7 @@ PORTABLE = [
     "history/test_history_capture.py",  # what serial/network lines record: sessions, data, events
     "history/test_history_capture_edges.py",  # ... capture points and Modbus decoding at their edges
     "history/test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
+    "history/test_history_marks.py",    # marks: set, listed, as from= / to= (REST, replay, command line)
     "history/test_history_events.py",   # line events with the acting user, the lines' wiring
     "history/test_history_replay.py",   # a line's history replayed as a virtual device (#205)
     "history/test_history_replay_edges.py",   # ... a replay's refusals, ports, timing, stops
