@@ -55,10 +55,11 @@ from .config import load_settings
 from .errors import CanClientError, RequestRefused
 from .frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT,
                      Frame, Outgoing, TxResult, fd_length, matches)
-from .rest import RestClient, bus_status
+from .pacing import Pacer
+from .rest import RestClient
 
 log = logging.getLogger("ser2netweb_can")
-MAX_GAP_US = 100_000
+FILTERS_MAX = 64          # (id, mask) pairs the server takes for one client
 _TRUE = ("1", "true", "yes", "on")
 
 
@@ -82,6 +83,19 @@ def _server_filters(filters: Optional[Sequence[Dict[str, Any]]]) -> List[tuple]:
                 can_id |= CAN_EFF_FLAG
         out.append((can_id, mask))
     return out
+
+
+def _other(key: str, got: Any, wanted: Any) -> bool:
+    if key.endswith("sample_point"):
+        return bool(got and wanted) and abs(float(got) - float(wanted)) > 0.006
+    if key.endswith("sjw") and not (got and wanted):     # (0: the adapter's choice)
+        return False
+    return bool(got != wanted)
+
+
+def _for_server(filters: List[tuple]) -> List[tuple]:
+    """More filters than the server takes: none there, the bus object picks the frames."""
+    return filters if len(filters) <= FILTERS_MAX else []
 
 
 class Ser2netwebBus(BusABC):
@@ -112,15 +126,17 @@ class Ser2netwebBus(BusABC):
         self.preserve_gaps = bool(_flag(preserve_gaps))
         self.lost = 0                       # frames lost on the way (server or client)
         self._tx_error: Optional[CanOperationError] = None
-        self._prev_send: Optional[int] = None
         self._sw_filters: List[tuple] = _server_filters(can_filters)
         try:
             self._client = SyncCanClient(
                 settings.url, bus_name, settings.token, tls=settings.tls(),
-                filters=self._sw_filters, errors=self.receive_error_frames,
+                filters=_for_server(self._sw_filters), errors=self.receive_error_frames,
                 own=self.receive_own_messages, open_timeout=float(open_timeout))
         except (CanClientError, ValueError, OSError) as e:
             raise CanInitializationError(f"ser2netweb: {e}") from None
+        inner = self._client.client
+        self._pacer = Pacer(max_age_ms=inner.tx_option("max_age_ms", 0),
+                            round_trip=lambda: inner.clock.rtt_ns / 1e9 if inner.clock else 0.0)
         try:
             self._apply_settings(bitrate, _flag(fd), data_bitrate, timing, _flag(listen_only),
                                  state, bool(_flag(apply_settings)))
@@ -155,7 +171,12 @@ class Ser2netwebBus(BusABC):
         if data_bitrate is not None:
             want["data_bitrate"] = int(data_bitrate)
         if isinstance(state, str):
-            state = BusState[state.upper()]
+            try:
+                state = BusState[state.strip().upper()]
+            except KeyError:
+                raise CanInitializationError(
+                    f"ser2netweb: state is {', '.join(s.name for s in BusState)}, not "
+                    f"{state!r}") from None
         if state is BusState.PASSIVE:
             want["listen_only"] = True
         elif state is BusState.ACTIVE:
@@ -180,7 +201,7 @@ class Ser2netwebBus(BusABC):
                         "apply_settings=False leaves them", self.channel, text)
             return
         try:
-            self._client.settings(**changes)
+            reply = self._client.settings(**changes)
         except RequestRefused as e:
             raise CanInitializationError(
                 f"ser2netweb bus {self.channel}: it runs other settings than asked ({text}) and "
@@ -189,6 +210,14 @@ class Ser2netwebBus(BusABC):
             ) from None
         except CanClientError as e:
             raise CanInitializationError(f"ser2netweb bus {self.channel}: {e}") from None
+        got = _settings_of(reply)
+        part = reply.get("settings")
+        if isinstance(part, dict) and part.get("differs"):
+            wrong = ", ".join(f"{k} {got.get(k)!r} instead of {changes[k]!r}" for k in changes
+                              if k in got and _other(k, got[k], changes[k]))
+            if wrong:
+                raise CanInitializationError(f"ser2netweb bus {self.channel}: the adapter does "
+                                             f"not run what was asked: {wrong}")
         log.info("ser2netweb bus %s: settings changed (%s)", self.channel, text)
 
     # ------------------------------------------------------------------ state
@@ -233,6 +262,11 @@ class Ser2netwebBus(BusABC):
             if isinstance(item, Frame):
                 if item.error or matches(self._sw_filters, item.can_id):
                     return self._message(item), True
+            elif item.kind == "gap" and item.data.get("filtered"):
+                # (frames the filter would have left out are among them: not "lost")
+                log.warning("ser2netweb bus %s: the server no longer had some frames of the "
+                            "bus, up to %s that the filters let through", self.channel,
+                            item.data.get("missed") or 0)
             elif item.kind in ("lost", "gap"):
                 n = int(item.data.get("count") or item.data.get("missed") or 0)
                 self.lost += n
@@ -263,26 +297,26 @@ class Ser2netwebBus(BusABC):
 
     def _apply_filters(self, filters: Optional[Sequence[Any]]) -> None:
         wanted = _server_filters(filters)
-        self._sw_filters = wanted
         client = getattr(self, "_client", None)
-        if client is None or tuple(wanted) == client.client.filters:
+        there = _for_server(wanted)
+        if client is None or tuple(there) == client.client.filters:
+            self._sw_filters = wanted
             return
+        # (until the server has them: what either lets through, for a recv() meanwhile)
+        before = self._sw_filters
+        self._sw_filters = before + wanted if before and wanted else []
         try:
-            client.subscribe(filters=wanted)
+            client.subscribe(filters=there)
+            self._sw_filters = wanted
         except CanClientError as e:
+            self._sw_filters = before
             raise CanOperationError(f"ser2netweb: the filters were not taken: {e}") from None
 
     # ------------------------------------------------------------------ sending
-    def _outgoing(self, msg: Message) -> Outgoing:
+    def _outgoing(self, msg: Message, gap: int = 0) -> Outgoing:
         if msg.is_error_frame:
             raise CanOperationError("ser2netweb: error frames cannot be sent")
         can_id = int(msg.arbitration_id) | (CAN_EFF_FLAG if msg.is_extended_id else 0)
-        gap = 0
-        now = time.perf_counter_ns()
-        if self.preserve_gaps and self._prev_send is not None:
-            delta = (now - self._prev_send) // 1000
-            gap = delta if 0 < delta < MAX_GAP_US else 0
-        self._prev_send = now
         if msg.is_remote_frame:
             return Outgoing(can_id | CAN_RTR_FLAG, b"", 0, int(msg.dlc), gap_us=gap)
         data = bytes(msg.data)
@@ -298,19 +332,35 @@ class Ser2netwebBus(BusABC):
         if self._tx_error is not None:
             error, self._tx_error = self._tx_error, None
             raise error
+        if not self._sending_off():
+            return
+        # (no event tells when an admin switches transmission on: the server is asked)
+        try:
+            self._client.status()
+        except CanClientError as e:
+            log.debug("ser2netweb bus %s: status: %s", self.channel, e)
+            return
+        self._sending_off(refuse=True)
+
+    def _sending_off(self, refuse: bool = False) -> bool:
+        """Whether nothing can be sent on the bus as its status was last told."""
         snap = self._client.snapshot
         tx = snap.get("tx")
-        if isinstance(tx, dict) and tx.get("enabled") is False:
+        off = isinstance(tx, dict) and tx.get("enabled") is False
+        listens = bool(_settings_of(snap).get("listen_only"))
+        if refuse and off:
             raise CanOperationError(f"ser2netweb bus {self.channel}: transmission is off on "
                                     "this bus (an admin switches it on)")
-        if _settings_of(snap).get("listen_only"):
+        if refuse and listens:
             raise CanOperationError(f"ser2netweb bus {self.channel}: the adapter only listens; "
                                     "nothing can be sent until it takes part in the bus")
+        return off or listens
 
     def send(self, msg: Message, timeout: Optional[float] = None) -> None:
         self._check_sendable()
+        gap = self._pacer.gap_us(time.perf_counter_ns()) if self.preserve_gaps else 0
         try:
-            out = self._outgoing(msg).checked()
+            out = self._outgoing(msg, gap).checked()
         except ValueError as e:
             raise CanOperationError(f"ser2netweb: {e}") from None
         if self.tx_confirm or (timeout is not None and timeout > 0):
@@ -321,6 +371,7 @@ class Ser2netwebBus(BusABC):
             if not result.ok:
                 raise CanOperationError(self._failure(out, result))
             return
+        self._pacer.handed()
         self._client.submit([out], self._on_result)
 
     def _failure(self, out: Outgoing, r: TxResult) -> str:
@@ -328,6 +379,7 @@ class Ser2netwebBus(BusABC):
                 f"sent: {r.result}{' (' + r.detail + ')' if r.detail else ''}")
 
     def _on_result(self, r: TxResult) -> None:
+        self._pacer.result(r)
         if not r.ok:
             text = (f"ser2netweb bus {self.channel}: a frame was not sent: {r.result}"
                     f"{' (' + r.detail + ')' if r.detail else ''}")
@@ -342,12 +394,16 @@ class Ser2netwebBus(BusABC):
 
     # ------------------------------------------------------------------ periodic
     def _send_periodic_internal(self, msgs: Union[Sequence[Message], Message], period: float,
-                                duration: Optional[float] = None, autostart: bool = True,
+                                duration: Optional[float] = None, autostart: Any = True,
                                 modifier_callback: Any = None) -> Any:
         messages = [msgs] if isinstance(msgs, Message) else list(msgs)
+        # python-can before `autostart` gives the modifier_callback in its place
+        older = autostart is None or callable(autostart)
+        if older:
+            modifier_callback, autostart = autostart, True
         if modifier_callback is not None or len(messages) != 1:
-            return super()._send_periodic_internal(msgs, period, duration, autostart,
-                                                   modifier_callback)
+            rest = (modifier_callback,) if older else (autostart, modifier_callback)
+            return super()._send_periodic_internal(msgs, period, duration, *rest)
         return ServerPeriodicTask(self, messages[0], period, duration, autostart)
 
     # ------------------------------------------------------------------ the end
@@ -367,7 +423,7 @@ class Ser2netwebBus(BusABC):
                 return []
             rest = RestClient(s.url, s.token, s.tls(), timeout=3.0)
             return [{"interface": "ser2netweb", "channel": str(b.get("name") or b.get("id")),
-                     "url": s.url, "state": str(bus_status(b).get("state", ""))}
+                     "url": s.url}      # (all of it goes to can.Bus: arguments only)
                     for b in rest.buses()]
         except Exception:
             return []
@@ -392,7 +448,7 @@ class ServerPeriodicTask(LimitedDurationCyclicSendTaskABC, RestartableCyclicTask
         return max(1, round(self.duration / self.period))
 
     def _frame(self) -> Outgoing:
-        return self.bus._outgoing(self.messages[0])._replace(gap_us=0).checked()
+        return self.bus._outgoing(self.messages[0]).checked()
 
     def start(self) -> None:
         if self._job is not None:
@@ -410,7 +466,9 @@ class ServerPeriodicTask(LimitedDurationCyclicSendTaskABC, RestartableCyclicTask
             try:
                 self.bus._client.periodic_remove(job)
             except CanClientError as e:
-                log.debug("ser2netweb: removing a periodic job: %s", e)
+                log.warning("ser2netweb bus %s: a periodic frame was not removed, the server "
+                            "may go on sending it until this bus is shut down: %s",
+                            self.bus.channel, e)
 
     def modify_data(self, messages: Union[Sequence[Message], Message]) -> None:
         """The new data from the job's next beat on: the server keeps its timing and its
