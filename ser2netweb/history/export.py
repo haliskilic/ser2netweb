@@ -21,8 +21,9 @@ The formats:
     csv            one row per event: UTC time, epoch ns, record no, type, session, its kind,
                    user and address, direction, length, CAN id (as candump writes it) and
                    flags, hex, text, info. UTF-8 with a BOM (a spreadsheet then reads it as
-                   UTF-8); a text cell that begins with = + - @ TAB or CR gets a ' in front
-                   (no spreadsheet runs it as a formula: the hex column has the bytes)
+                   UTF-8); a text cell that begins with = + - @ TAB or CR gets a ' in front, also
+                   after a ";" in it, where some spreadsheets split the line (none runs it
+                   as a formula: the hex column has the bytes)
     jsonl          one JSON object per event, every field (scripts, SIEM)
     pcapng         Wireshark: one interface for the line, a packet per data record with its
                    direction (EPB flags) and ns time stamp; the session, its address and
@@ -216,13 +217,21 @@ _FORMULA_START = ("=", "+", "-", "@", "\t", "\r", "\uff1d", "\uff0b", "\uff0d", 
 _ZERO_WIDTH = "\u200b\u200c\u200d\u2060\ufeff\u180e"
 
 
+# ... and where a spreadsheet splits the line at ";" (the list separator of Turkish or
+# German regional settings), also within a cell: then a cell begins after each one (a
+# quotation mark there would only begin a quoted cell)
+_FORMULA_INNER = re.compile("(;)(?=[\\s\"" + _ZERO_WIDTH + "]*["
+                            + re.escape("".join(_FORMULA_START)) + "])")
+
+
 def csv_cell(value: Any) -> Any:
     """A CSV cell that no spreadsheet runs as a formula: text that begins with = + - @,
-    TAB or CR, also after blanks or zero-width characters, gets a ' in front (the hex
-    column keeps the bytes exactly); controls and line separators as in safe_line."""
+    TAB or CR, also after blanks or zero-width characters, gets a ' in front, also after a
+    ";" in it (the hex column keeps the bytes exactly); controls and line separators as in
+    safe_line."""
     if not isinstance(value, str):
         return value
-    value = safe_line(value)
+    value = _FORMULA_INNER.sub(r"\1'", safe_line(value))
     bare = value.lstrip()
     while bare and bare[0] in _ZERO_WIDTH:
         bare = bare[1:].lstrip()
@@ -342,7 +351,8 @@ def attrs_text(attrs: dict[str, Any], skip: Iterable[str] = ()) -> str:
 
 
 def can_text(ev: Event) -> str:
-    """A CAN record's frame: "18FF50E5x [8] 1F 40 00 .. FD BRS"."""
+    """A CAN record's frame: "18FF50E5x [8] 1F 40 00 .. FD BRS" (a remote request: the
+    length it asks for, "7DF [8] RTR")."""
     from ..can.frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG,
                              CAN_SFF_MASK, F_BRS, F_ESI, F_FD)
     cid = ev.can_id or 0
@@ -356,7 +366,7 @@ def can_text(ev: Event) -> str:
         extra.append("RTR")
     if cid & CAN_ERR_FLAG:
         extra.append("ERR")
-    out = f"{ident} [{len(data)}]" + (f" {data.hex(' ').upper()}" if data else "")
+    out = f"{ident} [{ev.can_len}]" + (f" {data.hex(' ').upper()}" if data else "")
     return out + ("".join(f" {x}" for x in extra))
 
 
@@ -442,6 +452,57 @@ def damage_of(ev: Event) -> Optional[str]:
     return None
 
 
+def _check_segments(reader: Any, key: str, start: Optional[int], end: Optional[int],
+                    nos: Optional[tuple[int, int]] = None) -> None:
+    """Raise ExportError when a whole segment is missing or can't be opened, and records of
+    [start, end] (and of the record numbers `nos`) may be in it: the segments beside it are
+    whole, so nothing else would say that its records are not in the file. (Not for an
+    archive destination's part of a line: that reader says itself what it can't read, or
+    one damaged segment would hold up the line for good.)"""
+    from .reader import HistoryReader
+    if not isinstance(reader, HistoryReader):
+        return
+    man = reader.manifest() or {}
+    infos = reader.segments()
+
+    def check_gap(prev: Any, after: Any, bad: dict[int, str]) -> None:
+        """`bad`: the segments between those two that can't be read, and why."""
+        first_no = prev.blocks[-1].last_no + 1 if prev is not None else 1
+        last_no = after.blocks[0].first_no - 1 if after is not None else 1 << 63
+        times = [t for t in (prev.max_ts if prev is not None else None,
+                             after.min_ts if after is not None else None) if t is not None]
+        if not bad or first_no > last_no or (
+                nos is not None and (last_no < nos[0] or first_no > nos[1])) or (
+                end is not None and prev is not None and min(times) > end) or (
+                start is not None and after is not None and max(times) < start):
+            return
+        kept_from = int((reader.manifest() or {}).get("anchor_seq") or 0)
+        for seq, why in sorted(bad.items()):
+            if seq >= kept_from:   # (else dropped by the limit since it was listed)
+                raise ExportError(f"the history of {key} can't be read (segment {seq}: "
+                                  f"{why}): the file would be incomplete; `ser2netweb history "
+                                  "verify` checks the line")
+
+    prev, bad = None, {}
+    expected = int(man["anchor_seq"]) if "anchor_seq" in man else None
+    for n, info in enumerate(infos):
+        if expected is not None and info.seq > expected:
+            bad[expected] = "it is missing"
+        expected = info.seq + 1
+        if info.problem:
+            if n == len(infos) - 1 and not info.blocks:   # (perhaps begun only just now)
+                try:
+                    reader._src.open(info.name).close()
+                except OSError as e:
+                    bad[info.seq] = str(e)
+            else:
+                bad[info.seq] = info.problem
+        elif info.blocks:
+            check_gap(prev, info, bad)
+            prev, bad = info, {}
+    check_gap(prev, None, bad)
+
+
 def _events(line: _Line, start: Optional[int], end: Optional[int],
             filters: dict[str, Any]) -> Iterator[Event]:
     """The events of the range that match the filters, in order. A block the reader can't
@@ -460,6 +521,7 @@ def _events(line: _Line, start: Optional[int], end: Optional[int],
             # (a session's record range: a block outside it holds none of its records and
             # none of the device side's in its time, damaged or not, so it isn't read)
             nos = (lo_no, hi_no)
+    _check_segments(line.reader, line.key, start, end, nos)
     for ev in line.reader.iter_events(start, end, types=_ALL_TYPES, cancel=line.cancel,
                                       blocks=nos):
         why = damage_of(ev)
@@ -635,9 +697,10 @@ def _csv(line: _Line, start, end, filters) -> Iterator[bytes]:
                 info.append(attrs_text(ev.meta))
             if dec is not None:
                 info += [f["summary"] for _no, f in dec.feed(ev)]
-            can = t in R.CAN_TYPES
+            can = t in R.CAN_TYPES   # (a remote request's length: what it asks for)
             yield rows.row((iso_utc(ev.ts), ev.ts, ev.no, ev.name, ev.sid, s.get("kind", ""),
-                            s.get("user", ""), s.get("peer", ""), ev.direction, len(data),
+                            s.get("user", ""), s.get("peer", ""), ev.direction,
+                            ev.can_len if can else len(data),
                             can_id_text(ev.can_id), can_flags_text(ev) if can else "",
                             data.hex(), "" if can else text_of(data, line.encoding),
                             " ; ".join(info)))
@@ -690,23 +753,29 @@ def utf8_cut(text: str, n: int) -> bytes:
 
 
 class _Notes:
-    """The events between two packets, for the next packet's comments: the first
-    NOTES_PER_PACKET kept, the others counted."""
+    """The events between two packets, for the next packet's comments: the first `most`
+    kept (a gap takes the place of another event), the others counted."""
 
-    def __init__(self) -> None:
+    def __init__(self, most: int = NOTES_PER_PACKET) -> None:
+        self.most = most
         self.kept: list[str] = []
+        self.gaps: list[bool] = []   # which of them say that something is missing
         self.more = 0
 
-    def add(self, text: str) -> None:
-        if len(self.kept) < NOTES_PER_PACKET:
-            self.kept.append(text)
-        else:
+    def add(self, text: str, gap: bool = False) -> None:
+        if len(self.kept) >= self.most:
             self.more += 1
+            if not gap or all(self.gaps):
+                return
+            last = len(self.gaps) - 1 - self.gaps[::-1].index(False)
+            del self.kept[last], self.gaps[last]
+        self.kept.append(text)
+        self.gaps.append(gap)
 
     def take(self) -> list[str]:
         out = self.kept + ([f"... {self.more} more events (see a text export)"]
                            if self.more else [])
-        self.kept, self.more = [], 0
+        self.kept, self.gaps, self.more = [], [], 0
         return out
 
 
@@ -741,7 +810,7 @@ def _pcapng_bytes(line: _Line, start, end, filters) -> Iterator[bytes]:
     for ev in _events(line, start, end, filters):
         last_ts = ev.ts
         if not ev.is_data:
-            notes.add(event_line(line, ev))
+            notes.add(event_line(line, ev), ev.type == R.GAP)
             continue
         d = ev.direction
         flags = FLAG_OUTBOUND if d in ("to", "A>B") else FLAG_INBOUND
@@ -762,8 +831,7 @@ def _pcapng_bytes(line: _Line, start, end, filters) -> Iterator[bytes]:
 def _frame_of(ev: Event) -> Any:
     from ..can.frame import F_TX, Frame
     flags = ev.can_flags | (F_TX if ev.type == R.CAN_TX else 0)
-    data = ev.data
-    return Frame(ev.no, ev.ts, 0, ev.can_id or 0, flags, len(data), data,
+    return Frame(ev.no, ev.ts, 0, ev.can_id or 0, flags, ev.can_len, ev.data,
                  -1 if ev.type == R.CAN_TX else 0)
 
 
@@ -785,6 +853,39 @@ def _can_note(line: _Line, ev: Event) -> Optional[str]:
     return event_line(line, ev)
 
 
+# a CAN packet's comments in pcapng: its encoder takes 16 (can/formats/pcapng.py), of
+# which 3 may be the file's header, one the packet's own and one the count of those left out
+CAN_NOTES = 11
+
+
+def _can_pcapng(line: _Line, enc: Any, bus: str, start, end, filters) -> Iterator[bytes]:
+    """A bus's frames as pcapng. The format has comments on packets only, so what came after
+    the last frame (or a range without any) is on a packet without data at the end, as in a
+    mapping's file."""
+    from ..can.formats.pcapng import EPB, OPT_COMMENT, OPT_END, _block, _option
+    notes = _Notes(CAN_NOTES)
+    header = line.header(start, end)
+    last_ts = start or 0
+    yield enc.head()
+    for ev in _events(line, start, end, filters):
+        last_ts = ev.ts
+        note = _can_note(line, ev)
+        if ev.type not in R.CAN_TYPES:
+            notes.add(note or "", ev.type == R.GAP)
+            continue
+        for text in ([note] if note is not None else []) + header + notes.take():
+            enc.note(text)
+        header = []
+        yield enc.encode([_frame_of(ev)], bus)
+    rest = notes.take()
+    if rest:
+        ts = max(0, last_ts)
+        yield _block(EPB, struct.pack("<IIIII", enc.interfaces[bus], ts >> 32, ts & 0xFFFFFFFF,
+                                      0, 0)
+                     + b"".join(_option(OPT_COMMENT, utf8_cut(c, 1024)) for c in header + rest)
+                     + _option(OPT_END, b""))
+
+
 def _can_encoded(line: _Line, fmt: str, start, end, filters) -> Iterator[bytes]:
     from ..can.formats import encoder
     bus = _bus_name(line)
@@ -793,6 +894,9 @@ def _can_encoded(line: _Line, fmt: str, start, end, filters) -> Iterator[bytes]:
         opts.update(descriptions={bus: f"ser2netweb traffic history of {line.label} "
                                        f"({line.key})"})
     enc = encoder(fmt, **opts)
+    if fmt == "pcapng":
+        yield from _can_pcapng(line, enc, bus, start, end, filters)
+        return
     header = line.header(start, end)
     if start is not None:
         enc.start_ns = start
@@ -897,14 +1001,15 @@ class _QueueWriter(io.RawIOBase):
                         raise OSError("the download was cancelled") from None
 
 
-def _raw(line: _Line, start, end, head: Optional[dict[str, Any]],
+def _folder_of(reader: Any) -> Optional[str]:
+    """The line's folder a reader reads (None: a raw archive)."""
+    return getattr(getattr(reader, "_src", None), "folder", None)
+
+
+def _raw(line: _Line, folder: str, start, end, head: Optional[dict[str, Any]],
          budget_kind: str = "") -> Iterator[bytes]:
     from . import budget
     from .reader import Cancelled, write_archive
-    folder = getattr(getattr(line.reader, "_src", None), "folder", None)
-    if folder is None:
-        raise ValueError("a raw archive is made of a line's folder (this is an archive "
-                         "already)")
     out = _QueueWriter()
     done = object()
     failure: list[BaseException] = []
@@ -964,26 +1069,37 @@ def iter_sessions(reader: Any, start: Optional[int] = None, end: Optional[int] =
                   cancel: Optional[threading.Event] = None) -> Iterator[dict[str, Any]]:
     """The sessions open at some time in [start, end], as HistoryReader.iter_sessions gives
     them (one pass: each once it ended, those still open last; only the open ones held).
-    A block of a segment being written that can't be read (its sessions would be missing)
-    raises ExportError, so does `cancel` once set."""
+    What can't be read raises ExportError (a session would be missing, or without its user
+    and times): a segment, a block of the one being written, the first block kept (the
+    sessions open there), the record a session began or ended with. So does `cancel` once
+    set."""
     from .budget import tick
     from .reader import Cancelled
     from .records import FormatError
-    for info in reader.segments():
-        if info.closed:   # (a closed segment's sessions are in its footer's index)
-            continue
-        for ref in info.blocks:
+
+    def failed(where: str, why: Any) -> ExportError:
+        return ExportError(f"the session list can't be read on ({where}: {why}): what was "
+                           "written so far is incomplete; `ser2netweb history verify` checks "
+                           "the line")
+
+    _check_segments(reader, str((reader.manifest() or {}).get("key") or "the line"), start, end)
+    for n, info in enumerate(reader.segments()):
+        # (a closed segment's sessions are in its footer's index)
+        for ref in (info.blocks if not info.closed else
+                    [info.blocks[0]] if n == 0 and info.blocks else ()):
             if cancel is not None and cancel.is_set():
                 raise ExportError("the session list was cancelled")
             tick()
             try:
                 reader._records(info, ref)
             except (OSError, FormatError) as e:
-                raise ExportError(f"the session list can't be read on (segment {info.seq}: "
-                                  f"{e}): what was written so far is incomplete; "
-                                  "`ser2netweb history verify` checks the line") from e
+                raise failed(f"segment {info.seq}", e) from e
     try:
-        yield from reader.iter_sessions(start, end, cancel)
+        for s in reader.iter_sessions(start, end, cancel):
+            for no, ts in (("open_no", "opened"), ("close_no", "closed")):
+                if s.get(no) is not None and s.get(ts) is None:
+                    raise failed(f"session {s['sid']}", f"record {s[no]} can't be read")
+            yield s
     except Cancelled as e:
         raise ExportError("the session list was cancelled") from e
 
@@ -1009,11 +1125,19 @@ def session_rows(reader: Any, start: Optional[int] = None,
     return [session_row(s) for s in iter_sessions(reader, start, end)]
 
 
-def _sessions_csv(line: _Line, start, end) -> Iterator[bytes]:
+def _sessions_of(line: _Line, start, end, filters: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """The rows of a session list: with the filter `session` that one only (the others are
+    of the traffic: they say nothing of a session)."""
+    only = filters.get("session")
+    for s in iter_sessions(line.reader, start, end, line.cancel):
+        if only is None or s["sid"] == int(only):
+            yield session_row(s)
+
+
+def _sessions_csv(line: _Line, start, end, filters) -> Iterator[bytes]:
     rows = _CsvRows()
     yield BOM + rows.row(SESSION_COLUMNS)
-    for s in iter_sessions(line.reader, start, end, line.cancel):
-        r = session_row(s)
+    for r in _sessions_of(line, start, end, filters):
         yield rows.row(["" if r.get(k) is None else
                         json.dumps(r[k], ensure_ascii=False, sort_keys=True)
                         if isinstance(r.get(k), (dict, list)) else
@@ -1021,15 +1145,15 @@ def _sessions_csv(line: _Line, start, end) -> Iterator[bytes]:
                         for k in SESSION_COLUMNS])
 
 
-def _sessions_json(line: _Line, start, end) -> Iterator[bytes]:
+def _sessions_json(line: _Line, start, end, filters) -> Iterator[bytes]:
     head = {"key": line.key, "label": line.label, "from": iso_utc(start) or None,
             "to": iso_utc(end) or None, "exported": iso_utc(line.now_ns)}
     yield (safe_line(json.dumps(head, ensure_ascii=False))[:-1]
            + ', "sessions": [').encode("utf-8")
     first = True
-    for s in iter_sessions(line.reader, start, end, line.cancel):
+    for r in _sessions_of(line, start, end, filters):
         yield (("\n  " if first else ",\n  ")
-               + safe_line(json.dumps(session_row(s), ensure_ascii=False))).encode("utf-8")
+               + safe_line(json.dumps(r, ensure_ascii=False))).encode("utf-8")
         first = False
     yield b"\n ]\n}\n"
 
@@ -1052,6 +1176,10 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
     flt = {k: v for k, v in flt.items() if v is not None and v != ""}
     if fmt == "raw" and flt:
         raise ValueError("a raw archive holds whole segments: no filter but the time range")
+    folder = _folder_of(reader)
+    if fmt == "raw" and folder is None:
+        raise ValueError("a raw archive is made of a line's folder (this is an archive "
+                         "already)")
     if flt:   # (a filter that is no filter is refused now, not in the middle of the file)
         reader._filter(flt.get("session"), flt.get("direction"), flt.get("types"),
                        flt.get("text"), flt.get("hex"), flt.get("can_id"), flt.get("can_mask"))
@@ -1073,10 +1201,10 @@ def iter_export(reader: Any, fmt: str, start: Optional[int] = None, end: Optiona
         "asc": lambda: _chunks(_can_encoded(line, "asc", start, end, flt)),
         "trc": lambda: _chunks(_can_encoded(line, "trc", start, end, flt)),
         "blf": lambda: _blf(line, start, end, flt),
-        "raw": lambda: _raw(line, start, end, opts.get("head"),
+        "raw": lambda: _raw(line, folder or "", start, end, opts.get("head"),
                             str(opts.get("budget_kind") or "")),
-        "sessions-csv": lambda: _chunks(_sessions_csv(line, start, end)),
-        "sessions-json": lambda: _chunks(_sessions_json(line, start, end)),
+        "sessions-csv": lambda: _chunks(_sessions_csv(line, start, end, flt)),
+        "sessions-json": lambda: _chunks(_sessions_json(line, start, end, flt)),
     }
     pieces = makers[fmt]()
     return _gzip(pieces) if gzip else pieces

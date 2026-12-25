@@ -16,11 +16,16 @@ Checked:
     it is installed, else refused with what to install;
   * filters (session, direction, types, text, hex, CAN id) and a time range; gzip; a filter
     that is no filter refused before the first byte; formats for the wrong kind of line;
+  * a segment that can't be opened, has a damaged header or is gone, and a session whose
+    record is damaged, fail the download; a session list of one session; CSV cells where a
+    spreadsheet splits at ";"; a CAN remote request's length; a CAN pcapng's gaps and what
+    comes after its last frame;
   * file names, media types, the formats a viewer may take (the session lists only),
     times as the REST API takes them.
 
 Run: python3 tests/test_history_export.py [--regen]  (--regen writes the golden files)
 """
+import csv
 import gzip
 import io
 import json
@@ -333,6 +338,210 @@ def test_failures_raise():
           "line leaves no file; a raw archive's unreadable segment fails it  OK")
 
 
+TRAFFIC_FORMATS = ("text", "csv", "jsonl", "pcapng")
+SESSION_FORMATS = ("sessions-csv", "sessions-json")
+
+
+def _whole_or_error(folder: str, fmt: str, whole: bytes, **kw) -> str:
+    """The ExportError of an export ("": it is the same as `whole`); one that lacks
+    something without a word fails."""
+    with HistoryReader(folder) as r:
+        try:
+            got = export(r, fmt, **kw)
+        except hx.ExportError as e:
+            return str(e)
+    assert got == whole, f"{fmt}: {len(got)} of {len(whole)} bytes and no error"
+    return ""
+
+
+def test_segment_that_cant_be_read():
+    """A segment in the middle that can't be opened, with a damaged header, or gone: no
+    download ends as if it were whole; one of a time without it is not held up."""
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_seg_")
+    try:
+        key = data.build_many(tmp, n=4000)
+        folder = os.path.join(tmp, key)
+        with HistoryReader(folder) as r:
+            infos = r.segments()
+            assert len(infos) >= 3, [i.name for i in infos]
+            second, name = infos[1].seq, infos[1].name
+            before, after = infos[0].min_ts, infos[2].blocks[-1].max_ts
+            whole = {f: export(r, f) for f in TRAFFIC_FORMATS + SESSION_FORMATS}
+            tail = export(r, "jsonl", after)
+            early = export(r, "jsonl", None, before)
+        path = os.path.join(folder, name)
+        with open(path, "rb") as fh:
+            blob = fh.read()
+
+        def damaged_header() -> None:
+            with open(path, "r+b") as fh:
+                fh.write(b"\x00" * 8)
+
+        for case, do in (("header", damaged_header), ("missing", lambda: os.remove(path))):
+            do()
+            for fmt, want in whole.items():
+                why = _whole_or_error(folder, fmt, want)
+                if case == "missing":
+                    assert f"segment {second}: it is missing" in why, (fmt, why)
+            # (a range that ends before it, or begins after it)
+            assert _whole_or_error(folder, "jsonl", tail, start=after) == "", case
+            assert _whole_or_error(folder, "jsonl", early, end=before) == "", case
+            with open(path, "wb") as fh:
+                fh.write(blob)
+        out = os.path.join(tmp, "out.log")
+        os.remove(path)
+        assert history_cli.main(["export", folder, "-f", "text", "-o", out]) == 2
+        assert not os.path.exists(out)
+        with open(path, "wb") as fh:
+            fh.write(blob)
+        # opening it fails once (too many open files): the same
+        source = type(HistoryReader(folder)._src)
+        real = source.open
+        for n in (name, infos[-1].name):
+            def refuse(self, wanted, n=n):
+                if wanted == n:
+                    raise OSError(24, "Too many open files")
+                return real(self, wanted)
+            source.open = refuse
+            try:
+                for fmt, want in whole.items():
+                    why = _whole_or_error(folder, fmt, want)
+                    assert "Too many open files" in why, (fmt, n, why)
+            finally:
+                source.open = real
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("a segment that can't be opened, has a damaged header or is gone: every format "
+          "fails (or has its records), also the session lists; other times are given  OK")
+
+
+def test_session_lists():
+    """A session list says when the record a session began with can't be read, and takes
+    the filter `session`."""
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_sess_")
+    try:
+        key = data.build_mapping(tmp)
+        folder = os.path.join(tmp, key)
+        with HistoryReader(folder) as r:
+            rows = json.loads(export(r, "sessions-json"))["sessions"]
+            assert [x["sid"] for x in rows] == [1, 2, 3], rows
+            one = json.loads(export(r, "sessions-json", filters={"session": 2}))["sessions"]
+            assert one == rows[1:2], one
+            text = export(r, "sessions-csv", filters={"session": 2}).decode("utf-8-sig")
+            assert [ln.split(",")[0] for ln in text.splitlines()] == ["sid", "2"], text
+            # (the filters of the traffic say nothing of a session: as before)
+            all3 = export(r, "sessions-json", filters={"direction": "to"})
+            assert len(json.loads(all3)["sessions"]) == 3, all3
+        key = data.build_many(tmp, n=1200)
+        folder = os.path.join(tmp, key)
+        with HistoryReader(folder) as r:
+            info = r.segments()[0]
+            s = r.session(1)
+            assert info.closed and s and s["user"] == "op", s
+            at = next(b for b in info.blocks if b.first_no <= s["open_no"] <= b.last_no)
+        with open(os.path.join(folder, info.name), "r+b") as fh:
+            fh.seek(at.offset + 60)
+            byte = fh.read(1)
+            fh.seek(-1, os.SEEK_CUR)
+            fh.write(bytes([byte[0] ^ 0xFF]))
+        for fmt in SESSION_FORMATS:
+            with HistoryReader(folder) as r:
+                try:
+                    got = export(r, fmt)
+                except hx.ExportError as e:
+                    assert "can't be read on" in str(e), e
+                else:
+                    raise AssertionError(f"{fmt}: a session without its user: {got[-300:]!r}")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("session lists: one session's (session=), an error when its record is damaged  OK")
+
+
+def test_csv_split_at_semicolons():
+    """No cell begins a formula where a spreadsheet splits the line at ";" either."""
+    for text, want in (("x;=1+1", "x;'=1+1"), ("a; -12;+7;b", "a;' -12;'+7;b"),
+                       ('x;"=1+1;', "x;'\"=1+1;"), ("x;\u200b@y", "x;'\u200b@y"),
+                       ("=1;=2", "'=1;'=2"), ("a;b;1", "a;b;1"), ("a-b=c", "a-b=c")):
+        assert hx.csv_cell(text) == want, (text, hx.csv_cell(text))
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_csv_")
+    try:
+        st = data._store(tmp, "m-a00000000007", "csv", "mapping", data.Clock())
+        sid = st.open_session("raw", "10.0.0.5:1", "u;=1+1", "operator")
+        st.to_device(sid, b"x;=cmd|' /C calc'!A0;")
+        st.from_device(b'y;"=1+1;z')
+        st.close()
+        with HistoryReader(os.path.join(tmp, "m-a00000000007")) as r:
+            for fmt in ("csv", "sessions-csv"):
+                rows = list(csv.reader(io.StringIO(export(r, fmt).decode("utf-8-sig")),
+                                       delimiter=";"))
+                cells = [c for row in rows for c in row]
+                bad = [c for c in cells if c.lstrip(' "').startswith(("=", "+", "-", "@"))]
+                assert len(cells) > len(rows) and not bad, (fmt, bad)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("CSV: no formula after a ; in a cell either  OK")
+
+
+def test_can_details():
+    """A remote request keeps the length it asks for; a pcapng file has every gap, and what
+    came after the last frame."""
+    from ser2netweb.can.formats import read_frames
+    from ser2netweb.can.frame import CAN_RTR_FLAG, Frame
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_can_")
+
+    def can_line(name: str):
+        clock = data.Clock()
+        return data._store(tmp, f"c-{name}", name, "can", clock), clock
+
+    def comments(name: str, **kw) -> list:
+        with HistoryReader(os.path.join(tmp, f"c-{name}")) as r:
+            blob = export(r, "pcapng", **kw)
+        out = []
+        for kind, p in _pcapng_blocks(blob):
+            if kind == 6:
+                cap = struct.unpack_from("<I", p, 12)[0]
+                out.append([c.decode() for c in
+                            _options(p, 20 + cap + (-cap % 4)).get(1, [])])
+        return out
+
+    try:
+        st, clock = can_line("rtr")
+        st.can_rx([Frame(1, clock.wall(), 0, 0x7DF | CAN_RTR_FLAG, 0, 8, b"", 0)])
+        st.close()
+        with HistoryReader(os.path.join(tmp, "c-rtr")) as r:
+            assert "rx 7DF [8] RTR" in export(r, "text").decode()
+            row = next(x for x in csv.DictReader(io.StringIO(
+                export(r, "csv").decode("utf-8-sig"))) if x["type"] == "can_rx")
+            assert (row["length"], row["hex"], row["can_flags"]) == ("8", "", "RTR"), row
+            assert "7DF#R8" in export(r, "candump").decode()
+            for fmt in ("candump", "asc", "trc", "pcapng"):
+                got = [x.frame for x in read_frames(io.BytesIO(export(r, fmt)), fmt)]
+                assert [(f.length, f.data) for f in got] == [(8, b"")], (fmt, got)
+
+        st, clock = can_line("gaps")
+        for i in range(30):
+            st.event("bus-state", state=f"s{i}")
+        st.lost(7, "frames", "queue-full")
+        st.can_rx([Frame(1, clock.wall(), 0, 0x123, 0, 1, b"\x01", 0)])
+        st.event("stop")
+        st.lost(100, "frames", "queue-full")
+        st.close()
+        first, last = comments("gaps")
+        assert any("not recorded: 7 frames" in c for c in first), first
+        assert len(first) <= 16 and any("more events (see a text export)" in c
+                                        for c in first), first
+        assert any("event stop" in c for c in last) and \
+            any("not recorded: 100 frames" in c for c in last), last
+        # a range without a frame: its events all the same; without anything: no packet
+        only = comments("gaps", filters={"types": ["gap"]})
+        assert len(only) == 1 and sum("not recorded" in c for c in only[0]) == 2, only
+        assert comments("gaps", end=data.START - 10**9) == []
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("CAN: a remote request's length in every format; pcapng: gaps before events, the "
+          "events after the last frame, a range without frames  OK")
+
+
 def test_names_and_times():
     assert hx.filename("PLC 1/ä", "text", data.START, data.START + 10**9) == \
         "PLC_1_history_20270115-080000_20270115-080001.log"
@@ -374,6 +583,10 @@ if __name__ == "__main__":
             test_raw_archive_and_cli(folder, keys)
             test_names_and_times()
             test_failures_raise()
+            test_segment_that_cant_be_read()
+            test_session_lists()
+            test_csv_split_at_semicolons()
+            test_can_details()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     print("\nPASS: the traffic history's downloads")
