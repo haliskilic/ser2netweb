@@ -106,9 +106,11 @@ def file_address(base: str, name: str) -> str:
     encoding, what is encoded already as it is; a host name as IDNA)."""
     try:
         u = urllib.parse.urlsplit(base)
-        host = u.netloc
-        if not host.isascii():
-            host = host.encode("idna").decode("ascii")
+        user, at, rest = u.netloc.rpartition("@")
+        host, colon, port = rest.partition(":")
+        if not host.isascii():   # (the name alone: a port is no part of its last label)
+            rest = host.encode("idna").decode("ascii") + colon + port
+        host = urllib.parse.quote(user, safe="%:!$&'()*+,;=~") + at + rest
     except ValueError:   # (UnicodeError too: not an address; the request says so)
         return base.rstrip("/") + "/" + urllib.parse.quote(name, safe="")
     path = u.path if u.path.endswith("/") else u.path + "/"

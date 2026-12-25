@@ -141,8 +141,10 @@ def make_mirror(folder: str, version: Optional[str] = None, *,
     os.makedirs(folder, exist_ok=True)
     cut_off = _old_names(folder, MANIFEST + NEW)   # (of a run that was cut off)
     old = _old_names(folder) | cut_off
-    for name in sorted(cut_off - set(manifest.files())):
-        _remove(_inside(folder, name + NEW))
+    for name in sorted(cut_off):
+        _remove(_inside(folder, name + NEW + ".part"))   # (killed in the middle of a file)
+        if name not in manifest.files():
+            _remove(_inside(folder, name + NEW))
     fetched = []
     try:
         _write(_inside(folder, MANIFEST + NEW), raw_manifest)

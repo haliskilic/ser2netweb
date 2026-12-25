@@ -281,6 +281,9 @@ def test_file_address():
             ("https://m.lan/s2n?key=ab%20c&x=1", "https://m.lan/s2n/a.json?key=ab%20c&x=1"),
             ("https://m.lan/s2n#top", "https://m.lan/s2n/a.json"),
             ("https://güncel.lan:81/x", "https://xn--gncel-kva.lan:81/x/a.json"),
+            ("https://güncel:8443/x/", "https://xn--gncel-kva:8443/x/a.json"),
+            ("https://güncel/x", "https://xn--gncel-kva/x/a.json"),
+            ("https://jo:p@güncel:81/x", "https://jo:p@xn--gncel-kva:81/x/a.json"),
             ("https://[fd00::1]:8080/x", "https://[fd00::1]:8080/x/a.json")):
         assert at(base, "a.json") == want, (at(base, "a.json"), want)
     assert at("https://m.lan/x", "a+b 1.whl") == "https://m.lan/x/a%2Bb%201.whl"
@@ -564,7 +567,11 @@ def test_mirror_cut_off():
         make_mirror(folder, None, say=said.append, **kw)
         assert sum(": downloading " in line for line in said) == 1, said
         # cut off again, and the release after that one mirrored: nothing of it is left
-        cut_run("9.2.2", -1)
+        every = cut_run("9.2.2", -1)
+        # (killed in the middle of a file: its .part is there still)
+        whl = next(n for n in every if n.endswith(".whl"))
+        with open(os.path.join(folder, whl + mirror.NEW + ".part"), "wb") as fh:
+            fh.write(b"the first bytes")
         every = publish("9.2.3")
         make_mirror(folder, None, say=lambda _line: None, **kw)
         assert set(os.listdir(folder)) == {*every, "notes.txt"}, \
