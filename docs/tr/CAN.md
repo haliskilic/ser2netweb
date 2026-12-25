@@ -386,7 +386,8 @@ ip -details link show can0                                    # adaptörün çal
 ```
 
 Sonra hattın formunda da aynı ayarları verin (bit hızı, FD, sadece dinle ya da hatta katıl,
-yeniden başlama süresi, hat hatası bildirimi) ya da **Adaptörün bit zamanlamasını ve
+yeniden başlama süresi, hat hatası bildirimi: formda açıktır, `ip link`'te
+`berr-reporting on` verilmezse kapalıdır) ya da **Adaptörün bit zamanlamasını ve
 modlarını ayarla** işaretini kaldırın: yoksa hat sayfası adaptörün istenenden farklı
 ayarlarla çalıştığını söyler. Aynı arayüz için networkd'yi ve yardımcıyı birlikte
 kullanmayın. Elle, bir kez:
@@ -904,7 +905,8 @@ PC'ye takın.
   düğümlerini canlandırır: mesajları çevrim sürelerinde, değerler canlı değiştirilebilir,
   sayaçlar ve sağlama toplamları doldurulur; onu başlatan operatörün tek bir işidir, hattın
   yük tavanının üstünde bekletilir, hat gönderemezken reddedilir. `signals.autostart` onu
-  hatla birlikte başlatır.
+  hatla birlikte ya da hat gönderebilir olur olmaz (gönderme açıldı, bir kilit bırakıldı)
+  başlatır, bir kişi durdurmadıysa; arada seçilen başka düğümler onu yeniden başlatır.
 - **Alarmlar** (formun *Alarmlar* bölümü): bus-off, hata pasif, sessiz bir hat, eksik bir
   kimlik, bir sinyalin bir sınırın üstünde, altında, bir aralığın dışında, içinde, bir değere
   eşit olması ya da değişmesi, hata çerçevesi oranı; gecikmeler, histerezis ve dakika başına
