@@ -267,6 +267,15 @@ def not_kept(sent: MappingConfig, stored: dict) -> list[str]:
             and p in mine and mine[p] != theirs.get(p)]
 
 
+def _match_unknown(sent: MappingConfig, ports: object) -> set[str]:
+    """The USB identities (not_kept's names) of the mapping sent to a peer that only the peer
+    can tell: a port that is not in its list (*ports*) by name may be a link of its own
+    (/dev/plc1, a udev SYMLINK), which leads to an adapter there and to nothing here."""
+    listed = [p for p in ports if isinstance(p, dict)] if isinstance(ports, list) else []
+    return {f"{name}.match" for name, side in (("serial", sent.serial), ("serial_b", sent.serial_b))
+            if portlist.find(listed, side.port) is None}
+
+
 def _peer_below_2_8(version: object) -> bool:
     """True when a peer's reported version is older than 2.8 (or unknown): such a node
     stores a trace file name as a path and opens it, so it must not be handed a new one."""
@@ -300,7 +309,10 @@ def _peer_save_fields(form: ImmutableMultiDict[str, str], peer_mapping: object,
         # the points as strictly as the peer reads them: an older peer would store a
         # top-level object as no points
         _parse_modbus_points(form.get("modbus_points", ""), strict=True)
-        MappingConfig.from_dict(_build_mapping_dict(form, strict=False)).validate_input()
+        mapping = MappingConfig.from_dict(_build_mapping_dict(form, strict=False))
+        # the certificate and key are files of the peer: it looks for them when it saves
+        mapping.network.tls_cert = mapping.network.tls_key = ""
+        mapping.validate_input()
     except (ValueError, ConfigError) as e:
         return None, str(e)
     peer_raw = str(stored("options", "trace_both") or "").strip()
@@ -364,17 +376,22 @@ def _remote(target: dict, peer_id: object, mapping: MappingConfig, version: obje
                  "(docs/user-guide/cluster.md: Upgrading a cluster).").format(
                      addr, version, __version__)
     return {"host": target["ip"], "port": target["port"], "addr": addr, "id": peer_id,
+            "version": version if isinstance(version, str) else "",
             "version_note": note, "live_settings": False}
 
 
 def _peer_form(target: dict, mapping: MappingConfig, version: object, peer_id: object,
-               data: object) -> dict:
+               data: object, posted: Form | None = None) -> dict:
     """form_context's arguments for a peer's mapping: its remote settings, the blocks a
     peer running *version* doesn't read left out, and the revision of the mapping its
-    mapping-data answer (*data*) gave (2.9.0+)."""
+    mapping-data answer (*data*) gave (2.9.0+). *posted*: the form to show again when the
+    peer gave no answer: the revision and the live settings it was opened with."""
     rev = data.get("rev") if isinstance(data, dict) else ""
     remote = _remote(target, peer_id, mapping, version)
     remote["live_settings"] = LIVE_CAP in peer_caps(data)
+    if posted is not None:
+        rev = posted.get("rev", "")
+        remote["live_settings"] = posted.get("peer_live_settings") == "1"
     return {"remote": remote, "hide": blocks_not_read(_peer_version(version)),
             "rev": rev if isinstance(rev, str) else "",
             "live_settings": remote["live_settings"], "live": _peer_live_box(data)}
@@ -477,6 +494,7 @@ def why_not_text(code: str) -> str:
         "not-installable": _("this installation can’t install the update by itself now"),
         "monitor-only": _("it was added monitor only, or its token may not install updates"),
         "twice": _("it is another row’s node (the same node id): choose it once"),
+        "gone": _("it is not one of the nodes any more"),
     }.get(code, code)
 
 
@@ -492,6 +510,13 @@ def rollout_refusal_text(e: RolloutRefused, version: str) -> str:
         return _("Choose one or more nodes.")
     return _("Not every node chosen can take {0} now: see why next to each one.").format(
         version)
+
+
+def too_many_nodes_text(nodes: list[str]) -> str:
+    """Why a rollout doesn't take that many nodes, in the page's language ("" when it does)."""
+    if len(set(nodes)) <= _rollout.NODES_MAX:
+        return ""
+    return _("Choose at most {0} nodes at a time.").format(_rollout.NODES_MAX)
 
 
 def _rollout_row(n: dict[str, Any]) -> dict[str, Any]:
@@ -930,6 +955,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.cluster.get_peer(target, "/api/cluster/local"))
 
         version = (data or {}).get("version") or (local or {}).get("version", "")
+        if not data and not version:   # (no answer: the version the form was made for)
+            version = form.get("peer_version", "")[:40]
+
+        def _box(name: str) -> str:
+            """A "remove the stored password" box the form had ticked, for a peer that did
+            not answer: there is one to remove, so the box is shown again."""
+            return "1" if form.get(name) in ("on", "1") and not data else ""
 
         def _reload(msg: str | None) -> Response:
             peer = data or {}
@@ -940,15 +972,29 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 stored = None
             ports = peer.get("ports", [])
             mapping = mapping_for_rerender(form, stored, ports)
-            return render(request, "_mapping_form.html", status_code=400, **form_context(
-                mapping, ports, peer.get("ips", []), is_new=False, error=msg,
-                links=_peer_links(data), mqtt_stored=stored.mqtt.password if stored else "",
-                tls_stored=stored.network.tls_key_password if stored else "", form=form,
-                mqtt_key_stored=stored.mqtt.client_key_password if stored else "",
-                **_peer_form(target, mapping, version, form.get("id", ""), peer)))
+            # (without the peer's ports the adapter is not known: the USB boxes as posted)
+            ticked = [p for p in ("serial_", "serial_b_")
+                      if not data and form.get(p + "usb_match") in ("on", "1")]
+            return render(
+                request, "_mapping_form.html", status_code=400, usb_match_ticked=ticked,
+                **form_context(
+                    mapping, ports, peer.get("ips", []), is_new=False, error=msg,
+                    links=_peer_links(data), form=form,
+                    mqtt_stored=stored.mqtt.password if stored else _box(MQTT_PASSWORD_CLEAR),
+                    tls_stored=(stored.network.tls_key_password if stored
+                                else _box("network_tls_key_password_clear")),
+                    mqtt_key_stored=(stored.mqtt.client_key_password if stored
+                                     else _box("mqtt_client_key_password_clear")),
+                    **_peer_form(target, mapping, version, form.get("id", ""), peer,
+                                 posted=None if data else form)))
 
         if not data:
             return _reload(_("The peer rejected the change or was unreachable."))
+        # checked first, as the peer's own save does (ops.save_mapping_from_form): the form
+        # shown again has the current revision, so another refusal must not hide a change
+        rev = form.get("rev", "")
+        if rev and isinstance(data.get("rev"), str) and data["rev"] not in ("", rev):
+            return _reload(ops._changed())
         fields, ferr = _peer_save_fields(form, data.get("mapping"), version)
         if ferr or fields is None:
             return _reload(ferr)
@@ -980,8 +1026,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                                  {"mid": form.get("id", "")})
             lost = []
             if after and isinstance(after.get("mapping"), dict):
-                lost = not_kept(mapping_for_rerender(ImmutableMultiDict(fields), peer_mapping,
-                                                     data.get("ports", [])), after["mapping"])
+                ports = data.get("ports", [])
+                sent = mapping_for_rerender(ImmutableMultiDict(fields), peer_mapping, ports)
+                unknown = _match_unknown(sent, ports)
+                lost = [p for p in not_kept(sent, after["mapping"]) if p not in unknown]
             if not lost:
                 return Response("", headers={"HX-Trigger": "refreshCluster", **note})
             state.log(f"cluster: {addr} (version {version or '?'}) did not keep "
@@ -1153,8 +1201,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         chosen = set(picked.getlist("node")) if picked is not None else {
             r["id"] for r in rows if not r["code"]}
         able = [r for r in rows if not r["code"] and r["id"] in chosen and not r["self"]]
-        canary = (picked.get("canary") if picked is not None else "") or (
-            able[0]["id"] if able else "")
+        canary = picked.get("canary", "") if picked is not None else ""
+        if canary not in chosen:
+            canary = able[0]["id"] if able else ""
         batch = (picked.get("batch") if picked is not None else "") or "1"
         return render(request, "_rollout_form.html", status_code=status_code,
                       versions=versions, version=version, rows=rows, chosen=chosen,
@@ -1198,9 +1247,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _rollout_form_page(
                 request, version, picked=form, status_code=400,
                 error=_("Nodes at a time: 1 to {0}.").format(_rollout.BATCH_MAX))
+        nodes = form.getlist("node")
+        if too_many := too_many_nodes_text(nodes):
+            return await _rollout_form_page(request, version, picked=form, status_code=400,
+                                            error=too_many)
+        # (the "First" button of a node that was unticked stays on: then the first one chosen)
+        canary = form.get("canary", "")
         try:
-            await state.rollout.start(version, form.getlist("node"),
-                                      canary=form.get("canary") or None, batch=batch,
+            await state.rollout.start(version, nodes,
+                                      canary=canary if canary in nodes else None, batch=batch,
                                       force=form.get("force") in ("1", "on"),
                                       by=ctx.actor(request), ip=client_ip(request))
         except RolloutRefused as e:

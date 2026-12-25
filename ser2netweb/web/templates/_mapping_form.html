@@ -45,7 +45,7 @@
   {#- app.js: "1" once the box below is changed (ticked anew: bound to the adapter there now) #}
   <input type="hidden" name="{{ prefix }}usb_match_anew" value="{{ '1' if prefix in (usb_anew or []) else '' }}">
   {%- endif %}
-  <label class="chk"><input type="checkbox" name="{{ prefix }}usb_match" {% if s.identity %}checked{% endif %}> <span class="chk-text">{{ _("Find this device by its USB identity if its name changes") }}<span class="hint">{{ _("Follows the adapter when its COMx / ttyUSBx name changes after re-plugging (by VID:PID and serial number).") }}{% if s.identity %} {{ _("Bound to:") }} <span class="mono">{{ identity_text(s.match) }}</span>{% endif %}</span></span></label>
+  <label class="chk"><input type="checkbox" name="{{ prefix }}usb_match" {% if s.identity or prefix in usb_match_ticked|default(()) %}checked{% endif %}> <span class="chk-text">{{ _("Find this device by its USB identity if its name changes") }}<span class="hint">{{ _("Follows the adapter when its COMx / ttyUSBx name changes after re-plugging (by VID:PID and serial number).") }}{% if s.identity %} {{ _("Bound to:") }} <span class="mono">{{ identity_text(s.match) }}</span>{% endif %}</span></span></label>
   {% endif %}
   <div class="grid3">
     <label>{{ _("Flow control") }}
@@ -124,6 +124,9 @@
   {% if remote %}
   <input type="hidden" name="host" value="{{ remote.host }}">
   <input type="hidden" name="port" value="{{ remote.port }}">
+  {#- what the form was made for, not sent to the peer: shown again when it doesn't answer #}
+  <input type="hidden" name="peer_version" value="{{ remote.version }}">
+  {% if remote.live_settings %}<input type="hidden" name="peer_live_settings" value="1">{% endif %}
   {% endif %}
   {% if not is_new %}<input type="hidden" name="id" value="{{ remote.id if remote else mapping.id }}">{% endif %}
   {% if rev and not is_new %}<input type="hidden" name="rev" value="{{ rev }}">{% endif %}
