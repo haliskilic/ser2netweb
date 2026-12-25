@@ -276,6 +276,42 @@ def test_program_file():
 
 
 # ---------------------------------------------------------------------------- trust, sources
+def test_fsync_fails():
+    """The folder's fsync fails once its names are changed (a worn SD card): the change is
+    there, so the update goes on, and the way back too."""
+    real = os.fsync
+
+    def folders_fail(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) and names_changed():
+            raise OSError(errno.EIO, "Input/output error")
+        real(fd)
+    with FakeGitHub() as gh:
+        every = gh.publish(NEW)
+        for result in ("ok", "not-ok"):
+            box = Box(gh, result=result)
+
+            def names_changed(box=box):
+                return os.path.lexists(box.bin + ".previous") or "restart " \
+                    + linux.SERVICE in box.calls
+            try:
+                box.ask()
+                with patched(os, "fsync", folders_fail):
+                    code = box.apply()
+                state = (box.outcome() or {}).get("state")
+                if result == "ok":
+                    assert (code, state) == (0, "installed"), (code, box.outcome())
+                    assert box.program() == every[NAME]
+                else:
+                    assert (code, state) == (1, "rolled-back"), (code, box.outcome())
+                    assert box.program() == OLD_PROGRAM and box.names() == ["ser2netweb"]
+                    assert box.calls.count(f"restart {linux.SERVICE}") == 2, box.calls
+                assert box.note() is None
+            finally:
+                box.close()
+    print("an fsync of the program's folder that fails after the renames: installed, or "
+          "rolled back and restarted, as without it  OK")
+
+
 def test_trust_file():
     with FakeGitHub() as gh:
         every = gh.publish(NEW)
@@ -710,6 +746,7 @@ def main():
     test_names_and_lines()
     test_program_file()
     test_trust_file()
+    test_fsync_fails()
     test_sources()
     test_lock_and_folders()
     test_signals_and_threads()

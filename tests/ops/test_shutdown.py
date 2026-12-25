@@ -232,6 +232,12 @@ def test_service_managers_wait_long_enough():
     for unit in units:
         found = re.findall(r"(?m)^TimeoutStopSec=(\d+)$", read(unit))
         assert found and int(found[-1]) >= longest, (unit, found, longest)
+    # (root's updater waits for a restart, which has the unit's whole stop in it)
+    if sys.platform.startswith("linux"):
+        from ser2netweb.updates.install import linux
+        stop = re.findall(r"(?m)^TimeoutStopSec=(\d+)$", read(
+            "packaging", "systemd", "ser2netweb-standalone.service"))
+        assert linux.SYSTEMCTL_TIMEOUT_S >= int(stop[-1]) + 30, linux.SYSTEMCTL_TIMEOUT_S
     nix = re.search(r"TimeoutStopSec = (\d+);", read("packaging", "nix", "module.nix"))
     assert nix and int(nix.group(1)) >= longest
     snap = re.search(r"(?m)^\s*stop-timeout:\s*(\d+)s\b", read("snap", "snapcraft.yaml"))

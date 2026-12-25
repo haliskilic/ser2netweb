@@ -140,7 +140,7 @@ LOCK_WAIT_S = 300.0          # a run that finds another update in progress waits
 BUSY_EXIT = 75               # ... and then ends with this (EX_TEMPFAIL): the unit's command
                              # never hands such a run over to the binary before
 COOL_DOWN_S = 30.0           # ... and one that could not take the request away, before it ends
-SYSTEMCTL_TIMEOUT_S = 150.0  # a restart (the service's stop may take its 90 s)
+SYSTEMCTL_TIMEOUT_S = 240.0  # a restart: the unit's TimeoutStopSec (180 s), and the start
 TRUST_PATH_MAX, TRUST_URL_MAX = 1024, 2048
 # the note of an update between its swap and its end, beside the program (module docstring)
 NOTE_FILE = posixpath.join(posixpath.dirname(BINARY), f".{posixpath.basename(BINARY)}.update")
@@ -802,7 +802,7 @@ class _Program:
             if aside:
                 self._rename(self.before, self.previous)
             raise
-        os.fsync(self.fd)
+        self._sync()
 
     def commit(self) -> None:
         """The update holds: the .previous of the update before goes."""
@@ -814,11 +814,16 @@ class _Program:
 
     def roll_back(self) -> None:
         """The program before back into place (atomic), and its own .previous back under
+    def commit(self) -> None:
+        """The update holds: the .previous of the update before goes."""
+        _unlink_at(self.fd, self.before)
+        self._sync()
+
         that name. Raises OSError."""
         self._rename(self.previous, self.name)
         if self.exists(self.before):
             self._rename(self.before, self.previous)
-        os.fsync(self.fd)
+        self._sync()
 
     # ---- the note of an update under way (module docstring) ----
     def note(self, doc: dict[str, Any]) -> None:
@@ -839,10 +844,7 @@ class _Program:
     def forget(self) -> None:
         """The update has ended: its note goes."""
         _unlink_at(self.fd, self.note_name)
-        try:
-            os.fsync(self.fd)
-        except OSError:
-            pass
+        self._sync()
 
     def _digest(self, name: str) -> tuple[int, str]:
         """(size, SHA-256) of a regular file of the folder. Raises OSError."""
@@ -877,7 +879,7 @@ class _Program:
             previous = None
         if previous is None and self.exists(self.before):
             self._rename(self.before, self.previous)
-        os.fsync(self.fd)
+        self._sync()
 
 
 # ---------------------------------------------------------------------------------------
