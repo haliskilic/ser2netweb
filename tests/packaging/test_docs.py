@@ -22,6 +22,8 @@
   * SECURITY.md's English and Turkish halves name the same settings, files and headers
     (`code`) in each section, the stored secrets with the archive destinations', the boards'
     and the remote nodes'; docs/user-guide/configuration.md names those settings too;
+  * CONTRIBUTING.md's two halves name every package of ser2netweb/ (Code layout) and every
+    workflow and file the release starts and attaches (Releases);
   * docs/MONITORING.md gives ser2netweb's own default syslog port.
 
 Pure file checks (no sockets).
@@ -307,6 +309,22 @@ def test_security_halves():
     print("SECURITY.md: both halves name the same things, and every kind of stored secret  OK")
 
 
+def test_contributing():
+    packages = sorted(os.path.basename(os.path.dirname(p))
+                      for p in glob.glob(os.path.join(ROOT, "ser2netweb", "*", "__init__.py")))
+    assert {"can", "history", "web"} <= set(packages), packages
+    m = re.search(r"for workflow in ([^;]+);", read(".github/workflows/release.yml"))
+    assert m, "release.yml: the job that starts the release channels"
+    names = [*m.group(1).split(), "docker-hub.yml", "update-manifest.json"]
+    for lang, half in zip(("English", "Turkish"), halves("CONTRIBUTING.md")):
+        missing = [p for p in packages if f"`ser2netweb/{p}/" not in half]
+        assert not missing, f"CONTRIBUTING.md, {lang}: the code layout lacks {missing}"
+        missing = [n for n in names if f"`{n}`" not in half]
+        assert not missing, f"CONTRIBUTING.md, {lang}: the release steps lack {missing}"
+    print(f"CONTRIBUTING.md names every package ({len(packages)}) and what a release starts, "
+          "in both languages  OK")
+
+
 def test_syslog_port():
     from ser2netweb.config import SyslogSettings
     port = SyslogSettings(transport="tls").port
@@ -322,6 +340,7 @@ def main():
     test_links()
     test_twins()
     test_security_halves()
+    test_contributing()
     test_syslog_port()
     print("\nPASS: the READMEs and docs/ point at what exists")
 
