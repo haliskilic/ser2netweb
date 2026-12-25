@@ -79,7 +79,8 @@ Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JS
 Bir öğe en fazla 1 MB (JSON'u), üç liste birlikte en fazla 5 MB olabilir; fazlası bir
 mesajla reddedilir (413). Kitaplığı küçülten bir değişiklik her zaman kaydedilir (elle bir
 düzenlemeden ya da geri yüklenen bir yedekten gelen 5 MB'tan büyük bir kitaplık
-temizlenebilir).
+temizlenebilir). Bir çalıştırmanın değerleri doldurulunca bir adım en fazla 65536 karakter
+olabilir ve değerler bir diziye en fazla 1 MB ekleyebilir.
 
 **Düzenli ifadeler** (beklemeler, doğrulamalar, hata desenleri, parametre desenleri)
 ser2netweb'in kendi sürecinde değil, ayrı bir işçi süreçte derlenir ve çalışır: birinin
@@ -149,8 +150,8 @@ bir blok onaylandığında öbür kopyasının yanıtı (üstünden geçen bir b
 aşımının hemen ardından gelen bir onay) — bloğun hattaki süresi artı 0,25 sn — beklenip atılır,
 böylece hiçbir yanıt sonraki bloğun yanıtı sanılmaz (bu, elindeki bir bloğa hemen yanıt veren
 bir alıcı varsayar: U-Boot'un `loadx` / `loady`'si, `rx` / `rb` ve yaygın önyükleyiciler
-öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya CAN
-CAN), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
+öyledir); aktarım ancak alıcı her bloğu ve sonu onayladığında *bitti* olur; **Durdur** onu iptal eder (alıcıya
+art arda CAN karakterleri), iptal eden bir alıcı da. İkili bir dosyanın baytlarını kaybettiren bir hat — XON/XOFF
 akış kontrolü, 8'den az veri biti — dosya yüklenmeden önce reddedilir. İlerleme işte görünür;
 yüklenen dosya gönderilince silinir (bu arada veri klasöründeki `transfers/` onu tutar; tek bir
 dosya doğrudan oraya gider, bir YMODEM toplu gönderiminin dosyaları önce sistemin geçici
