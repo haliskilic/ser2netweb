@@ -153,7 +153,8 @@ def test_play():
             await runner.play_lines(steps, "me", user="op", action="Boot")
             assert [s[:2] for s in seen] == [("dtr", False), ("rts", True), ("dtr", True), ("rts", False),
                                              ("break_condition", True), ("break_condition", False)], seen
-            assert seen[2][2] - seen[1][2] >= 0.045 and seen[4][2] - seen[3][2] >= 0.025, seen
+            # (Windows before 3.13: a clock tick, 16 ms, less at times)
+            assert seen[2][2] - seen[1][2] >= 0.04 and seen[4][2] - seen[3][2] >= 0.02, seen
             assert runner.lines() == {"dtr": True, "rts": False}
             whats = [(w, u, d["setting"], d["value"], d["action"]) for w, u, d in history.events]
             assert whats[:2] == [("serial-setting", "op", "dtr", False, "Boot"),
@@ -180,7 +181,7 @@ def test_play():
             t0 = time.monotonic()
             two = linesteps.parse("rts on, 60 ms, rts off")
             await asyncio.gather(runner.play_lines(two, "a"), runner.play_lines(two, "b"))
-            assert time.monotonic() - t0 >= 0.1
+            assert time.monotonic() - t0 >= 0.08
             # refusals
             one = linesteps.parse("rts on, 1 ms, rts off")
             hold = WriterHold("a job", "j1")
@@ -346,11 +347,11 @@ def test_server():
             view.login("view", PW)
             page = op.get("/api/mappings/lines0000001/console-view")[2]
             assert 'id="console-lines"' in page and "Reset &lt;b&gt;" in page, page[:1500]
-            assert page.count("hx-confirm=") == 1, "only an action marked so asks first"
             for b, mid in ((view, "lines0000001"), (op, "ro0000000001")):
                 assert 'id="console-lines"' not in b.get(f"/api/mappings/{mid}/console-view")[2]
             assert view.get("/api/mappings/lines0000001/lines")[0] == 403
             st, _h, menu = op.get("/api/mappings/lines0000001/lines")
+            assert menu.count("hx-confirm=") == 1, "only an action marked so asks first"
             assert st == 200 and "DTR: unknown" in menu and 'value="Quiet"' in menu, menu
             for fields, code, text in (({"rts": "on"}, 409, "no DTR / RTS lines"), ({"rts": "maybe"}, 400, "Nothing was"),
                                        ({"action": "Gone"}, 404, "any more"), ({}, 400, "Nothing was")):
