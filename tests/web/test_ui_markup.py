@@ -1399,10 +1399,9 @@ def test_mapping_form_protocols_and_ignored_settings():
 
     assert banners(out) == [], banners(out)
     mqtt = {"enabled": True, "host": "b", "base_topic": "t"}
+    # (a bridge's kept MQTT settings: hidden there, so no warning; the REST API names them)
     assert banners(render({"kind": "serialbridge", "serial_b": {"port": "COM4"},
-                           "mqtt": mqtt})) == [
-        "MQTT is on, but a serial-to-serial bridge does not publish to MQTT: its MQTT "
-        "settings are not used."]
+                           "mqtt": mqtt})) == []
     assert "nothing is published" in banners(render(
         {"network": {"protocol": "modbus", "port": 502}, "mqtt": mqtt}))[0]
     assert "no connections to close" in banners(render(

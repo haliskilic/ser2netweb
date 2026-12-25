@@ -78,7 +78,7 @@ def first_certificate(data: bytes) -> str:
     if start < 0 or stop < 0:
         return ""
     try:
-        der = base64.b64decode(data[start + len(begin):stop])
+        der = base64.b64decode(data[start + len(begin):stop].decode("ascii"))
     except ValueError:
         return ""
     return hashlib.sha256(der).hexdigest()
