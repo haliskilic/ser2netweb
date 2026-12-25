@@ -120,8 +120,13 @@ Servisi `sc stop ser2netweb` / `sc start ser2netweb` ile ya da *Hizmetler*'den
 (`services.msc`; orada *ser2netweb* olarak listelenir) yönetin. Birden çok kurulumu
 `--service-name NAME` ile yan yana çalıştırın: standalone exe'den adlandırılmış bir servis
 `C:\Program Files\ser2netweb\NAME.exe`'yi ve `C:\ProgramData\ser2netweb\NAME`'i kendiliğinden
-alır (bir kaynak checkout'undan her birine kendi `--data-dir`'ini verin). Birini
-`--uninstall-service` ile kaldırın (veri klasörü kalır; bir ser2netweb servisi yoksa 2.x'in
+alır (bir kaynak checkout'undan her birine kendi `--data-dir`'ini verin). Varsayılan servisin
+kendi klasörlerinden birinin adı (`can`, `logs`, `traces`, ...), bir `--data-dir`
+vermedikçe reddedilir. `--data-dir` de ser2netweb'e ait bir klasör olmalıdır: içinde başka
+dosyalar olan bir klasör reddedilir, çünkü içindeki her şey yalnızca SYSTEM ve
+Administrators'a açık hale getirilir. Bir servisi `--uninstall-service` ile kaldırın (veri
+klasörü kalır: son satır onu ve içindeki başka servislerin verisini yazar; ser2netweb
+çalıştırmayan bir servise dokunulmaz; bir ser2netweb servisi yoksa 2.x'in
 `ser2net` servisini kaldırır):
 
 ```bat
@@ -134,8 +139,8 @@ Servis, eşlemeleri başlatılıp yönetim arayüzü dinlemeye başlayana kadar 
 ondan sonra *Çalışıyor* durumundadır; bu yüzden `--install-service` bunu bekler ve başlarken
 duran bir servisi başarılı saymak yerine bildirir (çıkış koduyla ve nereye bakılacağıyla).
 Event loop'u 90 sn takılı kalan bir servis `hang.log` yazar ve çıkar, 5 sn sonra yeniden
-başlatılır (sınırı bir sistem ortam değişkeni olan `SER2NETWEB_LOOP_WATCHDOG` ayarlar;
-`0` = kapalı).
+başlatılır (sınırı bir sistem ortam değişkeni olan `SER2NETWEB_LOOP_WATCHDOG` ayarlar,
+en az 10; `0` = kapalı).
 
 Veri klasörüne bakın (varsayılan olarak `C:\ProgramData\ser2netweb\`):
 
@@ -163,7 +168,8 @@ ser2netweb-windows-x64.exe --install-service
 Servisi durdurur, `C:\Program Files\ser2netweb\` içindeki kopyayı değiştirir ve servisi yeniden
 başlatır — **yerinde**, servisin adını ve kullandığı veri klasörünü koruyarak (servisin
 kaydından okunur; bu yüzden `--data-dir` vermeyin). Yeni sürüm başlamazsa öncekisi geri
-konur ve yeniden başlatılır.
+konur ve yeniden başlatılır. Servisin durması için 3 dakikaya, yeni sürümün başlaması için 5
+dakikaya kadar beklenir.
 
 Başka hesaplar o veri klasörünün üstündeki bir klasörün adını değiştirebiliyorsa (`C:\`
 kökünde oluşturulmuş bir klasörde olduğu gibi) yükseltme uyarır: o klasörü kendilerine ait
@@ -237,7 +243,8 @@ dinlerler) ve cluster'ın UDP keşif portuna (41750) ulaşmasını engeller. Ayn
 erişim çalışmaya devam eder; bu yüzden durum ilk başta göze çarpmaz.
 
 Loopback dışında dinleyen bir şey varsa `--install-service` tam komutu yazar. Programa bağlı
-tek bir kural yönetim arayüzünü, her eşleme portunu ve cluster'ı kapsar:
+tek bir kural yönetim arayüzünü, bütün eşleme, havuz ve CAN servisi portlarını ve cluster'ı
+kapsar:
 
 ```bat
 netsh advfirewall firewall add rule name="ser2netweb" dir=in action=allow program="C:\Program Files\ser2netweb\ser2netweb.exe" enable=yes

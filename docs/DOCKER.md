@@ -303,7 +303,7 @@ helper and is not available from a container. Everything else about CAN buses:
   So that a stuck event loop doesn't leave a container that runs but forwards nothing,
   ser2netweb exits by itself when its loop has not run for 90 s (its threads' stacks in
   `/data/hang.log`), and the restart policy starts it again; `SER2NETWEB_LOOP_WATCHDOG` sets
-  the limit in seconds (`0` = off). A busy container is not affected: it gets back to its
+  the limit in seconds (at least 10; `0` = off). A busy container is not affected: it gets back to its
   loop within about a second, and `docker pause` is not counted.
 - **Logs.** Every log line goes to `/data/all.log` (rotated at 10 MB, 5 old files kept) and to the
   container's output, which Docker keeps without a limit by default: cap it with

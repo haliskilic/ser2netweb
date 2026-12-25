@@ -114,8 +114,12 @@ Manage it with `sc stop ser2netweb` / `sc start ser2netweb`, or *Services*
 (`services.msc`, where it is listed as *ser2netweb*). Run several instances side by side
 with `--service-name NAME`: from the standalone exe a named service gets
 `C:\Program Files\ser2netweb\NAME.exe` and `C:\ProgramData\ser2netweb\NAME` by itself
-(from a source checkout give each its own `--data-dir`). Remove one with
-`--uninstall-service` (the data directory is kept; without a ser2netweb service it removes
+(from a source checkout give each its own `--data-dir`). A name the default service uses for
+a folder of its own (`can`, `logs`, `traces`, ...) is refused, unless you give a
+`--data-dir`. A `--data-dir` must be a folder of its own too: one with other files in it is
+refused, as everything in it is restricted to SYSTEM and Administrators. Remove a service with
+`--uninstall-service` (the data directory is kept: the last line names it, and other
+services' data in it; a service that doesn't run ser2netweb is left alone; without a ser2netweb service it removes
 2.x's `ser2net` one):
 
 ```bat
@@ -128,7 +132,7 @@ The service is *Starting* until its mappings were started and its admin UI liste
 *Running* from then on, so `--install-service` waits for that and reports a service that
 stops while it starts (its exit code, and where to look) instead of success. A service
 whose event loop is stuck for 90 s writes `hang.log` and exits, and is started again 5 s
-later (`SER2NETWEB_LOOP_WATCHDOG`, a system environment variable, sets the limit; `0` = off).
+later (`SER2NETWEB_LOOP_WATCHDOG`, a system environment variable, sets the limit, at least 10; `0` = off).
 
 Look in the data directory (`C:\ProgramData\ser2netweb\` by default):
 
@@ -155,7 +159,8 @@ ser2netweb-windows-x64.exe --install-service
 It stops the service, replaces the copy in `C:\Program Files\ser2netweb\`, and starts it
 again — **in place**, keeping the service name and the data directory the service uses
 (read from its registration, so leave out `--data-dir`). If the new version doesn't start,
-the previous one is put back and started again.
+the previous one is put back and started again. It waits up to 3 minutes for the service to
+stop and up to 5 minutes for the new version to start.
 
 When other accounts can rename a folder above that data directory (as with a folder made at
 the root of `C:\`), the upgrade warns: they could swap it for one of their own. Move it to
@@ -225,7 +230,8 @@ and the cluster's UDP discovery port (41750). Local access on the same machine s
 works, which is why this isn't obvious at first.
 
 `--install-service` prints the exact command when anything listens beyond loopback. One
-program-scoped rule covers the admin UI, every mapping port and the cluster:
+program-scoped rule covers the admin UI, every mapping, pool and CAN service port and the
+cluster:
 
 ```bat
 netsh advfirewall firewall add rule name="ser2netweb" dir=in action=allow program="C:\Program Files\ser2netweb\ser2netweb.exe" enable=yes
