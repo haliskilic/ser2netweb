@@ -31,6 +31,7 @@ Checked:
 Run: python3 tests/history/test_history_archive_edges.py
 """
 import asyncio
+import codecs
 import datetime
 import io
 import json
@@ -225,6 +226,20 @@ def test_decrypt_command_edges():
             assert not os.path.exists(os.path.join(tmp, "eof.json"))
         finally:
             crypto.getpass.getpass = real_getpass
+        # a passphrase file as Windows' tools write it: a byte order mark, UTF-16, CRLF
+        pw = os.path.join(tmp, "pass.txt")
+        for data_ in ((PASS + "\n").encode("utf-8-sig"), (PASS + "\r\n").encode("utf-16"),
+                      codecs.BOM_UTF16_BE + (PASS + "\r\nmore").encode("utf-16-be"),
+                      PASS.encode()):
+            with open(pw, "wb") as fh:
+                fh.write(data_)
+            code, said = _decrypt_main(["decrypt", enc, "-o", os.path.join(tmp, "win.json"),
+                                        "--force", "--passphrase-file", pw])
+            assert code == 0, (code, data_[:4], said)
+        with open(pw, "wb") as fh:
+            fh.write(b"p\xe9ss\n")
+        code, said = _decrypt_main(["decrypt", enc, "--passphrase-file", pw])
+        assert code == 2 and "is not text" in said, (code, said)
         code, said = _decrypt_main(["decrypt", enc, "-o", os.path.join(tmp, "x.json"),
                                     "--passphrase-file", os.path.join(tmp, "no-such-file")])
         assert code == 2 and "no passphrase" in said, (code, said)

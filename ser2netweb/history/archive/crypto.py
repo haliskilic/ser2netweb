@@ -40,18 +40,20 @@ somewhere safe, apart from the backups.
 from __future__ import annotations
 
 import argparse
+import codecs
 import datetime
 import getpass
 import hashlib
 import json
 import os
+import re
 import secrets
 import stat
 import struct
 import sys
 import tempfile
 import unicodedata
-from typing import Any, Optional
+from typing import IO, Any, Optional
 
 MAGIC = b"S2NWBAK4"
 KDF_SCRYPT = 1
@@ -343,6 +345,21 @@ def _write_private(out: str, data: bytes) -> None:
             os.unlink(tmp)
 
 
+PASSPHRASE_FILE_MAX = 64 * 1024
+
+
+def _first_line(fh: IO[bytes]) -> str:
+    """The first line of a passphrase file, read by its byte order mark: Notepad may save
+    UTF-8 with one, PowerShell 5.1's `>` writes UTF-16. Raises UnicodeDecodeError."""
+    data = fh.readline(PASSPHRASE_FILE_MAX)
+    utf16 = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    if utf16:   # (a line's end is two bytes there)
+        data += fh.read(PASSPHRASE_FILE_MAX)
+        data = data[:len(data) & ~1]
+    text = data.decode("utf-16" if utf16 else "utf-8-sig")
+    return re.split(r"\r\n|\r|\n", text, maxsplit=1)[0]
+
+
 def main(argv: list[str]) -> int:
     """`ser2netweb backup decrypt FILE [-o OUT] [--passphrase-file F] [--force]`: 0 done, 1
     wrong passphrase / not a backup / a changed file, 2 usage, a file that can't be read or
@@ -390,10 +407,14 @@ def main(argv: list[str]) -> int:
         if args.passphrase_file == "-":  # noqa: S105 - a file name, not a password
             passphrase = sys.stdin.readline().rstrip("\r\n")
         elif args.passphrase_file:
-            with open(args.passphrase_file, encoding="utf-8") as fh:
-                passphrase = fh.readline().rstrip("\r\n")
+            with open(args.passphrase_file, "rb") as fh:
+                passphrase = _first_line(fh)
         else:
             passphrase = getpass.getpass("Backup passphrase: ")
+    except UnicodeDecodeError:
+        print(f"ser2netweb backup: {args.passphrase_file}: the passphrase file is not text "
+              "(UTF-8)", file=sys.stderr)
+        return 2
     except (OSError, EOFError, KeyboardInterrupt) as e:
         print(f"ser2netweb backup: no passphrase: {e}", file=sys.stderr)
         return 2
