@@ -15,12 +15,14 @@ import asyncio
 import os
 import random
 import sys
+import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 from ser2netweb.config import ConfigError, MappingConfig, local_echo
 from ser2netweb.engine import echo as E
-from ser2netweb.engine.bridge import MappingRunner
+from ser2netweb.engine import modbus
+from ser2netweb.engine.bridge import MappingRunner, _ClientConn
 
 CHAR = 11 / 115200
 
@@ -123,6 +125,116 @@ async def test_filter_random():
         assert bytes(echoes) == b"".join(sent), (i, sent)
         assert bytes(out) == b"<ok>" * len(sent), (i, sent, bytes(out))
     print("300 random lines: every echo out, every answer through  OK")
+
+
+def request(i, distinct):
+    unit = 1 + i % distinct
+    return (modbus.rtu_wrap(unit, bytes([3, 0, i % distinct, 0, 2])),
+            modbus.rtu_wrap(unit, bytes([3, 4, 0, i % 250, 0, 7])))
+
+
+async def test_after_a_lost_echo():
+    """A damaged or lost echo costs itself only: the next ones are found, no answer is."""
+    for lost in (True, False):
+        for distinct in (1, 5, 100):
+            for period in (0.02, 0.12):
+                f, out, _ = filtered()
+                for i in range(12):
+                    req, reply = request(i, distinct)
+                    out.clear()
+                    f.sent(req, CHAR)
+                    echo = req if i != 3 else b"" if lost else req[:3] + b"\xee" + req[4:]
+                    f.feed(echo + reply[:2])
+                    f.feed(reply[2:])
+                    assert out.endswith(reply), (lost, distinct, period, i, out.hex())
+                    assert i == 3 or bytes(out) == reply, (lost, distinct, period, i, out.hex())
+                    await asyncio.sleep(period)
+                assert f.missed <= 1, f.missed
+    # a long write whose end was lost, then the next one's echo
+    f, out, _ = filtered()
+    f.sent(bytes(range(40)), CHAR)
+    f.sent(b"second write", CHAR)
+    f.feed(bytes(range(30)) + b"second write" + b"answer")
+    assert bytes(out) == b"answer" and f.missed == 1, bytes(out)
+    # what the device says while an echo is lost is no echo of a short later write
+    f, out, _ = filtered()
+    f.sent(b"status\r", CHAR)
+    f.sent(b"ok", CHAR)
+    f.feed(b"ok 12\r")
+    assert bytes(out) == b"ok 12\r", bytes(out)
+    # an answer equal to a lost echo is taken for it, once; the next exchange is right again
+    f, out, _ = filtered()
+    write = modbus.rtu_wrap(1, bytes.fromhex("0600010007"))
+    f.sent(write, CHAR)
+    f.feed(write)
+    assert not out
+    await asyncio.sleep(0.12)
+    f.sent(write, CHAR)
+    f.feed(write + write)
+    assert bytes(out) == write, bytes(out)
+    print("after a damaged or lost echo the next ones are found, answers stay whole  OK")
+
+
+async def test_never_the_devices():
+    """Random echoes lost or damaged, answers of short frames alike: every byte of an answer
+    that does not repeat its request comes through."""
+    rng = random.Random(2)
+    for i in range(400):
+        f, out, _ = filtered()
+        want = b""
+        for _ in range(8):
+            req = bytes(rng.choice(b"abc") for _ in range(rng.choice((1, 2, 3, 5, 30))))
+            answer = bytes(rng.choice(b"xyz") for _ in range(rng.randint(1, 9)))
+            f.sent(req, CHAR)
+            kind = rng.random()
+            f.feed(b"" if kind < 0.2 else req[:-1] + b"#" if kind < 0.4 else req)
+            f.feed(answer)
+            want += answer
+        f.reset()
+        got = bytes(b for b in out if b in b"xyz")
+        assert got == want, (i, got, want)
+    print("400 random lines with bad echoes: every answer whole  OK")
+
+
+async def test_slow_lines():
+    # 50 baud: a character takes 0.2 s
+    f, out, _ = filtered()
+    f.sent(b"PING1\r", 0.12)
+    for b in b"PING1\r":
+        await asyncio.sleep(0.12)
+        f.feed(bytes([b]))
+    assert f._hold_s > 0.3 and not out, bytes(out)
+    # a line slower than its baud rate says: the time goes on while the echo comes in
+    late, E.ECHO_LATE_S = E.ECHO_LATE_S, 0.1
+    try:
+        f, out, _ = filtered()
+        data = random.Random(1).randbytes(640)
+        f.sent(data, 0.0001)
+        for i in range(0, 640, 64):
+            await asyncio.sleep(0.03)
+            f.feed(data[i:i + 64])
+        assert not out and f.missed == 0, len(out)
+    finally:
+        E.ECHO_LATE_S = late
+    print("slow lines: the echo of 50 baud, and one later than its line time  OK")
+
+
+async def test_purge():
+    from ser2netweb.engine.protocols.base import PortCommand
+    r = MappingRunner(raw("on"))
+    r.mapping.network.protocol = "rfc2217"
+    port, seen = Port(echoes=False), Seen()
+    r._link.attach(port.reader, port)
+    r.add_monitor(seen)
+    c = _ClientConn(r, asyncio.StreamReader(), port, "10.0.0.5", 1)
+    done = []
+    c._session = types.SimpleNamespace(take_net_out=lambda: b"")
+    c._parts.extend([b"hello", PortCommand(lambda: done.append(1))])
+    await c._carry_out()
+    assert done and not r._echo._due
+    r._echo.feed(b"hello")      # (now it can only be the device's)
+    assert bytes(seen.data) == b"hello", bytes(seen.data)
+    print("RFC 2217 PURGE-DATA: no echo is waited for any more  OK")
 
 
 class Port:
@@ -241,6 +353,10 @@ async def main():
     await test_filter()
     await test_filter_damaged_and_late()
     await test_filter_random()
+    await test_after_a_lost_echo()
+    await test_never_the_devices()
+    await test_slow_lines()
+    await test_purge()
     await test_raw_mapping()
     await test_serial_bridge()
     test_setting()

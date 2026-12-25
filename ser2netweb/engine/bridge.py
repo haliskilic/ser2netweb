@@ -1312,6 +1312,8 @@ class _ClientConn:
                 self._send_net(session.take_net_out())
             else:
                 part.apply()
+                if not part.settle and not read_only and not self.listen_only:
+                    runner.port_purged()
                 self._send_net(session.take_net_out())
         return written
 
@@ -2482,6 +2484,11 @@ class MappingRunner:
         if self._echo is not None:
             baud = getattr(self._link.serial, "baudrate", 0) or self.mapping.serial.baudrate
             self._echo.sent(data, 11 / max(1, int(baud)))
+
+    def port_purged(self) -> None:
+        """An RFC 2217 client emptied the port's buffers: an echo may be gone with them."""
+        if self._echo is not None:
+            self._echo.purged()
 
     def _echoed(self, data: bytes) -> None:
         """The adapter's copy of what was sent: nobody gets it; the trace and the traffic
