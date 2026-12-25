@@ -149,11 +149,34 @@ class FailingPorts:
 
     async def open(self, settings):
         self.opens += 1
-        reader = asyncio.StreamReader()
+        loop, reader = asyncio.get_running_loop(), asyncio.StreamReader()
         if self.says:
             reader.feed_data(self.says)
-        asyncio.get_running_loop().call_later(
-            0.01, reader.set_exception, OSError(5, "Input/output error"))
+
+        def fail():
+            # (what it sent is read first. Where the loop's clock ticks in 15.6 ms steps,
+            # Windows before Python 3.13, the 10 ms can be over at once)
+            if self.says and reader._buffer:
+                loop.call_later(0.001, fail)
+            else:
+                reader.set_exception(OSError(5, "Input/output error"))
+        loop.call_later(0.01, fail)
+        return reader, _Writer(), FakeSerial(), settings.port
+
+
+class FailingPairs(FailingPorts):
+    """A bridge's two ports: in one round both fail at the same time, in the next only the
+    first one does (the bridge closes the other then)."""
+
+    async def open(self, settings):
+        self.opens += 1
+        reader = asyncio.StreamReader()
+        if self.opens % 2:
+            self.first = reader
+        else:
+            failing = [self.first, reader] if self.opens % 4 else [self.first]
+            asyncio.get_running_loop().call_later(0.01, lambda: [
+                r.set_exception(OSError(5, "Input/output error")) for r in failing])
         return reader, _Writer(), FakeSerial(), settings.port
 
 
@@ -183,10 +206,10 @@ def _pair_mapping():
         "serial_b": {"port": "/dev/ttyFB"}})
 
 
-async def _attempts(m, says=b"", rounds=8):
+async def _attempts(m, says=b"", rounds=8, kind=FailingPorts):
     """The mapping on a port that fails at once, until ``rounds`` opens: (the backoff's
     delay before each further attempt, log lines)."""
-    ports, logs, delays = FailingPorts(says), [], []
+    ports, logs, delays = kind(says), [], []
 
     async def wait(self, stop):
         delays.append(self.pause())
@@ -211,6 +234,12 @@ async def _fails_at_once():
         # a device that says something each time has worked: no slower retries
         delays, _logs = await _attempts(m, says=b"hello")
         assert max(delays) < 1, delays
+    # the same error of one side or of both: the same text, not a new line at each attempt
+    delays, logs = await _attempts(_pair_mapping(), kind=FailingPairs)
+    assert max(delays) >= 10, delays
+    errors = [ln for ln in logs if ln.startswith("serial bridge error")]
+    assert len(errors) <= 2 and set(errors) == {
+        "serial bridge error: [Errno 5] Input/output error"}, errors
 
 
 async def _steady_again():

@@ -157,6 +157,10 @@ UDP_NEW_SESSIONS_PER_S = 20
 # long; a peer that keeps the connection up but reads nothing is then cut off, instead of
 # holding one of the mapping's connection slots for as long as TCP takes to give up
 TCP_CLOSE_TIMEOUT_S = 5.0
+# ... and after a closeon close has sent everything, the client gets this long to close too:
+# what it still sends meanwhile would reset a connection closed at once, and it would lose
+# what it has not read yet
+CLOSE_LINGER_S = 2.0
 # a serial BREAK (telnet IAC BRK, the web console): the line is held in the break condition
 # this long, as pyserial's send_break() and most terminal programs do
 BREAK_S = 0.25
@@ -1041,6 +1045,7 @@ class _ClientConn:
         # a graceful close under way: when it last got on (_close_look)
         self._close_timer: Optional[asyncio.TimerHandle] = None
         self._close_left: Optional[tuple[int, int]] = None
+        self._linger = True   # it waits for the client to close as well (_end_output)
         # its traffic history session (None: none yet), what it sent that reached the port
         # and what it was given of the device's output
         self.session: Optional[Session] = None
@@ -1377,6 +1382,8 @@ class _ClientConn:
                     if d:
                         self.writer.write(d)
                 await self.writer.drain()
+                if self._linger:
+                    await self._end_output()
                 raise _Disconnect("closed by closeon match")
             try:
                 self.writer.write(data)
@@ -1391,6 +1398,32 @@ class _ClientConn:
                     self._out.get_nowait()
                 return
             self._last_activity = time.monotonic()
+
+    async def _end_output(self) -> None:
+        """A graceful close, everything written: tell the client that this was all, and go on
+        reading (and dropping: _pump_net_to_serial) what it sends until it has closed too,
+        CLOSE_LINGER_S after it took the last byte at most. (TLS can't end one direction
+        alone: closed at once.)"""
+        if not self.writer.can_write_eof():
+            return
+        self.writer.write_eof()   # (goes out behind what is still queued)
+        end = 0.0
+        while not _data_ended(self.reader):
+            if self._unsent():    # (_close_look cuts off one that takes nothing)
+                end = 0.0
+            elif not end:
+                end = time.monotonic() + CLOSE_LINGER_S
+            elif time.monotonic() >= end:
+                return
+            await asyncio.sleep(0.05)
+
+    def _unsent(self) -> int:
+        """Bytes written for the client that it has not taken yet (as far as can be told)."""
+        waiting = 0
+        with contextlib.suppress(Exception):
+            waiting = self.writer.transport.get_write_buffer_size()
+            waiting += _unacknowledged(self.writer.get_extra_info("socket"))
+        return waiting
 
     async def _pump_poll(self) -> None:
         session = self._session
@@ -1421,12 +1454,16 @@ class _ClientConn:
         with contextlib.suppress(Exception):
             self.writer.transport.abort()
 
-    def request_graceful_close(self, reason: str = "closed by closeon match") -> None:
+    def request_graceful_close(self, reason: str = "closed by closeon match",
+                               linger: bool = True) -> None:
         """Stop feeding new serial data, but let already-queued bytes flush to the
         client before closing (used by closeon so the triggering data is delivered). A
-        client that takes none of them for TCP_CLOSE_TIMEOUT_S is cut off."""
+        client that takes none of them for TCP_CLOSE_TIMEOUT_S is cut off. ``linger``: wait
+        for it to close too, a moment (_end_output); not when another link is waiting to
+        take over."""
         if self._closing:
             return
+        self._linger = linger
         if self._deaf:  # nothing can be delivered to it any more
             self.kick(reason)
             return
@@ -1442,11 +1479,7 @@ class _ClientConn:
     def _close_look(self) -> None:
         """Every TCP_CLOSE_TIMEOUT_S of a graceful close: go on while the client takes what
         is queued for it, else end the session."""
-        waiting = 0
-        with contextlib.suppress(Exception):
-            waiting = self.writer.transport.get_write_buffer_size()
-            waiting += _unacknowledged(self.writer.get_extra_info("socket"))
-        left = (self._out.qsize(), waiting)
+        left = (self._out.qsize(), self._unsent())
         if left == self._close_left:
             self.kick(self.close_reason)
             return
@@ -2748,7 +2781,7 @@ class MappingRunner:
             except Exception:  # still away (said when the link went to another target)
                 continue
             client.request_graceful_close(
-                f"the first target {host_port(*target)} answers again")
+                f"the first target {host_port(*target)} answers again", linger=False)
             return conn
 
     async def _client_supervisor(self) -> None:
@@ -2901,9 +2934,12 @@ class MappingRunner:
                 raise
             except Exception as e:
                 if not self._stop.is_set():
-                    # TaskGroup raises an ExceptionGroup; flatten its messages
+                    # TaskGroup raises an ExceptionGroup; flatten its messages, the same
+                    # one of both sides once (else the text changes with whether the other
+                    # side had failed too by then, and each change is logged)
                     inner = getattr(e, "exceptions", None)
-                    st.last_error = "; ".join(str(x) for x in inner) if inner else str(e)
+                    st.last_error = "; ".join(dict.fromkeys(str(x) for x in inner)) \
+                        if inner else str(e)
                     if was_open:
                         steady.lost(st.bytes_in + st.bytes_out)
                         st.device_lost += 1
