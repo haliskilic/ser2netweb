@@ -18,6 +18,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from tests._server import free_port
 from tests._asgi import App, _close_loggers, cookies as parse_cookies
 from ser2netweb import reload as cfg_reload
 from ser2netweb import syslog_out
@@ -576,10 +577,7 @@ def test_mask_personal_data():
 
 def test_queue_bounds_and_unreachable_nonblocking():
     # Find a closed TCP port
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    closed_port = probe.getsockname()[1]
-    probe.close()
+    closed_port = free_port()
 
     errors: list[str] = []
     s = SyslogSettings(
@@ -619,10 +617,7 @@ def test_queue_bounds_and_unreachable_nonblocking():
 def test_settings_ui_reload_and_metrics():
     port, chunks, close_srv, _close_clients = _start_tcp_collector()
     # Find a closed TCP port for testing failed-test flash path
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    closed_port = probe.getsockname()[1]
-    probe.close()
+    closed_port = free_port()
     try:
         cfg_dict = {
             "users": [{

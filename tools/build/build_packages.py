@@ -15,11 +15,11 @@ writes the two packages packaging/nfpm.yaml describes into OUT, named as
 tools/release/release_guard.py lists them for ser2netweb/__init__.py's version:
 
   /usr/bin/ser2netweb                         the executable, unchanged
-  /usr/lib/systemd/system/ser2netweb.service  systemd/ser2netweb-standalone.service with
+  /usr/lib/systemd/system/ser2netweb.service  packaging/systemd/ser2netweb-standalone.service with
                                               ExecStart=/usr/bin/ser2netweb (unit())
   /usr/lib/systemd/system/ser2netweb-helper.service
                                               the privileged helper (CAN interfaces; root):
-                                              systemd/ser2netweb-helper-standalone.service
+                                              packaging/systemd/ser2netweb-helper-standalone.service
                                               with /usr/bin/ser2netweb (helper_unit())
   /usr/lib/sysusers.d/ser2netweb.conf         the account ser2netweb, home /var/lib/ser2netweb
   /usr/lib/tmpfiles.d/ser2netweb.conf         /var/lib/ser2netweb, 0700, the account's

@@ -69,7 +69,9 @@ class Problem:
             extra = EXTRAS.get(self.dist, "all")
             return (f'pip install "ser2netweb[{extra}]", or pipx inject ser2netweb {self.dist}'
                     + ("" if self.missing else ", then restart ser2netweb"))
-        return f"pip install -r {REQUIREMENTS}" + ("" if self.missing else ", then restart ser2netweb")
+        # (into lib/: a Python the distribution manages takes no package, PEP 668)
+        python = "python" if sys.platform == "win32" else "python3"
+        return f"{python} -m pip install --target lib -r {REQUIREMENTS}" + ("" if self.missing else ", then restart ser2netweb")
 
     def _distro_hint(self) -> str:
         """The recipe's command for this package ({dist}: its PyPI name, {extra}: the extra

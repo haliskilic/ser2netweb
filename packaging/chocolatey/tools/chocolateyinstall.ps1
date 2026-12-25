@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 
 # The release's Windows executable and its SHA-256, from the release's SHA256SUMS
-# (python tools/windows_channels.py chocolatey vX.Y.Z sets both lines). x64 only.
+# (python tools/release/windows_channels.py chocolatey vX.Y.Z sets both lines). x64 only.
 $url64 = 'https://github.com/haliskilic/ser2netweb/releases/download/v3.0.0/ser2netweb-windows-x64.exe'
 $checksum64 = '079f7943adc1d446026fa0d42dd9ba5b95ff91fa010e571923f4d0237d48b632'
 

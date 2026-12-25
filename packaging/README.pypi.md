@@ -24,7 +24,7 @@ ser2netweb                           # asks for the web UI's address on the cons
 Python 3.10 or newer on Linux, macOS or Windows. The extras add the optional features:
 `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography: self-signed
 certificates in-process), `can` (python-can: CAN adapters without a Linux driver), `dbc`
-(cantools: DBC files), `sftp` (asyncssh with bcrypt: the traffic history's archive
+(cantools: ARXML, KCD and SYM databases; DBC files need nothing), `sftp` (asyncssh with bcrypt: the traffic history's archive
 destinations over SFTP), `smb` (smbprotocol: archive destinations on a Windows or Samba
 share), `all` (every one); later: `pipx inject ser2netweb paho-mqtt`.
 On Linux, opening a serial port needs membership in its group (`dialout` on Debian,

@@ -25,7 +25,7 @@ coverage-html/
 /clients/*/build/
 /clients/*/*.egg-info/
 
-# the website build (tools/build_site.py build web; a bare `mkdocs build` writes site/,
+# the website build (tools/build/build_site.py build web; a bare `mkdocs build` writes site/,
 # the folder package-repo.yml builds the repository tree in)
 /site/
 /web/

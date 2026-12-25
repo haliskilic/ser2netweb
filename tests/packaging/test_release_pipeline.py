@@ -278,12 +278,12 @@ def test_release_files_named():
     provenance = next(st for st in order if "actions/attest-build-provenance@" in st)
     for exe in release_guard.RELEASE_EXECUTABLES:
         assert f"            out/{exe}\n" in provenance, exe
-    for pattern in ("out/ser2netweb_*.deb", "out/ser2netweb-*.rpm", "out/ser2netweb-*.whl",
-                    "out/ser2netweb-*.tar.gz", "out/update-manifest.json"):
-        assert f"            {pattern}\n" in provenance, pattern
         stem = exe.removesuffix(".exe")
         assert any(f"subject-path: out/{exe}\n          sbom-path: out/{stem}.cdx.json\n" in st
                    for st in order), f"no SBOM attestation for {exe}"
+    for pattern in ("out/ser2netweb_*.deb", "out/ser2netweb-*.rpm", "out/ser2netweb-*.whl",
+                    "out/ser2netweb-*.tar.gz", "out/update-manifest.json"):
+        assert f"            {pattern}\n" in provenance, pattern
     print(f"the release files are release_guard's {len(want)} names, checked before they are "
           "attested; every executable has both attestations, every package, the wheel, the "
           "sdist and the update manifest their provenance  OK")

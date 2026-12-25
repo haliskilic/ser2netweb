@@ -260,6 +260,10 @@ other_ser2net() {  # another ser2net (the classic daemon, a source install) is t
 HELPER=$NAME-helper
 HELPER_DEST=/etc/systemd/system/$HELPER.service
 HELPER_ALLOW=/etc/$NAME/helper.json
+HELPER_DROPIN_DIR=/etc/systemd/system/$HELPER.service.d
+noexec_dropin_ours() {  # FILE: a drop-in this script wrote (its first line says so)
+    head -n 1 "$1" 2>/dev/null | grep -q "^# written by $NAME-install\.sh"
+}
 helper_ours() {  # the CAN buses' root helper, set up by hand (docs/CAN.md), runs this binary
     [ -f "$root$HELPER_DEST" ] && grep -q "^ExecStart=$BIN_DEST " "$root$HELPER_DEST"
 }
@@ -295,9 +299,9 @@ drop_old_user() {  # --remove-old-user: 2.9.x's account, when nothing else may u
 }
 
 # --- the updater's units ------------------------------------------------------------
-# systemd/ser2netweb-update.path and systemd/ser2netweb-update.service as this release has
+# packaging/systemd/ser2netweb-update.path and packaging/systemd/ser2netweb-update.service as this release has
 # them, carried here so that a release's four files stay all there is to download
-# (tests/test_install_script.py keeps the copies the same)
+# (tests/packaging/test_install_script.py keeps the copies the same)
 update_path_unit() {
     cat <<'UNIT'
 [Unit]
@@ -484,12 +488,17 @@ if [ "$uninstall" = 1 ]; then
     if [ "$live" = 1 ] && [ -e "$UNIT_DEST" ]; then
         systemctl disable --now "$NAME.service" 9>&- || true
     fi
-    rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$DROPIN_DIR/tmpdir.conf" "$root$BIN_DEST"
+    rm -f "$root$UNIT_DEST" "$root$DROPIN_DIR/listen.conf" "$root$BIN_DEST"
+    # (one the ser2netweb package wrote stays: its service needs it)
+    for f in "$root$DROPIN_DIR/tmpdir.conf" "$root$HELPER_DROPIN_DIR/tmpdir.conf"; do
+        if noexec_dropin_ours "$f"; then rm -f "$f"; fi
+    done
+    rmdir "$root$HELPER_DROPIN_DIR" 2>/dev/null || true
     rmdir "$root$DROPIN_DIR" 2>/dev/null || true
     # the updater, and what it keeps next to the binary (the binary before, its lock, the
     # note of an update it began)
     if remove_update_units; then say "removed the updater ($UPDATE_PATH_DEST, $UPDATE_SERVICE_DEST)"; fi
-    # the root helper, which starts the binary removed here (its drop-ins stay)
+    # the root helper, which starts the binary removed here (your drop-ins stay)
     if helper_ours; then
         if [ "$live" = 1 ]; then systemctl disable --now "$HELPER.service" 9>&- || true; fi
         rm -f "$root$HELPER_DEST"
@@ -681,6 +690,15 @@ if [ "$noexec_tmp" = 1 ]; then
         "Environment=TMPDIR=$CACHE" > "$root$DROPIN_DIR/tmpdir.conf"
     chmod 0644 "$root$DROPIN_DIR/tmpdir.conf"
     say "/tmp is mounted noexec: the service unpacks into $CACHE ($DROPIN_DIR/tmpdir.conf)"
+    # the root helper runs the same binary (not where a drop-in sets TMPDIR already)
+    if helper_ours && ! grep -qs '^Environment=.*TMPDIR=' "$root$HELPER_DROPIN_DIR"/*.conf; then
+        mkdir -p "$root$HELPER_DROPIN_DIR"
+        printf '%s\n' "# written by $NAME-install.sh: /tmp is mounted noexec here, and the binary" \
+            "# unpacks itself on every start (into its cache directory instead)" \
+            "[Service]" "CacheDirectory=$HELPER" "CacheDirectoryMode=0700" \
+            "Environment=TMPDIR=/var/cache/$HELPER" > "$root$HELPER_DROPIN_DIR/tmpdir.conf"
+        chmod 0644 "$root$HELPER_DROPIN_DIR/tmpdir.conf"
+    fi
 fi
 
 # --- the updater ----------------------------------------------------------------------
