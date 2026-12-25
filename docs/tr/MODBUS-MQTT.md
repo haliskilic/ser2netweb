@@ -94,7 +94,7 @@ düzenle** ile bir satır):
 | `scale` | yayımlanan değer = ham × scale (0 ya da 1: ölçeklenmez) | 1 |
 | `writable` | MQTT yazabilir (coil'ler ve holding register'lar; string değil, bit değil) | false |
 | `min`, `max`, `allowed` | MQTT'nin yazabileceği değerler (noktanın kendi biriminde, yayımlandığı gibi); bunların dışındaki bir yazma reddedilir | sınır yok |
-| `poll` | `false`: yalnızca yazılan bir nokta (bir komut register'ı); hiç okunmaz, yazma geri okunmaz | true |
+| `poll` | `false`: yalnızca yazılan bir nokta (bir komut register'ı); poll edilmez, yazma geri okunmaz (adresi yalnızca [yankılayan bir adaptörü anlamak için](kilavuz/modbus-mqtt.md) okunur) | true |
 | `pulse_ms` | yazılabilir bir coil: true yazıldıktan bu kadar milisaniye sonra false yazılır, 50–600000 (bkz. *Darbeler*) | — |
 | `safe_value`, `safe_after_s` | yazılabilir bir nokta: broker (ya da Sparkplug primary host'u) o kadar saniye, 1–86400, yokken yazılan değer (bkz. *Güvenli değerler*) | — |
 

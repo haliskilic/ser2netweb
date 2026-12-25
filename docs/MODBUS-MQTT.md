@@ -93,7 +93,7 @@ points as fields**):
 | `scale` | published value = raw × scale (0 or 1: not scaled) | 1 |
 | `writable` | MQTT may write it (coils and holding registers; not a string, not a bit) | false |
 | `min`, `max`, `allowed` | what MQTT may write (in the point's units, as published); a write outside them is refused | no limit |
-| `poll` | `false`: a write-only point (a command register), never read, a write not read back | true |
+| `poll` | `false`: a write-only point (a command register), never polled, a write not read back (its address is read only to [notice an adapter that echoes](user-guide/modbus-mqtt.md)) | true |
 | `pulse_ms` | a writable coil: a write of true is followed by a write of false this many milliseconds later, 50–600000 (see *Pulses*) | — |
 | `safe_value`, `safe_after_s` | a writable point: the value written once the broker (or the Sparkplug primary host) has been away for that many seconds, 1–86400 (see *Safe values*) | — |
 

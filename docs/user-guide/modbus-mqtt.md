@@ -24,8 +24,12 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
   the next master or poll point. A reply that comes even later can't be told from the next
   read's when both ask for the same function and size, so after an unanswered request the
   gateway makes such a read twice and takes only the second answer (a write is never sent
-  twice: a second reply is waited for). An RS-485 adapter that echoes what is sent is
-  noticed at the first read, and its echo is not taken for a slave's reply to a write.
+  twice: a second reply is waited for). A slave that is late again and again can still
+  shift an answer: give it a longer response timeout. An RS-485 adapter that echoes what is
+  sent is noticed at the first read, and its echo is not taken for a slave's reply to a
+  write. If the first request after the port opens is a write of a single coil or register
+  (FC5, FC6, FC22), the gateway reads that address once before it (FC1 or FC3) to find out;
+  the slave may refuse that read.
   Bytes that are not the reply are dropped and show up in
   the trace as `ser>drop`, in the console and in the hex view. A broadcast (unit 0) write
   (FC5/6/15/16/22) goes on the bus and is answered, after a 200 ms turnaround (at most the

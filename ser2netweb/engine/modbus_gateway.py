@@ -102,6 +102,9 @@ GUARD_S = 0.25
 # not taken for a later request's as it is (see _exchange).
 OWED_S = 60.0
 OWED_MAX = 8          # ... and at most this many such requests per unit are kept in mind
+# A read made twice may leave an answer on its way too; the next read is then made twice as
+# well, this many times in a row at most (a value that changes all the time looks the same)
+OWED_AGAIN_MAX = 3
 # After a broadcast (unit 0), which no slave answers: the time the slaves get to carry it
 # out before the next request goes out (the Modbus serial line specification's turnaround
 # delay, 100-200 ms; at most the response timeout).
@@ -364,8 +367,11 @@ class ModbusGatewayRunner:
         self._dirty: Optional[float] = None
         self._owed: dict[int, tuple[float, list[bytes]]] = {}
         self._slowest: dict[int, float] = {}
-        # the open port (its reader) whose adapter echoes what is sent, None: none does
+        self._owed_again: dict[int, int] = {}  # reads made twice in a row (OWED_AGAIN_MAX)
+        # the open port (its reader) whose adapter echoes what is sent, None: none does; and
+        # the one of which it is known whether it does (see _look_for_echo)
         self._echo_on: Any = None
+        self._echo_known: Any = None
         self._refused_soon: dict[str, list[_Write]] = {}  # see _refuse_soon
         # edge mode: the polled units, in the order their first point is listed (a point on
         # unit 0, the broadcast address, is never read: no slave answers a broadcast), and the
@@ -603,15 +609,19 @@ class ModbusGatewayRunner:
             reader, writer = self._link.reader, self._link.writer
             if reader is None or writer is None:  # not open (yet), or lost meanwhile
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
-            if self._closing and job is None:
-                return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
-            if job is not None and job.wanted is not None and not job.wanted():
-                raise _Withdrawn
-            if (master is not None and master.writer.is_closing()
-                    and modbus.is_read_request(pdu)):  # nobody is left to take the answer
-                return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
-            self._reply_to = _REQUESTER.get()
             try:
+                if (function in (5, 6, 22) and unit != modbus.BROADCAST
+                        and self._echo_known is not reader
+                        and not (self._closing and job is None)):
+                    await self._look_for_echo(reader, writer, unit, pdu)
+                if self._closing and job is None:
+                    return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
+                if job is not None and job.wanted is not None and not job.wanted():
+                    raise _Withdrawn
+                if (master is not None and master.writer.is_closing()
+                        and modbus.is_read_request(pdu)):  # nobody is left to take the answer
+                    return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
+                self._reply_to = _REQUESTER.get()
                 await self._settle(reader)  # drop what the line holds, then send
                 rpdu = await self._exchange(reader, writer, unit, pdu, job)
             except asyncio.TimeoutError:  # (an OSError too, since Python 3.11)
@@ -621,6 +631,17 @@ class ModbusGatewayRunner:
             if rpdu is None:  # no reply from that slave in time
                 return modbus.exception_pdu(function, modbus.GATEWAY_TARGET_FAILED)
             return rpdu
+
+    async def _look_for_echo(self, reader, writer, unit: int, pdu: bytes) -> None:
+        """Before the first single write (``pdu``: FC5, FC6, FC22) on an open port that has
+        not shown yet whether its adapter echoes what is sent: read what it writes to, once.
+        The slave's reply to such a write looks like the echo; a read's does not, and whether
+        its request comes back shows even if the slave refuses it or does not answer."""
+        self._reply_to = (None, None)  # (the gateway's own request, like a poll's)
+        await self._settle(reader)
+        await self._exchange(reader, writer, unit, bytes(
+            [modbus.READ_COILS if pdu[0] == 5 else modbus.READ_HOLDING]) + pdu[1:3].ljust(
+                2, b"\0") + b"\0\x01", None)
 
     async def _send(self, writer, rtu_req: bytes, job: Optional[_Write]) -> float:
         """Put a request on the line; returns when it will have gone out (loop time)."""
@@ -649,11 +670,14 @@ class ModbusGatewayRunner:
         A reply that could also be the late answer to an earlier request which got none in
         time (_owed) is not taken as it is. A read is made once more: its first answer is
         dropped, the line has to be quiet for a while (_patience), and what then answers is
-        this request's. A write is never sent twice: a second reply is waited for, and the
-        last one counts; an exception that stays alone marks ``job`` doubtful."""
+        this request's. If the two answers differ, the first was an earlier request's, and one
+        of this read's own may still come: the next read is made twice as well. A write is
+        never sent twice: a second reply is waited for, and the last one counts; an exception
+        that stays alone marks ``job`` doubtful."""
         loop = asyncio.get_running_loop()
         rtu_req = modbus.rtu_wrap(unit, pdu)
         buf = bytearray()
+        again = False  # an answer to this read, sent twice, is still on its way
         try:
             sent = await self._send(writer, rtu_req, job)
             if unit == modbus.BROADCAST:
@@ -668,10 +692,15 @@ class ModbusGatewayRunner:
                 self._dropped(first + bytes(buf))
                 buf.clear()
                 self._dirty = loop.time()
+                at, owed = self._owed[unit]  # (the oldest that ``first`` can answer: answered)
+                answered = next(i for i, o in enumerate(owed)
+                                if not modbus.reply_mismatch(o, first[1:-2]))
+                self._owed[unit] = (at, [*owed[answered + 1:], pdu])
                 await self._settle(reader, self._patience(unit))
-                self._owed.pop(unit, None)
+                again = self._owed.pop(unit, None) is not None  # (none came meanwhile)
                 sent = await self._send(writer, rtu_req, job)
                 frame = await self._read_reply(reader, buf, unit, pdu, sent)
+                again = again and frame is not None and frame != first
                 if frame is not None and frame != first:
                     self._note("doubt", unit, f"unit {unit}: a reply to FC{pdu[0]} came while "
                                "an earlier request had got none in time, maybe the late one to "
@@ -687,6 +716,9 @@ class ModbusGatewayRunner:
             self._give_up(unit, pdu)
             return None
         self._owed.pop(unit, None)  # (a slave answers in order)
+        self._owed_again[unit] = self._owed_again.get(unit, 0) + 1 if again else 0
+        if 0 < self._owed_again[unit] <= OWED_AGAIN_MAX:
+            self._owed[unit] = (loop.time(), [pdu])
         self._delivered(frame)
         if buf:  # bytes after the reply: more may be on its way
             self._dropped(buf)
@@ -1683,6 +1715,8 @@ class ModbusGatewayRunner:
             return None
         if not alike and rtu_req in buf:
             self._learn_echo(reader, True)
+        elif not alike and not buf and not dropped and self._echo_known is not reader:
+            self._learn_echo(reader, False)
         if buf or dropped:
             self._dropped(buf)
             what = scan.rejected or ("a frame from it that is cut short or fails its CRC"
@@ -1702,6 +1736,7 @@ class ModbusGatewayRunner:
                        "taken for a slave's reply")
         elif not echoed and self._echo_on is reader:
             self._echo_on = None
+        self._echo_known = reader
 
     async def _turnaround(self, reader, sent: float) -> None:
         """After a broadcast, which no slave answers: keep the bus until the request is out

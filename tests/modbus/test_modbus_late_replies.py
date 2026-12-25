@@ -10,6 +10,10 @@ On an in-memory bus (tests/_modbus_edge.py) unless said otherwise. Checks:
   * an adapter that echoes what is sent: once seen, the echo of a single write (FC5, FC6,
     FC22) is not taken for the slave's reply; without an echo nothing changes; a read of
     register 512 is not answered by its own echo;
+  * ... also where nothing has been read yet: before the first single write on an open port
+    the point is read once, and with write-only points alone a write, a pulse's false and a
+    safe value that a dead unit did not get are reported as not answered;
+  * a read made twice whose own first answer comes later still: not the next read's value;
   * a stop: a pulse's false (or the write under way) is the next request on the bus, however
     many masters wait, and does not go out into the reply to a poll;
   * sockets: a master that closed its connection while its request waits takes no place
@@ -93,6 +97,36 @@ async def test_late_reads():
     print("a dead unit: one request each; back again: one read made twice  OK")
 
 
+async def test_late_second_answer():
+    """The answer to 100 is late, and so is the first of the two to 200: the read of 300
+    does not get it."""
+    delays = {(100, 1): 0.62, (200, 1): 0.4}
+    seen, free = {}, [0.0]
+
+    def line(unit, pdu):
+        now, address = asyncio.get_running_loop().time(), int.from_bytes(pdu[1:3], "big")
+        seen[address] = seen.get(address, 0) + 1
+        free[0] = max(free[0], now) + delays.get((address, seen[address]), 0.01)
+        return [(free[0] - now, g.regs_reply(unit, 1, base=address))]
+    r, _bus = g.memory_gateway(line, timeout=0.3)
+    assert g.regs_of(await r._transaction(1, modbus.read_pdu(3, 50, 1))) == [50]
+    got = [await r._transaction(1, modbus.read_pdu(3, a, 1)) for a in (100, 200, 300, 301, 302)]
+    assert got[0] == g.TIMEOUT_PDU, got
+    assert [g.regs_of(x) for x in got[1:]] == [[200], [300], [301], [302]], got
+    assert seen[300] == 2 and seen[302] == 1, seen
+    # a value that differs with every read does not keep the reads doubled
+    count = [0]
+
+    def counter(unit, pdu):
+        count[0] += 1
+        return [] if count[0] == 2 else [(0.01, g.regs_reply(unit, 1, base=count[0]))]
+    r, bus = g.memory_gateway(counter, timeout=0.1)
+    for _ in range(12):
+        await r._transaction(1, modbus.read_pdu(3, 0, 1))
+    assert len(bus.requests) <= 12 + 4, len(bus.requests)
+    print("a read's own first answer that comes late is not the next read's  OK")
+
+
 async def test_late_exception():
     """The write to a coil the slave does not have is refused late; the pump's write that
     follows takes effect, and is off again after its pulse."""
@@ -102,7 +136,7 @@ async def test_late_exception():
 
         def line(unit, pdu, device=device, free=free, lost=lost):
             now = asyncio.get_running_loop().time()
-            lamp = pdu[2] == 5
+            lamp = pdu[:3] == b"\x05\x00\x05"
             free[0] = max(free[0], now) + (0.65 if lamp else 0.01)  # (the pump is written at 0.55 s)
             frame = device.reply(unit, pdu)
             if lamp:
@@ -148,6 +182,49 @@ async def test_echoing_adapter():
     r, bus = g.memory_gateway(lambda u, p: [echo(u, p)], timeout=0.15)
     assert await r._transaction(9, modbus.read_pdu(3, 512, 1)) == g.TIMEOUT_PDU
     print("an adapter's echo is not a slave's reply to a write  OK")
+
+
+async def test_echo_before_any_read():
+    """Write-only points alone: no poll and no master shows that the adapter echoes."""
+    for echoes in (True, False):
+        for dead_from_start in (True, False):
+            device, logs, dead = Device({10: 55}), [], [dead_from_start]
+
+            def line(unit, pdu, device=device, dead=dead, echoes=echoes):
+                parts = [(0.0, modbus.rtu_wrap(unit, pdu))] if echoes else []
+                return parts if dead[0] else [*parts, (0.02, device.reply(unit, pdu))]
+            points = [dict(PUMP, pulse_ms=150),
+                      {"name": "sp", "unit": 1, "fn": 3, "address": 10, "writable": True,
+                       "poll": False, "safe_value": 0, "safe_after_s": 1}]
+            r, bus, c = edge(points, line, logs=logs, timeout=0.2)
+            c.connected()
+            c.deliver("plant/a/pump/set", b"1")
+            assert await until(lambda c=c: c.payloads("plant/a/pump/set/result")), logs
+            answer = c.payloads("plant/a/pump/set/result")[0]
+            assert answer.startswith(b"error") if dead_from_start else answer == b"ok", (
+                echoes, answer)
+            assert [p[0] for _u, p in bus.requests[:2]] == [1, 5], bus.requests
+            dead[0] = True
+            c.lost()
+            assert await until(lambda logs=logs: any("safe value of 'sp' not written" in m
+                                                     for m in logs)), (echoes, logs)
+            assert await until(lambda logs=logs: any("false could not be written" in m
+                                                     for m in logs)), (echoes, logs)
+            assert not any("wrote 'sp'" in m or "'pump' = False" in m for m in logs), logs
+            # (one read on this port, however many writes)
+            assert sum(p[0] in (1, 3) for _u, p in bus.requests) == 1, bus.requests
+            assert any("adapter echoes" in m for m in logs) == echoes, logs
+            await asyncio.wait_for(r.stop(), 20)
+    # a master's write; the next one, and a broadcast, without a read before it
+    device = Device()
+    r, bus = g.memory_gateway(device)
+    write = modbus.write_single_register_pdu(10, 7)
+    await r._transaction(0, write)
+    assert [p for _u, p in bus.requests] == [write], bus.requests
+    for _ in range(2):
+        assert await r._transaction(1, write) == write
+    assert [p for _u, p in bus.requests] == [write, modbus.read_pdu(3, 10, 1), write, write]
+    print("an echo is noticed before the first write, with write-only points too  OK")
 
 
 async def test_stop_with_masters_waiting():
@@ -294,8 +371,10 @@ async def test_read_only_and_flood():
 async def main():
     test_read_request_lengths()
     await test_late_reads()
+    await test_late_second_answer()
     await test_late_exception()
     await test_echoing_adapter()
+    await test_echo_before_any_read()
     await test_stop_with_masters_waiting()
     await test_stop_during_poll()
     await test_gone_master()

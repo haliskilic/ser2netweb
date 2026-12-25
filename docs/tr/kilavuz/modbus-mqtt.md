@@ -24,8 +24,11 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   fonksiyon ve uzunluktaki sonraki okumanın yanıtından ayırt edilemez; bu yüzden gateway,
   yanıtsız kalan bir istekten sonra böyle bir okumayı iki kez yapar ve yalnızca ikinci
   yanıtı alır (yazma hiçbir zaman iki kez gönderilmez: ikinci bir yanıt beklenir).
+  Tekrar tekrar geç kalan bir slave yine de bir yanıtı kaydırabilir: yanıt süresini uzatın.
   Gönderileni yankılayan bir RS-485 adaptörü ilk okumada fark edilir ve yankısı, slave'in
-  bir yazmaya verdiği yanıt sayılmaz. Yanıt olmayan baytlar atılır;
+  bir yazmaya verdiği yanıt sayılmaz. Port açıldıktan sonraki ilk istek tek bir coil ya da
+  register yazmasıysa (FC5, FC6, FC22), gateway bunu anlamak için o adresi yazmadan önce bir
+  kez okur (FC1 ya da FC3); slave bu okumayı reddedebilir. Yanıt olmayan baytlar atılır;
   trace'te `ser>drop` olarak, konsolda ve hex görünümünde görünür. Broadcast (unit 0) bir
   yazma (FC5/6/15/16/22) hatta gönderilir ve 200 ms'lik dönüş beklemesinden (en çok yanıt
   süresi kadar) sonra bir slave'in vereceği yankıyla yanıtlanır; unit 0'a okuma hatta hiç
@@ -111,7 +114,7 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   3000 is outside the range 0..1500 of 'setpoint'`). Bu sınırlar Modbus/TCP master'larını
   kapsamaz; v2.8 bir düğüm (onun yaptığı bir küme düzenlemesi) ya da sürüm düşürme onları
   atar. `"poll": false` yazılabilir bir noktayı, okunamayan bir komut register'ı için
-  yalnızca yazılan bir nokta yapar: hiç okunmaz, yazıldıktan sonra geri okunmaz. Tamsayı
+  yalnızca yazılan bir nokta yapar: poll edilmez, yazıldıktan sonra geri okunmaz. Tamsayı
   tipleri ondalıklı bir değeri yuvarlar (eşitlikte çifte: `12.5` → 12) ve cevap yine `ok`
   olur; yazmanın log satırı yazılan ham değeri gösterir (`raw value 12`). **Darbeler
   (pulse):** `"pulse_ms": 500` (50–600000) verilen yazılabilir bir coil, MQTT onu açtıktan o

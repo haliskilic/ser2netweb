@@ -876,7 +876,8 @@ async def test_read_only():
         async with running_gateway(slave_port) as (runner, gw_port):
             mr, mw = await asyncio.open_connection("127.0.0.1", gw_port)
             assert await request(mr, mw, 1, RESPONSIVE_UNIT, refused[0]) == refused[0]
-            assert [p for _u, p in seen] == [refused[0]]
+            # (before the first such write, a read of its register: does the adapter echo?)
+            assert [p for _u, p in seen] == [modbus.read_pdu(3, 1, 1), refused[0]], seen
             mw.close()
         print("not read-only: a write still reaches the slave  OK")
     finally:
