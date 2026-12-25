@@ -323,6 +323,7 @@ PORTABLE = [
     "web/test_tls_live.py",        # admin UI TLS applied to new connections, served-state cookies
     "config/test_config_reload.py",   # SIGHUP / --reload / Settings: config.json applied part by part
     "config/test_state_reload_edges.py",  # AppState housekeeping and reloads where something fails (in-process)
+    "config/test_config_edges_live.py",   # reloads, restores and saves next to a capture, a save, another language
     "config/test_live_settings.py",   # live and default settings of mappings and CAN buses (live.py)
     "config/test_live_rest_ui.py",    # ... in the REST API, the web UI and the fleet view
     "config/test_change_history.py",  # change history: versions, differences, restore of one item

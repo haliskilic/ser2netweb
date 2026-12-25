@@ -444,7 +444,7 @@ async def _writers(d: str) -> None:
     await replace(state, A, name="alpha-live")
     # unused LDAP account removed (hourly)
     state.signins.loaded = True
-    state.signins.expired = lambda users, days: [u for u in users if u.username == "ldapuser"]
+    state.signins.expired = lambda users, days, now=None: [u for u in users if u.username == "ldapuser"]
     gone = await state.expire_external_accounts()
     assert [u.username for u in gone] == ["ldapuser"]
     disk = on_disk(state)

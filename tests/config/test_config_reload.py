@@ -308,7 +308,7 @@ def test_mapping_tls_renewal() -> None:
         os.replace(cert2, cert)
         os.replace(key2, key)
         line = sighup(srv, len(srv.output()))
-        assert "TLS certificate loaded again by 1 mapping listener(s)" in line, line
+        assert "TLS certificate loaded again by 1 mapping listener" in line, line
         assert peer() == der(cert), "a new connection gets the renewed certificate"
         held.settimeout(0.5)
         try:
