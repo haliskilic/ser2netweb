@@ -59,6 +59,10 @@ import types
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+import ser2netweb
+
+# an update goes to X.Y.Z only: a pre-release (X.Y.Z-rc.N) runs these tests as the release it leads to
+ser2netweb.__version__ = ser2netweb.__version__.split("-")[0]
 from tests._asgi import App, cookies, header
 from tests._fake_github import FakeGitHub, release_files
 
