@@ -18,7 +18,9 @@ USB adapter), and a fleet view's read of this node gives up after 3 s.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import glob
+import logging
 import os
 import stat
 import sys
@@ -32,6 +34,10 @@ BY_ID_DIR = "/dev/serial/by-id"
 BY_PATH_DIR = "/dev/serial/by-path"
 SYS_CLASS_TTY = "/sys/class/tty"
 PROC_TTY_DRIVERS = "/proc/tty/drivers"
+# the device nodes pyserial 3.5 lists on Linux (list_ports_linux.comports)
+_PYSERIAL_NODES = ("ttyS*", "ttyUSB*", "ttyXRUSB*", "ttyACM*", "ttyAMA*", "rfcomm*", "ttyAP*")
+
+_LOGGER = logging.getLogger("ser2net")
 
 
 def _normalize(p: Any) -> dict[str, Any]:
@@ -156,21 +162,80 @@ def serial_devices(drivers: str = PROC_TTY_DRIVERS,
     return sorted(found)
 
 
+def _nameless(device: str) -> Any:
+    """A port whose details can't be read, as a ListPortInfo with its name only (unread)."""
+    from serial.tools.list_ports_common import ListPortInfo
+
+    p = ListPortInfo(device)
+    p.description = p.hwid = None
+    return p
+
+
+def unread(port: dict[str, Any]) -> bool:
+    """Whether a listed port is there by its name only, as its details could not be read (so
+    it may be any device; pyserial gives every port a hwid, "n/a" at least)."""
+    return "hwid" in port and port["hwid"] is None and not port.get("vid")
+
+
+def _linux_port(device: str) -> Any:
+    """One port as pyserial describes it (its SysFS); by its name only when a USB adapter's
+    sysfs files can't be read (pyserial 3.5 raises TypeError then: a sandbox that keeps
+    /sys/devices closed), None when it is gone (unplugged meanwhile)."""
+    from serial.tools.list_ports_linux import SysFS
+
+    try:
+        return SysFS(device)
+    except Exception:
+        return _nameless(device) if os.path.exists(device) else None
+
+
+def comports() -> list[Any]:
+    """pyserial's port list (blocking). One port whose details can't be read does not fail
+    the list, as it does pyserial's: it is listed by its name (_nameless)."""
+    from serial.tools import list_ports
+
+    try:
+        return list(list_ports.comports())
+    except Exception:
+        if sys.platform.startswith("linux"):
+            found = [_linux_port(d) for pattern in _PYSERIAL_NODES
+                     for d in glob.glob(f"/dev/{pattern}")]
+            # (the platform bus's: hidden, as pyserial does)
+            return [p for p in found
+                    if p is not None and getattr(p, "subsystem", None) != "platform"]
+        if sys.platform == "win32":
+            return _windows_ports()
+        raise
+
+
+def _windows_ports() -> list[Any]:
+    """The ports pyserial's enumeration gives before it fails at one device, and the other
+    COM ports the registry lists, by their names."""
+    from serial.tools import list_ports_windows  # type: ignore[attr-defined,unused-ignore]
+
+    found: list[Any] = []
+    try:
+        for p in list_ports_windows.iterate_comports():
+            found.append(p)
+    except Exception as e:
+        _LOGGER.debug("serial ports: the enumeration failed: %s", e)
+    have = {canonical_device(p.device) for p in found}
+    return found + [_nameless(name) for _value, name in _serialcomm()
+                    if canonical_device(name) not in have]
+
+
 def _ports() -> list[Any]:
     """pyserial's port list, and on Linux the serial ports it misses (serial_devices), with
     the same details (its sysfs reader)."""
-    from serial.tools import list_ports
-
-    listed = list(list_ports.comports())
+    listed = comports()
     if sys.platform.startswith("linux"):
-        from serial.tools.list_ports_linux import SysFS
-
         have = {os.path.realpath(p.device) for p in listed}
         for node in serial_devices():
             real = os.path.realpath(node)
             if real not in have:
                 have.add(real)
-                listed.append(SysFS(node))
+                if (port := _linux_port(node)) is not None:
+                    listed.append(port)
     return listed
 
 
@@ -389,6 +454,7 @@ class PortWatcher:
         self._sig: Optional[tuple] = None  # port_signature then
         self._task: Optional[asyncio.Task] = None
         self._scanning: Optional[asyncio.Future] = None  # a list being taken now
+        self._error = ""        # why the last list could not be taken, as logged
         self._scan_began = 0.0  # time.monotonic() when it was begun
         self._stop = asyncio.Event()
 
@@ -403,20 +469,23 @@ class PortWatcher:
         """The list, taken again first when it is older than ``max_age`` seconds (one
         enumeration for any number of callers at once). A list still being taken WAIT_S
         after it was begun is not waited for: the last one is answered (the first one,
-        start, is always waited for), and the one being taken is kept when it comes."""
+        start, is always waited for), and the one being taken is kept when it comes. One
+        that fails: the last one too (the reason is logged, and the next poll tries again)."""
         if time.monotonic() - self._taken > max_age:
             scan = self._scan_now()
             left = self.WAIT_S - (time.monotonic() - self._scan_began)
             # (wait does not cancel it: other callers and the watcher may wait on it too)
             await asyncio.wait({scan}, timeout=max(left, 0.0))
-            if scan.done():
-                scan.result()   # (its error, as when it was awaited)
+            if scan.done() and not scan.cancelled():
+                scan.exception()   # (logged by _scan)
         return self.get()
 
     async def start(self) -> None:
         self._stop.clear()
-        # take the list now, so the first UI render has data
-        await self._rescan()
+        # take the list now, so the first UI render has data (one that can't be taken: an
+        # empty list until a poll can; the mappings open their ports by name meanwhile)
+        with contextlib.suppress(Exception):
+            await self._rescan()
         self._version = 1
         self._task = asyncio.create_task(self._run(), name="port-watcher")
 
@@ -437,6 +506,8 @@ class PortWatcher:
         scan = self._scanning
         if scan is None or scan.done():
             scan = self._scanning = asyncio.ensure_future(self._scan())
+            # (its error is logged by _scan, also when nobody waits for it any more)
+            scan.add_done_callback(lambda f: f.cancelled() or f.exception())
             self._scan_began = time.monotonic()
         return scan
 
@@ -445,7 +516,16 @@ class PortWatcher:
         await asyncio.shield(self._scan_now())
 
     async def _scan(self) -> None:
-        sig, new = await asyncio.to_thread(self._take)
+        try:
+            sig, new = await asyncio.to_thread(self._take)
+        except Exception as e:
+            why = f"{type(e).__name__}: {e}"
+            if why != self._error:
+                self._error = why
+                _LOGGER.warning("the serial ports can't be listed (tried again at every "
+                                "poll): %s", why)
+            raise
+        self._error = ""
         self._sig, self._taken = sig, time.monotonic()
         self._apply(new)
 
