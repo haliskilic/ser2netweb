@@ -264,12 +264,13 @@ def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional
     if len(text.encode("utf-8", "replace")) > CSV_MAX_BYTES:
         raise SequenceError("csv", _("is larger than {0} KiB").format(CSV_MAX_BYTES // 1024))
     text = text.lstrip("﻿")
+    # the separator the header row has most of (no csv.Sniffer: it can take very long on one
+    # long line, and it takes doubled quotation marks for the end of a value)
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    sep = max(",;\t", key=first.count)
     try:
-        dialect: Any = csv.Sniffer().sniff(text.split("\n", 1)[0], delimiters=",;\t")
-    except csv.Error:
-        dialect = csv.excel
-    try:
-        rows = [r for r in csv.reader(io.StringIO(text.replace("\0", "")), dialect)
+        rows = [r for r in csv.reader(io.StringIO(text.replace("\0", "")), delimiter=sep,
+                                    skipinitialspace=True)
                 if any(c.strip() for c in r)]
     except csv.Error as e:   # (a field over the csv module's limit, a stray quote ...)
         raise SequenceError("csv", _("is not CSV that can be read: {0}").format(e)) from None
@@ -312,7 +313,11 @@ class Jobs:
         REGEX_POOL.open()
         if self.store is None:
             return
-        await asyncio.to_thread(self.store.load)
+        try:
+            await asyncio.to_thread(self.store.load)
+        except Exception as e:   # (the job history never keeps the server from starting)
+            self.state.log(f"console jobs: the jobs kept could not all be read: "
+                           f"{type(e).__name__}: {e}")
         for note in self.store.notes:
             self.state.log(note)
         self.store.notes.clear()
@@ -355,9 +360,11 @@ class Jobs:
 
     async def transcript_text(self, jid: str) -> Optional[str]:
         """A job's transcript as a text file (Transcript.render), or None."""
+        # (rendered in a worker thread: a full one takes a while)
         job = self._jobs.get(jid)
         if job is not None:
-            return job.transcript.render(header_of(job.status(steps=False)))
+            return await asyncio.to_thread(job.transcript.copy().render,
+                                           header_of(job.status(steps=False)))
         if self.store is None or not self.store.has(jid):
             return None
         status = await asyncio.to_thread(self.store.status, jid)
@@ -366,7 +373,7 @@ class Jobs:
             return None
         t = Transcript(limit=1 << 62)
         t.entries.extend(tuple(e) for e in entries or [])
-        return t.render(header_of(status))
+        return await asyncio.to_thread(t.render, header_of(status))
 
     def holder(self, mapping_id: str) -> Optional[Job]:
         """The running job that holds a mapping's port."""
@@ -380,7 +387,7 @@ class Jobs:
         mapping = self.state.config.get_mapping(mapping_id)
         runner = self.state.supervisor.get_runner(mapping_id)
         if mapping is None:
-            raise JobRefused("not_found", "no such mapping")
+            raise JobRefused("not_found", _("no such mapping"))
         code, text = unsupported_code(mapping, runner)
         held = getattr(runner, "writer_hold", None) if runner is not None else None
         job = self.holder(mapping_id)
@@ -396,7 +403,7 @@ class Jobs:
         mapping = self.state.config.get_mapping(mapping_id)
         runner = self.state.supervisor.get_runner(mapping_id)
         if mapping is None:
-            raise JobRefused("not_found", "no such mapping")
+            raise JobRefused("not_found", _("no such mapping"))
         code, text = unsupported_code(mapping, runner)
         if code:
             raise JobRefused("unsupported", text, why=code)
@@ -405,7 +412,8 @@ class Jobs:
     def _room(self, n: int = 1) -> None:
         running = sum(1 for j in self._jobs.values() if j.running)
         if running + n > JOBS_MAX:
-            raise JobRefused("limit", f"too many jobs are running ({JOBS_MAX} at most)")
+            raise JobRefused("limit", _("too many jobs are running ({0} at most)").format(
+                JOBS_MAX))
 
     def _busy(self, runner: Any) -> None:
         held = getattr(runner, "writer_hold", None)
@@ -477,18 +485,19 @@ class Jobs:
         with `rows`). A mapping a job can't run on now (stopped, held by another job) gets
         a failed job."""
         if not targets:
-            raise JobRefused("invalid", "no mapping to run on")
+            raise JobRefused("invalid", _("no mapping to run on"))
         if len(targets) > BULK_TARGETS_MAX:
-            raise JobRefused("invalid", f"at most {BULK_TARGETS_MAX} mappings at once")
+            raise JobRefused("invalid", _("at most {0} mappings at once").format(
+                BULK_TARGETS_MAX))
         await check_regexes(seq)       # (SequenceError: refused whole)
         rows, checked, seen = [], [], set()
         for n, (mid, values) in enumerate(targets):
             mapping = self.state.config.get_mapping(mid)
             problem = ""
             if mapping is None:
-                problem = f"no mapping has the id {mid!r}"
+                problem = _("no mapping has the id {0}").format(repr(mid))
             elif mid in seen:
-                problem = "this mapping is listed twice"
+                problem = _("this mapping is listed twice")
             else:
                 try:
                     resolved = resolve_params(seq, values)
@@ -501,7 +510,7 @@ class Jobs:
             if problem:
                 rows.append({"row": n, "mapping": mid, "error": problem})
         if rows:
-            raise JobRefused("invalid", "some mappings or values are not right", rows=rows)
+            raise JobRefused("invalid", _("some mappings or values are not right"), rows=rows)
         self._room(len(checked))
         bulk = Bulk(seq.name, who, item)
         gate = asyncio.Semaphore(BULK_CONCURRENCY)
@@ -553,13 +562,14 @@ class Jobs:
             if repeat_for_s is not None:
                 if isinstance(repeat_for_s, bool) or not isinstance(repeat_for_s, (int, float)) \
                         or not 1 <= repeat_for_s <= REPEAT_FOR_MAX_S:
-                    raise JobRefused("invalid", f"repeat_for_s must be 1 to "
-                                                f"{REPEAT_FOR_MAX_S:g} seconds")
+                    raise JobRefused("invalid", _("repeat_for_s must be 1 to {0} "
+                                                 "seconds").format(f"{REPEAT_FOR_MAX_S:g}"))
                 for_s = float(repeat_for_s)
             if repeat_count is not None:
                 if isinstance(repeat_count, bool) or not isinstance(repeat_count, int) \
                         or not 1 <= repeat_count <= REPEAT_COUNT_MAX:
-                    raise JobRefused("invalid", f"repeat_count must be 1 to {REPEAT_COUNT_MAX}")
+                    raise JobRefused("invalid", _("repeat_count must be 1 to {0}").format(
+                        REPEAT_COUNT_MAX))
                 count = repeat_count
         job = Job(self, kind, mapping.id, mapping.name, cmd.name, who, item=item, level=level,
                   exclusive=False, steps_total=1)
@@ -587,7 +597,8 @@ class Jobs:
             try:
                 while True:
                     if count and sent + missed >= count:
-                        why = f"sent {count} times as asked"
+                        why = (f"sent {count} times as asked" if not missed else
+                               f"sent {sent} of {count} times")
                         break
                     now = time.monotonic()
                     if now >= end:
@@ -616,6 +627,9 @@ class Jobs:
                             raise
                         missed += 1
                     job.progress.update(sent=sent, missed=missed)
+                if missed:
+                    why += (f" ({missed} missed: the serial port was not open or another job "
+                            "held it)")
                 job.transcript.add("note", why)
                 job.result = {"state": "done", "reason": "", "detail": why, "step": None,
                               "bytes_sent": session.bytes_sent}
@@ -750,6 +764,7 @@ class Jobs:
             session.start()
             try:
                 out = await body(session, job) or {}
+                await session.errors_looked()
                 job.result = {"state": "done", "reason": "", "detail": "", "step": job.step,
                               "bytes_sent": session.bytes_sent, **out}
             except StepFailed as e:
@@ -797,20 +812,21 @@ class Jobs:
                                       start={"job": job.id, "job_kind": job.kind,
                                              "title": job.title, "item": job.item,
                                              "exclusive": exclusive}) as port:
+                        if not binary:   # (from the first byte: the port may open now)
+                            port.inbox.on_text = lambda text: job.transcript.add("received",
+                                                                                   text)
                         job.history = port.session
                         job.state = "running"
                         self._started(job, runner)
                         if self.store is not None:   # (found at the next start if it never
                             await asyncio.to_thread(  # ends: "interrupted")
                                 self.store.started, job.status(steps=False))
-                        if not binary:
-                            port.inbox.on_text = lambda text: job.transcript.add("received",
-                                                                                   text)
                         await port.link.wait_open()
                         session = job.session = Session(port.link, port.inbox,
                                                         options=options, errors=errors,
                                                         transcript=job.transcript,
                                                         on_sent=job._sent)
+                        session.from_beginning()   # (what came as its port opened too)
                         if job._stop_asked:
                             session.stop("stopped", f"stopped by {job.stopped_by}")
                         try:

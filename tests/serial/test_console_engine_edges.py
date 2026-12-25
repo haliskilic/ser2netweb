@@ -12,6 +12,10 @@ is waited for):
     the session ended closes what it was given and raises the session's failure;
   * error patterns: one over its time limit ends the session (reason regex), a match in
     what came before the session started is not reported (a later one is);
+  * an error and the prompt a step waits for in one read: the step fails, whether the error
+    is a text or a regex and in whichever order they are listed (the next step's command is
+    not sent, the last step's job is not "done"); a session that looks from its inbox's
+    beginning;
   * a wait with no time left looks once; the last look over everything since the wait
     began is best effort when too slow (the wait times out), but a regex worker that is
     gone fails the step (regex_unavailable);
@@ -294,6 +298,80 @@ def test_error_patterns():
           "lookahead that needed the next read) is  OK")
 
 
+class SlowPool(LocalPool):
+    """The worker takes a moment for each search."""
+
+    async def search(self, pattern, text, pos=0):
+        await asyncio.sleep(0.02)
+        return await super().search(pattern, text, pos)
+
+
+def test_error_with_the_prompt():
+    """An error that comes in the same read as the prompt fails the step that waited for the
+    prompt, although a regex is still being searched when the wait has its match."""
+    async def run(errors, steps):
+        inbox = Inbox()
+        link = Link(inbox, answer=lambda line: b"\r\n## Error: flash write failed\r\n=> ")
+        seq = model.parse_sequence({"name": "e", "errors": errors, "steps": steps})
+        s = Session(link, inbox, errors=model.compile_errors(seq), regex_pool=SlowPool())
+        res = await asyncio.wait_for(
+            engine.SequenceRun(s, model.compile_sequence(seq, {})).run(), 30)
+        return res, bytes(link.sent)
+
+    async def main():
+        send, wait = {"type": "send", "text": "run update"}, {"type": "wait", "text": "=> "}
+        regex, text = {"regex": "## Error.*"}, {"text": "## Error"}
+        for errors in ([regex], [text], [{"regex": "never"}, text], [text, {"regex": "never"}]):
+            res, _sent = await run(errors, [send, wait])
+            assert (res.state, res.reason) == ("failed", "error_pattern"), (errors, res.state)
+            res, sent = await run(errors, [send, wait, {"type": "send", "text": "saveenv"}])
+            assert res.state == "failed" and b"saveenv" not in sent, (errors, res.state, sent)
+        res, _sent = await run([{"regex": "never"}], [send, wait])
+        assert res.state == "done", res.to_dict()
+        # what came before the session was made, for a session that looks from the beginning
+        inbox = Inbox()
+        inbox.feed(b"READY\r\n")
+        s = Session(Link(), inbox, regex_pool=LocalPool())
+        s.from_beginning()
+        assert (await s.wait("READY", 0)).start == 0
+        await s.close()
+    asyncio.run(main())
+    print("an error in the read that brings the prompt fails the step (a text or a regex, in "
+          "any order): the next command is not sent; a session from its inbox's beginning  OK")
+
+
+def test_transcript_times():
+    """Each received line has the time it began (within TRANSCRIPT_JOIN_S), however short
+    the lines are and also when each answer ends with a prompt (no line end)."""
+    clock = [1_000.0]
+    with mock.patch.object(engine, "time", mock.Mock(
+            wraps=time, time=lambda: 1_700_000_000 + clock[0], monotonic=lambda: clock[0])):
+        for answer in ("T={0}\r\n", "\r\nT={0}\r\n=> "):
+            t = engine.Transcript()
+            for n in range(100):
+                clock[0] = 1_000.0 + 60 * n
+                for part in answer.format(n).partition("="):   # (in pieces, 0.1 s apart)
+                    t.add("received", part)
+                    clock[0] += 0.1
+            at = {}
+            for ts, _kind, text in t.entries:
+                for line in text.split("\n"):
+                    if "T=" in line:
+                        at[int(line.partition("T=")[2])] = ts - 1_700_001_000.0
+            late = [(n, round(at[n] - 60 * n)) for n in range(100) if abs(at[n] - 60 * n) > 1.5]
+            assert not late, (answer, late[:3])
+            assert "".join(e[2] for e in t.entries) == "".join(
+                answer.format(n) for n in range(100))
+        # many short entries stay bounded too
+        t = engine.Transcript(limit=10_000)
+        for n in range(5000):
+            clock[0] += 5
+            t.add("received", "x\n")
+        assert len(t.entries) <= 10_000 / engine.TRANSCRIPT_COST and t.dropped > 0
+    print("transcript times: a line's own time for a poll every minute, with and without a "
+          "prompt after each answer; short entries bounded  OK")
+
+
 def test_wait_edges():
     """A wait with no time left looks once and times out; the last look over everything
     since the wait began may be too slow (the wait just times out) but a worker that is
@@ -390,6 +468,8 @@ def main() -> None:
     test_step_result()
     test_link_errors_and_race()
     test_error_patterns()
+    test_error_with_the_prompt()
+    test_transcript_times()
     test_wait_edges()
     test_sequence_run()
 
