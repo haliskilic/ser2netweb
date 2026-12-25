@@ -22,6 +22,12 @@ Checked:
   * the file being made: counted as free space while it is open, closed when the disk is
     full; a damaged block the last file ended inside is passed over.
 
+The watcher runs only where a test asks for it (running(..., archive=True)): elsewhere the
+only rounds are those the test asks for (_asked), and a look of the watcher is _looked(),
+which holds the rounds it would begin. A test that makes one file or segment fail names it
+(_unreadable, _final): the size of a segment may be another's too, and a temporary name
+holds random hex digits ("bad" among them, now and then).
+
 Run: python3 tests/history/test_history_archive_rounds.py
 """
 import asyncio
@@ -161,6 +167,47 @@ def _asked(a, dest):
     return _run(a, a.state.archive.round(dest.id, ["asked"]))
 
 
+def _looked(a, arch, *dests):
+    """One look of the watcher, as each 15 s; the rounds it would begin are not made."""
+    async def held(dest_id, _reasons):
+        arch._workers.pop(dest_id, None)
+
+    with mock.patch.object(arch, "_run", held):
+        _run(a, arch._check({d.id: float("inf") for d in dests}, False))
+        _run(a, asyncio.sleep(0))
+    assert not arch._workers, arch._workers
+
+
+@contextlib.contextmanager
+def _unreadable(name, fails):
+    """Reading the footer of the segment `name` fails (EIO) while fails() says so, whoever
+    reads it; every other segment is read as ever."""
+    real_from, real_foot = hr.HistoryReader._read_from, hr.split_footer
+    now = threading.local()   # (the segment this thread reads)
+
+    def read_from(self, info, read_at, size):
+        now.name = info.name
+        try:
+            return real_from(self, info, read_at, size)
+        finally:
+            now.name = None
+
+    def foot(read_at, size, header_len):
+        if getattr(now, "name", None) == name and fails():
+            raise OSError(errno.EIO, "Input/output error")
+        return real_foot(read_at, size, header_len)
+
+    with mock.patch.object(hr.HistoryReader, "_read_from", read_from), \
+            mock.patch.object(hr, "split_footer", foot):
+        yield
+
+
+def _final(path):
+    """The name a file gets, of its temporary one (".<name>.<token>.part")."""
+    name = path.rpartition("/")[2]
+    return name[1:].rsplit(".", 2)[0] if name.endswith(".part") else name
+
+
 def _out(a):
     return os.path.join(a.tmp, "archive")
 
@@ -248,12 +295,7 @@ def test_unclean_stop_numbers():
         steps = [(p.last_no, n.first_no) for p, n in zip(blocks, blocks[1:], strict=False)
                  if n.first_no > p.last_no + 1]
         assert len(steps) == 1 and steps[0][1] - steps[0][0] > 1_000_000, steps
-        _run(a, arch._check({dest.id: float("inf")}, False))   # (a look, as each 15 s)
-        for task in list(arch._workers.values()):
-            task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            _run(a, asyncio.sleep(0))
-        arch._workers.clear()
+        _looked(a, arch, dest)
         first = 0
         for more in range(8):   # (until the limit has dropped all from before the cut: how
             # many records that takes depends on the clock, equal times take less room)
@@ -437,7 +479,6 @@ def test_round_that_outlasts_the_stop():
 
 
 def test_segment_unreadable_for_a_moment():
-    real = hr.split_footer
     for fmt in ("raw", "jsonl"):
         for which in ("oldest", "middle", "newest"):
             with running(config()) as a:
@@ -453,26 +494,21 @@ def test_segment_unreadable_for_a_moment():
                     "no": before, "gen": history.reader(K1).manifest()["created_ns"]}
                 failed, away = [], [True]
 
-                def foot(read_at, size, header_len, bad=bad, failed=failed, away=away):
-                    if size == bad.size and away[0]:   # (whoever reads it meanwhile)
-                        failed.append(size)
-                        raise OSError(errno.EIO, "Input/output error")
-                    return real(read_at, size, header_len)
+                def fails(failed=failed, away=away):
+                    failed.extend(away)
+                    return bool(away)
 
-                hr.split_footer = foot
-                try:
+                with _unreadable(bad.name, fails):
                     info = arch._measure([dest])[dest.id][K1]
                     assert failed and info["dropped"] == 0, (fmt, which, info["dropped"])
                     failed.clear()
                     arch._indexes.clear()
-                    assert _asked(a, dest) is False, (fmt, which)
+                    assert _asked(a, dest) is False and failed, (fmt, which)
                     st = arch.status(dest.id)
                     assert f"segment {bad.seq} " in st["error"], (fmt, which, st["error"])
                     assert not _tree(_out(a)) and st["missed"] == 0, (fmt, which)
-                    away[0] = False
+                    away.clear()
                     assert _asked(a, dest) is True, arch.status(dest.id)["error"]
-                finally:
-                    hr.split_footer = real
                 assert arch.status(dest.id)["missed"] == 0
                 files = [f for f in _tree(_out(a)) if not f.endswith(".sha256")]
                 if fmt == "raw":
@@ -521,23 +557,23 @@ def test_build_that_cant_read():
             dest = _add(a, format=fmt, lines=[K1])
             _traffic(a, K1, 9000)
             bad = [i for i in a.state.history.reader(K1).segments() if i.closed][1]
-            real_build, real, failed = arch._build, hr.split_footer, []
+            real_build, failed = arch._build, []
 
-            def build(*args, bad=bad, real=real, failed=failed, real_build=real_build):
-                def foot(read_at, size, header_len):
-                    if size == bad.size and "over" not in failed:
-                        failed.append(size)
-                        raise OSError(errno.EIO, "Input/output error")
-                    return real(read_at, size, header_len)
-                hr.split_footer = foot
+            def build(*args, bad=bad, failed=failed, real_build=real_build):
+                def fails():   # (each time while the first file is made)
+                    if "over" in failed:
+                        return False
+                    failed.append(bad.name)
+                    return True
+
                 try:
-                    return real_build(*args)
+                    with _unreadable(bad.name, fails):
+                        return real_build(*args)
                 finally:
                     failed.append("over")
-                    hr.split_footer = real
 
             arch._build = build
-            assert _asked(a, dest) is False and failed, fmt
+            assert _asked(a, dest) is False and failed[0] == bad.name, (fmt, failed)
             assert not _tree(_out(a)), (fmt, _tree(_out(a)))
             assert _asked(a, dest) is True, arch.status(dest.id)["error"]
             assert arch.status(dest.id)["missed"] == 0
@@ -739,8 +775,8 @@ def test_refused_sidecar_gives_the_others_their_turn():
 
     def write(self, src, path):
         if ".sha256" in path:
-            tried.append(path)
-            if "bad" in path:
+            tried.append(_final(path))
+            if tried[-1].startswith("bad"):
                 raise PermissionError(errno.EACCES, "Permission denied")
         return real(self, src, path)
 
@@ -758,15 +794,12 @@ def test_refused_sidecar_gives_the_others_their_turn():
                     for n in names]
                 tried.clear()
                 _asked(a, dest)
-                bad = [p for p in tried if "bad" in p]
+                bad = [p for p in tried if p.startswith("bad")]
                 assert len(bad) == (1 if key else 2), (key, tried)
-                want = [f"L{n}/bad{n}{len(key)}.jsonl.sha256" for n in (1, 2)]
-                for _n in range(8):   # (a round the manager began itself may take one's place)
+                for _n in range(3):
                     _asked(a, dest)
-                    left = sorted(p["path"] for p in arch._marks_of(dest.id)["pending"])
-                    if left == want:
-                        break
-                assert left == want, left
+                left = sorted(p["path"] for p in arch._marks_of(dest.id)["pending"])
+                assert left == [f"L{n}/bad{n}{len(key)}.jsonl.sha256" for n in (1, 2)], left
     finally:
         FolderDestination._write = real
     print("a .sha256 refused for good: the ones after it get their turn  OK")
@@ -1047,7 +1080,7 @@ def test_state_file_of_wrong_types():
         with open(arch.path, "w", encoding="utf-8") as fh:
             json.dump({"destinations": {one.id: {"lines": {K1: {"no": "x"}}}}}, fh)
         arch._load()
-        _run(a, arch._check({one.id: float("inf"), two.id: float("inf")}, False))
+        _looked(a, arch, one, two)
         assert _asked(a, one) is True and _asked(a, two) is True
         assert any("the watermark" in x and K1 in x for x in a.lines)
     print("archive.json with values of a wrong type: ser2netweb starts, the rest stays  OK")
