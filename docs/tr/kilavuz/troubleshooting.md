@@ -75,7 +75,7 @@ Sonra:
   uzak tutar; `--install-service` komutu yazdırır ([Windows Güvenlik Duvarı](../WINDOWS.md#windows-güvenlik-duvarı)).
 - **Docker:** container içinde arayüz `0.0.0.0`'ı dinler; portunu yayımlayın
   (`8080:8080`) ([Portlar ve ağ](../DOCKER.md#portlar-ve-ağ)).
-- *Bu makinede dinlenecek böyle bir adres yok: Bind IP'yi kontrol et.*: adres (artık) bu
+- *Bu makinede dinlenecek böyle bir adres yok: dinleme IP'sini kontrol et.*: adres (artık) bu
   bilgisayarın değil.
 - Yönetim arayüzü TLS'i açıksa adres `https://` ile başlar.
 
