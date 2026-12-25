@@ -77,6 +77,7 @@ def recovered(link: LinkInfo, clean_tx: int, clean_rx: int, errors_seen: bool) -
     return dataclasses.replace(link, state="error-active",
                                detail={**link.detail, "reported_state": link.state})
 STATUS_S = 0.5            # link info this often
+RESTART_LATE_S = 10.0     # a restart the status told first: its error frame comes by then
 # how long a change of the adapter waits for the frame it is taking right now (a call, the
 # reader): usually microseconds, longer on a slow serial adapter
 HAND_OVER_S, READER_HAND_OVER_S = 1.0, 0.2
@@ -650,6 +651,9 @@ class CanHub:
         self._bus_off_told = 0.0
         self._bus_off_lock = threading.Lock()   # (held while the scheduler is told)
         self._bus_off_seq = 0   # bus-offs, restarts and opened adapters so far
+        # a restart that a status read told before the reader came to its error frames:
+        # (frames handed over until then, time.time_ns(), time.monotonic())
+        self._restart_seen: Optional[tuple[int, int, float]] = None
         self._clean_tx = 0      # own frames acknowledged since the last error frame
         self._clean_rx = 0      # frames received since then
         self._locks: dict[str, Lock] = {}
@@ -1484,6 +1488,7 @@ class CanHub:
         outcomes: list[TxOutcome] = []
         bus_off = restarted = unstuck = False
         off_now = False   # the last of them was the bus-off
+        off_ts = 0        # its time
         new_link: Optional[tuple[Optional[str], Optional[tuple[int, int]]]] = None
         stats = self._stats
         ids = self._ids
@@ -1510,6 +1515,8 @@ class CanHub:
                         restarted, off_now = True, False
                     if can_id & CAN_ERR_BUSOFF:
                         bus_off = off_now = True
+                    if can_id & (CAN_ERR_RESTARTED | CAN_ERR_BUSOFF):
+                        off_ts = raw.ts
                     new_link = (reported_state(can_id, raw.data),
                                 trusted_counters(can_id, raw.data))
                     prev_error = True
@@ -1602,7 +1609,7 @@ class CanHub:
         if bus_off or restarted:
             # (a restart drops what is inside the adapter without an echo: nothing of it may
             # stay in flight, also what went in between the bus-off and the restart)
-            self._bus_off_state(off_now, "bus-off" if bus_off else "restarted")
+            self._bus_off_state(off_now, "bus-off" if bus_off else "restarted", ts=off_ts)
         if bus_off:
             self._tell_bus_off()
         if outcomes:
@@ -1641,16 +1648,36 @@ class CanHub:
             return True
         return any((can_id & mask) == (fid & mask) for fid, mask in s.filters)
 
-    def _bus_off_state(self, off: bool, failed: str = "", *, seen: Optional[int] = None) -> None:
+    def _bus_off_state(self, off: bool, failed: str = "", *, seen: Optional[int] = None,
+                       ts: int = 0) -> None:
         """Transmission waits while the adapter is bus-off. `failed`: what was inside the
         adapter fails with this error first. `seen`: the state comes from a status read that
         began when _bus_off_seq was this; it is left out when the reader (or a newly opened
-        adapter) told another one meanwhile, which is newer."""
+        adapter) told another one meanwhile, which is newer. `ts`: when the error frame that
+        tells it came (ns since the epoch). One from before a restart that a status read has
+        told already is late: it ends only what was handed over before that, and
+        transmission goes on."""
         with self._bus_off_lock:
-            if seen is None:
-                self._bus_off_seq += 1
-            elif seen != self._bus_off_seq:
+            if seen is not None:
+                if seen != self._bus_off_seq:
+                    return
+                if off:
+                    self._restart_seen = None
+                    self.sched.pause("bus-off")
+                    return
+                upto = self.sched.resume("bus-off")
+                if upto is not None:
+                    self._restart_seen = (upto, time.time_ns(), time.monotonic())
                 return
+            told = self._restart_seen
+            if told is not None and failed and ts <= told[1] and \
+                    time.monotonic() - told[2] < RESTART_LATE_S:
+                self.sched.fail_in_flight(failed, told[0])
+                if not off:
+                    self._restart_seen = None
+                return
+            self._restart_seen = None
+            self._bus_off_seq += 1
             if off:
                 self.sched.pause("bus-off")
             if failed:
