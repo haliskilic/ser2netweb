@@ -39,7 +39,7 @@
        'busy': _('Too many downloads or searches of the traffic history run now: try again in a moment.'),
        'no_room': _('There is no room on the data disk for this download now.'),
        'follow_skipped': _('Follow fell behind this busy line and jumped to the newest events: about %(num)s records in between are not shown (page back or download them).', num='{0}'),
-       'shown': _('%(num)s events', num='{0}'),
+       'shown': [_('%(num)s event', num='{0}'), _('%(num)s events', num='{0}')],
        'gap': _('not recorded: %(what)s', what='{0}'),
        'confirm_delete': _('Delete the traffic history of “%(name)s”? What it has recorded is deleted for good (a line that records goes on with an empty history).', name='{0}'),
        'deleted_done': _('The history was deleted.'),
@@ -79,7 +79,7 @@
   <p class="muted history-cover-hint" data-h-cover-hint hidden><span data-h-cover-text></span>{% if h.is_admin %} <button type="button" class="btn sm" data-h-resize>{{ _("Change the size…") }}</button>{% endif %}</p>
   <p class="banner warn" data-h-notice hidden></p>
 
-  <form class="history-download mform" id="h-download-{{ h.key }}" data-h-download hidden>
+  <form class="history-download" id="h-download-{{ h.key }}" data-h-download hidden>
     <div class="send-grid">
       <label>{{ _("Format") }}
         <select name="format" data-h-format>

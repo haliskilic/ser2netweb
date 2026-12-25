@@ -55,9 +55,11 @@
     }
     this.load();
   }
+  // (a text with a count {0} is [the form for 1, the form for other numbers])
   Overview.prototype.t = function (key) {
     var s = this.texts[key];
     if (s === undefined) s = key;
+    if (Array.isArray(s)) s = s[arguments[1] === 1 ? 0 : 1];
     for (var i = 1; i < arguments.length; i++) s = String(s).split("{" + (i - 1) + "}").join(arguments[i]);
     return s;
   };
