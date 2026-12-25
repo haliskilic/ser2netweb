@@ -4,7 +4,7 @@ tests/can/test_can_lend.py (hub, helper, /sys, the web app in this process):
 
   * POST /api/v1/can/buses/{id}/lend: a body that is no JSON 400 invalid_json, one that is
     no object 400, one over the API's limit 413; an empty body takes the defaults;
-  * the address in the command lines: the listener's own, an IPv6 one in brackets, and
+  * the address in the command lines: the listener's own, an IPv6 one without brackets, and
     for a listener on every address the host the request came to;
   * the bus page (/api/can/buses/{id}/lend): no session is refused before anything is
     read; a body over the limit 413; a body that is no JSON takes the defaults (the lease
@@ -36,11 +36,11 @@ def _request(host: str) -> Request:
 
 def test_host_in_commands():
     assert can_lend._host(_request("gw.lab:8080"), "10.0.0.5") == "10.0.0.5"
-    assert can_lend._host(_request("gw.lab:8080"), "fd00::5") == "[fd00::5]"
+    assert can_lend._host(_request("gw.lab:8080"), "fd00::5") == "fd00::5"
     for wildcard in ("0.0.0.0", "::"):
         assert can_lend._host(_request("gw.lab:8080"), wildcard) == "gw.lab"
-    print("the command lines' address: the listener's, [IPv6], or the request's host for "
-          "a listener on every address  OK")
+    print("the command lines' address: the listener's (IPv6 without brackets), or the request's "
+          "host for a listener on every address  OK")
 
 
 def test_rest_bodies():
