@@ -116,7 +116,8 @@ from .access import AccessPolicy, connection_order, server_ssl
 from .protocols import make_session
 from .protocols.base import BREAK, ProtocolError, ProtocolSession
 from .serial_link import (
-    Backoff, FailureLog, NoteLog, SerialLink, close_stream, explain, fmt_duration, sent_within,
+    Backoff, FailureLog, Hints, NoteLog, SerialLink, Steadiness, close_stream, fmt_duration,
+    sent_within,
 )
 from .writerhold import WriterHold
 
@@ -709,7 +710,9 @@ class RunnerStatus:
     bytes_in: int = 0       # read from the serial device
     bytes_out: int = 0      # handed to the serial device (from clients, datagrams, the console)
     bytes_dropped: int = 0  # sent for the device but not written: the port was not open,
-    #                         or a UDP datagram found UDP_BACKLOG_MAX bytes waiting
+    #                         a UDP datagram found UDP_BACKLOG_MAX bytes waiting, or the
+    #                         port closed before the device took them (those are in
+    #                         bytes_out too: the port had been handed them)
     reconnects: int = 0     # serial port: attempts to open it again (failed opens + losses)
     open_failures: int = 0  # of which: opens that failed
     device_lost: int = 0    # times the open port went away
@@ -1611,8 +1614,13 @@ class MappingRunner:
         for task in (self._serial_task, self._main_task, self._tx_task, self._poll_task):
             if task:
                 task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
+                try:
                     await task
+                except asyncio.CancelledError:
+                    pass
+                except Exception as e:  # it had died: say why, and stop the rest
+                    self._log(f"{task.get_name().partition(':')[0]} task had ended with an "
+                              f"error: {type(e).__name__}: {e}")
         self._serial_task = self._main_task = self._tx_task = self._poll_task = None
         self._tx_queue.clear()
         self._tx_queued = 0
@@ -2456,6 +2464,7 @@ class MappingRunner:
         backoff = self._bridge_backoff = Backoff()
         notes = NoteLog(self._log)
         failures = FailureLog(self._log, "serial bridge error")
+        steady, hints = Steadiness(backoff, failures), Hints(self._log)
         st = self.status
         sides = (self.mapping.serial, self.mapping.serial_b)
         first = 0  # the side opened first: 0 = A, 1 = B
@@ -2481,9 +2490,11 @@ class MappingRunner:
                     portdiag.Note("side", (side, note))
                     for side, ser in (("A", sa), ("B", sb)) for note in serial_io.open_notes(ser))
                 self.status.state = "running"
-                backoff.reset()
-                self._log(f"serial bridge open: {da} <-> {db}{failures.recovered()}")
-                said = ""
+                if not steady.quiet:
+                    said = ""
+                both = f"{da} <-> {db}"
+                steady.opened(st.bytes_in + st.bytes_out, lambda both=both: self._log(
+                    f"serial bridge open: {both}{failures.recovered()}"))
                 self.history.event("port-open", device=f"{da} <-> {db}",
                                    settings=f"{sides[0].compact()} <-> {sides[1].compact()}")
                 notes(self.status.warnings)
@@ -2500,6 +2511,7 @@ class MappingRunner:
                     inner = getattr(e, "exceptions", None)
                     st.last_error = "; ".join(str(x) for x in inner) if inner else str(e)
                     if was_open:
+                        steady.lost(st.bytes_in + st.bytes_out)
                         st.device_lost += 1
                         st.state = "reconnecting"
                     else:
@@ -2510,20 +2522,23 @@ class MappingRunner:
                         said = st.last_error
                         self.history.event("port-error", error=st.last_error, lost=was_open,
                                            side="" if was_open else "AB"[first])
-                    hint = None if was_open else await asyncio.to_thread(
-                        explain, e, sides[first])
+                    hint = None if was_open else await hints(e, sides[first])
                     st.hint = portdiag.Note("side", ("AB"[first], hint)) if hint else None
             finally:
+                steady.closed()
                 self.status.warnings = ()
                 if was_open:
                     self.history.event("port-close")
-                await asyncio.gather(*(close_stream(port[1], self._log)
+                await asyncio.gather(*(close_stream(port[1], self._log, self._close_dropped)
                                        for port in opened if port is not None))
             if self._stop.is_set():
                 break
             self.status.reconnects += 1
             if not await backoff.wait(self._stop):
                 break
+
+    def _close_dropped(self, n: int) -> None:
+        self.status.bytes_dropped += n
 
     async def _pump_serial_pair(self, reader, writer, tag: str) -> None:
         # port A is "the device" of the counters and the live view: A -> B counts as in,

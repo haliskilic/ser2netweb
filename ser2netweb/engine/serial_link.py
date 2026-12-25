@@ -98,7 +98,7 @@ class FailureLog:
         if not self.failures:
             self.since, self._since_mono = time.time(), now
         self.failures += 1
-        new = error != self.error
+        new = self.failures == 1 or error != self.error  # (the first one may have no text)
         self.error = error
         if new:
             self._log(f"{self._prefix}: {error}")
@@ -163,6 +163,82 @@ class Backoff:
             self._woken.set()
 
 
+class Steadiness:
+    """Whether an open port has shown that it works: it stayed open for the backoff's cap,
+    or the device sent something. Only then does the backoff begin anew: a port that opens
+    and fails at once (a USB adapter in an error state) is tried ever less often, like one
+    that can't be opened, instead of every 0.6 s for good (each open pulses DTR and RTS).
+    From the second such open on, the log is told only once the port stayed open
+    (``quiet``), so the lines don't repeat at every attempt either."""
+
+    QUIET_AFTER = 2
+
+    def __init__(self, backoff: Backoff, failures: FailureLog) -> None:
+        self.backoff = backoff
+        self._failures = failures
+        self._short = 0         # opens in a row that failed before the port had shown it
+        self._since = 0.0       # time.monotonic() of the open
+        self._received = 0      # RunnerStatus.bytes_in then
+        self._timer: Optional[asyncio.TimerHandle] = None
+
+    @property
+    def quiet(self) -> bool:
+        """The last opens all failed at once: say nothing about the next one yet."""
+        return self._short >= self.QUIET_AFTER
+
+    def opened(self, received: int, say: Callable[[], None]) -> None:
+        """The port was opened (``received``: status.bytes_in now). ``say`` logs that, at
+        once or (quiet) when the port has stayed open."""
+        self._since, self._received = time.monotonic(), received
+        if not self.quiet:
+            say()
+            return
+
+        def steady() -> None:
+            self._short = 0
+            say()
+
+        self._timer = asyncio.get_running_loop().call_later(self.backoff.cap, steady)
+
+    def lost(self, received: int) -> None:
+        """The open port went away (before the next Backoff.wait and FailureLog.failed)."""
+        self.closed()
+        if (received == self._received
+                and time.monotonic() - self._since < self.backoff.cap):
+            self._short += 1
+            return
+        if self.quiet:  # (its opening was not logged, but it has worked: a new failure)
+            self._failures.recovered()
+        self._short = 0
+        self.backoff.reset()
+
+    def closed(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
+
+class Hints:
+    """What a failed open means (explain(), in a thread). A hint is an extra: when it can't
+    be worked out, there is none and the log says why (the same reason once), and whoever
+    asked goes on trying the port."""
+
+    def __init__(self, log: Callable[[str], None]) -> None:
+        self._log = log
+        self._said = ""
+
+    async def __call__(self, e: BaseException,
+                       settings: SerialSettings) -> Optional[portdiag.Note]:
+        try:
+            return await asyncio.to_thread(explain, e, settings)
+        except Exception as err:
+            why = f"{type(err).__name__}: {err}"
+            if why != self._said:
+                self._said = why
+                self._log(f"no hint for the serial error: {why}")
+            return None
+
+
 class SerialLink:
     def __init__(self, settings: SerialSettings, status: RunnerStatus, stop: asyncio.Event,
                  log: Callable[[str], None],
@@ -181,7 +257,9 @@ class SerialLink:
         self.down = False
         self._notes = NoteLog(log)
         self._failures = FailureLog(log, "serial error")
+        self._hints = Hints(log)
         self._backoff: Optional[Backoff] = None  # run()'s, while it runs
+        self._steady = Steadiness(Backoff(), self._failures)
         # POSIX: the open port's device number, and that of a port that went away while
         # no open has failed since (a hang-up, if the first try opens the same device)
         self._rdev: Optional[int] = None
@@ -197,6 +275,7 @@ class SerialLink:
         """Keep the port open until ``stop`` is set: open it, run ``session`` while it is
         open, close it once the session ends, and try again after a backoff."""
         backoff = self._backoff = Backoff()
+        self._steady = Steadiness(backoff, self._failures)
         self.down = False  # the first attempt is under way
         while not self._stop.is_set():
             was_open = False
@@ -204,7 +283,6 @@ class SerialLink:
                 reader, writer, ser, device = await serial_io.open_serial(self.settings)
                 was_open = True
                 self.attach(reader, writer, ser, device)
-                backoff.reset()
                 await session(reader, writer)
                 if not self._stop.is_set():  # (a session ends by raising why)
                     raise ConnectionError("serial EOF / device removed")
@@ -233,6 +311,7 @@ class SerialLink:
         st = self.status
         st.last_error = str(e)
         if was_open:
+            self._steady.lost(st.bytes_in)
             st.device_lost += 1
             st.state = "reconnecting"
             self._lost_rdev = self._rdev  # (no stat now: an unplug may still be under way)
@@ -246,7 +325,7 @@ class SerialLink:
             self.history.event("port-error", error=str(e), lost=was_open)
         # (worked out at every failed open: the same error can come to mean something else,
         # a user just added to the device's group needs a restart)
-        st.hint = None if was_open else await asyncio.to_thread(explain, e, self.settings)
+        st.hint = None if was_open else await self._hints(e, self.settings)
 
     def attach(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                serial: Any = None, device: str = "") -> None:
@@ -259,8 +338,9 @@ class SerialLink:
             # the port went away and the very next try opened the same device: hung up
             # (a login prompt's vhangup, another program), not unplugged
             self.status.hangups += 1
-            self._log("serial port was hung up while open and could be reopened at once: "
-                      "another program may be using it (a login prompt on it?)")
+            if not self._steady.quiet:
+                self._log("serial port was hung up while open and could be reopened at once: "
+                          "another program may be using it (a login prompt on it?)")
         self._lost_rdev = None
         notes = serial_io.open_notes(serial)
         hangups = self.status.hangups
@@ -274,9 +354,10 @@ class SerialLink:
         self.down = False
         self.ready.set()
         portdiag.opened(serial, self.owner, device)
-        self._log(f"serial open: {device} @ {self.settings.compact()}"
-                  f"{self._failures.recovered()}")
-        self._error_said = ""
+        if not self._steady.quiet:
+            self._error_said = ""
+        self._steady.opened(self.status.bytes_in, lambda: self._log(
+            f"serial open: {device} @ {self.settings.compact()}{self._failures.recovered()}"))
         self.history.event("port-open", device=device, settings=self.settings.compact())
         self._notes(notes)
         if changed:
@@ -287,6 +368,7 @@ class SerialLink:
         that failed: run() closes after every attempt)."""
         self.down = True
         self.ready.clear()
+        self._steady.closed()
         w, had_serial = self.writer, self.serial is not None
         self.reader = self.writer = self.serial = None
         self.device = ""
@@ -295,7 +377,10 @@ class SerialLink:
             self.history.event("port-close")
             self._changed(None)
         if w is not None:
-            await close_stream(w, self._log)
+            await close_stream(w, self._log, self._dropped)
+
+    def _dropped(self, n: int) -> None:
+        self.status.bytes_dropped += n
 
     def _changed(self, serial: Any) -> None:
         if self._on_change is not None:
@@ -357,12 +442,15 @@ class NoteLog:
 
 
 async def close_stream(writer: asyncio.StreamWriter,
-                       log: Optional[Callable[[str], None]] = None) -> None:
+                       log: Optional[Callable[[str], None]] = None,
+                       dropped: Optional[Callable[[int], None]] = None) -> None:
     """Close a serial port's stream, in at most about 2 x SERIAL_CLOSE_TIMEOUT_S.
 
     What the port still has to send (the transport's buffer, the OS's output queue) gets
     SERIAL_CLOSE_TIMEOUT_S to go out. What the device has not taken by then (CTS low, XOFF,
-    a PTY or virtual port nobody reads) is dropped, and ``log`` told how much. The port is
+    a PTY or virtual port nobody reads) is dropped, and ``log`` and ``dropped`` told how much.
+    A cancellation ends that wait, never the close: nothing else refers to the port any
+    more, and left open it would stay locked until the process ends. The port is
     then closed at once: the stream's own graceful close waits for the OS to drain the port
     (tcdrain, in an executor thread, without a time limit), which kept whoever closed it (a
     mapping's stop() on a save, restart or shutdown) waiting while the device took nothing;
@@ -373,17 +461,31 @@ async def close_stream(writer: asyncio.StreamWriter,
     closed.add_done_callback(_consume_error)
     if not transport.is_closing():  # (it is when an I/O error closed it already)
         ser: Any = getattr(transport, "serial", None)  # (a test's stand-in stream has none)
-        left = await _sent_within(transport, ser, SERIAL_CLOSE_TIMEOUT_S)
-        if left and not transport.is_closing():
-            with contextlib.suppress(Exception):
-                ser.reset_output_buffer()  # what the OS holds: the close won't wait for it
-            if log is not None:
-                log(f"serial close: dropped {left} byte(s) the device did not take within "
-                    f"{SERIAL_CLOSE_TIMEOUT_S:g} s")
-        if not transport.is_closing():
-            with contextlib.suppress(Exception):
-                transport.abort()  # nothing left to send: close without the OS drain
+        try:
+            await _sent_within(transport, ser, SERIAL_CLOSE_TIMEOUT_S)
+        except asyncio.CancelledError:
+            _abort_port(transport, ser, "before the port was closed", log, dropped)
+            await _done_within(closed, SERIAL_CLOSE_TIMEOUT_S)  # (released for the next open)
+            raise
+        _abort_port(transport, ser, f"within {SERIAL_CLOSE_TIMEOUT_S:g} s", log, dropped)
     await _done_within(closed, SERIAL_CLOSE_TIMEOUT_S)
+
+
+def _abort_port(transport: Any, ser: Any, when: str, log: Optional[Callable[[str], None]],
+                dropped: Optional[Callable[[int], None]]) -> None:
+    """Close a port at once, dropping (and saying) what it still had to send."""
+    if transport.is_closing():
+        return
+    left = _unsent(transport, ser)
+    if left:
+        with contextlib.suppress(Exception):
+            ser.reset_output_buffer()  # what the OS holds: the close won't wait for it
+        if log is not None:
+            log(f"serial close: dropped {left} byte(s) the device did not take {when}")
+        if dropped is not None:
+            dropped(left)
+    with contextlib.suppress(Exception):
+        transport.abort()  # nothing left to send: close without the OS drain
 
 
 async def sent_within(writer: asyncio.StreamWriter, seconds: float) -> int:
@@ -391,6 +493,15 @@ async def sent_within(writer: asyncio.StreamWriter, seconds: float) -> int:
     the OS's output queue), at most ``seconds``; the bytes still waiting then."""
     transport: Any = writer.transport
     return await _sent_within(transport, getattr(transport, "serial", None), seconds)
+
+
+def unsent(writer: asyncio.StreamWriter) -> int:
+    """The bytes an open port still has to send (the transport's buffer and the OS's
+    output queue); 0 once it is closing."""
+    transport: Any = writer.transport
+    if writer.is_closing():
+        return 0
+    return _unsent(transport, getattr(transport, "serial", None))
 
 
 async def _sent_within(transport: Any, ser: Any, seconds: float) -> int:

@@ -241,6 +241,7 @@ PORTABLE = [
     "serial/test_packing.py",             # pack_gap_ms / pack_delimiter / pack_max_bytes (raw TCP, UDP)
     "serial/test_writer_clients.py",      # writer_client_ips: one writer, read-only listeners
     "serial/test_bridge_paths.py",        # the bridge's rare paths: traces, slow/failing clients, holds, MQTT tx, UDP
+    "serial/test_port_closing.py",        # a stop during a close, ports that fail at once, hints (PTY parts POSIX only)
     "serial/test_open_on_connect.py",     # the serial port only while a client is connected
     "serial/test_connect_failover.py",    # connect-out: remote_targets, failover_return_s
     "serial/test_port_pools.py",          # port pools (rotators): config, engine, REST, Settings
