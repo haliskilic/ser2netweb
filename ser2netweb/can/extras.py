@@ -13,7 +13,7 @@ hub, made after the hub started and stopped before it):
 
 A change of the bus's settings that the hub takes live reaches them through update(): the
 signals and the simulation take it at once, the alerts keep the state of the rules that
-did not change, a changed MQTT section starts the bridge afresh, and changed trace
+did not change (what was reported as raised is kept over a new start of the bus too), a changed MQTT section starts the bridge afresh, and changed trace
 settings end the trace's file and go on in a new one. One part that fails
 to start is logged in the bus's log and leaves the others (and the bus) running."""
 from __future__ import annotations
@@ -21,8 +21,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
-from contextlib import suppress
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Optional
 
 from .config import CanBusConfig
 
@@ -35,6 +34,12 @@ if TYPE_CHECKING:
     from .signals import BusSignals
 
 Emit = Callable[[str, str, str, str], Any]   # Notifier.emit(event, key, name, detail)
+
+# the parts of stopped buses still ending (the event loop itself keeps only weak references)
+_ENDING: set[asyncio.Future[Any]] = set()
+# the alerts reported as raised when a bus stopped (alerts.AlertEngine.hand_over), by the
+# hub's folder: the bus's next start goes on with them, so that their end is reported
+_RAISED: dict[str, list[Any]] = {}
 
 
 class BusExtras:
@@ -94,27 +99,35 @@ class BusExtras:
             await self._sync_trace(old)
 
     async def stop(self) -> None:
-        """Ends every part (before the hub stops: they hold sessions of it)."""
+        """Ends every part (before the hub stops: they hold sessions of it), side by side: a
+        slow one (a trace on a slow disk, a broker that doesn't answer) holds up none of the
+        others. A caller that gives up waiting (CanManager has a time limit) cancels only its
+        wait: the parts end all the same."""
         trace, self.trace = self.trace, None
-        if trace is not None:   # (it writes what is queued and closes its file)
-            with suppress(Exception):
-                await asyncio.to_thread(trace.stop, 1.5)
         restbus, self.restbus = self.restbus, None
-        if restbus is not None:
-            with suppress(Exception):
-                await asyncio.to_thread(restbus.close)
         alerts, self.alerts = self.alerts, None
-        if alerts is not None:
-            with suppress(Exception):
-                await alerts.stop()
         mqtt, self.mqtt = self.mqtt, None
-        if mqtt is not None:
-            with suppress(Exception):
-                await mqtt.stop()
         signals, self.signals = self.signals, None
+        ends: list[Awaitable[Any]] = []
+        if trace is not None:   # (it writes what is queued and closes its file)
+            ends.append(asyncio.to_thread(trace.stop, 1.5))
+        if restbus is not None:
+            ends.append(asyncio.to_thread(restbus.close))
+        if alerts is not None:
+            raised = alerts.hand_over()
+            if raised and self.hub.data_dir:
+                _RAISED[self.hub.data_dir] = raised
+            ends.append(alerts.stop())
+        if mqtt is not None:
+            ends.append(mqtt.stop())
         if signals is not None:
-            with suppress(Exception):
-                await asyncio.to_thread(signals.stop, 1.0)
+            ends.append(asyncio.to_thread(signals.stop, 1.0))
+        if not ends:
+            return
+        ending = asyncio.gather(*ends, return_exceptions=True)
+        _ENDING.add(ending)
+        ending.add_done_callback(_ENDING.discard)
+        await asyncio.shield(ending)
 
     async def _sync_trace(self, old: Optional[CanBusConfig]) -> None:
         """The continuous trace follows bus.record (on, off, other settings: a new file)."""
@@ -145,15 +158,19 @@ class BusExtras:
         if wanted and self.alerts is not None:
             self.alerts.configure(self.bus)
             return
-        if not wanted:
-            alerts, self.alerts = self.alerts, None
-            if alerts is not None:
-                await alerts.stop()
+        raised = _RAISED.pop(self.hub.data_dir, [])
+        if not wanted and self.alerts is None and not raised:
             return
         try:
             from .alerts import AlertEngine
-            self.alerts = AlertEngine(self.hub, self.bus, signals=self.signals,
-                                      emit=self.emit, log=self.log)
+            if self.alerts is None:
+                self.alerts = AlertEngine(self.hub, self.bus, signals=self.signals,
+                                          emit=self.emit, log=self.log, raised=raised)
+            if not wanted:
+                alerts, self.alerts = self.alerts, None
+                alerts.end_raised(self.bus)
+                await alerts.stop()
+                return
             self.alerts.start()
         except Exception as e:
             self.alerts = None

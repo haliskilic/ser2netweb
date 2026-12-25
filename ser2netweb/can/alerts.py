@@ -20,7 +20,13 @@ judged on every decoded frame (a one-frame spike counts), the bus state every ST
 Rate limits: a rule says what it is at most once per `repeat_s`; what happens in between
 is summed up in the next report (the state then, and how many changes there were), so a
 rule that flaps reports at that pace and never leaves a cleared alert unreported. In all
-at most alerts.max_per_minute reports per bus a minute; more wait for the next minute."""
+at most alerts.max_per_minute reports per bus a minute; more wait for the next minute.
+
+A raised alert that was reported stays raised until its end is reported too: over a change
+of its rule (as long as it still watches the same thing), and over a new start of the bus
+(hand_over(): the bus's next engine goes on with it). A rule that is removed, switched off
+or watches something else now, and the alerts switched off (end_raised()), report theirs as
+over, with that reason."""
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +36,7 @@ import math
 import threading
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Any, Callable, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, NamedTuple, Optional
 
 from .config import AlertRule, CanAlerts, CanBusConfig
 from .frame import fmt_id, parse_id
@@ -79,30 +85,55 @@ class _State:
         self.last_change: Optional[float] = None
         self.samples: deque[tuple[float, int]] = deque()   # error_rate: (clock, errors)
         self.can_id: Optional[int] = None
+        self.waiting = False             # a report of it waits for the minute (counted once)
+        if rule.kind == "id_missing":
+            with contextlib.suppress(ValueError):
+                self.can_id = parse_id(rule.can_id)
+
+    def carried(self, rule: AlertRule) -> _State:
+        """The state of `rule`, its settings changed or its bus started afresh, with what
+        was reported of it; what was measured starts anew."""
+        st = _State(rule)
+        for name in ("active", "since", "notified", "last_sent", "changes", "transitions",
+                     "sent", "text", "raised_text", "latched", "last_change"):
+            setattr(st, name, getattr(self, name))
+        return st
+
+
+def _same_subject(a: AlertRule, b: AlertRule) -> bool:
+    """Whether two versions of a rule watch the same thing (their limits may differ)."""
+    return (a.kind, a.can_id if a.kind == "id_missing" else "",
+            (a.message, a.signal, a.op) if a.kind == "signal" else ()) == \
+        (b.kind, b.can_id if b.kind == "id_missing" else "",
+         (b.message, b.signal, b.op) if b.kind == "signal" else ())
 
 
 class AlertEngine:
     """The alerts of one bus. `emit`: Notifier.emit (on the event loop; None: logged
     only); `signals`: the bus's BusSignals for signal rules; `clock`: monotonic seconds
-    (tests)."""
+    (tests); `raised`: what the bus's engine before it handed over (hand_over())."""
 
     def __init__(self, hub: CanHub, bus: Optional[CanBusConfig] = None, *,
                  signals: Optional[BusSignals] = None, emit: Optional[Emit] = None,
                  log: Optional[logging.Logger] = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 raised: Iterable[_State] = ()) -> None:
         self.hub = hub
         self.signals = signals
         self.emit = emit
         self.log = log or hub.log
         self.clock = clock
         self._lock = threading.Lock()
-        self._rules: dict[str, _State] = {}
+        self._rules: dict[str, _State] = {st.rule.id: st.carried(st.rule) for st in raised}
+        # reported as raised, their rules gone: (the state, why) of the "over" to report
+        self._ended: list[tuple[_State, str]] = []
         self._by_message: dict[str, list[_State]] = {}
         self._cfg = CanAlerts()
         self._sent: deque[float] = deque()      # report times, for max_per_minute
         self._held = 0                          # reports that waited for the minute
         self._rx: Optional[int] = None
         self._rx_changed = clock()
+        self._rx_seen = False                   # a frame came since the bus runs (again)
         self._running_since: Optional[float] = None
         self._task: Optional[asyncio.Task[None]] = None
         self.configure(bus or hub.bus)
@@ -111,23 +142,32 @@ class AlertEngine:
 
     # ------------------------------------------------------------------ settings
     def configure(self, bus: CanBusConfig) -> None:
-        """New settings: a rule that did not change keeps its state."""
+        """New settings: a rule that did not change keeps its state, a changed one what was
+        reported of it; one that is gone reports its end."""
         cfg = bus.alerts
         with self._lock:
             self._cfg = cfg
             old = self._rules
             rules: dict[str, _State] = {}
+            ended: dict[str, str] = {}
             if cfg.enabled is True:
                 for rule in cfg.rules:
                     if not rule.enabled:
                         continue
                     st = old.get(rule.id)
-                    if st is None or st.rule != rule:
+                    if st is None:
                         st = _State(rule)
-                        if rule.kind == "id_missing":
-                            with contextlib.suppress(ValueError):
-                                st.can_id = parse_id(rule.can_id)
+                    elif st.rule != rule:
+                        if st.notified and _same_subject(st.rule, rule):
+                            st = st.carried(rule)
+                        else:
+                            ended[rule.id] = "the rule was changed"
+                            st = _State(rule)
                     rules[rule.id] = st
+            off = "the rule was removed or switched off" if cfg.enabled is True \
+                else "the alerts were switched off"
+            self._ended += [(st, ended.get(rid, off)) for rid, st in old.items()
+                            if st.notified and (rid in ended or rid not in rules)]
             self._rules = rules
             by_message: dict[str, list[_State]] = {}
             for st in rules.values():
@@ -221,7 +261,7 @@ class AlertEngine:
         with self._lock:
             rules = list(self._rules.values())
         if not rules:
-            return []
+            return self._due([], now) if self._ended else []
         snap: Optional[dict[str, Any]] = None
         if any(st.rule.kind in _HUB_KINDS for st in rules):
             snap = self.hub.snapshot()
@@ -232,10 +272,12 @@ class AlertEngine:
         running = snap is not None and snap.get("state") == "running"
         if snap is not None:
             if running and self._running_since is None:
-                self._running_since = now
+                self._running_since, self._rx_seen = now, False
             elif not running:
                 self._running_since = None
             rx = int((snap.get("totals") or {}).get("rx") or 0)
+            if running and rx != (self._rx or 0):
+                self._rx_seen = True
             if rx != self._rx or not running:
                 self._rx, self._rx_changed = rx, now
         with self._lock:
@@ -269,6 +311,8 @@ class AlertEngine:
             if not running:
                 return None
             quiet = now - self._rx_changed
+            if st.active and quiet < r.seconds and not self._rx_seen:
+                return None    # (the bus runs again: a raised one stays until a frame comes)
             st.value = round(quiet, 1)
             st.text = (f"no frame from the bus for {quiet:.0f} s" if quiet >= r.seconds
                        else "frames from the bus")
@@ -301,10 +345,16 @@ class AlertEngine:
             t0, e0 = st.samples[0]
             if now - t0 < min(1.0, window) or not running:
                 return None
-            rate = (errors - e0) / (now - t0)
+            # (over the whole of the rule's time, also before it has passed: a few error
+            # frames right after the start are no rate yet, a storm is above it soon)
+            span = max(now - t0, window)
+            rate = (errors - e0) / span
+            above = rate > r.rate - (r.hysteresis if st.active else 0.0)
+            if st.active and not above and now - t0 < window:
+                return None    # (measured anew: a raised one stays until the time is over)
             st.value = round(rate, 2)
-            st.text = f"{rate:.1f} error frames/s over {now - t0:.0f} s"
-            return rate > r.rate - (r.hysteresis if st.active else 0.0)
+            st.text = f"{rate:.1f} error frames/s over {span:.0f} s"
+            return above
         return None
 
     # ------------------------------------------------------------------ reporting
@@ -314,16 +364,25 @@ class AlertEngine:
         while self._sent and now - self._sent[0] >= 60.0:
             self._sent.popleft()
         bus = self.hub.bus
+        while self._ended and len(self._sent) < limit:
+            self._sent.append(now)
+            out.append(self._over(*self._ended.pop(0)))
+        for st, _why in self._ended:
+            self._hold(st)
         for st in rules:
             # (raised and over again since the last report: the raise is reported first)
             target = True if st.latched and not st.notified else st.active
-            if target == st.notified or now - st.last_sent < st.rule.repeat_s:
+            if target == st.notified:
+                st.waiting = False
+                continue
+            if now - st.last_sent < st.rule.repeat_s:
                 continue
             if len(self._sent) >= limit:
-                self._held += 1
+                self._hold(st)
                 continue
             self._sent.append(now)
             st.last_sent, st.notified, st.latched = now, target, False
+            st.waiting = False
             st.sent += 1
             more = st.changes - 1 if target == st.active else st.changes - 2
             st.changes = 0 if target == st.active else 1
@@ -331,6 +390,36 @@ class AlertEngine:
                                   f"can:{bus.id}:{st.rule.id}", bus.label(),
                                   self._detail(st, target, more), st.rule.id))
         return out
+
+    def _hold(self, st: _State) -> None:
+        """A report that waits for the minute: counted once."""
+        if not st.waiting:
+            st.waiting = True
+            self._held += 1
+
+    def _over(self, st: _State, why: str) -> AlertEvent:
+        """The end of a raised alert whose rule is gone."""
+        bus = self.hub.bus
+        return AlertEvent(EVENT_CLEARED, f"can:{bus.id}:{st.rule.id}", bus.label(),
+                          f"{st.rule.name.strip() or _describe(st.rule)}: over ({why})",
+                          st.rule.id)
+
+    def end_raised(self, bus: CanBusConfig) -> None:
+        """The alerts are switched off (`bus`: the settings that say so): what was reported
+        as raised is reported as over, now."""
+        self.configure(bus)
+        with self._lock:
+            ended, self._ended = self._ended, []
+        self.deliver([self._over(st, why) for st, why in ended])
+
+    def hand_over(self) -> list[_State]:
+        """The bus stops: ends the judging at once and returns what was reported as raised,
+        for the engine of the bus's next start."""
+        if self._task is not None:
+            self._task.cancel()
+        with self._lock:
+            return [st for st in self._rules.values() if st.notified] + \
+                [st for st, _why in self._ended]
 
     def _detail(self, st: _State, raised: bool, more: int) -> str:
         r = st.rule
