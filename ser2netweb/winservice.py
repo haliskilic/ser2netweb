@@ -71,6 +71,7 @@ DELETE = 0x00010000
 SERVICE_CHANGE_CONFIG = 0x0002
 SERVICE_WIN32_OWN_PROCESS = 0x00000010
 SERVICE_AUTO_START = 0x00000002
+SERVICE_DEMAND_START = 0x00000003
 SERVICE_ERROR_NORMAL = 0x00000001
 SERVICE_NO_CHANGE = 0xFFFFFFFF
 SERVICE_CONFIG_DESCRIPTION = 1
@@ -89,7 +90,9 @@ SERVICE_RUNNING = 4
 NO_ERROR = 0
 ERROR_ACCESS_DENIED = 5
 ERROR_CALL_NOT_IMPLEMENTED = 120
+ERROR_SERVICE_ALREADY_RUNNING = 1056
 ERROR_SERVICE_DOES_NOT_EXIST = 1060
+ERROR_SERVICE_CANNOT_ACCEPT_CTRL = 1061
 ERROR_SERVICE_NOT_ACTIVE = 1062
 ERROR_FAILED_SERVICE_CONTROLLER_CONNECT = 1063
 ERROR_SERVICE_SPECIFIC_ERROR = 1066
@@ -930,14 +933,21 @@ def _place_exe(dest: str, log: Callable[[str], None]) -> Optional[str]:
 
     src = os.path.abspath(sys.executable)
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    new, backup = dest + ".new", None
+    new, old = dest + ".new", dest + ".old"
+    backup = None
     _retry(lambda: shutil.copyfile(src, new), f"Copying the program to {new}")
     if os.path.exists(dest):
-        backup = dest + ".old"
-        if os.path.exists(backup):
-            _retry(lambda: os.remove(backup), f"Removing {backup}")
-        _retry(lambda: os.replace(dest, backup), f"Moving the previous {dest} aside")
-    _retry(lambda: os.replace(new, dest), f"Putting the program in place at {dest}")
+        if os.path.exists(old):
+            _retry(lambda: os.remove(old), f"Removing {old}")
+        backup = old
+    try:
+        if backup:
+            _retry(lambda: os.replace(dest, old), f"Moving the previous {dest} aside")
+        _retry(lambda: os.replace(new, dest), f"Putting the program in place at {dest}")
+    except BaseException:  # (Ctrl+C too: never leave the service without its exe)
+        if backup and os.path.exists(old) and not os.path.exists(dest):
+            _retry(lambda: os.replace(old, dest), f"Putting the previous {dest} back")
+        raise
     log(f"installed the program to {dest}")
     return backup
 
@@ -1084,20 +1094,46 @@ def _service_status(api, svc) -> tuple[int, int]:
     return ssp.dwCurrentState, ssp.dwProcessId
 
 
-def _stop_and_wait(api, svc, name: str, log: Callable[[str], None]) -> bool:
+# How long a clean stop may take: the longest one (ser2netweb/runtime.py, SHUTDOWN_*, 169 s)
+# with its margin, as the other service managers wait (tests/ops/test_shutdown.py)
+STOP_TIMEOUT_S = 180.0
+
+
+def _stop_and_wait(api, svc, name: str, log: Callable[[str], None],
+                   asked: Optional[Callable[[], None]] = None) -> bool:
     """Stop a service and wait until its process has exited (only then are its exe and its
     data directory's lock free: a one-file exe's launcher still cleans up after STOPPED).
-    True when it was running."""
-    state, pid = _service_status(api, svc)
-    if state == SERVICE_STOPPED:
-        return False
-    st = api.SERVICE_STATUS()
-    if not api.dll.ControlService(svc, SERVICE_CONTROL_STOP, ctypes.byref(st)):
-        if _win.get_last_error() == ERROR_SERVICE_NOT_ACTIVE:
-            return False
-        raise _fail("Stopping the service")
-    if _wait_state(api, svc, SERVICE_STOPPED, 60) != SERVICE_STOPPED:
-        raise ServiceError(f"The service '{name}' did not stop within 60 s.")
+    True when it was running. A service that is starting takes no stop request: that is
+    waited for first (START_TIMEOUT_S at most). `asked()` is called once the service is
+    going to stop, whether or not that is seen here."""
+    end = time.monotonic() + START_TIMEOUT_S
+    was_starting, pid = False, 0
+    while True:
+        state, now_pid = _service_status(api, svc)
+        pid = now_pid or pid
+        if state == SERVICE_STOPPED:
+            if not was_starting:
+                return False
+            break
+        if state == SERVICE_STOP_PENDING:
+            break
+        if state == SERVICE_START_PENDING and time.monotonic() < end:
+            was_starting = True
+            time.sleep(0.3)
+            continue
+        st = api.SERVICE_STATUS()
+        if api.dll.ControlService(svc, SERVICE_CONTROL_STOP, ctypes.byref(st)):
+            break
+        err = _win.get_last_error()
+        if err == ERROR_SERVICE_NOT_ACTIVE:
+            return was_starting
+        if err != ERROR_SERVICE_CANNOT_ACCEPT_CTRL or time.monotonic() >= end:
+            raise _fail("Stopping the service")
+        time.sleep(0.3)  # (it began to start or to stop meanwhile)
+    if asked is not None:
+        asked()
+    if _wait_state(api, svc, SERVICE_STOPPED, STOP_TIMEOUT_S) != SERVICE_STOPPED:
+        raise ServiceError(f"The service '{name}' did not stop within {STOP_TIMEOUT_S:g} s.")
     if pid:
         h = api.kernel.OpenProcess(SYNCHRONIZE, False, pid)
         if h:  # (gone already otherwise)
@@ -1151,6 +1187,9 @@ def install(name: str, data_dir: Optional[str] = None, config: Optional[str] = N
             old = _old_service(api, scm, log)
             if old is not None:
                 previous, registered = old.registration, old.registered
+        if svc is not None and name == DEFAULT_NAME and _has_2x_service(api, scm):
+            log(f"note: 2.x's service '{OLD_DEFAULT_NAME}' is installed too: remove it with "
+                f"--uninstall-service --service-name {OLD_DEFAULT_NAME}")
         new_default = default_service_data_dir(name) if frozen else default_data_dir
         given = data_dir
         data_dir, config, notes = choose_install_paths(data_dir, config, registered, new_default)
@@ -1207,6 +1246,22 @@ def _old_service(api, scm, log: Callable[[str], None]):
                            registered=registered)
 
 
+def _has_2x_service(api, scm) -> bool:
+    """Whether 2.x's default service (named ser2net) is there: one --install-service of
+    ours registered, and not a 3.x one that kept that name."""
+    h = api.dll.OpenServiceW(scm, OLD_DEFAULT_NAME, SERVICE_QUERY_CONFIG)
+    if not h:
+        return False
+    try:
+        registered = parse_service_command(_query_registration(api, h).binary_path)
+    except ServiceError:
+        return False
+    finally:
+        api.dll.CloseServiceHandle(h)
+    return (is_ours(registered, OLD_DEFAULT_NAME) and registered is not None
+            and not _inside(registered["executable"], install_dir()))
+
+
 def _parent_trusted(path: str) -> bool:
     """The folder a data directory moves into is missing (made admin-only) or not another
     account's (Windows; True elsewhere)."""
@@ -1256,7 +1311,10 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
     exe = None
     try:
         if svc or old:
-            done.stopped = _stop_and_wait(api, svc or old.handle, old.name if old else name, log)
+            def asked() -> None:  # (it stops, so a failure from here on starts it again)
+                done.stopped = True
+            done.stopped = _stop_and_wait(api, svc or old.handle, old.name if old else name,
+                                          log, asked)
             _wait_lock_free(move[0] if move else state, 30)
         if move:
             _move_data(move[0], move[1], log)
@@ -1300,7 +1358,7 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
             log(f"service '{name}' installed: starts at boot, restarts {RESTART_DELAY_MS // 1000} s "
                 f"after a failure\n  command: {cmd}")
         if start:
-            _start_and_wait(api, target, name, state, log)
+            _start_and_wait(api, target, name, state, log, START_SLOW_S)
     except BaseException as e:
         if svc is None and old is None and done.created is not None:
             # a new service that doesn't start stays registered, as before (see all.log)
@@ -1352,10 +1410,14 @@ def _install_steps(api, scm, svc, previous, registered, name, data_dir, config, 
 
 def _roll_back_move(api, old, done, name: str) -> str:
     """Undo a failed move of a 2.x service to the new name: the new service goes, the data
-    directory and the program copy too, and the 2.x service is started again."""
+    directory and the program copy too, and the 2.x service is started again. A new one
+    that is still starting and can't be stopped is kept, with the data: the 2.x service no
+    longer starts by itself then (it would start with an empty data directory)."""
+    left = done.created is not None
     try:
         if done.created is not None:
             _stop_and_wait(api, done.created, name, lambda *_: None)
+            left = False
             api.dll.DeleteService(done.created)
         if done.placed:
             if done.backup:
@@ -1369,11 +1431,18 @@ def _roll_back_move(api, old, done, name: str) -> str:
                    f"Moving the data directory back to {done.moved[0]}")
         if not done.stopped:
             return f"the 2.x service '{old.name}' was left as it was"
-        if api.dll.StartServiceW(old.handle, 0, None) and \
-                _wait_state(api, old.handle, SERVICE_RUNNING) == SERVICE_RUNNING:
+        if _ensure_started(api, old.handle):
             return f"the 2.x service '{old.name}' is running again"
         return f"the 2.x service '{old.name}' was put back but did not start; see its all.log"
     except Exception as e:  # report it; the first failure stays the error
+        if left:
+            api.dll.ChangeServiceConfigW(old.handle, SERVICE_NO_CHANGE, SERVICE_DEMAND_START,
+                                         SERVICE_NO_CHANGE, None, None, None, None, None, None,
+                                         None)
+            return (f"the new service could not be stopped: {e}; '{name}' stays installed, "
+                    f"with the data, and the 2.x service '{old.name}' no longer starts at "
+                    f"boot. Once '{name}' runs, remove the old one with --uninstall-service "
+                    f"--service-name {old.name}")
         return (f"putting the 2.x service back failed too: {e}; check it with sc qc {old.name} "
                 f"and sc qc {name}")
 
@@ -1404,15 +1473,17 @@ def _roll_back(api, svc, previous, done, name: str) -> str:
                    f"Moving the data directory back to {done.moved[0]}")
         if not done.stopped:
             return "the previous version was left as it was" if done.placed or done.reconfigured else ""
-        if api.dll.StartServiceW(svc, 0, None) and \
-                _wait_state(api, svc, SERVICE_RUNNING) == SERVICE_RUNNING:
+        if _ensure_started(api, svc):
             return "the previous version is running again"
         return "the previous version was put back but did not start; see its all.log"
     except Exception as e:  # report it; the first failure stays the error
         return f"putting the previous version back failed too: {e}; check it with sc qc {name}"
 
 
-START_TIMEOUT_S = 90.0  # how long --install-service waits for the service to be running
+START_TIMEOUT_S = 90.0  # how long an update waits for the service to be running
+# ... and --install-service: one that is still starting (many ports to open, a scanner that
+# checks the exe) takes no stop request, so undoing it early is not possible either
+START_SLOW_S = 300.0
 
 
 def _wait_started(api, svc, timeout: float = START_TIMEOUT_S) -> tuple[int, int]:
@@ -1431,17 +1502,31 @@ def _wait_started(api, svc, timeout: float = START_TIMEOUT_S) -> tuple[int, int]
         time.sleep(0.3)
 
 
-def _start_and_wait(api, svc, name: str, data_dir: str, log: Callable[[str], None]) -> None:
-    if not api.dll.StartServiceW(svc, 0, None):
-        raise _fail("Starting the service")
-    state, code = _wait_started(api, svc)
+def _start_and_wait(api, svc, name: str, data_dir: str, log: Callable[[str], None],
+                    timeout: Optional[float] = None) -> None:
+    """Start a service and wait until it is RUNNING, `timeout` (START_TIMEOUT_S) seconds at
+    most. After a failure the SCM may have started it by itself meanwhile (the restart
+    action), maybe with what it ran before: that one is stopped, and it is started again."""
+    timeout = START_TIMEOUT_S if timeout is None else timeout
+    for attempt in range(4):
+        if api.dll.StartServiceW(svc, 0, None):
+            break
+        if attempt == 3 or _win.get_last_error() != ERROR_SERVICE_ALREADY_RUNNING:
+            raise _fail("Starting the service")
+        _stop_and_wait(api, svc, name, lambda *_: None)
+    first = min(timeout, START_TIMEOUT_S)
+    state, code = _wait_started(api, svc, first)
+    if state == SERVICE_START_PENDING and timeout > first:
+        log(f"service '{name}' is still starting after {first:g} s: waiting up to "
+            f"{timeout - first:g} s more")
+        state, code = _wait_started(api, svc, timeout - first)
     if state != SERVICE_RUNNING:
         logs = (f"see {os.path.join(data_dir, 'all.log')} and {SERVICE_LOG} there, or the "
                 "Application event log")
         if state == SERVICE_STOPPED:
             raise ServiceError(f"The service did not reach RUNNING: it stopped while starting "
                                f"(exit code {code}); {logs}.")
-        raise ServiceError(f"The service did not reach RUNNING within {START_TIMEOUT_S:g} s "
+        raise ServiceError(f"The service did not reach RUNNING within {timeout:g} s "
                            f"(state {state}); {logs}.")
     log(f"service '{name}' is running")
 

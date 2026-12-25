@@ -30,6 +30,8 @@ with --install-service.
 
 Run: python3 tests/packaging/test_windows_service.py
 """
+import contextlib
+import ctypes
 import io
 import json
 import os
@@ -424,7 +426,7 @@ def fake_windows(scm, previous_cmd, calls):
         "_exposed_ancestors", "_service_extras", "_wait_state", "_wait_started",
         "_unsafe_locations", "_parent_trusted")}
 
-    def stop(api, svc, name, log):
+    def stop(api, svc, name, log, asked=None):
         calls.append(("stop", scm.handles[svc]))
         state = scm.state(svc)
         was, state["running"] = state["running"], False
@@ -592,6 +594,306 @@ def test_install_flow_with_a_fake_scm():
         for k, v in env_saved.items():
             os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
         shutil.rmtree(work, ignore_errors=True)
+
+
+class Status(ctypes.Structure):
+    _fields_ = [(n, ctypes.c_uint32) for n in (
+        "dwServiceType", "dwCurrentState", "dwControlsAccepted", "dwWin32ExitCode",
+        "dwServiceSpecificExitCode", "dwCheckPoint", "dwWaitHint")]
+
+
+class StatusProcess(ctypes.Structure):
+    _fields_ = Status._fields_ + [("dwProcessId", ctypes.c_uint32),
+                                  ("dwServiceFlags", ctypes.c_uint32)]
+
+
+class TimedSCM(FakeSCM):
+    """FakeSCM with a virtual clock (`now`): a service takes time to start and to stop, takes
+    no stop request while it does, and one that fails is started again after
+    RESTART_DELAY_MS. `programs`: what an exe's text stands for: (start s, stop s, "ok" or
+    "fails" at the end of its start)."""
+
+    def __init__(self, programs, services):
+        super().__init__([], services=services)
+        self.programs, self.now, self.error = programs, 0.0, 0
+        self.runs = {}      # name -> {"since", "program", "stop_at"} of the last start
+        self.start_types = {}
+
+    def program(self, name):
+        try:
+            with open(winservice.parse_service_command(self.services[name]["cmd"])[
+                    "executable"]) as fh:
+                return fh.read()
+        except OSError:
+            return ""
+
+    def begin(self, name, at=None):
+        self.runs[name] = {"since": self.now if at is None else at,
+                           "program": self.program(name), "stop_at": None}
+
+    def now_state(self, name):
+        w = winservice
+        while True:
+            run = self.runs.get(name)
+            if run is None or not run["program"]:
+                return w.SERVICE_STOPPED
+            if run["stop_at"] is not None:
+                return w.SERVICE_STOPPED if self.now >= run["stop_at"] else w.SERVICE_STOP_PENDING
+            takes, _stop, how = self.programs[run["program"]]
+            if self.now < run["since"] + takes:
+                return w.SERVICE_START_PENDING
+            if how == "ok":
+                return w.SERVICE_RUNNING
+            again = run["since"] + takes + w.RESTART_DELAY_MS / 1000
+            if self.now < again:
+                return w.SERVICE_STOPPED
+            self.begin(name, again)
+
+    def OpenServiceW(self, scm, name, access):
+        self.error = 0 if name in self.services else winservice.ERROR_SERVICE_DOES_NOT_EXIST
+        return super().OpenServiceW(scm, name, access)
+
+    def ControlService(self, svc, code, ref):
+        w, name = winservice, self.handles[svc]
+        state = self.now_state(name)
+        if state != w.SERVICE_RUNNING:
+            self.error = (w.ERROR_SERVICE_NOT_ACTIVE if state == w.SERVICE_STOPPED
+                          else 1061)
+            return 0
+        self.runs[name]["stop_at"] = self.now + self.programs[self.runs[name]["program"]][1]
+        return 1
+
+    def StartServiceW(self, svc, *a):
+        name = self.handles[svc]
+        if self.now_state(name) != winservice.SERVICE_STOPPED:
+            self.error = 1056
+            return 0
+        if not self.program(name):
+            self.error = 2
+            return 0
+        self.begin(name)
+        return 1
+
+    def ChangeServiceConfigW(self, svc, kind, start, err, cmd, *rest):
+        self.start_types[self.handles[svc]] = start
+        return super().ChangeServiceConfigW(svc, kind, start, err, cmd, *rest) if cmd else 1
+
+    def QueryServiceStatus(self, svc, ref):
+        ref._obj.dwCurrentState = self.now_state(self.handles[svc])
+        return 1
+
+    def QueryServiceStatusEx(self, svc, level, ref, size, needed):
+        ref._obj.dwProcessId = 0
+        return self.QueryServiceStatus(svc, ref)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@contextlib.contextmanager
+def timed_windows(scm):
+    """fake_windows() with the real waiting, on `scm`'s clock."""
+    w = winservice
+    real = {n: getattr(w, n) for n in ("_stop_and_wait", "_wait_state", "_wait_started")}
+    undo, clock = fake_windows(scm, None, scm.calls), w.time
+    for n, f in real.items():
+        setattr(w, n, f)
+    w._advapi = lambda: SimpleNamespace(
+        dll=scm, kernel=SimpleNamespace(OpenProcess=lambda *a: 0), SERVICE_STATUS=Status,
+        SERVICE_STATUS_PROCESS=StatusProcess)
+    w._win = SimpleNamespace(get_last_error=lambda: scm.error,
+                             FormatError=lambda e: "refused")
+    w.time = SimpleNamespace(monotonic=lambda: scm.now, sleep=scm.sleep)
+    try:
+        yield
+    finally:
+        w.time = clock
+        undo()
+
+
+@contextlib.contextmanager
+def windows_folders():
+    """%ProgramFiles% and %ProgramData% in a temporary folder, a downloaded exe ("NEW") as
+    the running program; yields that folder and make(name, text, old): an installed exe
+    with a data directory and the service's command line."""
+    w = winservice
+    work = os.path.realpath(tempfile.mkdtemp(prefix="s2n_scm_"))
+    env_saved = {k: os.environ.get(k) for k in ("ProgramFiles", "ProgramData")}
+    exe_saved = sys.executable
+    os.environ["ProgramFiles"] = os.path.join(work, "Program Files")
+    os.environ["ProgramData"] = os.path.join(work, "ProgramData")
+    build = os.path.join(work, "ser2netweb-windows-x64.exe")
+    with open(build, "w") as fh:
+        fh.write("NEW")
+    sys.executable = build
+
+    def make(name="ser2netweb", text="OLD", old=False):
+        exe = w.old_installed_exe_path(name) if old else w.installed_exe_path(name)
+        data = w.old_default_data_dir(name) if old else w.default_service_data_dir(name)
+        for folder in (os.path.dirname(exe), data):
+            os.makedirs(folder, exist_ok=True)
+        with open(exe, "w") as fh:
+            fh.write(text)
+        with open(os.path.join(data, "config.json"), "w") as fh:
+            json.dump({"users": []}, fh)
+        return w.service_command(name, data, frozen=True, executable=exe)
+    try:
+        yield work, make
+    finally:
+        sys.executable = exe_saved
+        for k, v in env_saved.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _install(lines, name="ser2netweb", data_dir=None, config=None, **kw):
+    """winservice.install() of the frozen exe: "" or its error."""
+    kw.setdefault("prepare", lambda path: None)
+    try:
+        winservice.install(name, data_dir, config, frozen=True, log=lines.append,
+                           default_data_dir=os.path.join("no", "such"), **kw)
+    except winservice.ServiceError as e:
+        return str(e)
+    return ""
+
+
+def test_upgrade_a_service_that_keeps_failing():
+    """The installed version stops at every start and the SCM starts it again 5 s later, over
+    and over: --install-service replaces it whatever it is doing at that moment (it takes
+    no stop request while it starts, and may be started between the stop and our start).
+    --uninstall-service removes it too."""
+    w = winservice
+    for start_s, work_s in ((2.0, 1.2), (4.0, 5.0), (6.0, 8.0)):
+        for i in range(24):
+            with windows_folders() as (_work, make):
+                scm = TimedSCM({"BAD": (start_s, 1, "fails"), "NEW": (start_s, 1, "ok")},
+                               {"ser2netweb": {"cmd": make(text="BAD"), "running": True,
+                                               "display": "ser2netweb"}})
+                scm.begin("ser2netweb")
+                scm.now = i * 0.5
+                lines = []
+                with timed_windows(scm):
+                    said = _install(lines, prepare=lambda path: scm.sleep(work_s / 2)) \
+                        if i % 6 else ""
+                    if not i % 6:   # (the rest of the work after the exe is in place)
+                        w._harden = lambda d, users_read: scm.sleep(work_s / 2)
+                        said = _install(lines)
+                    assert not said, (start_s, i, said)
+                    assert scm.now_state("ser2netweb") == w.SERVICE_RUNNING
+                    assert scm.runs["ser2netweb"]["program"] == "NEW"
+            with windows_folders() as (_work, make):
+                scm = TimedSCM({"BAD": (start_s, 1, "fails")},
+                               {"ser2netweb": {"cmd": make(text="BAD"), "running": True,
+                                               "display": "ser2netweb"}})
+                scm.begin("ser2netweb")
+                scm.now = i * 0.5
+                with timed_windows(scm):
+                    w.uninstall("ser2netweb", log=lines.append)
+                assert not scm.services, (start_s, i)
+    print("a service that fails at every start: upgraded and removed at any moment  OK")
+
+
+def test_slow_stop_and_start():
+    """A clean stop may take as long as runtime.py allows it; one that takes longer still is
+    reported, and the service is started again once it stopped. A new version that needs
+    minutes to start is waited for; one that never gets there keeps the data it was given,
+    and 2.x's service doesn't start without its own at the next boot."""
+    w = winservice
+    for stop_s in (100, 169):
+        with windows_folders() as (_work, make):
+            scm = TimedSCM({"OLD": (1, stop_s, "ok"), "NEW": (1, 1, "ok")},
+                           {"ser2netweb": {"cmd": make(), "running": True, "display": "x"}})
+            scm.begin("ser2netweb")
+            scm.now = 60
+            with timed_windows(scm):
+                assert _install([]) == "", stop_s
+            assert scm.runs["ser2netweb"]["program"] == "NEW"
+    with windows_folders() as (_work, make):
+        scm = TimedSCM({"OLD": (1, 220, "ok"), "NEW": (1, 1, "ok")},
+                       {"ser2netweb": {"cmd": make(), "running": True, "display": "x"}})
+        scm.begin("ser2netweb")
+        scm.now = 60
+        with timed_windows(scm):
+            said = _install([])
+            assert "did not stop within 180 s" in said and "running again" in said, said
+            assert scm.now_state("ser2netweb") == w.SERVICE_RUNNING
+        assert scm.runs["ser2netweb"]["program"] == "OLD"
+    # the new version starts slowly: an upgrade in place, and 2.x's service moved over
+    for old in (False, True):
+        name = "ser2net" if old else "ser2netweb"
+        with windows_folders() as (_work, make):
+            scm = TimedSCM({"OLD": (4, 1, "ok"), "NEW": (120, 1, "ok")},
+                           {name: {"cmd": make(name, old=old), "running": True, "display": name}})
+            scm.begin(name)
+            scm.now = 60
+            lines = []
+            with timed_windows(scm):
+                said = _install(lines)
+                assert said == "", (old, said)
+                assert scm.now_state("ser2netweb") == w.SERVICE_RUNNING
+            assert list(scm.services) == ["ser2netweb"], (old, scm.services)
+            assert any("still starting" in ln for ln in lines), lines
+            assert not os.path.exists(w.installed_exe_path("ser2netweb") + ".old")
+    # ... and one that never ends its start can't be stopped either
+    with windows_folders() as (_work, make):
+        scm = TimedSCM({"OLD": (4, 1, "ok"), "NEW": (1e9, 1, "ok")},
+                       {"ser2net": {"cmd": make("ser2net", old=True), "running": True,
+                                    "display": "ser2net"}})
+        scm.begin("ser2net")
+        scm.now = 60
+        with timed_windows(scm):
+            said = _install([])
+        assert "did not reach RUNNING within 300 s" in said, said
+        assert "--uninstall-service --service-name ser2net" in said, said
+        assert scm.start_types["ser2net"] == w.SERVICE_DEMAND_START, scm.start_types
+        assert os.path.isfile(os.path.join(w.default_service_data_dir("ser2netweb"),
+                                           "config.json"))
+        # the next run, once it works, still names the service that was left
+        scm.programs["NEW"] = (4, 1, "ok")
+        lines = []
+        with timed_windows(scm):
+            assert _install(lines) == ""
+        assert any("--uninstall-service --service-name ser2net" in ln for ln in lines), lines
+        assert "ser2net" in scm.services
+    print("a stop of up to 169 s is waited for, a longer one undone; a start of minutes is "
+          "waited for; one that never ends leaves one service with the data  OK")
+
+
+def test_new_exe_that_cannot_be_put_in_place():
+    """The new exe can't take the installed one's name (a scanner holds or removes it) or
+    Ctrl+C comes then: the installed one gets its name back and runs again."""
+    w = winservice
+    real = os.replace
+    for error in (PermissionError(13, "in use"), FileNotFoundError(2, "gone"),
+                  KeyboardInterrupt()):
+        with windows_folders() as (_work, make):
+            scm = TimedSCM({"OLD": (1, 1, "ok"), "NEW": (1, 1, "ok")},
+                           {"ser2netweb": {"cmd": make(), "running": True, "display": "x"}})
+            scm.begin("ser2netweb")
+            scm.now = 60
+
+            def replace(src, dst, error=error):
+                if src.endswith(".new"):
+                    raise error
+                real(src, dst)
+            os.replace = replace
+            interrupted = False
+            try:
+                with timed_windows(scm):
+                    try:
+                        said = _install([])
+                    except KeyboardInterrupt:
+                        interrupted, said = True, ""
+                    state = scm.now_state("ser2netweb")
+            finally:
+                os.replace = real
+            exe = w.installed_exe_path("ser2netweb")
+            assert os.path.exists(exe), (error, os.listdir(w.install_dir()))
+            with open(exe) as fh:
+                assert fh.read() == "OLD", error
+            assert state == w.SERVICE_RUNNING, (error, said)
+            assert interrupted or "running again" in said, (error, said)
+    print("a new exe that can't be put in place: the installed one is back and runs  OK")
 
 
 def test_uninstall_says_what_is_kept():
@@ -1399,6 +1701,9 @@ def main():
     test_upgrade_paths()
     test_install_locations()
     test_install_flow_with_a_fake_scm()
+    test_upgrade_a_service_that_keeps_failing()
+    test_slow_stop_and_start()
+    test_new_exe_that_cannot_be_put_in_place()
     test_uninstall_says_what_is_kept()
     test_old_service_recognised()
     test_move_from_2x_with_a_fake_scm()
