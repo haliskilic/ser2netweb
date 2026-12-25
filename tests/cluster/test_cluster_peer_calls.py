@@ -1138,6 +1138,11 @@ def test_slow_action():
         with mock.patch.object(socket, "create_connection", refuse):
             assert asyncio.run(d.control_peer(t, "m1", "restart")) is None
         assert waits == [CONNECT_S], waits
+        # sent, but not answered in time: not the same as refused or unreachable
+        assert asyncio.run(d.control_peer(t, "m1", "restart", timeout=0.5)) == {
+            "ok": False, "unanswered": True}
+        assert asyncio.run(d.post_peer(t, "/api/cluster/control", {}, timeout=0.5)) is None
+        assert d.peer_state(t)["problem"] == "offline"
     finally:
         peer.close()
     print("a remote action that takes 4.8 s is waited for; a connection only CONNECT_S  OK")
