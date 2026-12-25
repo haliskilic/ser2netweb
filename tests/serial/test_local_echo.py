@@ -107,6 +107,27 @@ async def test_filter_damaged_and_late():
     print("damaged, late, missing and too many echoes: nothing of the device's is lost  OK")
 
 
+async def test_damaged_anywhere():
+    """One damaged byte at any place of a long echo, in reads of any size: that byte, and at
+    most the three good ones before it, are passed on; the answer and the next echo are whole."""
+    data, answer = bytes(range(100, 200)), b"<answer>"
+    for size in (1, 2, 3, 4, 5, 7, 16, 19, 20, 64, 100, 250):
+        for at in range(len(data)):
+            f, out, echoes = filtered()
+            f.sent(data, CHAR)
+            f.sent(b"next one", CHAR)
+            line = data[:at] + b"\x00" + data[at + 1:] + answer + b"next one" + answer
+            for i in range(0, len(line), size):
+                f.feed(line[i:i + size])
+            # (damaged before it is recognised: passed on whole, as a short one is)
+            most = 4 if at >= E.ECHO_SURE else len(data)
+            passed = bytes(out[:-2 * len(answer)])
+            assert out.endswith(answer * 2), (size, at, bytes(out))
+            assert b"\x00" in passed and len(passed) <= most, (size, at, len(passed))
+            assert len(out) + len(echoes) == len(line), (size, at)
+    print("a damaged byte anywhere in an echo: at most four bytes pass on  OK")
+
+
 async def test_filter_random():
     rng = random.Random(3130)
     for i in range(300):
@@ -404,6 +425,7 @@ def test_setting():
 async def main():
     await test_filter()
     await test_filter_damaged_and_late()
+    await test_damaged_anywhere()
     await test_filter_random()
     await test_after_a_lost_echo()
     await test_never_the_devices()

@@ -23,7 +23,8 @@ setting, never a guess. What is taken out, and what never is:
 Bytes that begin like an echo are held back until they are it or are not, at most ECHO_SURE of
 them and until nothing has come for ECHO_HOLD_S (three characters on a slow line). From
 ECHO_SURE matching bytes on it is the echo: a byte of it that arrives damaged is then passed on
-alone, and only ECHO_ODD_MAX such bytes in a row end it.
+(with up to ECHO_RUN_MIN - 1 good ones before it), and only more than ECHO_ODD_MAX such bytes in
+a row end it.
 """
 from __future__ import annotations
 
@@ -121,10 +122,13 @@ class EchoFilter:
                     self._held += todo[i:]
                     break
                 else:       # damaged, or the device's: passed on either way
+                    # (good ones right before the first damaged byte are not counted: a run is
+                    # also cut short where the beginning ends and at the end of a read)
+                    if not n or self._odd:
+                        self._odd += n or 1
                     n = n or 1
                     out += todo[i:i + n]
                     i += n
-                    self._odd += n
                     if self._odd > ECHO_ODD_MAX:
                         self._give_up()
                     else:
