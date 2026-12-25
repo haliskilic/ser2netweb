@@ -470,6 +470,70 @@ def test_locks():
           "the holder's sessions may send; admin break; expiry; the settings lock  OK")
 
 
+def test_lock_kinds_told():
+    """A lock that lost one of its kinds (released, taken by an admin, renewed alone) is
+    told with the kinds it still has."""
+    name = "tx-lock-kinds"
+    hub = _hub(name)
+
+    def told():
+        return sorted((x.user, tuple(x.kinds)) for x in hub.locks())
+
+    hub.lock_take("alice", ["tx", "config"], 60)
+    assert told() == [("alice", ("tx", "config"))]
+    assert hub.lock_release("alice", ["tx"]) == ["tx"]
+    assert told() == [("alice", ("config",))], told()
+    assert hub.lock_holder("tx") is None and hub.lock_holder("config") == "alice"
+    hub.lock_take("alice", ["tx", "config"], 60)
+    hub.lock_take("root", ["tx"], 60, role="admin", force=True)
+    assert told() == [("alice", ("config",)), ("root", ("tx",))], told()
+    hub.lock_release("root", force=True, role="admin")
+    # one kind renewed alone: the other one ends at its own time, and says so
+    hub.lock_take("alice", ["tx", "config"], 1)
+    _s, sink = _session(hub, "bob")
+    hub.lock_take("alice", ["tx"], 60)
+    assert sink.wait(lambda k: any(e["action"] == "expired" for e in k.of_kind("lock")), 5)
+    ended = next(e for e in sink.of_kind("lock") if e["action"] == "expired")
+    assert ended["kinds"] == ["config"] and told() == [("alice", ("tx",))], (ended, told())
+    hub.stop()
+    SimBus.discard(name)
+    print("locks: a lock released, taken over or renewed in part is told with the kinds it "
+          "still has  OK")
+
+
+def test_periodic_frames_are_limited():
+    name = "tx-many-jobs"
+    hub = _hub(name)
+    first, _ = _session(hub, "s0")
+    frame = _req(0x123, b"\x01")
+
+    def add(s, n):
+        for _ in range(n):
+            hub.periodic_add(s, frame, 3_600_000_000_000)
+
+    def refused(s, text):
+        try:
+            add(s, 1)
+        except HubError as e:
+            assert e.code == "too-many" and text in e.detail, (e.code, e.detail)
+            return
+        raise AssertionError(f"one more taken (expected: {text})")
+
+    add(first, 256)
+    refused(first, "At most 256 periodic frames per client")
+    # the bus's own simulation makes its data itself: not counted, not limited
+    hub.periodic_add(first, frame, 3_600_000_000_000, source=lambda: None)
+    for i in range(3):
+        add(_session(hub, f"s{i + 1}")[0], 256)
+    late, _ = _session(hub, "late")
+    refused(late, "At most 1024 periodic frames of all clients")
+    hub.close_session(first)       # (its own go with it)
+    add(late, 1)
+    hub.stop()
+    SimBus.discard(name)
+    print("periodic frames: at most 256 of a client and 1024 of all clients  OK")
+
+
 def test_settings_set():
     name = "tx-settings"
     audit = []
@@ -952,6 +1016,8 @@ def main():
     test_hub_owned_periodic_list()
     test_one_shot_no_ack_and_bus_off()
     test_locks()
+    test_lock_kinds_told()
+    test_periodic_frames_are_limited()
     test_settings_set()
     test_refusal_codes()
     test_periodic_with_late_echoes()

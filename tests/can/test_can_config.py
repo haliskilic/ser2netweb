@@ -22,7 +22,10 @@ treats them.
     start-up as for mappings; no more than CAN_BUSES_MAX buses can be added;
   * the data directory's "can" folder is ser2netweb's own, and /can is a page of the UI;
   * tx.burst_ms (3.12.0): 8 when absent, 0 to 50 at an edit, out of range in config.json
-    the nearest value with a load note, never refused.
+    the nearest value with a load note, never refused;
+  * a fraction where a whole number belongs, and tx.allow_ids that is no text: refused at an
+    edit, read with a note from config.json (never as "no limit" or "every identifier");
+  * a long periodic list is read in linear time, its entries' ids as in earlier versions.
 
 Run: python3 tests/test_can_config.py
 """
@@ -32,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -43,6 +47,7 @@ from ser2netweb.can import config as can_config
 from ser2netweb.can.config import (CAN_BUSES_MAX, CanBusConfig, allow_ids_ranges, bus_settings,
                                    id_allowed)
 from ser2netweb.can.frame import CAN_EFF_FLAG
+from ser2netweb.can.hub import CanHub
 from ser2netweb.config import (OWN_NAMES, RESERVED_PATHS, AppConfig, ConfigError, ConfigStore,
                                foreign_entries, public_url_problem)
 
@@ -549,6 +554,83 @@ def test_burst_ms():
           "nearest value with a load note (never refused)  OK")
 
 
+def test_whole_numbers():
+    """A fraction where a whole number belongs: an edit refuses it, config.json is read with
+    the number below it (never 0 for more than 0: that is "no limit") and a note."""
+    for section, key, value, used in (
+            ("tx", "rate_limit", 0.5, 1), ("tx", "window", 2.5, 2),
+            ("bus", "bitrate", 500000.5, 500000), ("record", "ring_frames", 5000.5, 5000),
+            ("locks", "max_minutes", "7.5", 7), ("alerts", "max_per_minute", 9.9, 9)):
+        d = bus(**{section: {key: value}})
+        b = CanBusConfig.from_dict(d)
+        got = getattr(getattr(b, section), key)
+        assert got == used and isinstance(got, int), (key, got)
+        assert [(n.path, n.used) for n in b.input_notes] == [(f"{section}.{key}", used)], \
+            b.input_notes
+        refused(d, f"{section}.{key}")
+        refused(d, "a whole number")
+    d = bus(services={"slcan": {"enabled": True, "port": 3333.5}})
+    b = CanBusConfig.from_dict(d)
+    assert b.services.slcan.port == 3333 and b.listeners(), b.services.slcan
+    refused(d, "services.slcan.port: 3333.5 is not a whole number")
+    cfg = AppConfig.from_dict({"can_buses": [d]})
+    assert cfg.problems() == [] and any("services.slcan.port 3333.5 is not a whole number: 3333 "
+                                        "is used" in n for n in cfg.load_notes), cfg.load_notes
+    # (a whole number written as 4.0 is one, and a setting that takes fractions keeps them)
+    b = CanBusConfig.from_dict(bus(tx={"window": 4.0, "max_load_percent": 12.5}))
+    b.validate_input()
+    assert b.tx.window == 4 and b.tx.max_load_percent == 12.5
+    print("whole numbers: a fraction is refused at an edit, cut with a note on load  OK")
+
+
+def test_allow_ids_of_another_type():
+    """tx.allow_ids that is no text never becomes "" (every identifier)."""
+    for value, allowed, not_allowed in (
+            (["100-1FF"], (0x100, 0x1FF), (0x7DF,)),
+            (["100-1FF", "7DF"], (0x100, 0x7DF), (0x200,)),
+            ([True], (), (0x100, 0x7DF)), ([""], (), (0x100,)), ({"a": 1}, (), (0x100,)),
+            ({}, (), (0x100,)), (True, (), (0x100,)), (False, (), (0x100,))):
+        d = bus(tx={"allow_ids": value})
+        b = CanBusConfig.from_dict(d)
+        ranges = CanHub._allow_list(b)
+        assert all(id_allowed(ranges, i) for i in allowed) and \
+            not any(id_allowed(ranges, i) for i in not_allowed), (value, b.tx.allow_ids)
+        assert [n.path for n in b.input_notes] == ["tx.allow_ids"], (value, b.input_notes)
+        refused(d, "tx.allow_ids")
+        cfg = AppConfig.from_dict({"can_buses": [d]})
+        assert cfg.problems() == [] and cfg.can_buses[0].tx.allow_ids == b.tx.allow_ids
+        again = CanBusConfig.from_dict(b.to_dict())     # (as saved: a text)
+        assert again.tx.allow_ids == b.tx.allow_ids and not again.input_notes
+    for value in ("", None, []):     # (nothing given: every identifier, as before)
+        assert id_allowed(CanHub._allow_list(CanBusConfig.from_dict(
+            bus(tx={"allow_ids": value}))), 0x7DF), value
+    print("tx.allow_ids: a list is read as its entries, another type allows nothing; an edit "
+          "refuses them  OK")
+
+
+EARLIER_IDS = ["a", "7d107f0a93e7", "68d71e42d319", "3a73ec930602", "cf61802cef5a"]   # (of 3.12.0)
+
+
+def test_long_lists():
+    """Reading a list takes a time in proportion to its length (its limit is checked later)."""
+    def cost(entries):
+        t0 = time.thread_time()
+        b = CanBusConfig.from_dict(bus(tx={"periodic": entries}))
+        spent = time.thread_time() - t0
+        assert len({j.id for j in b.tx.periodic}) == len(entries)
+        return spent
+    cost([{}] * 100)
+    for what, make in (("alike", lambda n: [{}] * n), ("one id", lambda n: [{"id": "a"}] * n)):
+        short, long = cost(make(1000)), cost(make(16000))
+        assert long < 60 * max(short, 0.005), f"{what}: 1000 {short:.3f} s, 16000 {long:.3f} s"
+    refused(bus(tx={"periodic": [{}] * 300}), "At most 256 periodic frames")
+    # the ids are what they were in earlier versions
+    ids = [j.id for j in CanBusConfig.from_dict(bus(tx={"periodic": [
+        {"id": "a"}, {"id": "a"}, {"id": "a"}, {"can_id": "1"}, {"can_id": "1"}]})).tx.periodic]
+    assert ids == EARLIER_IDS, ids
+    print("long lists are read in linear time; the entries' ids are as before  OK")
+
+
 def main():
     test_defaults()
     test_normalised_with_notes()
@@ -561,6 +643,9 @@ def main():
     test_port_clashes()
     test_names_of_its_own()
     test_burst_ms()
+    test_whole_numbers()
+    test_allow_ids_of_another_type()
+    test_long_lists()
     print("\nPASS: CAN bus settings")
 
 

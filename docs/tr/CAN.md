@@ -73,6 +73,8 @@ aşmış olarak gider; **Boşalt** onu bırakır. Diğer python-can arayüzleri 
 doğrulamaz: onlarda eskisi gibi yalnızca pencere geçerlidir. En uzun bekleme süresi (varsayılan 2 sn) içinde
 hatta çıkmayan bir çerçeveden vazgeçilir (`expired`) ve 300 ms boyunca hiçbir çerçeveyi
 doğrulamamış bir gönderme yolu, çerçevesiyle birlikte herkese **takılı** olarak gösterilir.
+Bu sırada alınan çerçeveler kaybolduysa ([Kayıp çerçeveler](#kayıp-çerçeveler)) doğrulama da
+onların arasında olabilir: o çerçeve o zaman `failed` (`lost`) olarak biter ve sıradaki gider.
 Çerçeve düşürebilen her yer düşürdüklerini sayar ve söyler (başlıktaki **Kayıp**, `lost`
 olayları, pcapng'nin düşürme sayıları): kayıp asla sessiz kalmaz.
 
@@ -276,8 +278,9 @@ katılıyorsa uyarır (reddetmez): adaptör yine de her çerçeveyi onaylar.
 **Kilitler.** Bir operatör, birkaç dakikalığına ve herkesin gördüğü bir notla **gönderme
 kilidini** (yalnızca onun oturumları gönderebilir; diğerlerinin bekleyen çerçeveleri `locked`
 ile reddedilir) ve/veya **ayar kilidini** (bit zamanlamasını yalnızca o değiştirebilir) alır
-(Gönder sekmesi, `ser2netweb-can lock`, REST API). Bir kilit süresi dolunca kendiliğinden
-biter; yöneticiler bir kilidi kırabilir. Kilidin sahibi bir kişidir: bir tarayıcının ya da
+(Gönder sekmesi, `ser2netweb-can lock`, REST API). Bir kilit, hat bu sırada yeniden başlatılsa
+da süresi dolunca kendiliğinden biter (ser2netweb'in kendisi yeniden başlarsa kilit kalkar);
+yöneticiler bir kilidi kırabilir. Kilidin sahibi bir kişidir: bir tarayıcının ya da
 kişisel erişim token'ının hesabı (aynı kilidi paylaşırlar) ya da bir yöneticinin verdiği bir
 token için `api-token:NAME`.
 
@@ -558,7 +561,9 @@ import can
 bus = can.Bus(interface="ser2netweb", channel="lab-can")   # url, token: yukarıdaki değişkenler
 ```
 
-Süzgeçler sunucuda uygulanır, `send_periodic()` sunucunun periyodik bir işi olur, `bitrate=`
+Süzgeçler sunucuda uygulanır, `send_periodic()` sunucunun periyodik bir işi olur (bir istemci
+için en fazla 256, bir hattın bütün istemcileri için 1024; fazlası `too-many` ile reddedilir),
+`bitrate=`
 / `fd=` / `timing=` hattı yalnızca buna yetkiniz varsa ve çalıştırdığından farklıysa
 değiştirir (yoksa açma nedeniyle başarısız olur). `state` hattı okur: `PASSIVE` sadece
 dinleme demektir, asla *hata pasif* değil (`bus.link_state` denetleyicinin durumunu verir).
@@ -1352,16 +1357,17 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   kuantumlar) çalıştırır, böylece iki düğüm anlaşır; verilen örnekleme noktaları ikisinde de
   olduğu gibi kullanılır.
 - **CANlib üzerinden gönderme hızı.** Her çerçeve yankısı geri gelene kadar pencerede
-  (`tx.window`, 4) bekler; bu, Windows'ta CANlib üzerinden yaklaşık 9 ms sürer: oradaki bir
-  hat, bit hızı ne olursa olsun saniyede yaklaşık 450 çerçeve gönderdi (8'lik bir pencereyle
-  yaklaşık 900). Linux'ta aynı Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. İkisi de
-  3.12.0'dan önce ölçüldü: tek başına gönderen bir istemcinin artık en fazla 8 ms'lik, en
-  fazla 32 çerçevesi yankılarını birlikte bekler (grup, `tx.burst_ms`; SocketCAN'de en fazla
-  arayüzün `txqueuelen` değeri kadar). Aynı hesapla CANlib üzerinden hat hiçbir hızda tam
-  dolmaz; en az 1 Mbit/s'te dolar (yaklaşık yarısı: yankı süresi başına 32 çerçeve, saniyede
-  yaklaşık 3500 çerçeve), 500 kbit/s'te yaklaşık %85, 125 kbit/s'te %75 (Leaf'te henüz
-  ölçülmedi). Rest-bus zamanlaması ve saniyede 100 çerçevelik bir dayanıklılık testi (soak)
-  bunun çok altında kalır; hattın sınırına yakın bir yük testi için yükü Linux'tan üretin.
+  (`tx.window`, 4) bekler. Windows'ta CANlib üzerinden bir hat, bit hızı ne olursa olsun
+  saniyede yaklaşık 450 çerçeve gönderdi (8'lik bir pencereyle yaklaşık 900); Linux'ta aynı
+  Leaf 1 Mbit/s'te saniyede 3300 çerçeve gönderdi. İkisi de 3.12.0'dan önce ölçüldü.
+  Windows'taki değerin büyük kısmı ser2netweb'in kendi beklemesiydi: 3.12.0'a kadar (dahil)
+  Windows'ta gönderme iş parçacığı, bekleyen çerçeve varken bir yankıyı 10 ms'ye kadar geç
+  fark ediyordu. Artık yaklaşık bir milisaniye içinde devam eder ve tek başına gönderen bir
+  istemcinin en fazla 8 ms'lik, en fazla 32 çerçevesi yankılarını birlikte bekler (grup,
+  `tx.burst_ms`; SocketCAN'de en fazla arayüzün `txqueuelen` değeri kadar). Bir Leaf'in
+  CANlib üzerinden şimdi ulaştığı hız henüz ölçülmedi: hattın sınırına yakın bir yük testi
+  için yükü Linux'tan üretin. Rest-bus zamanlaması ve saniyede 100 çerçevelik bir
+  dayanıklılık testi (soak) eski hızın da çok altındaydı.
 - **Windows'ta bus-off.** Leaf CANlib üzerinden bus-off'tan kendiliğinden çıkar. Yeniden
   başlama süresi 0 iken ser2netweb bus-off anında tutamaçlarını hattan çeker (off bus),
   böylece hat, Linux'taki gibi, elle yeniden başlatılana kadar bus-off kalır. Bu, başka bir

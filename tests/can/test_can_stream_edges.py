@@ -16,7 +16,8 @@ bus-off and transmission the test steers):
     session closed and the stream count given back;
   * where the server can't send an HTTP refusal, a refused stream is closed (1008);
   * the stream counts: per user and bus, per bus and in all, given back on leave;
-    access_holds for a session cookie; which frames a session takes (_wants).
+    access_holds for a session cookie; which frames a session takes (_wants);
+  * a bus restarted between the connection's accept and its session closes it (4001).
 
 Calls the web app in this process (no socket). Run: python3 tests/can/test_can_stream_edges.py
 """
@@ -315,6 +316,24 @@ def test_counts_and_helpers(lab: Lab):
           "session; _wants: error frames, own echoes, filters  OK")
 
 
+def test_bus_restarted_while_connecting(lab: Lab):
+    class Restarts(Sock):
+        async def send(self, message: dict) -> None:
+            await super().send(message)
+            if message["type"] == "websocket.accept":
+                await lab.state.can.restart(LAB)
+
+    async def run():
+        sock = Restarts()
+        task = asyncio.ensure_future(lab.app.app(scope(LAB), sock.receive, sock.send))
+        assert await ended(sock, task) == can_stream.CLOSE_STOPPED, sock.closed
+        assert [e["reason"] for e in sock.events("closed")] == ["stopped"], sock.events()
+
+    lab.run(run())
+    print("a bus restarted while a client connects: the stream closes (4001), the client can "
+          "connect again  OK")
+
+
 def main():
     t0 = time.monotonic()
     with Lab(backend=StreamBackend) as lab:
@@ -322,6 +341,7 @@ def main():
         test_access_rechecks(lab)
         test_failing_connection(lab)
         test_counts_and_helpers(lab)
+        test_bus_restarted_while_connecting(lab)
     print(f"ALL OK ({time.monotonic() - t0:.1f} s)")
 
 

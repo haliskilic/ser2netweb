@@ -112,6 +112,7 @@ PORTABLE = [
     "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
     "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults
+    "can/test_can_tx_path.py",    # CAN transmit path: a send() that hangs, lost echoes, bus-off races, listen only
     "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
     "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
     "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states

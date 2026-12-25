@@ -16,7 +16,9 @@ services:
     has its lines; the handlers of an earlier logger of the same bus are closed even when
     closing raises; a line all.log can't take goes to logging's error handler;
   * end_lend() for a bus that is gone, switched off or running starts nothing; the error of
-    a bus that is gone is forgotten; db_folder() makes the folder and marks <data>/can;
+    a bus that is gone is forgotten; a lease's end gives the network services the new hub; a
+    lease that ended before its hub stopped is refused; extras that stop slowly are left to
+    finish; the locks of a bus hold over its restart, stop and start; db_folder() makes the folder and marks <data>/can;
     adapters() without the python-can module lists the others; an adapter entry from a
     named tuple or a dataclass gets every key, anything else is left out.
 
@@ -38,6 +40,7 @@ from tests.can.test_can_manager import Env, StubHub, bus
 from ser2netweb.can import extras as can_extras
 from ser2netweb.can import manager as can_manager
 from ser2netweb.can import services as can_services
+from ser2netweb.can.lend import LendError
 from ser2netweb.can.manager import CAN_DIR_MARK, CanApplied, _adapter_entry, _ToAllLog
 
 
@@ -397,6 +400,123 @@ def test_lend_end_and_leftovers():
           "forgotten  OK")
 
 
+def test_services_after_a_lease():
+    """The network services of a bus get its new hub when the lease is over, also when
+    ser2netweb started while the adapter was lent out (no set of services yet)."""
+    FakeServices.made, FakeServices.fail, FakeServices.keep = [], set(), True
+    with Patched((can_services, "ServiceSet", FakeServices),
+                 (can_services, "any_wanted", lambda b: True)):
+        for lent_at_start in (False, True):
+            env = Env({"can_buses": [bus("a", "lab")]})
+            FakeServices.made = []
+            try:
+                can = env.state.can
+                if lent_at_start:
+                    can.lend.leases["a"] = object()
+                env.apply()
+                can.lend.leases["a"] = object()
+                env.run(can.begin_lend("a"))
+                assert can.hub("a") is None
+                del can.lend.leases["a"]
+                env.run(can.end_lend("a"))
+                sset = can._services.get("a")
+                assert can.hub("a") is not None and sset is not None, (lent_at_start, sset)
+                assert sset.calls[-1] == "apply", (lent_at_start, sset.calls)
+            finally:
+                can.lend.leases.clear()
+                env.close()
+    print("a lease that ends gives the bus's network services the new hub  OK")
+
+
+def test_lease_that_ended_before_it_began():
+    env = Env({"can_buses": [bus("a", "lab")]})
+    try:
+        can = env.state.can
+        env.apply()
+        hub = can.hub("a")
+
+        async def race():
+            async with can._lock:            # (a change of the configuration under way)
+                can.lend.leases["a"] = object()
+                begin = asyncio.ensure_future(can.begin_lend("a"))
+                await asyncio.sleep(0.02)
+                del can.lend.leases["a"]     # (it switches lending off for the bus)
+            try:
+                await begin
+            except LendError as e:
+                return e.code
+            return ""
+
+        code = env.run(race())
+        assert can.hub("a") is hub and code == "conflict", (can.hub("a"), code)
+    finally:
+        env.close()
+    print("a lease ended by a change before its hub stopped: refused, the hub runs on  OK")
+
+
+def test_slow_extras_end():
+    """Extras that take longer than their share of a restart still end on their own."""
+    ended = []
+
+    class Slow(FakeExtras):
+        async def stop(self) -> None:
+            await asyncio.sleep(0.4)
+            ended.append(self)
+
+    FakeExtras.made, FakeExtras.fail = [], set()
+    with Patched((can_extras, "BusExtras", Slow), (can_manager, "STOP_TIMEOUT_S", 0.3)):
+        env = Env({"can_buses": [bus("a", "lab")]})
+        try:
+            env.state.can.hub_factory = SessionHub
+            env.apply()
+            assert env.run(env.state.can.restart("a")) == ""
+            _until(env, lambda: ended == FakeExtras.made[:1], what="the old extras' end")
+            _until(env, lambda: not env.state.can._ending, what="its task let go")
+        finally:
+            env.close()
+    print("extras that take long to stop are left to finish, not cancelled half way  OK")
+
+
+def test_locks_over_a_restart():
+    """The locks of a bus hold over its restart, its stop and start; a job of the stopped
+    run still releases its own; a bus that is deleted takes them with it."""
+    from ser2netweb.can.hub import CanHub, HubError
+    env = Env({"can_buses": [bus("a", "lab", adapter={"backend": "sim", "channel": "locks"},
+                                 bus={"listen_only": False}, tx={"enabled": True})]})
+    try:
+        can = env.state.can
+        can.hub_factory = CanHub
+        env.apply()
+        old = can.hub("a")
+        old.lock_take("alice", ["tx", "config"], 600, "flashing")
+        assert env.run(can.restart("a")) == ""
+        hub = can.hub("a")
+        assert hub is not old
+        assert [(x.user, x.kinds, x.note) for x in hub.locks()] == \
+            [("alice", ("tx", "config"), "flashing")], hub.locks()
+        try:
+            hub.lock_take("bob", ["tx"], 60)
+            raise AssertionError("bob took alice's lock")
+        except HubError as e:
+            assert e.code == "locked"
+        # (as a job's end after the bus restarted under it)
+        assert old.lock_release("alice", ["config"]) == ["config"]
+        assert [x.kinds for x in hub.locks()] == [("tx",)], hub.locks()
+        for on in (False, True):
+            env.state.config.can_buses[0].enabled = on
+            env.apply()
+        assert can.hub("a").lock_holder("tx") == "alice"
+        kept = env.state.config.can_buses.pop()
+        env.apply()
+        env.state.config.can_buses.append(kept)
+        env.apply()
+        assert can.hub("a").locks() == []
+    finally:
+        env.close()
+    print("the locks hold over a restart and a stop of the bus, and go with a deleted "
+          "one  OK")
+
+
 def test_folders_and_adapters():
     env = Env({"can_buses": [bus("a", "lab")]})
     try:
@@ -450,6 +570,10 @@ def main():
     test_lend_history_health_fail()
     test_logs_that_fail()
     test_lend_end_and_leftovers()
+    test_services_after_a_lease()
+    test_lease_that_ended_before_it_began()
+    test_slow_extras_end()
+    test_locks_over_a_restart()
     test_folders_and_adapters()
     print("ALL OK")
 

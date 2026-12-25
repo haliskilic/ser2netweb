@@ -32,7 +32,8 @@ from typing import Any, Callable, Collection, Iterator, Optional, Protocol
 
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
-from .config import CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes, id_allowed
+from .config import (PERIODIC_MAX, CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes,
+                     id_allowed)
 from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters_fit,
                      reported_state, trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
@@ -72,10 +73,15 @@ def recovered(link: LinkInfo, clean_tx: int, clean_rx: int, errors_seen: bool) -
     return dataclasses.replace(link, state="error-active",
                                detail={**link.detail, "reported_state": link.state})
 STATUS_S = 0.5            # link info this often
+# how long a change of the adapter waits for the frame it is taking right now (a call, the
+# reader): usually microseconds, longer on a slow serial adapter
+HAND_OVER_S, READER_HAND_OVER_S = 1.0, 0.2
 # an adapter that fails this soon after it opened (a SocketCAN interface that is down opens,
 # then reports ENETDOWN at once) is looked for again after reopen_s, not at once
 QUICK_FAIL_S = 1.0
 JOB_USER = "periodic"     # the user of the hub's own periodic list
+# periodic frames the clients of a bus may have running together (each: PERIODIC_MAX)
+CLIENT_JOBS_MAX = 1024
 IDENTIFY_S, IDENTIFY_MAX_S = 5, 60   # how long the LED blinks: by default, at most (the helper's)
 
 
@@ -155,10 +161,12 @@ class LoopSink:
     """The bridge to asyncio: a bounded buffer the hub fills and a coroutine empties.
 
     Holds at most `maxlen` frames; beyond that the oldest are dropped, counted (`lost`)
-    and reported where they were, as a ("event", "lost", {"count": n}) item. Events are
+    and reported before what is left, as a ("event", "lost", {"count": n}) item. Events are
     kept (at most `max_events`; beyond that the oldest are dropped and counted in the same
     item as "events"). The loop is woken with call_soon_threadsafe once per batch that
-    finds the buffer empty."""
+    finds the buffer empty. Taking a batch or an event costs the same however full the
+    buffer is (the hub's reader fills it): frames and events have a queue each, and a
+    common number says which came first."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, maxlen: int = 20000,
                  max_batch: int = 4096, max_events: int = 20000) -> None:
@@ -167,9 +175,11 @@ class LoopSink:
         self.max_batch = max(1, max_batch)
         self.max_events = max(1, max_events)
         self._mutex = threading.Lock()
-        self._items: deque[list[Any]] = deque()   # ["frames", list] | ["event", kind, data]
+        self._batches: deque[tuple[int, list[Frame]]] = deque()         # (number, frames)
+        self._events: deque[tuple[int, str, dict[str, Any]]] = deque()  # (number, kind, data)
+        self._number = 0
         self._frames = 0
-        self._events = 0
+        self._untold = [0, 0]   # frames, events dropped and not reported yet
         self._wake_pending = False
         self._ready = asyncio.Event()
         self.lost = 0
@@ -179,10 +189,18 @@ class LoopSink:
         if not batch:
             return
         with self._mutex:
-            self._items.append(["frames", batch])
+            self._number += 1
+            self._batches.append((self._number, batch))
             self._frames += len(batch)
-            if self._frames > self.maxlen:
-                self._trim()
+            while self._frames > self.maxlen:
+                excess = self._frames - self.maxlen
+                number, oldest = self._batches.popleft()
+                if len(oldest) > excess:   # (never cut in place: sinks share a batch)
+                    self._batches.appendleft((number, oldest[excess:]))
+                n = min(excess, len(oldest))
+                self._frames -= n
+                self.lost += n
+                self._untold[0] += n
             wake = not self._wake_pending
             self._wake_pending = True
         if wake:
@@ -190,10 +208,12 @@ class LoopSink:
 
     def event(self, kind: str, data: dict[str, Any]) -> None:
         with self._mutex:
-            self._items.append(["event", kind, data])
-            self._events += 1
-            if self._events > self.max_events:
-                self._trim()
+            self._number += 1
+            self._events.append((self._number, kind, data))
+            if len(self._events) > self.max_events:
+                self._events.popleft()
+                self.lost_events += 1
+                self._untold[1] += 1
             wake = not self._wake_pending
             self._wake_pending = True
         if wake:
@@ -222,63 +242,23 @@ class LoopSink:
             return self._frames
 
     def _pop(self) -> Optional[tuple[Any, ...]]:
-        if not self._items:
-            return None
-        item = self._items.popleft()
-        if item[0] == "event":
-            self._events -= 1
-            return ("event", item[1], item[2])
-        out: list[Frame] = item[1]
-        while (self._items and self._items[0][0] == "frames"
-               and len(out) + len(self._items[0][1]) <= self.max_batch):
-            out = out + self._items.popleft()[1]
+        frames, events = self._untold
+        if frames or events:
+            self._untold = [0, 0]
+            return ("event", "lost", {"count": frames, **({"events": events} if events else {})})
+        batches = self._batches
+        before = self._events[0][0] if self._events else self._number + 1
+        if not batches or batches[0][0] > before:
+            if not self._events:
+                return None
+            _number, kind, data = self._events.popleft()
+            return ("event", kind, data)
+        out = batches.popleft()[1]
+        while (batches and batches[0][0] < before
+               and len(out) + len(batches[0][1]) <= self.max_batch):
+            out = out + batches.popleft()[1]
         self._frames -= len(out)
         return ("frames", out)
-
-    def _trim(self) -> None:
-        """Drops the oldest frames (and events) beyond the bounds; one `lost` item in
-        front says how many. A batch is never changed in place (sinks share them)."""
-        items = self._items
-        frames = events = 0
-        before_frames = before_events = 0   # of earlier `lost` items merged into this one
-        kept: list[list[Any]] = []
-        while items and self._frames > self.maxlen:
-            item = items.popleft()
-            if item[0] == "frames":
-                excess = self._frames - self.maxlen
-                n = len(item[1])
-                if n > excess:
-                    items.appendleft(["frames", item[1][excess:]])
-                    n = excess
-                frames += n
-                self._frames -= n
-            elif item[1] == "lost":
-                before_frames += item[2].get("count", 0)
-                before_events += item[2].get("events", 0)
-                self._events -= 1
-            else:
-                kept.append(item)
-        items.extendleft(reversed(kept))
-        if self._events > self.max_events:
-            rest: deque[list[Any]] = deque()
-            for item in items:
-                if item[0] == "event" and self._events > self.max_events:
-                    self._events -= 1
-                    if item[1] == "lost":
-                        before_frames += item[2].get("count", 0)
-                        before_events += item[2].get("events", 0)
-                    else:
-                        events += 1
-                    continue
-                rest.append(item)
-            self._items = items = rest
-        self.lost += frames
-        self.lost_events += events
-        data = {"count": before_frames + frames}
-        if before_events + events:
-            data["events"] = before_events + events
-        items.appendleft(["event", "lost", data])
-        self._events += 1
 
     def _call_wake(self) -> None:
         try:
@@ -639,6 +619,8 @@ class CanHub:
         self._prev_error = False
         self._bus_offs_untold = 0   # bus-offs not in the log yet (one line per 10 s)
         self._bus_off_told = 0.0
+        self._bus_off_lock = threading.Lock()   # (held while the scheduler is told)
+        self._bus_off_seq = 0   # bus-offs, restarts and opened adapters so far
         self._clean_tx = 0      # own frames acknowledged since the last error frame
         self._clean_rx = 0      # frames received since then
         self._locks: dict[str, Lock] = {}
@@ -648,7 +630,8 @@ class CanHub:
         self._threads: list[threading.Thread] = []
         self._since = 0.0
         self._job_session: Optional[Session] = None
-        self._tx_audit: dict[int, list[Any]] = {}   # session id -> [count, ids]
+        # session id -> [count, ids, user, peer] (the session may be gone when it is written)
+        self._tx_audit: dict[int, list[Any]] = {}
         self._last_summary: dict[str, Any] = {}
         # the bus's traffic history (history.BusHistory; CanManager gives it before start)
         self.history: Optional[BusHistory] = None
@@ -738,13 +721,21 @@ class CanHub:
                      sink: Optional[FrameSink], *, want_own: bool = False,
                      want_errors: bool = True,
                      filters: tuple[tuple[int, int], ...] = ()) -> Session:
+        """A new session. On a hub that stops or has stopped (the caller looked it up just
+        before) it is closed already, and its sink gets the `closed` event."""
         with self._lock:
             s = Session(self._next_sid, kind, user, role if role in ROLE_RANK else "viewer",
                         peer, bool(may_tx) and role != "viewer", want_own=want_own,
                         want_errors=want_errors, filters=tuple(filters), sink=sink)
             self._next_sid += 1
-            self._sessions[s.id] = s
-            self._subscribers = tuple(x for x in self._sessions.values() if x.sink is not None)
+            s.closed = self._stop.is_set()   # (stop() closes the ones it finds, once)
+            if not s.closed:
+                self._sessions[s.id] = s
+                self._subscribers = tuple(x for x in self._sessions.values()
+                                          if x.sink is not None)
+        if s.closed:
+            self._call_event(s, "closed", {"reason": "stopped"})
+            return s
         hist = self.history
         if hist is not None:
             hist.session_open(s)
@@ -853,7 +844,7 @@ class CanHub:
         ok = [r for r, c in zip(requests, codes, strict=True) if c == "queued"]
         if ok:
             with self._lock:
-                entry = self._tx_audit.setdefault(s.id, [0, set()])
+                entry = self._tx_audit.setdefault(s.id, [0, set(), s.user, s.peer])
                 entry[0] += len(ok)
                 if len(entry[1]) < 16:
                     entry[1].update(r.can_id for r in ok)
@@ -870,7 +861,7 @@ class CanHub:
             raise HubError("locked", f"{held.user} holds the transmit lock.")
         backend = self._backend
         error = ""
-        self.sched.pause("flush")   # nothing goes in between the adapter's flush and ours
+        self.sched.pause("flush", HAND_OVER_S)   # nothing goes in between the adapter's flush and ours
         try:
             with self._reconfig:
                 if backend is not None:
@@ -898,7 +889,7 @@ class CanHub:
         if state in ("error-active", "error-warning", "error-passive"):
             raise HubError("not-bus-off", f"{self._link.name or 'The adapter'} is not in "
                            f"bus-off ({state}): there is nothing to restart.")
-        self.sched.pause("restart")   # nothing goes in while the adapter starts anew
+        self.sched.pause("restart", HAND_OVER_S)   # nothing goes in while the adapter starts anew
         try:
             try:
                 backend.restart()
@@ -962,6 +953,13 @@ class CanHub:
                 or frame_problem(request.can_id, request.flags, request.length, request.data))
         if code:
             raise HubError(code, f"This frame can't be sent periodically: {code}.")
+        if source is None:   # (the rest-bus simulation has as many as its databases)
+            mine, every = self.sched.job_counts(s.id)
+            if mine >= PERIODIC_MAX or every >= CLIENT_JOBS_MAX:
+                raise HubError("too-many", (
+                    f"At most {PERIODIC_MAX} periodic frames per client."
+                    if mine >= PERIODIC_MAX else
+                    f"At most {CLIENT_JOBS_MAX} periodic frames of all clients of a CAN bus."))
         job_id = self.sched.add_job(s, request, period_ns, count, note=note, source=source)
         if audit:
             self._audit_record(s.user, "can_periodic_add",
@@ -1019,6 +1017,8 @@ class CanHub:
                                    f"{time.strftime('%H:%M:%S', time.localtime(held.until))}.")
             lock = Lock(wanted, user, now + seconds, note[:200], now, peer)
             for kind in wanted:
+                self._unlock_locked(kind)
+            for kind in wanted:
                 self._locks[kind] = lock
         if "tx" in wanted:
             self.sched.refuse_queued("locked", keep_user=user)
@@ -1042,7 +1042,7 @@ class CanHub:
                 held = self._locks.get(kind)
                 if kind in kinds and held is not None and (
                         held.user == user or (force and role == "admin")):
-                    del self._locks[kind]
+                    self._unlock_locked(kind)
                     released.append(kind)
                     holders.add(held.user)
         if released:
@@ -1051,6 +1051,22 @@ class CanHub:
                           holders=sorted(holders), peer=peer)
             self._broadcast("lock", {"action": "release", "kinds": released, "user": user})
         return released
+
+    def _unlock_locked(self, kind: str) -> None:
+        """Takes one kind out of the lock that has it: what stays locked says so alone."""
+        gone = self._locks.pop(kind, None)
+        rest = [k for k, lock in self._locks.items() if lock is gone]
+        if gone is not None and rest:
+            left = dataclasses.replace(gone, kinds=tuple(k for k in LOCK_KINDS if k in rest))
+            for k in rest:
+                self._locks[k] = left
+
+    def share_locks(self, table: dict[str, Lock]) -> None:
+        """Before start(): the locks are kept in `table` (kind -> Lock), which outlives this
+        hub: they hold over a restart of the bus, and a job of the stopped hub that ends a
+        little later still releases its own (CanManager)."""
+        with self._lock:
+            self._locks = table
 
     def locks(self) -> list[Lock]:
         with self._lock:
@@ -1084,7 +1100,7 @@ class CanHub:
             raise HubError("stopped", "The adapter is not open.")
         with self._lock:
             previous, self._wanted = self._wanted, dataclasses.replace(settings)
-        self.sched.pause("settings")
+        self.sched.pause("settings", HAND_OVER_S)
         try:
             with self._reconfig:
                 warning = self._apply(backend, self._wanted)
@@ -1103,6 +1119,8 @@ class CanHub:
                 with self._lock:
                     self._link = link
                     self._update_modes_locked()
+            if self._listen_only():   # (the adapter would drop them without an echo)
+                self.sched.refuse_queued("listen-only")
         finally:
             self.sched.resume("settings")
         self._sync_jobs()   # (the bus's own periodic frames follow the mode it runs now)
@@ -1260,6 +1278,9 @@ class CanHub:
                     batch = backend.recv(self.recv_s)
                     if batch:
                         self._handle(batch)
+                    else:
+                        self.sched.read_ts = time.time_ns()   # (nothing waits to be read)
+                    self.sched.check()   # (a send() that does not return)
                     if told and time.monotonic() - opened >= QUICK_FAIL_S:
                         told = ""   # it stays open this time
                         self._told_open(backend)
@@ -1353,10 +1374,9 @@ class CanHub:
             hist.link(link)
         if not quiet:
             self._told_open(backend, link)
-        if link is not None and link.state == "bus-off":
-            self.sched.pause("bus-off")
-        else:
-            self.sched.resume("bus-off")
+        self._bus_off_state(link is not None and link.state == "bus-off")
+        if self._listen_only():
+            self.sched.refuse_queued("listen-only")
         self.sched.attach(backend)
         self._sync_jobs()
         self._state_event()
@@ -1374,7 +1394,7 @@ class CanHub:
         hub's (python-can opening a Kvaser channel again once another program let go of its
         settings): nothing is sent meanwhile, and what was inside the adapter is gone (it
         fails with `error`). The scheduler keeps the backend."""
-        self.sched.pause("reset")
+        self.sched.pause("reset", READER_HAND_OVER_S)
         try:
             yield
         finally:
@@ -1390,7 +1410,7 @@ class CanHub:
                 self._link = LinkInfo(name=old.name, hardware=old.hardware, caps=old.caps)
         if hasattr(backend, "reset_guard"):
             backend.reset_guard = None   # (a closed one holds nothing back of the next)
-        self.sched.detach("adapter-missing")
+        self.sched.detach("adapter-missing", READER_HAND_OVER_S)
         try:
             backend.close()
         except Exception:
@@ -1416,6 +1436,7 @@ class CanHub:
         """Turns what the backend read into Frames and hands them out."""
         outcomes: list[TxOutcome] = []
         bus_off = restarted = unstuck = False
+        off_now = False   # the last of them was the bus-off
         new_link: Optional[tuple[Optional[str], Optional[tuple[int, int]]]] = None
         stats = self._stats
         ids = self._ids
@@ -1438,8 +1459,10 @@ class CanHub:
                     for bit, name in CLASS_NAMES.items():
                         if can_id & bit:
                             stats.error_classes[name] = stats.error_classes.get(name, 0) + 1
-                    bus_off = bus_off or bool(can_id & CAN_ERR_BUSOFF)
-                    restarted = restarted or bool(can_id & CAN_ERR_RESTARTED)
+                    if can_id & CAN_ERR_RESTARTED:
+                        restarted, off_now = True, False
+                    if can_id & CAN_ERR_BUSOFF:
+                        bus_off = off_now = True
                     new_link = (reported_state(can_id, raw.data),
                                 trusted_counters(can_id, raw.data))
                     prev_error = True
@@ -1523,14 +1546,18 @@ class CanHub:
                 hist.outcomes(outcomes)
             if estimated is not None:
                 self.sched.handed(p.sid for p in estimated if p is not None)
+        if estimated is None:
+            self.sched.read_ts = batch[-1].ts
+            if below:
+                self.sched.echoes_lost()   # (echoes of our own frames may be among them)
         if new_link is not None:
             self._note_error_frame(*new_link)
+        if bus_off or restarted:
+            # (a restart drops what is inside the adapter without an echo: nothing of it may
+            # stay in flight, also what went in between the bus-off and the restart)
+            self._bus_off_state(off_now, "bus-off" if bus_off else "restarted")
         if bus_off:
-            self.sched.pause("bus-off")
-            self.sched.fail_in_flight("bus-off")
             self._tell_bus_off()
-        elif restarted:
-            self.sched.resume("bus-off")
         if outcomes:
             self.tx_outcomes(outcomes, history=False)
         if unstuck:
@@ -1566,6 +1593,23 @@ class CanHub:
         if not s.filters:
             return True
         return any((can_id & mask) == (fid & mask) for fid, mask in s.filters)
+
+    def _bus_off_state(self, off: bool, failed: str = "", *, seen: Optional[int] = None) -> None:
+        """Transmission waits while the adapter is bus-off. `failed`: what was inside the
+        adapter fails with this error first. `seen`: the state comes from a status read that
+        began when _bus_off_seq was this; it is left out when the reader (or a newly opened
+        adapter) told another one meanwhile, which is newer."""
+        with self._bus_off_lock:
+            if seen is None:
+                self._bus_off_seq += 1
+            elif seen != self._bus_off_seq:
+                return
+            if off:
+                self.sched.pause("bus-off")
+            if failed:
+                self.sched.fail_in_flight(failed)
+            if not off:
+                self.sched.resume("bus-off")
 
     def _tell_bus_off(self) -> None:
         """A log line for a bus-off: at most one per BUS_OFF_LOG_S, with the count."""
@@ -1608,6 +1652,7 @@ class CanHub:
     def _status_step(self) -> None:
         backend = self._backend
         if backend is not None:
+            seen = self._bus_off_seq
             link = self._safe_link(backend)
             if link is not None:
                 link = recovered(link, self._clean_tx, self._clean_rx,
@@ -1623,10 +1668,8 @@ class CanHub:
                 hist = self.history
                 if hist is not None and current:
                     hist.link(link)
-                if link.state == "bus-off":
-                    self.sched.pause("bus-off")
-                else:
-                    self.sched.resume("bus-off")
+                if current:
+                    self._bus_off_state(link.state == "bus-off", seen=seen)
         expired = []
         with self._lock:
             expired = self._expire_locks_locked(time.time())
@@ -1727,9 +1770,9 @@ class CanHub:
     def _expire_locks_locked(self, now: float) -> list[Lock]:
         gone: list[Lock] = []
         for kind in list(self._locks):
-            lock = self._locks[kind]
-            if lock.until <= now:
-                del self._locks[kind]
+            lock = self._locks.get(kind)   # (the table is shared: share_locks())
+            if lock is not None and lock.until <= now:
+                self._locks.pop(kind, None)
                 if not any(x is lock for x in gone):
                     gone.append(lock)
         for lock in gone:   # (whoever noticed it first: the status thread, a status read)
@@ -1884,14 +1927,9 @@ class CanHub:
             if only is not None:
                 pending = ({only.id: self._tx_audit.pop(only.id)}
                            if only.id in self._tx_audit else {})
-                who: dict[int, Optional[Session]] = {only.id: only}
             else:
                 pending, self._tx_audit = self._tx_audit, {}
-                who = {sid: self._sessions.get(sid) for sid in pending}
-        for sid, (count, ids) in pending.items():
-            s = who.get(sid)
-            user = s.user if s is not None else ""
-            peer = s.peer if s is not None else ""
+        for count, ids, user, peer in pending.values():
             shown = ", ".join(fmt_id(i) for i in sorted(ids, key=lambda x: x & ~CAN_EFF_FLAG)[:8])
             more = " …" if len(ids) > 8 else ""
             self._audit_record(user, "can_send", f"{count} frame(s), ids {shown}{more}", peer)
