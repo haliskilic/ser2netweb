@@ -126,7 +126,8 @@ changing and deleting a bus takes an admin token), `GET/PUT/PATCH/DELETE /can/bu
 `POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`, `.../ids`,
 `.../frames?after=SEQ&limit=N` (the ring buffer; ask again with its `next`: a bus that started
 anew numbers its frames from 1 again, and a `SEQ` past its last frame then gives the ring from
-its start, with a `last_seq` below that `SEQ`), `POST .../send` (one frame or a list,
+its start, with a `last_seq` below that `SEQ`; another `since` than before says that it started
+anew), `POST .../send` (one frame or a list,
 `{"id": "123", "data": "0102"}`; each frame's result once its echo came, within a second, or
 `?wait=` 0 to 30 seconds; the answer's `batch` names the send and `done` says whether every
 frame has its result; API 1.13.0, feature `can-send-batch`), `GET .../send/{batch}` (what became of each frame: `state` `running` or

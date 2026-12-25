@@ -128,11 +128,12 @@ PORTABLE = [
     "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
+    "can/test_can_hub_settings.py",  # CAN hub: settings compared, no berr mode, identifier table, send records
     "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
     "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults
     "can/test_can_tx_path.py",    # CAN transmit path: a send() that hangs, lost echoes, bus-off races, listen only
-    "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (in_netns.sh)
+    "can/test_can_socketcan.py",  # Linux CAN backend; the vcan part needs vcan0/vcan1 (see ci.yml)
     "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
     "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
     "mqtt/test_mqtt_pub.py",

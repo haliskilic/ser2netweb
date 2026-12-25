@@ -300,6 +300,7 @@ class TxScheduler:
         # again; else its result: the queued frames were refused or flushed meanwhile)
         self._over: Optional[Pending] = None
         self._over_code = ""
+        self._over_unsure = False    # echoes_lost() came while the adapter was taking it
         self._unstuck = False        # the stuck state ended with it: to be told
         # sid -> frames taken out of _in_flight whose result the host has not had yet
         # (counted in close_session's frames in flight)
@@ -538,10 +539,16 @@ class TxScheduler:
         echoes of what is in flight now may be among them. Such a frame fails as `lost` once
         its time is over and the reader has read past it (read_ts); it does not mean that
         nobody acknowledges. That also ends a stuck state that began before the loss was
-        told (it is told only with the next frame that gets through)."""
+        told (it is told only with the next frame that gets through). An adapter without
+        echoes has none to lose."""
         with self._cv:
+            if not self._confirms:
+                return
             for p in self._in_flight:
-                p.unsure = p is not self._over
+                if p is self._over:   # (the adapter may have it already: told by _hand_over)
+                    self._over_unsure = True
+                else:
+                    p.unsure = True
             self._cv.notify_all()
 
     def check(self) -> None:
@@ -822,14 +829,12 @@ class TxScheduler:
             out.append(p.outcome("failed", "lost"))
             if self._stuck_since:
                 self._stuck_since, self._stuck_frame, changed = 0.0, None, True
-        if self._stuck_since or not self._in_flight:
+        if self._stuck_since:
             return changed
-        oldest = self._in_flight[0]
-        if not self._confirms:
-            if self._over is None:
-                return changed    # (no echoes to miss)
-            oldest = self._over   # (... but an adapter that never takes a frame)
-        if not self._overdue(oldest, now):
+        # (without echoes there are none to miss, but an adapter may never take a frame; that
+        # one is the oldest also when a flush has ended it already)
+        oldest = self._in_flight[0] if self._in_flight and self._confirms else self._over
+        if oldest is None or not self._overdue(oldest, now):
             return changed
         self._ok = 0
         self._stuck_since = time.time()
@@ -1016,7 +1021,7 @@ class TxScheduler:
             p.job.in_flight += 1
         self._in_flight.append(p)
         q.in_flight += 1
-        self._over, self._over_code = p, ""
+        self._over, self._over_code, self._over_unsure = p, "", False
         error: Optional[Exception] = None
         self._cv.release()
         try:
@@ -1034,6 +1039,7 @@ class TxScheduler:
             self._tick += 1
             q.served = self._tick
             p.sent_ns = _now_ns()
+            p.unsure = p.unsure or self._over_unsure
             if p.done_ns:
                 p.done_ns = max(p.sent_ns, before) + extra
         return error

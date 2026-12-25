@@ -307,6 +307,8 @@ class ReplayJob(Job):
         self.failed = 0
         self.refused: dict[str, int] = {}
         self.skipped = 0               # error frames, frames of other buses, filtered
+        self.unreadable = 0            # what of the file could not be read as a frame ...
+        self.unreadable_first = ""     # ... and why, of the first
         self.late = 0
         self.max_late_ms = 0.0
         self.lag_sum_ms = 0.0
@@ -400,7 +402,13 @@ class ReplayJob(Job):
             raise self._end_error
 
     def summary(self) -> str:
-        return ngettext("{0} frame sent.", "{0} frames sent.", self.sent).format(self.sent)
+        text = ngettext("{0} frame sent.", "{0} frames sent.", self.sent).format(self.sent)
+        if self.unreadable:
+            text += " " + ngettext(
+                "{0} line of the file could not be read and was left out ({1}).",
+                "{0} lines of the file could not be read and were left out ({1}).",
+                self.unreadable).format(self.unreadable, self.unreadable_first)
+        return text
 
     def history_details(self) -> dict[str, Any]:
         spec = self.spec
@@ -562,6 +570,9 @@ class ReplayJob(Job):
             # (damaged after the start's check, a .gz cut short: the file's error, no crash)
             raise JobError("bad-request", f"{self.name}: {e}") from None
         finally:
+            if reader.skipped > self.unreadable:    # (each loop reads the same file)
+                self.unreadable = reader.skipped
+                self.unreadable_first = reader.problems[0] if reader.problems else ""
             reader.close()
 
     def _frames(self) -> Generator[tuple[int, TxRequest], None, None]:
@@ -787,7 +798,8 @@ class ReplayJob(Job):
                     else self.duration_s / spec.speed, 6),
                 "loop": self.loop, "submitted": self.submitted, "sent": self.sent,
                 "expired": self.expired, "failed": self.failed, "refused": dict(self.refused),
-                "skipped": self.skipped, "late": self.late,
+                "skipped": self.skipped, "unreadable": self.unreadable,
+                "unreadable_first": self.unreadable_first, "late": self.late,
                 "max_late_ms": round(self.max_late_ms, 3),
                 "lag_avg_ms": round(self.lag_sum_ms / self.lag_count, 3)
                 if self.lag_count else None,

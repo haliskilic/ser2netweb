@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, Response
 
 from ... import live
 from ...can.config import DATABASES_MAX, DB_EXTENSIONS, valid_db_name
-from ...can.frame import CAN_RTR_FLAG, fmt_id, parse_id
+from ...can.frame import CAN_RTR_FLAG, F_FD, fmt_id, parse_id
 from ...i18n import _
 from .can import (_BAD_INPUT, CanCalls, Caller, _error, _hub_text, _json_body, _not_found,
                   _object, _stopped)
@@ -63,6 +63,7 @@ def _refusal(c: Caller, code: str, detail: str) -> JSONResponse:
                      "unknown-signal": (400, "validation"),
                      "unknown-node": (400, "validation"),
                      "not-allowed": (403, "forbidden"),
+                     "save-failed": (500, "save_failed"),
                      "too-large": (413, "too_large")}.get(code, (409, "conflict"))
     return _error(status, error, detail if c.rest else _refusal_text(code, detail),
                   reason=code)
@@ -353,10 +354,12 @@ class CanToolCalls(CanCalls):
         if hub is None:
             return _stopped(c)
         registry = self.state.can.jobs
+        starter = self._starter(request, c)
 
         def start() -> dict[str, Any]:
             job = make_job(kind, hub, params, user=c.user, role=c.role, peer=c.ip,
                            audit=self.state.can.job_audit(bus.id))
+            job.starter = starter
             return registry.add(job).status()
 
         try:
@@ -430,13 +433,17 @@ class CanToolCalls(CanCalls):
                           else _("Choose a log file first."))
         name = request.query_params.get("name", "frames.log")[:200]
         timing = request.query_params.get("timing", "1") not in ("0", "false", "no")
+        unreadable: dict[str, Any] = {}
         try:
             frames, truncated = await asyncio.to_thread(
-                read_expected, _NamedBytes(data, name), timing=timing, limit=LOG_FRAMES_MAX)
+                read_expected, _NamedBytes(data, name), timing=timing, limit=LOG_FRAMES_MAX,
+                unreadable=unreadable)
         except (FormatError, FormatUnavailable, *_BAD_INPUT) as e:
             return _error(400, "validation", str(e) if c.rest else _(
                 "That file can’t be read as a CAN log: {0}").format(e))
-        return JSONResponse({"frames": frames, "count": len(frames), "truncated": truncated})
+        return JSONResponse({"frames": frames, "count": len(frames), "truncated": truncated,
+                             "unreadable": unreadable["count"],
+                             "unreadable_first": unreadable["first"]})
 
     # ------------------------------------------------------------ databases
     def _store(self, bus: CanBusConfig) -> Any:
@@ -753,11 +760,13 @@ class CanToolCalls(CanCalls):
         rb = await self._restbus(bus)
         if rb is None:
             return JSONResponse({"id": bus.id, "running": False, "user": "", "nodes": [],
-                                 "messages": [], "skipped": [], "error": "",
+                                 "messages": [], "skipped": [], "error": "", "error_code": "",
                                  "autostart": bool(bus.signals.autostart), "available": [],
                                  "bus_running": False})
-        return JSONResponse({"id": bus.id, **await asyncio.to_thread(rb.snapshot),
-                             "bus_running": True})
+        snap = await asyncio.to_thread(rb.snapshot)
+        if not c.rest and snap["error"]:
+            snap["error"] = _refusal_text(snap["error_code"], snap["error"])
+        return JSONResponse({"id": bus.id, **snap, "bus_running": True})
 
     async def _restbus_call(self, request: Request, c: Caller, what: str) -> Response:
         from ...can.hub import HubError
@@ -797,7 +806,7 @@ class CanToolCalls(CanCalls):
                     if not isinstance(item, dict) or not isinstance(item.get("message"), str) \
                             or not isinstance(item.get("signal"), str) or "value" not in item:
                         raise HubError("bad-request", "a value is {message, signal, value}")
-                    rb.set_value(item["message"], item["signal"], item["value"])
+                rb.set_values([(x["message"], x["signal"], x["value"]) for x in items])
             elif what == "send":
                 message = body.get("message")
                 if not isinstance(message, str):
@@ -880,8 +889,13 @@ def _messages(sig: Any) -> dict[str, Any]:
                 "choices": {str(k): v for k, v in s.choices.items()},
                 "start": _json(to_physical(s, starts.get(s.name, 0), False)),
                 "comment": s.comment[:200], "multiplexer": s.is_multiplexer,
-                "multiplexed": s.multiplexer_signal is not None, "e2e": role})
-        out.append({"name": m.name, "id": fmt_id(m.can_id), "len": m.length, "fd": m.fd,
+                "multiplexed": s.multiplexer_signal is not None,
+                # (which multiplexer's raw values, as [from, to] pairs, the signal comes with)
+                "selected_by": s.multiplexer_signal,
+                "selected_when": ([list(r) for r in s.multiplexer_ids]
+                                  if s.multiplexer_ids is not None else None), "e2e": role})
+        out.append({"name": m.name, "id": fmt_id(m.can_id), "len": m.length,
+                    "fd": bool(sig.flags_of(m) & F_FD),   # (as it is sent: also a long one)
                     "senders": list(m.senders), "cycle_ms": m.cycle_time,
                     "database": index.origin.get(m.name, ""), "comment": m.comment[:200],
                     "signals": signals})

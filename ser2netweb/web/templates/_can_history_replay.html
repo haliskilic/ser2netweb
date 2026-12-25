@@ -29,8 +29,8 @@
       <label class="chk"><input type="radio" name="hr_source" id="hr-src-session" value="session"> {{ _("one session") }}</label>
     </div>
     <div class="send-grid">
-      <label class="wide" data-hr-src="range">{{ _("From") }} <input type="datetime-local" name="from" id="hr-from" step="0.001"></label>
-      <label class="wide" data-hr-src="range">{{ _("To") }} <input type="datetime-local" name="to" id="hr-to" step="0.001" title="{{ _('empty: now') }}"></label>
+      <label class="wide" data-hr-src="range">{{ _("Range start") }} <input type="datetime-local" name="from" id="hr-from" step="0.001"></label>
+      <label class="wide" data-hr-src="range">{{ _("Range end") }} <input type="datetime-local" name="to" id="hr-to" step="0.001" title="{{ _('empty: now') }}"></label>
       <label class="narrow" data-hr-src="session">{{ _("Session") }} <input type="number" name="session" id="hr-session" min="1" step="1"></label>
       <label class="narrow">{{ _("Frames") }}
         <select name="direction" id="hr-direction">

@@ -72,6 +72,7 @@ class RestBus:
         self._skipped: list[dict[str, str]] = []
         self._edits: dict[str, dict[str, Any]] = {}     # message -> signal -> raw
         self.error = ""                 # why the last start (an automatic one) failed
+        self.error_code = ""            # ... the refusal's code
         self._user_stopped = False      # autostart waits for the next config change
         self._starting = threading.Lock()   # held for each start and stop as a whole
         self._start_values = signals.cfg.start_values   # what the running one started with
@@ -85,12 +86,14 @@ class RestBus:
     def nodes(self) -> list[dict[str, Any]]:
         """The nodes of the databases and what they send: [{name, messages, cyclic}]."""
         index = self.signals.index
-        out = []
-        for node in index.nodes:
-            msgs = [m for m in index.messages() if node in m.senders]
-            out.append({"name": node, "messages": len(msgs),
-                        "cyclic": sum(1 for m in msgs if m.cycle_time)})
-        return out
+        count = {node: [0, 0] for node in index.nodes}
+        for m in index.messages():
+            for node in set(m.senders):
+                if node in count:
+                    count[node][0] += 1
+                    count[node][1] += bool(m.cycle_time)
+        return [{"name": node, "messages": count[node][0], "cyclic": count[node][1]}
+                for node in index.nodes]
 
     @property
     def running(self) -> bool:
@@ -165,7 +168,7 @@ class RestBus:
             self.hub.close_session(s)
             raise
         with self._lock:   # (the error of an earlier attempt goes as it starts running)
-            self.error = ""
+            self.error = self.error_code = ""
             self._session, self._user, self._role, self._peer = s, user, role, peer
             self._nodes, self._since = list(nodes), time.time()
             self._msgs, self._skipped = playing, skipped
@@ -220,8 +223,16 @@ class RestBus:
 
     def stop(self, user: str = "", *, peer: str = "", reason: str = "") -> bool:
         """Ends the simulation (False: none ran). Waits for a start under way, which it then
-        ends too."""
+        ends too. Stopped by a `user`, the values set live are gone (somebody else's start
+        begins with the start values), and an automatic start that waits for the bus gives
+        up."""
         with self._starting:
+            if user:
+                with self._lock:
+                    self._edits.clear()
+                if self._waiting:
+                    self._user_stopped = True
+                    self._look.set()
             return self._stop(user, peer, reason)
 
     def _stop(self, user: str = "", peer: str = "", reason: str = "") -> bool:
@@ -244,24 +255,37 @@ class RestBus:
         """Sets a signal of a simulated message (a physical value, or a value table's name);
         the next frame carries it. The raw value. SignalsError: not simulated, no such
         signal, a value out of its range."""
+        return self.set_values([(message, signal, value)])[0]
+
+    def set_values(self, values: list[tuple[str, str, Any]]) -> list[Any]:
+        """set_value() for several (message, signal, value): all of them, those of one
+        message in one frame, or none when one is refused (SignalsError). The raw values."""
+        out: list[Any] = []
+        new: dict[str, dict[str, Any]] = {}
         with self._lock:
-            sim = self._msgs.get(message)
-            if sim is None:
-                raise SignalsError("unknown-message", f"{message!r} is not simulated")
-            sig = next((x for x in sim.msg.signals if x.name == signal), None)
-            if sig is None:
-                raise SignalsError("unknown-signal", f"message {message} has no signal "
-                                   f"{signal!r}")
-            try:
-                raw = raw_value(sig, value)
-            except EncodeError as e:
-                raise SignalsError("bad-value", str(e)) from None
-            raws = dict(sim.raws, **{signal: raw})
-            sim.base = self.signals.frame_data(sim.msg, raws, e2e=False)
-            sim.raws = raws
-            sim.edited.add(signal)
-            self._edits.setdefault(message, {})[signal] = raw   # (signals that exist only)
-            return raw
+            for message, signal, value in values:
+                sim = self._msgs.get(message)
+                if sim is None:
+                    raise SignalsError("unknown-message", f"{message!r} is not simulated")
+                sig = next((x for x in sim.msg.signals if x.name == signal), None)
+                if sig is None:
+                    raise SignalsError("unknown-signal", f"message {message} has no signal "
+                                       f"{signal!r}")
+                try:
+                    raw = raw_value(sig, value)
+                except EncodeError as e:
+                    raise SignalsError("bad-value", str(e)) from None
+                new.setdefault(message, {})[signal] = raw
+                out.append(raw)
+            made = [(self._msgs[message], raws, self.signals.frame_data(
+                self._msgs[message].msg, {**self._msgs[message].raws, **raws}, e2e=False))
+                for message, raws in new.items()]
+            for sim, raws, base in made:
+                sim.base = base
+                sim.raws = {**sim.raws, **raws}
+                sim.edited.update(raws)
+                self._edits.setdefault(sim.msg.name, {}).update(raws)   # (existing signals)
+        return out
 
     def reset_values(self) -> None:
         """Back to the start values (the next frames)."""
@@ -302,11 +326,20 @@ class RestBus:
         return code
 
     # ------------------------------------------------------------------ status
+    def summary(self) -> dict[str, Any]:
+        """The little of snapshot() that the bus's status has: running, user, since, nodes and
+        the number of messages. Cheap (every page that shows the bus asks for it)."""
+        with self._lock:
+            s = self._session
+            return {"running": s is not None and not s.closed, "user": self._user,
+                    "nodes": list(self._nodes), "since": self._since,
+                    "messages": len(self._msgs)}
+
     def snapshot(self) -> dict[str, Any]:
         """JSON-ready: running, user, since, nodes, and per message its id, cycle, job
         counters (sent, skipped, failed, measured period) and signal values (raw and
         physical); `skipped`: the messages left out and why; `error`: why the last
-        automatic start failed."""
+        automatic start failed, `error_code` the refusal's code."""
         with self._lock:
             s = self._session
             msgs = list(self._msgs.values())
@@ -329,6 +362,7 @@ class RestBus:
                         "measured_period_ms": job.get("measured_period_ms"),
                         "data": job.get("data", sim.base.hex()), "signals": values})
         return {**head, "messages": out, "skipped": skipped, "error": self.error,
+                "error_code": self.error_code,
                 "autostart": bool(self.signals.cfg.autostart),
                 "available": self.nodes()}
 
@@ -397,7 +431,7 @@ class RestBus:
                 if e.detail != self.error:
                     self.hub.log.info("CAN bus %s: rest-bus simulation not started: %s",
                                       self.hub.bus.label(), e.detail)
-                self.error = e.detail
+                self.error, self.error_code = e.detail, e.code
                 return e.code in _GENERAL
             return False
 
@@ -412,7 +446,7 @@ class RestBus:
                 try:
                     self._start(user, role, peer, nodes)
                 except HubError as e:
-                    self.error = e.detail
+                    self.error, self.error_code = e.detail, e.code
                     self.hub.log.warning("CAN bus %s: rest-bus simulation not started again: "
                                          "%s", self.hub.bus.label(), e.detail)
                     if user == AUTOSTART_USER:   # (it is tried again)

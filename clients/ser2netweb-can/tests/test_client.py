@@ -658,6 +658,28 @@ class Streaming(unittest.TestCase):
             self.assertEqual(ev.data["settings"]["actual"]["bitrate"], 500000)
             self.assertEqual(c.snapshot["settings"]["actual"]["bitrate"], 500000)
 
+    def test_frames_held_back_by_the_network(self) -> None:
+        # the server is silent past the frame's max age: what waits on the way is dropped,
+        # new frames are not queued behind it, and the client connects anew
+        self.srv.tx_silent, self.srv.max_age_ms = True, 100
+        with SyncCanClient(self.srv.url, "lab-can", OPERATOR, clock_interval=0,
+                           clock_samples=1) as c:
+            results: list = []
+            c.submit([outgoing(1, b"")], results.append)
+            # a server that is there answers the client's question: nothing is cut (a frame
+            # nobody on the bus acknowledges has no answer either)
+            time.sleep(4)
+            self.assertEqual((c.stats["reconnects"], results), (0, []))
+            self.srv.deaf_to = c.client.session
+            until(lambda: c.stats["reconnects"] == 1, what="the new connection")
+            self.assertEqual(results[0].result, "disconnected")
+            subs = [d for _s, op, d in self.srv.controls if op == "subscribe"]
+            self.assertEqual(len({d["client"] for d in subs}), 1, "one name at every connection")
+            self.assertGreaterEqual(len(subs), 2)
+            self.srv.tx_silent = False
+            self.assertTrue(c.send([outgoing(2, b"")])[0].ok)
+            self.assertEqual([r.can_id for _s, _u, r in self.srv.sent], [1, 2])
+
     def test_a_frame_with_a_long_max_age_is_waited_for(self) -> None:
         self.srv.tx_silent = True
         saved, client.STALE_TX_S = client.STALE_TX_S, 0.1

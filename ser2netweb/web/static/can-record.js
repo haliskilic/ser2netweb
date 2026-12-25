@@ -180,6 +180,13 @@
       tr.appendChild(acts);
       return tr;
     }
+    // why nothing is written now: the disk is almost full, else the write error
+    function pausedText(r) {
+      if (!r.paused) return "";
+      return " " + (r.paused === "the disk was almost full" ? t("rec_trace_paused", "Paused: the disk is almost full.")
+                                                           : t("rec_paused_error", "Paused: the file could not be written ({0}).", r.write_error || "?"));
+    }
+    self.pausedText = pausedText;
     function traceText(tr, rec) {
       if (!rec || rec.trace !== true) return t("rec_trace_off", "The continuous trace is off.");
       if (!tr) return t("rec_trace_waiting", "The continuous trace is on; it runs while the bus runs.");
@@ -187,8 +194,8 @@
                                            "Continuous trace: on, {0} frames written, {1} lost.", tr.frames, tr.lost)
                                         : t("rec_trace_stopped", "Continuous trace: stopped.");
       if (tr.file) text += " " + t("rec_trace_file", "Now: {0}.", tr.file);
-      if (tr.paused) text += " " + t("rec_trace_paused", "Paused: the disk is almost full.");
-      if (tr.write_error) text += " " + tr.write_error;
+      text += pausedText(tr);
+      if (tr.write_error && !tr.paused) text += " " + tr.write_error;
       if (tr.warning) text += " " + tr.warning;
       return text;
     }
@@ -380,6 +387,21 @@
     });
     return box;
   }
+  // the engine's English words (the REST API's) in the page's language; what is not known
+  // stays as it is
+  var ENDS = {"the CAN bus stopped": ["end_bus", "the CAN bus stopped"], "cancelled": ["end_cancelled", "cancelled"],
+              "not triggered": ["end_no_trigger", "the trigger never came"], "stop trigger": ["end_stop_trigger", "the stop trigger"],
+              "post-trigger time over": ["end_post", "the time after the trigger is over"], "stopped": ["end_stopped", "stopped"],
+              "max_s reached": ["end_max_s", "the longest time is over"], "max_mb reached": ["end_max_mb", "the largest size is reached"]};
+  function endText(why) {
+    if (ENDS.hasOwnProperty(why)) return t(ENDS[why][0], ENDS[why][1]);
+    return why.indexOf("stopped by ") === 0 ? t("end_by", "stopped by {0}", why.slice(11)) : why;
+  }
+  function detailText(tr) {
+    var d = tr.detail || tr.kind;
+    if (d === "started") return t("cap_start_now", "at once");
+    return d.indexOf("bus state ") === 0 ? t("cap_t_state", "bus state {0}", d.slice(10)) : d;
+  }
   function Captures(page, panel, files) {
     var box = panel.querySelector("[data-rec-captures]"), inFlight = false, self = this;
     var draw = Cards(box, t("cap_none", "No capture of this bus in the last hour."));
@@ -400,14 +422,14 @@
            (p.stop ? t("cap_ends_trigger", "ends: {0}", describeTrigger(p.stop)) + (p.post_s ? " + " + p.post_s + " s" : "")
                    : p.post_s !== null && p.post_s !== undefined ? t("cap_ends_after", "ends {0} s after it", p.post_s)
                                                                  : t("cap_ends_stop", "ends when stopped")));
-      if (r.trigger) line(t("cap_triggered", "Triggered at {0}: {1}", nsClock(r.trigger.ts), r.trigger.detail || r.trigger.kind));
+      if (r.trigger) line(t("cap_triggered", "Triggered at {0}: {1}", nsClock(r.trigger.ts), detailText(r.trigger)));
       if (p.pre_s && r.trigger) line(tn("cap_pre", "Before the trigger: {0} frame from the ring ({1} s of {2} s asked).",
                           "Before the trigger: {0} frames from the ring ({1} s of {2} s asked).", r.pre_frames || 0,
                           +(+(r.pre_from_ring || 0)).toFixed(3), p.pre_s));
-      if (r.stop_trigger) line(t("cap_stop_at", "Stop trigger at {0}: {1}", nsClock(r.stop_trigger.ts), r.stop_trigger.detail || r.stop_trigger.kind));
+      if (r.stop_trigger) line(t("cap_stop_at", "Stop trigger at {0}: {1}", nsClock(r.stop_trigger.ts), detailText(r.stop_trigger)));
       line(tn("cap_stats", "{0} frame recorded, {1} lost, {2}.", "{0} frames recorded, {1} lost, {2}.", r.frames || 0, r.lost || 0, bytes(r.bytes || 0)) +
-           (r.paused ? " " + t("rec_trace_paused", "Paused: the disk is almost full.") : ""));
-      if (r.end_reason) line(t("cap_end", "Ended: {0}", r.end_reason));
+           files.pausedText(r));
+      if (r.end_reason) line(t("cap_end", "Ended: {0}", endText(r.end_reason)));
       c.appendChild(lines);
       if (r.files && r.files.length) c.appendChild(fileLinks(page, r.files, "cap-" + j.id));
       if (j.error) c.appendChild(el("div", "banner error", j.error.detail || j.error.code));
@@ -580,6 +602,8 @@
       else line(t("rp_timing", "{0} late (at most {1} ms); on the bus {2} ms after their time on average, {3} ms at most.", r.late || 0,
                   r.max_late_ms || 0, lagAvg, r.lag_max_ms || 0));
       var refused = Object.keys(r.refused || {});
+      if (r.unreadable) line(tn("rp_unreadable", "{0} line of the file could not be read and was left out ({1}).",
+                                "{0} lines of the file could not be read and were left out ({1}).", r.unreadable, r.unreadable_first));
       if (refused.length || r.expired || r.failed)
         line(t("rp_refused", "Not sent: {0}", refused.map(function (k) { return CAN.resultText(k) + " × " + r.refused[k]; })
           .concat(r.expired ? [CAN.resultText("expired") + " × " + r.expired] : []).concat(r.failed ? [CAN.resultText("failed") + " × " + r.failed] : []).join(", ")));
@@ -886,7 +910,7 @@
         lines.appendChild(el("li", "", tn("tl_rule", "{1}: fired {0} time", "{1}: fired {0} times", rule.fired || 0, rule.label || rule.id) +
                                        (rule.captures && rule.captures.length ? " · " + t("tl_rule_caps", "captures {0}", rule.captures.join(", ")) : "")));
       });
-      if (r.end_reason) lines.appendChild(el("li", "", t("cap_end", "Ended: {0}", r.end_reason)));
+      if (r.end_reason) lines.appendChild(el("li", "", t("cap_end", "Ended: {0}", endText(r.end_reason))));
       c.appendChild(lines);
       if (tl.error) c.appendChild(el("div", "banner error", tl.error.detail || tl.error.code));
       var acts = el("div", "row-actions start");

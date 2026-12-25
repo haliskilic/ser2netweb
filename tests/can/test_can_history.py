@@ -1632,7 +1632,7 @@ def main():
     have = sys.platform.startswith("linux") and os.path.exists("/sys/class/net/vcan0")
     if not have:
         why = "not Linux" if not sys.platform.startswith("linux") else \
-            "no vcan0 (tools/in_netns.sh creates it)"
+            "no vcan0 (the ip commands of .github/workflows/ci.yml create it)"
         if OPT_IN:
             print(f"FAIL the CAN history's vcan part was requested (SER2NETWEB_VCAN_TESTS=1) "
                   f"but {why}")

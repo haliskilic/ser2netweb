@@ -28,6 +28,7 @@ import typing
 from collections import deque
 from typing import Any, Callable, Optional, TypeVar, Union
 
+from ..i18n import _
 from .backend import BusSettings
 from .frame import CAN_EFF_FLAG, CAN_EFF_MASK, CAN_RTR_FLAG, CAN_SFF_MASK, Frame, TxRequest
 from .hub import ROLE_RANK, HubError
@@ -91,7 +92,7 @@ def _coerce(name: str, value: Any, hint: Any) -> Any:
         inner = [a for a in args if a is not type(None)]
         return _coerce(name, value, inner[0]) if len(inner) == 1 else value
     if hint is Any:
-        return value
+        return _finite(name, value)
     if hint is bool:
         if isinstance(value, bool):
             return value
@@ -102,10 +103,13 @@ def _coerce(name: str, value: Any, hint: Any) -> Any:
             raise JobError("bad-request", f"{name}: expected a whole number.")
         return int(value)
     if hint is float:
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or \
-                not math.isfinite(value):
-            raise JobError("bad-request", f"{name}: expected a number.")
-        return float(value)
+        try:
+            if not isinstance(value, bool) and isinstance(value, (int, float)) and \
+                    math.isfinite(value):
+                return float(value)
+        except OverflowError:     # (a whole number no float holds)
+            pass
+        raise JobError("bad-request", f"{name}: expected a number.")
     if hint is str:
         if isinstance(value, str):
             return value
@@ -118,7 +122,22 @@ def _coerce(name: str, value: Any, hint: Any) -> Any:
     if origin is dict or hint is dict:
         if not isinstance(value, dict):
             raise JobError("bad-request", f"{name}: expected an object.")
-        return dict(value)
+        return dict(_finite(name, value))
+    return value
+
+
+def _finite(name: str, value: Any) -> Any:
+    """`value`, any JSON: refused with a number in it that JSON can't write (NaN, 1e999):
+    the job's status, which has its parameters, could not be answered."""
+    todo = [value]
+    while todo:
+        v = todo.pop()
+        if isinstance(v, float) and not math.isfinite(v):
+            raise JobError("bad-request", f"{name}: a number that is not finite.")
+        if isinstance(v, dict):
+            todo += v.values()
+        elif isinstance(v, (list, tuple)):
+            todo += v
     return value
 
 
@@ -380,6 +399,10 @@ class Job:
         self._locked_config = False
         self._restore: Optional[BusSettings] = None
         self._config_session: Any = None
+        # who started it, for CanManager's look whether they may still transmit
+        # (sequences.jobs.Who; None: not looked at)
+        self.starter: Any = None
+        self._revoked = ""
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> Job:
@@ -408,6 +431,11 @@ class Job:
         self._stop.set()
         for port in list(self._ports):
             port.wake()
+
+    def revoke(self, why: str) -> None:
+        """Ends the job with an error: whoever started it may not transmit any more."""
+        self._revoked = why
+        self.cancel()
 
     def wait(self, timeout: Optional[float] = None) -> bool:
         """True once the job has finished."""
@@ -527,7 +555,7 @@ class Job:
                     "elapsed_s": round(end - self.started, 3) if self.started else 0.0,
                     "progress": {"done": done, "total": total, "percent": percent},
                     "params": params_dict(self.params),
-                    "result": _copy(self.result_data), "summary": self.summary(),
+                    "result": _copy(self.result_data), "summary": self._summary(),
                     "error": dict(self.error) if self.error else None}
 
     def result(self) -> dict[str, Any]:
@@ -535,6 +563,14 @@ class Job:
             return _copy(self.result_data)
 
     # ------------------------------------------------------------------ inside
+    def _summary(self) -> str:
+        text = self.summary()
+        failed = self.result_data.get("restore_error")
+        if failed:
+            text = (text + " " + _("The bus settings could not be put back: {0}").format(
+                failed)).strip()
+        return text
+
     def _main(self) -> None:
         try:
             self.run()
@@ -550,6 +586,8 @@ class Job:
         except Exception:
             LOG.exception("CAN job %s (%s): cleaning up failed", self.id, self.kind)
         with self._lock:
+            if self._revoked and error is None:
+                state, error = "error", {"code": "not-allowed", "detail": self._revoked}
             if error is None:
                 for port in self._ports:
                     if port.closed:
@@ -577,11 +615,17 @@ class Job:
     def _cleanup(self) -> None:
         if self._restore is not None and self._config_session is not None:
             try:
-                self.hub.settings_set(self._config_session, self._restore)
+                result = self.hub.settings_set(self._config_session, self._restore)
+                # (refused, but the adapter runs them anyway: no step had been applied)
+                failed = "" if result.get("ok", True) or not result.get("differs", True) else \
+                    str(result.get("warning") or "failed")
             except Exception as e:
-                LOG.warning("CAN job %s: putting the bus settings back failed: %s", self.id, e)
+                failed = str(e) or type(e).__name__
+            if failed:
+                LOG.warning("CAN job %s: putting the bus settings back failed: %s", self.id,
+                            failed)
                 with self._lock:
-                    self.result_data["restore_error"] = str(e)
+                    self.result_data["restore_error"] = failed
         self._restore = None
         if self._config_session is not None:
             self.hub.close_session(self._config_session)

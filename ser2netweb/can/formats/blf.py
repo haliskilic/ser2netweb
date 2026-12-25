@@ -20,6 +20,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import struct
+import time
 import zlib
 from typing import Any, Iterable, Iterator
 
@@ -62,6 +63,7 @@ CONTAINER_MAX = 4 << 20                  # bytes a container inflates to, at mos
 OBJECT_MAX = CONTAINER_MAX + (64 << 10)  # bytes of a container as stored, at most
 HEADER_MAX = 1 << 20                     # bytes of the file header, at most
 _CHUNK = 64 << 10
+FLUSH_EVERY_S = 5.0                      # a file being written can be read up to then
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc)
 
 
@@ -75,6 +77,12 @@ class _Borrowed:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._f, name)
+
+    def seekable(self) -> bool:
+        """(python-can asks; a tempfile.SpooledTemporaryFile has no such method before
+        Python 3.11)"""
+        ask = getattr(self._f, "seekable", None)
+        return bool(ask()) if ask is not None else hasattr(self._f, "seek")
 
     def close(self) -> None:
         if not self.closed:
@@ -96,6 +104,8 @@ class BlfWriter(Writer):
         self._count = 0
         self.size = 0
         self.closed = False
+        self._flushed = -FLUSH_EVERY_S    # when flush() last wrote (monotonic) ...
+        self._flushed_count = 0           # ... and the frames written by then
         del start_ns    # BLF starts at its first frame
 
     @property
@@ -118,7 +128,28 @@ class BlfWriter(Writer):
             pass
 
     def flush(self) -> None:
-        pass             # python-can writes whole compressed containers
+        """Every FLUSH_EVERY_S: ends the container under way and writes the header, which
+        has the start time, so that what is in the file by then can be read (a file still
+        being written, a power loss). python-can alone does both only at a full container
+        (128 KiB) and at the end."""
+        now = time.monotonic()
+        blf = self._blf
+        if self.closed or self._count == self._flushed_count or \
+                now - self._flushed < FLUSH_EVERY_S:
+            return
+        self._flushed, self._flushed_count = now, self._count
+        end_container = getattr(blf, "_flush", None)
+        write_header = getattr(blf, "_write_header", None)
+        if end_container is None or write_header is None or not blf.file.seekable():
+            return       # (another python-can, a pipe: as it does it)
+        end_container()
+        end = blf.file.tell()
+        blf.file.seek(0)
+        try:
+            write_header(end)
+        finally:
+            blf.file.seek(end)
+        blf.file.flush()
 
     def close(self) -> None:
         if self.closed:

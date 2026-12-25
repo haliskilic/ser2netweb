@@ -651,8 +651,13 @@ class CanCalls:
         """A session for one call (closed by the caller): it takes no frames, only the
         events of what it does."""
         return hub.open_session(c.kind, c.user, c.role, c.ip, c.rank >= ROLE_RANK["operator"],
-                                sink, want_errors=False,
-                                filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
+                                sink, want_errors=False, want_frames=False)
+
+    @staticmethod
+    def _starter(request: Request, c: Caller) -> Any:
+        """Who starts a job, as the console's jobs keep it (Job.starter)."""
+        from .console_seq import who_of_session, who_of_token
+        return who_of_token(request) if c.rest else who_of_session(request)
 
     async def _apply(self) -> list[str]:
         """Bring the hubs in line with the configuration; what failed to start."""
@@ -760,9 +765,10 @@ class CanCalls:
                 if patch:
                     from ..api import merge_patch  # (api.py imports this module)
                     changes = body.get("bus")
-                    body = merge_patch(existing.to_dict(), body)
+                    before = existing.to_dict()
+                    body = merge_patch(before, body)
                     if isinstance(changes, dict) and isinstance(body.get("bus"), dict):
-                        unused_settings_off(changes, body["bus"])
+                        unused_settings_off(changes, body["bus"], before["bus"])
                 body["id"] = bid
                 try:
                     bus = self._read_bus(body)
@@ -933,7 +939,9 @@ class CanCalls:
         """GET .../frames?after=SEQ&limit=N: the ring buffer's frames after SEQ, oldest
         first; `missed`: frames after SEQ the ring no longer has; `next`: the SEQ to ask
         for next. A SEQ past the bus's last frame is of a count before the bus started anew
-        (it numbers from 1 again): answered as SEQ 0, `last_seq` below SEQ tells."""
+        (it numbers from 1 again): answered as SEQ 0, `last_seq` below SEQ tells. `since`
+        (when this run of the bus started, as in its status) tells a new start also when it
+        has passed SEQ already."""
         bus = self._bus(request)
         if bus is None:
             return _not_found(c)
@@ -953,11 +961,12 @@ class CanCalls:
             if hub is not None and after > hub.last_seq():
                 after = 0
             got = hub.recent(after, limit) if hub is not None else []
-            ring = hub.snapshot()["ring"] if hub is not None else {"first_seq": 0,
-                                                                   "last_seq": 0}
+            snap = hub.snapshot() if hub is not None else {}
+            ring = snap.get("ring") or {"first_seq": 0, "last_seq": 0}
+            since = snap.get("since")
             first = ring["first_seq"]
             missed = max(0, first - after - 1) if first and after < first else 0
-            return {"id": bus.id, "frames": [frame_json(f) for f in got],
+            return {"id": bus.id, "since": since, "frames": [frame_json(f) for f in got],
                     "first_seq": first, "last_seq": ring["last_seq"], "missed": missed,
                     "next": got[-1].seq if got else max(after, first - 1 if first else 0)}
 
@@ -1302,7 +1311,7 @@ class CanCalls:
             bus_settings(bus.bus))
         merged = {k: v for k, v in wanted.items() if k in names}
         merged.update(body)
-        unused_settings_off(body, merged)
+        unused_settings_off(body, merged, wanted)
         try:
             settings = _read_settings(merged)
         except _BAD_INPUT as e:
@@ -1433,14 +1442,26 @@ def _read_job(d: dict[str, Any]) -> PeriodicJob:
     return job
 
 
-def unused_settings_off(changes: dict[str, Any], merged: dict[str, Any]) -> None:
+# the time segments of a phase, which decide over its bit rate and sample point
+_SEGMENTS = ("tq", "prop_seg", "phase_seg1", "phase_seg2")
+
+
+def unused_settings_off(changes: dict[str, Any], merged: dict[str, Any],
+                        before: dict[str, Any]) -> None:
     """Bus settings a change (`changes`: what it names) leaves without use go back to not
     asked for in `merged` (the change on top of what was there), unless it names them
     itself: they would contradict it. CAN FD switched off (fd as the config reader takes
     it: false, "false", 0 ...) takes what only CAN FD has (fd_non_iso, the TDC settings);
     a TDC mode the values it can't have (tdcv, tdco and tdcf without TDC, tdcv in auto mode,
-    where the controller measures it). The pages leave out the fields they hide, so a TDC
-    mode changed there comes without them; the client's merged_settings does the same."""
+    where the controller measures it); a bit rate or sample point other than `before`'s the
+    time segments of the old one. The pages leave out the fields they hide, so a TDC mode
+    changed there comes without them; the client's merged_settings does the same."""
+    for phase in ("", "data_"):
+        segments = [phase + key for key in _SEGMENTS]
+        if any(key in changes and changes[key] != before.get(key)
+               for key in (phase + "bitrate", phase + "sample_point")) and not any(
+                key in changes for key in segments):
+            merged.update({key: 0 for key in segments if merged.get(key)})
     if "fd" in changes and _coerce(changes["fd"], bool) == (True, False):
         for key, value in FD_ONLY.items():
             if key not in changes:

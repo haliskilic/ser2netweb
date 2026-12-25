@@ -205,6 +205,18 @@ def test_life():
           "audit / history / clean-up raising are logged  OK")
 
 
+def test_revoked():
+    hub = FakeHub()
+    job = Scripted(hub, lambda j: j.sleep(30), user="ann", role="operator")
+    job.start()
+    job.revoke("ann may not transmit any more.")
+    assert job.wait(WAIT)
+    st = job.status()
+    assert st["state"] == "error" and st["error"] == {
+        "code": "not-allowed", "detail": "ann may not transmit any more."}, st
+    print("a job revoked ends with the reason  OK")
+
+
 def test_settings_lock_and_restore():
     hub = FakeHub()
     hub.lock = "bob"
@@ -254,7 +266,17 @@ def test_settings_lock_and_restore():
     assert st["state"] == "done" and st["result"]["restore_error"] == "the adapter is gone", st
     assert len(hub.settings_log) == 2 and hub.settings_log[1] == BusSettings(bitrate=500_000)
     assert hub.settings_log[0].listen_only and not hub.settings_log[0].loopback
-    hub.settings_result = hub.release_error = None
+    assert "could not be put back: the adapter is gone" in st["summary"], st["summary"]
+    # ... also when the hub answers so instead of raising (the adapter refused)
+    hub.release_error = hub.lock = None
+    hub.settings_log.clear()
+    hub.settings_result = lambda s: {"ok": len(hub.settings_log) < 2, "warning": "no answer"}
+    job = bt.BitrateScan(hub, {"bitrates": [500_000], "dwell_ms": 50, "settle_ms": 0},
+                         user="adm", role="admin")
+    job.start()
+    assert job.wait(WAIT)
+    assert job.status()["result"]["restore_error"] == "no answer", job.status()
+    hub.settings_result = None
     hub.lock = None
 
     # bus.manage off: nobody may configure
@@ -492,6 +514,7 @@ def main():
     test_params()
     test_port_inbox_and_frame_time()
     test_life()
+    test_revoked()
     test_settings_lock_and_restore()
     test_registry()
     test_scan_fd_errors_and_cancel()

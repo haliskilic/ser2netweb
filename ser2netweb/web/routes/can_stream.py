@@ -26,14 +26,19 @@ closed) in their place between them; a PONG for each PING.
 
 CONTROL ops ({"op": ..., "req": n} — the reply EVENT {"event": "reply", "op", "req", "ok",
 "error", "detail", ...} echoes `req`): subscribe {filters: [[can_id, mask], ...], errors,
-own, after_seq}, periodic_add {frame: {id, data, fd, brs, rtr, len}, period_ms, count}
+own, after_seq, client}, periodic_add {frame: {id, data, fd, brs, rtr, len}, period_ms, count}
 (-> job), periodic_update {job, frame} (another frame from the next beat on: the job's
 timing and count go on), periodic_remove {job}, lock {kinds, minutes | seconds, note,
 force} (-> lock), unlock {kinds, force}, settings {settings: {BusSettings fields}} (->
 settings), flush, busrestart, status (-> bus). A periodic frame of the stream ends with
 it.
 
-A client that takes nothing for STALL_S while its frames are being dropped is closed
+`client` (any text the client made up for itself, the same at each of its connections): the
+stream before with it, of the same account or token on this bus, is closed first, with its
+periodic and waiting frames; the server may still have taken that connection for alive.
+
+A client is not read while more than ANSWERS_WAITING answers to its frames wait to be taken.
+One that takes nothing for STALL_S meanwhile or while its frames are being dropped is closed
 (CLOSE_SLOW); the server holds at most `buffer` frames for it (?buffer=N, BUFFER_MIN to
 BUFFER_MAX; LoopSink drops the oldest and says how many with a `lost` event). Limits as
 the console's: STREAMS_PER_USER per user and bus, STREAMS_PER_BUS, STREAMS_TOTAL
@@ -79,6 +84,9 @@ BUFFER_DEFAULT, BUFFER_MIN, BUFFER_MAX = 20000, 1000, 200000
 STREAMS_PER_USER = 4      # per user (an open-access visitor: per address) and bus
 STREAMS_PER_BUS = 16
 STREAMS_TOTAL = 64
+ANSWERS_WAITING = 8192    # a stream with more answers waiting is not read meanwhile
+HOLD_BACK_S = 0.02
+CLIENT_ID_MAX = 64        # characters of a client's name for itself (subscribe's `client`)
 CLOSE_BUSY = 1013
 CLOSE_UNSUPPORTED = 1003
 CLOSE_STOPPED = 4001
@@ -182,8 +190,10 @@ class _Conn:
         self.last_sent = 0
         self.sending_since: Optional[float] = None
         self.lost_then = 0
+        self.held_back = False           # its messages wait: it doesn't take the answers
         self.stalled = asyncio.Event()
         self.closed_reason = ""
+        self.client: Optional[tuple[str, str, str]] = None
 
     async def send(self, message: bytes) -> None:
         """One message, under the lock (the caller holds it)."""
@@ -213,6 +223,8 @@ class _Conn:
 def stream_route(ctx: Ctx) -> WebSocketRoute:
     state = ctx.state
     streams = _Streams()
+    # (bus, user, subscribe's `client`) -> its stream
+    clients: dict[tuple[str, str, str], _Conn] = {}
     # refused streams (another site's page, past a limit): logged at most once a minute
     cross_site_note = netguard.LogEvery(lambda msg: state.log(msg))
     busy_note = netguard.LogEvery(lambda msg: state.log(msg))
@@ -315,6 +327,8 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
             code, reason = 1011, f"{type(e).__name__}"
         finally:
             hub.close_session(session)
+            if conn.client is not None and clients.get(conn.client) is conn:
+                del clients[conn.client]
             streams.leave(c.user, bid)
             await _close(ws, code, reason)
             state.log(f"[{bus.label()}] CAN stream closed ({c.label}, {c.ip}, session "
@@ -359,6 +373,14 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                     kind = stream.message_type(data)
                     if kind == stream.SEND:
                         on_send(conn, stream.decode_send(data))
+                        # (each frame is answered: a client that sends faster than it takes
+                        # the answers is read again once it took some; the others get their
+                        # turn of the event loop between two messages)
+                        await asyncio.sleep(0)
+                        while conn.sink.pending_events() > ANSWERS_WAITING:
+                            conn.held_back = True
+                            await asyncio.sleep(HOLD_BACK_S)
+                        conn.held_back = False
                     elif kind == stream.CONTROL:
                         await on_control(conn, stream.decode_json(data, stream.CONTROL))
                     elif kind == stream.PING:
@@ -382,7 +404,7 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                 await asyncio.sleep(1.0)
                 since = conn.sending_since
                 if since is not None and time.monotonic() - since > STALL_S \
-                        and conn.sink.lost > conn.lost_then:
+                        and (conn.sink.lost > conn.lost_then or conn.held_back):
                     return CLOSE_SLOW, f"took nothing for {STALL_S:g} s"
 
         tasks = [asyncio.create_task(t()) for t in (sender, receiver, access_watch,
@@ -469,6 +491,9 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                 if (isinstance(period, bool) or not isinstance(period, (int, float))
                         or isinstance(count, bool) or not isinstance(count, int) or count < 0):
                     raise ValueError("period_ms: a number; count: 0 or more")
+                if not 0 < period <= 1e12:    # (nor NaN; the hub says what it takes)
+                    raise HubError("bad-request", "The period must be between 0.1 ms and one "
+                                                  "hour.")
                 if len(conn.hub.periodic_list(conn.session)) >= PERIODIC_MAX:
                     await reply(conn, d, False, "too-many", f"at most {PERIODIC_MAX} periodic "
                                 "frames of one stream: update or remove one")
@@ -511,7 +536,7 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                     raise ValueError("settings: an object of bus settings")
                 base = conn.hub.snapshot()["settings"]["wanted"] or {}
                 merged = {**base, **wanted}
-                unused_settings_off(wanted, merged)   # (as PUT .../settings)
+                unused_settings_off(wanted, merged, base)   # (as PUT .../settings)
                 settings = _read_settings(merged)
                 result = await asyncio.to_thread(conn.hub.settings_set, conn.session, settings)
                 # (a live change of the bus, as PUT .../settings makes it)
@@ -535,13 +560,17 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                 await reply(conn, d, False, "unknown_op", f"no op {op!r}")
         except HubError as e:
             await reply(conn, d, False, e.code, e.detail)
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             await reply(conn, d, False, "bad-request", str(e))
 
     async def subscribe(conn: _Conn, d: dict[str, Any]) -> None:
         """subscribe: the new filters at once; with after_seq the ring's frames after it
         (and after what went already) first, then the live ones after them."""
         filters = _filters(d.get("filters"))
+        client = d.get("client")
+        if client is not None and not (isinstance(client, str)
+                                       and 0 < len(client) <= CLIENT_ID_MAX):
+            raise ValueError(f"client: a text of at most {CLIENT_ID_MAX} characters")
         errors, own, after = d.get("errors", True), d.get("own", False), d.get("after_seq")
         if not isinstance(errors, bool) or not isinstance(own, bool) or not (
                 after is None or (isinstance(after, int) and not isinstance(after, bool)
@@ -549,6 +578,14 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
             raise ValueError("errors and own: true or false; after_seq: a sequence number "
                              "or null")
         hub, s = conn.hub, conn.session
+        if client is not None:
+            # the client connected anew, maybe before the server noticed that the connection
+            # before is gone: its periodic and waiting frames go first
+            key = (conn.bus_id, conn.c.label, client)
+            before, clients[key] = clients.get(key), conn
+            conn.client = key
+            if before is not None and before is not conn:
+                before.hub.close_session(before.session, "replaced")
         async with conn.lock:
             hub.subscribe(s, filters=filters, want_errors=errors, want_own=own)
             conn.subscribed = True
@@ -592,9 +629,10 @@ def _lock_seconds(d: dict[str, Any]) -> float:
     for key, scale in (("minutes", 60.0), ("seconds", 1.0)):
         value = d.get(key)
         if value is not None:
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            # (at most a day: the hub cuts it to locks.max_minutes; no float holds 10 ** 400)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
                 raise ValueError(f"{key}: a number above 0")
-            return float(value) * scale
+            return float(min(value, 1e9)) * scale
     return 600.0
 
 

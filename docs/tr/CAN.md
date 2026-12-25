@@ -197,7 +197,8 @@ kalır (3.11.0).
   örnekleme noktaları, SJW (128'e kadar), zaman kuantumu (1 ms'ye kadar) ve segmentleri (her
   biri 256 kuantuma kadar) — bunların verdiği bit hızı da bit hızı gibi denetlenir —, tek
   deneme (kimsenin onaylamadığı bir çerçeve yeniden denenmez), *Her hat hatasını bildir*
-  (berr-reporting) ve **Adaptörün bit zamanlamasını ve modlarını ayarla**: işaretini
+  (berr-reporting; sürücüsünde bu mod olmayan bir adaptör, örneğin bir MCP2515, onsuz
+  ayarlanır) ve **Adaptörün bit zamanlamasını ve modlarını ayarla**: işaretini
   kaldırırsanız ser2netweb adaptörü hiç değiştirmez, yalnızca çalıştırdığını okur
   (`bus.manage`).
 - **Sürücü testleri için modlar** (*Gelişmiş bit zamanlaması* içinde): bir CAN sürücüsü
@@ -631,7 +632,8 @@ istemci olmadan çalışır: `nc lab-pc PORT | wireshark -k -i -`. Wireshark 5
 
 SavvyCAN'in socketcand bağlantısı (klasik CAN), hattın socketcand servisine: host
 `lab-pc`, port 29536, hattın adı. Ya da SavvyCAN'i Linux'ta,
-`ser2netweb-can attach`'ın bir vcan'i üzerinde çalıştırın.
+`ser2netweb-can attach`'ın bir vcan'i üzerinde çalıştırın. (Bağlantısı koptuktan sonra
+`attach`, hattın bir saniyeden eski çerçevelerini yazmaz ve sayar; `--replay` onları da yazar.)
 
 ### cannelloni
 
@@ -841,7 +843,8 @@ Bağlantıyı ayırmadan kaybolan bir PC, bağlantının keepalive'ı ile yakla�
 fark edilir ve yeniden bağlanma süresi o andan başlar. Yardımcı, ser2netweb yeniden başlarken
 bağlı bir ödüncü tutar ve ser2netweb onu yeniden devralır (hangi token'la alındığını
 bilmeden: bir hesabın ödüncü o zaman, web arayüzündekiler gibi hesabını izler); hiç
-bağlanmamış bir ödünç yeniden başlatmada kaybolur.
+bağlanmamış bir ödünç yeniden başlatmada kaybolur. Sunucunun saati ayarlanınca ödünç yine
+alındığı dakika kadar sürer, gösterilen bitişi de onunla kayar.
 
 ### Güvenlik
 
@@ -895,8 +898,10 @@ PC'ye takın.
   `timing-matrix` (sırayla bit zamanlamaları, sonra geri yüklenir; her CAN FD adımında TDC
   sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta; adaptör gönderdiğini
   onaylamıyorsa tahmini), `expect` (bayt bayt beklenen çerçeveler, bir kayıt dosyasının ilk
-  10 000'i de; sonuç bütün farkları sayar, her türün ilk 200'ünü listeler), `responder` (tetiklenen ve
-  uzak isteğe verilen yanıtlar), `bitrate-scan`.
+  10 000'i de; sonuç bütün farkları sayar, her türün ilk 200'ünü listeler; uyarım yoksa
+  zamanlar tutan ilk çerçeveden sayılır), `responder` (tetiklenen ve
+  uzak isteğe verilen yanıtlar), `bitrate-scan`. İstenen sayıya ulaşmadan biten bir
+  `canfdtest` ya da `sequence` karar vermez, kaç çerçevenin eksik olduğunu söyler.
 
 ![Bit zamanlaması sekmesi: 500 kbit/s ve 2 Mbit/s CAN FD veri evresi için ayarlar, TDC ile](../screenshots/tr/can-06-bit-timing.png)
 
@@ -922,11 +927,14 @@ PC'ye takın.
   sayaçlar ve sağlama toplamları doldurulur; onu başlatan operatörün tek bir işidir, hattın
   yük tavanının üstünde bekletilir, hat gönderemezken reddedilir. `signals.autostart` onu
   hatla birlikte ya da hat gönderebilir olur olmaz (gönderme açıldı, bir kilit bırakıldı)
-  başlatır, bir kişi durdurmadıysa; arada seçilen başka düğümler onu yeniden başlatır.
+  başlatır, bir kişi durdurmadıysa; arada seçilen başka düğümler onu yeniden başlatır. Canlı
+  verilen değerler bir kişi simülasyonu durdurana kadar geçerlidir: sonraki başlatma
+  başlangıç değerleriyle başlar.
 - **Alarmlar** (formun *Alarmlar* bölümü): bus-off, hata pasif, sessiz bir hat, eksik bir
   kimlik, bir sinyalin bir sınırın üstünde, altında, bir aralığın dışında, içinde, bir değere
   eşit olması ya da değişmesi, hata çerçevesi oranı; gecikmeler, histerezis ve dakika başına
-  bir üst sınırla. Günlüğe yazılırlar ve *CAN hattı alarmı* ile *CAN hattı alarmı geçti*
+  bir üst sınırla. Adaptör kimse bakmadan önce kendiliğinden yeniden başlamış olsa da bir
+  bus-off sayılır (gecikme verilmediyse). Günlüğe yazılırlar ve *CAN hattı alarmı* ile *CAN hattı alarmı geçti*
   bildirimleri olarak gönderilirler (Ayarlar → Bildirimler, *CAN hatları* altında;
   işaretlenene kadar kapalı). Bildirilen bir alarmın bitişi de bildirilir: sınırları
   değiştirilirken ve hat yeniden başlarken alarm sürer; kuralı silinince ya da alarmlar
@@ -934,7 +942,8 @@ PC'ye takın.
   açılan hat, bu arada ser2netweb yeniden başlatılmadıysa, süren alarmlarıyla devam eder.
 - **MQTT ve Sparkplug B** (formun *MQTT* bölümü, paho-mqtt ister): çerçeveler
   (`<base>/frames/<id>` ya da `<base>/frames` üzerinde toplu), çözülmüş sinyaller
-  (`<base>/signals/<message>/<signal>`), hattın durumu (`<base>/bus`, retained) ve
+  (`<base>/signals/<message>/<signal>`, `signals_ms` başına en çok bir kez: en son değerler,
+  çoğullanmış bir mesajın her sayfasınınkiler; 0: 50 ms'de bir), hattın durumu (`<base>/bus`, retained) ve
   *commands* ile `<base>/send` üzerinden gönderilecek çerçeveler (`<base>/send/result`
   üzerinde yanıtlanır, gönderim kurallarından geçer); ya da her mesaj için bir cihazla bir
   Sparkplug B edge düğümü olarak hat. Yüklemeden, bağlamadan ya da hat başladıktan hemen
@@ -1018,7 +1027,9 @@ oynatma bitince silinir), dosyanın zamanlarında, onu başlatan kişi olarak, h
 kuralları ve kilitleri üzerinden gönderilir: hat gönderemiyorsa reddedilir (çalışmıyor,
 sadece dinliyor, gönderme kapalı, başka birinin gönderme kilidi), bu durum değişince biter;
 tek başına reddedilen bir çerçeve (hattın gönderemeyeceği bir kimlik, hız sınırı) sayılır ve
-atlanır; dosyanın hata çerçeveleri asla gönderilmez. Hız 0,01 ile 1000 arası, turlar (0:
+atlanır; dosyanın hata çerçeveleri asla gönderilmez, okunamayan satırlar sayılır. Başlatan
+kişi artık gönderemiyorsa da (token iptal edildi, hesap silindi ya da operatörün altına
+indi) biter; gönderen her iş böyledir. Hız 0,01 ile 1000 arası, turlar (0:
 durdurulana kadar), başlangıç ve bitiş (dosyanın saniyeleri), yalnızca bazı kimlikler ya da
 onlar dışındakilerin hepsi, *Başka bir ID ile gönder* (`123=456, 18DAF110x=7E0`), yalnızca
 dosyada alınmış ya da gönderilmiş olarak geçen çerçeveler, birkaç hattı olan bir dosyanın
@@ -1045,8 +1056,10 @@ yakalamasını başlatabilir, böylece yakalamada metinden önceki çerçeveler 
 çerçevesi, hata çerçevesi ya da hat durumu seri tarafı işaretler ve isteğe bağlı olarak
 eşlemelerin trace dosyaları yazılırken onlara bir not ekler. Bir tetikleyici varsayılan
 olarak saniyede en fazla bir kez ateşlenir. Bir zaman çizelgesi en yeni 100 000 öğesini ya
-da 16 MB'ı tutar (en eskiler gider, sayılır), en fazla bir gün çalışır ve durdurulduktan
-sonra kaldırılana kadar okunabilir kalır (sunucu son bitenleri tutar); *Şu biçimde kaydet*
+da 16 MB'ı tutar, bu da yaklaşık 30 000 CAN çerçevesidir (`max_mb`, en çok 512; en eskiler
+gider, sayılır), en fazla bir gün çalışır ve durdurulduktan sonra kaldırılana kadar okunabilir
+kalır (sunucu son bitenleri bir gün tutar). Bir kullanıcının aynı anda 4, hepsinin birlikte 16
+zaman çizelgesi çalışabilir. *Şu biçimde kaydet*
 tuttuğunu (ya da bir zaman penceresini, bir kaynağı) metin, CSV ya da JSON olarak dışa
 aktarır.
 
@@ -1101,7 +1114,9 @@ geçmişinde neler vardır:
   SLCAN / cannelloni / pcapng istemcisi, MQTT köprüsü ve iş (oynatmalar, yakalamalar,
   sürücü testleri): türü, kullanıcısı (hesap ya da token adı), rolü, adresi ve gönderip
   gönderemeyeceği, ne zaman açılıp kapandığı, neden ve giren ve çıkan, reddedilen (ret
-  türüne göre), süresi dolan ve başarısız olan çerçeveleri.
+  türüne göre), süresi dolan ve başarısız olan çerçeveleri. Kimin gönderdiği denetim kaydında
+  da vardır: hemen bir `can_send` kaydı, sonra kullanıcı ve adres başına dakikada bir, o
+  zamandan beri gönderilen çerçeve sayısıyla.
 - **Hatta ne olduğu**, her biri, bir kişi yaptıysa kimin yaptığıyla ve olduğu zamanla:
   başlatıldı ve durduruldu, adaptör açıldı, kayboldu ya da hata verdi, hat durumu (hata etkin,
   hata uyarısı, hata pasif, bus-off) ve denetleyicinin bus-off sonrası yeniden başlamaları,
@@ -1211,7 +1226,8 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
   denetim istekleri (süzgeçler, periyodik çerçeveler, kilitler, ayarlar, boşaltma, yeniden
   başlatma), bir yeniden bağlanmadan sonra bir sıra numarasından devam etme (hattın son
   çerçevesinin ötesindeki, hat yeniden başlamadan önceki döneme ait bir numara, sunucunun
-  tuttuğu çerçeveleri ve `reset: true` alır). Mesajlar `ser2netweb/can/stream.py` içinde
+  tuttuğu çerçeveleri ve `reset: true` alır). `subscribe` ile kendine bir ad veren (`client`)
+  bir istemci, sunucunun hâlâ açık sanabileceği önceki bağlantısını böylece bitirir. Mesajlar `ser2netweb/can/stream.py` içinde
   tanımlıdır (istemci paketinde bayt bayt aynı bir kopyası var). Kullanıcı ve hat başına en
   fazla 4, hat başına 16, toplamda 64 akış.
 - **Metrikler** (`/metrics`, yalnızca CAN hatları varken): `ser2net_can_buses`,

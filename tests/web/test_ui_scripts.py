@@ -845,6 +845,46 @@ async def can_signals(w):
         await page.text_content("[data-sig-send-msg]")
 
 
+PAGES_DBC = '''VERSION ""
+
+BU_: ECU
+
+BO_ 770 Diag: 2 ECU
+ SG_ Page M : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+ SG_ Volt m0 : 8|8@1+ (1,0) [0|255] "V" Vector__XXX
+ SG_ Curr m1 : 8|8@1+ (1,0) [0|255] "A" Vector__XXX
+ SG_ TooFar : 12|8@1+ (1,0) [0|255] "" Vector__XXX
+'''
+
+
+async def can_multiplexed(w):
+    page = w.page
+    await page.goto(f"{BASE}/can/{BUS}#signals")
+    await page.set_input_files("[data-tab-panel=signals] input[type=file]", {
+        "name": "pages.dbc", "mimeType": "text/plain", "buffer": PAGES_DBC.encode()})
+    await page.click("[data-tab-panel=signals] form:has(input[type=file]) button[type=submit]")
+    # what the reader left out: in the banner, and kept in the table
+    assert await w.until("() => /TooFar/.test((document.querySelector('.banner.ok') || {}).textContent || '')"), \
+        await page.text_content("[data-tab-panel=signals]")
+    assert await w.until("() => [...document.querySelectorAll('td details li')].some(x => /TooFar/.test(x.textContent))")
+    assert await w.until("() => document.querySelectorAll('[data-sig=Curr]').length === 1")
+    assert await page.locator(".sig-field:has([data-sig=Curr])").text_content() == "Curr (A)0 … 255only with Page = 1"
+    # a signal of another page: the one edited last goes out, on its page
+    for name, value, want in (("Volt", "9", "0009"), ("Curr", "7", "0107")):
+        await page.fill(f"[data-sig={name}]", value)
+        n = await page.locator("[data-sig-send-results] li").count()
+        await page.click("#sig-send-go")
+        assert await w.until("n => document.querySelectorAll('[data-sig-send-results] li').length > n", n, 5000)
+        said = await page.locator("[data-sig-send-results] li").first.text_content()
+        assert f"#{want} — sent" in said, said
+    # Stop asks with the clients of now, not of the page's load
+    asked = []
+    page.on("dialog", lambda dialog: asked.append(dialog.message))   # (_app_page answers it)
+    await page.evaluate("() => document.querySelector('#can-header [data-clients-now]').setAttribute('data-clients-now', '3')")
+    await page.click("#bus-stop")
+    assert asked and "3 clients are disconnected" in asked[0], asked
+
+
 # ------------------------------------------------------------ can-trace.js
 FEED = """() => { let seq = 0, ts = 1766600000000;
   window.__event = (d) => { const b = new TextEncoder().encode(JSON.stringify(d)), m = new Uint8Array(b.length + 1);
@@ -907,7 +947,7 @@ CHECKS = [
     (can_timeline, buses("uis1"), {"can": True}), (can_recording, buses("uis2"), {"can": True}),
     (can_identifiers, buses("uis3"), {"can": True}), (can_tools, buses("uis4"), {"can": True}),
     (can_fd_switched, buses("uis5"), {"can": True}), (can_signals, buses("uis6"), {"can": True}),
-    (can_trace, buses("uis7"), {"can": True}),
+    (can_trace, buses("uis7"), {"can": True}), (can_multiplexed, buses("uis8"), {"can": True}),
 ]
 
 

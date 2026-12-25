@@ -94,6 +94,45 @@ def _status(state: AppState, bus: CanBusConfig) -> dict[str, Any]:
     return state.can.status(bus.id) or {}
 
 
+# why an adapter is not there, as the backends word it (English) -> the page's text
+def _adapter_texts() -> tuple[tuple[str, str], ...]:
+    return (
+        (r"There is no network interface (\S+) \(the adapter is unplugged, or its driver is not "
+         r"loaded\)\.", _("There is no network interface {0} (the adapter is unplugged, or its "
+                          "driver is not loaded).")),
+        (r"No CAN adapter with serial number (\S+) is plugged in\.",
+         _("No CAN adapter with serial number {0} is plugged in.")),
+        (r"No Kvaser adapter with serial number (\S+) is plugged in\.",
+         _("No CAN adapter with serial number {0} is plugged in.")),
+        (r"No CAN adapter with USB port (\S+) is plugged in\.",
+         _("No CAN adapter is plugged in at USB port {0}.")),
+        (r"The network interface (\S+) is gone\.", _("The network interface {0} is gone.")),
+        (r"The (?:network )?interface (\S+) (?:went|is) down\.",
+         _("The network interface {0} is down.")),
+        (r"The gs_usb adapter is no longer plugged in\.", _("The adapter is no longer plugged in.")),
+    )
+
+
+def page_status(state: AppState, bus: CanBusConfig) -> dict[str, Any]:
+    """The bus's status as its pages show it: `error_text`, the usual reasons an adapter is
+    away in the page's language (else the backend's own text), `down`, whether the interface
+    is there but down, and the lease's text."""
+    st = _status(state, bus)
+    error = str(st.get("error") or "")
+    text = error
+    for pattern, shown in _adapter_texts():
+        if m := re.fullmatch(pattern, error):
+            text = shown.format(*m.groups())
+            break
+    out = {**st, "error_text": text,
+           "down": re.fullmatch(r"The .*interface \S+ (went|is) down\.", error) is not None}
+    lend = st.get("lend") or {}
+    if lend.get("text") and (lease := lend.get("lease")):
+        out["lend"] = {**lend, "text": _("Lent to {0} from {1} until {2}").format(
+            lease.get("user"), lease.get("client"), lease.get("until_text"))}
+    return out
+
+
 # the modes the forms grey out where the adapter lacks them (LinkInfo.caps' names)
 FORM_MODES = ("one-shot", *(mode for _attr, mode in TEST_MODES), "tdc-auto", "tdc-manual")
 
@@ -190,7 +229,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def can_table(request: Request) -> Response:
         # polled every 2 s: 204 while the table the browser has is the same
         buses = list(state.config.can_buses)
-        statuses = {b.id: _status(state, b) for b in buses}
+        statuses = {b.id: page_status(state, b) for b in buses}
         changes, removed = ops.can_bus_changes(state)   # (live.py: badges, deleted rows)
         resp = await ctx.arender(request, "_can_buses_body.html", buses=buses,
                                  statuses=statuses, live={"changes": changes,
@@ -198,9 +237,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                  **roles(request))
         return unchanged_or(request, resp)
 
-    def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
+    async def form(request: Request, bus: CanBusConfig, is_new: bool) -> Response:
         offered = modes_offered({} if is_new else _status(state, bus), bus)
-        return ctx.render(request, "can_form.html", **form_context(
+        return await ctx.arender(request, "can_form.html", **form_context(
             bus, is_new, offered,
             live_box=None if is_new else ops.can_bus_live_box(state, bus.id),
             env=ctx.templates.env), **roles(request))
@@ -216,19 +255,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if len(state.config.can_buses) >= CAN_BUSES_MAX:
             return PlainTextResponse(_("At most {0} CAN buses can be set up.").format(
                 CAN_BUSES_MAX), status_code=409)
-        return form(request, CanBusConfig(), True)
+        return await form(request, CanBusConfig(), True)
 
     async def edit_page(request: Request) -> Response:
         if deny := ctx.require_role(request, "admin"):
             return deny
         bus = bus_of(request)
-        return form(request, bus, False) if bus is not None else gone(request)
+        return await form(request, bus, False) if bus is not None else gone(request)
 
     async def bus_page(request: Request) -> Response:
         bus = bus_of(request)
         if bus is None:
             return gone(request)
-        st = _status(state, bus)
+        st = page_status(state, bus)
         wanted = (st.get("settings") or {}).get("wanted") or {}
         live = {**dataclasses.asdict(bus_settings(bus.bus)), **wanted}
         services = [(name, getattr(bus.services, name)) for name in SERVICE_PORTS]
@@ -260,7 +299,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         bus = bus_of(request)
         if bus is None:
             return gone_fragment()
-        st = _status(state, bus)
+        st = page_status(state, bus)
         findings: list[dict[str, Any]] = []
         if st.get("state") == "running":   # (the others' banners say it already)
             try:

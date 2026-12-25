@@ -236,6 +236,9 @@ def schemas(field_schema: Callable[[type, Any, Any], dict]) -> dict[str, Any]:
         "CanFrame": _FRAME,
         "CanFrames": {"type": "object", "properties": {
             "id": {"type": "string"},
+            "since": {"type": "number", "nullable": True, "description": (
+                "when this run of the bus started (seconds since 1970, as in its status): "
+                "another one than at the call before means that the numbers began anew")},
             "frames": {"type": "array", "items": {"$ref": "#/components/schemas/CanFrame"}},
             "first_seq": {"type": "integer"}, "last_seq": {"type": "integer"},
             "missed": {"type": "integer", "description": "frames after `after` the ring no "
@@ -402,7 +405,9 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict], save_text: str =
             "Frames of the ring buffer", ("200", "CanFrames", "frames after `after`"),
             "BadRequest", "NotFound", parameters=[
                 {"name": "after", "in": "query", "schema": {"type": "integer", "default": 0},
-                 "description": "a sequence number: the frames after it"},
+                 "description": "a sequence number: the frames after it. One past the bus's "
+                                "last frame is of a count before the bus started anew (it "
+                                "numbers from 1 again): the ring from its start"},
                 {"name": "limit", "in": "query", "schema": {"type": "integer",
                                                             "default": 1000,
                                                             "maximum": 10000}}])},
@@ -493,8 +498,10 @@ def paths(op: Callable[..., dict], body: Callable[[str], dict], save_text: str =
                         "fd_non_iso and the TDC settings back to not asked for, and a "
                         "tdc_mode the values it can't have to 0: tdcv, tdco and tdcf for "
                         "\"\" and off, tdcv for auto; unless named; a PATCH of the bus and "
-                        "the stream's settings op do the same). Applied at once, not saved "
-                        "(PUT /can/buses/{bid} changes the stored ones). Admin tokens; "
+                        "the stream's settings op do the same; a new bit rate or sample "
+                        "point takes the time segments of the old one back to 0). Applied "
+                        "at once, a live change of the bus's `bus` section (POST "
+                        ".../save-default keeps it, .../revert undoes it). Admin tokens; "
                         "operator tokens where the bus has "
                         "tx.operators_may_configure and nobody else holds its settings "
                         "lock. An adapter that can't be changed from here, or can't do a "
@@ -709,7 +716,9 @@ def tool_schemas() -> dict[str, Any]:
                             "count, linux, data, notes; or one setting (registers)."),
         "CanControllers": obj("controllers: name, title, nominal and data limits, clock.",
                               controllers=arr),
-        "CanLogFrames": obj("frames: {id, rtr, fd, brs, len, data, t_ms}.", frames=arr,
+        "CanLogFrames": obj("frames: {id, rtr, fd, brs, len, data, t_ms}; unreadable: what of "
+                            "the file could not be read (unreadable_first: why, the first).",
+                            frames=arr,
                             count=i, truncated=b),
         "CanDiagnosis": obj("findings: {code, severity (error, warning, info), title, "
                             "explanation, evidence, suggestions, data}. Among the codes: "
@@ -717,7 +726,8 @@ def tool_schemas() -> dict[str, Any]:
                             "frame repeats back to back, as its sender gets no "
                             "acknowledgement; data.ids), earlier-trouble (info: the last "
                             "minute is clean, the minutes before it had bus-offs or error "
-                            "frames; data.bus_offs, errors, ago_s).", id=s, state=s,
+                            "frames; data.bus_offs, errors, ago_s), adapter-lent (info: the "
+                            "adapter is lent out over USB/IP).", id=s, state=s,
                             findings=arr),
         "CanJobs": obj("jobs (newest first) and kinds {kind, transmits, configures, "
                        "params}.", id=s, jobs=arr, kinds=arr),
@@ -831,7 +841,9 @@ def record_paths(op: Callable[..., dict], body: Callable[[str], dict],
                                                               "still running)"),
                        *capture_errors, write=True, body=body("CanExport"),
                        description="An export job of the token's user into a new file of "
-                                   "traces/can."),
+                                   "traces/can. 201 says that the job ended, not that it "
+                                   "worked: look at `state` (error: `error` says why, and "
+                                   "there is no file)."),
             "delete": op("Delete every recording of a bus", ("200", "CanFilesDeleted",
                                                              "deleted, and what was not"),
                          "NotFound", write=True,

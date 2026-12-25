@@ -399,6 +399,13 @@ def test_values_the_model_would_refuse():
     assert "message Mux has the cycle time 4294967295 ms; left out" in model["warnings"], \
         model["warnings"]
     assert dbc.Database.from_dict(model).message("Mux").cycle_time is None
+    assert not any("CAN buses" in w for w in model["warnings"])
+    two = EDGE_KCD.replace("</NetworkDefinition>", '<Bus name="Body"><Message id="0x100" '
+                           'name="Doors" length="8"><Signal name="D" offset="0" length="8"/>'
+                           '</Message></Bus></NetworkDefinition>')
+    warnings = parse(two, "kcd")["warnings"]
+    assert any(w.startswith("the file describes 2 CAN buses (Body, Bus1)") for w in warnings), \
+        warnings
     print("values the model would refuse: NaN / infinite scales and offsets, cycle times past "
           "2**31 ms left out with their lines (DBC; KCD through cantools); the file loads  OK")
 

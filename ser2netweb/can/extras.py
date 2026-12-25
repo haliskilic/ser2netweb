@@ -149,6 +149,8 @@ class BusExtras:
             from .record import ContinuousTrace
             self.trace = ContinuousTrace(self.hub, self.bus, self.traces_dir, log=self.log,
                                          busy=self.busy_files)
+            if trace is not None:   # (what comes between the two is taken from the ring)
+                self.trace.follow(trace)
             self.trace.start()
         except Exception as e:
             self.trace = None
@@ -202,7 +204,7 @@ class BusExtras:
     def sample(self) -> None:
         """One sample of the hub's status for the diagnosis's trends. Blocking (briefly)."""
         if self.observer is not None:
-            self.observer.sample(self.hub.snapshot(), self.hub.ids())
+            self.observer.sample(self.hub.snapshot(), self.hub.ids(brief=True))
 
     def status_parts(self) -> dict[str, Any]:
         """What the bus's status (CanManager.status) says of these parts, JSON-ready:
@@ -216,9 +218,7 @@ class BusExtras:
                               "dropped": sig.dropped}
         rb = self.restbus
         if rb is not None and rb.running:
-            snap = rb.snapshot()
-            out["restbus"] = {"running": True, "user": snap["user"], "nodes": snap["nodes"],
-                              "since": snap["since"], "messages": len(snap["messages"])}
+            out["restbus"] = rb.summary()
         elif rb is not None and rb.error:
             out["restbus"] = {"running": False, "error": rb.error}
         if self.alerts is not None:

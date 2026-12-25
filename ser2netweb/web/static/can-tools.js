@@ -88,7 +88,9 @@
       var mods = Object.keys(r.modules).map(function (name) {
         var m = r.modules[name];
         return name + ": " + (m.loaded ? t("h_loaded", "loaded") : m.builtin ? t("h_builtin", "built in")
-                              : m.available ? t("h_available", "available") : t("h_missing", "missing"));
+                              : m.available ? t("h_available", "available")
+                              : m.available === null ? t("h_unseen", "not loaded (this service can’t see which modules are installed)")
+                              : t("h_missing", "missing"));
       });
       row(body, t("h_modules", "Kernel modules"), list(mods));
     }
@@ -572,6 +574,7 @@
               if (!res.ok) { if (res.status !== 401) CAN.say("error", CAN.failText(res)); return false; }
               got.params.expected = res.data.frames;
               if (res.data.truncated) CAN.say("warn", t("tool_truncated", "Only the first {0} frames of the file are expected.", res.data.count));
+              if (res.data.unreadable) CAN.say("warn", CAN.tn("tool_unreadable", "{0} line of the file could not be read and is not among them ({1}).", "{0} lines of the file could not be read and are not among them ({1}).", res.data.unreadable, res.data.unreadable_first));
               return true;
             })
           : Promise.resolve(true);

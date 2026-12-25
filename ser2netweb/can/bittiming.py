@@ -18,6 +18,7 @@ makes a Controller of them. BitrateScan is the job that tries common bit rates i
 listen-only mode on a hub and reports where valid frames appear."""
 from __future__ import annotations
 
+import heapq
 import dataclasses
 import math
 import time
@@ -326,9 +327,11 @@ def timings(ctrl: Any, bitrate: float, *, clock: Optional[int] = None, data: boo
                 t = make_timing(lim, can_clock, brp, tseg1, tseg2, wanted=bitrate)
                 if t is not None and sp_min - 1e-9 <= t.sample_point <= sp_max + 1e-9:
                     rows.append(t)
-    rows.sort(key=lambda t: (round(t.error, 9), round(abs(t.sample_point - want), 9),
-                             t.sample_point > want + 1e-9, -t.quanta))
-    return rows[:max(1, limit)]
+    # (not one sort of them all: that is one call into C, which holds up every other thread
+    # for as long as it takes with some 100 000 rows)
+    return heapq.nsmallest(max(1, limit), rows, key=lambda t: (
+        round(t.error, 9), round(abs(t.sample_point - want), 9),
+        t.sample_point > want + 1e-9, -t.quanta))
 
 
 def best(ctrl: Any, bitrate: float, sample_point: Optional[float] = None, *,

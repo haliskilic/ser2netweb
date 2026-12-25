@@ -101,6 +101,7 @@ class FakeServer:
                                          "tdcv": 0, "tdco": 0, "tdcf": 0}
         self.tx_enabled = True
         self.tx_result = ""            # a refusal code every SEND gets ("" = send)
+        self.deaf_to = 0               # nothing of the sessions up to this one arrives
         self.tx_silent = False         # no tx events at all (the client must time out)
         self.state = "running"         # else no frame and no periodic job is taken
         self.settings_known = True     # False: an adapter that is not open yet (actual: null)
@@ -459,6 +460,8 @@ class FakeServer:
             writer.close()
 
     def _message(self, s: Session, message: bytes) -> None:
+        if s.id <= self.deaf_to:
+            return
         kind = stream.message_type(message)
         if kind == stream.SEND:
             self._on_send(s, stream.decode_send(message))

@@ -597,7 +597,8 @@ class Timeline:
 
     kind = "timeline"
     TICK_S = 0.05
-    ITEM_BYTES = 96          # what an item costs besides its data, roughly
+    ITEM_BYTES = 550         # what an item costs besides its data, roughly (measured: 582
+    #                          bytes for a CAN frame of 8 bytes)
     PORT_FRAMES = 200_000    # frames a bus's port holds for the thread
 
     def __init__(self, spec: TimelineSpec, hubs: dict[str, Any], supervisor: Any, loop: Any,

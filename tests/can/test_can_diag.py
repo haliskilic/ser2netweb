@@ -726,6 +726,7 @@ def test_on_the_simulated_bus():
             other.send(0x200, b"\x02")
         assert _wait(lambda: hub.snapshot()["totals"]["errors"] >= 10, 10), \
             hub.snapshot()["totals"]
+        assert _wait(lambda: other.state == "bus-off", 10), (name, other.state)
         for i in range(30):
             peer.send(0x100 + i % 4, b"\x01")
         assert _wait(lambda: hub.snapshot()["totals"]["rx"] >= 30, 10), hub.snapshot()["totals"]
@@ -879,6 +880,9 @@ def _linux_health_report():
                                adapters=lambda: [], af_can=lambda: (True, ""),
                                helper=lambda: True, python_can=lambda: {"available": True})
         assert codes(r["findings"]) == ["kernel-old-for-leaf-v3"], codes(r["findings"])
+        # the service can't read /lib/modules: not known, not "missing"
+        assert r["modules"]["kvaser_usb"]["available"] is None, r["modules"]["kvaser_usb"]
+        assert "missing" not in diag.health_lines(r)[0], diag.health_lines(r)[0]
 
 
 def main():

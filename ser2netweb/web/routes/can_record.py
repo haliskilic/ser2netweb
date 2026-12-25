@@ -381,10 +381,13 @@ class CanRecordCalls(CanCalls):
                 return text
             return {"being written": _("being written: stop its recording first"),
                     "being replayed": _("being replayed: stop the replay first")}.get(text, text)
-        out = {"id": bus.id, "deleted": deleted,
-               "failed": [{"name": n, "detail": why(w)} for n, w in failed]}
+        out: dict[str, Any] = {"id": bus.id, "deleted": deleted,
+                               "failed": [{"name": n, "detail": why(w)} for n, w in failed]}
         # one file that could not be deleted (being written; Windows: open for a download)
-        return JSONResponse(out, status_code=409 if one and failed else 200)
+        if one and failed:
+            out = {"error": "conflict", "detail": why(failed[0][1]), **out}
+            return JSONResponse(out, status_code=409)
+        return JSONResponse(out)
 
     async def file_delete(self, request: Request, c: Caller) -> Response:
         """DELETE .../recordings/{name}: one of the bus's files (409: it is being
@@ -645,9 +648,12 @@ class CanRecordCalls(CanCalls):
                 return _error(400, "validation", "the log file is the body (or JSON with "
                               "\"file\")" if c.rest else _("Choose a log file first."))
 
+        starter = self._starter(request, c)
+
         def start() -> dict[str, Any]:
             job = records.replay(bus.id, path, spec, user=c.user, role=c.role, peer=c.ip,
                                  name=shown, discard=discard)
+            job.starter = starter
             return dict(job.status())
 
         try:
@@ -711,8 +717,11 @@ class CanRecordCalls(CanCalls):
             return _stopped(c)
         records = self._records()
 
+        starter = self._starter(request, c)
+
         def start() -> dict[str, Any]:
             job = records.history_replay(bus.id, spec, user=c.user, role=c.role, peer=c.ip)
+            job.starter = starter
             return dict(job.status())
 
         from ...history import budget

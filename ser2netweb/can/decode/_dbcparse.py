@@ -5,9 +5,10 @@ Read: VERSION, BU_, BO_ / SG_ (with simple and extended multiplexing), BO_TX_BU_
 BA_DEF_ / BA_DEF_DEF_ / BA_ (GenMsgCycleTime, GenSigStartValue, VFrameFormat, ProtocolType,
 SystemSignalLongSymbol, SystemMessageLongSymbol), VAL_, SIG_VALTYPE_, SG_MUL_VAL_. The rest
 (EV_, VAL_TABLE_, SIG_GROUP_, ...) is skipped. Every number is checked before it is used:
-a message longer than 64 bytes, a signal longer than 64 bits or starting past bit 511 stop
-the file (no CAN database has them, a crafted one does); a signal that does not fit its
-message is left out with a warning, as are messages with a broken line."""
+a message longer than any protocol on CAN has, a signal longer than 64 bits or starting past
+bit 511 stop the file (no CAN database has them); a signal that does not fit its message is
+left out with a warning, as are messages with a broken line and J1939 messages of 65 to 1785
+bytes, which come in several frames (the transport protocol)."""
 from __future__ import annotations
 
 import math
@@ -15,6 +16,7 @@ import re
 from typing import Any, Callable, Iterator
 
 MAX_MESSAGE_BYTES = 64
+MAX_J1939_BYTES = 1785    # a parameter group sent by the transport protocol
 MAX_SIGNAL_BITS = 64
 MAX_START_BIT = 8 * MAX_MESSAGE_BYTES - 1
 MAX_TEXT = 4096                  # characters of a comment / choice / unit kept
@@ -209,6 +211,11 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             if not m:
                 raise DbcSyntaxError(f"{where}: a message (BO_) line this reader does not understand")
             dbc_id, name, length, sender = int(m[1]), m[2], int(m[3]), m[4] or ""
+            if MAX_MESSAGE_BYTES < length <= MAX_J1939_BYTES:
+                warn(f"{where}: message {name} is {length} bytes long: more than one CAN frame "
+                     "has (a J1939 transport protocol message); left out")
+                current = {"skip": True, "signals": []}
+                continue
             if length > MAX_MESSAGE_BYTES:
                 raise DbcSyntaxError(f"{where}: message {name} is {length} bytes long; a CAN frame "
                                      f"has at most {MAX_MESSAGE_BYTES}")
@@ -242,6 +249,8 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             m = _SG.match(st)
             if not m:
                 raise DbcSyntaxError(f"{where}: a signal (SG_) line this reader does not understand")
+            if current.get("skip"):
+                continue
             name, mux, start, length = m[1], m[2] or "", int(m[3]), int(m[4])
             if not 1 <= length <= MAX_SIGNAL_BITS:
                 raise DbcSyntaxError(f"{where}: signal {name} is {length} bits long; at most "
@@ -249,8 +258,6 @@ def parse(text: str, *, max_messages: int = 20000, max_signals: int = 200000,
             if start > MAX_START_BIT:
                 raise DbcSyntaxError(f"{where}: signal {name} starts at bit {start}; a CAN frame "
                                      f"has {MAX_START_BIT + 1} bits at most")
-            if current.get("skip"):
-                continue
             n_signals += 1
             if n_signals > max_signals:
                 raise DbcSyntaxError(f"more than {max_signals} signals")

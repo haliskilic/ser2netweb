@@ -19,13 +19,13 @@ an adapter with several, or ":N"), a Kvaser's short one; the sysfs walk (driver,
 sysfs; NotSupported on Windows.
 
 Linux: rtnetlink and ethtool against the kernel (a missing interface, EPERM for a change
-without CAP_NET_ADMIN). With vcan0 (tools/in_netns.sh, CI): opening on a kernel without
+without CAP_NET_ADMIN). With vcan0 (CI creates it: .github/workflows/ci.yml): opening on a kernel without
 CAN FD frames (a CAN FD frame refused) or SO_TIMESTAMPING (SO_TIMESTAMPNS stamps), a bind
 that fails, an interface gone between the check and the socket, the adapter's firmware and
 clock in the link info. Without vcan that part prints a SKIP line; SER2NETWEB_VCAN_TESTS=1
 makes it fail instead.
 
-Run: tools/in_netns.sh python3 tests/can/test_can_socketcan_faults.py
+Run (in a network namespace of its own, see ci.yml): python3 tests/can/test_can_socketcan_faults.py
 """
 import contextlib
 import errno
@@ -1021,7 +1021,7 @@ def main():
             print("FAIL SocketCAN tests on vcan requested (SER2NETWEB_VCAN_TESTS=1) but no "
                   "vcan0")
             return 1
-        print("SKIP SocketCAN faults on vcan0: no vcan0 (tools/in_netns.sh creates it); set "
+        print("SKIP SocketCAN faults on vcan0: no vcan0 (the ip commands of .github/workflows/ci.yml create it); set "
               "SER2NETWEB_VCAN_TESTS=1 to fail instead")
     else:
         vcan_open_variants()

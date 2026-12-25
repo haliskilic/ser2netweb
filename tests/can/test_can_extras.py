@@ -80,9 +80,9 @@ class FakeRestBus:
     def configure(self):
         _maybe_fail("restbus", "configure")
 
-    def snapshot(self):
-        return {"user": "restbus", "nodes": ["ECU1"], "since": 12.5,
-                "messages": [{"id": 1}, {"id": 2}]}
+    def summary(self):
+        return {"running": self.running, "user": "restbus", "nodes": ["ECU1"], "since": 12.5,
+                "messages": 2}
 
     def close(self):
         _maybe_fail("restbus", "close")
@@ -144,6 +144,10 @@ class FakeTrace:
     def __init__(self, hub, bus, folder, log=None, busy=None):
         _maybe_fail("trace", "init")
         self.bus, self.folder, self.busy = bus, folder, busy
+        self.before = None
+
+    def follow(self, before):
+        self.before = before
 
     def start(self):
         _maybe_fail("trace", "start")
@@ -173,7 +177,7 @@ class FakeHub:
         self.snaps += 1
         return {"n": self.snaps}
 
-    def ids(self):
+    def ids(self, brief=False):
         return {0x100: {"count": 1}}
 
 

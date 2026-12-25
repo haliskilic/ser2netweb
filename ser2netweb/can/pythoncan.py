@@ -87,6 +87,9 @@ MATCH_DEPTH = 64
 
 # interfaces that echo the frames this backend sends, in the order they went out
 ECHO_INTERFACES = frozenset({"kvaser", "virtual"})
+# interfaces whose send() without a time limit waits as long as nobody acknowledges (neoVI)
+# or its queue has no room (NI-XNET)
+WAITING_INTERFACES = frozenset({"neovi", "nixnet"})
 # interfaces whose error frames are in the linux/can/error.h layout already
 LINUX_ERROR_LAYOUT = frozenset({"socketcan", "virtual"})
 # interfaces whose channel is a number (a text of digits is passed as int)
@@ -429,14 +432,14 @@ def kvaser_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0) -> dict[str
     return {"fd": True, "timing": bit_timing(s, can, f_clock or KVASER_FD_CLOCK)}
 
 
-def slcan_fd_rates(s: BusSettings, f_clock: int = 0) -> tuple[int, int]:
-    """The nominal and the data bit rate the settings ask an SLCAN adapter for: what the
-    segments give for a phase that has them (CanBusConfig.validate checks that rate), else
-    the bit rate itself. Raises NotSupported when segments give no whole bit rate."""
+def wanted_rates(s: BusSettings, f_clock: int = 0) -> tuple[int, int]:
+    """The nominal and the data bit rate the settings ask an adapter for: what the segments
+    give for a phase that has them (CanBusConfig.validate checks that rate), else the bit
+    rate itself. Raises NotSupported when segments give no whole bit rate."""
     nominal, data = s.bitrate, s.data_bitrate
     if s.tq:
         nominal = quanta_bitrate(s.tq, 1 + s.prop_seg + s.phase_seg1 + s.phase_seg2, f_clock)
-    if s.data_tq:
+    if s.fd and s.data_tq:
         data = quanta_bitrate(s.data_tq, 1 + s.data_prop_seg + s.data_phase_seg1
                               + s.data_phase_seg2, f_clock)
     return nominal, data
@@ -459,15 +462,15 @@ def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
     go to them (as `timing`) only with the clock given as the adapter argument f_clock.
     PCAN gets a `timing` for its known clock where python-can would set up something else
     from the bit rates alone (a bit rate without a preset, CAN FD), and SLCAN with CAN FD
-    one for the bit rates (slcan_fd_rates, slcan_fd_timing), none for a data bit rate it has
-    no command for: that opens as classic CAN."""
-    kw: dict[str, Any] = {"bitrate": s.bitrate}
+    one for the bit rates (slcan_fd_timing), none for a data bit rate it has no command for:
+    that opens as classic CAN. Segments that can't be passed on still decide the bit rates
+    (wanted_rates)."""
+    nominal, data = wanted_rates(s, f_clock)
+    kw: dict[str, Any] = {"bitrate": nominal}
     if s.fd:
-        kw.update(fd=True, data_bitrate=s.data_bitrate)
+        kw.update(fd=True, data_bitrate=data)
     custom = custom_timing(s)
     if interface == "slcan" and s.fd:
-        nominal, data = slcan_fd_rates(s, f_clock)
-        kw.update(bitrate=nominal, data_bitrate=data)
         rates = f"the bit rate, {nominal} bit/s"
         if data in SLCAN_DATA_RATES:
             kw["timing"] = slcan_fd_timing(nominal, data, can)
@@ -476,7 +479,7 @@ def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
                     "segments can't be set through python-can's slcan with CAN FD."
                     ] if custom else []
     clock = 0
-    if interface == "pcan" and (s.fd or s.bitrate not in PCAN_RATES):
+    if interface == "pcan" and (s.fd or nominal not in PCAN_RATES):
         clock = PCAN_FD_CLOCK if s.fd else PCAN_CLOCK
     if f_clock and (custom or clock):
         kw["timing"] = bit_timing(s, can, f_clock)
@@ -486,13 +489,17 @@ def generic_timing_kwargs(s: BusSettings, can: Any, f_clock: int = 0,
             kw["timing"] = bit_timing(s, can, clock)
             return kw, []
         # the bit rates at least, or the reason why not
-        kw["timing"] = bit_timing(BusSettings(bitrate=s.bitrate, fd=s.fd,
-                                              data_bitrate=s.data_bitrate), can, clock)
+        kw["timing"] = bit_timing(BusSettings(bitrate=nominal, fd=s.fd, data_bitrate=data),
+                                  can, clock)
     if not custom:
         return kw, []
-    return kw, ["The sample point, jump width and segments were not passed to the "
-                "python-can interface: give its clock (in Hz) as the adapter "
-                "argument f_clock to have them used."]
+    text = ("The sample point, jump width and segments were not passed to the "
+            "python-can interface: give its clock (in Hz) as the adapter "
+            "argument f_clock to have them used.")
+    if s.tq or s.fd and s.data_tq:
+        text += (f" The bit rate is the one the segments give, {nominal} bit/s"
+                 + (f" (data: {data} bit/s)." if s.fd else "."))
+    return kw, [text]
 
 
 # ---------------------------------------------------------------------------- frames
@@ -1621,7 +1628,7 @@ class PythonCanBackend:
             if link is not None:
                 token = link.expect(_echo_key(can_id, flags, length, payload))
             try:
-                bus.send(msg, timeout=None)
+                bus.send(msg, timeout=0 if self.interface in WAITING_INTERFACES else None)
             except Exception as e:
                 if link is not None and token is not None:
                     link.unexpect(token)

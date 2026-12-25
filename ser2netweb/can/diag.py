@@ -540,7 +540,7 @@ def _bus_off(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     if f.restart_ms == 0 and f.lstate == "bus-off":
         evidence.append(_("restart_ms is 0: the adapter stays bus-off until it is "
                           "restarted by hand."))
-        tips.insert(0, _("Restart the bus by hand (Bus restart) once the cause is fixed."))
+        tips.insert(0, _("Restart the bus by hand (Restart after bus-off) once the cause is fixed."))
     elif loop:
         tips.append(_("While debugging, set restart_ms to 0: the adapter then stays "
                       "bus-off after the first time, and the frames before it show why."))
@@ -1051,11 +1051,15 @@ _SETTING_NAMES = {
 def _differences(wanted: dict[str, Any], actual: dict[str, Any]) -> list[tuple[str, str, str]]:
     """(name, wanted, what the adapter has) of each setting that differs, as
     hub.settings_differ() compares them."""
-    from .hub import settings_differ
+    from .hub import bit_rates, settings_differ
     known = {x.name for x in fields(BusSettings)}
     if not actual or not wanted:
         return []
     has = BusSettings(**{k: v for k, v in actual.items() if k in known})
+    # (segments decide the bit rates: compared as the rates they make)
+    rates = bit_rates(BusSettings(**{k: v for k, v in wanted.items() if k in known}))
+    wanted = {**wanted, "bitrate": rates[0], "data_bitrate": rates[1]}
+    segments = {"bitrate": {"tq": 0}, "data_bitrate": {"data_tq": 0}}
 
     def text(v: Any) -> str:
         if isinstance(v, bool):
@@ -1064,7 +1068,8 @@ def _differences(wanted: dict[str, Any], actual: dict[str, Any]) -> list[tuple[s
 
     out = []
     for key, name in _SETTING_NAMES.items():
-        if key in wanted and settings_differ(replace(has, **{key: wanted[key]}), has):
+        if key in wanted and settings_differ(
+                replace(has, **{**segments.get(key, {}), key: wanted[key]}), has):
             out.append((name, text(wanted[key]), text(getattr(has, key))))
     return out
 
@@ -1076,7 +1081,10 @@ def _settings_differ(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     evidence = [_("Wanted: {0}.").format(_short(f.wanted)),
                 _("The adapter runs: {0}.").format(_short(f.actual))]
     evidence += [_("Differs: {0} (wanted {1}, the adapter has {2}).").format(*x)
-                 for x in _differences(f.wanted, f.actual)]
+                 for x in _differences(f.wanted, f.actual)
+                 # (one whose driver says it lacks that mode can't report more)
+                 if x[0] != "berr-reporting" or "ctrlmode_supported" not in f.detail
+                 or x[0] in f.caps]
     if warning:
         evidence.append(warning)
     evidence += [str(w) for w in (f.detail.get("warnings") or [])][:3]
@@ -1372,14 +1380,17 @@ def health_report(*, sysfs: str = "/sys", modules_dir: str = "/lib/modules",
     ok, why = (af_can or _af_can)()
     report["af_can"] = {"ok": ok, "error": why}
     dep, builtin = _module_files(modules_dir, rel)
+    # (a service with ProtectKernelModules can't read the lists: then a module that is not
+    # loaded may well be installed, its `available` is None)
+    seen = bool(dep or builtin)
     modules = {}
     for name in KERNEL_MODULES:
         file_name = name.replace("_", "[_-]")
         present = bool(re.search(rf"/{file_name}\.ko", dep)) or bool(
             re.search(rf"/{file_name}\.ko", builtin))
-        modules[name] = {"loaded": os.path.isdir(os.path.join(sysfs, "module", name)),
-                         "available": present or os.path.isdir(os.path.join(sysfs, "module",
-                                                                            name)),
+        loaded = os.path.isdir(os.path.join(sysfs, "module", name))
+        modules[name] = {"loaded": loaded,
+                         "available": True if present or loaded else False if seen else None,
                          "builtin": bool(re.search(rf"/{file_name}\.ko", builtin))}
     report["modules"] = modules
     linuxcan = [m for m in LINUXCAN_MODULES if os.path.isdir(os.path.join(sysfs, "module", m))]
@@ -1491,7 +1502,9 @@ def health_lines(report: dict[str, Any]) -> list[str]:
         kv = mods.get("kvaser_usb") or {}
         lines.append("CAN: Linux {0}, kvaser_usb {1}, helper {2}".format(
             kernel.get("release", "?"),
-            "loaded" if kv.get("loaded") else ("available" if kv.get("available") else "missing"),
+            "loaded" if kv.get("loaded") else "available" if kv.get("available") else
+            "missing" if kv.get("available") is not None else
+            "not loaded (which modules are installed can't be seen from here)",
             "yes" if (report.get("helper") or {}).get("available") else "no"))
     else:   # (elsewhere the adapters are python-can's: a line even when all is well)
         lines.append("CAN: {0}, python-can {1}".format(

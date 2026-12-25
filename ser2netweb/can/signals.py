@@ -92,7 +92,8 @@ class SignalsError(Exception):
 
 # ---------------------------------------------------------------------------- checksums
 def crc8_autosar(data: bytes, init: int = 0xFF, xor_out: int = 0xFF) -> int:
-    """CRC-8 AUTOSAR ("CRC8H2F": polynomial 0x2F, as AUTOSAR E2E profile 2 uses it)."""
+    """CRC-8 AUTOSAR ("CRC8H2F": polynomial 0x2F). E2E profile 2 uses this polynomial, but puts
+    its data id after the data, one of 16 by the counter: no frame of that profile."""
     crc = init
     for b in data:
         crc ^= b
@@ -1034,14 +1035,14 @@ class BusSignals:
 
     def remove_listener(self, fn: Listener) -> None:
         with self._lock:
-            self._listeners = [f for f in self._listeners if f is not fn]
+            self._listeners = [f for f in self._listeners if f != fn]
 
     def add_index_listener(self, fn: Callable[[SignalIndex], None]) -> None:
         """fn(index) after the databases were (re)read, in the loader's thread."""
         self._index_listeners = self._index_listeners + [fn]
 
     def remove_index_listener(self, fn: Callable[[SignalIndex], None]) -> None:
-        self._index_listeners = [f for f in self._index_listeners if f is not fn]
+        self._index_listeners = [f for f in self._index_listeners if f != fn]
 
     def add_state_listener(self, fn: Callable[[dict[str, Any]], None]) -> None:
         """fn(summary) when the hub's state changes (a hub thread; while a database is
@@ -1049,7 +1050,7 @@ class BusSignals:
         self._state_listeners = self._state_listeners + [fn]
 
     def remove_state_listener(self, fn: Callable[[dict[str, Any]], None]) -> None:
-        self._state_listeners = [f for f in self._state_listeners if f is not fn]
+        self._state_listeners = [f for f in self._state_listeners if f != fn]
 
     def _call_index_listeners(self, index: SignalIndex) -> None:
         for fn in list(self._index_listeners):
@@ -1182,6 +1183,14 @@ class BusSignals:
         for a chunk of frames (this is called on the event loop): one reference is read."""
         st = self._msgs.get(message)
         return st.data if st is not None and st.count else None
+
+    def latest(self, message: str) -> list[tuple[SignalDef, int | float, int | float, int]]:
+        """(signal, raw, value, ts) of each signal of a message that has come, whatever
+        multiplexer value it came with (without the lock, as last_data())."""
+        st = self._msgs.get(message)
+        if st is None:
+            return []
+        return [(s.sig, s.raw, s.value, s.ts) for s in st.sigs.values() if s.ts]
 
     def _last_raws(self, msg: MessageDef) -> dict[str, int | float]:
         """The latest raw value of each signal of a message, whatever multiplexer value it

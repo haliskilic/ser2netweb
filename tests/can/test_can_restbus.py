@@ -413,6 +413,50 @@ def test_stop_during_a_start():
     print("a stop during a start (automatic, or again with a replaced database) ends it  OK")
 
 
+def test_a_users_stop():
+    # an automatic start that still waits for the bus is stopped too
+    name = "rb-stop-waiting"
+    peer, hub, sig, rb = _setup(name, tx={"enabled": False},
+                                signals={"simulate": ["SIM"], "autostart": True})
+    rb.maybe_autostart()
+    assert wait(lambda: rb.error_code == "tx-disabled", 3), (rb.error, rb.error_code)
+    assert rb.stop("alice") is False
+    assert hub.update(_changed(hub, tx={"enabled": True}))
+    time.sleep(1.5)
+    assert not rb.running, "started all the same"
+    # the next one begins with the start values, not with what alice set
+    rb.start("alice")
+    start = _raw(rb, "Fast", "Speed")
+    rb.set_value("Fast", "Speed", 90)
+    assert _raw(rb, "Fast", "Speed") != start
+    rb.stop("alice")
+    rb.start("bob")
+    assert _raw(rb, "Fast", "Speed") == start
+    _done(hub, sig, name, rb)
+    print("a user's stop: also of a start that waits, and the values set live go  OK")
+
+
+def test_values_all_or_none():
+    name = "rb-values"
+    peer, hub, sig, rb = _setup(name)
+    rb.start("alice", nodes=["SIM"])
+    before = _raw(rb, "Fast", "Speed")
+    try:
+        rb.set_values([("Fast", "Speed", 90), ("Medium", "Nope", 1)])
+        raise AssertionError("not refused")
+    except sg.SignalsError as e:
+        assert e.code == "unknown-signal", e.code
+    assert _raw(rb, "Fast", "Speed") == before and not rb._edits
+    assert rb.set_values([("Fast", "Speed", 90), ("Medium", "Level", 10),
+                          ("Fast", "Mode", 1)]) == [900, 20, 1]
+    assert (_raw(rb, "Fast", "Speed"), _raw(rb, "Fast", "Mode")) == (900, 1)
+    s = rb.summary()
+    assert s["running"] and s["user"] == "alice" and s["nodes"] == ["SIM"] and \
+        s["messages"] == len(rb.snapshot()["messages"]), s
+    _done(hub, sig, name, rb)
+    print("several values: all or none; summary() for the bus's status  OK")
+
+
 EVENT_DBC = DBC.replace("BO_ 259 Event: 2 SIM", "BO_ 259 Event: 2 GW")
 
 
@@ -556,6 +600,8 @@ def main():
     test_autostart_once_it_can_transmit()
     test_live_settings()
     test_stop_during_a_start()
+    test_a_users_stop()
+    test_values_all_or_none()
     test_event_messages_left_out()
     test_no_database_and_restarts()
     print("\nPASS: CAN rest-bus simulation")

@@ -193,6 +193,15 @@ def test_sequence_paths():
     assert job.wait(WAIT)
     r = job.status()["result"]
     assert r["gaps"] == 2 and r["problems"]["counts"] == {"gap": 2}, r
+    # the device stops long before the count: no verdict, and what is missing is said
+    hub = FakeHub()
+    job = _start(hub, "sequence", {"id": "2", "count": 100, "duration_s": 0.3})
+    for i in range(5):
+        hub.reply(hub.sessions[0], 0x2, bytes([i]))
+    assert job.wait(WAIT)
+    st = job.status()
+    assert st["verdict"] is None and st["result"]["short_of_count"] == 95, st
+    assert "95 frames are missing to the count" in st["summary"], st["summary"]
     # duration_s with nothing received: a fail, no frames
     job, st = _run(FakeHub(), "sequence", {"id": "2", "duration_s": 0.2})
     assert st["verdict"] == "fail" and st["result"]["received"] == 0, st
@@ -719,6 +728,29 @@ def test_expectation_paths():
                                                    "stimulus": ["100#01"],
                                                    "window_ms": 10_000})
     assert st["state"] == "error" and st["error"]["code"] == "closed", st
+    # without a stimulus the times count from the first frame that matches, not from the start
+    hub = FakeHub()
+    timed = [{"id": "200", "data": f"{i:02X}", "t_ms": 20 * i} for i in range(4)]
+    job = _start(hub, "expect", {"expected": timed, "tolerance_ms": 5})
+    time.sleep(0.15)
+    t0 = time.time_ns()
+    hub.deliver(hub.sessions[0], *[dt.Frame(i + 1, t0 + (20 * i + (9 if i == 3 else 0)) * 10**6,
+                                            0, 0x200, 0, 1, bytes([i]), 0) for i in range(4)])
+    assert job.wait(WAIT)
+    st = job.status()
+    assert [t["ok"] for t in st["result"]["timing"]] == [True] * 3 + [False], st["result"]
+    assert st["verdict"] == "fail" and "1 came outside its time tolerance" in st["summary"], st
+    for bad in (float("nan"), float("inf"), 10**400):
+        try:
+            _start(FakeHub(), "expect", {"expected": [{"id": "1", "t_ms": bad}]})
+            raise AssertionError(f"{bad} was taken")
+        except jobs.JobError as e:
+            assert e.code == "bad-request", e
+    try:
+        jobs.read_params(dt.SequenceParams, {"duration_s": 10**400})
+        raise AssertionError("taken")
+    except jobs.JobError as e:
+        assert e.code == "bad-request", e
     hub = FakeHub()
     job = _start(hub, "expect", {"expected": ["200#01"], "window_ms": 60_000})
     assert job.summary() == ""

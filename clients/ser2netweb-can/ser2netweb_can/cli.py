@@ -195,6 +195,10 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--no-errors", action="store_true", help="do not pass error frames on")
     c.add_argument("--no-pacing", action="store_true",
                    help="do not carry the gaps between locally written frames to the server")
+    c.add_argument("--replay", action="store_true",
+                   help="after a break of the connection, write the frames the server kept "
+                   "meanwhile to the interface too, however old (else those older than 1 s "
+                   "are left out and counted as lost)")
     c.add_argument("--stats", type=float, default=0.0, metavar="S",
                    help="print the counters every S seconds")
     return p
@@ -687,7 +691,7 @@ def cmd_attach(ctx: Context) -> int:
     from .bridge import Bridge, BridgeError
     a = ctx.args
     port: Any
-    if a.vcan:
+    if a.vcan is not None:
         from .bridge_vcan import VcanPort
         try:
             port = VcanPort(a.vcan)
@@ -700,7 +704,8 @@ def cmd_attach(ctx: Context) -> int:
     s = ctx.settings
     client = SyncCanClient(s.url, ctx.bus, s.token, tls=s.tls(), errors=not a.no_errors,
                            own=False)
-    bridge = Bridge(client, port, errors=not a.no_errors, pacing=not a.no_pacing)
+    bridge = Bridge(client, port, errors=not a.no_errors, pacing=not a.no_pacing,
+                    replay=a.replay)
     try:
         try:
             bridge.start()

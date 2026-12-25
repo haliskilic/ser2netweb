@@ -113,9 +113,7 @@ def parse_time(value: Any, what: str) -> Optional[int]:
         except (ValueError, OverflowError, OSError):
             raise JobError("bad-request", f"replay.{what}: {value!r} is not a time (ns "
                            "since 1970, or RFC 3339 like 2026-12-13T10:00:00Z).") from None
-        if ns < 0:
-            raise JobError("bad-request", f"replay.{what} must not be before 1970.")
-        return ns
+        return parse_time(ns, what)
     raise JobError("bad-request", f"replay.{what} must be a time.")
 
 

@@ -77,6 +77,13 @@ def parse(text: str, fmt: str, *, max_messages: int = 20000, max_signals: int = 
 
     messages: list[dict[str, Any]] = []
     n_signals = n_choices = 0
+    # (a KCD or ARXML file may describe a whole vehicle: a bus's frame could be shown as
+    # another bus's message of the same identifier)
+    buses = sorted({str(m.bus_name)[:64] for m in db.messages if getattr(m, "bus_name", None)})
+    if len(buses) > 1:
+        warn(f"the file describes {len(buses)} CAN buses ({', '.join(buses[:8])}"
+             f"{', ...' if len(buses) > 8 else ''}): their messages are read as one bus's, and "
+             "of several with one identifier the first counts; a file of this bus alone is safer")
     for m in db.messages:
         if len(messages) >= max_messages:
             raise DbcSyntaxError(f"more than {max_messages} messages")
