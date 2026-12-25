@@ -39,9 +39,10 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._asgi import App
+from tests._server import free_port
 from tests.serial.test_console_feed import FakeRunner, FakeSocket, Harness
 from tests.serial.test_console_rest import (ADMIN_T, CSRF, OP_T, A, B, MB, RO, Client, audit,
-                                            config, free_ports)
+                                            config)
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -424,7 +425,7 @@ def _uploads(a, op, ui_op):
 
 
 def test_rest_edges():
-    with App(config(free_ports(5))) as a:
+    with App(config([free_port() for _ in range(5)])) as a:
         a.loop.run_until_complete(a.state.write_config())
         op, admin = Client(a, OP_T), Client(a, ADMIN_T)
         ui_op = Client(a, user="op")
@@ -606,6 +607,29 @@ def test_typing_and_closing():
         assert sock.taken == 4, sock.taken
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        # ... and a port that takes nothing for STALL_S ends the console (its close would not
+        # be seen any more)
+        with mock.patch.object(console_routes, "STALL_S", 0.3):
+            port = h.runners["m1"] = Stuck()
+            sock = typing(h, *["y" * (console_routes.TYPED_MAX_BYTES // 2)] * 6)
+            await asyncio.wait_for(h.console(sock), 10)
+            assert sock.closed[0] == 4005 and not port.monitors, sock.closed
+
+        # a port that fails while a write waits (Windows): the console stays
+        class Fails(Port):
+            async def serial_write(self, data, source="", sid=0, hold=None):
+                await super().serial_write(data, source)
+                if len(self.written) == 1:
+                    raise OSError("the port failed")
+                return True
+
+        port = h.runners["m1"] = Fails()
+        sock = typing(h, "one", "two")
+        task = asyncio.ensure_future(h.console(sock))
+        await until(lambda: len(port.written) == 2 or task.done())
+        assert not task.done() and sock.closed is None, sock.closed
+        sock.leave()
+        await asyncio.wait_for(task, 10)
         # a port that is not open took nothing: nothing "written" in the log or the audit
         del writes[:], h.logs[:]
         port = h.runners["m1"] = Closed()
@@ -646,7 +670,7 @@ def test_viewer_while_the_mapping_restarts():
 
 
 def test_break_refusals():
-    with App(config(free_ports(5))) as a:
+    with App(config([free_port() for _ in range(5)])) as a:
         op = Client(a, user="op")
 
         def press():

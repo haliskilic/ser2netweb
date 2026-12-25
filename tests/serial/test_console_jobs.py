@@ -692,6 +692,44 @@ async def _history_that_fails():
     print("a traffic history that fails at a job's end doesn't keep the job from ending  OK")
 
 
+async def _nothing_typed_for_viewers():
+    """What viewers read of a job (the job-end event of the line's history, the mapping's
+    log) quotes nothing that was typed or answered; the job's own result does."""
+    async with Env() as env:
+        js, line = env.jobs, _Line()
+        env.runners["m0"].history = line
+
+        async def login(session, job):
+            raise StepFailed("echo", "the device echoed '' instead of 'hunter2'")
+
+        async def reads(session, job):
+            return {"detail": "bootcmd=hunter2", "bootenv": {
+                "op": "pull", "vars": {"a": "hunter2"}, "snapshot": "s1"}}
+
+        j = js.start_custom("m0", "login", login, OP)
+        assert await js.wait(j, 10)
+        k = js.start_custom("m0", "read", reads, OP)
+        assert await js.wait(k, 10)
+        ends = [r for r in line.records if r[0] == "event" and r[1] == "job-end"]
+        assert len(ends) == 2 and "hunter2" not in repr(ends), ends
+        assert "echo: see the job's result" in repr(ends[0]), ends
+        assert not any("hunter2" in x for x in env.logs), env.logs
+        assert "hunter2" in (await js.status_of(j.id))["result"]["detail"]
+        # the list the pages poll has no environment, the job's own status does
+        listed = {s["id"]: s for s in js.listing()}[k.id]["result"]["bootenv"]
+        assert listed == {"op": "pull", "snapshot": "s1"}, listed
+        assert (await js.status_of(k.id))["result"]["bootenv"]["vars"] == {"a": "hunter2"}
+        # a stop right after the job's files were written, before its marker went: no
+        # interrupted copy of it at the next start
+        js.store.started({"id": k.id, "kind": "program", "state": "running"})
+        again = Jobs(env.state)
+        await again.load()
+        assert [s["state"] for s in again.listing() if s["id"] == k.id] == ["done"]
+        assert len(os.listdir(js.store.folder)) == 4, os.listdir(js.store.folder)
+    print("viewers read why a job ended, never what it typed or read; job lists without "
+          "the environments; a finished job is not interrupted  OK")
+
+
 async def _console_still_open():
     async with Env() as env:
         js = env.jobs
@@ -723,6 +761,7 @@ def test_jobs():
         await _refusals_in_the_page_language()
         await _kept_in_memory()
         await _history_that_fails()
+        await _nothing_typed_for_viewers()
         await _console_still_open()
     asyncio.run(asyncio.wait_for(run(), 150))
 

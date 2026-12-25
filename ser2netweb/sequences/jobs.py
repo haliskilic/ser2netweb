@@ -57,7 +57,7 @@ from .model import (Command, Sequence, SequenceError, compile_errors, compile_se
 from .port import Busy, Gone, attach, unsupported_code
 from .regexwork import POOL as REGEX_POOL
 from .regexwork import check_params, check_regexes
-from .store import JobStore
+from .store import JobStore, summary_of
 from .xmodem import PROTOCOLS, Source, Transfer
 
 if TYPE_CHECKING:
@@ -195,13 +195,14 @@ class Bulk:
     def ended(self, job: Job) -> None:
         for i, j in enumerate(self.jobs):
             if j is job:
-                self.jobs[i] = job.status(steps=False)
+                self.jobs[i] = summary_of(job.status(steps=False))
 
     def running_jobs(self) -> list[Job]:
         return [j for j in self.jobs if isinstance(j, Job) and j.running]
 
     def status(self) -> dict[str, Any]:
-        rows = [j.status(steps=False) if isinstance(j, Job) else j for j in self.jobs]
+        rows = [summary_of(j.status(steps=False)) if isinstance(j, Job) else j
+                for j in self.jobs]
         counts: dict[str, int] = {}
         for r in rows:
             counts[r["state"]] = counts.get(r["state"], 0) + 1
@@ -236,6 +237,21 @@ def summary(status: dict[str, Any]) -> str:
     return out
 
 
+# the reasons whose detail holds nothing of the traffic (what was typed, what the device
+# answered, a board's values)
+_PLAIN_REASONS = ("busy", "mapping_stopped", "stopped", "port", "unsupported", "cancelled",
+                  "interrupted")
+
+
+def plain_detail(result: dict[str, Any]) -> str:
+    """A job's detail as viewers may read it (the line's history, the mapping's log): why it
+    ended in general; the rest is in the job's result and transcript (operators)."""
+    detail, reason = str(result.get("detail") or ""), result.get("reason") or ""
+    if not detail or not reason or reason in _PLAIN_REASONS:
+        return detail if reason else ""
+    return f"{reason}: see the job's result"
+
+
 def header_of(status: dict[str, Any]) -> str:
     """A transcript file's first lines, from the job's status."""
     when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(status.get("started") or 0))
@@ -253,6 +269,16 @@ def header_of(status: dict[str, Any]) -> str:
 
 def _tail(entries: list, n: int) -> list[dict[str, Any]]:
     return [{"t": round(e[0], 3), "kind": e[1], "text": e[2]} for e in entries[-n:]]
+
+
+def mapping_refs(mappings: Any) -> Callable[[str], Optional[str]]:
+    """The mapping's id from its id or name (a CSV's column; None: no mapping, or a name
+    several have), from the mappings as they are now."""
+    ids, names = set(), {}
+    for m in mappings:
+        ids.add(m.id)
+        names[m.name] = m.id if m.name not in names else None
+    return lambda ref: ref if ref in ids else names.get(ref)
 
 
 def parse_targets_csv(text: str, seq: Sequence, lookup: Callable[[str], Optional[str]]
@@ -331,9 +357,9 @@ class Jobs:
         return self._bulks.get(bid)
 
     def listing(self, mapping_id: str = "") -> list[dict[str, Any]]:
-        """The jobs' statuses without their steps: running first, then the finished ones
-        (in memory and on disk), newest first."""
-        out = [j.status(steps=False) for j in self._jobs.values()
+        """The jobs' statuses without their steps (store.summary_of): running first, then
+        the finished ones (in memory and on disk), newest first."""
+        out = [summary_of(j.status(steps=False)) for j in self._jobs.values()
                if not mapping_id or j.mapping_id == mapping_id]
         if self.store is not None:
             seen = {s["id"] for s in out}
@@ -927,14 +953,15 @@ class Jobs:
     @staticmethod
     def _history_end(job: Job) -> None:
         """The job-end event and the close of the job's traffic history session (once its
-        result is known). Never raises: the history only queues."""
+        result is known). Viewers read it: nothing of the traffic is in it (plain_detail).
+        Never raises: the history only queues."""
         hs, job.history = job.history, None
         if hs is None:
             return
         r = job.result
         try:
             hs.event("job-end", hs.user, job=job.id, state=job.state,
-                     reason=r.get("reason", ""), detail=str(r.get("detail") or "")[:500],
+                     reason=r.get("reason", ""), detail=plain_detail(r)[:500],
                      bytes_sent=r.get("bytes_sent", 0),
                      discarded=(job.discarded or {}).get("bytes", 0))
             hs.close(job.state)
@@ -942,9 +969,12 @@ class Jobs:
             pass
 
     def _ended(self, job: Job) -> None:
-        text = summary(job.status(steps=False))
+        status = job.status(steps=False)
+        text = summary(status)
         what = f"{job.kind} “{job.title}”"
-        self._mapping_log(job.mapping_id, f"{what} (job {job.id}) ended: {text}")
+        # (viewers read the mapping's log)
+        shown = summary({**status, "result": {**job.result, "detail": plain_detail(job.result)}})
+        self._mapping_log(job.mapping_id, f"{what} (job {job.id}) ended: {shown}")
         self._audit(job.who, self._action(job) + "_end",
                     f"{job.mapping_name}: {what} (job {job.id}"
                     + (f", bulk {job.bulk}" if job.bulk else "") + f"): {text}")

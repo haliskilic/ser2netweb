@@ -410,7 +410,7 @@ def _checks(a, devices, ports):
         assert st == 409 and body["reason"] == why, (mid, body)
     tr = Client(a, user="op", lang="tr")
     st, body = tr.call("POST", "/run", {"command": {"name": "x", "text": "x"}, "mapping": MB})
-    assert st == 409 and "Modbus geçidi" in body["detail"], body
+    assert st == 409 and "Modbus ağ geçidi" in body["detail"], body
     st, body = op.call("GET", "/mappings")
     states = {m["id"]: m["reason"] for m in body["mappings"]}
     assert states[A] == "" and states[MB] == "modbus" and states[RO] == "read_only", states

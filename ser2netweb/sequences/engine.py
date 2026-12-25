@@ -53,7 +53,8 @@ from .regexwork import POOL, LIMIT_S, Pool, RegexInvalid, RegexTimeout, RegexUna
 
 T = TypeVar("T")
 
-TEXT_KEEP = 64 * 1024        # characters of the device's output kept for the waits
+TEXT_KEEP = 256 * 1024       # characters of the device's output kept for the waits
+REGEX_KEEP = 64 * 1024       # ... and the last of them a regular expression looks at
 RAW_KEEP = 256 * 1024        # raw bytes kept for a transfer to read
 TRANSCRIPT_MAX = 1024 * 1024  # characters of a running job's transcript kept (oldest go first)
 TRANSCRIPT_TAIL = 200        # entries a job's status shows
@@ -61,6 +62,7 @@ ERROR_OVERLAP = 1024         # characters an error regex looks back across two r
 REGEX_OVERLAP = 8 * 1024     # ... and a wait's or verify's regex looks back when more comes
 REGEX_CONTEXT = 256          # characters before where a regex looks, for lookbehinds
 TRANSCRIPT_JOIN_S = 1.0      # received text is one entry (one time) for this long at most
+TRANSCRIPT_PAUSE_S = 5.0     # nothing came for this long: a new entry, also within a line
 TRANSCRIPT_ENTRY = 4096      # ... and up to about this many characters
 TRANSCRIPT_COST = 32         # what an entry counts for besides its text
 ECHO_SETTLE_S = 0.2          # after erasing a wrong echo, before the line goes again
@@ -201,7 +203,8 @@ class Transcript:
     entry counted with TRANSCRIPT_COST more: the oldest entries are dropped and counted).
     Kinds: sent, received, step, note, error. Received text that comes together is one
     entry; after TRANSCRIPT_JOIN_S only the rest of a line begun before still joins it, so a
-    line's time is when it began."""
+    line's time is when it began, and after TRANSCRIPT_PAUSE_S without any nothing does (a
+    device that never ends a line)."""
 
     def __init__(self, limit: int = TRANSCRIPT_MAX) -> None:
         self.limit = limit
@@ -209,13 +212,15 @@ class Transcript:
         self.size = 0
         self.dropped = 0
         self._began = 0.0    # when the last entry began (monotonic)
+        self._last = 0.0     # ... and when text was received last
 
     def add(self, kind: str, text: str) -> None:
         if not text:
             return
         now = time.monotonic()
+        paused, self._last = now - self._last >= TRANSCRIPT_PAUSE_S, now
         if kind == "received" and self.entries and self.entries[-1][1] == "received" \
-                and len(self.entries[-1][2]) < TRANSCRIPT_ENTRY:
+                and not paused and len(self.entries[-1][2]) < TRANSCRIPT_ENTRY:
             ts, _k, old = self.entries[-1]
             n = len(text)
             if now - self._began >= TRANSCRIPT_JOIN_S:   # (the rest of its last line only)
@@ -504,7 +509,7 @@ class Session:
         lookbehind). Raises StepFailed("regex") when the worker can't run it in time."""
         if text is None:
             text, base = self.inbox.text, self.inbox.base
-        pos = max(0, start - base)
+        pos = max(0, start - base, len(text) - REGEX_KEEP)
         ctx = max(0, pos - REGEX_CONTEXT)
         try:
             m = await self.race(self.regex.search(pattern, text[ctx:], pos - ctx))
@@ -563,7 +568,8 @@ class Session:
         found = await self._await(pattern, self.wait_mark, timeout)
         if found is None:
             shown = pattern.pattern if isinstance(pattern, Regex) else pattern
-            raise StepFailed("timeout", f"“{shown}” did not come within {timeout:g} s")
+            raise StepFailed("timeout", f"“{shown}” did not come within {timeout:g} s"
+                             + self._left_out(pattern, self.wait_mark))
         self.wait_mark = found.end
         return found
 
@@ -574,8 +580,20 @@ class Session:
         if found is None:
             shown = pattern.pattern if isinstance(pattern, Regex) else pattern
             raise StepFailed("verify", f"“{shown}” was not in the output within "
-                                       f"{timeout:g} s")
+                                       f"{timeout:g} s" + self._left_out(pattern, self.send_mark))
         return found
+
+    def _left_out(self, pattern: str | Regex, start: int) -> str:
+        """What a failed look says when the device sent more since `start` than is looked
+        through ("" when all of it was)."""
+        inbox = self.inbox
+        kept, begin = inbox.keep // 2, inbox.base
+        if isinstance(pattern, Regex):
+            kept, begin = min(kept, REGEX_KEEP), max(begin, inbox.end - REGEX_KEEP)
+        if start >= begin:
+            return ""
+        return (f" (more came than is kept: only the last {kept // 1024} KB of the output "
+                "are looked through)")
 
     def output(self, since: str = "send") -> str:
         """What the device sent since the last send ("send") or the wait mark ("wait")."""

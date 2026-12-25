@@ -70,7 +70,7 @@ değerini gösterir.
 | `save-default`, `revert` | bir canlı değişiklik varsayılan olarak kaydedildi ya da geri alındı |
 | `capture-start`, `capture-end` | süreli bir kayıt başladı, durduruldu ya da süresi doldu |
 | `replay-start`, `replay-client`, `replay-end` | hattın bir oynatması (aşağıda) |
-| `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
+| `job-start`, `job-end` | bir konsol komutu, dizisi, dosya aktarımı ya da önyükleyici ortamı işi başladı ya da bitti, kendi oturumunda (`job`, `job_kind`, `title`; bitişte: `state`, `reason`, `bytes_sent`, `discarded`, operatör ve adminler için bir de trafiği hiçbir zaman alıntılamayan `detail`; trafik işin sonucundadır) |
 | `hold-start`, `hold-end` | bir iş portu yalnızca kendisi için aldı ya da bıraktı; bitiş, o arada diğer yazanların gönderip kaybettiklerini söyler (`discarded`: bayt; `sources`: kimden, bayt, BREAK, ayar değişikliği, mesaj sayısıyla) |
 | `content-match`, `content-rule-off` | bir içerik uyarısının kuralı eşleşti (3.6.1'den beri), eşleştiği trafiğin zamanında: `rule` (adı, yoksa kısaltılmış deseni), `rule_index` (0'dan), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; seriden seriye bir köprüde `from_device` A portunun gönderdiğidir); alıntı yok, çünkü izleyiciler hat olaylarını görür. Trafiğin 10 saniyesinde kural başına en fazla 10; bir kuralın fazlası 10 saniyesi bitince kaydedilir (`why`: `held back`, `held`), hat başına dakikada en fazla 60 (sonra dakika bitince `held` ile bir `held back`); kapatılan bir kural (`reason`) — bkz. [Trafik içeriği uyarıları](content-alerts.md) |
 
