@@ -9,8 +9,10 @@ test gives, so each is reported exactly once.
   * sequence: error and remote frames apart, frames too short for the counter, the end at
     max_problems, at duration_s with nothing received (fail), loss on this side in the
     summary;
-  * id sweep: both formats of 29-bit filters, ranges cut at max_probes, a fixed reply
-    identifier, probes the hub refuses (listed) or refuses for good (the job ends), probes
+  * id sweep: both formats of 29-bit filters, ranges cut at max_probes (said, and no
+    pass), a fixed reply identifier (also from an adapter without transmit echoes, whose
+    device answers before the frame shows as sent), probes the hub refuses (listed; not
+    started only when it refuses them all) or refuses for good (the job ends), probes
     not sent, late replies and other frames, the bus closing the session;
   * generator: CAN FD lengths, bursts held above the bus-load ceiling and by a full
     outstanding limit, a catch-up after it fell behind, every transmit result (expired,
@@ -257,6 +259,76 @@ def test_id_sweep_paths():
     assert st["state"] == "error" and st["error"]["code"] == "closed", st
     print("id sweep: 29-bit filters in both formats, fixed reply identifier, ranges cut, "
           "refused and unsent probes, late replies, other frames, closed  OK")
+
+
+def test_id_sweep_cut():
+    """A range longer than max_probes is cut: said in the result and the summary, and what was
+    not tried is no pass."""
+    params = {"filters": ["18DA0000x/1FFF0000"], "neighbours": False, "max_probes": 6,
+              "in_flight": 4, "reply_timeout_ms": 2000}
+
+    def answers(hub, s, req):
+        hub.echo(s, req)
+        hub.reply(s, req.can_id + 1, b"\x01")
+
+    for ids, probes, cut in (("18DA0000x-18DAFFFFx", 6, True), ("18DA0010x-18DA0014x", 6, False),
+                             ("18DA0010x-18DA0015x", 6, True),
+                             # (many short ranges: the rest is not even looked at)
+                             (", ".join(["18DA0010x-18DA0014x"] * 5 + ["18DA0020x"]), 6, True)):
+        job, st = _run(FakeHub(dut=answers), "id-sweep", {**params, "ids": ids})
+        r = st["result"]
+        assert (r["probes"], r["truncated"]) == (probes, cut), (ids, r["probes"], r["truncated"])
+        assert r["reacted"] == probes and r["unexpected_reject_count"] == 0, r["reacted"]
+        assert st["verdict"] == (None if cut else "pass"), (ids, st["verdict"])
+        assert ("the sweep was cut at 6 probes" in st["summary"]) is cut, st["summary"]
+    print("id sweep: a range cut at max_probes is said, without a pass  OK")
+
+
+def test_id_sweep_refused_identifiers():
+    """An identifier the bus may not send is listed as refused, wherever it stands; the sweep
+    is refused when none may be sent, or for any other reason."""
+    def hub_allowing(*ids):
+        hub = FakeHub(dut=lambda hub, s, req: hub.echo(s, req) and None
+                      if req.can_id in ids else "id-not-allowed")
+        hub.tx_refusal = lambda s, can_id, flags, raw: None if can_id in ids else "id-not-allowed"
+        return hub
+
+    job, st = _run(hub_allowing(0x110, 0x111), "id-sweep", {"ids": "10E-111",
+                                                            "reply_timeout_ms": 5})
+    r = st["result"]
+    assert (r["tried"], r["refused"]) == (2, 2), r
+    assert [row["id"] for row in r["rows"] if row["refused"]] == ["10E", "10F"], r["rows"]
+    for hub, code in ((hub_allowing(), "id-not-allowed"), (FakeHub(refusal="listen-only"),
+                                                           "listen-only")):
+        try:
+            _start(hub, "id-sweep", {"ids": "10E-111"})
+            raise AssertionError(f"started though refused with {code}")
+        except jobs.JobError as e:
+            assert e.code == code, e.code
+    print("id sweep: identifiers that may not be sent are listed as refused, the first one "
+          "too; refused when none may be  OK")
+
+
+def test_id_sweep_fixed_answer_without_echoes():
+    """An adapter without transmit echoes: the hub shows a probe as sent when its estimated
+    time is over, after a quick device's answer (which has a fixed identifier here)."""
+    def quick(hub, s, req):
+        time.sleep(0.002)                                 # its time on the wire and more
+        if req.can_id & 0x7F0 == 0x120:
+            hub.reply(s, 0x7E8, b"\x01")
+        hub.echo(s, req)
+        hub.tx(s, req, "sent")
+
+    params = {"filters": ["120/7F0"], "ids": "11E-131", "neighbours": False, "reply_id": "7E8",
+              "reply_timeout_ms": 20}
+    job, st = _run(FakeHub(dut=quick, confirms=False), "id-sweep", params)
+    r = st["result"]
+    assert (r["accepted"], st["verdict"]) == (["120-12F"], "pass"), (r["accepted"], r["late"])
+    # with echoes, an answer before the probe's own echo is not that probe's
+    job, st = _run(FakeHub(dut=quick), "id-sweep", {**params, "ids": "120"})
+    assert st["result"]["reacted"] == 0, st["result"]
+    print("id sweep with a fixed answer on an adapter without echoes: an answer before the "
+          "probe shows as sent counts  OK")
 
 
 # ---------------------------------------------------------------------------- generator
@@ -567,6 +639,8 @@ def main():
     logging.basicConfig(level=logging.CRITICAL)
     for test in (test_canfdtest_faults, test_canfdtest_out_of_order_and_no_echo,
                  test_canfdtest_refused_and_closed, test_sequence_paths, test_id_sweep_paths,
+                 test_id_sweep_cut, test_id_sweep_refused_identifiers,
+                 test_id_sweep_fixed_answer_without_echoes,
                  test_generator_results_and_fd, test_generator_held_behind_and_closed,
                  test_timing_matrix_paths, test_latency_paths, test_expectation_paths,
                  test_responder_paths):

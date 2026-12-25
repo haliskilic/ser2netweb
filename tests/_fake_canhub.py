@@ -8,7 +8,9 @@ drivertest.py, bittiming.py's scan): the calls a job makes on a hub, and a scrip
 
 The DUT runs in the job's thread, inside submit(): what it delivers is in the job's inbox
 before submit() returns, so a test decides the exact order of echoes, answers and events.
-A DUT returns the submit code ("queued" when it returns None)."""
+A DUT returns the submit code ("queued" when it returns None). A session gets what it asked
+for only, by the hub's own rule (its filters, which go for its own echoes too, own frames,
+error frames)."""
 from __future__ import annotations
 
 import itertools
@@ -19,14 +21,14 @@ from typing import Any, Callable, Optional
 from ser2netweb.can.backend import BusSettings, LinkInfo
 from ser2netweb.can.config import CanBusConfig
 from ser2netweb.can.frame import ORIGIN_BUS, Frame, TxRequest
-from ser2netweb.can.hub import HubError
+from ser2netweb.can.hub import CanHub, HubError
 
 
 class FakeHub:
     def __init__(self, *, dut: Optional[Callable[..., Optional[str]]] = None,
                  bus: Optional[dict] = None, tx: Optional[dict] = None,
                  refusal: Optional[str] = None, wanted: Optional[dict] = None,
-                 actual: Optional[dict] = None, load: float = 0.0,
+                 actual: Optional[dict] = None, load: float = 0.0, confirms: bool = True,
                  settings_result: Optional[Callable[[BusSettings], dict]] = None) -> None:
         self.bus = CanBusConfig.from_dict({
             "name": "fake", "adapter": {"backend": "sim", "channel": "fake"},
@@ -37,6 +39,7 @@ class FakeHub:
         self.wanted = wanted if wanted is not None else {"bitrate": 500000}
         self.actual = actual
         self.load = load
+        self.confirms = confirms      # the adapter gives transmit echoes (tx.confirms)
         self.dropped = 0
         self.snapshots = 0
         self.snapshot_error: Optional[Exception] = None
@@ -60,7 +63,7 @@ class FakeHub:
                      filters: tuple = ()) -> Any:
         s = types.SimpleNamespace(id=next(self._sid), kind=kind, user=user, role=role,
                                   may_tx=may_tx, sink=sink, want_own=want_own,
-                                  filters=tuple(filters))
+                                  want_errors=want_errors, filters=tuple(filters))
         self.sessions.append(s)
         return s
 
@@ -82,7 +85,7 @@ class FakeHub:
         self.snapshots += 1
         if self.snapshot_error is not None:
             raise self.snapshot_error
-        return {"totals": {"dropped": self.dropped},
+        return {"totals": {"dropped": self.dropped}, "tx": {"confirms": self.confirms},
                 "settings": {"wanted": self.wanted, "actual": self.actual}}
 
     def load_percent(self) -> float:
@@ -121,7 +124,9 @@ class FakeHub:
 
     @staticmethod
     def deliver(s: Any, *frames: Frame) -> None:
-        s.sink.frames(list(frames))
+        wanted = [f for f in frames if CanHub._wants(s, f)]
+        if wanted:
+            s.sink.frames(wanted)
 
     def echo(self, s: Any, req: TxRequest, *, data: Optional[bytes] = None, hw: int = 0,
              can_id: Optional[int] = None) -> Frame:

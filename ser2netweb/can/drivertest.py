@@ -133,7 +133,8 @@ def _ranges(ids: list[int]) -> list[str]:
 
 
 class _Base(Job):
-    """What the tools share: publishing the partial result, the hub's drop counter."""
+    """What the tools share: publishing the partial result, the hub's drop counter, the
+    bus's bit rates, whether its adapter confirms what it sends."""
 
     _published = 0.0
     _publish_every = PUBLISH_S
@@ -157,6 +158,29 @@ class _Base(Job):
             return int(self.hub.snapshot()["totals"].get("dropped") or 0)
         except Exception:
             return 0
+
+    def _bit_rates(self) -> tuple[int, int]:
+        """(bit rate, data bit rate) the bus runs, as far as the adapter says, else the ones
+        wanted."""
+        settings = self.hub.snapshot().get("settings") or {}
+        runs = settings.get("actual") or settings.get("wanted") or {}
+        bitrate = max(1, int(runs.get("bitrate") or 500000))
+        return bitrate, max(1, int(runs.get("data_bitrate") or bitrate))
+
+    def _confirms(self) -> bool:
+        """Whether the bus's adapter confirms the frames it sends: a frame's echo is then the
+        moment it was on the wire. Of an adapter that doesn't (most python-can interfaces)
+        the hub shows a frame as sent once its estimated time on the wire is over, and the
+        answer of a quick device is there before that."""
+        return (self.hub.snapshot().get("tx") or {}).get("confirms") is not False
+
+
+def _least_ns(can_id: int, flags: int, length: int, rates: tuple[int, int]) -> int:
+    """The shortest time (ns) a frame may take on the wire: frame_bits() counts the most
+    stuff bits it can have, at most a fifth of it. Nothing that comes sooner after it was
+    queued is an answer to it."""
+    nominal, data = frame_bits(can_id, flags, length)
+    return int(0.75e9 * (nominal / rates[0] + data / rates[1]))
 
 
 # ---------------------------------------------------------------------------- canfdtest
@@ -685,7 +709,7 @@ class SweepParams:
 
 class _Probe:
     __slots__ = ("can_id", "ref", "expected", "reacted", "late", "latency_us", "echo",
-                 "deadline", "refused", "reply")
+                 "deadline", "refused", "reply", "earliest")
 
     def __init__(self, can_id: int, expected: Optional[bool]) -> None:
         self.can_id = can_id
@@ -698,6 +722,7 @@ class _Probe:
         self.refused = ""
         self.ref = 0
         self.reply = 0
+        self.earliest = 0     # (perf_counter_ns) it can't have been answered before then
 
 
 class IdSweep(_Base):
@@ -716,24 +741,35 @@ class IdSweep(_Base):
             raise bad("data: at most 8 bytes.")
         self.fixed_reply = _id(p.reply_id, "reply_id") if p.reply_id else 0
         self.probes, self.truncated = self._probes(p)
-        filters = (exact_filter(self.fixed_reply),) if self.fixed_reply else ()
-        self.p = self.port(filters=filters)
-        if self.probes:
-            self.require_tx(self.p, self.probes[0].can_id)
+        # (no filter, not for a fixed answer identifier either: a session's filters go for
+        # its own echoes too, and each probe's has the probe's identifier)
+        self.p = self.port()
+        # (a probe that may not be sent is listed as refused; none may: no sweep)
+        code: Optional[str] = None
+        for pr in self.probes:
+            code = self.p.refusal(pr.can_id)
+            if code != "id-not-allowed":
+                break
+        if code:
+            raise refusal_error(code)
         self.progress(0, len(self.probes))
 
     def _probes(self, p: SweepParams) -> tuple[list[_Probe], bool]:
+        """The probes, at most max_probes, and whether that left identifiers out."""
         ids: list[int] = []
+        cut = False
         if p.ids.strip():
             try:
                 ranges = allow_ids_ranges(p.ids)
             except ConfigError as e:
                 raise bad(f"ids: {e}") from None
-            for low, high in ranges:
+            for n, (low, high) in enumerate(ranges, 1):
                 if high - low + 1 > p.max_probes:
                     high = low + p.max_probes - 1
+                    cut = True
                 ids.extend(range(low, high + 1))
                 if len(ids) > 4 * p.max_probes:
+                    cut = cut or n < len(ranges)
                     break
         for flt in self.filters:
             ids.append(flt.can_id)
@@ -760,8 +796,7 @@ class IdSweep(_Base):
             seen.add(can_id)
             expected = any(f.accepts(can_id) for f in self.filters) if self.filters else None
             out.append(_Probe(can_id, expected))
-        truncated = len(out) > p.max_probes
-        return out[:p.max_probes], truncated
+        return out[:p.max_probes], cut or len(out) > p.max_probes
 
     def _reply_id(self, can_id: int) -> int:
         if self.fixed_reply:
@@ -772,6 +807,7 @@ class IdSweep(_Base):
     def run(self) -> None:
         p: SweepParams = self.params
         in_flight = 1 if self.fixed_reply else p.in_flight
+        confirms, rates = self._confirms(), self._bit_rates()
         timeout = p.reply_timeout_ms * 1_000_000
         max_age = max(1, int(self.hub.bus.tx.max_age_ms)) * 1_000_000
         out: list[_Probe] = []
@@ -791,6 +827,8 @@ class IdSweep(_Base):
                 rtr = bool(pr.can_id & CAN_RTR_FLAG)
                 req = self.p.request(pr.can_id, b"" if rtr else self.data,
                                      length=len(self.data), max_age_ns=max_age)
+                pr.earliest = time.perf_counter_ns() + _least_ns(pr.can_id, 0, len(self.data),
+                                                                 rates)
                 code = self.p.send([req])[0]
                 if code != "queued":
                     if code in ("id-not-allowed", "bad-frame", "bad-length"):
@@ -827,8 +865,11 @@ class IdSweep(_Base):
                             o.deadline = t + timeout
                             break
                     continue
-                hit = next((o for o in out if o.reply == f.can_id
-                            and (o.echo is not None or self.fixed_reply == 0)), None)
+                # (a fixed answer identifier: only after the probe went out, else it is the
+                # answer to the one before)
+                hit = next((o for o in out if o.reply == f.can_id and (
+                    o.echo is not None or not self.fixed_reply
+                    or not confirms and time.perf_counter_ns() >= o.earliest)), None)
                 if hit is not None:
                     hit.reacted = True
                     if hit.echo is not None:
@@ -856,7 +897,7 @@ class IdSweep(_Base):
         if self.filters:
             if r["unexpected_accept_count"] or r["unexpected_reject_count"]:
                 self.verdict = "fail"
-            elif not self.stopping():
+            elif not self.stopping() and not self.truncated:
                 self.verdict = "pass"
 
     def _result(self, others: int) -> dict[str, Any]:
@@ -888,6 +929,12 @@ class IdSweep(_Base):
         if self.filters:
             text += " " + _("{0} should have been filtered out, {1} should have passed.").format(
                 r.get("unexpected_accept_count", 0), r.get("unexpected_reject_count", 0))
+        if self.truncated:
+            count = r.get("probes", 0)
+            text += " " + ngettext(
+                "Not every identifier was tried: the sweep was cut at {0} probe.",
+                "Not every identifier was tried: the sweep was cut at {0} probes.",
+                count).format(count)
         return text
 
 
@@ -1009,11 +1056,7 @@ class Generator(_Base):
 
     def run(self) -> None:
         p: GeneratorParams = self.params
-        snap = self.hub.snapshot()
-        actual = (snap.get("settings") or {}).get("actual") or \
-            (snap.get("settings") or {}).get("wanted") or {}
-        bitrate = max(1, int(actual.get("bitrate") or 500000))
-        data_rate = max(1, int(actual.get("data_bitrate") or bitrate))
+        bitrate, data_rate = self._bit_rates()
         ceiling = float(self.hub.bus.tx.max_load_percent or 0)
         pending: dict[int, float] = {}       # ref -> busy seconds of the frame
         results = {"sent": 0, "expired": 0, "flushed": 0}
