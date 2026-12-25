@@ -33,7 +33,9 @@ Echoes: own=True only for a frame this backend sent. python-can's virtual bus ec
 exactly those. CANlib echoes, on python-can's read handle, every frame that another handle
 of the channel sent: the write handle of this bus and every other program's; those are
 told apart by matching the frames this backend handed over, in order (a frame that matches
-none is another program's: F_TX with own=False). confirms_tx is true for these two
+none is another program's: F_TX with own=False). python-can's socketcan marks the frames
+other programs of this computer sent: F_TX with own=False too. confirms_tx is true for the
+first two
 interfaces only; the hub times the transmit slots of every other one.
 
 Time stamps (Frame.ts, ns since the epoch): python-can gives float seconds. For Kvaser,
@@ -87,6 +89,9 @@ MATCH_DEPTH = 64
 
 # interfaces that echo the frames this backend sends, in the order they went out
 ECHO_INTERFACES = frozenset({"kvaser", "virtual"})
+# interfaces that mark the frames of the computer's other programs as sent (is_rx False: the
+# kernel's MSG_DONTROUTE); this backend's own never come back (see _open_generic)
+LOCAL_INTERFACES = frozenset({"socketcan"})
 # interfaces whose send() without a time limit waits as long as nobody acknowledges (neoVI)
 # or its queue has no room (NI-XNET)
 WAITING_INTERFACES = frozenset({"neovi", "nixnet"})
@@ -534,9 +539,10 @@ def message_to_raw(msg: Any, interface: str, berr: bool, now_ns: int) -> RawRx |
         length = min(len(data), 8)
         data = data[:length]
         flags |= (min(dlc, 15) if dlc > 8 and length == 8 else 0) << F_RAW_DLC_SHIFT
-    own = msg.is_rx is False
-    if own:
+    sent = msg.is_rx is False
+    if sent:
         flags |= F_TX
+    own = sent and interface not in LOCAL_INTERFACES
     return RawRx(ts, hw, can_id, flags, length, data, own, 0)
 
 
@@ -1870,12 +1876,16 @@ class PythonCanBackend:
                 kw.setdefault(device, self.serial_match)
             elif self.serial_match.isdigit():
                 kw.setdefault(device, int(self.serial_match))
-            else:
-                raise NotSupported(f"Not a Vector serial number: {self.serial_match!r} (digits).")
+            else:     # (stored settings: 3.12.0 took no notice of it)
+                self._warnings.append(f"The serial number {self.serial_match} is not used: a "
+                                      "Vector serial number is digits only. The channel is "
+                                      "opened.")
         listen = _listen_kwargs(can, self.interface, s.listen_only)
         kw.update(listen or {})
         if self.interface in ECHO_INTERFACES:
             kw["receive_own_messages"] = True
+        elif self.interface in LOCAL_INTERFACES:   # (they would look like another program's)
+            kw["receive_own_messages"] = False
         if self.interface == "virtual":
             kw["protocol"] = can.CanProtocol.CAN_FD if s.fd else can.CanProtocol.CAN_20
         if s.one_shot:

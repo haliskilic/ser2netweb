@@ -9,6 +9,7 @@ a stand-in for its vendor's driver: what the adapter is really told.
     frames; a data bit rate it has no command for runs classic CAN, said;
   * Vector (VectorBus on a stand-in XL driver) and IXXAT: an adapter picked from the list
     opens that device, a serial number no interface can use is said;
+  * socketcan on vcan0: another local program's frames are shown, this bus's own once;
   * gs_usb (GsUsbBus on a stand-in gs_usb package): a sent frame is shown once; an unplugged
     adapter is noticed, by a failed send or by reads that end at once, and comes back when
     it is plugged in again.
@@ -27,10 +28,11 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._optional import need
 
+from ser2netweb import envvars
 from ser2netweb.can import pythoncan as pc
 from ser2netweb.can.backend import AdapterMissing, NotSupported, make_backend
 from ser2netweb.can.config import CanBusConfig
-from ser2netweb.can.frame import F_BRS, F_FD, TxRequest
+from ser2netweb.can.frame import F_BRS, F_FD, F_TX, ORIGIN_LOCAL, TxRequest
 from ser2netweb.can.hub import CanHub, CollectSink
 
 LOG = []
@@ -265,18 +267,12 @@ def test_picked_device():
         mask, b._bus.shutdown = b._bus.mask, lambda: None
         b.close()
         assert mask == 0b1000, bin(mask)
-        b = _backend("vector", "0", serial="VN1630")
-        try:
-            b.open()
-            raise AssertionError("opened with a serial number that is none")
-        except NotSupported as e:
-            assert "VN1630" in str(e), e
     # what the other interfaces are asked for
     opened = []
 
     class Bus(can.BusABC):
         def __init__(self, channel=None, **kw):
-            opened.append(kw)
+            opened.append({"channel": channel, **kw})
             super().__init__(channel)
 
         def _recv_internal(self, timeout):
@@ -299,8 +295,47 @@ def test_picked_device():
     kw, warnings = kwargs("canalystii")
     assert "serial" not in kw and any("HW222222 is not used" in w for w in warnings), warnings
     assert not kwargs("canalystii", serial="")[1]
+    # Vector: one that is no number is said and the channel opened, as 3.12.0 did
+    kw, warnings = kwargs("vector", serial="VN1630")
+    assert "serial" not in kw and kw["channel"] == 0, kw
+    assert any("VN1630 is not used" in w for w in warnings), warnings
+    assert kwargs("vector", serial="22222")[0]["serial"] == 22222
     print("an adapter picked from the list: Vector, IXXAT and neoVI open that device, a serial "
           "number of no use is said  OK")
+
+
+def test_socketcan_local_frames():
+    """python-can's socketcan says is_rx=False for the frames of other programs of this
+    computer: shown as local ones; what the bus sends itself is shown once."""
+    if not os.path.exists("/sys/class/net/vcan0"):
+        assert envvars.get("SER2NETWEB_VCAN_TESTS") != "1", "no vcan0"
+        print("SKIP python-can's socketcan: no vcan0")
+        return
+    import socket
+    import struct
+    for args in ({}, {"receive_own_messages": True}):
+        hub = CanHub(_config("socketcan", "vcan0", args, manage=False),
+                     log=logging.getLogger("vendor-local"))
+        sink = CollectSink()
+        hub.start()
+        other = socket.socket(socket.PF_CAN, socket.SOCK_RAW, socket.CAN_RAW)
+        try:
+            session = hub.open_session("api", "u", "operator", "", True, sink, want_own=True)
+            assert _wait(lambda: hub.state == "running"), hub.snapshot()
+            other.bind(("vcan0",))
+            other.send(struct.pack("=IB3x8s", 0x321, 2, b"\1\2"))
+            hub.submit(session, [TxRequest(1, 0x322, 0, 1, b"\3", 0, 0)])
+            assert _wait(lambda: {0x321, 0x322} <= {f.can_id for f in sink.all_frames()}), \
+                sink.all_frames()
+            time.sleep(0.3)     # (an echo too many would come now)
+            got = sorted((f.can_id, f.data) for f in sink.all_frames())
+            assert got == [(0x321, b"\1\2"), (0x322, b"\3")], (args, got)
+            f = next(f for f in sink.all_frames() if f.can_id == 0x321)
+            assert f.origin == ORIGIN_LOCAL and f.flags & F_TX, f
+        finally:
+            other.close()
+            hub.stop()
+    print("socketcan: another local program's frame is shown, one of its own once  OK")
 
 
 def test_search_that_fails():
@@ -491,6 +526,7 @@ def main():
     test_slcan_fd()
     test_send_does_not_wait()
     test_picked_device()
+    test_socketcan_local_frames()
     test_search_that_fails()
     test_gs_usb()
     print("\nPASS: python-can's own interfaces on stand-in drivers")
