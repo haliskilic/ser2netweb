@@ -99,8 +99,8 @@ def reply_mismatch(request: bytes, reply: bytes) -> str:
     Other functions are matched by function code only.
 
     A read's reply carries no address, so the reply to an earlier read of the same unit,
-    function and quantity passes: only waiting for the line to go quiet after a request
-    that got no reply in time keeps such a late reply apart (the gateway does)."""
+    function and quantity passes, as does any exception for that function: the gateway keeps
+    in mind which requests got no reply (ModbusGatewayRunner._owed) to tell a late one."""
     function = request[0] if request else 0
     if not reply:
         return "an empty reply"
@@ -115,6 +115,8 @@ def reply_mismatch(request: bytes, reply: bytes) -> str:
         if got != want:
             unit = "bit" if function in (1, 2) else "register"
             return f"{got} data bytes for {quantity} {unit}(s) of FC{function}"
+        if bytes(reply) == bytes(request):  # (registers 512, 1024, ...: it looks like one)
+            return f"the FC{function} request itself (an adapter's echo)"
     elif function in _ECHO_REPLY or function in _ECHO_HEAD_REPLY:
         echo = bytes(request) if function in _ECHO_REPLY else bytes(request[:5])
         if bytes(reply) != echo:
@@ -245,6 +247,22 @@ def is_read_request(pdu: bytes) -> bool:
     return False
 
 
+def read_request_whole(pdu: bytes) -> bool:
+    """True if a read request (is_read_request) is exactly as long as its function says.
+    A slave that frames requests by their length would take what follows a shorter one for
+    a request of its own."""
+    function = pdu[0] if pdu else 0
+    if function in (1, 2, 3, 4, DIAGNOSTICS):
+        return len(pdu) == 5
+    if function == 20:
+        return len(pdu) >= 2 and len(pdu) == 2 + pdu[1]
+    if function == _READ_FIFO_QUEUE:
+        return len(pdu) == 3
+    if function == ENCAPSULATED_INTERFACE:
+        return len(pdu) == 4
+    return len(pdu) == 1  # FC7, 11, 12, 17
+
+
 # ---------------------------------------------------------------------------
 # Register polling helpers (Modbus master: read registers, decode values)
 # ---------------------------------------------------------------------------
@@ -254,6 +272,14 @@ def read_pdu(function: int, address: int, count: int) -> bytes:
                   (count >> 8) & 0xFF, count & 0xFF])
 
 
+class SlaveException(ValueError):
+    """A slave's exception reply; ``code``: its exception code."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(f"modbus exception 0x{code:02x}")
+        self.code = code
+
+
 def response_data(pdu: bytes, function: int) -> bytes:
     """Return the data bytes of a read-response PDU. Raises ValueError on a Modbus
     exception PDU (function|0x80) or a malformed/short frame."""
@@ -261,7 +287,7 @@ def response_data(pdu: bytes, function: int) -> bytes:
         raise ValueError("empty PDU")
     if pdu[0] == ((function | 0x80) & 0xFF):
         code = pdu[1] if len(pdu) > 1 else 0
-        raise ValueError(f"modbus exception 0x{code:02x}")
+        raise SlaveException(code)
     if pdu[0] != function or len(pdu) < 2:
         raise ValueError("unexpected response function")
     byte_count = pdu[1]
@@ -473,7 +499,7 @@ def check_write_response(pdu: bytes, request: bytes) -> None:
         raise ValueError("empty PDU")
     if pdu[0] == function | 0x80:
         code = pdu[1] if len(pdu) > 1 else 0
-        raise ValueError(f"modbus exception 0x{code:02x}")
+        raise SlaveException(code)
     if pdu[0] != function:
         raise ValueError(f"unexpected response function 0x{pdu[0]:02x}")
     single = function in (WRITE_SINGLE_COIL, WRITE_SINGLE_REGISTER)
@@ -523,7 +549,9 @@ def encode_value(value: float, dtype: str, scale: float = 1.0,
         lo, hi = _INT_RANGE[dtype]
         number = raw if isinstance(raw, int) else round(raw)
         if not lo <= number <= hi:
-            raise ValueError(f"value {value!r} (raw {number}) out of range for {dtype} "
+            digits = str(number)  # (a large float has up to 309 of them)
+            digits = digits if len(digits) <= 40 else digits[:39] + "…"
+            raise ValueError(f"value {value!r} (raw {digits}) out of range for {dtype} "
                              f"({lo}..{hi})")
         packed = struct.pack(_DTYPE_FMT[dtype], number)
     packed = word_order(packed, order)

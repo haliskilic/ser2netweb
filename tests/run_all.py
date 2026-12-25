@@ -216,6 +216,8 @@ PORTABLE = [
     "web/test_dashboard.py",
     "modbus/test_modbus_mqtt_write.py",
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
+    "modbus/test_modbus_late_replies.py",  # late replies, echoes, stops, masters that are gone
+    "modbus/test_modbus_edge_state.py",   # what edge mode tells the broker, the log, the page
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s
     "modbus/test_modbus_write.py",
     "modbus/test_modbus_parse_fuzz.py",  # MQTT write payloads / JSON requests / register data: seeded fuzz
