@@ -293,7 +293,7 @@ libraries above:
   allow-list), `packaging/can/80-can.network` (systemd-networkd's CAN settings),
   `packaging/can/helper-usbip.conf`.
 - **The client** `clients/ser2netweb-can` is a separate distribution under the MIT licence
-  (its own `pyproject.toml`, version 0.1.0): it is not part of ser2netweb's sdist or wheel,
+  (its own `pyproject.toml` and version): it is not part of ser2netweb's sdist or wheel,
   and a distribution may package it on its own (`packaging/debian/debian/copyright` already
   names its files).
 
