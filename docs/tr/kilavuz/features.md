@@ -421,7 +421,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   LDAPS / StartTLS'te sunucunun sertifikası denetlenir (sistemin CA'ları ya da kendi CA
   dosyanız). Active Directory ve OpenLDAP kurulumu: [`docs/tr/SSO.md`](../SSO.md).
 - **OIDC tek-oturum (SSO, opsiyonel):** Keycloak/Entra ID/Google/Okta ile PKCE'li
-  authorization-code akışı; id_token doğrulanır (imza/iss/aud/exp/nonce), claim→rol eşlenir.
+  authorization-code akışı; id_token doğrulanır (imza/iss/aud/exp/nonce), claim→rol eşlenir;
+  izin verilen alan adları ve zorunlu claim'ler (3.13.0) kimlerin girebileceğini sınırlar.
   `authlib` gerektirir. Keycloak, Entra ID ve Google ayarları, `all.log`'da nelere
   bakılacağı: [`docs/tr/SSO.md`](../SSO.md).
 

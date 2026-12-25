@@ -272,7 +272,9 @@ giriş yaptığında all.log'a ayarı ve grubu belirten bir WARNING yazılır, A
 kaydedene kadar bunu gösterir. Admin'leriniz yalnızca böyle bir gruptan geliyorsa
 `ser2netweb --set-password AD` ile oluşturulan yerel bir admin'le girin (aşağıya bakın) ve
 ayarı düzeltin. Grupları artık rol vermeyen bir dizin kullanıcısının bir sonraki girişi,
-hâlâ açık olan oturumlarını da kapatır. `{username}@corp.local` ya da `CORP\{username}`
+hâlâ açık olan oturumlarını da kapatır. SSO'da *İzin verilen alan adları* ve *Zorunlu
+claim'ler*, gruplardan ve varsayılan rolden önce, kimlerin hiç girebileceğini sınırlayabilir
+([Kimler girebilir](../SSO.md#kimler-girebilir)). `{username}@corp.local` ya da `CORP\{username}`
 ile AD doğrudan bind'de, grupları okumak için hesap kullanıcı arama tabanında (boşsa
 kendi domain'inin tamamında) userPrincipalName / sAMAccountName ile bulunur; *İç içe
 grupları da say* (yalnızca AD) kullanıcının başka gruplar üzerinden üyesi olduğu grupları

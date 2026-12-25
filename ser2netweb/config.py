@@ -3701,6 +3701,11 @@ class OidcSettings:
     operator_group: str = ""
     viewer_group: str = ""
     default_role: str = ""           # role when no group matched; "" => deny
+    # who may sign in at all, whatever their groups (3.13.0; oidc_auth.admission): accounts of
+    # these domains only, and only with each of these claims in the ID token ("name=value").
+    # An entry that can't be used admits nobody
+    allowed_domains: list[str] = field(default_factory=list)
+    required_claims: list[str] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,

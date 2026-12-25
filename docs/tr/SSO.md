@@ -85,9 +85,37 @@ iki dakikalık saat farkına izin verilir); userinfo endpoint'ini çağırmaz. B
 | Sağlayıcı | Ne ayarlanır |
 |---|---|
 | **Keycloak** | Issuer `https://keycloak.example.com/realms/main`. Bir *Group Membership* mapper'ı ekleyin (claim `groups`, *Add to ID token* açık; *Full group path* `/team/ser2netweb-admins` verir, grubun kendi adı bununla eşleşir). Realm ve client rolleri iç içedir (`realm_access.roles`) ve okunamaz: onları bir *User Realm Role* mapper'ıyla `roles` gibi düz bir claim'e eşleyin (*Add to ID token* açık) ve onu **Grup/rol claim'i** olarak ayarlayın. |
-| **Entra ID** (Azure AD) | Issuer `https://login.microsoftonline.com/<tenant id>/v2.0`. `groups` claim'i (Token configuration → *Add groups claim*) grupların **Object ID**'lerini taşır: grup ayarları olarak ID'leri girin. 200'den fazla grupta olan bir kullanıcı hiç `groups` claim'i almaz: bunun yerine **app role**'leri (App roles, kullanıcılara ya da gruplara atanır) **Grup/rol claim'i** `roles` ile kullanın, grup ayarları olarak da rol değerlerini girin. |
-| **Google** | Issuer `https://accounts.google.com`. Google grup göndermez; bu yüzden rolü yalnızca **Varsayılan rol** verebilir ve izin verilen alan adı ayarı yoktur: *External* bir OAuth onay ekranıyla her Google hesabı bu rolü alır. *Internal* bir onay ekranı (Google Workspace) ya da arada grup ekleyen bir sağlayıcı (Keycloak, Authentik, Dex) kullanın. |
+| **Entra ID** (Azure AD) | Issuer `https://login.microsoftonline.com/<tenant id>/v2.0`. `groups` claim'i (Token configuration → *Add groups claim*) grupların **Object ID**'lerini taşır: grup ayarları olarak ID'leri girin. 200'den fazla grupta olan bir kullanıcı hiç `groups` claim'i almaz: bunun yerine **app role**'leri (App roles, kullanıcılara ya da gruplara atanır) **Grup/rol claim'i** `roles` ile kullanın, grup ayarları olarak da rol değerlerini girin. Kimlerin girebileceğini izin verilen alan adlarıyla değil **Zorunlu claim'ler** `tid=<tenant id>` ile sınırlayın: Entra ID e-posta adreslerini nadiren doğrulanmış diye işaretler. |
+| **Google** | Issuer `https://accounts.google.com`. Google grup göndermez; bu yüzden rolü yalnızca **Varsayılan rol** verebilir ve *External* bir OAuth onay ekranıyla her Google hesabı bu rolü alır: **İzin verilen alan adları**'na (aşağıda) Workspace alan adınızı girin ya da *Internal* bir onay ekranı (Google Workspace) veya arada grup ekleyen bir sağlayıcı (Keycloak, Authentik, Dex) kullanın. |
 | **Authentik, Okta, Dex, diğerleri** | Sağlayıcının verdiği issuer URL'si; ID token'da bir grup claim'i (Okta: uygulamanın ID token'ında bir *Groups claim* filtresi). |
+
+### Kimler girebilir
+
+İsteğe bağlı iki ayar (3.13.0), rol ne olacak olursa olsun, gruplardan ve varsayılan rolden
+önce karar verir:
+
+- **İzin verilen alan adları**: yalnızca bu alan adlarının hesapları (`example.com`;
+  büyük/küçük harf fark etmez, alt alan adı ayrı bir alan adıdır). **Google**'da ID token'ın
+  `hd` claim'i, yani hesabın Google Workspace kuruluşu sayılır; e-posta adresi sayılmaz, çünkü
+  kişisel bir Google hesabının adresi herhangi bir alan adından olabilir. **Diğer tüm
+  sağlayıcılarda** `email` claim'inin alan adı, o da yalnızca `email_verified: true` ile sayılır
+  (scope `email`).
+- **Zorunlu claim'ler**: `claim=değer`, her satıra bir tane; ID token'da **hepsi** üst düzey
+  claim olarak ve tam böyle yazılı bulunmalıdır. Liste olan bir claim'de değer listede
+  olmalıdır. Örnek: `tid=00001111-aaaa-2222-bbbb-3333cccc4444` (bir Entra ID kiracısı) ya da
+  `department=maintenance`.
+
+Eksik bir claim girişi reddeder: kullanıcı *Hesabının burada giriş yapmasına izin verilmiyor*
+mesajını görür, `all.log` hangi claim olduğunu söyler (`OIDC login denied for 'name': …`), daha
+önce girebilmiş bir hesabın oturumları kapanır ve erişim token'ları askıya alınır. Ama yeniden
+giriş yapmayı denemeyen biri ikisini de korur: kuralları sıkılaştırırken **Kaydederken benimki
+dışındaki tüm SSO hesaplarının oturumunu kapat** kutusunu işaretleyin. `config.json`'da adları
+`oidc.allowed_domains` ve `oidc.required_claims`'dir; 3.12 ve öncesi bunları tanımaz, bu yüzden
+öyle bir sürüme dönmek grupların ve varsayılan rolün izin verdiği herkesi içeri alır.
+
+Sağlayıcı Google'sa, varsayılan rol ayarlıysa ve bu iki ayar da boşsa Ayarlar uyarır.
+
+### Log ne söyler
 
 Giriş PKCE (S256) gönderir; kod, client secret ve anahtarlar yalnızca `https` üzerinden gider.
 Grupları bir rol vermeyen bir kullanıcı *Hesabın bir role eşlenmemiş* mesajını görür;

@@ -23,6 +23,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import re
 import secrets
 import time
 import urllib.error
@@ -221,6 +222,9 @@ def build_authorize_url(settings: OidcSettings, redirect_uri: str, state: str, n
         "state": state,
         "nonce": nonce,
     }
+    if (is_google(settings.issuer) and len(settings.allowed_domains) == 1
+            and (domain := domain_name(settings.allowed_domains[0]))):
+        params["hd"] = domain   # (Google offers its accounts first; admission() decides)
     if code_verifier:
         params.update(code_challenge=code_challenge(code_verifier), code_challenge_method="S256")
     endpoint = secure_url(doc.get("authorization_endpoint"), "authorization endpoint")
@@ -305,6 +309,96 @@ def _clock_hint(claims: Mapping[str, Any]) -> str:
     return (f"this server's clock is about {where} the identity provider's ({CLOCK_SKEW_S} s "
             f"are allowed): check the time synchronisation (NTP) of this server and of the "
             f"provider")
+
+
+GOOGLE_ISSUERS = ("https://accounts.google.com", "accounts.google.com")
+
+
+def is_google(issuer: object) -> bool:
+    return isinstance(issuer, str) and issuer.strip().rstrip("/").lower() in GOOGLE_ISSUERS
+
+
+_DOMAIN = re.compile(r"(?=.{1,253}\Z)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*"
+                     r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+
+
+def domain_name(text: object) -> str:
+    """A domain in the spelling it is compared in (lower case, letters outside ASCII
+    IDNA-encoded, without "@" before it or a dot after it), or "" when `text` is none."""
+    if not isinstance(text, str):
+        return ""
+    name = text.strip().removeprefix("@").removesuffix(".")
+    try:
+        name = (name if name.isascii() else name.encode("idna").decode("ascii")).lower()
+    except UnicodeError:
+        return ""
+    return name if _DOMAIN.fullmatch(name) else ""
+
+
+def split_claim(entry: str) -> tuple[str, str]:
+    """A required claim, "name=value" (the value may hold "="): (name, value); ("", "") when it
+    is none."""
+    name, eq, value = entry.partition("=")
+    name, value = name.strip(), value.strip()
+    return (name, value) if eq and name and value else ("", "")
+
+
+def _claim_values(value: object) -> list[str]:
+    """A claim's value(s) as text: a list's entries, true / false and whole numbers as JSON
+    writes them; anything else (an object, null) has none."""
+    out = []
+    for v in value if isinstance(value, (list, tuple)) else [value]:
+        if isinstance(v, bool):
+            out.append("true" if v else "false")
+        elif isinstance(v, (str, int)):
+            out.append(str(v))
+    return out
+
+
+def admission(claims: Mapping[str, Any], settings: OidcSettings) -> str:
+    """"" when the settings let this account sign in, whatever its groups; else why not (in
+    English, for the log). Every required claim must be in the ID token, spelled as set. The
+    account's domain must be one of the allowed ones, a sub-domain is another one: for Google
+    the hd claim's (its Workspace organization: a private Google account can have an e-mail
+    address of any domain), else the e-mail address's, which the provider must have marked as
+    verified. A claim that is missing, or a setting that can't be read, admits nobody."""
+    for entry in settings.required_claims:
+        name, value = split_claim(entry)
+        if not name:
+            return f"the required claim {entry[:100]!r} is not name=value"
+        if name not in claims:
+            return f"the ID token has no claim {name!r} (required: {value[:100]!r})"
+        if value not in _claim_values(claims[name]):
+            return f"the claim {name!r} is not {value[:100]!r}, as required"
+    if not settings.allowed_domains:
+        return ""
+    allowed = {domain_name(d) for d in settings.allowed_domains} - {""}
+    if is_google(claims.get("iss")) or is_google(settings.issuer):
+        if not claims.get("hd"):
+            return ("the ID token has no hd claim: a Google account outside any Google "
+                    "Workspace organization")
+        domain, what = domain_name(claims["hd"]), "the hd claim's domain"
+    else:
+        email, verified = claims.get("email"), claims.get("email_verified")
+        if not isinstance(email, str) or "@" not in email:
+            return ("the ID token has no e-mail address to check against the allowed domains "
+                    "(scope email; a required claim can be used instead)")
+        if verified is not True and str(verified).strip().lower() != "true":
+            return ("the provider does not say that the e-mail address is verified "
+                    "(email_verified), so its domain doesn't count; with Entra ID use the "
+                    "required claim tid=<tenant ID> instead of allowed domains")
+        domain, what = domain_name(email.rpartition("@")[2]), "the e-mail address's domain"
+    if domain and domain in allowed:
+        return ""
+    return f"{what} {domain[:100]!r} is not one of the allowed domains"
+
+
+def open_to_google(settings: OidcSettings) -> bool:
+    """Any Google account may get in: Google as the provider, a default role (Google sends no
+    groups) and neither a domain nor a claim asked for (unless the app's consent screen at
+    Google is internal, which can't be seen from here)."""
+    return bool(settings.enabled and is_google(settings.issuer) and settings.default_role
+                and not settings.allowed_domains and not settings.required_claims)
 
 
 def _says_false(value: object) -> bool:

@@ -8,6 +8,8 @@
     and its audit record counts their secrets;
   * the restore preview names every LDAP / OIDC setting that changes (secrets only as
     changed), the session lifetime and the installs other nodes' admins ask for;
+  * SSO: allowed domains and required claims are checked when saved, a page without them
+    keeps them, "Sign out all SSO accounts but mine" spares the account that saves;
   * admin TLS by path refuses a mapping's certificate and key, as the upload does; the
     pair already stored stays accepted;
   * "Save and send a test" with nowhere to send to says so;
@@ -203,6 +205,50 @@ def test_preview_names_every_sign_in_setting() -> None:
           "peers' installs is named; secrets only as changed  OK")
 
 
+# ---------------------------------------------------------------- who may sign in with SSO
+def test_oidc_rules() -> None:
+    users = [*USERS, *({"username": n, "password_hash": "", "role": r, "source": s}
+                       for n, r, s in (("boss", "admin", "oidc"), ("eve", "viewer", "oidc"),
+                                       ("dir", "viewer", "ldap")))]
+    form = {"oidc_enabled": "on", "oidc_issuer": "https://accounts.google.com",
+            "oidc_client_id": "c", "oidc_client_secret": "s3cret-x", "oidc_default_role": "viewer"}
+    with App({"users": users}) as a:
+        start(a)
+        ui = Ui(a, "admin")
+        assert ui.post("/settings/oidc", form)[0] == 303
+        page = ui.get("/settings")[2]
+        assert "Anyone with a Google account may get the default role" in page
+        # refused: said why, what was typed is shown again, nothing saved
+        for more, why in (({"oidc_allowed_domains": "good.com http://x/"}, "'http://x/' is not a domain"),
+                          ({"oidc_required_claims": "tid=1\nnonsense"}, "'nonsense' is not"),
+                          ({"oidc_allowed_domains": " ".join(f"d{i}.com" for i in range(51))},
+                           "At most 50")):
+            st, _h, page = ui.post("/settings/oidc", {**form, **more})
+            assert st == 400 and why in page and "type them once more" in page, (why, st)
+            assert next(iter(more.values())).split()[-1] in page, "typed text lost"
+            assert not a.state.config.oidc.allowed_domains, a.state.config.oidc
+        st, _h, _p = ui.post("/settings/oidc", {
+            **form, "oidc_client_secret": "", "oidc_allowed_domains": "@Example.com, b.org\nb.org",
+            "oidc_required_claims": " tid = T 1 \r\n\r\nu=a=b\n"})
+        o = a.state.config.oidc
+        assert st == 303 and o.allowed_domains == ["example.com", "b.org"], (st, o)
+        assert o.required_claims == ["tid=T 1", "u=a=b"] and o.client_secret == "s3cret-x", o
+        assert on_disk(a)["oidc"]["allowed_domains"] == ["example.com", "b.org"]
+        assert "Anyone with a Google account" not in ui.get("/settings")[2]
+        # a page from before the upgrade doesn't have them: kept
+        assert ui.post("/settings/oidc", form)[0] == 303
+        assert a.state.config.oidc == o, a.state.config.oidc
+        # sign out the SSO accounts, but not the one that saves; no other kind
+        was = {u.username: u.pwd_version for u in a.state.config.users}
+        assert Ui(a, "boss").post("/settings/oidc", {**form, "oidc_sign_out": "on"})[0] == 303
+        now = {u.username: (u.pwd_version - was[u.username], u.no_role)
+               for u in a.state.config.users}
+        assert now == {"admin": (0, False), "op": (0, False), "boss": (0, False),
+                       "eve": (1, True), "dir": (0, False)}, now
+    print("SSO: allowed domains and required claims checked, kept by an older page; the other "
+          "SSO accounts signed out on request  OK")
+
+
 # ---------------------------------------------------------------- admin TLS
 def test_admin_tls_by_path() -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -311,6 +357,7 @@ def main() -> None:
     test_password_changed_meanwhile()
     test_export_can_buses()
     test_preview_names_every_sign_in_setting()
+    test_oidc_rules()
     test_admin_tls_by_path()
     test_generate_without_a_folder()
     test_nothing_to_test()

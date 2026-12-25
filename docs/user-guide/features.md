@@ -411,7 +411,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   your own CA file). Setup for Active Directory and OpenLDAP: [`docs/SSO.md`](../SSO.md).
 - **OIDC single sign-on (optional):** authorization-code flow with PKCE, with Keycloak /
   Entra ID / Google / Okta; the id_token is validated (signature/iss/aud/exp/nonce) and a
-  claim maps to a role. Needs `authlib`. Keycloak, Entra ID and Google settings, and what
+  claim maps to a role; allowed domains and required claims (3.13.0) limit who may sign in. Needs
+  `authlib`. Keycloak, Entra ID and Google settings, and what
   to look for in `all.log`: [`docs/SSO.md`](../SSO.md).
 
 ## REST API and LAN cluster

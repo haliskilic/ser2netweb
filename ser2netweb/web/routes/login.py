@@ -130,9 +130,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                   "unreadable": problem.unreadable,
                                   "time": time.strftime("%Y-%m-%d %H:%M")}
 
-    async def _end_refused_sessions(source: str, username: str) -> None:
+    async def _end_refused_sessions(source: str, username: str,
+                                    why: str = "their groups give no role any more") -> None:
         """The directory or identity provider confirmed who this is, but their groups
-        give no role any more: end the sessions their shadow account still has, which
+        give no role any more (or `why`): end the sessions their shadow account still has, which
         would otherwise keep the role saved with it until they expire, and suspend its access
         tokens (User.no_role) until a sign-in gives it a role again."""
         if _person(source, username) in refused and all(
@@ -153,8 +154,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not accounts:
             return
         refused.add(_person(source, username))
-        state.log(f"{source.upper()}: {username!r} signed out everywhere: their groups give "
-                  f"no role any more"
+        state.log(f"{source.upper()}: {username!r} signed out everywhere: {why}"
                   + (f"; {tokens} access token(s) of theirs suspended until a sign-in gives "
                      "them a role again" if tokens else ""))
 
@@ -384,6 +384,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.log(f"OIDC login denied: {oidc_auth.no_username_reason(claims, oidc)}")
             if limited := _oidc_failed(request, "no user name in the ID token (all.log says why)"):
                 return limited
+        elif why := oidc_auth.admission(claims, oidc):   # (before the groups: for every role)
+            state.log(f"OIDC login denied for {username!r}: {why} (Settings → Single sign-on "
+                      f"(OIDC) → Allowed domains, Required claims)")
+            limited = _oidc_failed(request, "not an allowed account (all.log says why)", username)
+            await _end_refused_sessions("oidc", username, "the allowed domains or required "
+                                        "claims don't let them in")
+            return limited or _refusal_page(request, "oidc", _(
+                "Your account isn’t allowed to sign in here. An admin can see why in all.log."))
         elif refusal := _name_refused(request, "oidc", username):
             return _refusal_page(request, "oidc", refusal)
         role = username and _directory_role("oidc", username,

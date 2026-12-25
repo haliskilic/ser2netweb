@@ -26,6 +26,7 @@ from ...config import (
 )
 from ...engine import netinfo, portlist, serial_io
 from ...i18n import _, ngettext
+from .. import oidc_auth
 
 if TYPE_CHECKING:
     from jinja2 import Environment
@@ -74,8 +75,31 @@ def _ldap_from_form(form: Form, old: LdapSettings) -> LdapSettings:
     })
 
 
+OIDC_RULES_MAX = 50   # allowed domains, required claims
+
+
+def _oidc_rules_problem(oidc: OidcSettings) -> str | None:
+    """Why the allowed domains or required claims a form set can't be used, or None. (Checked
+    when they are edited; at a sign-in, one that can't be used admits nobody.)"""
+    for d in oidc.allowed_domains:
+        if not oidc_auth.domain_name(d):
+            return _("Allowed domains: {0} is not a domain name.").format(repr(d[:100]))
+    for c in oidc.required_claims:
+        if not oidc_auth.split_claim(c)[0] or len(c) > 1000:
+            return _("Required claims: {0} is not “claim=value”.").format(repr(c[:100]))
+    if max(len(oidc.allowed_domains), len(oidc.required_claims)) > OIDC_RULES_MAX:
+        return _("At most {0} allowed domains and {0} required claims.").format(OIDC_RULES_MAX)
+    return None
+
+
 def _oidc_from_form(form: Form, old: OidcSettings) -> OidcSettings:
     sec = form.get("oidc_client_secret", "")
+    # (a page opened before the upgrade has neither: they stay as stored)
+    domains = old.allowed_domains if "oidc_allowed_domains" not in form else [
+        oidc_auth.domain_name(d) or d for d in _split(form["oidc_allowed_domains"])]
+    required = old.required_claims if "oidc_required_claims" not in form else [
+        "=".join(oidc_auth.split_claim(c)) if oidc_auth.split_claim(c)[0] else c.strip()
+        for c in form["oidc_required_claims"].splitlines() if c.strip()]
     return OidcSettings.from_dict({
         "enabled": _checkbox(form, "oidc_enabled"),
         "issuer": form.get("oidc_issuer", "").strip(),
@@ -89,6 +113,8 @@ def _oidc_from_form(form: Form, old: OidcSettings) -> OidcSettings:
         "operator_group": form.get("oidc_operator_group", "").strip(),
         "viewer_group": form.get("oidc_viewer_group", "").strip(),
         "default_role": form.get("oidc_default_role", "").strip(),
+        "allowed_domains": list(dict.fromkeys(domains)),
+        "required_claims": list(dict.fromkeys(required)),
     })
 
 

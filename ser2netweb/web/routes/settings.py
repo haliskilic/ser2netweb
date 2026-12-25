@@ -68,7 +68,8 @@ from .common import (
     set_token_scopes, unchanged_or,
 )
 from .forms import (
-    _checkbox, _ldap_from_form, _oidc_from_form, _password_problem, _username_problem, json_text,
+    _checkbox, _ldap_from_form, _oidc_from_form, _oidc_rules_problem, _password_problem,
+    _username_problem, json_text,
 )
 
 if TYPE_CHECKING:
@@ -285,6 +286,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       ldap_tls_problem=state.ldap_tls_problem,
                       oidc=state.config.oidc, oidc_problem=oidc_problem,
                       oidc_redirect_uri=oidc_redirect,
+                      oidc_open_to_google=oidc_auth.open_to_google(state.config.oidc),
+                      oidc_accounts=sum(u.source == "oidc" for u in state.config.users),
                       oidc_redirect_auto=not state.config.oidc.redirect_uri.strip() and not published,
                       oidc_redirect_public=not state.config.oidc.redirect_uri.strip() and bool(published),
                       oidc_redirect_http=oidc_auth.redirect_uri_is_plain_http(oidc_redirect),
@@ -1291,24 +1294,38 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
-        old, new = state.config.oidc, None
+        old, new, signed_out = state.config.oidc, None, 0
+        me = current_user(request)
         try:
             async with state.edit_config():
                 old = state.config.oidc
                 before = state.config.usable_admin_count()
                 state.config.oidc = new = _oidc_from_form(form, old)
-                if problem := _directory_off_problem(before, "OIDC"):
+                if problem := (_oidc_rules_problem(new) or _directory_off_problem(before, "OIDC")):
                     raise ConfigError(problem)
+                if _checkbox(form, "oidc_sign_out"):
+                    # as after a refused sign-in: sessions end, access tokens wait for the
+                    # next sign-in. Not the account that saves: it can correct a wrong rule
+                    for user in state.config.users:
+                        if user.source == "oidc" and not (me and me.username == user.username):
+                            user.pwd_version += 1
+                            user.no_role = True
+                            signed_out += 1
         except ConfigError as e:
             # refused: the form again with what was sent, but the stored client secret
             shown = dataclasses.replace(new, client_secret=old.client_secret) if new else None
             return await _failed(request, "oidc",
                                  str(e) + _typed_again(form, "oidc_client_secret"), oidc=shown)
         _clear_group_warnings("oidc")
-        state.log(f"OIDC settings updated (enabled={state.config.oidc.enabled})")
+        said = f"; {signed_out} account(s) signed out" if signed_out else ""
+        state.log(f"OIDC settings updated (enabled={state.config.oidc.enabled}{said})")
         ctx.audit(request, "oidc_settings",
-                    "enabled" if state.config.oidc.enabled else "disabled")
-        return _done(request, "oidc", ok=_("OIDC (SSO) settings saved.")
+                    ("enabled" if state.config.oidc.enabled else "disabled") + said)
+        ok = _("OIDC (SSO) settings saved.")
+        if signed_out:
+            ok += " " + ngettext("{0} SSO account was signed out.",
+                                 "{0} SSO accounts were signed out.", signed_out).format(signed_out)
+        return _done(request, "oidc", ok=ok
                      + _directory_off_note(old.enabled, state.config.oidc.enabled, "oidc", "OIDC"))
 
     # ---------------- user management (admin only) ----------------
@@ -2982,6 +2999,7 @@ def _directory_labels() -> dict[str, str]:
         "client_id": "Client ID", "client_secret": "Client secret",
         "redirect_uri": "Redirect URI", "scopes": "Scopes",
         "username_claim": _("Username claim"), "groups_claim": _("Groups/roles claim"),
+        "allowed_domains": _("Allowed domains"), "required_claims": _("Required claims"),
     }
 
 
@@ -3026,6 +3044,8 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
                 diff(name, role(was), role(now))
             elif isinstance(now, bool):
                 diff(name, onoff(was), onoff(now))
+            elif isinstance(now, list):
+                diff(name, ", ".join(was) or "—", ", ".join(now) or "—")
             else:
                 diff(name, was or "—", now or "—")
     diff(_("Session lifetime (minutes)"), f"{old.session_timeout_s / 60:g}",

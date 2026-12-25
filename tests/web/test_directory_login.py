@@ -591,6 +591,36 @@ def test_oidc():
             assert st == 303 and user_of(srv, "tekniker")["role"] == "operator", st
             print("OIDC: a path's last part and Turkish İ/ı names match  OK")
 
+        # allowed domains and required claims come before the groups and the default role
+        config["oidc"].update(allowed_domains=["example.com"], required_claims=["tid=T-1"],
+                              default_role="viewer")
+        config["users"] = [local_admin(), shadow("sso.user", "oidc", 7)]
+        with Server(config, env={"SSL_CERT_FILE": os.path.join(tmp, "ca.pem")}) as srv:
+            good = {"preferred_username": "sso.user", "groups": ["admins"], "tid": "T-1",
+                    "email": "sso@example.com", "email_verified": True}
+            assert oidc_sign_in(srv, provider, good)[0] == 303
+            assert user_of(srv, "sso.user")["role"] == "admin"
+            old = session_for(srv, "sso.user", user_of(srv, "sso.user")["pwd_version"])
+            assert signed_in(srv, old)
+            for change, why in (({"email": "sso@evil.org"}, "domain 'evil.org' is not one of"),
+                                ({"tid": "T-2"}, "the claim 'tid' is not 'T-1', as required"),
+                                ({"preferred_username": "admin", "tid": None}, "'tid' is not"),
+                                ({"preferred_username": "new", "email_verified": None},
+                                 "does not say that the e-mail address is verified")):
+                st, page = oidc_sign_in(srv, provider, {**good, **change})
+                assert st == 403 and "isn’t allowed to sign in here" in page, (change, st)
+                assert why in all_log(srv), (why, all_log(srv)[-800:])
+            assert not signed_in(srv, old) and user_of(srv, "sso.user")["no_role"]
+            assert not [u for u in srv.saved_config()["users"] if u["username"] == "new"]
+            assert ("\toidc_login_failed\tnot an allowed account (all.log says why)\tsso.user\n"
+                    in audit_log(srv)), audit_log(srv)[-600:]
+            assert oidc_sign_in(srv, provider, good)[0] == 303
+            assert not user_of(srv, "sso.user").get("no_role")
+        for name in ("allowed_domains", "required_claims", "default_role"):
+            del config["oidc"][name]
+        print("OIDC: allowed domains and required claims refuse before any role, end the "
+              "sessions, and a sign-in they allow works again  OK")
+
         # the provider takes the only admin's role away: it decides, and all.log warns
         config["users"] = [shadow("boss", "oidc", 3)]
         with Server(config, env={"SSL_CERT_FILE": os.path.join(tmp, "ca.pem")}) as srv:

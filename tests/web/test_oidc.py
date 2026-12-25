@@ -110,6 +110,76 @@ def test_claim_turkish_names():
     print("OIDC groups: Turkish İ/I/ı/i, NFD and no-break spaces compare as typed  OK")
 
 
+def test_admission():
+    """Allowed domains and required claims: a missing or odd claim admits nobody."""
+    def s(domains=(), claims=(), issuer=ISSUER, **more):
+        return OidcSettings.from_dict({"issuer": issuer, "allowed_domains": list(domains),
+                                       "required_claims": list(claims), **more})
+    google = "https://accounts.google.com"
+    who = {"iss": ISSUER, "email": "a@Example.com", "email_verified": True}
+    assert oidc_auth.admission({}, s()) == "", "neither set: as before"
+    # the e-mail address's domain, only when verified; letter case aside, no sub-domain
+    for given in ("example.com", "@EXAMPLE.com", "example.com."):
+        assert oidc_auth.admission(who, s([given])) == "", given
+    assert oidc_auth.admission({**who, "email_verified": "true"}, s(["b.org", "example.com"])) == ""
+    for change, want in (({"email": "a@sub.example.com"}, "'sub.example.com' is not one of"),
+                         ({"email": "a@notexample.com"}, "is not one of"),
+                         ({"email": "a@example.com@evil.org"}, "'evil.org' is not one of"),
+                         ({"email": "a@"}, "'' is not one of"), ({"email": "example.com"}, "no e-mail"),
+                         ({"email": None}, "no e-mail"), ({"email": ["a@example.com"]}, "no e-mail"),
+                         ({"email_verified": False}, "email_verified"),
+                         ({"email_verified": None}, "tid=<tenant ID>"),
+                         ({"email_verified": "yes"}, "email_verified"),
+                         ({"email_verified": 1}, "email_verified")):
+        assert want in oidc_auth.admission({**who, **change}, s(["example.com"])), change
+    # hd means nothing at another provider
+    assert oidc_auth.admission({"iss": ISSUER, "hd": "example.com"}, s(["example.com"]))
+    assert oidc_auth.admission({**who, "email": "a@bücher.example"}, s(["BÜCHER.example"])) == ""
+    # Google: only hd; a private account with a company address stays out
+    for iss in (google, "accounts.google.com"):
+        g = {"iss": iss, "email": "a@example.com", "email_verified": True}
+        assert "no hd claim" in oidc_auth.admission(g, s(["example.com"], issuer=google))
+        assert oidc_auth.admission({**g, "hd": "Example.com"}, s(["example.com"], issuer=google)) == ""
+        for hd in ("evil.org", ["example.com"], "sub.example.com", True):
+            assert "hd claim's domain" in oidc_auth.admission({**g, "hd": hd}, s(["example.com"],
+                                                                                issuer=google)), hd
+    # required claims: all of them, exactly; a list holds the value; text, numbers, booleans
+    claims = {"tid": "T-1", "roles": ["ops", "plc=1"], "n": 7, "ok": True, "o": {"a": "b"},
+              "z": None}
+    for good in (["tid=T-1"], ["tid=T-1", " roles = ops "], ["roles=plc=1"], ["n=7", "ok=true"]):
+        assert oidc_auth.admission(claims, s(claims=good)) == "", good
+    for bad, want in ((["tid=t-1"], "is not 't-1'"), (["tid=T-1", "roles=admin"], "'roles' is not"),
+                      (["tid=T-1", "tid=T-2"], "is not 'T-2'"), (["gone=x"], "no claim 'gone'"),
+                      (["o=b"], "'o' is not"), (["z=None"], "'z' is not"), (["ok=True"], "'ok' is not"),
+                      (["tid"], "not name=value"), (["=x"], "not name=value"),
+                      (["tid="], "not name=value"), ([""], "not name=value")):
+        assert want in oidc_auth.admission(claims, s(claims=bad)), (bad, want)
+    assert "no claim 'tid'" in oidc_auth.admission(who, s(["example.com"], ["tid=T-1"]))
+    # hand-edited values that can't be used admit nobody, never everybody
+    for odd in ("a.com, example.com", ["?"], [5], [""], 7, {"a": 1}):
+        assert oidc_auth.admission(who, OidcSettings.from_dict({"allowed_domains": odd})), odd
+        assert oidc_auth.admission(who, OidcSettings.from_dict({"required_claims": odd})), odd
+    assert oidc_auth.admission(who, OidcSettings.from_dict({"allowed_domains": "example.com"})) == ""
+    # the warning, and hd as a hint to Google
+    assert oidc_auth.open_to_google(s(issuer=google, enabled=True, default_role="viewer"))
+    for closed in (s(issuer=google, enabled=True), s(issuer=google, default_role="viewer"),
+                   s(["a.com"], issuer=google, enabled=True, default_role="viewer"),
+                   s(claims=["a=b"], issuer=google, enabled=True, default_role="viewer"),
+                   s(enabled=True, default_role="viewer")):
+        assert not oidc_auth.open_to_google(closed), closed
+    disco = {"authorization_endpoint": "https://idp.example.com/auth"}
+    for issuer, domains, want in ((google, ["Example.com"], ["example.com"]),
+                                  (google, ["a.com", "b.com"], None), (google, [], None),
+                                  (ISSUER, ["example.com"], None)):
+        oidc_auth._DISCOVERY_CACHE.clear()
+        url = oidc_auth.build_authorize_url(s(domains, issuer=issuer), "https://h/cb", "S", "N",
+                                            fetch=lambda u: disco)
+        assert urllib.parse.parse_qs(urllib.parse.urlparse(url).query).get("hd") == want, url
+    oidc_auth._DISCOVERY_CACHE.clear()
+    print("OIDC allowed domains (Google: hd; others: a verified e-mail address) and required "
+          "claims; what is missing or can't be read admits nobody  OK")
+
+
 def test_signed_state_cookie():
     secret = "s" * 64
     tok = auth.sign_payload(secret, {"s": "abc", "n": "xyz", "r": "https://h/cb"}, ttl_seconds=600)
@@ -377,6 +447,7 @@ def main():
     test_claim_mapping()
     test_claim_whole_names()
     test_claim_turkish_names()
+    test_admission()
     test_signed_state_cookie()
     test_discovery_and_authorize_url()
     test_https_only()

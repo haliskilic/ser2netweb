@@ -83,9 +83,36 @@ must be a **top-level claim of the ID token**, a list of strings (or one string)
 | Provider | What to set |
 |---|---|
 | **Keycloak** | Issuer `https://keycloak.example.com/realms/main`. Add a *Group Membership* mapper (claim `groups`, *Add to ID token* on; *Full group path* gives `/team/ser2netweb-admins`, which the group's own name matches). Realm and client roles are nested (`realm_access.roles`) and can't be read: map them with a *User Realm Role* mapper to a flat claim such as `roles` (*Add to ID token* on) and set that as **Groups/roles claim**. |
-| **Entra ID** (Azure AD) | Issuer `https://login.microsoftonline.com/<tenant id>/v2.0`. The `groups` claim (Token configuration → *Add groups claim*) carries the groups' **Object IDs**: enter the IDs as the group settings. A user in more than 200 groups gets no `groups` claim at all: use **app roles** instead (App roles, assigned to users or groups) with **Groups/roles claim** `roles`, and the role values as the group settings. |
-| **Google** | Issuer `https://accounts.google.com`. Google sends no groups, so only **Default role** can give a role, and there is no allowed-domain setting: with an *External* OAuth consent screen any Google account gets it. Use an *Internal* consent screen (Google Workspace), or a provider in between that adds groups (Keycloak, Authentik, Dex). |
+| **Entra ID** (Azure AD) | Issuer `https://login.microsoftonline.com/<tenant id>/v2.0`. The `groups` claim (Token configuration → *Add groups claim*) carries the groups' **Object IDs**: enter the IDs as the group settings. A user in more than 200 groups gets no `groups` claim at all: use **app roles** instead (App roles, assigned to users or groups) with **Groups/roles claim** `roles`, and the role values as the group settings. Limit who may sign in with **Required claims** `tid=<tenant id>` rather than with allowed domains: Entra ID seldom marks e-mail addresses as verified. |
+| **Google** | Issuer `https://accounts.google.com`. Google sends no groups, so only **Default role** can give a role, and with an *External* OAuth consent screen any Google account gets it: enter your Workspace domain under **Allowed domains** (below), or use an *Internal* consent screen (Google Workspace), or a provider in between that adds groups (Keycloak, Authentik, Dex). |
 | **Authentik, Okta, Dex, others** | The issuer URL from the provider; a groups claim in the ID token (Okta: a *Groups claim* filter on the app's ID token). |
+
+### Who may sign in
+
+Two optional settings (3.13.0) decide before the groups and the default role do, whatever the
+role would be:
+
+- **Allowed domains**: only accounts of these domains (`example.com`; letter case doesn't
+  matter, a sub-domain is a domain of its own). For **Google** the ID token's `hd` claim counts,
+  the account's Google Workspace organization; the e-mail address doesn't, as a private Google
+  account can have one of any domain. For **every other provider** it is the domain of the
+  `email` claim, and only with `email_verified: true` (scope `email`).
+- **Required claims**: `claim=value`, one per line; the ID token must have **all** of them as
+  top-level claims, spelled exactly like that. A claim that is a list must hold the value.
+  Example: `tid=00001111-aaaa-2222-bbbb-3333cccc4444` (an Entra ID tenant), or
+  `department=maintenance`.
+
+A missing claim refuses the sign-in: the user sees *Your account isn't allowed to sign in here*,
+`all.log` says which claim it was (`OIDC login denied for 'name': …`), and an account that got in
+before loses its sessions while its access tokens are suspended. Someone who doesn't try to sign in
+again keeps both, though: tick **Sign out all SSO accounts but mine when saving** when you make
+the rules stricter. In `config.json` they are `oidc.allowed_domains` and
+`oidc.required_claims`; 3.12 and earlier don't know them, so going back to such a version lets
+in everyone the groups and the default role let in.
+
+Settings warns when Google is the provider, a default role is set and neither setting is.
+
+### What the log says
 
 The sign-in sends PKCE (S256), and the code, the client secret and the keys travel only
 over `https`. A user whose groups give no role sees *Your account isn't mapped to a role*;

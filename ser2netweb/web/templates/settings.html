@@ -522,6 +522,7 @@
   {% if (oidc_redirect_auto or oidc_redirect_public) and oidc_redirect_http %}<div class="banner warn">{{ _("This redirect URI starts with http://: most identity providers accept http:// only for localhost. Use HTTPS (Admin TLS, or a reverse proxy with TLS) and register the https:// address.") }}</div>{% endif %}
   <div class="banner warn" id="oidc-redirect-mismatch" hidden>{{ _('This browser has the page at another address, for which the redirect URI is <span class="mono" data-browser-uri></span>: a reverse proxy in between changed the address ser2netweb sees. If users sign in at this browser’s address, enter that value as Redirect URI below and register it at the identity provider.') }}</div>
   {% for w in group_warnings.oidc %}{{ group_warning(w) }}{% endfor %}
+  {% if oidc_open_to_google %}<div class="banner warn">{{ _("Anyone with a Google account may get the default role here, unless the app’s consent screen at Google is internal: enter your organization’s domain under Allowed domains.") }}</div>{% endif %}
   {% with oidc = submitted.oidc or oidc %}
   <form method="post" action="{{ base }}/settings/oidc" class="authform">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
@@ -552,6 +553,15 @@
         {% for r in roles %}<option value="{{ r }}" {% if r == oidc.default_role %}selected{% endif %}>{{ role_label(r) }}</option>{% endfor %}
       </select>
     </label>
+    <div class="grid2">
+      <label>{{ _("Allowed domains") }} <span class="muted">({{ _("blank = any") }})</span>
+        <textarea name="oidc_allowed_domains" rows="2" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="example.com">{{ oidc.allowed_domains | join("\n") }}</textarea>
+        <span class="hint">{{ _("Google: the account’s organization (hd claim). Others: the domain of the verified e-mail address; sub-domains count as other domains.") }}</span></label>
+      <label>{{ _("Required claims") }} <span class="muted">({{ _("claim=value, one per line; blank = none") }})</span>
+        <textarea name="oidc_required_claims" rows="2" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="tid=00001111-aaaa-2222-bbbb-3333cccc4444">{{ oidc.required_claims | join("\n") }}</textarea>
+        <span class="hint">{{ _("All of them must be in the ID token, spelled exactly like this. For Entra ID: tid= and the tenant ID, as it seldom marks e-mail addresses as verified.") }}</span></label>
+    </div>
+    {% if oidc_accounts %}<label class="chk"><input type="checkbox" name="oidc_sign_out"> <span class="chk-text">{{ _("Sign out all SSO accounts but mine when saving") }}<span class="hint">{{ _("So that new rules apply to everyone at once: their access tokens work again after their next sign-in.") }}</span></span></label>{% endif %}
     <button class="btn primary" type="submit">{{ _("Save SSO") }}</button>
   </form>
   {% endwith %}
@@ -757,7 +767,8 @@
           {% for x in email_methods %}<option value="{{ x }}" {% if x == notify.email_method %}selected{% endif %}>{{ methods[x] }}</option>{% endfor %}
         </select></label>
       <div data-show-when="notify_email_method=microsoft365">
-      <p class="hint">{{ _("An app registered in Microsoft Entra ID sends as the mailbox under From.") }} <a href="{{ source_url ~ '/blob/main/docs/' ~ ('tr/kilavuz/alert-mail.md' if request.state.lang == 'tr' else 'user-guide/alert-mail.md') }}" target="_blank" rel="noopener noreferrer">{{ _("How to set it up") }}</a></p>
+      {%- set m365_guide = source_url ~ "/blob/main/docs/" ~ ("tr/kilavuz/alert-mail.md" if request.state.lang == "tr" else "user-guide/alert-mail.md") %}
+      <p class="hint">{{ _("An app registered in Microsoft Entra ID sends as the mailbox under From.") }} <a href="{{ m365_guide }}" target="_blank" rel="noopener noreferrer">{{ _("How to set it up") }}</a></p>
       <div class="grid3">
         <label>{{ _("Tenant ID") }} <input type="text" name="notify_m365_tenant" value="{{ notify.m365_tenant }}" placeholder="contoso.onmicrosoft.com" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
         <label>{{ _("Client ID") }} <input type="text" name="notify_m365_client_id" value="{{ notify.m365_client_id }}" placeholder="00001111-aaaa-2222-bbbb-3333cccc4444" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
