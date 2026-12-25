@@ -289,7 +289,8 @@ Kaydedilemeyen bir değişiklik hiçbir şeyi değiştirmez: yapılandırma doğ
 etkin başka bir eşlemeyle aynı seri portu, MQTT client ID'sini, Sparkplug B edge node'unu ya
 da komut topic'ini kullanacak bir başlatmada — `400` (`validation`),
 `config.json` yazılamıyorsa (dolu ya da salt okunur disk) `500` (`save_failed`) döner.
-(Değişiklik artık canlı olduğundan bunu yalnızca varsayılan olarak kaydetme yazar.)
+(Değişiklik artık canlı olduğundan onu yalnızca varsayılan olarak kaydetme ve port havuzları
+ya da önyükleyiciler getiren bir içe aktarma yazar.)
 Durdurma her zaman durdurur.
 
 **Tek değişiklikte çok sayıda eşleme:** `POST /import`, **Ayarlar → Eşlemeleri dışa / içe aktar**'ın

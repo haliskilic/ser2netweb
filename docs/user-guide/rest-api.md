@@ -268,8 +268,8 @@ whose regular expression may take long is taken with a `warnings` entry; see
 A change that can't be saved changes nothing: `400` (`validation`) when the configuration
 would not validate — a start that would share a serial port, an MQTT client ID, a
 Sparkplug B edge node or a command topic with another enabled mapping, for example — and `500` (`save_failed`) when `config.json` can't be written (a full or
-read-only disk; now that a change is live, only a save as default writes it). A stop
-always stops.
+read-only disk; now that a change is live, only a save as default writes it, and an import
+that brings port pools or bootloaders). A stop always stops.
 
 **Many mappings in one change:** `POST /import` takes what **Settings → Mappings export / import**
 writes or `GET /mappings` answers (`{"mappings": [...]}`), a whole `config.json` (only its

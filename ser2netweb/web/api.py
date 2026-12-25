@@ -615,8 +615,11 @@ def build_api_routes(state: AppState) -> list[Route]:
             state.audit(_client_ip(request), "api_trace_delete", detail, user=_caller(request))
         answer = {"id": m.id, "deleted": deleted,
                   "failed": [{"name": n, "detail": why} for n, why in failed]}
+        if name is None or not failed:
+            return JSONResponse(answer)
         # one file that could not be deleted (Windows: it is open for a download)
-        return JSONResponse(answer, status_code=409 if name is not None and failed else 200)
+        return JSONResponse({"error": "conflict", "detail": f"{name} can't be deleted now: "
+                             f"{failed[0][1]}", **answer}, status_code=409)
 
     async def start_capture(request: Request) -> Response:
         """POST .../capture {"minutes": n}: trace the mapping for that long from now (a
@@ -716,8 +719,10 @@ def build_api_routes(state: AppState) -> list[Route]:
         try:
             rows, _new, _edit = await ops.import_mappings(state, plan, mode, acting_user(request))
         except ConfigError as e:
-            return JSONResponse({**answer, "error": "validation", "detail": str(e),
-                                 "applied": False}, status_code=400)
+            unwritten = isinstance(e, ConfigWriteError)   # (not the body's fault: _not_saved)
+            return JSONResponse({**answer, "error": "save_failed" if unwritten else "validation",
+                                 "detail": str(e), "applied": False},
+                                status_code=500 if unwritten else 400)
         count = ops.import_counts(rows)
         # as the import form logs it (the REST API is English): the warnings stay on record
         warnings = importer.log_lines(plan)
@@ -1645,7 +1650,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             "/import": {"post": op(
                 "Import many mappings in one change", ("200", "ImportResult", "imported, or "
                                                        "what a dry run would do"),
-                "BadRequest", "TooLarge", write=True,
+                "BadRequest", "TooLarge", "SaveFailed", write=True,
                 description="The body: a mappings export ({\"mappings\": [...]}, also what "
                             "GET /mappings answers), a whole config.json (only its mappings) "
                             "or a classic ser2net.yaml / ser2net.conf. One save and one "
