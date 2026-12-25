@@ -547,7 +547,7 @@ class BootEnv:
         kind = self.board_kind(mid)
         item = self.profile(name) if name else None
         if name and item is None:
-            raise LookupError(f"no profile is named {name!r}")
+            raise LookupError(_("no profile is named {0}").format(repr(name)))
         if name and item is not None:
             why = sect.problem(item) or self.type_problem(mid, item)
             if why:
@@ -575,7 +575,7 @@ class BootEnv:
             return ""
         item = self.profile(d.get("profile", ""))
         if item is None:
-            return f"no profile is named {d.get('profile')!r}"
+            return _("no profile is named {0}").format(repr(d.get("profile")))
         return sect.problem(item) or self.type_problem(mid, item)
 
     def default_diff(self, mid: str, board_vars: dict[str, str]
@@ -585,7 +585,7 @@ class BootEnv:
         U-Boot's runtime ones left out), or None and why it can't be told."""
         d = self.default_of(mid)
         if d is None:
-            return None, "this mapping has no default environment"
+            return None, _("this mapping has no default environment")
         why = self.default_problem(mid)
         if why:
             return None, why
@@ -659,14 +659,16 @@ class BootEnv:
         if source.kind == "default":
             d = self.default_of(mid)
             if d is None:
-                raise LookupError("this mapping has no default environment")
+                raise LookupError(_("this mapping has no default environment"))
+            if not isinstance(d.get("expect") or {}, dict):   # (a hand edit: never ignored)
+                raise SequenceError("expect", _("must be a JSON object"))
             source = Source("profile", d["profile"])
             values = d.get("values") or {}
             extra = d
         if source.kind == "profile":
             item = self.profile(source.name)
             if item is None:
-                raise LookupError(f"no profile is named {source.name!r}")
+                raise LookupError(_("no profile is named {0}").format(repr(source.name)))
             why = sect.problem(item)
             if why:
                 raise SequenceError("profile", why)
@@ -681,8 +683,8 @@ class BootEnv:
         item["params"] = []
         parse_profile(item, item)   # (checks the variables)
         if values not in (None, {}):
-            raise SequenceError("values", "a text or a file is written as it is: it has no "
-                                          "parameters")
+            raise SequenceError("values", _("a text or a file is written as it is: it has "
+                                            "no parameters"))
         return item, {}, dict(source.vars), extra
 
     # ---------------- starting
@@ -791,9 +793,9 @@ class BootEnv:
         """One variable: get, set (`value`) or delete. The name is strict
         (envtext.safe_name) and a read never types it (it is picked from printenv)."""
         if not envtext.safe_name(name):
-            raise JobRefused("invalid", f"{name[:80]!r} is no variable name that can be "
-                                        "named (letters, digits and _ . : / + @ % , # -, not "
-                                        "a - or # first)")
+            raise JobRefused("invalid", _("{0} is no variable name that can be named "
+                                          "(letters, digits and _ . : / + @ % , # -, not a - "
+                                          "or # first)").format(repr(name[:80])))
         self._mapping(mid)
         try:
             item = self.connection_profile(mid, profile)
@@ -808,8 +810,8 @@ class BootEnv:
             return self._start(mid, f"Read {name}", who, body, item)
         wanted = {name: value if op == "set" and value is not None else ""}
         if envtext.has_control(wanted[name]):
-            raise JobRefused("invalid", "a value with a line break or another control "
-                                        "character can't be written through the console")
+            raise JobRefused("invalid", _("a value with a line break or another control "
+                                          "character can't be written through the console"))
         title = f"Set {name}" if op == "set" else f"Delete {name}"
 
         async def body2(session: Session, job: Job) -> dict[str, Any]:
@@ -824,9 +826,9 @@ class BootEnv:
         """One apply on many boards; every target checked first (a bad one refuses the
         whole run: JobRefused "invalid" with rows)."""
         if not targets:
-            raise JobRefused("invalid", "no mapping to run on")
+            raise JobRefused("invalid", _("no mapping to run on"))
         if len(targets) > BULK_MAX:
-            raise JobRefused("invalid", f"at most {BULK_MAX} mappings at once")
+            raise JobRefused("invalid", _("at most {0} mappings at once").format(BULK_MAX))
         rows, seen = [], set()
         # (a bulk by serial#: its boards share the rows, checked once)
         checked: dict[int, Optional[SequenceError]] = {}
@@ -835,9 +837,9 @@ class BootEnv:
             problem = ""
             usable, why_not = self.board_or_why(t.mapping)
             if self.state.config.get_mapping(t.mapping) is None:
-                problem = f"no mapping has the id {t.mapping!r}"
+                problem = _("no mapping has the id {0}").format(repr(t.mapping))
             elif t.mapping in seen:
-                problem = "this mapping is listed twice"
+                problem = _("this mapping is listed twice")
             elif usable is None:
                 problem = why_not
             else:
@@ -863,7 +865,7 @@ class BootEnv:
             if problem:
                 rows.append({"row": n, "mapping": t.mapping, "error": problem})
         if rows:
-            raise JobRefused("invalid", "some mappings or values are not right", rows=rows)
+            raise JobRefused("invalid", _("some mappings or values are not right"), rows=rows)
         title = {"default": "Return to the default environment",
                  "file": f"Apply “{source.text_name or 'a text'}”"}.get(
             source.kind, f"Apply “{source.name}”")
@@ -937,13 +939,14 @@ def parse_rows_csv(text: str, param_names: set[str], lookup: Any
     (targets for "mapping", key); for "serial#" the targets carry by_serial and no mapping
     (the caller adds the mappings). Raises SequenceError naming the row."""
     if len(text.encode("utf-8", "replace")) > CSV_MAX_BYTES:
-        raise SequenceError("csv", f"is larger than {CSV_MAX_BYTES // 1024} KiB")
+        raise SequenceError("csv", _("is larger than {0} KiB").format(CSV_MAX_BYTES // 1024))
     text = text.lstrip("\ufeff").replace("\0", "")
     lines = text.split("\n")
     if len(lines) > CSV_ROWS_MAX + 1:
-        raise SequenceError("csv", f"has more than {CSV_ROWS_MAX} rows")
+        raise SequenceError("csv", _("has more than {0} rows").format(CSV_ROWS_MAX))
     if any(len(line) > CSV_LINE_MAX for line in lines):
-        raise SequenceError("csv", f"has a line longer than {CSV_LINE_MAX} characters")
+        raise SequenceError("csv", _("has a line longer than {0} characters").format(
+            CSV_LINE_MAX))
     # the separator: the one of , ; tab the header row has most of (no sniffing: it can
     # take very long on a crafted line)
     head_line = lines[0]
@@ -952,22 +955,24 @@ def parse_rows_csv(text: str, param_names: set[str], lookup: Any
         rows = [r for r in csv.reader(io.StringIO(text), delimiter=sep)
                 if any(c.strip() for c in r)]
     except csv.Error as e:
-        raise SequenceError("csv", f"is not CSV that can be read: {e}") from None
+        raise SequenceError("csv", _("is not CSV that can be read: {0}").format(e)) from None
     if any(len(c) > CSV_FIELD_MAX for r in rows for c in r):
-        raise SequenceError("csv", f"has a field longer than {CSV_FIELD_MAX} characters")
+        raise SequenceError("csv", _("has a field longer than {0} characters").format(
+            CSV_FIELD_MAX))
     if not rows:
-        raise SequenceError("csv", "is empty: a header row (mapping or serial#, and the "
-                                   "parameters' names), then a row per board")
+        raise SequenceError("csv", _("is empty: a header row (mapping or serial#, and the "
+                                     "parameters' names), then a row per board"))
     head = [h.strip() for h in rows[0]]
     key = "mapping" if "mapping" in head else ("serial#" if "serial#" in head else
                                                ("serial#" if "serial" in head else ""))
     if not key:
-        raise SequenceError("csv", "row 1: the header needs a column named “mapping” or "
-                                   "“serial#”")
+        raise SequenceError("csv", _("row 1: the header needs a column named “mapping” or "
+                                     "“serial#”"))
     col = "mapping" if key == "mapping" else ("serial#" if "serial#" in head else "serial")
     unknown = [h for h in head if h and h != col and h not in param_names]
     if unknown:
-        raise SequenceError("csv", "row 1: not a parameter: " + ", ".join(unknown))
+        raise SequenceError("csv", _("row 1: not a parameter: {0}").format(
+            ", ".join(unknown)))
     targets: list[Target] = []
     serials: dict[str, dict[str, str]] = {}
     for n, row in enumerate(rows[1:], 2):
@@ -977,13 +982,15 @@ def parse_rows_csv(text: str, param_names: set[str], lookup: Any
         if key == "mapping":
             mid = lookup(ref)
             if mid is None:
-                raise SequenceError("csv", f"row {n}: no mapping has the id or name {ref!r}")
+                raise SequenceError("csv", _("row {0}: no mapping has the id or name "
+                                             "{1}").format(n, repr(ref)))
             targets.append(Target(mid, values))
         else:
             if not ref:
-                raise SequenceError("csv", f"row {n}: no serial#")
+                raise SequenceError("csv", _("row {0}: no serial#").format(n))
             if ref in serials:
-                raise SequenceError("csv", f"row {n}: the serial# {ref!r} is listed twice")
+                raise SequenceError("csv", _("row {0}: the serial# {1} is listed "
+                                             "twice").format(n, repr(ref)))
             serials[ref] = values
     if key == "serial#":
         targets = [Target("", by_serial=serials)]
