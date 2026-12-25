@@ -67,6 +67,8 @@ CASES = [
     ("timed out", "No answer in time."),
     ("<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get "
      "local issuer certificate (_ssl.c:1000)>", "The server's certificate was not accepted."),
+    ("the server closed the connection during the TLS handshake",
+     "The server closed the connection during the TLS handshake: check that this port uses TLS."),
     (TimeoutError(), "No answer in time."),
     (FileNotFoundError(2, "No such file or directory"), "The file or folder does not exist."),
     (PermissionError(13, "Permission denied"), "Permission denied."),

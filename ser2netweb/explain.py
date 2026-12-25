@@ -41,6 +41,7 @@ _WORDS = (
     ("denied", ("permission denied", "access is denied", "operation not permitted",
                 "permissionerror")),
     ("certificate", ("certificate verify failed",)),
+    ("tls_closed", ("closed the connection during the tls handshake",)),
     ("vanished", ("returned no data (device disconnected",)),
 )
 _ERRNO = re.compile(r"\[(?:Errno|WinError) (-?\d+)\]|\b(?:FileNotFound|Permission)Error\((\d+),")
@@ -101,6 +102,9 @@ def explain(error, about: str = "") -> str | None:
                  "uses it too.")
     if kind == "certificate":
         return _("The server's certificate was not accepted.")
+    if kind == "tls_closed":
+        return _("The server closed the connection during the TLS handshake: check that this "
+                 "port uses TLS.")
     if kind == "not_found":
         if about == "serial":
             return _("The serial device is not there: unplugged, or it has another name now.")
