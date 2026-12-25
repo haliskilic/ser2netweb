@@ -106,8 +106,13 @@ QUIET_PATTERN = re.compile(r"/api/mappings/[^/]+/log|/api/can/table"
                            r"|replays(?:/[^/]+)?))?"
                            r"|/api/can/timelines(?:/[^/]+(?:/items)?)?")
 # ... and, while they are answered (a refused or unknown one is logged), a CAN send's batch
-# that a page or a script polls (GET .../send/{batch})
-QUIET_ANSWERED_PATTERN = re.compile(r"/api/can/buses/[^/]+/send/[^/]+")
+# that a page or a script polls (GET .../send/{batch}); a History tab's line and, with
+# Follow ticked, its events (also another node's), and its replays; the console's command
+# panel and the bootloader pages: their jobs, one of them, and a run on several mappings
+QUIET_ANSWERED_PATTERN = re.compile(
+    r"/api/can/buses/[^/]+/send/[^/]+"
+    r"|/api/history/(?:nodes/[^/]+/)?[cm]-[^/]+(?:/events)?|/api/history/[cm]-[^/]+/replays"
+    r"|/api/(?:console|bootenv)/(?:jobs(?:/[^/]+)?|bulks/[^/]+)")
 # The REST API's counterpart: what monitoring polls. Every other /api/v1 request (any
 # change, a read of the mappings — they hold the MQTT passwords — and any refusal) is.
 API_QUIET_PATHS = {"/api/v1/health", "/api/v1/status", "/api/v1/ports", "/api/v1/metrics",
@@ -635,7 +640,7 @@ async def server_error(request: Request, exc: Exception) -> PlainTextResponse | 
     """The answer to a request that failed with an unexpected exception (the server logs
     its traceback): JSON under the REST API, whose clients expect nothing else, else the
     usual plain text."""
-    if request.url.path.startswith("/api/v1"):
+    if proxy.route_path(request).startswith("/api/v1"):
         return JSONResponse({"error": "internal", "detail": "internal server error"},
                             status_code=500)
     return PlainTextResponse("Internal Server Error", status_code=500)

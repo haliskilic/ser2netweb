@@ -43,17 +43,40 @@ MAX_FILE_BYTES = 256 * 1024      # one uploaded file (a certificate chain is a f
 MAX_BODY_BYTES = 1024 * 1024     # the whole upload request
 TLS_DIR = "tls"
 _NAME = "uploaded-{0}-{1}.pem"
-_PEM_BLOCK = re.compile(rb"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----", re.S)
+# (the closing dashes are only looked at: they may begin the next marker)
+_PEM_MARKER = re.compile(rb"-----(BEGIN|END) ([A-Z0-9 ]+)(?=-----)")
 
 
 class UploadError(Exception):
     """An upload that is not kept; str(): why, in the page's language."""
 
 
+def _pem_blocks(data: bytes) -> list[tuple[bytes, bytes]]:
+    """(type, body) of each PEM block of `data`: from a BEGIN line to the next END line of
+    the same type. One pass over the data, however many BEGIN lines have no END (a regular
+    expression over whole blocks would read on to the end of the data for each of them)."""
+    markers = [(m[1], m[2], m.start(), m.end() + 5) for m in _PEM_MARKER.finditer(data)]
+    ends: dict[bytes, list[int]] = {}    # type -> where its END lines are, the last one first
+    for what, kind, start, _stop in reversed(markers):
+        if what == b"END":
+            ends.setdefault(kind, []).append(start)
+    out, at = [], 0
+    for what, kind, start, stop in markers:
+        left = ends.get(kind)
+        if what != b"BEGIN" or start < at or not left:
+            continue
+        while left and left[-1] < stop:
+            left.pop()
+        if left:
+            out.append((kind, data[stop:left[-1]]))
+            at = left[-1] + len(b"-----END -----") + len(kind)
+    return out
+
+
 def _blocks(data: bytes, label: bytes) -> list[bytes]:
     """The PEM blocks of `data` whose type ends with `label`, without their white space
     (the same block compares equal however its lines are broken)."""
-    return [b"".join(body.split()) for kind, body in _PEM_BLOCK.findall(data)
+    return [b"".join(body.split()) for kind, body in _pem_blocks(data)
             if kind.endswith(label)]
 
 
@@ -92,11 +115,11 @@ def _der_element(der: bytes, at: int) -> tuple[int, int, int]:
     return tag, at, at + length
 
 
-def public_key(pem: bytes) -> Optional[bytes]:
-    """The subjectPublicKeyInfo (DER) of the first certificate in `pem`: the same for
-    every certificate of a key, however the key file is written (PKCS#1 or #8, encrypted
-    or not). None when there is none or it can't be read."""
-    body = next((b for kind, b in _PEM_BLOCK.findall(pem) if kind == b"CERTIFICATE"), None)
+def _certificate_fields(pem: bytes) -> Optional[list[tuple[int, bytes]]]:
+    """(tag, its DER with the tag) of the first fields of the first certificate in `pem`:
+    serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo, ... None when
+    there is no certificate or it can't be read."""
+    body = next((b for kind, b in _pem_blocks(pem) if kind == b"CERTIFICATE"), None)
     if body is None:
         return None
     try:
@@ -110,11 +133,26 @@ def public_key(pem: bytes) -> Optional[bytes]:
             at = field[2]
         if fields and fields[0][0] == 0xA0:         # [0] version
             fields = fields[1:]
-        # serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo
-        spki_tag, start, stop = fields[5]
     except (ValueError, IndexError, binascii.Error):
         return None
-    return der[start:stop] if tag == 0x30 and spki_tag == 0x30 else None
+    if tag != 0x30 or len(fields) < 6:
+        return None
+    return [(kind, der[start:stop]) for kind, start, stop in fields]
+
+
+def public_key(pem: bytes) -> Optional[bytes]:
+    """The subjectPublicKeyInfo (DER) of the first certificate in `pem`: the same for
+    every certificate of a key, however the key file is written (PKCS#1 or #8, encrypted
+    or not). None when there is none or it can't be read."""
+    fields = _certificate_fields(pem)
+    return fields[5][1] if fields and fields[5][0] == 0x30 else None
+
+
+def same_issuer(pem: bytes) -> bool:
+    """Do the issuer and the subject of the first certificate in `pem` have the same bytes
+    (for names that can't be decoded: certinfo)?"""
+    fields = _certificate_fields(pem)
+    return fields is not None and fields[2] == fields[4]
 
 
 def _read(path: str) -> Optional[bytes]:
