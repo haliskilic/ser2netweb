@@ -124,10 +124,20 @@ def test_pure_parts():
         sig.stop()
         hub.stop()
         SimBus.discard(name)
-    # numbers would be read as hex digits, a text "true" as false: refused, as in the REST API
-    for item, why in (({"id": 0x123, "data": "01"}, "id is text"),
+    # whole numbers by their digits, as 3.12.0 took them (a data of 0: none)
+    for item, can_id, data in (({"id": 123, "data": "0102"}, 0x123, b"\x01\x02"),
+                               ({"id": 0}, 0, b""), ({"id": "123", "data": 10}, 0x123, b"\x10"),
+                               ({"id": 7, "data": 0}, 7, b"")):
+        req = cm.parse_frame(item, None, 1)
+        assert (req.can_id, req.data) == (can_id, data), (item, req)
+    # any other number, and a text "true" (it would be false): refused
+    for item, why in (({"id": -1, "data": "01"}, "id is text"),
+                      ({"id": 12.0}, "id is text"), ({"id": True}, "id is text"),
+                      ({"id": 800}, "at most 7FF"),
+                      ({"id": "123", "data": -1}, "data is hex text"),
+                      ({"id": "123", "data": 1.5}, "data is hex text"),
+                      ({"id": "123", "data": 102}, "Not hex bytes"),
                       ({"data": "01"}, ""),
-                      ({"id": "123", "data": 10}, "data is hex text"),
                       ({"id": "123", "rtr": "true"}, "rtr is true or false"),
                       ({"id": "123", "data": "01", "fd": "true"}, "fd is true or false"),
                       ({"id": "123", "data": "01", "fd": True, "brs": 1},
@@ -273,6 +283,38 @@ async def plain_bridge():
     finally:
         cm.FRAME_QUEUE, cm.RESULT_TIMEOUT_S = saved
         sig.stop()
+        hub.stop()
+        SimBus.discard(name)
+
+
+async def number_commands():
+    """An id as a number is sent by its digits, as 3.12.0 did; the log names the documented
+    form once per start of the bridge."""
+    name = "mqtte-number"
+    peer = SimNode(name, "peer", RATE)
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "base_topic": "n",
+                               "frames": "off", "commands": True, "status": False})
+    log, records = _logger("number")
+    bridge = cm.CanMqttBridge(hub, log=log, publisher_factory=FakePub)
+
+    def said():
+        return len([m for m in records.lines() if "documented form is text" in m])
+
+    try:
+        for start in (1, 2):
+            assert await bridge.start()
+            pub = bridge.pub
+            assert await until(lambda: hub.state == "running")
+            pub.command({"id": "123", "data": "01"})
+            assert said() == start - 1, records.lines()
+            pub.command({"id": 123, "data": "01"})
+            pub.command([{"id": 124}, {"id": "125", "data": 10}])
+            assert await until(lambda: len(pub.json("n/send/result")) == 3), pub.out
+            assert all(r["ok"] for r in pub.json("n/send/result")), pub.json("n/send/result")
+            assert said() == start, records.lines()
+            await bridge.stop()
+    finally:
+        peer.close()
         hub.stop()
         SimBus.discard(name)
 
@@ -516,6 +558,7 @@ async def values_keep_their_time():
 def test_plain_bridge():
     asyncio.run(plain_bridge())
     asyncio.run(batch_bridge())
+    asyncio.run(number_commands())
     asyncio.run(slow_connection())
     asyncio.run(slow_connection_qos1())
     asyncio.run(commands_at_the_stop())

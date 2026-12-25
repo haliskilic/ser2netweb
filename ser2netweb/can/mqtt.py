@@ -46,8 +46,9 @@ false, "rtr": false, "len": n (remote frames)}, or a message {"message": "Engine
 in), each with an optional "ref" given back; or {"ref": …, "frames": [up to 64 of these]},
 or a list of them. The answer: {"ref", "ok", "result": "sent" | a refusal code, "seq", "ts",
 "error"} for one, {"ref", "ok", "results": [...]} for several. id and data are text and
-fd, brs and rtr true or false, as in the REST API: a number would be read as hex digits, so
-it is refused ("bad-request"). It is sent by the session
+fd, brs and rtr true or false, as in the REST API; a whole number there is read as hex
+digits, as 3.12.0 did ({"id": 123} is 0x123), and the log says so once per start of the
+bridge. It is sent by the session
 "mqtt" of the user "mqtt:<broker>" (operator); a retained command (the broker's copy, sent
 again on every subscribe) is never sent.
 
@@ -143,6 +144,17 @@ class CommandError(ValueError):
     """A command that can't be used (str: why, English)."""
 
 
+def _digits(v: Any) -> bool:
+    """Whether a command's id or data is a whole number (taken as the text of its digits)."""
+    return isinstance(v, int) and not isinstance(v, bool) and v >= 0
+
+
+def has_number(item: Any) -> bool:
+    """Whether a frame by identifier has its id or data as a number instead of text."""
+    return isinstance(item, dict) and "message" not in item and (
+        _digits(item.get("id")) or _digits(item.get("data")))
+
+
 def parse_frame(item: Any, signals: Optional[BusSignals], ref: int) -> TxRequest:
     """One frame of a command (see the module's text). CommandError."""
     if not isinstance(item, dict):
@@ -159,6 +171,11 @@ def parse_frame(item: Any, signals: Optional[BusSignals], ref: int) -> TxRequest
         except SignalsError as e:
             raise CommandError(e.detail) from None
     raw_id, raw_data = item.get("id", ""), item.get("data")
+    # (3.12.0 took numbers by their digits, a data of 0 as none: senders rely on it)
+    if _digits(raw_id):
+        raw_id = str(raw_id)
+    if _digits(raw_data):
+        raw_data = str(raw_data or "")
     if not isinstance(raw_id, str):
         raise CommandError('id is text: "123" (hex), or "18DAF110x" for a 29-bit one')
     if raw_data is not None and not isinstance(raw_data, str):
@@ -481,6 +498,7 @@ class CanMqttBridge:
         self.counts = {"frames": 0, "frames_dropped": 0, "signals": 0, "commands": 0,
                        "refused": 0}
         self.error = ""
+        self._number_said = False     # a command's number as id or data: said in the log
 
     def say(self, text: str) -> None:
         self.log.info("CAN bus %s: %s", self.hub.bus.label(), text)
@@ -493,6 +511,7 @@ class CanMqttBridge:
         if cfg.enabled is not True:
             return False
         self._loop = asyncio.get_running_loop()
+        self._number_said = False
         extra: dict[str, Callable[[str, bytes], None]] = {}
         if self.base and cfg.commands is True:
             extra[f"{self.base}/send"] = self._on_command
@@ -939,6 +958,11 @@ class CanMqttBridge:
                 cmd.results[i] = {"result": "bad-request", "error": str(e)}
                 cmd.waiting -= 1
                 continue
+            if not self._number_said and has_number(item):
+                self._number_said = True
+                self.say(f"a command on {topic} has its id or data as a number: its digits are "
+                         'read as hex (123 is 0x123). The documented form is text: '
+                         '{"id": "123", "data": "0102"}')
             own = item.get("ref") if isinstance(item, dict) else None
             if own is not None and isinstance(own, (str, int, float, bool)):
                 cmd.results[i] = {"ref": own}
