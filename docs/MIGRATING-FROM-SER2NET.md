@@ -59,7 +59,9 @@ switch.
 Importing the same file again later (*Merge*) takes only what the file says from it: a
 mapping keeps what was set up here since, and never becomes more open (a disabled mapping
 stays disabled; the bind address, the allowed clients and read-only are not widened; TLS is
-not turned off).
+not turned off; one made a connect-out or a serial-to-serial bridge here stays one). Only
+`enable: off` (3.x: `off`) in the file disables a mapping that is enabled here. When the file
+names another device, the mapping's USB identity, which was the former device's, is cleared.
 
 ## What works differently
 

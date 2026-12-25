@@ -52,7 +52,7 @@ FILE_NOTES = ("UUCP lock files", "TCP wrappers", "IPv4 and IPv6", "below 1024")
 def parse(text, filename="ser2net.yaml"):
     """parse_ser2net with what every caller relies on: each mapping validates, together
     too. Returns ({name: mapping}, warnings without the file-wide notes, pools)."""
-    maps, warns, pools = parse_ser2net(text, filename)
+    maps, warns, pools = parse_ser2net(text, filename)[:3]
     assert all(isinstance(w, str) and w for w in warns), warns
     for d in maps:
         MappingConfig.from_dict(d).validate()
@@ -307,6 +307,25 @@ def test_v3_conf():
           "sizes, unknown options, no device, remctl, a continued last line  OK")
 
 
+def test_numbers():
+    """A digit of another script, or a number int() refuses: a note with the value (or the
+    connection skipped), never an error of another kind."""
+    for bad in ("²", "4²", "9" * 5000):
+        _m, warns, _p = parse(conn(f"tcp,{bad}"))
+        assert not _m and warns, bad[:9]
+        for key, field in (("timeout", "timeout"), ("max-connections", "max-connections")):
+            maps, warns, _p = parse(conn(extra=f"  options:\n    {key}: '{bad}'\n"))
+            assert len(maps) == 1 and has(warns, f"{field} '", "ignored"), (bad[:9], key)
+        for key in ("dev-to-net-bufsize", "chardelay-min"):
+            assert len(parse(conn(extra=f"  options:\n    {key}: '{bad}'\n"))[0]) == 1, key
+        maps, warns, _p = parse(conn(connector=f"serialdev,/dev/ttyS0,{bad}n81"))
+        assert maps["c"]["serial"]["baudrate"] == 9600 and warns, bad[:9]
+        maps, _w, _p = parse(f"DEFAULT:speed:{bad}\n2000:raw:{bad}:/dev/ttyS0:{bad}\n",
+                             "ser2net.conf")
+        assert maps["ser2net-2000"]["serial"]["baudrate"] == 9600, bad[:9]
+    print("numbers with a digit of another script or thousands of digits: noted  OK")
+
+
 def test_rotators_and_limits():
     text = """connections:
   a:
@@ -402,7 +421,7 @@ TOKENS = ["\n", ":", ",", "&", "*", "'", '"', "[", "]", "{", "}", "#", "-", "|",
           "(", ")", "=", ";", "!", "%", "\t", " ", "  ", "65536", "0", "-1", "ipv6", "ssl,",
           "udp,", "telnet(rfc2217),", "remaddr=", "*(one)", "=(two)", "\\d", "\\p", "\\o",
           "\\Y", "\\x80", "é", "\ufeff", "\r", "---\n", "connection: &z\n", "DEFAULT:",
-          "options:\n  ", "x" * 300, "\x00"]
+          "options:\n  ", "x" * 300, "\x00", "²", "9" * 5000]
 
 
 SEEDS = 500
@@ -484,6 +503,7 @@ def main():
     test_connections_and_entries()
     test_defaults()
     test_v3_conf()
+    test_numbers()
     test_rotators_and_limits()
     test_fuzz()
     print("\nPASS: classic ser2net import, the less common settings")

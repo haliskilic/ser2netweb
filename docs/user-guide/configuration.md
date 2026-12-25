@@ -304,7 +304,10 @@ goes to the device).
 **Import:** shows a preview first; choose *merge* (update mappings with the same name, add
 the new ones) or *Replace*. Settings an export of an older version doesn't have (2.7's
 Modbus points have no `writable`, no trace rotation, no Sparkplug B, ...) are named in the
-preview; a merge keeps their current values, *Replace* gives them the defaults. The
+preview; a merge keeps their current values, *Replace* gives them the defaults. A mapping's
+content alerts are kept in the same way: an export names them only when there are any, so to
+remove them with a merge write `"content_rules": []` in the file. A password the file has only
+as `********` (an answer of the REST API) keeps the stored one. The
 one-step import of 2.7 scripts (a POST without `step=preview`) still replaces all mappings
 from a JSON file; a classic ser2net file is taken only through the preview.
 **Export** writes the mappings as a UTF-8 JSON file (non-ASCII names and topics as they are,

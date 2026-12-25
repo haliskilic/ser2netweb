@@ -59,7 +59,10 @@ farklı çalıştığını anlatır.
 Aynı dosyayı daha sonra yeniden içe aktarmak (*Birleştir*) dosyadan yalnızca dosyanın
 söylediğini alır: bir eşleme o zamandan beri burada ayarlananı korur ve hiçbir zaman daha açık
 hale gelmez (devre dışı bir eşleme devre dışı kalır; bind adresi, izin verilen istemciler ve
-salt okunur genişletilmez; TLS kapatılmaz).
+salt okunur genişletilmez; TLS kapatılmaz; burada dışarı bağlanan bir eşlemeye ya da seri-seri
+köprüye çevrilen eşleme öyle kalır). Burada etkin olan bir eşlemeyi yalnızca dosyadaki
+`enable: off` (3.x: `off`) devre dışı bırakır. Dosya başka bir cihaz belirtiyorsa eşlemenin
+eski cihaza ait USB kimliği silinir.
 
 ## Farklı çalışanlar
 
