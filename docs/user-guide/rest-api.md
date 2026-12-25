@@ -369,7 +369,8 @@ newer page of the same token on the line: go on with `next`), `full` (the page e
 limit or size), `cancelled` (a newer page ended it), `last` (where a tail goes on with
 `order=asc`) and the page's `sessions`. The newest page shows what was written, a second old
 at most. `GET /history/{key}/export?format=` text, csv, jsonl,
-pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters,
+pcapng, candump, asc, trc, blf, raw, sessions-csv or sessions-json, with the same filters (a
+session list: `from`, `to` and `session`; the others are ignored),
 `gzip=1`, `utc=1`, `content=hex|text|both` (text) and `modbus=1`, streams the file (audited
 as `api_history_export`; `HEAD` answers the headers only and is not audited; `400` for a BLF
 of more than 500 000 records, `501` for BLF without python-can, `507` without room for it).

@@ -396,7 +396,8 @@ saniyelik süre ya da aynı token'ın hattaki daha yeni bir sayfası yüzünden 
 devam edin), `full` (sayfa sınırında ya da boyutunda bitti), `cancelled` (daha yeni bir sayfa
 onu bitirdi), `last` (bir canlı izlemenin `order=asc` ile devam ettiği yer) ve sayfanın
 `sessions`'ı vardır. En yeni sayfa yazılmış olanı, en çok bir saniye eskisini gösterir. `GET /history/{key}/export?format=` text, csv, jsonl, pcapng, candump,
-asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler, `gzip=1`, `utc=1`,
+asc, trc, blf, raw, sessions-csv ya da sessions-json; aynı süzgeçler (oturum
+listesinde `from`, `to` ve `session`; diğerleri dikkate alınmaz), `gzip=1`, `utc=1`,
 `content=hex|text|both` (text) ve `modbus=1` ile dosyayı akış olarak verir (`api_history_export`
 olarak denetim kaydına yazılır; `HEAD` yalnızca başlıkları verir ve denetim kaydına yazılmaz;
 500 000 kayıttan fazla bir BLF için `400`, python-can yoksa BLF için `501`, ona yer yoksa
