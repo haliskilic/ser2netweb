@@ -32,15 +32,17 @@ import dataclasses
 import gzip as gzip_module
 import io
 import itertools
+import json
 import os
 import re
 import stat
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Optional
 
-from .. import storage
+from .. import clockwatch, storage
 from ..config import ConfigError, mapping_file, valid_mapping_id
 from ..i18n import _, ngettext
 from .config import RECORD_FORMATS, CanBusConfig, allow_ids_ranges, hex_bytes, id_allowed
@@ -49,7 +51,9 @@ from .formats import FORMATS, EncodedWriter, FormatUnavailable, PcapngEncoder, W
 from .frame import (CAN_EFF_FLAG, CAN_EFF_MASK, CAN_ERR_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK, F_TX,
                     Frame, parse_id)
 from .hub import ROLE_RANK
-from .jobs import INBOX_FRAMES, HubPort, Job, JobError
+from .jobs import INBOX_FRAMES, EndedHub, HubPort, Job, JobError
+from .textregex import WORKER, RegexUnavailable
+from .textregex import check as check_regex
 
 if TYPE_CHECKING:
     import logging
@@ -61,6 +65,11 @@ RING_CHUNK = 5000          # frames read from the ring at a time (the reader wai
 WRITE_CHUNK = 1000         # frames written between two looks at the file's size
 PRE_MAX_S = 3600.0
 POST_MAX_S = 7 * 86400.0
+TRACE_FILES_NAMED = 20     # files a continuous trace's status names (the newest)
+FILES_NAMED = 1000         # ... and a capture's
+RELATIVE_TIMES = ("asc", "trc", "blf")   # formats that count from the file's first frame
+CLOCK_STEP_NS = 1_000_000_000            # a wall clock set back by more: a new file of those
+TIME_LIMIT_NS = 253_402_300_800 * 1_000_000_000   # the year 10000: no time of a record
 TRIGGER_KINDS = ("frame", "error", "state", "signal", "serial", "external")
 _LABEL_CHARS = re.compile(r"[^A-Za-z0-9_.-]+")
 
@@ -106,6 +115,18 @@ def new_trace_path(folder: str, bus_id: str, label: str, fmt: str, *, gz: bool =
     raise AssertionError("unreachable")
 
 
+def create_trace_file(folder: str, bus_id: str, label: str, fmt: str, *, gz: bool = False,
+                      ts_ns: Optional[int] = None) -> tuple[str, io.BufferedWriter]:
+    """A new file under the name new_trace_path() gives, made and opened at once: of two
+    recordings that begin together under one name, the second takes the next number."""
+    while True:
+        path = new_trace_path(folder, bus_id, label, fmt, gz=gz, ts_ns=ts_ns)
+        try:
+            return path, open(path, "xb")  # (the caller closes it)
+        except FileExistsError:
+            continue
+
+
 def _format_of(name: str) -> tuple[str, bool]:
     gz = name.endswith(".gz")
     stem = name[:-3] if gz else name
@@ -130,7 +151,9 @@ def bus_files(folder: str, bus_id: str) -> list[dict[str, Any]]:
         if not entry.name.startswith(prefix):
             continue
         try:
-            st = entry.stat(follow_symlinks=False)
+            # (not entry.stat(): on Windows that is the size and time the directory has of a
+            # file, the ones it had when it was last closed)
+            st = os.stat(entry.path, follow_symlinks=False)
         except OSError:
             continue
         if not stat.S_ISREG(st.st_mode):
@@ -185,15 +208,22 @@ def prune_bus_files(folder: str, bus_id: str, *, max_age_s: float = 0.0, max_byt
 class TraceFiles:
     """The files of one recording: opened at the first frame, a new one after rotate_bytes
     (before compression) or rotate_s, optionally gzip-compressed; comments for what is
-    missing (note(), lost()); the free-space floor (storage.check_space: LowSpace) at each
-    open and every SPACE_CHECK_BYTES. Not thread-safe: one recording's thread uses it."""
+    missing (note(), lost(), gap); the free-space floor (storage.check_space: LowSpace) at each
+    open and every SPACE_CHECK_BYTES. Not thread-safe: one recording's thread uses it.
+
+    `frames` counts the frames written; those still in a buffer when a file can't be
+    written on (a flush or the close fails) are taken out again, as far as can be told from
+    the file. A file nothing of which reached the disk is removed. A format whose times
+    count from the first frame (RELATIVE_TIMES) goes on in a new file when the clock was set
+    back to before that."""
 
     SPACE_CHECK_BYTES = 8 * MB
 
     def __init__(self, folder: str, bus_id: str, label: str, fmt: str, *, gz: bool = False,
                  rotate_bytes: float = 0, rotate_s: float = 0.0, bus_tag: str = "can0",
                  description: str = "", notes: bool = True, python_can: bool = False,
-                 on_new_file: Optional[Callable[[str], None]] = None) -> None:
+                 on_new_file: Optional[Callable[[str], None]] = None,
+                 names: int = FILES_NAMED) -> None:
         if fmt not in FORMATS or not FORMATS[fmt].writable:
             raise ValueError(f"not a format CAN traces are written in: {fmt!r}")
         if fmt == "blf" and gz:
@@ -218,7 +248,8 @@ class TraceFiles:
             self._opts = {"descriptions": {self.bus_tag: description}}
         if python_can:
             self.notes = False
-        self.files: list[str] = []     # names, in order
+        self.names = names
+        self.files: list[str] = []     # names, in order (the newest `names` of them)
         self.frames = 0                # frames written
         self.closed_bytes = 0          # bytes on disk of the files closed
         self._writer: Optional[Writer] = None
@@ -229,7 +260,13 @@ class TraceFiles:
         self._unchecked = 0
         self._notes: list[str] = []    # for the next file (or the current one's next frames)
         self._dropped = 0              # pcapng: frames lost before the next packet
+        self.gap: Optional[tuple[int, str]] = None   # frames missing before the next one, why
         self.resuming = False          # the last open failed for space: wait for some spare
+        self._t0 = 0                   # the time of the current file's first frame
+        self._held = 0                 # frames written into the current file ...
+        self._safe = 0                 # ... of them known to be on the disk
+        # (what the file's size was after each write since then, and its frames)
+        self._marks: deque[tuple[int, int]] = deque(maxlen=4096)
 
     @property
     def path(self) -> str:
@@ -253,14 +290,30 @@ class TraceFiles:
     def write(self, frames: list[Frame]) -> None:
         """Writes frames (opening a file, rotating at its size). Raises OSError
         (storage.LowSpace: the disk is almost full); the file is closed then."""
-        for i in range(0, len(frames), WRITE_CHUNK):
+        i = 0
+        while i < len(frames):
             chunk = frames[i:i + WRITE_CHUNK]
+            if self.fmt in RELATIVE_TIMES:
+                start = self._t0 if self._writer is not None else chunk[0].ts
+                back = next((k for k, f in enumerate(chunk) if f.ts < start - CLOCK_STEP_NS),
+                            None)
+                if back == 0:
+                    self.close()
+                    self.note("ser2netweb: the clock was set back: a new file")
+                elif back:
+                    chunk = chunk[:back]
+            i += len(chunk)
             w = self._writer if self._writer is not None else self._open(chunk[0].ts)
             try:
                 self._put_notes(w)
                 before = w.size
                 w.write(chunk, self.bus_tag)
                 self.frames += len(chunk)
+                if self.fmt == "blf" and w.size > before:
+                    self._safe = self._held    # (a container with all that waited was written)
+                self._held += len(chunk)
+                if self._raw is not None and self._gzf is None:
+                    self._marks.append((w.size, self._held))
                 self._unchecked += w.size - before
                 if self._unchecked >= self.SPACE_CHECK_BYTES:
                     self._unchecked = 0
@@ -288,7 +341,7 @@ class TraceFiles:
         if count <= 0:
             return
         self._dropped += count
-        self.note(f"ser2netweb: {count} frame(s) of the bus not recorded here ({why})")
+        self.note(_lost_text(count, why))
 
     def tick(self) -> None:
         """A file open for rotate_s ends (the next frame begins a new one)."""
@@ -305,6 +358,8 @@ class TraceFiles:
                 self._gzf.flush()
             if self._raw is not None:
                 self._raw.flush()
+                self._safe = self._held
+                self._marks.clear()
         except OSError:
             self._close_quietly()
             raise
@@ -316,12 +371,39 @@ class TraceFiles:
             return
         try:
             _close_files(w, self._gzf, self._raw)
+        except BaseException:
+            self._take_back()
+            raise
         finally:
             self._gzf = self._raw = None
             self._count_closed()
+            self._held = self._safe = 0
+            self._marks.clear()
+
+    def _take_back(self) -> None:
+        """The file (closed now) could not be written to its end: the frames that did not
+        reach it are not counted as written; a file still empty is removed."""
+        try:
+            size = os.path.getsize(self._path)
+        except OSError:
+            size = -1
+        there = max([self._safe] + [n for at, n in self._marks if at <= size])
+        self.frames -= self._held - there
+        if size == 0:
+            try:
+                os.remove(self._path)
+            except OSError:
+                return
+            name = os.path.basename(self._path)
+            self.files = [n for n in self.files if n != name]
 
     # ------------------------------------------------------------------ inside
     def _put_notes(self, w: Writer) -> None:
+        gap, self.gap = self.gap, None
+        if gap is not None and gap[0] > 0:
+            self._dropped += gap[0]
+            if self.notes:
+                self._notes.insert(0, _lost_text(*gap))
         if self._dropped and isinstance(w, EncodedWriter) and \
                 isinstance(w.encoder, PcapngEncoder):
             w.encoder.note_dropped(self._dropped)
@@ -333,15 +415,16 @@ class TraceFiles:
     def _open(self, ts: int) -> Writer:
         os.makedirs(self.folder, mode=0o700, exist_ok=True)
         storage.check_space(self.folder, resuming=self.resuming)
-        path = new_trace_path(self.folder, self.bus_id, self.label, self.fmt, gz=self.gz,
-                              ts_ns=ts)
-        raw: Optional[io.BufferedWriter] = None
+        raw: Optional[io.BufferedWriter]
+        path, raw = create_trace_file(self.folder, self.bus_id, self.label, self.fmt,
+                                      gz=self.gz, ts_ns=ts)
         gzf: Optional[gzip_module.GzipFile] = None
         try:
             if self.fmt == "blf":
+                raw.close()             # (python-can opens the file itself)
+                raw = None
                 w = open_writer("blf", path, buses=[self.bus_tag])
             else:
-                raw = open(path, "xb")  # (closed by close())
                 out: Any = raw
                 if self.gz:
                     gzf = gzip_module.GzipFile(filename=os.path.basename(path)[:-3], mode="wb",
@@ -355,14 +438,14 @@ class TraceFiles:
                         f.close()
                     except Exception:
                         pass
-            if os.path.isfile(path) and os.path.getsize(path) == 0:
-                os.remove(path)
+            _remove_empty(path)
             raise
+        self._t0 = ts
         self._writer, self._raw, self._gzf, self._path = w, raw, gzf, path
         self._opened = time.monotonic()
         self._unchecked = 0
         self.resuming = False
-        self.files.append(os.path.basename(path))
+        self.files = [*self.files, os.path.basename(path)][-self.names:]
         if self.on_new_file is not None:
             self.on_new_file(path)
         return w
@@ -380,6 +463,19 @@ class TraceFiles:
             self.close()      # (it lets the file go also when it fails)
         except Exception:
             pass
+
+
+def _remove_empty(path: str) -> None:
+    """Removes a file this process has just made and could not write into."""
+    try:
+        if os.path.isfile(path) and os.path.getsize(path) == 0:
+            os.remove(path)
+    except OSError:
+        pass
+
+
+def _lost_text(count: int, why: str) -> str:
+    return f"ser2netweb: {count} frame(s) of the bus not recorded here ({why})"
 
 
 def _close_files(w: Writer, gzf: Any, raw: Any) -> None:
@@ -435,7 +531,21 @@ def _text(d: dict, key: str, default: str, what: str, most: int = 200) -> str:
     if not isinstance(value, str) or len(value) > most:
         raise JobError("bad-request", f"{what}.{key} must be a text of at most {most} "
                        "characters.")
+    return _plain_text(value, f"{what}.{key}")
+
+
+def _plain_text(value: str, what: str) -> str:
+    """The text; bad-request for one no answer could carry (half a surrogate pair)."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise JobError("bad-request", f"{what} is not valid Unicode text.") from None
     return value
+
+
+def digits(text: str) -> Optional[int]:
+    """A text of ASCII digits as a number, None for any other text."""
+    return int(text) if text.isascii() and text.isdigit() and len(text) <= 30 else None
 
 
 def _known_keys(d: Any, keys: tuple[str, ...], what: str) -> dict:
@@ -559,10 +669,17 @@ class Trigger:
             value = d.get(key) or []
             if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
                 raise JobError("bad-request", f"{what}.{key} must be a list of texts.")
+            for x in value:
+                _plain_text(x, f"{what}.{key}")
             setattr(t, key, list(value))
         signal = d.get("signal") or {}
         if not isinstance(signal, dict):
             raise JobError("bad-request", f"{what}.signal must be an object.")
+        try:    # (it is in every answer that lists the job)
+            json.dumps(signal, allow_nan=False, ensure_ascii=False).encode("utf-8")
+        except (TypeError, ValueError, RecursionError):
+            raise JobError("bad-request", f"{what}.signal: finite numbers and valid Unicode "
+                           "texts only.") from None
         t.signal = dict(signal)
         t.check(what)
         return t
@@ -590,9 +707,12 @@ class Trigger:
                 raise JobError("bad-request", f"{what}.direction must be rx, tx or both.")
             if self.regex:
                 try:
-                    re.compile(self.pattern)
-                except re.error as e:
+                    check_regex(self.pattern)
+                except ValueError as e:
                     raise JobError("bad-request", f"{what}.pattern: {e}") from None
+                except RegexUnavailable as e:
+                    raise JobError("unavailable", f"{what}.pattern: regular expressions can't "
+                                   f"be checked now: {e}") from None
         elif self.kind == "signal" and not self.signal:
             raise JobError("bad-request", f"{what}.signal must name the condition.")
 
@@ -879,7 +999,9 @@ class _Recording:
         self.paused = ""               # why nothing is written now ("" while it is)
         self.write_error = ""
         self.hub_gone = ""             # the hub closed the session (it stopped)
-        self._paused_lost = 0
+        self._paused_lost = 0          # frames lost since a write failed (noted at the next)
+        self._failing = ""             # why the last write failed ("" since one went through)
+        self._said = ""                # the reason the log has of the failure under way
         self._retry_at = 0.0
         self._flush_at = 0.0
         self._last_seq = 0             # the last frame handled (live or from the ring)
@@ -904,10 +1026,11 @@ class _Recording:
                 if not self._quit.is_set() and not halt.is_set():
                     self._tick()
         finally:
+            before = self.files.frames
             try:
                 self.files.close()
             except OSError as e:
-                self._write_failed(e, 0)
+                self._write_failed(e, before)
 
     # ------------------------------------------------------------------ for subclasses
     def _frames(self, frames: list[Frame]) -> None:
@@ -924,15 +1047,16 @@ class _Recording:
 
     def _tick(self) -> None:
         now = time.monotonic()
-        if self.paused and now >= self._retry_at:
-            self._try_resume()
+        if self.paused and self.files.resuming and now >= self._retry_at:
+            self._look_for_room()
         if now >= self._flush_at:
             self._flush_at = now + self.FLUSH_S
+            before = self.files.frames
             try:
                 self.files.flush()
                 self.files.tick()
             except OSError as e:
-                self._write_failed(e, 0)
+                self._write_failed(e, before)
 
     # ------------------------------------------------------------------ frames
     def _handle(self, item: tuple[Any, ...]) -> None:
@@ -993,50 +1117,69 @@ class _Recording:
         kept = self.filter.keep(frames)
         if not kept:
             return
-        if self.paused:
+        if self.paused and time.monotonic() < self._retry_at:
             self._paused_lost += len(kept)
             return
+        failing = self._failing
+        wanted = self.files.frames + len(kept)
         try:
+            if failing:      # (tried again: one note for all that is missing)
+                self.files.gap = (self._paused_lost, f"{failing} meanwhile")
             self.files.write(kept)
-            self.written += len(kept)
+            if failing:      # (a write only fills a buffer: this says whether it works)
+                self.files.flush()
         except OSError as e:
-            self._write_failed(e, len(kept))
+            self._write_failed(e, wanted)
+            return
+        self.written = self.files.frames
+        if failing:
+            self._written_again()
 
     def _lost(self, count: int, why: str) -> None:
-        if self.paused:   # (said in the file when it is written again, with the others)
+        if self._failing:   # (said in the file when it is written again, with the others)
             self._paused_lost += count
             return
         self.lost += count
+        before = self.files.frames
         try:
             self.files.lost(count, why)
         except OSError as e:
-            self._write_failed(e, 0)
+            self._write_failed(e, before)
 
-    def _write_failed(self, e: OSError, count: int) -> None:
+    def _write_failed(self, e: OSError, wanted: int) -> None:
+        """A write, a flush or a close failed; `wanted`: the frames that would be written
+        had it gone well. Those that are not are lost (TraceFiles.frames: also frames of
+        before that were still in a buffer)."""
         low = isinstance(e, storage.LowSpace)
         reason = (e.strerror if e.strerror else str(e)) or type(e).__name__
-        self.paused = "the disk was almost full" if low else "the file could not be written"
+        self.paused = self._failing = "the disk was almost full" if low \
+            else "the file could not be written"
         self.write_error = reason
-        self._paused_lost += count
+        self.written = self.files.frames
+        self._paused_lost += max(0, wanted - self.written)
         self.files.resuming = low
         self._retry_at = time.monotonic() + self.RETRY_S
-        if self.log is not None:
+        said = self.paused if low else reason
+        if self.log is not None and said != self._said:   # (a reason that lasts: once)
             self.log.warning("CAN %s: not written (%s); trying again every %g s", self.what,
                              reason, self.RETRY_S)
+        self._said = said
 
-    def _try_resume(self) -> None:
+    def _look_for_room(self) -> None:
+        """Paused below the free-space floor: over once there is room (another failure is
+        only over when a frame could be written: _write)."""
         try:
-            storage.check_space(self.files.folder, resuming=self.files.resuming)
+            storage.check_space(self.files.folder, resuming=True)
         except storage.LowSpace:
             self._retry_at = time.monotonic() + self.RETRY_S
             return
+        self.paused = self.write_error = ""
+        self._retry_at = 0.0
+
+    def _written_again(self) -> None:
         missing, self._paused_lost = self._paused_lost, 0
-        why = self.paused
-        self.paused = ""
-        self.write_error = ""
         self.lost += missing
-        if missing:
-            self.files.lost(missing, f"{why} meanwhile")
+        self.paused = self.write_error = self._failing = self._said = ""
         if self.log is not None:
             self.log.info("CAN %s: written again (%d frame(s) missing)", self.what, missing)
 
@@ -1077,7 +1220,11 @@ class CaptureSpec:
 
     @classmethod
     def from_dict(cls, d: Any) -> CaptureSpec:
-        d = _known_keys(d, cls.KEYS, "capture")
+        with WORKER:       # (one process for the expressions of both triggers)
+            return cls._read(_known_keys(d, cls.KEYS, "capture"))
+
+    @classmethod
+    def _read(cls, d: dict[str, Any]) -> CaptureSpec:
         w = "capture"
         fmt, gz = _format_gzip(d, w)
         spec = cls(
@@ -1117,6 +1264,8 @@ class Capture(Job, _Recording):
     kind = "capture"
     Params = CaptureSpec
     transmits = False
+    EARLY_STOPS = 64               # matches of the stop text remembered while it is armed
+    ORDER_NS = 50_000_000          # a stop text this much before the trigger is not its end
     PORT_FRAMES = INBOX_FRAMES     # frames its session holds for its thread
 
     def __init__(self, hub: Any, params: Any = None, *, user: str, role: str, peer: str = "",
@@ -1145,6 +1294,12 @@ class Capture(Job, _Recording):
         self.end_reason = ""
         self.stopped_by = ""
         self._end_at = 0               # ns: the last frame time recorded (0: open)
+        self._clock = 0                # the wall clock less the steady one as _end_at counts
+        self._old_clock = 0            # frames up to this time are of before a step back
+        self._began_clock = 0          # the same difference of clocks when it was triggered
+        # matches of the stop text while armed: (ts, that difference then, detail). One may
+        # come before the start it follows (another thread or the bus brings that)
+        self._early: deque[tuple[int, int, str]] = deque(maxlen=self.EARLY_STOPS)
         self._began_mono = 0.0
         self._armed_mono = 0.0
         self._link_state = ""
@@ -1205,18 +1360,28 @@ class Capture(Job, _Recording):
                         self.written).format(self.written)
 
     def fire(self, reason: str = "external", detail: str = "", user: str = "",
-             ts: Optional[int] = None) -> None:
+             ts: Optional[int] = None, role: str = "") -> None:
         """An external trigger (the API, a serial match, a timeline rule): starts an armed
         capture (whatever its start trigger), or ends a running one that has a stop
         trigger. `ts`: the moment it stands for (time.time_ns(), default now): the
-        pre-trigger time counts back from it."""
-        self._command("fire", reason=reason, ts=ts or time.time_ns(), detail=detail or user)
+        pre-trigger time counts back from it. `role` "start" / "stop": it is that trigger
+        of the capture's own, which does only the one (the stop text of an armed capture
+        ends it when a trigger of before it is still to come)."""
+        detail = (detail or user).encode("utf-8", "backslashreplace").decode("utf-8")
+        self._command("fire", reason=reason, ts=ts or time.time_ns(), detail=detail,
+                      role=role, late=bool(ts))
 
     def stop(self, user: str = "") -> None:
         """Ends the recording now as done (what the ring has up to now is written first)."""
         if user:
             self.stopped_by = user
         self._command("stop", ts=time.time_ns(), detail=user)
+
+    def _release(self, hub: EndedHub) -> None:
+        super()._release(hub)
+        self.rec_hub = hub
+        self.watchers = []
+        self._start_test = self._stop_test = None
 
     # ------------------------------------------------------------------ the thread
     def _publish(self) -> None:
@@ -1239,6 +1404,7 @@ class Capture(Job, _Recording):
             if timeout and now - self._armed_mono >= timeout:
                 self._finish("not triggered")
             return
+        self._follow_clock()
         if self._end_at and time.time_ns() > self._end_at + 300_000_000:
             self._catch_up(self._end_at)
             self._finish("post-trigger time over" if self.stop_trigger is None
@@ -1305,7 +1471,10 @@ class Capture(Job, _Recording):
             if self._quit.is_set():
                 return
         if self._end_at:
-            cut = next((i for i, f in enumerate(frames) if f.ts > self._end_at), len(frames))
+            self._follow_clock()
+            old = (time.time_ns() + 1_000_000_000, self._old_clock)
+            cut = next((i for i, f in enumerate(frames) if f.ts > self._end_at
+                        and not old[0] < f.ts <= old[1]), len(frames))
             self._write(frames[:cut])
             if cut < len(frames):
                 self._finish("post-trigger time over" if self.stop_trigger is None
@@ -1315,45 +1484,90 @@ class Capture(Job, _Recording):
             self._write(frames)
         self._check_size()
 
-    def _triggered(self, ts: int, last_before: int, detail: str, seq: int = 0) -> None:
+    def _end_after(self, ts: int, seconds: float) -> None:
+        """The recording ends `seconds` after ts, by the steady clock (_follow_clock)."""
+        self._end_at = ts + int(seconds * 1e9)
+        self._clock = _wall_less_steady()
+
+    def _follow_clock(self) -> None:
+        """The end is a time of the wall clock, as the frames have: when that is set while
+        the capture runs, the end moves with it."""
+        if not self._end_at:
+            return
+        step = _clock_step(self._clock)
+        if not step:
+            return
+        self._end_at += step
+        self._clock += step
+        if step < 0:       # (frames stamped before the step may still come)
+            self._old_clock = time.time_ns() - step
+
+    def _triggered(self, ts: int, last_before: int, detail: str, seq: int = 0,
+                   late: bool = False) -> None:
         """Starts recording at time ts: the pre-trigger frames from the ring first (frames
         up to seq last_before; 0: as far as the ring goes, the live ones after it are told
-        by their seq)."""
+        by their seq; but with `seq`, the frame that is the trigger, there is none before
+        it). `late`: ts is a moment that passed before the capture was told: the frames
+        since then come from the ring too."""
         self.trigger = {"kind": self.spec.start.kind if self.spec.start else "manual",
                         "detail": detail, "ts": str(ts), "seq": seq}
         self.recording = True
         self._began_mono = time.monotonic()
+        self._began_clock = _wall_less_steady()
         if self.spec.post_s is not None and self.spec.stop is None:
-            self._end_at = ts + int(self.spec.post_s * 1e9)
+            self._end_after(ts, self.spec.post_s)
+        for stop_ts, clock, text in self._early:
+            stop_ts += _clock_step(clock)
+            if stop_ts > ts:       # (written up to there, then _tick or a later frame ends it)
+                self._set_end(stop_ts, text)
+                break
+        self._early.clear()
         if self.log is not None:
             self.log.info("CAN %s: triggered (%s)", self.what, detail)
         pre = int(self.spec.pre_s * 1e9)
-        if pre:
+        if pre or late:
             want_from = ts - pre
             upto = max(0, last_before)
-            start_seq = seq_at_time(self.rec_hub, want_from, upto or (1 << 62))
             count = 0
-            for chunk in ring_frames(self.rec_hub, start_seq - 1, upto, start_ns=want_from):
-                count += len(chunk)
-                self._last_seq = max(self._last_seq, chunk[-1].seq)
-                self._write(chunk)
+            if upto or not seq:
+                start_seq = seq_at_time(self.rec_hub, want_from, upto or (1 << 62))
+                for chunk in ring_frames(self.rec_hub, start_seq - 1, upto,
+                                         start_ns=want_from):
+                    self._last_seq = max(self._last_seq, chunk[-1].seq)
+                    n = len(chunk) if seq else next(
+                        (i for i, f in enumerate(chunk) if f.ts >= ts), len(chunk))
+                    count += n
+                    self._write(chunk[:n])
+                    if n < len(chunk):      # (after the trigger: they may end it, too)
+                        self._record_frames(chunk[n:])
+                    if self._quit.is_set():
+                        break
             self.pre_frames = count
-            first = self.rec_hub.recent(0, 1)
+            first = self.rec_hub.recent(0, 1) if pre else []
             if first and first[0].ts > want_from:     # the ring does not reach that far back
                 self.pre_from_ring = max(0.0, (ts - first[0].ts) / 1e9)
-                self.files.note(f"ser2netweb: pre-trigger time {self.spec.pre_s:g} s asked, "
-                                f"the ring had {self.pre_from_ring:.3f} s")
+                self._note(f"ser2netweb: pre-trigger time {self.spec.pre_s:g} s asked, "
+                           f"the ring had {self.pre_from_ring:.3f} s")
             else:
                 self.pre_from_ring = self.spec.pre_s
         self._last_seq = max(self._last_seq, last_before)
         self._publish()
 
-    def _stop_at(self, ts: int, detail: str, seq: int = 0) -> None:
+    def _note(self, text: str) -> None:
+        before = self.files.frames
+        try:
+            self.files.note(text)
+        except OSError as e:
+            self._write_failed(e, before)
+
+    def _set_end(self, ts: int, detail: str, seq: int = 0) -> None:
         self.stop_trigger = {"kind": self.spec.stop.kind if self.spec.stop else "manual",
                              "detail": detail, "ts": str(ts), "seq": seq}
-        post = self.spec.post_s or 0.0
-        self._end_at = ts + int(post * 1e9)
-        if not post:
+        self._end_after(ts, self.spec.post_s or 0.0)
+
+    def _stop_at(self, ts: int, detail: str, seq: int = 0) -> None:
+        self._set_end(ts, detail, seq)
+        if not self.spec.post_s:
             self._finish("stop trigger")
 
     def _event(self, kind: str, data: dict[str, Any]) -> None:
@@ -1387,9 +1601,16 @@ class Capture(Job, _Recording):
         elif what == "fire":
             reason = str(data.get("reason") or "external")
             text = f"{reason}: {detail}" if detail else reason
+            role = data.get("role") or ""
             if not self.recording:
-                self._triggered(ts, self._last_seq, text, 0)
-            elif self.stop_trigger is None and self.spec.stop is not None:
+                if role == "stop":
+                    self._early.append((ts, _wall_less_steady(), text))
+                else:
+                    self._triggered(ts, self._last_seq, text, 0, bool(data.get("late")))
+            elif self.stop_trigger is None and self.spec.stop is not None and role != "start":
+                if role == "stop" and self.trigger is not None and ts + self.ORDER_NS < \
+                        int(self.trigger["ts"]) + _clock_step(self._began_clock):
+                    return       # (a text of before the trigger, told late)
                 self._catch_up(ts)
                 self._stop_at(ts, text, self._last_seq)
 
@@ -1401,6 +1622,18 @@ class Capture(Job, _Recording):
         if not self._quit.is_set():
             self.end_reason = reason
         self._quit.set()
+
+
+def _wall_less_steady() -> int:
+    """ns the wall clock is ahead of a clock no step of it changes (clockwatch)."""
+    return time.time_ns() - int(clockwatch.steady() * 1e9)
+
+
+def _clock_step(before: int) -> int:
+    """ns the wall clock was set by since _wall_less_steady() was `before` (0: it was not,
+    but for the small corrections of a time service)."""
+    step = _wall_less_steady() - before
+    return step if abs(step) >= 500_000_000 else 0
 
 
 # ---------------------------------------------------------------------------- the trace
@@ -1433,7 +1666,7 @@ class ContinuousTrace(_Recording):
                            rotate_bytes=max(0.01, float(r.rotate_mb or 64)) * MB,
                            rotate_s=max(0.0, float(r.rotate_minutes or 0)) * 60,
                            bus_tag=bus_tag(bus), description=bus.label(),
-                           on_new_file=self._new_file)
+                           on_new_file=self._new_file, names=TRACE_FILES_NAMED)
         self._setup(hub, files, FrameFilter(), log, f"trace of {bus.label()}")
         self.recording = True
         self.ended = threading.Event()
@@ -1533,12 +1766,15 @@ class ExportSpec:
         ints = {}
         for key in ("start_ns", "end_ns", "after_seq", "until_seq"):
             value = d.get(key, 0)
-            if isinstance(value, str) and value.isdigit():
-                value = int(value)        # (ns as text, as the JSON frames have them)
+            if isinstance(value, str):
+                value = digits(value)     # (ns as text, as the JSON frames have them)
+                value = -1 if value is None else value
             if value is None:
                 value = 0
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise JobError("bad-request", f"{w}.{key} must be a whole number >= 0.")
+            if value >= TIME_LIMIT_NS:
+                raise JobError("bad-request", f"{w}.{key} is too large.")
             ints[key] = value
         fmt, gz = _format_gzip(d, w)
         spec = cls(label=safe_label(_text(d, "label", "export", w, 64), "export"),
@@ -1578,7 +1814,9 @@ class ExportJob(Job):
         self.path = ""
 
     def check(self) -> None:
-        super().check()
+        # (not Job.check(): it only reads what the hub keeps, also while the adapter is away)
+        if getattr(self.hub, "state", "") == "stopped":
+            raise JobError("stopped", "The bus is not running.")
         if self.out is None and ROLE_RANK.get(self.role, 0) < 1:
             raise JobError("not-allowed", "Saving an export on the server needs the operator "
                            "role.")
@@ -1599,8 +1837,9 @@ class ExportJob(Job):
                 storage.check_space(self.folder)
                 first = self.hub.recent(0, 1)
                 ts = start_ns or (first[0].ts if first else time.time_ns())
-                self.path = new_trace_path(self.folder, bus.id, spec.label, spec.format,
-                                           gz=spec.gzip, ts_ns=ts)
+                self.path, made = create_trace_file(self.folder, bus.id, spec.label,
+                                                    spec.format, gz=spec.gzip, ts_ns=ts)
+                made.close()     # (its name is taken: export_ring opens it by its path)
                 out = self.path
             with self._lock:
                 self.result_data = {"files": [os.path.basename(self.path)] if self.path
@@ -1611,8 +1850,10 @@ class ExportJob(Job):
                 gz=spec.gzip, tag=bus_tag(bus), description=bus.label(), notes=spec.notes,
                 python_can=spec.python_can, cancel=self._stop, progress=self._frames_done)
         except FormatUnavailable as e:
+            self._drop_empty()
             raise JobError("unavailable", str(e)) from None
         except (OSError, ValueError) as e:
+            self._drop_empty()
             reason = (e.strerror if isinstance(e, OSError) and e.strerror else str(e)) \
                 or type(e).__name__
             raise JobError("failed", reason) from None
@@ -1626,6 +1867,10 @@ class ExportJob(Job):
             self.result_data = {"files": [os.path.basename(self.path)] if self.path else [],
                                 "bytes": size, **{k: (str(v) if k.endswith("_ts") else v)
                                                   for k, v in result.items()}}
+
+    def _drop_empty(self) -> None:
+        if self.path:
+            _remove_empty(self.path)
 
     def _frames_done(self, frames: int) -> None:
         self.progress(frames)
@@ -1654,7 +1899,8 @@ def signal_test(signals: Any, cond: dict[str, Any]) -> Callable[[Frame], Optiona
     nums = {}
     for key in ("value", "low", "high"):
         v = cond.get(key, 0 if key == "value" else None)
-        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))):
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float))
+                              or not -1e300 < v < 1e300):    # (nor NaN, nor infinite)
             raise ValueError(f"{key} must be a number")
         nums[key] = v
     if op in ("inside", "outside") and (nums["low"] is None or nums["high"] is None):
@@ -1776,23 +2022,42 @@ class RecordManager:
         job = Capture(hub, spec, user=user, role=role, peer=peer,
                       audit=self.can.job_audit(bus_id), folder=self.folder,
                       log=self._logger(bus_id))
-        watchers = [self._serial_trigger(t, job) for t in (job.spec.start, job.spec.stop)
-                    if t is not None and t.kind == "serial"]
+        start, stop = job.spec.start, job.spec.stop
+        # (one text for both: the first match starts it, the next one ends it)
+        same = start is not None and stop is not None and \
+            dataclasses.replace(start, note="") == dataclasses.replace(stop, note="")
+        roles = [(start, "")] if same else [(start, "start"), (stop, "stop")]
+        watchers: list[Any] = []
+        for t, role in roles:
+            if t is not None and t.kind == "serial":
+                # (two texts of one mapping: one tap, their matches in the stream's order)
+                joins = watchers[0] if watchers and start is not None \
+                    and start.mapping == t.mapping else None
+                watchers.append(self._serial_trigger(t, job, role, joins))
         job.watchers = watchers
         self.jobs.add(job)
         for w in watchers:
             w.start()
         return job
 
-    def _serial_trigger(self, trigger: Trigger, job: Capture) -> Any:
+    def _serial_trigger(self, trigger: Trigger, job: Capture, role: str,
+                        joins: Any = None) -> Any:
         from .timeline import SerialTrigger  # (it imports this module)
         supervisor = getattr(self.can.state, "supervisor", None)
         if supervisor is None or self.loop is None:
             raise JobError("unavailable", "A serial trigger needs the running application.")
         if self.can.state.config.get_mapping(trigger.mapping) is None:
             raise JobError("not-found", f"No such mapping: {trigger.mapping}.")
+
+        def notice(text: str) -> None:
+            if job.log is not None:
+                job.log.warning("CAN %s: %s", job.what, text)
+        # (every match of a stop text counts: the one before the start says nothing about
+        # the one after it)
         return SerialTrigger(supervisor, self.loop, trigger,
-                             lambda detail: job.fire("serial", detail))
+                             lambda detail, ts: job.fire("serial", detail, role=role, ts=ts),
+                             holdoff_s=1.0 if role == "start" else 0.0,
+                             on_notice=notice, joins=joins)
 
     def export(self, bus_id: str, spec: ExportSpec | dict[str, Any], *, user: str,
                role: str, peer: str = "", out: Any = None) -> ExportJob:
@@ -1813,6 +2078,11 @@ class RecordManager:
         from .replay import ReplayJob, discard_upload
         try:
             hub = self._hub(bus_id)
+            if path.lower().endswith((".gz", ".blf")) and \
+                    _norm_path(path) in self.written_files():
+                raise JobError("bad-request", f"{name or os.path.basename(path)}: it is still "
+                               "being written; a compressed or BLF recording can be replayed "
+                               "once its file is closed.")
             job = ReplayJob(hub, spec, user=user, role=role, peer=peer,
                             audit=self.can.job_audit(bus_id), path=path,
                             log=self._logger(bus_id), name=name, discard=discard)
@@ -1857,6 +2127,7 @@ class RecordManager:
         from .history_replay import HistoryReplayJob
         hub = self._hub(bus_id)
         reader, flush, key = self._history_source(bus_id)
+        self._watch_history()
         job = HistoryReplayJob(hub, spec, user=user, role=role, peer=peer,
                                audit=self.can.job_audit(bus_id), reader=reader, flush=flush,
                                log=self._logger(bus_id), key=key)
@@ -1872,6 +2143,18 @@ class RecordManager:
         finally:
             gate.release()
         return self.jobs.add(job)
+
+    def _watch_history(self) -> None:
+        """Have the history say when a bus's is cleared or deleted (once)."""
+        told = getattr(getattr(self.can.state, "history", None), "on_clear", None)
+        with self._lock:
+            if isinstance(told, list) and self._history_cleared not in told:
+                told.append(self._history_cleared)
+
+    def _history_cleared(self, key: str, why: str) -> None:
+        for job in self.jobs.jobs():
+            if getattr(job, "key", None) == key and hasattr(job, "history_gone"):
+                job.history_gone(why)
 
     def history_preview(self, bus_id: str, spec: Any) -> dict[str, Any]:
         """What history_replay() of `spec` would send (history_replay.preview). Blocking."""

@@ -51,6 +51,8 @@ class JobError(Exception):
     the English text for the log and the REST API."""
 
     def __init__(self, code: str, detail: str) -> None:
+        # (a text of the request may be quoted in it: always one an answer can carry)
+        detail = detail.encode("utf-8", "backslashreplace").decode("utf-8")
         super().__init__(detail)
         self.code = code
         self.detail = detail
@@ -203,6 +205,17 @@ class Problems:
 
 
 # ---------------------------------------------------------------------------- the port
+class EndedHub:
+    """What a finished job keeps of its hub: the bus. The hub itself holds the bus's recent
+    frames, tens of megabytes; one that was stopped meanwhile (the bus restarted, its adapter
+    changed) must not stay in memory for as long as the job is listed."""
+
+    state = "stopped"
+
+    def __init__(self, bus: Any) -> None:
+        self.bus = bus
+
+
 class HubPort:
     """A job's way onto the bus: a session of the hub (its user, role, transmit policy,
     locks and audit) whose frames and events land, in the order the hub delivered them,
@@ -238,6 +251,8 @@ class HubPort:
             self._cv.notify_all()
 
     def event(self, kind: str, data: dict[str, Any]) -> None:
+        if isinstance(self.hub, EndedHub):
+            return
         with self._cv:
             if kind == "closed":
                 self.closed = str(data.get("reason") or "closed")
@@ -291,8 +306,17 @@ class HubPort:
         return str(code) if code else None
 
     def close(self) -> None:
-        self.hub.close_session(self.session)
+        if not isinstance(self.hub, EndedHub):
+            self.hub.close_session(self.session)
         self.wake()
+
+    def let_go(self, hub: EndedHub) -> None:
+        """After close(), when the job ended: keeps neither the hub nor what waits in the
+        inbox."""
+        with self._cv:
+            self.hub = hub
+            self._items.clear()
+            self._frames = 0
 
 
 def refusal_error(code: str) -> JobError:
@@ -352,6 +376,7 @@ class Job:
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
         self._ports: list[HubPort] = []
+        self._dropped_ports: list[HubPort] = []
         self._locked_config = False
         self._restore: Optional[BusSettings] = None
         self._config_session: Any = None
@@ -441,6 +466,7 @@ class Job:
         if port in self._ports:
             self._ports.remove(port)
         port.close()
+        self._dropped_ports.append(port)
 
     def require_tx(self, port: HubPort, can_id: int, flags: int = 0) -> None:
         """Raises JobError when the hub would refuse this frame now."""
@@ -537,7 +563,16 @@ class Job:
                      + (f", {self.verdict}" if self.verdict else ""))
         self._history("end", state=state, verdict=self.verdict,
                       error=error["code"] if error else "", **self.history_result())
+        self._release(EndedHub(self.hub.bus))
         self._done.set()
+
+    def _release(self, hub: EndedHub) -> None:
+        """The job ended: it stays listed for a while, without what it worked with (the
+        hub, its ports' frames). A subclass drops more."""
+        for port in self._ports + self._dropped_ports:
+            port.let_go(hub)
+        self._dropped_ports.clear()
+        self.hub = hub
 
     def _cleanup(self) -> None:
         if self._restore is not None and self._config_session is not None:

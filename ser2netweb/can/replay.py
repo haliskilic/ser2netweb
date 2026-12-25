@@ -13,9 +13,10 @@ resume. Frames are sent at absolute deadlines (the time of the first
 frame plus each frame's offset divided by the speed, on the monotonic clock), so delays
 never add up; a frame handed to the hub later than late_ms after its deadline counts as
 late, and the echo of each frame tells how far behind the plan it went on the wire (lag).
-At most a window of frames (half the session's queue) waits for its answer at a time: a
-file faster than the bus takes goes out late, at the bus's pace, and none is refused for a
-full queue.
+At most a window of frames (half the session's queue) waits for its answer at a time, and
+fewer on a bus that takes long to send them (a low bit rate, other traffic): a file faster
+than the bus takes goes out late, at the bus's pace, and none is refused for a full queue or
+given up (max_age_ms) for having waited behind the others.
 
 A replay is refused (JobError with the hub's refusal code) when transmission is not
 allowed when it starts: the bus is stopped or listen-only, transmission is off, the user
@@ -32,10 +33,10 @@ import threading
 import time
 import zlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Optional
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Generator, Optional, cast
 
 from ..i18n import ngettext
-from .formats import FORMATS, FormatError, FormatUnavailable, Reader, detect, open_reader
+from .formats import FORMATS, FormatError, FormatUnavailable, Reader, open_reader
 from .frame import (CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_RAW_DLC_SHIFT, Frame, TxRequest,
                     parse_id)
 from .jobs import HubPort, Job, JobError, refusal_error
@@ -49,6 +50,8 @@ ENDING = frozenset({"stopped", "listen-only", "tx-disabled", "not-allowed", "loc
 _SEND_FLAGS = F_FD | F_BRS | (0x0F << F_RAW_DLC_SHIFT)
 SPEED_MIN, SPEED_MAX = 0.01, 1000.0
 LOOPS_MAX = 1_000_000
+FIRST_S = 5.0          # how long the start looks for the first frame of a file
+STOP_EVERY = 256       # records read between two looks at a stop
 # what reading a damaged file raises (zlib.error: a .gz whose compressed data is broken)
 _UNREADABLE = (FormatError, OSError, EOFError, ValueError, zlib.error)
 
@@ -138,23 +141,86 @@ class ReplaySpec:
                 for k in self.KEYS for v in (getattr(self, k),)}
 
 
-def open_log(path: str, fmt: str = "") -> Reader:
-    """A reader of a log file (also .gz). JobError bad-request / unavailable."""
-    name = path[:-3] if path.endswith(".gz") else path
+class _Stopped(Exception):
+    """The replay ended while its file was read."""
+
+
+class _LogFile:
+    """A log file (also .gz) as the readers read it (read, readline), up to `size` bytes (a
+    file still being written: what it had when the replay started; a line cut there is left
+    out). Each read looks at `stop` (_Stopped when it is true) and at `deadline`
+    (time.monotonic(); FormatError after it), so a file that holds nothing for long, or a
+    small .gz that unpacks to very much, holds up neither a stop nor the start."""
+
+    def __init__(self, path: str, size: Optional[int] = None,
+                 stop: Optional[Callable[[], bool]] = None,
+                 deadline: Optional[float] = None) -> None:
+        gz = path.endswith(".gz")
+        self.name = path[:-3] if gz else path
+        self._f: Any = gzip_module.open(path, "rb") if gz else open(path, "rb")
+        self._size = None if gz else size
+        self._stop = stop
+        self._deadline = deadline
+        self._pos = 0
+
+    def _look(self) -> None:
+        if self._stop is not None and self._stop():
+            raise _Stopped()
+        if self._deadline is not None and time.monotonic() > self._deadline:
+            raise FormatError(f"no CAN frame found in it within {FIRST_S:g} s (the first "
+                              f"{self._pos / 1e6:.1f} MB)")
+
+    def read(self, n: int = -1) -> bytes:
+        self._look()
+        if self._size is not None:
+            room = max(0, self._size - self._pos)
+            n = room if n < 0 else min(n, room)
+        data: bytes = self._f.read(n)
+        self._pos += len(data)
+        return data
+
+    def readline(self, n: int = -1) -> bytes:
+        self._look()
+        if self._size is None:
+            data: bytes = self._f.readline(n)
+        else:
+            room = max(0, self._size - self._pos)
+            data = self._f.readline(room if n < 0 else min(n, room))
+            if len(data) == room and data and not data.endswith(b"\n") and self._f.read(1):
+                self._pos += room
+                return b""
+        self._pos += len(data)
+        return data
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._pos
+
+    def seek(self, pos: int) -> int:
+        self._f.seek(pos)
+        self._pos = pos
+        return pos
+
+    def close(self) -> None:
+        self._f.close()
+
+
+def open_log(path: str, fmt: str = "", *, size: Optional[int] = None,
+             stop: Optional[Callable[[], bool]] = None,
+             deadline: Optional[float] = None) -> Reader:
+    """A reader of a log file (also .gz; the rest: _LogFile). JobError bad-request /
+    unavailable."""
     try:
-        if path.endswith(".gz"):
-            f: Any = gzip_module.open(path, "rb")
-            try:
-                head = f.read(4096)
-                f.seek(0)
-                kind = fmt or detect(head, name)
-                if kind is None:
-                    raise FormatError("not a CAN log file this server can read")
-                return open_reader(f, kind)
-            except BaseException:
-                f.close()
-                raise
-        return open_reader(path, fmt or None)
+        f = _LogFile(path, size, stop, deadline)
+        try:
+            reader = open_reader(cast(Any, f), fmt or None)
+        except BaseException:
+            f.close()
+            raise
+        reader._owns_file = True     # (its close() closes the file: Windows deletes no open one)
+        return reader
     except FormatUnavailable as e:
         raise JobError("unavailable", str(e)) from None
     except _UNREADABLE as e:
@@ -191,6 +257,8 @@ class ReplayJob(Job):
     source = "file"       # where the frames come from (history_replay.py: "history")
     source_checked = False   # check_source() ran (before the registry's lock)
     WINDOW = 256          # frames handed to the hub and not answered yet, at most
+    WINDOW_START = 16     # ... at first (it grows while they are answered soon: _answered)
+    DRAIN_S = 1.0         # how much longer than a frame's max_age the end waits for a result
     PUBLISH_S = 0.25      # the status shows the frames' results at least this often
     BATCH_NS = 200_000    # frames due within this much of the first of a batch go with it
 
@@ -221,7 +289,11 @@ class ReplayJob(Job):
         self._ref = 0
         self._planned: dict[int, int] = {}   # ref -> planned wall time (ns)
         self._outstanding = 0
-        self._window = self.WINDOW
+        self._window = self._window_max = self.WINDOW
+        self._handed: dict[int, int] = {}    # ref -> monotonic ns it was handed over
+        self._shrunk = 0               # answers to come before the window shrinks again
+        self._went = False             # a frame was sent since the last one that expired
+        self._size: Optional[int] = None     # the file's size when the replay started
         self._end_error: Optional[JobError] = None
         self.stopped_by = ""
         # progress
@@ -255,7 +327,8 @@ class ReplayJob(Job):
                              filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
         tx = getattr(self.hub.bus, "tx", None)
         queue = getattr(tx, "session_queue", 1000) if tx is not None else 1000
-        self._window = max(1, min(self.WINDOW, int(queue) // 2 or 1))
+        self._window_max = max(1, min(self.WINDOW, int(queue) // 2 or 1))
+        self._window = min(self.WINDOW_START, self._window_max)
         code = self._tx.refusal(0)
         if code in ENDING:
             raise refusal_error(code)
@@ -266,7 +339,12 @@ class ReplayJob(Job):
         self.source_checked = True
         if not self.path or not os.path.isfile(self.path):
             raise JobError("not-found", f"No such file: {os.path.basename(self.path)}.")
-        reader = open_log(self.path, self.spec.format)
+        try:   # (what is added from now on, also by this replay's frames, is not read)
+            self._size = os.path.getsize(self.path)
+        except OSError:
+            pass
+        reader = open_log(self.path, self.spec.format, size=self._size,
+                          deadline=time.monotonic() + FIRST_S)
         try:   # (a file that holds no frame at all is no CAN log: refused now)
             first = next(iter(reader), None)
         except _UNREADABLE as e:
@@ -306,13 +384,13 @@ class ReplayJob(Job):
                 self._first_loop_done()
             if self.spec.asap:
                 # (no times: the next loop goes loop_gap after this one's last frame is out)
-                self._drain(2.0)
+                self._drain()
                 start_offset = time.monotonic_ns() - self._base - self._shift + loop_gap
             else:
                 start_offset = last + loop_gap \
                     + (int(self.spec.gap_ms * 1e6) if self.spec.gap_ms else 0)
         if self._end_error is None and not self.stopping():
-            self._drain(2.0)
+            self._drain()
         self._publish()
         if self.log is not None:
             self.log.info("CAN replay %s of %s ended: %d of %d frame(s) sent, %d late, "
@@ -347,6 +425,8 @@ class ReplayJob(Job):
             if self._paused_at is not None:
                 self._shift += time.monotonic_ns() - self._paused_at
                 self._paused_at = None
+                if not self._step_mode:
+                    self._steps = 0      # (steps left over are not for a later pause)
         self._poke()
 
     def step(self, count: int = 1) -> int:
@@ -364,6 +444,7 @@ class ReplayJob(Job):
         with self._cv:
             if self._step_mode and not on:
                 self._rebase = True
+                self._steps = 0
             self._step_mode = bool(on)
         self._poke()
 
@@ -405,9 +486,14 @@ class ReplayJob(Job):
 
     def _result(self, data: dict[str, Any]) -> None:
         result = data.get("result", "")
+        ref = int(data.get("ref") or 0)
         with self._cv:
+            handed = self._handed.pop(ref, None)
+            if handed is None:          # (given up already: _drain)
+                return
+            self._answered(result, time.monotonic_ns() - handed)
             self._outstanding = max(0, self._outstanding - 1)
-            planned = self._planned.pop(int(data.get("ref") or 0), None)
+            planned = self._planned.pop(ref, None)
             if result == "sent":
                 self.sent += 1
                 ts = data.get("ts") or 0
@@ -427,16 +513,51 @@ class ReplayJob(Job):
                     self._end_error = JobError(result, "Transmission is not allowed any "
                                                "more: " + e.detail)
 
+    def _max_age_ns(self) -> int:
+        """How long a frame may wait before the hub gives it up."""
+        tx = getattr(self.hub.bus, "tx", None)
+        ms = self.spec.max_age_ms or getattr(tx, "max_age_ms", 0) or 2000
+        return max(1, int(ms)) * 1_000_000
+
+    def _answered(self, result: str, waited: int) -> None:
+        """(under _cv) Sizes the window by how long the frames wait for their turn on the
+        bus: it grows while the answers come soon and the window is what holds the replay
+        back, and halves when a frame waited long, well before frames expire for having
+        waited behind the others. Frames that expire though nothing goes out at all (nobody
+        acknowledges) say nothing about the pace: the window grows."""
+        age = self._max_age_ns()
+        self._shrunk = max(0, self._shrunk - 1)
+        grow = shrink = False
+        if result == "sent":
+            self._went = True
+            shrink = waited * 4 > age
+            grow = waited * 8 < age and self._outstanding * 2 >= self._window
+        elif result == "expired":
+            shrink, self._went = self._went, False
+            grow = not shrink
+        if shrink and not self._shrunk:
+            self._window = max(1, self._window // 2)
+            self._shrunk = self._outstanding      # (those handed over before it)
+        elif grow:
+            self._window = min(self._window_max, self._window + 1)
+
     # ------------------------------------------------------------------ the thread
     def _records(self) -> Generator[tuple[Frame, bool], None, None]:
         """The frames of the source, in order: (frame, usable) (not usable: a frame of
         another bus of the file; skipped, but the window's offsets count from the first
         frame of the file)."""
-        reader = open_log(self.path, self.spec.format)
+        try:
+            reader = open_log(self.path, self.spec.format, size=self._size, stop=self._ended)
+        except _Stopped:
+            return
         bus = self.spec.bus
         try:
-            for rec in reader:
+            for n, rec in enumerate(reader, 1):
+                if not n % STOP_EVERY and self._ended():
+                    return
                 yield rec.frame, not bus or rec.bus == bus
+        except _Stopped:
+            return
         except _UNREADABLE as e:
             # (damaged after the start's check, a .gz cut short: the file's error, no crash)
             raise JobError("bad-request", f"{self.name}: {e}") from None
@@ -491,8 +612,8 @@ class ReplayJob(Job):
             count += 1
             last = offset
             if not count % 4096 and self.stopping():
-                self._partial = True
                 break
+        self._partial = self.stopping()
         self.skipped = 0            # (counted again while it plays)
         self.total = count
         self.duration_s = last / 1e9
@@ -550,7 +671,10 @@ class ReplayJob(Job):
             with self._cv:
                 if self._rebase:
                     self._rebase = False
-                    self._shift = time.monotonic_ns() - self._base - planned
+                    now = time.monotonic_ns()
+                    self._shift = now - self._base - planned
+                    if self._paused_at is not None:
+                        self._paused_at = now    # (the pause up to now is in the plan)
                 stepping = self._stepping()
                 if stepping and self._steps > 0:
                     self._steps -= 1
@@ -597,6 +721,7 @@ class ReplayJob(Job):
                 for planned, req in piece:
                     self._ref = self._ref % 0x7FFFFFFF + 1
                     reqs.append(req._replace(ref=self._ref))
+                    self._handed[self._ref] = now_mono
                     # (as fast as possible: how long after it was handed over it was on
                     # the bus; else after its planned time)
                     self._planned[self._ref] = time.time_ns() if self.spec.asap else \
@@ -616,23 +741,39 @@ class ReplayJob(Job):
         return not self._ended()
 
     def _room(self) -> int:
-        """Waits until fewer than the window's frames are unanswered; how many more it
-        takes now (0: the replay ends)."""
+        """Waits until fewer than the window's frames are unanswered, and none of them for
+        half its max_age; how many more it takes now (0: the replay ends)."""
         while True:
             self._pump(0)
             if self._ended():
                 return 0
             with self._cv:
                 room = self._window - self._outstanding
+                oldest = next(iter(self._handed.values()), None)
+                if oldest is not None and \
+                        (time.monotonic_ns() - oldest) * 2 > self._max_age_ns():
+                    room = 0
             if room > 0:
                 return room
             self._pump(0.05)
 
-    def _drain(self, timeout: float) -> None:
-        """Waits for the results of the frames handed over (to count them)."""
-        deadline = time.monotonic() + timeout
+    def _drain(self) -> None:
+        """Waits for the results of the frames handed over: as long as they keep coming, and
+        after the last one for as long as a frame may wait in the hub. Frames still without
+        a result then count as expired."""
+        patience = self._max_age_ns() / 1e9 + self.DRAIN_S
+        deadline = time.monotonic() + patience
         while self._outstanding and time.monotonic() < deadline and not self._ended():
+            before = self._outstanding
             self._pump(0.05)
+            if self._outstanding < before:
+                deadline = time.monotonic() + patience
+        if self._outstanding and not self._ended():
+            with self._cv:
+                self.expired += self._outstanding
+                self._outstanding = 0
+                self._planned.clear()
+                self._handed.clear()
 
     def _publish(self) -> None:
         self._published = time.monotonic()

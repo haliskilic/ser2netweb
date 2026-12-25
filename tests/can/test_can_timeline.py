@@ -314,7 +314,7 @@ def test_serial_trigger_of_a_capture():
                                                      "pattern": "ASSERT"}, "post_s": 0.1},
                           user="op", role="operator")
         trig = SerialTrigger(env.sup, env.loop, cap.spec.start,
-                             lambda detail: cap.fire("serial", detail)).start()
+                             lambda detail, _ts: cap.fire("serial", detail)).start()
         cap.watchers = [trig]
         assert _wait(lambda: env.runner.monitors, 3)
         env.serial(b"ASSERT failed: x > 0\n")
