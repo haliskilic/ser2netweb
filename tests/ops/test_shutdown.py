@@ -7,6 +7,8 @@
     and says so when it cuts it off;
   - the admin UI's uvicorn gets timeout_graceful_shutdown (a response still under way, a
     large trace download, can't hold up the stop);
+  - a job that still blocks a worker thread once everything is stopped (a DNS lookup) is
+    logged and left behind: the process ends without it, with main()'s exit code;
   - POSIX: a SIGTERM that arrives while the engine is still starting (docker stop in the
     first seconds; Python is PID 1 in the container) is not lost and does not kill the
     process: the admin UI is not started, the mappings are stopped, it exits with 0;
@@ -148,7 +150,7 @@ def test_engine_budget():
 
 
 CHILD = textwrap.dedent("""
-    import asyncio, os, signal, sys, threading
+    import asyncio, os, signal, sys, threading, time
     sys.path.insert(0, {root!r})
     sys.path.insert(0, os.path.join({root!r}, "lib"))
     import uvicorn
@@ -163,6 +165,13 @@ CHILD = textwrap.dedent("""
             threading.Timer(0.3, os.kill, (os.getpid(), signal.SIGTERM)).start()
             await asyncio.sleep(1.5)
         await real_start(self)
+
+        if mode == "worker":  # a job of the default pool that takes long (a DNS lookup)
+            busy = threading.Event()
+            loop = asyncio.get_running_loop()
+            loop.run_in_executor(None, lambda: (busy.set(), time.sleep(45)))
+            await loop.run_in_executor(None, busy.wait)
+            threading.Timer(0.1, runtime.request_shutdown).start()
 
     async def serve(self, *a, **k):
         seen["timeout"] = self.config.timeout_graceful_shutdown
@@ -204,12 +213,22 @@ def _run_child(mode):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def test_blocked_worker_is_left():
+    out, took, log = _run_child("worker")
+    assert out.returncode == 0, (out.returncode, out.stderr[-500:])
+    assert took < 30, f"the stop waited for the worker: {took:.0f} s"
+    assert "RC 0" in out.stdout, out.stdout + out.stderr   # (main() returned: its caller goes on)
+    assert "1 worker thread(s) still busy after 1 s, ending without them: ser2netweb_" in log, log
+    print(f"a job that blocks a worker thread is named and left behind ({took:.1f} s)  OK")
+
+
 def test_service_managers_wait_long_enough():
     from ser2netweb.bootenv import power, service
     # the longest a stop takes (runtime's comment), with a margin to the service managers'
     # limits (#222: 179 s against 180 s before)
     longest = (runtime.SHUTDOWN_HTTP_TIMEOUT_S + runtime.SHUTDOWN_ENGINE_TIMEOUT_S
-               + service.STOP_SAVE_S + power.STOP_MAX_S + runtime.SHUTDOWN_HISTORY_TIMEOUT_S)
+               + service.STOP_SAVE_S + power.STOP_MAX_S + runtime.SHUTDOWN_HISTORY_TIMEOUT_S
+               + runtime.WORKER_GRACE_S)
     assert longest <= 170, longest
     longest += runtime.SHUTDOWN_MARGIN_S
 
@@ -284,4 +303,5 @@ if __name__ == "__main__":
     test_service_managers_wait_long_enough()
     test_uvicorn_graceful_timeout()
     test_sigterm_while_starting()
+    test_blocked_worker_is_left()
     print("\nPASS: the stop has an overall time limit; a stop during start-up is kept")

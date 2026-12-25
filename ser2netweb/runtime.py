@@ -385,6 +385,7 @@ def main(config_path: str, reconfigure: bool = False) -> int:
     _defer_hangups()
     standalone.prepare()  # standalone Linux binary: find the system CA certificates
     lock_note = hold_data_dir(config_path)
+    code = 1   # (how the process ends when a worker thread has to be left behind)
     try:
         store, config = prepare_config(config_path, reconfigure)
         if lock_note:
@@ -394,15 +395,19 @@ def main(config_path: str, reconfigure: bool = False) -> int:
         choice, loop_note = event_loop_choice()
         try:
             with Runner(loop_factory=loop_factory(choice)) as runner:
-                return runner.run(_serve(store, config, loop_note))
+                code = runner.run(_serve(store, config, loop_note))
+            return code
         except KeyboardInterrupt:
-            return 0
+            code = 0
+            return code
         except Exception:
             # all.log too, not only stderr (a service has none to read); then exit with it
             logging.getLogger("ser2net").exception("fatal error, ser2netweb stops")
             raise
     finally:
         datalock.release(os.path.dirname(os.path.abspath(config_path)))
+        if busy := [t for t in _workers if t.is_alive()]:
+            _exit_without(busy, code)
 
 
 def _log_loop_errors(loop: asyncio.AbstractEventLoop, log) -> None:
@@ -422,9 +427,16 @@ def _log_loop_errors(loop: asyncio.AbstractEventLoop, log) -> None:
 
 # Threads of the loop's default pool (asyncio.to_thread, run_in_executor(None)).
 WORKER_THREADS = 32
+# How long a stop waits, once everything else was stopped, for jobs still in those threads (a
+# DNS lookup while DNS is down, a serial driver that hangs in open or close): the process
+# ends without them then (leave_workers)
+WORKER_GRACE_S = 1.0
+# ... and how long the last flush of the logs may take when it does
+EXIT_FLUSH_S = 3.0
+_workers: list[threading.Thread] = []   # the threads the default pool has started
 
 
-def use_worker_threads(loop: asyncio.AbstractEventLoop) -> None:
+def use_worker_threads(loop: asyncio.AbstractEventLoop) -> concurrent.futures.Executor:
     """Give the loop a default thread pool of WORKER_THREADS threads. Python's own has
     min(32, CPUs + 4): 8 on a Raspberry Pi 4, 5-6 on a small VM. That pool opens, closes
     and flushes serial ports (pyserial-asyncio-fast always uses it), saves config.json
@@ -432,9 +444,63 @@ def use_worker_threads(loop: asyncio.AbstractEventLoop) -> None:
     for slow network calls (a connect-out mapping's DNS lookup while DNS is down), so a
     few of those would hold up every other job. Password checks and directory sign-ins
     have a limit of their own (auth.SlowWork), so more threads don't mean more scrypt
-    jobs at once."""
-    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(
-        max_workers=WORKER_THREADS, thread_name_prefix="ser2netweb"))
+    jobs at once. Returns the pool."""
+    pool = concurrent.futures.ThreadPoolExecutor(
+        max_workers=WORKER_THREADS, thread_name_prefix="ser2netweb",
+        initializer=lambda: _workers.append(threading.current_thread()))
+    loop.set_default_executor(pool)
+    return pool
+
+
+async def leave_workers(loop: asyncio.AbstractEventLoop, pool: concurrent.futures.Executor,
+                        log: Callable[[str], None]) -> None:
+    """The end of a stop: the default pool's threads end, those still in a job after
+    WORKER_GRACE_S are left behind (logged, with where they are). The loop would wait for
+    them when it closes, and Python before the process ends, with every mapping stopped
+    already: the loop gets an empty pool instead, and _exit_without ends the process."""
+    pool.shutdown(wait=False, cancel_futures=True)
+    end = time.monotonic() + WORKER_GRACE_S
+    while True:
+        busy = [t for t in _workers if t.is_alive()]
+        if not busy or time.monotonic() >= end:
+            break
+        await asyncio.sleep(0.02)
+    loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
+    _workers[:] = busy
+    if busy:
+        frames = sys._current_frames()
+        where = []
+        for t in busy:
+            frame = frames.get(t.ident or 0)
+            where.append(f"{t.name} in {frame.f_code.co_name} "
+                         f"({os.path.basename(frame.f_code.co_filename)}:{frame.f_lineno})"
+                         if frame is not None else t.name)
+        log(f"shutting down: {len(busy)} worker thread(s) still busy after {WORKER_GRACE_S:g} s, "
+            f"ending without them: {'; '.join(where)}")
+
+
+def _exit_without(threads: list[threading.Thread], code: int) -> None:
+    """End the process with `code` once its main thread is done (main() has returned, the
+    Windows service has reported STOPPED) without waiting for `threads`, as Python does; not
+    when they have ended by then."""
+    def leave() -> None:
+        if not any(t.is_alive() for t in threads):
+            return
+        with contextlib.suppress(RuntimeError):   # (a flush can hang too)
+            backstop = threading.Timer(EXIT_FLUSH_S, os._exit, (code,))
+            backstop.daemon = True
+            backstop.start()
+        for flush in (logging.shutdown, sys.stdout.flush, sys.stderr.flush):
+            with contextlib.suppress(Exception):
+                flush()
+        os._exit(code)
+
+    # what concurrent.futures registers its own wait for the pools' threads with; the last
+    # one registered is called first. (Without it the process waits, as it did.)
+    register = getattr(threading, "_register_atexit", None)
+    if register is not None:
+        with contextlib.suppress(RuntimeError):   # (the interpreter is ending already)
+            register(leave)
 
 
 def node_name_notes(env: Optional[Mapping[str, str]] = None) -> list[str]:
@@ -489,7 +555,8 @@ _service_name = ""   # (and the service's name, for the Settings page's hints)
 # take long): the admin UI's responses still under way, then everything else — and on top
 # of that the bootloader environment's waits (bootenv.save_wait_budget: up to 30 s for a
 # saveenv answer, up to 110 s for power-on requests) and the traffic history's own close
-# (SHUTDOWN_HISTORY_TIMEOUT_S): 5 + 20 + 30 + 110 + 4 = 169 s at most. docker-compose.yml's
+# (SHUTDOWN_HISTORY_TIMEOUT_S), and the worker threads' (WORKER_GRACE_S):
+# 5 + 20 + 30 + 110 + 4 + 1 = 170 s at most. docker-compose.yml's
 # stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it with a
 # margin of SHUTDOWN_MARGIN_S (tests/test_shutdown.py checks both).
 SHUTDOWN_HTTP_TIMEOUT_S = 5
@@ -583,7 +650,7 @@ async def _serve(store: ConfigStore, config, loop_note: str = "") -> int:
         if line:
             state.log(line)
     _log_loop_errors(asyncio.get_running_loop(), state.log)
-    use_worker_threads(asyncio.get_running_loop())
+    workers = use_worker_threads(asyncio.get_running_loop())
     _log_thread_errors(state.log)
     # a stuck event loop ends the process (to be started again): ser2netweb/watchdog.py
     if hang := watchdog.previous_hang(state.data_dir):
@@ -771,6 +838,7 @@ async def _serve(store: ConfigStore, config, loop_note: str = "") -> int:
             state.log("shutting down — stopping all mappings")
             await stop_engine(state)
         await dog.stop()
+        await leave_workers(loop, workers, state.log)
     return 0
 
 
