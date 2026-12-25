@@ -115,7 +115,7 @@ reports, and mask IP addresses, user names and the host name in log lines you pa
 `ser2netweb --licenses` prints the license text of every component inside the
 executable (releases also attach it as `*.THIRD-PARTY-LICENSES.txt`).
 
-Build it yourself — Windows: `pwsh tools\build_standalone_windows.ps1` (what the release
+Build it yourself — Windows: `pwsh tools\build\build_standalone_windows.ps1` (what the release
 runs: the pinned python-build-standalone interpreter, the hash-locked packages, license
 texts and SBOM), or with a Python 3.12 of your own
 `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
@@ -250,8 +250,10 @@ pip installs the dependencies from PyPI (ranges around the pins of `requirements
 needs the network or an index mirror; the wheels in `vendor/wheels` are for the source
 checkout. The extras `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls`
 (cryptography: self-signed certificates in-process), `can` (python-can: CAN adapters without
-a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing)
-and `all` add the optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
+a Linux driver), `dbc` (cantools: ARXML, KCD and SYM databases; DBC files need nothing),
+`sftp` (asyncssh) and `smb` (smbprotocol), for the traffic history's [archive
+destinations](archives.md) over SFTP and on a Windows or Samba share, and `all` add the
+optional packages (later: `pipx inject ser2netweb paho-mqtt`). A pip /
 pipx install keeps its data in the user's data folder, never next to the package:
 
 | OS | Data folder |

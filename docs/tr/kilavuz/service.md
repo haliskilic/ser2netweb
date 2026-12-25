@@ -36,7 +36,7 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
-    sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+    sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
     ```
     İlk açılış `data/` ve `lib/` dizinlerini `ser2netweb` kullanıcısı için oluşturur ve
@@ -120,7 +120,8 @@ ser2netweb'i açılışta çalıştırmak: Docker, systemd, Windows servisi ve b
   `C:\ProgramData\ser2net\`) varken aynı komut onu taşır: durdurur, `ser2netweb`'i kurar
   (veri 2.x'in varsayılan yerindeyse onu `C:\ProgramData\ser2netweb\`'e taşır), yeni servis
   çalışınca eskisini siler, çalışmazsa her şeyi geri alır; eski güvenlik duvarı kuralının
-  ardından yenilenmesi gerekir (docs/WINDOWS.md, *Upgrading from 2.x*).
+  ardından yenilenmesi gerekir ([docs/tr/WINDOWS.md](../WINDOWS.md#2xten-yükseltme-ser2net-adlı-servis), *2.x'ten
+  yükseltme*).
   Servis arayüzü dinlemeye başlayınca *Çalışıyor* durumuna geçer (o zamana kadar
   *Başlatılıyor*); böylece `--install-service`, başlarken duran bir servisi başarılı
   saymaz, çıkış kodunu ve nereye bakılacağını yazar.
@@ -202,19 +203,32 @@ Klasik ser2net daemon'unun `ser2net.service`'ine dokunmayın (paketi
   sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
   sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/data /opt/ser2netweb/lib
   sudo rm /etc/systemd/system/ser2net.service      # yalnızca bu kurulumun unit'i
-  sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
   ```
   `systemctl edit ser2net` ile yapılmış drop-in'ler (dinleme adresi, `uucp`, 1024 altı
   portlar) `/etc/systemd/system/ser2net.service.d/` altındadır: önce onları taşıyın
   (`sudo mv /etc/systemd/system/ser2net.service.d /etc/systemd/system/ser2netweb.service.d`).
-- *`ser2net@.service` kurulumları*, her biri için (burada `line1`):
+- *`ser2net@.service` kurulumları* tek bir kaynak kurulumu paylaşır; yeni unit onu
+  `/opt/ser2netweb`'de, `ser2netweb` kullanıcısıyla bekler. Bu yüzden önce hepsini durdurun,
+  sonra kaynak kurulumu taşıyıp paketlenmiş bağımlılıkları bir kez kurun (yeni unit
+  `--no-bootstrap` ile başlar). `ser2net.service` de bu kaynak kurulumdan çalışıyorsa bu
+  kurulumları durdurun (ilk satır), onu taşıyan yukarıdaki maddeyi uygulayın ve buradaki
+  `useradd` ile `mv` satırlarını atlayın:
   ```bash
-  sudo systemctl disable --now ser2net@line1
+  sudo systemctl disable --now ser2net@line1 ser2net@line2    # hepsi
+  sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
+  sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
+  sudo install -d /opt/ser2netweb/lib
+  sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/lib
+  sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/
+  ```
+  Ardından her biri için (burada `line1`):
+  ```bash
   sudo mkdir -p /var/lib/ser2netweb /etc/ser2netweb
   sudo mv /var/lib/ser2net/line1 /var/lib/ser2netweb/line1
   sudo mv /etc/ser2net/line1.env /etc/ser2netweb/line1.env    # varsa
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb@line1
   ```
   systemd taşınan klasörü ilk açılışta `ser2netweb` kullanıcısına verir
@@ -284,7 +298,7 @@ farklı host adlarıyla (IP adresi ve ad) ya da ayrı tarayıcı profilleriyle g
   yükseltmeden sonra da yeniden kurun (kurulumlar `--no-bootstrap` ile başlar ve `lib/`
   güncel değilken açılış log'ları uyarır):
   ```bash
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
   sudo install -d -o ser2netweb -g ser2netweb /opt/ser2netweb/lib
   sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py        # her yükseltmeden sonra yeniden
   sudo systemctl enable --now ser2netweb@line1 ser2netweb@line2

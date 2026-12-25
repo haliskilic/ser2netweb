@@ -35,7 +35,7 @@ Running ser2netweb at start-up: Docker, systemd, the Windows service, and the de
     ```bash
     sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
     sudo git clone https://github.com/haliskilic/ser2netweb.git /opt/ser2netweb
-    sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+    sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
     sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
     ```
     The first start makes `data/` and `lib/` for the `ser2netweb` user and installs the
@@ -199,19 +199,32 @@ project put in `/etc/systemd/system`.
   sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
   sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/data /opt/ser2netweb/lib
   sudo rm /etc/systemd/system/ser2net.service      # this checkout's unit only
-  sudo cp /opt/ser2netweb/systemd/ser2netweb.service /etc/systemd/system/
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb
   ```
   Drop-ins made with `systemctl edit ser2net` (a listen address, `uucp`, ports below
   1024) are in `/etc/systemd/system/ser2net.service.d/`: move them first
   (`sudo mv /etc/systemd/system/ser2net.service.d /etc/systemd/system/ser2netweb.service.d`).
-- *Instances of `ser2net@.service`*, for each instance (here `line1`):
+- *Instances of `ser2net@.service`* share one checkout, which the new unit expects in
+  `/opt/ser2netweb`, with the `ser2netweb` user. So stop every instance first, then move the
+  checkout and install the bundled dependencies once (the new unit starts with
+  `--no-bootstrap`). When `ser2net.service` runs from this checkout too, stop the instances
+  (the first line), do the bullet above, which moves it, and leave out the `useradd` and `mv`
+  lines here:
   ```bash
-  sudo systemctl disable --now ser2net@line1
+  sudo systemctl disable --now ser2net@line1 ser2net@line2    # every instance
+  sudo useradd --system --user-group --home-dir /opt/ser2netweb -M -s /usr/sbin/nologin ser2netweb
+  sudo mv /opt/ser2net /opt/ser2netweb && sudo git -C /opt/ser2netweb pull
+  sudo install -d /opt/ser2netweb/lib
+  sudo chown -R ser2netweb:ser2netweb /opt/ser2netweb/lib
+  sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/
+  ```
+  Then for each instance (here `line1`):
+  ```bash
   sudo mkdir -p /var/lib/ser2netweb /etc/ser2netweb
   sudo mv /var/lib/ser2net/line1 /var/lib/ser2netweb/line1
   sudo mv /etc/ser2net/line1.env /etc/ser2netweb/line1.env    # if it has one
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/
   sudo systemctl daemon-reload && sudo systemctl enable --now ser2netweb@line1
   ```
   systemd hands the moved folder to the `ser2netweb` user at the first start
@@ -281,7 +294,7 @@ profiles.
   dependencies once, and the dependencies again after each upgrade (the instances start
   with `--no-bootstrap`, and their start-up log warns while `lib/` is out of date):
   ```bash
-  sudo cp /opt/ser2netweb/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+  sudo cp /opt/ser2netweb/packaging/systemd/ser2netweb@.service /etc/systemd/system/ && sudo systemctl daemon-reload
   sudo install -d -o ser2netweb -g ser2netweb /opt/ser2netweb/lib
   sudo -u ser2netweb python3 /opt/ser2netweb/bootstrap.py        # again after each upgrade
   sudo systemctl enable --now ser2netweb@line1 ser2netweb@line2

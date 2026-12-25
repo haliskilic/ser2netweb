@@ -122,7 +122,7 @@ maskeleyin. `ser2netweb --licenses` binary'nin içindeki her bileşenin lisans m
 (sürümlere `*.THIRD-PARTY-LICENSES.txt` olarak da eklenir).
 
 Kendin derlemek için:
-- Windows: `pwsh tools\build_standalone_windows.ps1` (sürümlerde çalışan derleme: sabitlenmiş
+- Windows: `pwsh tools\build\build_standalone_windows.ps1` (sürümlerde çalışan derleme: sabitlenmiş
   python-build-standalone yorumlayıcısı, hash kilitli paketler, lisans metinleri ve SBOM) ya
   da kendi Python 3.12'nizle
   `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
@@ -262,7 +262,9 @@ bu yüzden ağ ya da bir paket deposu aynası gerekir; `vendor/wheels` altındak
 kurulum içindir. `mqtt` (paho-mqtt), `ldap` (ldap3), `oidc` (authlib), `tls` (cryptography:
 süreç içinde kendinden imzalı sertifika), `can` (python-can: Linux sürücüsü olmayan CAN
 adaptörleri), `dbc` (cantools: ARXML, KCD ve SYM veritabanları; DBC dosyaları için
-gerekmez) ve `all` ekleri isteğe bağlı paketleri ekler (sonradan:
+gerekmez), trafik geçmişinin SFTP ve Windows ya da Samba paylaşımı üzerindeki
+[arşiv hedefleri](archives.md) için `sftp` (asyncssh) ile `smb` (smbprotocol) ve `all` ekleri isteğe bağlı
+paketleri ekler (sonradan:
 `pipx inject ser2netweb paho-mqtt`). pip / pipx kurulumu verisini paketin yanında değil,
 kullanıcının veri klasöründe tutar:
 
