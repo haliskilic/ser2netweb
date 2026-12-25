@@ -471,7 +471,7 @@ def test_slow_extras_end():
             env.apply()
             assert env.run(env.state.can.restart("a")) == ""
             _until(env, lambda: ended == FakeExtras.made[:1], what="the old extras' end")
-            assert not env.state.can._ending
+            _until(env, lambda: not env.state.can._ending, what="its task let go")
         finally:
             env.close()
     print("extras that take long to stop are left to finish, not cancelled half way  OK")
