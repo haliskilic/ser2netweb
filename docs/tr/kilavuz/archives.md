@@ -64,10 +64,10 @@ kalır.
   sekmesinin ya da seri portların kullandıklarında asla.
 - **Ne zaman:** saatlik (varsayılan; tam saatten bir iki dakika sonra), günlük (yerel gece
   yarısından sonra) ya da bir hattın bir segmenti kapandığında. Böyle bir an ser2netweb
-  çalışmıyorken geçtiyse (geceleri kapalı bir bilgisayar) tur bir sonraki başlangıçta yapılır. Zamanlama ne olursa olsun,
-  **hedefin henüz almadığı kısım hattın boyutunun yarısına ulaştığında hat hemen yükler**;
-  *Şimdi yükle* hemen gönderir. Yedekler işaretliyse `config.json`'daki bir değişiklik bir
-  sonraki denetimde bir yedek gönderir.
+  çalışmıyorken geçtiyse (geceleri kapalı bir bilgisayar) tur bir sonraki başlangıçta yapılır.
+  Zamanlama ne olursa olsun, **hedefin henüz almadığı kısım hattın boyutunun yarısına
+  ulaştığında hat hemen yükler**; *Şimdi yükle* hemen gönderir. Yedekler işaretliyse
+  `config.json`'daki bir değişiklik bir sonraki denetimde bir yedek gönderir.
 - **Boşluk yok, çakışma yok:** bir hedef her hat için aldığı son kaydın numarasını ve hattın
   geçmişinin kimliğini tutar (`data/history/archive.json`) ve her yükleme hemen onun ardından
   başlar, yeniden başlatmadan sonra da. Bir dosyanın her denemesinden önce adı, kayıtları ve
@@ -105,40 +105,41 @@ kalır.
 - **Ulaşılamayan bir hedef** (ya da hiçbir hattın gitmediği bir hedef) zamanlaması ne olursa
   olsun 30 sn, 1, 2, 5, 10, 20 dakika sonra ve ardından her 30 dakikada bir kendi turuyla
   yeniden denenir (bir değişiklik bir sonraki denetimde dener ve önceki ayarlarla süren bir
-  turu bitirir, hedefi kapatmak da öyle; beklemeler geri ya da ileri
-  alınan bir saatin etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden
-  başlatmadan sonra da sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing*
-  bildirimini, sürdüğü sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek
-  üzere olan bir hat (en eski segmenti bir hedefin almadığı kayıtları tutuyor ve hat
-  boyutuna iki segmentten az kalmış ya da veri diski, tüm hatların en eski segmentlerinin
-  silindiği geçmiş tabanına yakın) *archive_behind* gönderir ve zamanlamadan bağımsız olarak
-  hemen yükleme yapar. Bir hattın gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır
-  (hedefin durumu: *kayıt gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve
-  *archive_behind* ile bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı
-  ve bir metin dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır.
-  Sayı ve hangi kayda kadar sayıldığı `data/history/archive-missed.json`'da tutulur: yeniden
-  başlatma aynı kayıtları ne yeniden sayar ne yeniden bildirir. Hedefin uyarısı, yeniden
-  başlatmadan sonra da, bir admin yanındaki *Onayla*'ya basana kadar kalır (denetim kaydına
-  onaylanan sayıyla `archive_missed_ack` olarak yazılır; sonraki bir yükleme onu kaldırmaz,
-  kayıtlar yine kayıptır). Sayı durumda ve metrikte kalır; bir sonraki silinme uyarıyı kendi
-  sayısıyla yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve bildirimlere
-  yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt kodu, bir HTTP
-  durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
+  turu bitirir, hedefi kapatmak da öyle; beklemeler geri ya da ileri alınan bir saatin
+  etkilemediği bir saatle sayılır; bekleyen bir yeniden deneme yeniden başlatmadan sonra da
+  sürer); art arda üçüncü başarısızlıktan itibaren *archive_failing* bildirimini, sürdüğü
+  sürece en fazla günde bir kez, gönderir. En eski kayıtları gitmek üzere olan bir hat (en eski
+  segmenti bir hedefin almadığı kayıtları tutuyor ve hat boyutuna iki segmentten az kalmış ya
+  da veri diski, tüm hatların en eski segmentlerinin silindiği geçmiş tabanına yakın)
+  *archive_behind* gönderir ve zamanlamadan bağımsız olarak hemen yükleme yapar. Bir hattın
+  gönderilmeden sildiği kayıtlar bir sonraki denetimde sayılır (hedefin durumu: *kayıt
+  gönderilmeden silindi*; `ser2net_archive_missed_records_total`) ve *archive_behind* ile
+  bildirilir, sonra bir sonraki dosyada belirtilir (bir `.sha256` satırı ve bir metin
+  dosyasının ilk satırı) ve hattın geçmişine bir boşluk kaydı olarak yazılır. Sayı ve hangi
+  kayda kadar sayıldığı `data/history/archive-missed.json`'da tutulur: yeniden başlatma aynı
+  kayıtları ne yeniden sayar ne yeniden bildirir. Hedefin uyarısı, yeniden başlatmadan sonra
+  da, bir admin yanındaki *Onayla*'ya basana kadar kalır (denetim kaydına onaylanan sayıyla
+  `archive_missed_ack` olarak yazılır; sonraki bir yükleme onu kaldırmaz, kayıtlar yine
+  kayıptır). Sayı durumda ve metrikte kalır; bir sonraki silinme uyarıyı kendi sayısıyla
+  yeniden gösterir ve hemen *archive_behind* ile bildirilir. Bir sunucunun yanıtı duruma ve
+  bildirimlere yalnızca sınıflandırılmış olarak girer (reddedildi, yanıt yok, bir FTP yanıt
+  kodu, bir HTTP durumu, bir S3 hata kodu), hiçbir zaman sunucunun kendi metniyle.
 - **Hedefte:** her dosya önce geçici bir adla yazılır (`.<ad>.<belirteç>.part`, WebDAV'da
-  `.<ad>.<belirteç>.tmp`, çünkü Nextcloud `.part`'ı reddeder; bu düğümden o dosyanın her denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır;
-  S3 nesneleri zaten bütün olarak görünür) ve yanına bir **`<dosya>.sha256`** konur:
-  `sha256sum -c <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı, ardından açıklama
-  satırları: hat, dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki hattın **zincir
-  başı** (denetim kaydındaki `history_anchor`'ın bağımsız bir kopyası: `ser2netweb history
-  verify --anchor "<chain head: sonrasındaki metin>" data/history/<hat>` hatta o zamandan beri
-  neyin kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. Gönderilemeyen
-  bir `.sha256` (reddedildi ya da ser2netweb tam o sırada durduruldu) sonraki turlarda yeniden
-  denenir; ne diğer hatlar ne de yedekler onu bekler. **ser2netweb oradaki
-  hiçbir dosyayı silmez ya da üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin
-  boyutunu sınırda tutmak hedefe kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi).
-  Başarısız bir denemenin bıraktığı geçici dosyanın üzerine aynı dosyanın sonraki denemesi
-  yazar; adının alınmış olduğu anlaşılan bir geçici dosya silinir (yalnızca belirtecinin
-  işaretlediği, bu düğümün kendi geçici dosyaları silinir).
+  `.<ad>.<belirteç>.tmp`, çünkü Nextcloud `.part`'ı reddeder; bu düğümden o dosyanın her
+  denemesi için aynıdır; hiçbir şeyi değiştirmeden yerine yeniden adlandırılır; S3 nesneleri
+  zaten bütün olarak görünür) ve yanına bir **`<dosya>.sha256`** konur: `sha256sum -c
+  <dosya>.sha256`'nın denetlediği biçimde SHA-256'sı, ardından açıklama satırları: hat,
+  dosyadaki kayıtlar ve zamanlar, biçimi, yükleme anındaki hattın **zincir başı** (denetim
+  kaydındaki `history_anchor`'ın bağımsız bir kopyası: `ser2netweb history verify --anchor
+  "<chain head: sonrasındaki metin>" data/history/<hat>` hatta o zamandan beri neyin
+  kesildiğini ya da değiştiğini bulur) ve arşivlenmeyen kısım. Gönderilemeyen bir `.sha256`
+  (reddedildi ya da ser2netweb tam o sırada durduruldu) sonraki turlarda yeniden denenir; ne
+  diğer hatlar ne de yedekler onu bekler. **ser2netweb oradaki hiçbir dosyayı silmez ya da
+  üzerine yazmaz**: alınmış bir ad `-2`, `-3` … alır; hedefin boyutunu sınırda tutmak hedefe
+  kalmıştır (bir yaşam döngüsü kuralı, bir temizlik işi). Başarısız bir denemenin bıraktığı
+  geçici dosyanın üzerine aynı dosyanın sonraki denemesi yazar; adının alınmış olduğu anlaşılan
+  bir geçici dosya silinir (yalnızca belirtecinin işaretlediği, bu düğümün kendi geçici
+  dosyaları silinir).
 - **Dosya adları:** şu alanlarla bir şablon: `{node}` (bu düğümün adı), `{host}`, `{line}`
   (eşlemenin ya da hattın adı), `{line_id}`, `{port}` (seri port, `ttyUSB0`, ya da CAN kanalı),
   `{tcp}` (bir eşlemenin TCP portu), `{kind}` (`mapping` ya da `can`), `{date}` (`2026-12-13`),

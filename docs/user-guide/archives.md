@@ -62,10 +62,10 @@ configuration backup is restored.
   the serial ports use.
 - **When:** hourly (the default; a minute or two after the full hour), daily (after local
   midnight) or when a segment of a line closes. When such a time went by while ser2netweb was
-  not running (a computer that is off at night), the round goes at the next start. Whatever
-  the schedule, a line uploads **at once when what the destination has not got yet reaches
-  half of the line's size**, and *Upload now* sends at once. When the backups are ticked, a change of `config.json` sends one
-  at the next check.
+  not running (a computer that is off at night), the round goes at the next start. Whatever the
+  schedule, a line uploads **at once when what the destination has not got yet reaches half of
+  the line's size**, and *Upload now* sends at once. When the backups are ticked, a change of
+  `config.json` sends one at the next check.
 - **No gap, no overlap:** a destination keeps, per line, the number of the last record it got
   and the identity of the line's history (`data/history/archive.json`), and each upload begins
   right after it, also after a restart. Before each try of a file its name, records and
@@ -99,44 +99,43 @@ configuration backup is restored.
   (`damaged`) and logged, and the archive goes on after it. Files are made one at a time (the
   disk room for one is taken when it is made, not while it waits), so making them never holds
   up the serial bridges; sending them runs in parallel.
-- **A destination that can't be reached** (or where no line went) is tried again by a round
-  of its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
+- **A destination that can't be reached** (or where no line went) is tried again by a round of
+  its own after 30 s, 1, 2, 5, 10, 20 and then every 30 minutes, whatever its schedule (a
   change tries it at the next check, and ends a round still under way with the settings of
-  before, as switching the destination off does; the waits run on a clock that a clock set back or
-  forward does not move; a pending retry survives a restart); from the third failure in a row
-  it sends the notification *archive_failing*, then at most once a day while it goes on. A line whose oldest records are about to
-  go (its oldest segment holds records a destination has not got, and the line is within two
-  segments of its size or the data disk is near the history's floor, where the oldest
-  segments of all lines go) sends *archive_behind* and uploads at once, whatever the schedule.
-  Records a line dropped before they were sent are counted at the next check (the
-  destination's status: *records were dropped before they were sent*;
-  `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the next
-  file (a `.sha256` line, and the first line of a text file) and written to the line's
+  before, as switching the destination off does; the waits run on a clock that a clock set back
+  or forward does not move; a pending retry survives a restart); from the third failure in a
+  row it sends the notification *archive_failing*, then at most once a day while it goes on. A
+  line whose oldest records are about to go (its oldest segment holds records a destination has
+  not got, and the line is within two segments of its size or the data disk is near the
+  history's floor, where the oldest segments of all lines go) sends *archive_behind* and
+  uploads at once, whatever the schedule. Records a line dropped before they were sent are
+  counted at the next check (the destination's status: *records were dropped before they were
+  sent*; `ser2net_archive_missed_records_total`) and said with *archive_behind*, then in the
+  next file (a `.sha256` line, and the first line of a text file) and written to the line's
   history as a gap record. The count, and up to which record it went, is kept in
-  `data/history/archive-missed.json`: a restart neither counts nor says the same records
-  again. The destination's warning stays, also over a restart, until an admin presses
-  *Acknowledge* next to it (audited as `archive_missed_ack` with the number acknowledged; a
-  later upload does not clear it, the records are still lost). The count stays in the status
-  and the metric; the next drop shows the warning again, with its own number, and is said
-  with *archive_behind* at once.
-  What a server answered goes into the status and the notifications only classified
+  `data/history/archive-missed.json`: a restart neither counts nor says the same records again.
+  The destination's warning stays, also over a restart, until an admin presses *Acknowledge*
+  next to it (audited as `archive_missed_ack` with the number acknowledged; a later upload does
+  not clear it, the records are still lost). The count stays in the status and the metric; the
+  next drop shows the warning again, with its own number, and is said with *archive_behind* at
+  once. What a server answered goes into the status and the notifications only classified
   (refused, no answer, an FTP reply code, an HTTP status, an S3 error code), never as the
   server's own text.
-- **On the destination:** each file goes under a temporary name first
-  (`.<name>.<token>.part`, on WebDAV `.<name>.<token>.tmp`, since Nextcloud refuses `.part`;
-  the same for every try of that file from this node, renamed into place without replacing anything; S3 objects appear whole anyway), and a
-  **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum -c <file>.sha256`
-  checks, then comment lines: the line, the records and times in the file, its format, the
-  line's **chain head** at the upload (an independent copy of the audit log's
+- **On the destination:** each file goes under a temporary name first (`.<name>.<token>.part`,
+  on WebDAV `.<name>.<token>.tmp`, since Nextcloud refuses `.part`; the same for every try of
+  that file from this node, renamed into place without replacing anything; S3 objects appear
+  whole anyway), and a **`<file>.sha256`** next to it holds its SHA-256 in the form `sha256sum
+  -c <file>.sha256` checks, then comment lines: the line, the records and times in the file,
+  its format, the line's **chain head** at the upload (an independent copy of the audit log's
   `history_anchor`: `ser2netweb history verify --anchor "<the text after chain head:>"
   data/history/<line>` finds what was cut or changed in the line since) and what was not
   archived. A `.sha256` that did not go up (refused, or ser2netweb was stopped just then) is
   tried again at the next rounds; neither the other lines nor the backups wait for it.
-  **ser2netweb never deletes or writes over a file there**: a name that is taken
-  gets `-2`, `-3` …; keeping the destination's size in bounds is up to the destination (a
-  lifecycle rule, a cleanup job). A temporary file a failed try left behind is written over by
-  the next try of the same file; one whose name turned out to be taken is deleted (only this
-  node's own temporary files, which their token marks, are ever deleted).
+  **ser2netweb never deletes or writes over a file there**: a name that is taken gets `-2`,
+  `-3` …; keeping the destination's size in bounds is up to the destination (a lifecycle rule,
+  a cleanup job). A temporary file a failed try left behind is written over by the next try of
+  the same file; one whose name turned out to be taken is deleted (only this node's own
+  temporary files, which their token marks, are ever deleted).
 - **File names:** a template with the fields `{node}` (this node's name), `{host}`, `{line}`
   (the mapping's or bus's name), `{line_id}`, `{port}` (the serial port, `ttyUSB0`, or CAN
   channel), `{tcp}` (a mapping's TCP port), `{kind}` (`mapping` or `can`), `{date}`
