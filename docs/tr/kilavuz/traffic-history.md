@@ -97,7 +97,8 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 - **Modbus:** bir Modbus ağ geçidinin çerçeveleri baytlarının altında çözülmüş olarak
   gösterilir (birim, fonksiyon, adres, adet, değerler, bir istisna ve adı, hatalı CRC, bir
   Modbus/TCP çerçevesinin işlem numarası); her istek yanıtıyla eşlenir ve yanıt süresi
-  gösterilir. Modbus RTU taşıyan başka bir eşlemede **Modbus’ı çöz** işaretlenir. Yalnızca
+  gösterilir. Modbus RTU taşıyan başka bir eşlemede **Modbus’ı çöz** işaretlenir (master ağ
+  tarafında olmalı: cihaza gidenler istek olarak okunur; seri↔seri köprü çözülmez). Yalnızca
   görüntüdür: geçmiş baytları olduğu gibi tutar.
 - **Adminler** sekmede hattın boyutunu da (varsayılan, kendi boyutu ya da kapalı) ve **Bu
   geçmişi sil** düğmesini bulur.
@@ -116,15 +117,15 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 | CSV | olay başına bir satır: UTC zaman, epoch ns, kayıt, tür, oturum, oturumun türü, kullanıcısı ve adresi, yön, uzunluk, CAN kimliği (candump'ın yazdığı gibi: `123`, `18FF50E5x`) ve bayrakları (FD, BRS, ESI, RTR, ERR), hex, metin, ayrıntılar. BOM'lu UTF-8: bir hesap tablosu onu UTF-8 olarak okur. `=`, `+`, `-`, `@` (tam genişlikli biçimleri de), sekme ya da CR ile, boşluklardan ya da sıfır genişlikli karakterlerden sonra da, başlayan bir metin hücresinin önüne, hücre içinde de `;` ardından (Türkçe ya da Almanca bölge ayarlı bir hesap tablosu satırı orada böler) `'` konur; böylece hiçbir hesap tablosu bir cihazın ya da istemcinin baytlarını formül olarak çalıştırmaz; hex sütunu baytları tam olarak tutar |
 | JSON Lines | her alan, satır başına bir nesne (betikler, bir SIEM); satır ayırıcıları, bidi ve diğer denetim karakterleri metin biçimindeki gibi `\uXXXX` olarak yazılır, her kayıt tek satırdır |
 | pcapng | Wireshark: hat için bir arayüz, her veri kaydı için yönü ve ns zaman damgasıyla bir paket, oturum ve hattın olayları paket yorumlarında (son paketten sonrakiler sonda verisiz bir pakette); bir CAN hattı SocketCAN çerçeveleri, bir eşlemenin baytları ham yük (`LINKTYPE_USER0`) olarak |
-| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
+| candump, ASC, TRC, BLF | can-utils, Vector ve PEAK araçları için bir CAN hattının çerçeveleri (biçimin yorum satırı varsa oturumlar ve olaylar yorum olarak; BLF python-can ister). Bir istemcinin reddedilen, süresi geçen ya da gönderilemeyen çerçevesi metin biçimlerinde, sonucu önündeki yorumda olmak üzere bulunur; yorumu olmayan BLF dosyasına yazılmaz. Bir BLF dosyası ilk baytı gitmeden önce veri diskinde bütün olarak yapılır: en çok 500 000 kayıt (daha fazlası için candump ya da ASC alın) ve disk neredeyse doluyken yapılmaz |
 | Ham arşiv (`.zip`) | segmentler ve `manifest.json` saklandığı gibi: `ser2netweb history verify <zip>` çevrimdışı denetler, `ser2netweb history export <zip>` dönüştürür |
 | Oturumlar (CSV, JSON) | yalnızca oturum listesi, trafik olmadan (süzgeçlerden zaman aralığı ve oturum uygulanır); oturumların bittiği sırayla (hâlâ açık olanlar sonda) |
 
-Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat, biçim,
-aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, açılamayan ya da
-sınırın bu arada sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir indirme
-bildirir, asla tam bir indirme değil; all.log `broken off` yazar; `ser2netweb history export` 2 ile çıkar ve
-başladığı dosyayı siler.
+Her indirme denetim kaydına yazılır (`history_export`, `api_history_export`: kim, hat,
+biçim, aralık, süzgeçler). Sonuna kadar okunamayan bir indirme (hasarlı bir blok, açılamayan
+ya da sınırın bu arada sildiği bir segment) yarıda kesilir: tarayıcı ya da istemci eksik bir
+indirme bildirir, asla tam bir indirme değil; all.log `broken off` yazar; `ser2netweb
+history export` 2 ile çıkar ve başladığı dosyayı siler.
 
 Geçmişi okumak köprüleri hiç bekletmez: sayfalar, zincir denetimleri ve indirmeler kendi
 iş parçacıklarında çalışır; kullanıcı başına aynı anda en çok 2 okuma (sayfalar, zincir
@@ -191,8 +192,8 @@ küçültmek en eski kayıtları hemen siler.
 
 | Hattaki trafik | Diskte | 100 MB yaklaşık |
 |---|---|---|
-| Bir GPS alıcısı: saniyede 2 NMEA cümlesi | 30 B/sn | 5 hafta |
-| Modbus RTU: saniyede 10 sorgu | 170 B/sn | 7 gün |
+| Bir GPS alıcısı: saniyede 2 NMEA cümlesi | 120 B/sn | 10 gün |
+| Modbus RTU: saniyede 10 sorgu | 230–300 B/sn | 4–5 gün |
 | CAN: saniyede 1000 çerçeve (500 kbit/s'in yaklaşık %35'i) | 3,5 KB/sn | 8 saat |
 | 115200 baud, iki yönde yarı yüklü, sıkıştırılamayan veri | 12 KB/sn | 2 saat |
 | Kimsenin kullanmadığı bir hat | yalnızca oturumlar ve olaylar | aylar |

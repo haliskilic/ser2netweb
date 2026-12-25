@@ -1572,6 +1572,24 @@ def test_room_written_full_again():
         paused, gone, said, disk = run(None, 0.5, 3.5)
         assert paused > 3 * 3600 and 2 <= said <= 4, (paused, said)
         assert gone * disk.SEG <= 2 * 110 * MB, gone
+        # the folder of the first deletion is deleted itself (its line is gone): the looks go
+        # on by another line's, and that deleting frees nothing is still found out
+        logs = []
+        disk = pool_module.time = FullDisk(None)
+        storage.space = lambda path: None if path == "/A" and disk.now > 1003 else disk(path)
+        pool = WriterPool(threads=1, log=logs.append)
+        pool.stores = lambda: [disk]
+        disk.written = 1
+        pool.make_room("/A")
+        for second in range(3600):
+            disk.now += 1
+            disk.segs = 400
+            while pool._timers and pool._timers[0][0] <= disk.now:
+                heapq.heappop(pool._timers)[2]._kick()
+            if second % 10 == 0 and pool.make_room("/B"):
+                disk.written += MB
+        assert any("freed no space" in m for m in logs) and len(disk.gone) < 100, \
+            (len(disk.gone), logs)
     finally:
         storage.space, pool_module.time = real, real_time
     # the pool's own threads look, without anyone asking for room

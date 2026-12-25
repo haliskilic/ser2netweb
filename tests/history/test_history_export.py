@@ -284,7 +284,8 @@ def test_raw_archive_and_cli(folder, keys):
                 from ser2netweb.can.formats import read_frames
                 blf = export(r, "blf")
                 frames = read_frames(io.BytesIO(blf), "blf")
-                assert len(frames) == 7, frames
+                # (the frame that was refused was never on the bus: not in it)
+                assert len(frames) == 6 and 0x7E1 not in [x.frame.can_id for x in frames], frames
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print("raw archive: verifies offline, reads like the folder; `history export` converts "
@@ -684,6 +685,44 @@ def test_can_details():
           "events after the last frame, a range without frames  OK")
 
 
+def test_utc_headers():
+    """ASC and TRC files with times in UTC say that their own date is local time."""
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_utc_")
+    try:
+        keys = data.build_all(tmp)
+        with HistoryReader(os.path.join(tmp, keys["can"])) as r:
+            for fmt in ("asc", "trc", "candump"):
+                text = export(r, fmt, utc=True).decode("latin-1")
+                assert ("start time: this computer's local time" in text) == (fmt != "candump")
+                assert "times: UTC\n" not in text or fmt == "candump", (fmt, text[:400])
+                assert "local time" not in export(r, "candump", utc=True).decode()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("ASC and TRC: what is UTC and what is not  OK")
+
+
+def test_segment_cut_after_its_header():
+    tmp = tempfile.mkdtemp(prefix="s2n_hx_cut_")
+    try:
+        key = data.build_many(tmp, n=9000)
+        with HistoryReader(os.path.join(tmp, key)) as r:
+            info = [i for i in r.segments() if i.closed][1]
+            path, length = os.path.join(tmp, key, info.name), info.header.length
+        with open(path, "r+b") as fh:
+            fh.truncate(length)
+        with HistoryReader(os.path.join(tmp, key)) as r:
+            for fmt in ("text", "csv"):
+                try:
+                    export(r, fmt)
+                except hx.ExportError as e:
+                    assert f"segment {info.seq}: it is cut short" in str(e), e
+                else:
+                    raise AssertionError(f"{fmt}: as if whole")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("a segment cut right after its header: the download fails  OK")
+
+
 def test_names_and_times():
     assert hx.filename("PLC 1/ä", "text", data.START, data.START + 10**9) == \
         "PLC_1_history_20270115-080000_20270115-080001.log"
@@ -723,6 +762,8 @@ if __name__ == "__main__":
             test_text_content(folder, keys)
             test_pcapng(folder, keys)
             test_raw_archive_and_cli(folder, keys)
+            test_utc_headers()
+            test_segment_cut_after_its_header()
             test_names_and_times()
             test_failures_raise()
             test_segment_that_cant_be_read()

@@ -338,9 +338,10 @@ class WriterPool:
         return int(sum(e[2] for e in self._unshown))
 
     def _watch_room(self, folder: str) -> None:
-        """Look at the free space again in WATCH_S (room_lock held)."""
-        if not self._watched:
-            self._watched = folder
+        """Look at the free space again in WATCH_S, by the folder room was made for last
+        (room_lock held): one of before may be deleted meanwhile."""
+        pending, self._watched = bool(self._watched), folder
+        if not pending:
             self.wake_at(self._watch, time.monotonic() + WATCH_S)
 
     def _look_again(self) -> None:
@@ -351,6 +352,9 @@ class WriterPool:
         try:
             folder, self._watched = self._watched, ""
             found = storage.space(folder) if self._unshown else None
+            if found is None and self._unshown:   # (deleted meanwhile: a line's that is there)
+                folder = next((st.folder for st in self.stores()), folder)
+                found = storage.space(folder)
             if found is not None:
                 self._still_to_show(found[0])
             if self._unshown:
