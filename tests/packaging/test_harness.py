@@ -8,6 +8,8 @@ Checked:
     taskkill /T), so nothing is left holding ports, devices or the output pipes;
   * a test file passes only when it also reached its end: its last line starts with PASS (or
     SKIP), so one ended half-way by a sys.exit(0) of the code under test fails;
+  * -v shows the end of a passing file's stderr, and the summary names a pass with an error
+    there (a background task or a thread that died);
   * -j N: files run N at a time (two that wait for each other both pass), each one's
     PASS / FAIL block (stdout and stderr) printed whole, failures and skips collected; the
     longest first (DURATIONS), the SERIAL ones apart, every name there a listed file; -j
@@ -213,6 +215,29 @@ def test_ends_at_its_last_line():
                      r"PASS or SKIP line: ended early\?\)\none  OK$", text), text
     assert re.search(r"(?m)^FAIL  fails_late\.py  \([\d.]+s\)$", text), text
     print("run_all: a file that ends with status 0 before its last line (PASS / SKIP) fails  OK")
+
+
+def test_unnoticed_errors_are_named():
+    """A background task or a thread that dies next to checks that pass."""
+    scripts = {
+        "task.py": ('import asyncio, gc, sys\nasync def dies():\n    raise RuntimeError("task died")\n'
+                    'async def main():\n    t = asyncio.create_task(dies())\n'
+                    '    await asyncio.sleep(0)\n    del t\n    gc.collect()\n'
+                    'asyncio.run(main())\nsys.stderr.write("later line\\n" * 1000)\nprint("PASS")\n'),
+        "thread.py": ('import threading\ndef check():\n    assert 1 == 2, "in a thread"\n'
+                      't = threading.Thread(target=check)\nt.start()\nt.join()\nprint("PASS")\n'),
+        "quiet.py": 'import sys\nsys.stderr.write("only a note\\n")\nprint("PASS")\n',
+    }
+    unnoticed: list = []
+    passed, text = _run_scripts(scripts, verbose=True, unnoticed=unnoticed)
+    assert all(passed.values()) and unnoticed == ["task.py", "thread.py"], (passed, unnoticed)
+    for said in ("exception was never retrieved", "RuntimeError: task died", "later line",
+                 "AssertionError: in a thread", "only a note"):
+        assert re.search(f"(?m)^      .*{said}", text), (said, text[-1500:])
+    unnoticed.clear()
+    _passed, text = _run_scripts(scripts, unnoticed=unnoticed)
+    assert "died" not in text and unnoticed == ["task.py", "thread.py"], (text, unnoticed)
+    print("run_all: -v shows a passing file's stderr; one with an error there is named  OK")
 
 
 def test_parallel_plan_and_jobs():
@@ -660,6 +685,7 @@ if __name__ == "__main__":
     test_timeout_kills_what_the_test_started()
     test_parallel_runs()
     test_ends_at_its_last_line()
+    test_unnoticed_errors_are_named()
     test_parallel_plan_and_jobs()
     test_port_claims()
     test_server_moves_off_a_taken_port()
