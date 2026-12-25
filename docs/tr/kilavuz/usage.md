@@ -58,7 +58,9 @@ Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak
   eşlemelerinde operator'ler cihaza yazabilir (Modbus gateway konsolu yalnızca hattı izler
   ve hex görünümünde açılır); konsoldaki **BREAK gönder** düğmesi, telnet istemcisinin
   BREAK'i gibi seri hattı 0,25 sn break durumunda tutar (denetim kaydına `mapping_break`
-  olarak yazılır). Operator'ün metin görünümü bir terminaldir: cihazın çıktısında bir terminal
+  olarak yazılır; başka süreler, tekrarlama ve Linux SysRq: [BREAK ve
+  SysRq](console.md#break-ve-sysrq)). Konsol, cihazın son çıktısıyla açılır (3.13.0; eşlemede başka bir değer
+  seçilmedikçe 16 KB): bkz. [Önceki çıktı](console.md#önceki-çıktı). Operator'ün metin görünümü bir terminaldir: cihazın çıktısında bir terminal
   sorgusu (`ESC [ c`) varsa, tam ekran programların beklediği gibi, cihaza kendiliğinden yanıt
   verir; ikili protokol konuşan bir cihazı yalnızca izlemek için kendiliğinden bir şey
   göndermeyen hex görünümünü kullan. Hex görünümü iki yönü gösterir; viewer'lar yalnızca cihazın

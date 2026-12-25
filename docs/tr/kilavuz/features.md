@@ -312,7 +312,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   [İzleme & Syslog](../MONITORING.md).
 - **Gözlemlenebilirlik:** per-mapping trafik trace (hex/timestamp, döner dosyalar,
   arayüzden indirilir), Prometheus `/metrics`, denetim kaydı ekranı, canlı log görüntüleyici,
-  **tarayıcı-içi seri konsol** (xterm.js, WebSocket — trafiği izle veya cihaza yaz) ve
+  **tarayıcı-içi seri konsol** (xterm.js, WebSocket — trafiği izle veya cihaza yaz; cihazın
+  [son çıktısıyla](console.md#önceki-çıktı) açılır) ve
   iki yönlü, zaman damgalı **canlı hex görünümü**. Panodaki **Gelen / Giden** sayaçları
   (`/api/v1/status`'ta `bytes_in` / `bytes_out`, `/metrics`'te
   `ser2net_mapping_bytes_in_total` / `ser2net_mapping_bytes_out_total`) seri cihazdan
@@ -325,7 +326,8 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   cihaza neyin gidip geri geldiğini ve hatta ne olduğunu, hat başına bir boyuta kadar,
   özet zinciriyle döngüsel bir depoda tutar; süzgeçli, canlı izlemeli ve Modbus çözen bir
   Geçmiş sekmesi; metin, CSV, JSON Lines, pcapng, CAN kayıt biçimleri ya da ham arşiv olarak
-  indirme ([Trafik geçmişi](traffic-history.md)); geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
+  indirme ([Trafik geçmişi](traffic-history.md)); bir âna ad veren
+  [işaretler](traffic-history.md#işaretler) (3.13.0) ve ikisinin arasını indirme; geçmişin bir klasöre, SFTP, FTPS, SMB, WebDAV ya
   da S3 uyumlu depolamaya dosya dosya gönderilmesi ve şifrelenmiş yapılandırma yedekleri
   ([Arşiv hedefleri](archives.md)).
 - **Konsol komutları ve diziler** (3.6.0): kayıtlı komutlar (ortak, eşlemeye özel, hesaba
@@ -333,6 +335,14 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   diziler; sunucuda bir ya da birçok eşlemede, her birinin kendi değerleriyle (tablo ya da
   CSV) çalışır, çalışırken portu tek başına tutar, döküm tutar; XMODEM / YMODEM ile dosya
   gönderme; hepsi REST API'de de ([ayrıntı](console.md)).
+- **Tek REST çağrısıyla soru ve yanıt** (3.13.0): cihaza baytlar gider, tam yanıtı döner; bir
+  ayırıcı, uzunluk, desen ya da duraklama yanıtı bitirir ([REST API](rest-api.md)).
+- **BREAK süresi, tekrarlama ve SysRq** (3.13.0): istenen sürede BREAK, cihaz açılırken her
+  saniye bir BREAK ve Linux SysRq tuşları; konsoldan ve REST ile
+  ([ayrıntı](console.md#break-ve-sysrq)).
+- **DTR ve RTS elle** (3.13.0): konsoldan, REST ile ve dizilerde; eşleme başına, bir kartı
+  sıfırlamak gibi adlandırılmış desenlerle
+  ([ayrıntı](console.md#dtr-rts-ve-sıfırlama-desenleri)).
 
 ## Bildirimler
 

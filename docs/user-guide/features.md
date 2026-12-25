@@ -302,7 +302,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   [Monitoring & Syslog](../MONITORING.md).
 - **Observability:** per-mapping traffic trace (hex/timestamp, rotated files, downloadable
   from the UI), Prometheus `/metrics`, an audit log page, live log viewer, an in-browser
-  **serial console** (xterm.js over WebSocket — watch traffic or type to the device) and a
+  **serial console** (xterm.js over WebSocket — watch traffic or type to the device; it opens with
+  the device's [last output](console.md#earlier-output)) and a
   timestamped **live hex view** of both directions. The dashboard's **In / Out** counters
   (also `bytes_in` / `bytes_out` in `/api/v1/status`, `ser2net_mapping_bytes_in_total` /
   `ser2net_mapping_bytes_out_total` in `/metrics`) are the bytes read from and written to
@@ -315,7 +316,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   where, what went to the device and came back, and what happened on the line, in a
   circular store of a size per line with a hash chain; a History tab with filters, follow
   mode and Modbus decoding, downloads as text, CSV, JSON Lines, pcapng, CAN log formats or
-  a raw archive ([Traffic history](traffic-history.md)); the history sent to a folder, SFTP,
+  a raw archive ([Traffic history](traffic-history.md)); [marks](traffic-history.md#marks)
+  (3.13.0) that name a moment, and downloads between two of them; the history sent to a folder, SFTP,
   FTPS, SMB, WebDAV or S3-compatible storage file after file, and encrypted configuration
   backups ([Archive destinations](archives.md)).
 - **Console commands and sequences** (3.6.0): saved commands (shared, per mapping, per
@@ -323,6 +325,14 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   parameters, run on the server on one mapping or many at once with their own values (a
   table or CSV), alone on the port while they run, with transcripts; XMODEM / YMODEM file
   sending; all of it in the REST API too ([more](console.md)).
+- **One REST call for a question and its answer** (3.13.0): bytes to the device and exactly what it
+  answered, ended by a delimiter, a length, a pattern or a pause ([REST API](rest-api.md)).
+- **BREAK length, repeat and SysRq** (3.13.0): a BREAK of a chosen length, one every second while
+  a device starts, and Linux SysRq keys, from the console and over REST
+  ([more](console.md#break-and-sysrq)).
+- **DTR and RTS by hand** (3.13.0): switched from the console, over REST and in sequences, with
+  named patterns per mapping such as a board's reset
+  ([more](console.md#dtr-rts-and-reset-patterns)).
 
 ## Notifications
 

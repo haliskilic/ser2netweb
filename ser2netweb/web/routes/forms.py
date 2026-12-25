@@ -19,12 +19,13 @@ from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
 from jinja2 import pass_environment
 
 from ...config import (
-    CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, POINT_HA_KEYS,
-    REDACTED,
+    BREAK_MS, CONSOLE_REPLAY_KB, CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S,
+    POINT_HA_KEYS, REDACTED,
     ConfigError, FieldNote, LdapSettings, MappingConfig, ModbusPoint, OidcSettings,
     SerialSettings, canonical_device, identity_text, mapping_revision, unstorable_text,
     valid_mapping_id,
 )
+from ... import linesteps
 from ...engine import netinfo, portlist, serial_io
 from ...i18n import _, ngettext
 from .. import oidc_auth
@@ -169,6 +170,8 @@ def _field_label(name: str) -> str:
         "opt_idle_timeout_s": _("Idle timeout (s)"),
         "opt_max_connection_time_s": _("Max connection time (s)"),
         "opt_no_data_alarm_s": _("No-data alarm (s)"),
+        "opt_break_ms": _("BREAK length (ms)"),
+        "opt_console_replay_kb": _("Earlier output in the console (KB)"),
         "opt_pack_gap_ms": _("Packing gap (ms)"),
         "opt_pack_max_bytes": _("Packing frame size (bytes)"),
         "opt_poll_interval_s": _("Poll interval (s)"),
@@ -283,8 +286,13 @@ _OPTIONAL_FORM_FIELDS = {
     "opt_trace_max_mb": ("options", ("trace_max_mb", "trace_keep")),
     # forms before 2.9 don't have it
     "opt_console_encoding": ("options", ("console_encoding",)),
+    # forms before 3.13.0 don't have it
+    "opt_break_ms": ("options", ("break_ms",)),
+    "opt_console_replay_kb": ("options", ("console_replay_kb",)),
     # forms before 3.6.0 don't have the content rules (the marker's value: how many rows)
     "opt_content_rules_shown": ("options", ("content_rules",)),
+    # forms before 3.13.0 don't have the line actions (the marker's value: how many rows)
+    "opt_line_actions_shown": ("options", ("line_actions",)),
     "mqtt_payload_format": ("mqtt", ("payload_format", "sparkplug_group_id", "sparkplug_node_id")),
     # every node since 2.3.0 reads it, but forms before 2.9.0 have no input for it
     "mqtt_client_id": ("mqtt", ("client_id",)),
@@ -534,6 +542,11 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
         options["trace_keep"] = _num(form, "opt_trace_keep", 3, strict=strict)
     if "opt_console_encoding" in form:
         options["console_encoding"] = form.get("opt_console_encoding", "").strip()
+    if "opt_console_replay_kb" in form:
+        options["console_replay_kb"] = _num(form, "opt_console_replay_kb", CONSOLE_REPLAY_KB,
+                                            strict=strict)
+    if "opt_break_ms" in form:
+        options["break_ms"] = _num(form, "opt_break_ms", BREAK_MS, strict=strict)
     if "opt_no_data_alarm_s" in form:
         options["no_data_alarm_s"] = _num(form, "opt_no_data_alarm_s", 0, strict=strict)
         options["no_data_reply_only"] = _checkbox(form, "opt_no_data_reply_only")
@@ -557,6 +570,8 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
                             if form.get("opt_pack_max_bytes") else 0))
     if "opt_content_rules_shown" in form:
         options["content_rules"] = _content_rules_from_form(form, strict)
+    if "opt_line_actions_shown" in form:
+        options["line_actions"] = _line_actions_from_form(form)
     if "opt_modbus_unit_map" in form:
         options["modbus_unit_map"] = _parse_unit_map(form.get("opt_modbus_unit_map", ""), strict)
     if "opt_modbus_holdoff_s" in form:
@@ -638,6 +653,23 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
                if "modbus_block_reads_shown" in form else {}),
         },
     }
+
+
+def _line_actions_from_form(form: Form) -> list:
+    """The line actions of a mapping form: the rows it shows (opt_line_actions_shown says how
+    many; row N's fields are opt_laN_name, _steps and _confirm). An empty row is left out."""
+    try:
+        rows = int(form.get("opt_line_actions_shown") or 0)
+    except ValueError:
+        rows = 0
+    out = []
+    for i in range(max(0, min(rows, linesteps.ACTIONS_MAX + 1))):   # (as the content rules)
+        key = f"opt_la{i}_"
+        name, steps = form.get(key + "name", "").strip(), form.get(key + "steps", "").strip()
+        if name or steps:
+            out.append({"name": name, "steps": steps,
+                        "confirm": _checkbox(form, key + "confirm")})
+    return out
 
 
 def _content_rules_from_form(form: Form, strict: bool) -> list:
@@ -997,6 +1029,9 @@ FORM_BLOCKS_SINCE = {
     "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
     "modbus_line": (3, 13, 0),      # a gateway's pause for silent units, urgent requests, RTU, memory
     "local_echo": (3, 13, 0),       # an RS-485 adapter that echoes what is sent
+    "line_actions": (3, 13, 0),     # named DTR / RTS patterns
+    "break_ms": (3, 13, 0),         # how long a serial BREAK lasts
+    "console_replay": (3, 13, 0),   # the device's last output when a console opens
 }
 
 
@@ -1129,6 +1164,7 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
                                                   ("serial_b_", mapping.serial_b))
                          if (moved := _usb_moved(side, ports, links))},
            "live_settings": live_settings, "content_rules_max": CONTENT_RULES_MAX,
+           "line_presets": linesteps.PRESETS, "line_actions_max": linesteps.ACTIONS_MAX,
            "modbus_points_json": (_reshown_points(form, mapping) if form is not None
                                   else _modbus_points_json(mapping)),
            "ports": portlist.visible(ports), "ips": ips, "error": error, "remote": remote,

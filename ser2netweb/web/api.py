@@ -33,6 +33,7 @@ from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
+from .routes import line_calls
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
 from .routes import history as history_routes
@@ -983,6 +984,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
               methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
+        # the serial line's calls: DTR / RTS, ... (routes/line_calls.py)
+        *line_calls.api_routes(state),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
         # the CAN buses (routes/can.py; their stream is a WebSocket of routes/can_stream.py)
         *can_routes.api_routes(state),
@@ -1023,6 +1026,7 @@ _MAPPING_CLASSES = {
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
     "ContentRule": config.ContentRule,
+    "LineAction": config.LineAction,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -1112,6 +1116,24 @@ _NOTES = {
                                           "\\\\ \\xHH for those bytes); \"\" = none.",
     ("MappingOptions", "pack_max_bytes"): "raw: a frame is sent once it has this many bytes; "
                                           "0 = 4096 while packing is on.",
+    ("MappingOptions", "console_replay_kb"): "The web console opens with this many KB of what "
+                                             "the device sent last (0-256, 0 = off; API "
+                                             "feature console-replay). Not on a Modbus "
+                                             "gateway.",
+    ("MappingOptions", "break_ms"): "How long a serial BREAK lasts (50-3000): a telnet "
+                                    "client's, the console's, a sequence's, POST "
+                                    "/mappings/{mid}/break's (API feature break).",
+    ("MappingOptions", "line_actions"): "Named patterns on DTR / RTS, such as a board's "
+                                        "reset (at most 16, API feature lines): POST "
+                                        "/mappings/{mid}/lines plays one. Left out of an "
+                                        "answer when there are none.",
+    ("LineAction", "name"): "At most 64 characters, no colon; letter case doesn't tell two "
+                            "apart.",
+    ("LineAction", "steps"): "What is switched, and how long it is held: dtr, rts or break "
+                             "with on or off, and times in ms, separated by commas, e.g. "
+                             "\"dtr off, rts on, 100 ms, rts off\". Lines before the same time "
+                             "switch together; at most 32 steps and 10 s.",
+    ("LineAction", "confirm"): "The web console asks before it plays it (REST doesn't).",
     ("MqttSettings", "password"): "Masked as ******** for a viewer token; sent back so in a PUT "
                                   "or PATCH, the stored one stays.",
     ("MqttSettings", "client_key_password"): "The password of an encrypted client_key. "
@@ -1358,6 +1380,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
+    schemas.update(line_calls.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
     schemas.update(history_nodes_routes.openapi_schemas())
@@ -1684,6 +1707,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                           "(setup_incomplete)."),
         "PreconditionFailed": _json("Error", "If-Match names another revision of the mapping "
                                              "(precondition_failed): GET it again."),
+        "RegexTooSlow": _json("Error", "The regex took too long on the device's answer "
+                                       "(regex); the bytes were sent (`sent`)."),
+        "NoReply": _json("Error", "The device sent nothing in time (no_reply)."),
+        "TooManyCalls": _json("Error", "Too many calls wait for a device now (limit)."),
         "LiveConflict": _json("Error", "The live settings can't be saved as default, or put "
                                        "back to default, alone (conflict): the result would "
                                        "clash with another mapping's or CAN bus's version "
@@ -2068,6 +2095,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
+            **line_calls.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),
             **history_nodes_routes.openapi_paths(op),

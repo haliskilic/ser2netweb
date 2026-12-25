@@ -26,10 +26,13 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..engine.bridge import MappingRunner
+from ..config import line_action
+from ..engine.bridge import LINES_IDLE_S, LineRefused, MappingRunner
+from ..engine.serial_compat import read_lines, set_lines
 from ..engine.writerhold import WriterHold
 from ..history.capture import Actor
 from ..history.capture import Session as LineSession
+from ..linesteps import parse as parse_lines
 from .engine import Inbox, LinkError
 
 if TYPE_CHECKING:
@@ -129,11 +132,11 @@ class RunnerLink:
         if self.session is not None:
             self.session.bytes_in += len(data)
 
-    async def send_break(self) -> None:
+    async def send_break(self, ms: Optional[int] = None) -> None:
         self._check()
         if not await self.runner.send_break(
                 self.label, self._sid(),
-                self.session.user if self.session is not None else "", hold=self.hold):
+                self.session.user if self.session is not None else "", hold=self.hold, ms=ms):
             raise LinkError("port", "no serial BREAK was sent: the serial port is not open, "
                                     "or it can't send one")
 
@@ -151,12 +154,9 @@ class RunnerLink:
         ser = self.runner.serial_instance
         if ser is None:
             return False
-        was = {"dtr": getattr(ser, "dtr", None), "rts": getattr(ser, "rts", None)}
+        was = read_lines(ser)
         try:
-            if dtr is not None:
-                ser.dtr = dtr
-            if rts is not None:
-                ser.rts = rts
+            set_lines(ser, dtr, rts)
         except Exception:
             return False
         # (in the line's history as an RFC 2217 client's line change is: a board's reset)
@@ -164,6 +164,27 @@ class RunnerLink:
             if value is not None:
                 self.event("serial-setting", setting=name, value=value, was=was[name])
         return True
+
+    async def play_lines(self, what: str, action: bool = False) -> None:
+        """Play the pattern `what` on DTR / RTS, or the mapping's line action of that name."""
+        self._check()
+        text = what
+        if action:
+            named = line_action(self.runner.mapping.options, what)
+            if named is None:
+                raise LinkError("failed", f"the mapping has no line action “{what}”")
+            text = named.steps
+        try:
+            await self.runner.play_lines(
+                parse_lines(text), self.label, self._sid(),
+                self.session.user if self.session is not None else "", hold=self.hold,
+                action=what if action else "")
+        except ValueError as e:   # (a stored action that is none)
+            raise LinkError("failed", f"line action “{what}”: {e}") from None
+        except LineRefused as e:
+            self._check()
+            raise LinkError(e.code if e.code in ("port", "busy") else "failed",
+                            str(e)) from None
 
     async def wait_open(self, timeout: float = PORT_OPEN_WAIT_S) -> bool:
         """Wait until the serial port is open (at most `timeout`)."""
@@ -188,6 +209,9 @@ class _Monitor:
         if self.session is not None:
             self.session.received(len(data))
 
+    def port_lost(self) -> None:
+        self.inbox.port_lost()
+
     def close(self) -> None:
         self.inbox.close("the mapping stopped or restarted")
 
@@ -200,29 +224,66 @@ class Attached:
     session: Optional[LineSession] = None   # the job's in the traffic history (`who`)
 
 
+class Stopped(Exception):
+    """The job was stopped before it had the port to itself (attach's `stopped`)."""
+
+
+async def lines_free(runner: MappingRunner, hold: WriterHold, timeout: float = LINES_IDLE_S,
+                     stopped: Optional[asyncio.Event] = None) -> None:
+    """After `hold` was taken: a pattern on DTR / RTS or a BREAK under way ends first (at
+    most `timeout` seconds), so the lines don't move under the job. Releases the hold and
+    raises when that can't be (Busy), or `stopped` is set meanwhile (Stopped)."""
+    try:
+        idle = asyncio.ensure_future(runner.lines_idle(timeout))
+        waits: set[asyncio.Future[Any]] = {idle}
+        if stopped is not None:
+            waits.add(asyncio.ensure_future(stopped.wait()))
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            if not idle.done():
+                raise Stopped
+            free = idle.result()
+        finally:
+            for w in waits:
+                w.cancel()
+        if not free:
+            raise Busy("a pattern on DTR / RTS or a BREAK")
+        if runner.status.state == "stopped":
+            raise Gone("the mapping stopped or restarted")
+    except BaseException:
+        runner.release_writers(hold)
+        raise
+
+
 @contextlib.asynccontextmanager
 async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
                  encoding: str = "utf-8", job: str = "", who: Any = None,
                  meta: Optional[dict[str, Any]] = None, start: Optional[dict[str, Any]] = None,
-                 keep_session: bool = False) -> AsyncIterator[Attached]:
+                 keep_session: bool = False, quiet: bool = False,
+                 lines_wait: float = LINES_IDLE_S,
+                 stopped: Optional[asyncio.Event] = None) -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
     holds it, Gone when the runner stopped (nothing would feed or close its inbox). An
     exclusive job first waits for what the previous hold left to do (runner.deferred_done:
     its last bytes out, a leaving client's line settings put back). `who`: the job's
     session in the line's traffic history (`meta`: more of its attributes; `start`: the
     details of its job-start event, first in it), closed here unless `keep_session` (the
-    caller closes it, with the job's end: jobs.py)."""
+    caller closes it, with the job's end: jobs.py). `quiet`: a hold of moments (exchange.py):
+    in the log and as a hold-end event only when it discarded something. `lines_wait`,
+    `stopped`: how long it waits for a pattern on DTR / RTS under way, and what ends that wait
+    (lines_free)."""
     if runner.status.state == "stopped":
         raise Gone("the mapping stopped or restarted")
     if exclusive:
         await runner.deferred_done()
         if runner.status.state == "stopped":
             raise Gone("the mapping stopped or restarted")
-    hold = WriterHold(label, job) if exclusive else None
+    hold = WriterHold(label, job, quiet) if exclusive else None
     if hold is not None:
         other = runner.hold_writers(hold)
         if other is not None:
             raise Busy(other.label)
+        await lines_free(runner, hold, lines_wait, stopped)
     elif runner.writer_hold is not None:
         raise Busy(runner.writer_hold.label)
     inbox = Inbox(encoding)
@@ -232,7 +293,7 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
     runner.add_monitor(mon)
     if session is not None and start is not None:
         link.event("job-start", **start)
-    if hold is not None:
+    if hold is not None and not quiet:
         link.event("hold-start", job=job, label=label)
     try:
         yield Attached(link, inbox, hold, session)
@@ -241,8 +302,9 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
         if hold is not None:
             runner.release_writers(hold)
             report = hold.report()   # (who sent what meanwhile: discarded or refused)
-            link.event("hold-end", job=job, label=label, discarded=report["bytes"],
-                       sources=report["sources"])
+            if report["sources"] or not quiet:
+                link.event("hold-end", job=job, label=label, discarded=report["bytes"],
+                           sources=report["sources"])
         if session is not None and not keep_session:
             session.close("job ended")
 

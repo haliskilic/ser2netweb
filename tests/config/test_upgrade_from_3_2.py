@@ -83,7 +83,7 @@ LATER_SETTINGS = {   # in config.json's own sections (3.13.0)
 LATER_MAPPING = {    # in a section of each mapping (3.13.0)
     "serial.advanced": {"local_echo": "auto"}, "serial_b.advanced": {"local_echo": "auto"},
     "options": {"modbus_holdoff_s": 0, "modbus_urgent": "", "modbus_client_framing": "tcp",
-                "modbus_cache_ms": 0},
+                "modbus_cache_ms": 0, "console_replay_kb": 16, "break_ms": 250},   # (an empty line_actions is not saved)
     "mqtt": {"ha_discovery": False, "ha_prefix": "homeassistant"},
 }
 LATER_POINT = {      # in each Modbus point (3.13.0)

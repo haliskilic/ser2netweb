@@ -2295,24 +2295,24 @@ def main():
             # the content rules' rows: Add a rule / Remove number the rows' fields and the
             # count the save reads; the pattern's example follows the match type
             rows = ("() => { const b = document.querySelector('#form-panel "
-                    "[data-content-rules]'); return [b.querySelector('[data-cr-count]').value, "
+                    "#mf-alarms [data-content-rules]'); return [b.querySelector('[data-cr-count]').value, "
                     "[...b.querySelectorAll('[data-cr-rows] [data-cr]')].map(f => f.name), "
                     "b.querySelector('[data-cr-add]').disabled]; }")
             before = page.evaluate(rows)
             n_rows = int(before[0])
-            page.click("#form-panel [data-cr-add]")
+            page.click("#mf-alarms [data-cr-add]")
             count, names, _full = page.evaluate(rows)
             new = [x for x in names if x.startswith(f"opt_cr{n_rows}_")]
             if count != str(n_rows + 1) or len(new) != 7:
                 problems.append(f"content rules: Add a rule gave {count} rows, {names}")
-            last = "#form-panel [data-cr-rows] [data-cr-row]:last-child "
+            last = "#mf-alarms [data-cr-rows] [data-cr-row]:last-child "
             page.select_option(last + "[data-cr=match]", "hex")
             if page.get_attribute(last + "[data-cr=pattern]", "placeholder") != "e.g. 02 FF 10":
                 problems.append("content rules: the pattern's example did not follow the type")
             if page.evaluate(f"() => document.querySelector('{last}[data-cr=pattern]')"
                              ".required") is not True:
                 problems.append("content rules: an added row's pattern is not required")
-            page.click("#form-panel [data-cr-rows] [data-cr-row]:first-child [data-cr-remove]")
+            page.click("#mf-alarms [data-cr-rows] [data-cr-row]:first-child [data-cr-remove]")
             count, names, _full = page.evaluate(rows)
             want = [f"opt_cr{i}_{k}" for i in range(n_rows)
                     for k in ("name", "match", "enabled", "pattern", "direction", "interval_s",

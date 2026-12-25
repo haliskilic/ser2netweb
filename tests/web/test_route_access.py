@@ -216,6 +216,11 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/save-default"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/revert"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
+    # ---- routes/line_calls.py: the serial line ----
+    ("GET", "/api/v1/mappings/{mid}/lines"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/mappings/{mid}/lines"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/break"): (TOKEN_WRITE, NONE),
+    ("POST", "/api/v1/mappings/{mid}/exchange"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
@@ -268,6 +273,8 @@ ROUTES = {
     ("GET", "/api/v1/history/{key}/events"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/export"): (TOKEN_READ, NONE),
     ("GET", "/api/v1/history/{key}/verify"): (TOKEN_READ, NONE),
+    ("GET", "/api/v1/history/{key}/marks"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/history/{key}/marks"): (TOKEN_WRITE, NONE),
     ("PUT", "/api/v1/history/{key}/settings"): (TOKEN_NONE, NONE),
     # ---- routes/archive.py: the traffic history's archive destinations: reading them for an
     #      admin token; changing, testing or running one an admin's web session only (no
@@ -645,6 +652,9 @@ ROUTES = {
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
     ("WS", "/api/mappings/{mid}/console"): (VIEWER, ORIGIN),
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
+    ("GET", "/api/mappings/{mid}/lines"): (OPERATOR, NONE),  # the console's DTR / RTS menu
+    ("POST", "/api/mappings/{mid}/lines"): (OPERATOR, HEADER),
+    ("GET", "/api/mappings/{mid}/break"): (OPERATOR, NONE),  # its menu
     ("POST", "/api/mappings/{mid}/break"): (OPERATOR, HEADER),  # the console's serial BREAK
     # ---- routes/cluster.py ----
     ("GET", "/api/cluster/status"): (VIEWER, NONE),  # open-access visitors: this node only
@@ -693,6 +703,8 @@ ROUTES = {
     ("GET", "/api/history/{key}/events"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/export"): (VIEWER, NONE),
     ("GET", "/api/history/{key}/verify"): (VIEWER, NONE),
+    ("GET", "/api/history/{key}/marks"): (VIEWER, NONE),
+    ("POST", "/api/history/{key}/marks"): (OPERATOR, HEADER),
     ("PUT", "/api/history/{key}/settings"): (ADMIN, HEADER),
     # ---- routes/archive.py: the archive destinations page's calls (admins)
     ("GET", "/api/history/archive"): (ADMIN, NONE),

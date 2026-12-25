@@ -1,0 +1,14 @@
+{#- the items of the console's Lines menu (routes/console.py: lines_menu, set_lines): DTR and
+    RTS as they stand, and the mapping's line actions. Loaded again whenever the menu is
+    opened, and answered by each change. #}
+{% set lines = lines|default({"dtr": none, "rts": none}) %}{% set actions = actions|default([]) %}
+{% for line, value in [("dtr", lines.dtr), ("rts", lines.rts)] %}
+<button type="button" role="menuitemcheckbox" tabindex="-1" class="menu-item" id="console-line-{{ line }}" aria-checked="{{ 'true' if value else 'false' }}"
+  {%- if value is none %} disabled{% endif %} hx-post="{{ base }}/api/mappings/{{ mid }}/lines" hx-vals='{"{{ line }}": "{{ 'off' if value else 'on' }}"}' hx-target="#console-lines-menu" hx-swap="innerHTML">{{ line|upper }}: {{ _("unknown") if value is none else _("on") if value else _("off") }}</button>
+{% endfor %}
+{% if actions %}<div role="separator" class="menu-sep"></div>{% endif %}
+{% for a in actions %}
+<button type="button" role="menuitem" tabindex="-1" class="menu-item" id="console-line-action-{{ loop.index0 }}" title="{{ a.steps }}" hx-post="{{ base }}/api/mappings/{{ mid }}/lines" name="action" value="{{ a.name }}" hx-target="#console-lines-menu" hx-swap="innerHTML"
+  {%- if a.confirm is not sameas false %} hx-confirm="{{ _('Play “%(action)s” on “%(name)s”? It can reset the device.', action=a.name, name=mapping_name) }}"{% endif %}>{{ a.name }}</button>
+{% endfor %}
+{% if not actions %}<div role="none" class="hint menu-note">{{ _("Reset patterns can be added in the mapping’s form, under Data handling.") }}</div>{% endif %}

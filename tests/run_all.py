@@ -96,6 +96,7 @@ PORTABLE = [
     "web/test_rbac.py",
     "web/test_route_access.py",   # every route and WebSocket against the access matrix
     "serial/test_console_feed.py",   # console / hex-view feeds: bounds, batches, close, limits
+    "serial/test_console_replay.py",  # the device's last output when a console opens (console_replay_kb)
     "serial/test_console_sequences.py",  # the console's sequences: model, step engine, writer hold
     "serial/test_console_model_fuzz.py",  # ... the model under seeded fuzz: round trip, junk, every refusal
     "serial/test_console_engine_edges.py",  # ... the step engine's bounds, link errors, last looks, stops
@@ -276,6 +277,8 @@ PORTABLE = [
     "serial/test_traffic_counters.py",
     "serial/test_protocol_parsers.py",
     "serial/test_protocol_commands.py",   # telnet / RFC 2217 BREAK, answers and command order
+    "serial/test_console_lines.py",       # DTR / RTS by hand, line actions, the line step
+    "serial/test_exchange.py",            # REST: bytes to the device and its answer in one call
     "serial/test_console_break.py",       # the web console's BREAK; POSIX PTYs, skips on Windows
     "serial/test_device_unavailable.py",  # disconnect_without_device (stand-in port, loopback)
     "mqtt/test_serial_mqtt.py",         # MQTT line ends, <topic>/tx writes, the poll string
@@ -494,6 +497,7 @@ PORTABLE = [
     "history/test_history_capture.py",  # what serial/network lines record: sessions, data, events
     "history/test_history_capture_edges.py",  # ... capture points and Modbus decoding at their edges
     "history/test_history_modbus.py",   # the Modbus gateway's requests and replies by requester
+    "history/test_history_marks.py",    # marks: set, listed, as from= / to= (REST, replay, command line)
     "history/test_history_events.py",   # line events with the acting user, the lines' wiring
     "history/test_history_replay.py",   # a line's history replayed as a virtual device (#205)
     "history/test_history_replay_edges.py",   # ... a replay's refusals, ports, timing, stops

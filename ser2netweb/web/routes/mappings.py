@@ -33,7 +33,8 @@ from . import bootenv as bootenv_routes
 from . import history, ops, updates
 from .common import (
     TRIGGER, Ctx, LiveTable, acting_user, action_done, bytesize, client_ip,
-    console_interactive, has_role, notice, read_form, reason, sees_to_device, start_failed,
+    console_interactive, has_role, lines_now, notice, read_form, reason, sees_to_device,
+    start_failed,
 )
 from .forms import _form_error, _parse_modbus_points, form_context
 
@@ -604,6 +605,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         me = current_user(request)  # what the console WebSockets will allow this user
         interactive = console_interactive(me, m)
         return render(request, "_console.html", mid=mid, mapping_name=m.name,
+                      lines=lines_now(state.supervisor.get_runner(mid)),
+                      actions=m.options.line_actions,
+                      may_mark=(has_role(me, "operator")
+                                and state.history.limit(f"m-{mid}") is not None),
                       interactive=interactive, to_device=sees_to_device(me, m),
                       # the commands panel (routes/console_seq.py): whoever types here
                       commands=interactive, cmd_admin=has_role(me, "admin"),

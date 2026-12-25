@@ -36,6 +36,8 @@ class Page:
         self.answers: list = []
         self.asked: list[tuple[str, str]] = []
         self.errors: list[str] = []
+        self.dialogs: list[str] = []   # the questions the page asked
+        self.reply = ""                # what a prompt is answered with
         self.jar: dict[str, str] = {}
         self.csrf = ""
 
@@ -138,7 +140,11 @@ async def app_page(browser, config: dict, lang: str = "en", can: bool = False):
     page.set_default_timeout(30000)
     w = Page(app, page, ctx)
     page.on("pageerror", lambda e: w.errors.append(str(e)))
-    page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+
+    def answer(d) -> None:   # (each question yes, a prompt with w.reply)
+        w.dialogs.append(d.message)
+        asyncio.ensure_future(d.accept(w.reply) if d.type == "prompt" else d.accept())
+    page.on("dialog", answer)
     try:
         await w._sign_in(lang)
         await page.add_init_script(_NO_SOCKET)

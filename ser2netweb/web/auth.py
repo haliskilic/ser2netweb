@@ -616,7 +616,7 @@ SCOPE_ROUTES: dict[str, frozenset[tuple[str, str]]] = {
 # edits) and its jobs.
 SCOPE_PATTERNS: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
     "history-read": (("GET", re.compile(r"/api/v1/history(?:/[mc]-[A-Za-z0-9_]{1,64}"
-                                        r"(?:/(?:sessions|events|export|verify))?)?")),
+                                        r"(?:/(?:sessions|events|export|verify|marks))?)?")),
                      # (the other nodes' lines through this one, the overview, the search)
                      ("GET", re.compile(r"/api/v1/history/(?:overview|search|nodes/"
                                         r"(?:fleet:)?[A-Za-z0-9_.-]{1,64}(?:/[mc]-"

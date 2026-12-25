@@ -298,7 +298,11 @@ environment](bootloader.md)). From 3.9 to 3.8 or older: the marks of the version
 kept under Change history (`backups/kept.json`) are ignored, so the older release prunes a
 kept version like any other (beyond the newest 50, by *Retention*) and *Delete all backups*
 deletes it; copy the ones you need out of `backups/` first. The file stays as it is: back
-on 3.9 the marks of the versions still there apply again. With this release's systemd units, a release before 2.9.0 ends on
+on 3.9 the marks of the versions still there apply again. From 3.13 to 3.12 or older: a
+mapping's earlier console output, BREAK length and line actions (`options.console_replay_kb`,
+`break_ms`, `line_actions`) are left out at the first save (the console opens empty, a BREAK lasts
+0.25 s); a saved sequence with a DTR / RTS step or a BREAK of its own length stays in the library
+but can't be run there. With this release's systemd units, a release before 2.9.0 ends on
 `systemctl reload` (it took SIGHUP as stop) and systemd leaves it stopped: put the older
 release's unit back, and remove the `notify.conf` drop-in, which such a release never
 answers.

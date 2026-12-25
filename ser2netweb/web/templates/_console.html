@@ -6,7 +6,18 @@
     {#- a serial BREAK on the device's port (audited): the answer says it in the feedback
         area, as a refusal (read-only, port not open) does #}
     <button type="button" class="btn sm" id="console-break" hx-post="{{ base }}/api/mappings/{{ mid }}/break" hx-swap="none" hx-disabled-elt="this">{{ _("Send BREAK") }}</button>
+    {#- (3.13.0) other lengths, repeated, BREAK and a SysRq key: read anew when it is opened #}
+    <div class="menu" data-menu>
+      <button type="button" class="btn sm menu-toggle" id="console-break-more" aria-label="{{ _('More BREAKs') }}" aria-haspopup="menu" aria-expanded="false" aria-controls="console-break-menu" data-menu-toggle hx-get="{{ base }}/api/mappings/{{ mid }}/break" hx-target="#console-break-menu" hx-swap="innerHTML"><span class="caret" aria-hidden="true">▾</span></button>
+      <div class="menu-list" id="console-break-menu" role="menu" aria-labelledby="console-break-more" hidden>{% include "_console_break.html" %}</div>
+    </div>
+    {#- (3.13.0) DTR / RTS and the mapping's line actions: read anew when it is opened #}
+    <div class="menu" data-menu>
+      <button type="button" class="btn sm menu-toggle" id="console-lines" aria-haspopup="menu" aria-expanded="false" aria-controls="console-lines-menu" data-menu-toggle hx-get="{{ base }}/api/mappings/{{ mid }}/lines" hx-target="#console-lines-menu" hx-swap="innerHTML">DTR / RTS<span class="caret" aria-hidden="true">▾</span></button>
+      <div class="menu-list" id="console-lines-menu" role="menu" aria-labelledby="console-lines" hidden>{% include "_console_lines.html" %}</div>
+    </div>
     {% else %}<span class="muted">{{ _("read-only") }}</span>{% endif %}
+    {% if may_mark|default(false) %}<button type="button" class="btn sm" id="console-mark" data-history-mark="m-{{ mid }}" title="{{ _('Set a mark with a text in the traffic history at this moment') }}">{{ _("Mark…") }}</button>{% endif %}
     {#- the board's bootloader environment (static/bootenv.js: #bootenv-pane below): 3.8.0,
         a mapping with a bootloader (not type none), operators and admins; on a console
         that can't type (read-only, a Modbus gateway, a serial↔serial bridge) only what is

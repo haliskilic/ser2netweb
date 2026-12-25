@@ -31,8 +31,8 @@ then be over its 5 MB, when the mapping is copied without its commands and a war
 so.
 
 **A command** sends text (with a line ending: CR, LF, CR LF or none), hex bytes or a key —
-Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK) —
-at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) for as long as
+Ctrl-A … Ctrl-Z, Esc, Enter, Tab, Backspace, Delete, Space or **BREAK** (a serial BREAK, with
+its own length since 3.13.0) — at a click. With *Repeat every* it is sent every N seconds (0.1 to 86400) for as long as
 chosen when it starts — 1 hour unless told otherwise, 24 hours at most, and optionally at
 most a number of times; the job shows when it ends — or until its button is clicked again,
 the job is stopped, the mapping stops, or a few seconds after its user's last console of
@@ -47,6 +47,8 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
   128 KB of the output are looked through (a regular expression: the last 64 KB): for a text
   that comes before more than that, use a wait;
 - **delay** N seconds;
+- **DTR / RTS** (3.13.0): one of the mapping's [line actions](#dtr-rts-and-reset-patterns), or steps
+  of its own;
 - **Stop when the device sends**: texts or regular expressions (`re:` in front) that fail
   the run at the step running when one comes (`Unknown command`, `## Error`);
 - **pacing**: a pause after each character and after each line, for a device that loses
@@ -171,6 +173,105 @@ who, the mapping, the command or sequence, the values and the result (`console_r
 `console_library_add` / `_update` / `_delete`; the REST API's with `api_` in front); the
 mapping's log says when a job holds its port. Feature builders: `ser2netweb/sequences/`
 documents the step engine, the jobs and the writer hold as a reusable API.
+
+## Earlier output
+
+Since 3.13.0 a console opens with what the device sent last, so a crash message or a login
+prompt that came before is on the screen at once. It stands between two grey lines: *earlier
+output*, with the times of its first and last byte, and *live from here*. The terminal
+answers no query (`ESC [ c`) that is in the earlier output, and what that output switched on
+(colours, the alternate screen, a hidden cursor) is put back before the live data.
+
+*Earlier output in the console (KB)* in the mapping's form, under *Trace and console*
+(`options.console_replay_kb` in the REST API), says how much is kept: 16 KB unless changed,
+at most 256, `0` turns it off and the console opens empty as before. Limits:
+
+- It is kept in memory from the moment the mapping starts, also while no console is open: a
+  restart of the mapping or of ser2netweb, and a saved change of the mapping, begin it anew.
+  For what is older, use the [traffic history](traffic-history.md).
+- It holds only what the device sent. A device that echoes what is typed sends that too, so
+  the next person who opens the console, a viewer included, sees the last commands; set it
+  to `0` where that must not be.
+- When more came than is kept, it begins at the next line, or for output without line ends at the
+  next carriage return or escape sequence.
+- Only the web console's text view shows it: network clients and the hex view get live data
+  only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
+  ports sent, as that console shows live.
+
+## BREAK and SysRq
+
+**Send BREAK** above an operator's console holds the serial line in the break condition, for
+0.25 s unless the mapping's *BREAK length (ms)* says otherwise (3.13.0; 50 to 3000, under *Data
+handling*; `options.break_ms`). The same length goes for a telnet client's BREAK and a
+sequence's; an RFC 2217 client switches the condition on and off itself. The **▾** next to the
+button has more:
+
+- **Long BREAK**: 1 second.
+- **Repeat every second**: until *Stop repeating*, a few seconds after your last console of the
+  mapping closed, or 60 seconds at most. It runs on the server and shows under **Jobs**. This is
+  for a device that only listens at one moment of its start, such as a Cisco router's ROM monitor
+  (password recovery): start it, then switch the device on.
+- **Linux SysRq**: a BREAK and right after it one key, alone on the port, so that nothing else
+  typed is taken for the key. `s` writes the disks, `u` makes them read-only, `b` restarts at once:
+  sent in that order they restart a hung server with the least damage. `u`, `b`, `c`, `e`,
+  `i` and `o` ask first.
+
+SysRq works when the server's kernel has this serial port as its console (`console=ttyS0,115200`)
+and allows the key: `sysctl kernel.sysrq` is a sum of the allowed groups, `1` allows all of them,
+and many distributions allow only a few (`echo 1 > /proc/sys/kernel/sysrq`, or `kernel.sysrq = 1`
+under `/etc/sysctl.d/`). The answer, `sysrq: HELP : …`, comes on the console. Limits:
+
+- Not on a read-only mapping, a Modbus gateway or a serial-to-serial bridge, nor while a job holds
+  the port.
+- Some equipment halts on a BREAK (Sun and older Cisco), and a device sends nothing itself while
+  one lasts.
+- Some USB adapters can't send a BREAK (the console says so) or send one of a fixed length (that
+  is not noticed).
+
+The audit log has each of them as `mapping_break`, with the length or the SysRq key, and the
+line's history the BREAK with its length. The REST API sends them too
+([REST API](rest-api.md)).
+
+## DTR, RTS and reset patterns
+
+Since 3.13.0 the **DTR / RTS** menu above an operator's console shows how the two output lines
+of the serial port stand and switches them, and plays the mapping's named **line actions**, such
+as a board's reset. Many boards reset when these lines change: an action asks first unless its
+*Ask before it is played in the console* is off.
+
+The actions are in the mapping's form, *Data handling → DTR / RTS actions* (at most 16;
+`options.line_actions` in the REST API). Each has a name and its steps, separated by commas:
+
+- `dtr on`, `dtr off`, `rts on`, `rts off`, `break on`, `break off`, and times such as `100 ms`;
+- what stands before a time is switched together (on Linux and macOS DTR and RTS in one go) and
+  held that long: `dtr off, rts on, 100 ms, rts off`;
+- at most 32 steps and 10 seconds; a `break on` has to be ended with `break off`.
+
+*on* is the line asserted. At the pin of most TTL adapters that is the **low** level: with RTS
+wired to a reset input, `rts on` holds the board in reset. The form has examples to start from;
+check them against your board's wiring:
+
+| Example | For |
+|---|---|
+| ESP32 reset, ESP32 bootloader | boards with the usual two-transistor circuit (RTS to EN, DTR to IO0) |
+| Arduino reset | boards that reset through a capacitor on DTR |
+| STM32 BOOT0 | an adapter with DTR on NRST and RTS on BOOT0 (others wire them the other way round: check your board's wiring) |
+
+A sequence plays an action by its name or steps of its own
+(its *DTR / RTS* step), and the REST API does the same and can answer what the device sent after
+it ([REST API](rest-api.md)). Limits:
+
+- However a pattern ends (a stop, an error), the lines are left as its last steps leave them.
+- It is refused on a read-only mapping, a Modbus gateway and a serial-to-serial bridge, while a
+  job holds the port, for a line the port drives itself (RTS with RTS/CTS flow control or
+  RS-485, DTR with DSR/DTR), and while an RFC 2217 client is connected, which sets the lines
+  itself. A virtual port (a pseudo-terminal) has no such lines.
+- The times are right to a few milliseconds, more on a busy machine: from about 10 ms on.
+- The lines keep their state until something changes them or the port is opened again. With
+  *Open the serial port only while a client is connected* that is soon: the port closes after the
+  last client.
+- Every change is in the audit log (`mapping_lines`) and in the [line's
+  history](line-history.md) as `serial-setting`, with the action's name.
 
 ---
 

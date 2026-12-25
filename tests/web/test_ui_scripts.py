@@ -7,6 +7,8 @@ this process (tests/_app_page.py: no server, any answer can be changed or held b
     past a failed poll, two runs each in a block; the jobs' list is drawn again only when a
     job changed, not under a pressed pointer, and keeps the focus; choices typed before the
     kind; a late library of another console is dropped; reasons and counts in words;
+  * app.js (3.13.0): the device's earlier output drawn when a console opens, its terminal
+    queries never answered, before the live data;
   * bootenv.js: jobs, bulk runs and the jobs' list are followed past a failed poll; Start works
     again after a refusal; refusals are said; a profile's lines that are no name=value;
   * can-record.js: a list after a failed poll, live regions left alone, timelines switched
@@ -307,6 +309,180 @@ async def console_jobs(w):
     assert await w.until("() => document.querySelectorAll('.cmd-job').length === 2")
     said = await page.evaluate("() => [...document.querySelectorAll('.cmd-job .sub')].map(x => x.textContent)")
     assert said == ["sent 1 time", "a check before writing stopped it: nothing was written"], said
+
+
+# a WebSocket the test feeds: what it was opened with and what was sent on it
+SOCKET_JS = """() => { window.__socks = [];
+  window.WebSocket = class { constructor(url) { this.url = url; this.sent = []; this.readyState = 1;
+      window.__socks.push(this); setTimeout(() => this.onopen && this.onopen(), 0); }
+    send(d) { this.sent.push(d); } close() { this.readyState = 3; }
+    text(o) { this.onmessage({data: JSON.stringify(o)}); }
+    bytes(s) { this.onmessage({data: new TextEncoder().encode(s).buffer}); } }; }"""
+SCREEN_JS = """() => { const b = document.getElementById('term')._term.buffer.active, out = [];
+  for (let i = 0; i < b.length; i++) out.push(b.getLine(i).translateToString(true));
+  return out.join('\\n').trimEnd(); }"""
+
+
+async def console_replay(w):
+    """(3.13.0) The device's last output drawn when a console opens: before the live data and
+    marked, the terminal queries in it never answered, what it left switched on put back."""
+    page = w.page
+    await page.goto(BASE + "/")
+    await page.evaluate(SOCKET_JS)
+    await show_console(w, "board1")
+    assert await w.until("() => window.__socks.length === 1")
+    assert (await page.evaluate("() => __socks[0].url")).endswith("/console?v=2&replay=1")
+    # all in one go, as a fast server sends it: a query in the earlier output, one after it;
+    # a colour, the alternate screen, a hidden cursor and half an escape sequence left on
+    await page.evaluate("""() => { const s = __socks[0], t = Date.now() / 1000;
+        s.text({replay: 99, since: t - 60, until: t - 5});
+        s.bytes("boot ok\\r\\n\\x1b[c\\x1b[6n\\x1b[31mkernel panic\\r\\n\\x1b[?25l\\x1b[?1000h\\x1b[?1h\\x1b[?1049hfull screen\\x1b[3");
+        s.bytes("live one\\r\\n"); s.bytes("\\x1b[c"); s.bytes("live two"); }""")
+    assert await w.until("() => __socks[0].sent.length > 0"), "a live query is not answered"
+    text = await page.evaluate(SCREEN_JS)
+    lines = [ln for ln in text.split("\n") if ln.strip()]
+    assert re.match(r"\[earlier output: .+ to .+\]$", lines[0]), lines
+    assert lines[1:] == ["boot ok", "kernel panic", "[live from here]", "live one", "live two"], lines
+    sent = await page.evaluate("() => __socks[0].sent")
+    assert len(sent) == 1 and sent[0].startswith("\x1b[?"), f"the earlier output was answered: {sent}"
+    state = await page.evaluate("""() => { const t = document.getElementById('term')._term, m = t.modes;
+        const b = t.buffer.active, y = b.baseY + b.cursorY;
+        return [b.type, m.mouseTrackingMode, m.applicationCursorKeysMode, t.options.disableStdin,
+                b.getLine(y).getCell(0).isFgDefault()]; }""")
+    assert state == ["normal", "none", False, False, True], state
+    # the hex view asks for none; back to text: asked for again
+    await page.click("[data-term-mode]")
+    await page.click("[data-term-mode]")
+    urls = await page.evaluate("() => __socks.slice(1).map(s => s.url.split('/').pop())")
+    assert urls == ["traffic?v=2", "console?v=2&replay=1"], urls
+    # no earlier output: nothing is said of it
+    await page.evaluate("() => __socks[2].bytes('hello')")
+    assert await w.until("() => /hello/.test((" + SCREEN_JS + ")())")
+    assert await page.evaluate(SCREEN_JS) == "hello"
+
+
+LINES = """<button type="button" role="menuitemcheckbox" tabindex="-1" class="menu-item" id="console-line-dtr"
+  aria-checked="{0}" hx-post="/api/mappings/board1/lines" hx-vals='{{"dtr": "off"}}' hx-target="#console-lines-menu">DTR: x</button>
+  <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="console-line-action-0" name="action" value="Reset"
+  hx-post="/api/mappings/board1/lines" hx-target="#console-lines-menu" hx-confirm="Play?">Reset</button>"""
+
+
+async def console_lines(w):
+    """(3.13.0) The console's DTR / RTS menu, the line actions of the mapping's form (an
+    example fills a new row) and a sequence's line step."""
+    page, posted = w.page, []
+
+    async def lines(req, path):
+        if req.method == "POST":
+            posted.append(req.post_data)
+        return 200, LINES.format("true" if len(posted) < 2 else "false")
+    w.on("GET", r"/api/mappings/board1/lines$", lines)
+    w.on("POST", r"/api/mappings/board1/lines$", lines)
+    await console(w)
+    assert await page.locator("#console-lines-menu button").first.is_disabled(), "a closed port's DTR"
+    await page.focus("#console-lines")
+    await page.keyboard.press("Enter")
+    # opened and read anew: the items answered are there, the focus on one of them
+    assert await w.until("() => document.activeElement.id === 'console-line-action-0' || document.activeElement.id === 'console-line-dtr'"), \
+        await page.evaluate("() => document.activeElement.outerHTML.slice(0, 200)")
+    await page.click("#console-line-dtr")
+    assert await w.wait(lambda: posted == ["dtr=off"]), posted
+    assert await w.until("() => document.getElementById('console-lines-menu').hidden")
+    asked = w.dialogs
+    await page.click("#console-lines")
+    await page.click("#console-line-action-0")
+    assert await w.wait(lambda: posted[1:] == ["action=Reset"]) and asked == ["Play?"], (posted, asked)
+    # the BREAK menu: read anew as well, a SysRq key that restarts asks first
+    breaks = []
+
+    async def brk(req, path):
+        breaks.append(req.post_data)
+        return 204, ""
+    w.on("POST", r"/api/mappings/board1/break$", brk)
+    await page.click("#console-break-more")
+    await page.click("#console-break-sysrq-b")
+    assert await w.wait(lambda: breaks == ["how=sysrq&key=b"]) and "SysRq" in asked[1], (breaks, asked)
+    await page.click("#console-break-more")
+    await page.click("#console-break-long")
+    assert await w.wait(lambda: breaks[1:] == ["how=long"]), breaks
+    # a sequence's step: the mapping's action, or steps of its own
+    pane = page.locator("#cmds-pane")
+    await page.click("[data-cmd-new]")
+    await pane.locator("select").nth(0).select_option("sequence")
+    await pane.locator("input[maxlength='64']").first.fill("lineseq")
+    for _ in range(2):
+        await pane.locator("button:text-is('Add a step')").click()
+    row = pane.locator(".cmds-steprows li")
+    await row.nth(0).locator("select").first.select_option("line")
+    await row.nth(0).locator(".cmds-grow").fill("Reset")
+    await row.nth(1).locator("select").first.select_option("line")
+    await row.nth(1).locator("select").nth(1).select_option("set")
+    await row.nth(1).locator(".cmds-grow").fill("rts on,5 ms,rts off")
+    await pane.locator("button:text-is('Save')").click()
+    assert await w.until("() => document.querySelector('#cmds-pane').hidden", ms=8000), \
+        await pane.locator("p.err").last.text_content()
+    _st, lib = await w.call("GET", "/api/console/library?mapping=board1")
+    steps = next(i["steps"] for lv in ("mapping", "personal", "shared") for i in lib.get(lv, []) if i["name"] == "lineseq")
+    assert steps == [{"type": "line", "action": "Reset"}, {"type": "line", "set": "rts on, 5 ms, rts off"}], steps
+    # the form: an example, an own one, one removed; saved
+    await page.evaluate("() => { htmx.ajax('GET', '/api/mappings/board1/form', {target: '#form-panel', swap: 'innerHTML'}); }")
+    box = page.locator("[data-prefix=opt_la]")
+    await page.locator("#mf-data > summary").click()
+    await box.locator("[data-cr-preset]").select_option(label="ESP32 reset")
+    for _ in range(2):
+        await box.locator("[data-cr-add]").click()
+    await box.locator("[data-cr-preset]").select_option("")
+    await box.locator("[data-cr-add]").click()
+    rows = box.locator("[data-cr-rows] [data-cr-row]")
+    assert await rows.nth(0).locator("[data-cr=name]").input_value() == "ESP32 reset"
+    assert await rows.nth(2).locator("[data-cr=name]").input_value() == ""
+    await rows.nth(2).locator("[data-cr=name]").fill("Mine")
+    await rows.nth(2).locator("[data-cr=steps]").fill("dtr on")
+    await rows.nth(2).locator("[data-cr=confirm]").uncheck()
+    await rows.nth(1).locator("[data-cr-remove]").click()
+    names = "() => [...document.querySelectorAll('[data-prefix=opt_la] [data-cr-rows] input')].map(i => i.name).join()"
+    assert await page.evaluate(names) == ("opt_la0_name,opt_la0_steps,opt_la0_confirm,"
+                                          "opt_la1_name,opt_la1_steps,opt_la1_confirm"), await page.evaluate(names)
+    await page.locator("#form-panel form.mform button[type=submit]").first.click()
+    assert await w.until("() => !document.querySelector('#form-panel form.mform')", ms=8000), \
+        await page.locator("#form-panel").inner_text()
+    _st, html = await w.call("GET", "/api/mappings/board1/form")
+    assert re.findall(r'name="opt_la\d_(?:name|steps)" value="([^"]*)"', html) == [
+        "ESP32 reset", "dtr off, rts on, 100 ms, rts off", "Mine", "dtr on"], html[:300]
+
+
+async def history_marks(w):
+    """(3.13.0) A mark set from the console and the History tab, shown among the events, and
+    its time put into the filters."""
+    page = w.page
+    await w.app.state.history.start()
+    try:
+        await console(w)
+
+        w.reply = "test 12 <b>"
+        await page.click("#console-mark")
+        assert await w.until("() => /The mark “test 12 <b>” was set/.test(document.body.textContent)", ms=5000), \
+            await page.evaluate("() => [...document.querySelectorAll('[role=alert], [role=status], [aria-live]')].map(e => e.textContent).join(' / ')")
+        await page.goto(BASE + "/history/m-board1")
+        await page.click("[data-h-tab=events]")
+        row = page.locator("tr.h-marked")
+        await row.first.wait_for()
+        assert "mark: test 12 <b>" in await row.first.text_content(), await row.first.text_content()
+        w.reply = "second"
+        await page.click("[data-history-mark]")
+        assert await w.until("() => document.querySelectorAll('tr.h-marked').length === 2"), "not shown at once"
+        texts = [t for t in await row.all_text_contents()]
+        second = next(i for i, t in enumerate(texts) if "second" in t)
+        await row.nth(second).locator(".h-mark-from").click()
+        assert await w.until("() => document.querySelectorAll('tr.h-marked').length === 1"), "from here"
+        assert "second" in await row.first.text_content()
+        # a "to" is the moment of the mark too (rounded up: the mark itself is in it)
+        await row.first.locator(".h-mark-to").click()
+        assert await w.until("() => document.querySelectorAll('tr.h-marked').length === 1")
+        got = await page.evaluate("() => { const f = document.querySelector('[data-h-filters]').elements; return [f.from.value, f.to.value]; }")
+        assert got[0] and got[1] and got[0] <= got[1], got
+    finally:
+        await w.app.state.history.close()
 
 
 async def console_late_library(w):
@@ -942,6 +1118,8 @@ async def can_trace(w):
 
 CHECKS = [
     (console_editor, BOARDS, {}), (console_bulk, BOARDS, {}), (console_jobs, BOARDS, {}),
+    (console_replay, BOARDS, {}), (console_lines, BOARDS, {}),
+    (history_marks, BOARDS, {}),
     (console_late_library, BOARDS, {}), (boot_polls, BOARDS, {}), (boot_jobs_list, BOARDS, {}),
     (boot_refusals, BOARDS, {}), (boot_late_default, BOARDS, {}), (turkish_words, BOARDS, {"lang": "tr"}),
     (can_timeline, buses("uis1"), {"can": True}), (can_recording, buses("uis2"), {"can": True}),

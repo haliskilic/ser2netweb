@@ -120,6 +120,19 @@
 </div>
 {%- endmacro %}
 
+{#- a line action's row (opt_la<N>_...): the same rules as a content rule's row #}
+{% macro line_action_row(i, a) %}
+{%- macro named(key) %} data-cr="{{ key }}"{% if a is not none %} name="opt_la{{ i }}_{{ key }}"{% endif %}{% endmacro %}
+<div class="list-row" data-cr-row>
+  <div class="grid2">
+    <label>{{ _("Action name") }} <input type="text" class="needed"{{ named('name') }} value="{{ a.name if a else '' }}" maxlength="64" pattern="[^:]+" title="{{ _('without a colon') }}"{% if a is not none %} required{% endif %} placeholder="{{ _('e.g. %(example)s', example='Reset') }}"></label>
+    <label>{{ _("Steps") }} <input type="text" class="mono"{{ named('steps') }} value="{{ a.steps if a else '' }}" maxlength="1000"{% if a is not none %} required{% endif %} placeholder="dtr off, rts on, 100 ms, rts off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    <label class="chk"><input type="checkbox"{{ named('confirm') }} {% if not a or a.confirm is sameas true %}checked{% endif %}> {{ _("Ask before it is played in the console") }}</label>
+    <div class="row-actions start"><button type="button" class="btn sm danger" data-cr-remove>{{ _("Remove") }}</button></div>
+  </div>
+</div>
+{%- endmacro %}
+
 {% set ip_values = ips | map(attribute='value') | list %}
 {% set bind_choice = '*' if mapping.network.both_families else mapping.network.bind_ip %}
 {% set bind_is_custom = bind_choice not in ip_values %}
@@ -413,7 +426,7 @@
   </details>
 
   <details class="fsec" id="mf-data" data-index-title="{{ _('Data handling') }}">
-    {{ fsec_head(_("Data handling"), _("Banner, close-on string, packing, polling, protocol options")) }}
+    {{ fsec_head(_("Data handling"), _("Banner, close-on string, packing, polling, DTR / RTS actions, protocol options")) }}
     <div class="fsec-body">
     {%- set hidden_chars = _("It holds control characters (NUL, CR or LF) that this box can’t show; they are kept unless you change the text.") %}
     <div class="grid2" data-show-when="network_protocol=raw,telnet,rfc2217">
@@ -478,6 +491,13 @@
         <span class="hint">{{ _("A frame is sent once it has this many bytes. 0: 4096 while packing is on.") }}</span></label>
     </div>
     {% endif %}
+    {% if 'break_ms' not in hide %}
+    <div class="grid2" data-show-when="network_protocol=raw,telnet,rfc2217">
+      <label>{{ _("BREAK length (ms)") }}
+        <input type="number" required name="opt_break_ms" min="50" max="3000" value="{{ mapping.options.break_ms }}">
+        <span class="hint">{{ _("How long a serial BREAK from the console, a telnet client or a sequence lasts. Some servers need 500. An RFC 2217 client sets its own.") }}</span></label>
+    </div>
+    {% endif %}
     {% if 'poll_string' not in hide %}
     <div data-show-when="network_protocol=raw,telnet,rfc2217">
       <div class="grid3">
@@ -488,6 +508,20 @@
           <input type="number" name="opt_poll_interval_s" min="0" max="86400" step="any" value="{{ '%g'|format(mapping.options.poll_interval_s) }}">
           <span class="hint">{{ _("0: off.") }}</span></label>
         <label class="chk chk-pad"><input type="checkbox" name="opt_poll_with_clients" {% if mapping.options.poll_with_clients %}checked{% endif %}> {{ _("Also while a TCP client is connected") }}</label>
+      </div>
+    </div>
+    {% endif %}
+    {% if 'line_actions' not in hide %}
+    {%- set la_max = line_actions_max|default(16) %}
+    <div class="fsec-group" data-show-when="network_protocol=raw,telnet,rfc2217" data-content-rules data-prefix="opt_la" data-max="{{ la_max }}">
+      <h4 class="fsec-sub">{{ _("DTR / RTS actions") }}</h4>
+      <p class="hint mb-sm">{{ _("Named patterns on the port’s DTR and RTS lines, such as a board’s reset: the console’s DTR / RTS menu, sequences and the REST API play them. Steps are separated by commas: dtr, rts or break with on or off, and times in ms; what stands before a time switches together. On most TTL adapters, on is the low level at the pin. Check the examples against your board’s wiring.") }}</p>
+      <input type="hidden" name="opt_line_actions_shown" value="{{ mapping.options.line_actions|length }}" data-cr-count>
+      <div data-cr-rows>{% for a in mapping.options.line_actions %}{{ line_action_row(loop.index0, a) }}{% endfor %}</div>
+      <template data-cr-template>{{ line_action_row(0, none) }}</template>
+      <div class="btn-group">
+        <select data-cr-preset aria-label="{{ _('Example for the new action') }}"><option value="">{{ _("empty") }}</option>{% for name, steps in line_presets|default([]) %}<option value="{{ steps }}">{{ name }}</option>{% endfor %}</select>
+        <button type="button" class="btn sm" data-cr-add{% if mapping.options.line_actions|length >= la_max %} disabled{% endif %}>{{ _("Add an action") }}</button>
       </div>
     </div>
     {% endif %}
@@ -522,7 +556,7 @@
   </details>
 
   <details class="fsec" id="mf-trace" data-index-title="{{ _('Trace and console') }}">
-    {{ fsec_head(_("Trace and console"), _("Record the traffic to a file; the console’s text encoding")) }}
+    {{ fsec_head(_("Trace and console"), _("Record the traffic to a file; the console’s text encoding and earlier output")) }}
     <div class="fsec-body">
     <div class="grid2">
       <label>{{ _("Trace file name") }}
@@ -555,6 +589,11 @@
           ("cp437", _("CP437 (DOS, US)"))] %}<option value="{{ value }}" {% if value == mapping.options.console_encoding %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
         <span class="hint">{{ _("How the web console and the hex view show the device’s text and send what is typed. The bridge passes bytes unchanged.") }}</span>
       </label>
+      {% if 'console_replay' not in hide %}
+      <label data-show-when="network_protocol=raw,telnet,rfc2217">{{ _("Earlier output in the console (KB)") }}
+        <input type="number" required name="opt_console_replay_kb" min="0" max="256" value="{{ mapping.options.console_replay_kb }}">
+        <span class="hint">{{ _("How much of what the device sent last a console shows when it opens, to viewers too. Kept in memory only. 0: off; at most 256.") }}</span></label>
+      {% endif %}
     </div>
     {% endif %}
     </div>

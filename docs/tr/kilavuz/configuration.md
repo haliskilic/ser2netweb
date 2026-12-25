@@ -316,7 +316,11 @@ yükseltmek*). 3.9'dan 3.8'e ya da daha eskiye: Değişiklik geçmişi'nde korun
 işaretleri (`backups/kept.json`) yok sayılır; eski sürüm korunan bir sürümü de diğerleri gibi
 budar (en yeni 50'nin ötesinde, *Saklama süresi* ile) ve *Tüm yedekleri sil* onu siler:
 gerekenleri önce `backups/` dışına kopyalayın. Dosya olduğu gibi kalır: 3.9'a dönünce hâlâ
-orada olan sürümlerin işaretleri yeniden geçerli olur. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
+orada olan sürümlerin işaretleri yeniden geçerli olur. 3.13'ten 3.12'ye ya da daha eskiye: bir
+eşlemenin konsoldaki önceki çıktısı, BREAK süresi ve hat eylemleri (`options.console_replay_kb`,
+`break_ms`, `line_actions`) ilk kayıtta dışarıda kalır (konsol boş açılır, BREAK 0,25 sn sürer);
+DTR / RTS adımı ya da kendi süresinde bir BREAK içeren kayıtlı bir dizi kitaplıkta kalır ama orada
+çalıştırılamaz. Bu sürümün systemd unit'leriyle 2.9.0'dan önceki bir sürüm `systemctl reload`'da kapanır
 (SIGHUP'ı durdurma sayardı) ve systemd onu durmuş bırakır: eski sürümün unit'ini geri koyun
 ve böyle bir sürümün hiç yanıtlamadığı `notify.conf` drop-in'ini kaldırın.
 

@@ -1,0 +1,19 @@
+{#- the items of the console's BREAK menu (routes/console.py: break_menu, send_break), loaded
+    again whenever it is opened: `repeating` is the job of this user's repeated BREAK here #}
+{%- macro item(id, how, text, ask="", key="") %}
+<button type="button" role="menuitem" tabindex="-1" class="menu-item" id="console-break-{{ id }}" hx-post="{{ base }}/api/mappings/{{ mid }}/break" hx-vals='{"how": "{{ how }}"{% if key %}, "key": "{{ key }}"{% endif %}}' hx-swap="none"{% if ask %} hx-confirm="{{ ask }}"{% endif %}>{{ text }}</button>
+{%- endmacro %}
+{{ item("long", "long", _("Long BREAK (1 s)")) }}
+{% if repeating|default(none) %}{{ item("stop", "stop", _("Stop repeating")) }}
+{%- else %}{{ item("repeat", "repeat", _("Repeat every second (60 s at most)")) }}{% endif %}
+<div role="separator" class="menu-sep"></div>
+<div role="group" aria-label="Linux SysRq">
+<div role="none" class="hint menu-note">{{ _("BREAK and a Linux SysRq key:") }}</div>
+{% for key, text, ask in [
+  ("h", _("h: help"), false), ("s", _("s: write the disks (sync)"), false), ("u", _("u: disks read-only"), true),
+  ("t", _("t: list the tasks"), false), ("w", _("w: list blocked tasks"), false), ("m", _("m: memory"), false),
+  ("e", _("e: end all processes"), true), ("i", _("i: kill all processes"), true),
+  ("b", _("b: restart at once"), true), ("o", _("o: switch off"), true), ("c", _("c: crash (for a dump)"), true)] %}
+{{ item("sysrq-" ~ key, "sysrq", text, _("Send SysRq “%(key)s” to “%(name)s”?", key=text, name=mapping_name) if ask else "", key) }}
+{%- endfor %}
+</div>

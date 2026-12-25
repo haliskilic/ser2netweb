@@ -27,11 +27,15 @@ A sequence is a list of steps with run options:
 Steps:
   send    text (its lines, each followed by the line ending), hex bytes, or a key
           (KEYS: ctrl-a .. ctrl-z, esc, enter, tab, backspace, delete, space, break = a
-          serial BREAK); "eol" and "echo" override the sequence's;
+          serial BREAK, for "ms" milliseconds when given); "eol" and "echo" override the
+          sequence's;
   wait    for text (literal) or a regex in what the device sends after the last send /
           the last match (timeout_s);
   verify  a text or regex must be in what the device sent since the last send (timeout_s);
-  delay   seconds.
+  delay   seconds;
+  line    switches DTR / RTS (3.13.0): "action", the name of one of the mapping's line
+          actions, or "set", a pattern such as "dtr off, rts on, 100 ms, rts off"
+          (ser2netweb/linesteps.py).
 Each step may have a "note" (shown in the results).
 
 Parameters: {name} in a send's text or hex and in a wait's or verify's pattern is replaced
@@ -54,6 +58,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .. import linesteps
 from ..i18n import _
 
 # ------------------------------------------------------------------ limits
@@ -74,10 +79,11 @@ CHAR_DELAY_MAX_MS = 1000
 LINE_DELAY_MAX_MS = 10000
 REPEAT_RANGE_S = (0.1, 86400.0)
 TIMEOUT_DEFAULT_S = 10.0
+BREAK_RANGE_MS = (50, 3000)     # (config.BREAK_RANGE_MS, which imports this package)
 ECHO_TIMEOUT_DEFAULT_S = 2.0
 
 LINE_ENDINGS = {"cr": b"\r", "lf": b"\n", "crlf": b"\r\n", "none": b""}
-STEP_TYPES = ("send", "wait", "verify", "delay")
+STEP_TYPES = ("send", "wait", "verify", "delay", "line")
 PARAM_KINDS = ("text", "integer", "ipv4", "mac", "hex", "choice")
 BREAK_KEY = "break"
 KEYS: dict[str, bytes] = {
@@ -154,6 +160,9 @@ class Step:
     timeout_s: Optional[float] = None
     seconds: float = 0.0    # delay
     note: str = ""
+    action: str = ""        # line: a line action of the mapping
+    set: str = ""           # line: a pattern
+    ms: int = 0             # send: how long a BREAK lasts (0: as the mapping says)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"type": self.type}
@@ -166,10 +175,14 @@ class Step:
                 d["eol"] = self.eol
             if self.echo is not None:
                 d["echo"] = self.echo
+            if self.ms:
+                d["ms"] = self.ms
         elif self.type in ("wait", "verify"):
             d.update({"regex": self.regex} if self.regex else {"text": self.text})
             if self.timeout_s is not None:
                 d["timeout_s"] = self.timeout_s
+        elif self.type == "line":
+            d.update({"action": self.action} if self.action else {"set": self.set})
         else:
             d["seconds"] = self.seconds
         if self.note:
@@ -215,6 +228,7 @@ class Command:
     key: str = ""
     eol: str = ""           # "" = cr for a text, none for hex / a key
     repeat_s: float = 0.0   # 0: once
+    ms: int = 0             # how long a BREAK lasts (0: as the mapping says)
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"name": self.name}
@@ -228,13 +242,15 @@ class Command:
             d["eol"] = self.eol
         if self.repeat_s:
             d["repeat_s"] = self.repeat_s
+        if self.ms:
+            d["ms"] = self.ms
         return d
 
     def as_sequence(self) -> Sequence:
         """The command as a one-step sequence (what the engine runs)."""
         return Sequence(name=self.name, eol=self.eol or "cr",
                         steps=[Step("send", text=self.text, hex=self.hex, key=self.key,
-                                    eol=self.eol)])
+                                    eol=self.eol, ms=self.ms)])
 
 
 # ------------------------------------------------------------------ reading JSON
@@ -336,6 +352,15 @@ def _payload(d: dict[str, Any], path: str) -> tuple[str, str, str]:
     return text, hexs, key.lower()
 
 
+def _break_ms(d: dict[str, Any], path: str, key: str) -> int:
+    """A send's or command's "ms", which only a BREAK has (0: not given)."""
+    if d.get("ms") is None:
+        return 0
+    if key != BREAK_KEY:
+        raise SequenceError(f"{path}ms", _("goes with the key break only"))
+    return int(_number(d, "ms", path, *BREAK_RANGE_MS, None) or 0)
+
+
 def _pattern(d: dict[str, Any], path: str, allowed: set[str]) -> Pattern:
     _keys(d, allowed, path.rstrip("."))
     text, regex = _str(d, "text", path), _str(d, "regex", path)
@@ -381,14 +406,26 @@ def parse_step(raw: Any, path: str) -> Step:
         raise SequenceError(f"{p}type", _("must be one of {0}").format(", ".join(STEP_TYPES)))
     note = _str(d, "note", p, 200)
     if kind == "send":
-        _keys(d, {"type", "text", "hex", "key", "eol", "echo", "note"}, path)
+        _keys(d, {"type", "text", "hex", "key", "eol", "echo", "ms", "note"}, path)
         text, hexs, key = _payload(d, p)
         return Step("send", text=text, hex=hexs, key=key, eol=_eol(d, p),
-                    echo=_flag(d, "echo", p, None), note=note)
+                    echo=_flag(d, "echo", p, None), note=note, ms=_break_ms(d, p, key))
     if kind in ("wait", "verify"):
         pat = _pattern(d, p, {"type", "text", "regex", "timeout_s", "note"})
         return Step(kind, text=pat.text, regex=pat.regex, note=note,
                     timeout_s=_number(d, "timeout_s", p, *TIMEOUT_RANGE_S, None))
+    if kind == "line":
+        _keys(d, {"type", "action", "set", "note"}, path)
+        action = _str(d, "action", p, linesteps.NAME_MAX).strip()
+        pattern = _str(d, "set", p, linesteps.TEXT_MAX).strip()
+        if bool(action) == bool(pattern):
+            raise SequenceError(path, _("needs an action or a set (one of them)"))
+        if pattern:
+            try:
+                pattern = linesteps.to_text(linesteps.parse(pattern))
+            except ValueError as e:
+                raise SequenceError(f"{p}set", str(e)) from None
+        return Step("line", action=action, set=pattern, note=note)
     _keys(d, {"type", "seconds", "note"}, path)
     seconds = _number(d, "seconds", p, *DELAY_RANGE_S, None)
     if seconds is None:
@@ -453,7 +490,7 @@ def parse_command(raw: Any, path: str = "") -> Command:
     """A command from its JSON. Raises SequenceError."""
     d = _obj(raw, path or "command")
     p = f"{path}." if path else ""
-    _keys(d, {"id", "kind", "name", "description", "text", "hex", "key", "eol", "repeat_s"},
+    _keys(d, {"id", "kind", "name", "description", "text", "hex", "key", "eol", "repeat_s", "ms"},
           path or "command")
     text, hexs, key = _payload(d, p)
     for value, what in ((text, "text"), (hexs, "hex")):
@@ -466,7 +503,8 @@ def parse_command(raw: Any, path: str = "") -> Command:
     if key == BREAK_KEY and repeat:
         raise SequenceError(f"{p}repeat_s", _("a serial BREAK is not repeated"))
     return Command(name=_name(d, p), description=_str(d, "description", p, DESCRIPTION_MAX),
-                   text=text, hex=hexs, key=key, eol=_eol(d, p), repeat_s=repeat)
+                   text=text, hex=hexs, key=key, eol=_eol(d, p), repeat_s=repeat,
+                   ms=_break_ms(d, p, key))
 
 
 def parse_item(raw: Any, path: str = "") -> Command | Sequence:
@@ -617,12 +655,15 @@ class Action:
     texts: list[str] = field(default_factory=list)   # the lines as text (echo check)
     data: bytes = b""
     brk: bool = False
+    ms: int = 0          # the BREAK's length (0: as the mapping says)
     eol: bytes = b""
     echo: bool = False
     pattern: str = ""
     regex: str = ""
     timeout: float = TIMEOUT_DEFAULT_S
     seconds: float = 0.0
+    lines_action: str = ""     # line: the mapping's action of this name, or ...
+    lines_text: str = ""       # ... this pattern
 
     def preview(self) -> dict[str, Any]:
         d: dict[str, Any] = {"index": self.index, "type": self.type, "shown": self.shown}
@@ -666,7 +707,8 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
         path = f"steps[{i}]"
         if step.type == "send":
             if step.key == BREAK_KEY:
-                out.append(Action(i, "send", "BREAK", step.note, brk=True))
+                out.append(Action(i, "send", f"BREAK {step.ms} ms" if step.ms else "BREAK",
+                                  step.note, brk=True, ms=step.ms))
             elif step.key:
                 out.append(Action(i, "send", f"key {step.key}", step.note, data=KEYS[step.key]))
             elif step.hex:
@@ -699,6 +741,10 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
                 filled = fill(step.text, f"{path}.text")
                 out.append(Action(i, step.type, f"{step.type} “{filled}”", step.note,
                                   pattern=filled, timeout=timeout))
+        elif step.type == "line":
+            out.append(Action(i, "line", f"line action {step.action}" if step.action
+                              else f"lines {step.set}", step.note, lines_action=step.action,
+                              lines_text=step.set))
         else:
             out.append(Action(i, "delay", f"delay {step.seconds:g} s", step.note,
                               seconds=step.seconds))
