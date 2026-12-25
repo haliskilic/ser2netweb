@@ -382,6 +382,7 @@ def test_logs_that_fail():
         env.apply()
         _until(env, lambda: env.state.can.hub("a").state == "running", what="running")
         env.state.can.hub("a").log.info("one more")
+        # (however this Python's FileHandler tells an error of the opening)
         assert sum("could not open the log of CAN bus 'a'" in ln for ln in env.lines) == 1, \
             env.lines
         assert "[lab] one more" in env.lines
