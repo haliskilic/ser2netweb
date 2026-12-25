@@ -451,8 +451,8 @@ def _search_lines(state: AppState, items: list[dict[str, Any]], f: dict[str, Any
                     heapq.heappush(newest, (*when, matched, _session_row(s, item)))
                 elif when > newest[0][:2]:
                     heapq.heapreplace(newest, (*when, matched, _session_row(s, item)))
-                else:   # (older than all that is shown, and so is what the line has besides)
-                    return False
+                # (older than all that is shown: the line's next one may still be newer, where
+                # the clock was set back, or when this one opened is not known)
             if cancel.is_set() or time.monotonic() >= until:
                 return True
         return False
@@ -484,8 +484,8 @@ async def local_search(state: AppState, query: str, request: Optional[Request] =
     """The sessions of this node's lines that match (search_query; metadata only), newest
     first: {"sessions": [{key, label, line_kind, deleted, the session's fields,
     duration_s}], "truncated": more matched than the limit, or not every line was read,
-    "complete": every line was read (as far as the limit's newest matches need)}. It reads
-    for at most SEARCH_BUDGET_S (_search_lines), in the history's read threads and with a
+    "complete": every line was read}. It reads for at most SEARCH_BUDGET_S
+    (_search_lines), in the history's read threads and with a
     read's place of the caller (routes/history.py Work, acting(): another node's users each
     their own, a few per token), and a caller has one at a time (a newer one ends the one
     before, as its events pages, and so has a place). Raises ValueError, SearchBusy."""

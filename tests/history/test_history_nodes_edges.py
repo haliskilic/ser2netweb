@@ -492,6 +492,7 @@ def test_search_bounds(a, w):
     from ser2netweb.history.reader import HistoryReader
 
     busy, small, n = "m-a00000000000", "m-a00000000fff", 300
+    early, late = "m-a00000000ffd", "m-a00000000ffe"
     clock = data.Clock(data.START + 10**15)
     for key, count, ip in ((busy, n, "10.9.0.1"), (small, 3, "10.9.0.2")):
         st_ = data._store(a.state.history.folder, key, key, "mapping", clock)
@@ -551,14 +552,29 @@ def test_search_bounds(a, w):
         assert third[0]["complete"] is True and not third[0]["sessions"], third[0]
         assert first[2] < third[2] and reads["busy"] < 2 * n, \
             f"the older searches went on: {reads['busy']} of {n} sessions a search"
-        # what a search shows are the newest: once it has them it looks no further in a line
-        # whose older sessions can't be among them - complete, more matched than shown
+        # what a search shows are the newest of all, every line read: complete, more matched
+        # than shown
         delay[0], reads["busy"] = 0.0, 0
         doc, _t0, _t1 = run(ask("address=10.9.0&limit=5"))
         assert [s["peer"] for s in doc["sessions"]] == [
             "10.9.0.2:1002", "10.9.0.2:1001", "10.9.0.2:1000", f"10.9.0.1:{999 + n}",
             f"10.9.0.1:{998 + n}"], doc["sessions"]
-        assert doc["truncated"] and doc["complete"] and reads["busy"] <= 10, (doc, reads)
+        assert doc["truncated"] and doc["complete"], doc
+        # also in a line whose newest session opened with the clock set back (a start before
+        # NTP): the ones before it are the newest of all, and are not left out for it
+        for key, ip, days in ((early, "10.8.0.1", (1, 1, 1)), (late, "10.8.0.2", (2, 2, -9))):
+            clock = data.Clock()
+            st_ = data._store(a.state.history.folder, key, key, "mapping", clock)
+            for i, day in enumerate(days):
+                clock.start = data.START + day * 86400 * 10**9
+                sid = st_.open_session("raw", f"{ip}:{1000 + i}", "", "")
+                st_.close_session(sid, "client-closed", bytes_in=1, bytes_out=1)
+                st_.flush().result()
+            st_.close()
+        doc, _t0, _t1 = run(ask("address=10.8.0&limit=3"))
+        assert [s["peer"] for s in doc["sessions"]] == [
+            "10.8.0.2:1001", "10.8.0.2:1000", "10.8.0.1:1002"], doc["sessions"]
+        assert doc["truncated"] and doc["complete"], doc
         # the budget is the reading's: a slow look at the lines before it takes none of it
         lines = a.state.history.lines
 
@@ -577,7 +593,7 @@ def test_search_bounds(a, w):
     assert H.calls_of(a.state).work.held("read") == 0
     print("a search on a line of very many sessions: ends at its budget, the other lines "
           "searched, one session held at a time; a newer one ends the older and has its "
-          "place; the newest found without reading the rest  OK")
+          "place; the newest of all shown, a clock set back or not  OK")
 
 
 def test_viewer_of_a_remote_node(a, w):
