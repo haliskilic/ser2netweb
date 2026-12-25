@@ -351,6 +351,7 @@ PORTABLE = [
     "packaging/test_image_refresh.py",    # weekly image scan; rebuild on a moved base image
     "can/test_can_pythoncan.py",    # CAN through python-can: virtual bus, Kvaser on a CANlib stand-in
     "can/test_can_pythoncan_units.py",  # python-can backend's pure parts: bit timing, errors, CANlib frames (seeded)
+    "can/test_can_pythoncan_vendors.py",  # python-can's PCAN, SLCAN, Vector and gs_usb classes on stand-in drivers
     "can/test_can_pythoncan_generic.py",  # python-can backend on scripted interfaces: open, rx/tx failures, flush, restart
     "can/test_can_pythoncan_kvaser_faults.py",  # Kvaser via python-can when CANlib fails: status handles, held settings
     "can/test_can_extras.py",       # what runs beside a bus's hub: started/updated/stopped by its settings, failures
