@@ -371,8 +371,9 @@ def _secrets_of(stored: dict[str, Any]) -> dict[str, str]:
     out = {}
     for k in CREDENTIALS:
         value = given.get(k)
+        one = {k: value if isinstance(value, str) else ""}
         try:
-            out[k] = parse_credentials({k: value if isinstance(value, str) else ""}, None)[k]
+            out[k] = parse_credentials(one, one)[k]
         except SequenceError:
             out[k] = ""
     return out

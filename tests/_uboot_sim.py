@@ -455,6 +455,12 @@ class UBootSim:
         return cmds
 
     # ---------------- commands
+    def _printed(self, env: dict[str, str]) -> int:
+        """What U-Boot's printenv counts (hexport_r): the list as printed, its escapes
+        included, and a NUL."""
+        return 1 + sum(len(f"{k}={v}".encode()) + v.count("\\") + v.count("\n") + 1
+                       for k, v in env.items())
+
     def _bytes(self, env: dict[str, str]) -> int:
         return sum(len(k.encode()) + len(v.encode()) + 2 for k, v in env.items())
 
@@ -534,7 +540,9 @@ class UBootSim:
                     v = self.env[k].replace("\\", "\\\\").replace("\n", "\\\n")
                     self.say(f"{k}={v}\n".replace("\n", "\r\n"))
                 if not self.cut_printenv:
-                    self.say(f"\r\nEnvironment size: {self._bytes(self.env)}/"
+                    shown = {k: v for k, v in self.env.items()
+                             if show_all or not k.startswith(".")}
+                    self.say(f"\r\nEnvironment size: {self._printed(shown)}/"
                              f"{self.env_size - 5} bytes\r\n")
         elif cmd == "setenv" or (cmd == "env" and args[:1] == ["set"]):
             if cmd == "env":
@@ -692,7 +700,7 @@ class UBootSim:
     def _shell(self, line: str) -> None:
         self.commands_run.append(line)
         m = re.match(r"cat > (\S+) <<'(\S+)'$", line)
-        b = re.match(r"umask 077; base64 -d > (\S+) <<'(\S+)'$", line)
+        b = re.match(r"\(umask 077; base64 -d > (\S+)\) <<'(\S+)'$", line)
         if m or b:
             self.heredoc = (m.group(1) if m else "b64:" + b.group(1),
                             (m or b).group(2), [])
@@ -714,7 +722,7 @@ class UBootSim:
         name = argv[0]
         self.rc = 0
         if name == "echo":
-            return " ".join(argv[1:]) + "\r\n"
+            return " ".join(argv[1:]).replace('"', "") + "\r\n"
         if name == "command" and argv[1:2] == ["-v"]:
             found = [a for a in argv[2:] if a in ("fw_printenv", "fw_setenv", "base64",
                                                   "cksum")]

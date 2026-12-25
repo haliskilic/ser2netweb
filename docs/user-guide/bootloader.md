@@ -154,7 +154,8 @@ Linux password, the webhooks' URLs and header line — are kept like the other p
 `config.json` (`bootenv.boards.<mapping id>.credentials`), never shown (REDACTED in the pages,
 the REST API and the change history; an empty field keeps the stored one). A webhook's
 body is no secret field and operators see it: put an outlet's API key in the header line
-or the URL. Parameters in a webhook's URL (its path and query only: never its scheme or
+or the URL. A URL has no user name and password in it (`http://user:password@…` is refused
+when it is saved): put them in the header line, as `Authorization: Basic …`. Parameters in a webhook's URL (its path and query only: never its scheme or
 host) and body are the **mapping's default environment's values** — an admin's, never an
 operator's, who would choose the outlet that is switched — URL-encoded in the URL, as JSON
 strings in a JSON body (whose parameters must be inside its strings), URL-encoded in
@@ -186,7 +187,8 @@ the queue. A two-step reset queues its power-off and power-on requests separatel
 board's wait is outside the queue, so other boards' requests go out meanwhile. Two mappings
 whose resets switch the same outlet (the same resolved URLs: one board with two consoles)
 never get in each other's way: a job on a mapping whose bootloader settings reset it by
-webhook holds that outlet for its **whole run**, so a job on the other
+webhook holds that outlet for its **whole run** (in a bulk by serial# not while it waits for
+the other boards' serial numbers), so a job on the other
 mapping waits until it ended ("another job on a mapping that switches the same outlet is
 running") and can't cut the power while the first one writes or saves. (A mapping whose
 reset is no webhook holds nothing: give both consoles' mappings the same webhook reset.)
@@ -311,7 +313,9 @@ and the URL are secrets).
    (an exact apply leaves them, a factory reset deletes them: they are in the backup). U-Boot
    prints its environment escaped (a backslash as `\\`, a line break as a backslash at the
    end of the line) and ends it with "Environment size": both are read so, and a printenv
-   without that line (cut short) stops the job before anything is written.
+   without that line (cut short) stops the job before anything is written. The line also says
+   how long the list is: when characters were lost on the way it is read once more, and when
+   some are missing again the job stops there.
 4. **Checks**, before anything is written: the environment's size after the apply, the
    board's identity (an expected `serial#`), protected and write-once variables, the RAM
    address inside DRAM and below U-Boot's own memory (method A only with a known DRAM or an

@@ -118,13 +118,27 @@ _SAVE_DONE = re.compile(r"(?i)\b(?:OK|done)\.?$")
 _SAVE_QUIET = re.compile(r"(?i)^(?:(?:Un-)?Protected \d+ sectors?|Valid environment: \d+)$")
 _SAVE_NOISE = re.compile(r"(?i)^(?:Skipping bad block|Erasing at 0x)")
 _VERSION = re.compile(r"U-Boot(?: SPL)?\s+(\d{4})\.(\d{2})[^\r\n]*")
-_HELP_LINE = re.compile(r"(?m)^\s*([A-Za-z0-9_][A-Za-z0-9_.-]*)\s*-\s")
+_HELP_LINE = re.compile(r"(?m)^[ \t]*([A-Za-z0-9_][A-Za-z0-9_.-]*)[ \t]*-\s")
 _CRC = re.compile(r"==>\s*([0-9a-fA-F]{8})")
 _LOGIN = re.compile(r"(?i)login:\s*$")
 _PASSWORD = re.compile(r"(?i)password:\s*$")
 _CKSUM = re.compile(r"(?m)^(\d+)\s+(\d+)")
 _RC = re.compile(r"s2n-rc=(\d+)")
+_LAST_RC = re.compile(r"(?m)^s2n-rc=(\d+)\s*\Z")
+_READ_START = re.compile(r"(?m)^s2n-env[ \t]*$")   # (as printed, never as typed: read_env)
 _DEFAULT_ENV = re.compile(r"(?i)bad CRC|using default environment")
+# (Linux's tools: u-boot-tools' "Warning: Bad CRC, using default environment",
+# libubootenv's "Cannot read environment, using default")
+_FW_DEFAULT = re.compile(r"(?i)bad CRC|using default\b")
+_FW_EQUALS = re.compile(r"(?mi)^\s*key=value\b")   # (fw_setenv's help: its script's syntax)
+# a boot after the reset command (also one whose autoboot text did not come)
+_BOOTED = re.compile(r"U-Boot|Starting kernel|Booting Linux|(?i:login):\s*\Z")
+# what a shell sends the terminal around its prompt: colours, a title, bash's bracketed
+# paste (ESC [ ? 2004 h, on by default since 5.1), busybox's question for the cursor
+# (ESC [ 6 n): no part of the prompt
+_ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]{0,256}(?:\x07|\x1b\\)|"
+                      r"[()][0-9A-Za-z]|[=>78c])")
+_SHELL_MARKS = re.compile(r"\x1b\[(?:\?2004[hl](?:\r(?!\n))?|6n)")   # (in a command's output)
 _AUTOBOOT = re.compile(AUTOBOOT_DEFAULT)
 STOP_BYTES = {"space": b" ", "enter": b"\r", "ctrl-c": b"\x03"}
 KILL_LINE = b"\x15"       # Ctrl-U
@@ -137,10 +151,30 @@ PROMPT_TRIES = 3
 SAVE_TIMEOUT_S = 60.0
 CAPTURE_MAX = 2 * envtext.TEXT_MAX_BYTES   # characters one command's output may have
 B64_LINE = 76
+TAIL = 1024               # how much of the output's end a prompt is looked for in
+LOGIN_BACK_S = 15.0       # a login prompt after a wrong password (login waits first)
+SLOW_S = 4.0              # a line taken without a prompt: this much longer, once
+LOGIN_MIN_S = 10.0        # a login step's answer (or the settings' timeout, when longer)
+BESIDE_S = 3600.0         # the autoboot text beside a request (its own end is the limit)
 
 
 def _norm(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _plain(text: str) -> str:
+    """The text without the terminal's escape sequences (_ESCAPES)."""
+    return _ESCAPES.sub("", text) if "\x1b" in text else text
+
+
+def _last_line(text: str) -> str:
+    return text.rsplit("\n", 1)[-1]
+
+
+async def _ended(task: "asyncio.Future[Any]") -> None:
+    """Wait for a task's end, whatever it is."""
+    with contextlib.suppress(BaseException):
+        await task
 
 
 def saveenv_answer(out: str, has_saveenv: bool = True) -> tuple[str, str]:
@@ -191,7 +225,8 @@ class Console:
         # service.py picks them; the webhook reset itself is service.py's, through the
         # reset queue: resetq.py)
         self.hook_values = dict(hook_values or {})
-        self.webhook_reset: Optional[Callable[[], Awaitable[None]]] = None
+        # (its argument is called just before the request that brings the power back goes)
+        self.webhook_reset: Optional[Callable[[Callable[[], None]], Awaitable[None]]] = None
         self.print_all: Optional[bool] = None   # printenv -a (help printenv lists -a)
         self.default_env_seen = False   # the last reset's boot: "using default environment"
         self.was_reset = False          # this job reset the board (its RAM is the stored one)
@@ -207,6 +242,12 @@ class Console:
         self.mode = "custom" if custom is not None else ""
         self.eol = b"\r"
         self.logged_in = False
+        self.unsure = False     # (the login may be gone: a reset command showed no boot)
+        self.other = ""         # what the board shows instead of the prompt named
+        self.is_uboot = False   # (classify: its version says so)
+        self.script = ""        # method C's file on the board, until it is removed ...
+        self.script_at = ""     # ... and what may run there: heredoc, file, fw_setenv
+        self.script_mark = 0    # (the inbox position before the fw_setenv line)
         self._cap: Optional[list[str]] = None
         self._capped = 0
         prev = session.inbox.on_text
@@ -233,6 +274,13 @@ class Console:
         return bool(prompt) and text.endswith(prompt) and \
             text[-len(prompt) - 1:-len(prompt)] in ("", "\n", "\r")
 
+    def _shown(self, prompt: str) -> bool:
+        """Does the output end with the prompt at the start of a line, all of it after the
+        session's wait mark (escape sequences around it left out)?"""
+        inbox = self.s.inbox
+        return self.at_prompt(_plain(inbox.text[-TAIL:]), prompt) and _plain(inbox.since(
+            max(self.s.wait_mark, inbox.end - TAIL))).endswith(prompt)
+
     async def wait_prompt(self, timeout: float, prompt: Optional[str] = None) -> None:
         """Wait until the board's output ends with the prompt (or `prompt`) at the start
         of a line, after the session's wait mark, and nothing more comes for SETTLE_S (a
@@ -250,8 +298,7 @@ class Console:
                     raise StepFailed("device", f"the board printed more than {CAPTURE_MAX} "
                                                "characters for one command")
                 ev.clear()
-                if self.at_prompt(inbox.text, prompt) and \
-                        inbox.end - len(prompt) >= self.s.wait_mark:
+                if self._shown(prompt):
                     seen = inbox.end
                     with contextlib.suppress(asyncio.TimeoutError):
                         await self.s.race(ev.wait(), timeout=SETTLE_S)
@@ -311,9 +358,14 @@ class Console:
             text = "".join(self._cap)
         finally:
             self._cap = None
+        if self.mode == "linux":
+            text = _SHELL_MARKS.sub("", text)
         text = _norm(text)
         body = text.split("\n", 1)[1] if "\n" in text else ""
-        if body.endswith(self.prompt):
+        last = _last_line(body)
+        if _plain(last) == self.prompt:   # (with the escapes around it)
+            body = body[:len(body) - len(last)]
+        elif body.endswith(self.prompt):
             body = body[:-len(self.prompt)]
         body = body.rstrip("\n")
         if errors:
@@ -349,27 +401,74 @@ class Console:
     async def find_prompt(self, tries: int = PROMPT_TRIES) -> str:
         """The prompt, learnt from the last line the board prints after Ctrl-U and a
         blank line (_poke; module docstring), or the profile's, waited for; "" when none
-        comes."""
+        comes (`other`: what the board showed twice instead of the one named)."""
+        self.other = before = ""
+        interrupted = waited = False
         for _attempt in range(tries):
+            mark = self.s.inbox.end
             got = await self._poke()
-            if self._continuation(got):
+            if "\n" in got and not _last_line(got).strip() and not waited:
+                # (the line was taken, and nothing asks for the next: a login that starts
+                # slowly, after the blank as a user name)
+                waited = True
+                got = await self._answered(mark, SLOW_S)
+            if _PASSWORD.search(_last_line(got)):
+                got = await self._past_password()
+            # (another bootloader's prompt may be "> " itself: still there after Ctrl-C)
+            if self._continuation(got) and not (interrupted and self.custom is not None):
                 # (hush waits for the rest of a line someone left with an open quote:
                 # nothing runs there, and Ctrl-C drops it without running it)
+                interrupted = True
                 self.note("a continuation prompt (an open quote?): Ctrl-C leaves it")
                 await self.s.send(b"\x03", "Ctrl-C")
                 await self.quiet(0.3, 2.0)
                 continue
+            last = _last_line(got) if "\n" in got else ""
+            if len(last) > 64 or "autoboot" in last.lower():
+                last = ""
             if self.prompt:
                 if self.at_prompt(got):
+                    self.other = ""
                     return self.prompt
+                if last.strip() and last == before:
+                    self.other = last
+                before = last
                 continue
-            last = got.rsplit("\n", 1)[-1] if "\n" in got else ""
-            if last.strip() and len(last) <= 64 and "autoboot" not in last.lower():
+            if last.strip():
                 again = await self._poke()
                 if again.endswith("\n" + last):
                     self.prompt = last
                     return last
         return ""
+
+    async def _past_password(self) -> str:
+        """A login prompt this job had not seen took the blank line as a user name and asks
+        for a password: an empty one, and the login prompt that comes back after the wait a
+        wrong password costs."""
+        self.note("a login prompt took the blank line as a user name: an empty password, then "
+                  "its next prompt is waited for")
+        mark = self.s.inbox.end
+        await self.s.send_line("", self.eol)
+        return await self._answered(mark, LOGIN_BACK_S, login=True)
+
+    async def _answered(self, start: int, timeout: float, login: bool = False) -> str:
+        """What came since `start` once the board waits for input: its last line, after a
+        line break, is a password or login prompt, or (not `login`) anything it stays quiet
+        after for a second; at most `timeout`."""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while True:
+            before = self.s.inbox.end
+            got = _norm(_plain(self.s.inbox.since(start)))
+            last = _last_line(got) if "\n" in got else ""
+            asked = _LOGIN.search(last) or (_PASSWORD.search(last) and not login)
+            left = end - loop.time()
+            if left <= 0:
+                return got
+            await self.quiet(0.2 if asked else 1.0 if last.strip() and not login else 0.1,
+                             left)
+            if self.s.inbox.end == before and (asked or (last.strip() and not login)):
+                return got
 
     def _continuation(self, got: str) -> bool:
         """Does the answer end at a continuation prompt ("> ", hush's PS2), not at the
@@ -405,12 +504,12 @@ class Console:
         """Ctrl-U (kill line), then a blank line: U-Boot runs an empty command (which also
         becomes what a later empty line repeats), a shell ignores it; at a login prompt a
         bare Enter (an empty user name). What the board printed after it."""
-        tail = _norm(self.s.inbox.text[-200:]).rsplit("\n", 1)[-1]
+        tail = _last_line(_norm(_plain(self.s.inbox.text[-200:])))
         login = bool(_LOGIN.search(tail) or _PASSWORD.search(tail))
         mark = self.s.inbox.end
         await self.s.send(KILL_LINE, "Ctrl-U")
         await self.s.send_line("" if login else " ", self.eol)
-        return _norm(await self.quiet(QUIET_S, 3.0, mark))
+        return _norm(_plain(await self.quiet(QUIET_S, 3.0, mark)))
 
     async def classify(self) -> str:
         """What answers at the prompt: uboot, linux (a shell), login, custom."""
@@ -422,7 +521,8 @@ class Console:
             return self.mode
         self.mode = "uboot"
         out = await self.cmd("version", errors=False)
-        if "U-Boot" in out:
+        self.is_uboot = "U-Boot" in out
+        if self.is_uboot:
             return self.mode
         self.mode = "linux" if re.search(r"not found|No such|-sh:|bash:|ash:", out) else "uboot"
         return self.mode
@@ -439,7 +539,10 @@ class Console:
         "no_answer" (`silent_why`: why not). Returns what answers (Console.mode)."""
         self.note("looking for the prompt")
         await self.listen()
-        prompt = await self.find_prompt()
+        prompt = await self.find_prompt() or await self._linux_instead()
+        if self.custom is not None and _LOGIN.search(prompt):
+            raise StepFailed("login", f"the board is at a login prompt (“{prompt.strip()}”), not "
+                                      "at its bootloader's or device's own prompt")
         if prompt:
             mode = await self.classify()
             self.note(f"prompt “{prompt}” ({mode})")
@@ -458,6 +561,9 @@ class Console:
                                               "line got no prompt): it may be booting or "
                                               "running a command — a flash write, for "
                                               "example — so nothing was reset"
+                                 + (f"; it shows “{self.other}”, not the prompt "
+                                    f"“{self.prompt}” of the mapping's bootloader settings"
+                                    if self.other else "")
                                  + (f"; {why}" if why else ""))
             self.note("the board does not answer: resetting it, as this job was asked to "
                       "(nobody used its console for a while)")
@@ -472,15 +578,49 @@ class Console:
         self.note(f"prompt “{prompt}” ({mode})")
         return mode
 
+    async def _linux_instead(self) -> str:
+        """The bootloader's prompt named in the settings did not come, but another one did
+        (`other`): it is taken when it is a Linux login or shell — the board runs Linux —;
+        U-Boot under another prompt is said (StepFailed "prompt")."""
+        if not self.other or self.custom is not None:
+            return ""
+        named, self.prompt = self.prompt, self.other
+        mode = ""
+        with contextlib.suppress(StepFailed):
+            mode = await self.classify()
+        self.s.check()
+        if mode in ("login", "linux"):
+            return self.other
+        self.prompt, self.mode = named, ""
+        if self.is_uboot:
+            raise StepFailed("prompt", f"the board's prompt is “{self.other}”, not “{named}” as "
+                                       "the mapping's bootloader settings say: an admin "
+                                       "corrects it there (left empty, it is learnt)")
+        return ""
+
     async def reset_and_stop(self) -> None:
         """Reset the board and stop its autoboot (the RAM environment is the stored one
         afterwards)."""
         await self.warm_up()
         start = self.s.inbox.end
-        await self.reset_board()
+        r = self.o.get("reset") or {}
+        if r.get("method") == "webhook" and self.webhook_reset is not None:
+            await self._webhook_and_stop(self.webhook_reset, float(r.get("settle_s") or 0))
+        else:
+            await self.reset_board()
+            try:
+                await self.stop_autoboot()
+            except StepFailed:
+                if r.get("method") == "command" and self.logged_in and not _BOOTED.search(
+                        _plain(self.s.inbox.since(start))):
+                    # (a command that restarted nothing: the login this job made may still
+                    # be open — the job's end looks, and logs out)
+                    self.unsure = True
+                else:
+                    self.logged_in, self.was_reset = False, True
+                raise
         self.logged_in = False
         self.was_reset = True
-        await self.stop_autoboot()
         # (the boot says whether U-Boot loaded its stored environment: "Loading Environment
         # from ... *** Warning - bad CRC, using default environment" when it did not)
         self.default_env_seen = bool(_DEFAULT_ENV.search(self.s.inbox.since(start)))
@@ -518,10 +658,68 @@ class Console:
         elif how == "webhook":
             if self.webhook_reset is None:
                 raise StepFailed("reset", "a webhook reset needs the reset queue")
-            await self.webhook_reset()
+            await self.webhook_reset(lambda: None)
         settle = float(r.get("settle_s") or 0)
         if settle:
             await self.s.delay(settle)
+
+    async def _webhook_and_stop(self, reset: Callable[[Callable[[], None]], Awaitable[None]],
+                                settle: float) -> None:
+        """A webhook reset: the autoboot is watched for from the moment the request that
+        brings the power back goes out — a PDU may answer it long after it switched, when
+        the board's countdown is over."""
+        went = asyncio.Event()
+
+        def started() -> None:   # (what the board printed before is no boot of this reset)
+            self.s.wait_mark = self.s.inbox.end
+            went.set()
+        self.s.wait_mark = self.s.inbox.end
+        hook = asyncio.ensure_future(reset(started))
+        gone = asyncio.ensure_future(went.wait())
+        stopped = False
+        try:
+            await asyncio.wait({hook, gone}, return_when=asyncio.FIRST_COMPLETED)
+            if went.is_set():
+                stopped = await self.stop_beside(hook, self.s.wait_mark, settle)
+            await hook
+        except BaseException:
+            if not hook.done():
+                if self.s.failure is None:   # (else it ends by itself: a power-on goes out)
+                    hook.cancel()
+                await _ended(hook)
+            raise
+        finally:
+            gone.cancel()
+        self.logged_in = False
+        self.was_reset = True
+        if not stopped:
+            if settle:
+                await self.s.delay(settle)
+            await self.stop_autoboot()
+
+    async def stop_beside(self, work: "asyncio.Future[Any]", mark: int, settle: float = 0
+                          ) -> bool:
+        """While `work` (a webhook request) is under way: the autoboot text after inbox
+        position `mark` is waited for and stopped at once. True when it was; False (the
+        wait mark back at `mark`) when `work` ended first."""
+        self.s.wait_mark = mark
+
+        async def look() -> None:
+            await self.s.delay(settle)
+            await self._autoboot_text(BESIDE_S)
+        text = asyncio.ensure_future(look())
+        try:
+            await asyncio.wait({work, text}, return_when=asyncio.FIRST_COMPLETED)
+            if text.done():
+                text.result()   # (raises what ended it: a stop, a pattern that can't run)
+                await self._autoboot_key()
+                return True
+        finally:
+            if not text.done():
+                text.cancel()
+                await _ended(text)
+        self.s.wait_mark = mark
+        return False
 
     async def warm_up(self) -> None:
         """Start the regex worker before a reset when the profile has its own autoboot
@@ -556,14 +754,16 @@ class Console:
         finally:
             inbox.unsubscribe(ev)
 
-    async def catch_boot(self, start: int) -> None:
+    async def catch_boot(self, start: int, stopped: bool = False) -> None:
         """After power came back (a kept power-on request answered): the boot since inbox
-        position `start` is caught as after a reset — the autoboot stopped, the boot text
-        looked at; the RAM environment is the stored one."""
-        self.s.wait_mark = start
+        position `start` is caught as after a reset — the autoboot stopped (`stopped`: it
+        was already, while the request was under way), the boot text looked at; the RAM
+        environment is the stored one."""
         self.logged_in = False
         self.was_reset = True
-        await self.stop_autoboot()
+        if not stopped:
+            self.s.wait_mark = start
+            await self.stop_autoboot()
         self.default_env_seen = bool(_DEFAULT_ENV.search(self.s.inbox.since(start)))
         if self.default_env_seen:
             self.note("U-Boot started with its default environment (bad CRC, or its "
@@ -572,18 +772,26 @@ class Console:
     async def stop_autoboot(self) -> None:
         """Wait for the autoboot text and stop it (the key, or the keyed stop string)."""
         a = self.o.get("autoboot") or {}
+        await self._autoboot_text(float(a.get("timeout_s") or 30))
+        await self._autoboot_key()
+
+    async def _autoboot_text(self, timeout: float) -> None:
+        a = self.o.get("autoboot") or {}
         pattern = a.get("regex") or AUTOBOOT_DEFAULT
         try:
             if pattern == AUTOBOOT_DEFAULT:   # (ours: matched here, at once)
-                await self.wait_fixed(_AUTOBOOT, float(a.get("timeout_s") or 30))
+                await self.wait_fixed(_AUTOBOOT, timeout)
             else:   # (an admin's: in the regex worker, warmed up before the reset)
-                await self.s.wait(Regex(pattern), float(a.get("timeout_s") or 30))
+                await self.s.wait(Regex(pattern), timeout)
         except StepFailed as e:
             if e.reason != "timeout":
                 raise
             raise StepFailed("autoboot", "no autoboot text came after the reset (bootdelay 0, "
                                          "or another text: see the autoboot pattern of the "
                                          "mapping's bootloader settings)") from None
+
+    async def _autoboot_key(self) -> None:
+        a = self.o.get("autoboot") or {}
         key = a.get("key") or "space"
         if key == "text":
             stop = self.cred.get("stop_string", "")
@@ -599,21 +807,39 @@ class Console:
 
     # ---------------- Linux
     async def login(self) -> None:
-        """At a login prompt: the profile's user and password, then the shell's prompt."""
+        """At a login prompt: the profile's user and password, then the shell's prompt (each
+        answer waited for as long as the settings' timeout, at least LOGIN_MIN_S)."""
         lx = self.o.get("linux") or {}
         user = lx.get("user") or "root"
+        limit = max(self.timeout, LOGIN_MIN_S)
+        loop = asyncio.get_running_loop()
         mark = self.s.inbox.end
         await self.s.send_line(user, self.eol, encoding=self.encoding)
-        got = _norm(await self.quiet(0.8, 5.0, mark))
         self.logged_in = True
-        if _PASSWORD.search(got):
+        got = await self._answered(mark, limit)
+        end = loop.time() + limit
+        if _PASSWORD.search(_last_line(got)):
+            mark = self.s.inbox.end
             await self.s.send_line(self.cred.get("login_password", ""), self.eol,
                                    encoding=self.encoding, secret=True)
-            await self.quiet(1.0, 10.0)
+            end = loop.time() + limit
+            got = await self._answered(mark, limit)
         self.prompt = lx.get("shell_prompt") or ""
-        if not await self.find_prompt() or _LOGIN.search(self.prompt):
+        shell = ""
+        last = _last_line(got)
+        while not (shell or _LOGIN.search(last) or _PASSWORD.search(last)):
+            shell = await self.find_prompt()
+            last = shell or self.other
+            if not shell and loop.time() >= end:
+                break
+        if not shell or _LOGIN.search(shell):
+            if _LOGIN.search(last):   # (nobody is logged in: nothing to log out of)
+                self.logged_in = False
             raise StepFailed("login", "the Linux login did not give a shell (user name or "
-                                      "password?)")
+                                      "password?)" + (
+                f"; the board shows “{self.other}”, not the shell prompt “{self.prompt}” of "
+                "the mapping's bootloader settings"
+                if self.other and not _LOGIN.search(self.other) else ""))
         self.mode = "linux"
 
     async def logout(self) -> None:
@@ -622,6 +848,7 @@ class Console:
         if not self.logged_in:
             return
         self.logged_in = False
+        self.unsure = False
         with contextlib.suppress(Exception):
             mark = self.s.inbox.end
             await self.s.send_line("exit", self.eol, encoding=self.encoding)
@@ -685,12 +912,31 @@ class Console:
         timeout = self.read_timeout(size)
         if self.mode == "linux":
             lx = self.o.get("linux") or {}
-            out = await self.cmd(f"{self._sudo()}{lx.get('fw_printenv')}",
-                                 timeout=timeout, errors=False)
-            if re.search(r"(?i)cannot|not found|error", out.split("\n", 1)[0]):
-                raise StepFailed("device", f"fw_printenv failed: {out.strip()[:200]}")
+            # (a shell's line editor may break the echo of this line anywhere, and its rest
+            # would read as a variable: only what follows the first echo's answer counts; the
+            # quotes keep the typed line from looking like that answer)
+            out = await self.cmd(f"echo s2n-\"\"env; {self._sudo()}{lx.get('fw_printenv')}; "
+                                 "echo s2n-rc=$?", timeout=timeout, errors=False)
+            start = _READ_START.search(out)
+            if start is None:
+                raise StepFailed("device", "the shell's answer to fw_printenv did not come "
+                                           "whole: " + (out.strip()[:200] or "nothing came"))
+            out = out[start.end():].lstrip("\n")
+            # (its return code says whether it failed, never the variables' own text)
+            rc = _LAST_RC.search(out)
+            out = out[:rc.start()] if rc else out
             env = envtext.parse(out)
-            if _DEFAULT_ENV.search(out):
+            if rc is None or rc.group(1) != "0" or not env.vars:
+                raise StepFailed("device", "fw_printenv failed: "
+                                 + (out.strip()[:200] or "it printed no variables"))
+            # (a default environment is said before the first variable)
+            said = []
+            for line in out.split("\n"):
+                name, eq, _value = line.partition("=")
+                if eq and envtext.valid_name(name):
+                    break
+                said.append(line)
+            if _FW_DEFAULT.search("\n".join(said)):
                 env.default_shown = True
                 env.notes.append("fw_printenv shows a default environment (bad CRC, or "
                                  "fw_env.config points elsewhere): not the board's own")
@@ -711,10 +957,27 @@ class Console:
                 name, value = m[3].get("name") or "", (m[3].get("value") or "").rstrip("\r")
                 if envtext.valid_name(name):
                     env.vars[name] = value
-                    if not envtext.safe_name(name) or envtext.has_control(value):
+                    if not envtext.safe_name(name) or envtext.has_control(value) \
+                            or envtext.UNDECODED in value:
                         env.unsafe.add(name)
             return env
-        out = await self.cmd(await self._printenv(), timeout=timeout, errors=False)
+        printenv = await self._printenv()
+        env, whole = await self._read_list(printenv, timeout)
+        if not whole:
+            self.note("printenv is not as long as its “Environment size” line says "
+                      "(characters were lost on the way): read once more")
+            env, whole = await self._read_list(printenv, timeout)
+        if not whole:
+            raise StepFailed("device", "what came of printenv is not as long as its "
+                                       f"“Environment size” line says ({env.size[0]} bytes): "
+                                       "characters were lost on the way, twice, so nothing "
+                                       "is decided on it (a busy host, a baud rate that is "
+                                       "too high?)" if env.size else "printenv was cut short")
+        return env
+
+    async def _read_list(self, printenv: str, timeout: float) -> tuple[EnvText, bool]:
+        """U-Boot's whole list, and whether it is as long as its size line says."""
+        out = await self.cmd(printenv, timeout=timeout, errors=False)
         # (U-Boot prints the whole list escaped as env export -t, and ends it with its
         # size: without that line the output was cut short, and nothing is decided on it —
         # a backup that lacks variables would make a rollback delete them)
@@ -723,7 +986,10 @@ class Console:
             raise StepFailed("device", "printenv ended without its “Environment size” line "
                                        "(cut short, or not U-Boot's answer): "
                                        + (out.strip()[-120:] or "nothing came"))
-        return env
+        # (a printenv that knows -a counts as every version since 2013.01 does; one before
+        # the hash table counted a byte less)
+        return env, envtext.size_fits(out, env.size[0], self.encoding,
+                                      exact=bool(self.print_all))
 
     async def _printenv(self) -> str:
         """printenv -a when this U-Boot's help lists -a (since 2013.01: variables whose
@@ -858,11 +1124,17 @@ class Console:
     async def write_c(self, plan: Plan, job_id: str, written: Callable[[], None]) -> None:
         """Method C: the fw_setenv script base64-encoded through a here-document (no value
         byte reaches the shell's line editor), decoded to a file only this user reads, its
-        cksum checked, then fw_setenv -s; the file is removed whatever happens.
+        cksum checked, then fw_setenv -s; the file is removed whatever happens (end_script:
+        by the job's end when this session was stopped).
         `written()` is called just before fw_setenv runs (the stored environment may change
         from then on)."""
         lx = self.o.get("linux") or {}
-        script = envtext.fw_script({**plan.sets, **plan.protected_sets}, plan.deletes)
+        # (which script the board's fw_setenv reads: "name value" lines (u-boot-tools), or
+        # name=value ones where its help says so — libubootenv's leaves out a line without
+        # a "=" and cuts the others at their first one)
+        told = await self.cmd(f"{lx.get('fw_setenv')} --help 2>&1", errors=False)
+        script = envtext.fw_script({**plan.sets, **plan.protected_sets}, plan.deletes,
+                                   equals=bool(_FW_EQUALS.search(told)))
         data = script.encode(self.encoding)
         folder = lx.get("tmp_dir") or BOARD_TMP
         path = f"{folder}/s2n-env-{secrets.token_hex(8)}.txt"
@@ -873,12 +1145,15 @@ class Console:
                   "fw_setenv -s")
         try:
             # (no echo check: a shell's line editor wraps a long line's echo; the file's
-            # cksum is checked instead); the shell asks for each next line with "> "
-            for line in [f"umask 077; base64 -d > {path} <<'{mark}'", *chunks]:
+            # cksum is checked instead); the shell asks for each next line with "> " (the
+            # umask in a subshell: a shell someone left open keeps its own)
+            self.script, self.script_at = path, "heredoc"
+            for line in [f"(umask 077; base64 -d > {path}) <<'{mark}'", *chunks]:
                 await self.s.send_line(line, self.eol, encoding=self.encoding)
                 await self.wait_prompt(self.timeout, "> ")
             await self.s.send_line(mark, self.eol, encoding=self.encoding)
             await self.wait_prompt(self.timeout)
+            self.script_at = "file"
             out = await self.cmd(f"cksum {path}", errors=False)
             m = _CKSUM.search(out)
             want = envtext.posix_cksum(data)
@@ -887,14 +1162,48 @@ class Console:
                                              f"{m.group(1) if m else '?'} / {want}): nothing "
                                              "was written")
             written()
+            self.script_at, self.script_mark = "fw_setenv", self.s.inbox.end
             out = await self.cmd(f"{self._sudo()}{lx.get('fw_setenv')} -s {path}; "
                                  "echo s2n-rc=$?", timeout=SAVE_TIMEOUT_S, errors=False)
+            self.script_at = ""
             rc = _RC.search(out)
             if not rc or rc.group(1) != "0":
                 raise StepFailed("device", f"fw_setenv failed: {out.strip()[:300]}")
-        finally:
+        except asyncio.CancelledError:   # (the server stops: nothing more is sent)
+            self.script = ""
+            raise
+        except BaseException:
             with contextlib.suppress(Exception):
-                await self.cmd(f"rm -f {path}", errors=False)
+                await self.end_script()
+            raise
+        with contextlib.suppress(Exception):
+            await self.end_script()
+
+    async def end_script(self) -> None:
+        """What method C left is taken back: an open here-document or a half-typed line is
+        dropped (Ctrl-C), the script removed. fw_setenv under way is waited for, never
+        interrupted: it writes the flash. On a stopped session nothing can be sent: the
+        job's end calls this again on a fresh one."""
+        if not self.script:
+            return
+        self.s.check()
+        # (its line's end reached the shell: its echo ends in a line break)
+        if self.script_at == "fw_setenv" and "\n" in await self.quiet(QUIET_S, 2.0,
+                                                                      self.script_mark):
+            self.s.wait_mark = self.script_mark
+            try:
+                await self.wait_prompt(SAVE_TIMEOUT_S)
+            except StepFailed:
+                if self.s.failure is None:
+                    self.note(f"fw_setenv does not end: {self.script} was not removed")
+                    self.script = ""
+                raise
+        elif self.script_at:
+            await self.s.send(b"\x03", "Ctrl-C")
+            await self.quiet(0.3, 2.0)
+        self.script_at = ""
+        await self.cmd(f"rm -f {self.script}", errors=False)
+        self.script = ""
 
     async def factory(self, plan: Plan, probe: Probe) -> None:
         if self.custom is not None:

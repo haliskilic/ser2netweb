@@ -521,6 +521,28 @@ def test_admin_actions():
             assert await power.retry("m1", {}) == 200 and env.store.get("m1") is None
             assert pdu.urls[-1] == PDU + "/on-new", pdu.urls
             await until(lambda: not power._loops, what="the loops' end")
+            # the store can't be written (a full disk): a request under review is sent all
+            # the same, a re-target says why it was not made
+            env.store.arm("m2", record("m2", state="review", review="power-on.json.bad-1"))
+            env.set_board("m2", two_step("/on-new"))
+            p = power.pending("m2", admin=True)
+            real, sent = env.store._write, len(pdu.urls)
+
+            def full(items):
+                if items:   # (its last record's file is removed: no space needed)
+                    raise OSError(28, "No space left on device")
+                real(items)
+            env.store._write = full
+            try:
+                await power.adopt("m2", p["token"], p["current_digest"])
+            except powermod.PowerOnFailed as e:
+                assert "could not be written" in str(e) and "No space" in str(e), e
+            else:
+                raise AssertionError("a re-target that was not kept")
+            assert len(pdu.urls) == sent and env.store.get("m2")["gen"] == 1
+            assert await power.retry("m2", {}) == 200 and env.store.get("m2") is None
+            assert pdu.urls[sent:] == [PDU + "/on"], pdu.urls
+            await until(lambda: not power._loops, what="the loops' end")
     asyncio.run(main())
     print("admins: sent again (also from review), owned records refused, re-target refusals "
           "and success  OK")

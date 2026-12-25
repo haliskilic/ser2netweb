@@ -115,6 +115,8 @@ PORTABLE = [
     "bootenv/test_bootenv_power.py",  # ... power-on records: retries, admins, stops (no server)
     "bootenv/test_bootenv_stores.py",  # ... snapshots and power-on.json on disk, queue details
     "bootenv/test_bootenv_console.py",  # ... the console driver on the simulator (no port)
+    "bootenv/test_bootenv_console2.py",  # ... the review of 3.13: shells, logins, late PDUs
+    "bootenv/test_bootenv_review.py",  # ... the same review's whole jobs and bulks; POSIX PTYs
     "bootenv/test_bootenv_service.py",  # ... the service's bookkeeping; jobs' work on the simulator
     "bootenv/test_bootenv_board.py",  # ... a mapping's board settings (3.8.0): model, migration, REST
     "bootenv/test_bootenv_ui.py",     # ... the form's Bootloader part, the rows, the console (3.8.0)
@@ -535,6 +537,7 @@ SERIAL = [
 DURATIONS = {
     "bootenv/test_bootenv_resetq.py": 144, "bootenv/test_bootenv_sim.py": 134,
     "bootenv/test_bootenv_sim2.py": 133, "bootenv/test_bootenv_resetq2.py": 79,
+    "bootenv/test_bootenv_review.py": 75, "bootenv/test_bootenv_console2.py": 30,
     "bootenv/test_bootenv_sim3.py": 73, "history/test_history_bounds.py": 69,
     "history/test_history_replay.py": 67, "web/test_admin_limits.py": 66,
     "history/test_history_nodes.py": 46, "modbus/test_modbus_pulse_safe.py": 44,

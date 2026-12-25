@@ -582,7 +582,11 @@ okumanın farklarıyla `verify`, `persistent`, uyarılar) verir; `.../transcript
 ```bash
 # hazırlık: bootenv-apply kapsamlı bir token ile bir metni tam modda uygula
 curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
-  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# kayıtlı bir profili bu kartın parametre değerleriyle uygula
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"profile": "factory", "values": {"serial": "A1234"}}' \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 # bir kartı varsayılan ortamına döndür (operatör token'ı)
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"

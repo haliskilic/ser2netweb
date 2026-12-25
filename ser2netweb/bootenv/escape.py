@@ -114,7 +114,7 @@ def custom_value(value: str, quote: str) -> str:
                               "the profile's single quoting writes it")
         return '"' + re.sub(r'([\\"$`])', r"\\\1", value) + '"'
     if quote == "backslash":
-        return re.sub(r"([\\\s'\"$;&|<>()`{}#*?~!])", r"\\\1", value)
+        return re.sub(r"([\\\s'\"$;&|<>()`{}#*?~!\[\]^])", r"\\\1", value)
     if not _PLAIN_VALUE.fullmatch(value):
         raise Unescapable("the profile passes values unquoted, so only letters, digits, "
                           "blanks and _ . : / + @ % , = - are written")

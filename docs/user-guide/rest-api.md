@@ -554,7 +554,11 @@ after snapshots, `verify` with the read-back's differences, `persistent`, warnin
 ```bash
 # provisioning: apply a text in exact mode with a token of the scope bootenv-apply
 curl -X POST -H "Authorization: Bearer $TOKEN" -F file=@env.txt -F mode=exact \
-  -F 'values={"serial":"A1234"}' "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
+# apply a saved profile with this board's parameter values
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"profile": "factory", "values": {"serial": "A1234"}}' \
+  "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
 # return a board to its default environment (an operator token)
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   "http://HOST:8080/api/v1/mappings/<id>/bootenv/apply?wait=60"
