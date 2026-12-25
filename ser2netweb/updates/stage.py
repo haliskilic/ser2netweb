@@ -34,7 +34,6 @@ import os
 import shutil
 import stat
 import time
-import urllib.parse
 from typing import Any, Callable, Optional
 
 from .. import i18n
@@ -42,8 +41,9 @@ from . import MANIFEST, SUMS, check, github
 from .install import (FORMAT, STAGED_DIR, STAGED_FILE, InstallError, read_json, remove,
                       staged_dir, updates_dir, write_json)
 from .manifest import NAME, Asset
-from .net import FetchError, download
+from .net import FetchError, download, file_address
 from .version import classify, newer
+from .version import parse as parse_version
 
 AVAILABLE, UNVERIFIED = "available", "unverified"
 SPACE_MARGIN = 64 * 1024 * 1024   # free disk space that must be left after the download
@@ -162,9 +162,13 @@ def _free(folder: str) -> Optional[int]:
 
 
 def _folders(data_dir: str) -> list[str]:
-    """The names in <data>/updates/staged."""
+    """The names in <data>/updates/staged, in the order of their versions (3.9.1 before
+    3.10.0), what is no version first."""
+    def order(name: str) -> tuple:
+        v = parse_version(name)
+        return (1, v.key(), name) if v is not None else (0, (), name)
     try:
-        return sorted(os.listdir(os.path.join(updates_dir(data_dir), STAGED_DIR)))
+        return sorted(os.listdir(os.path.join(updates_dir(data_dir), STAGED_DIR)), key=order)
     except OSError:
         return []
 
@@ -298,8 +302,7 @@ def _fetch(source: Any, tag: str, asset: Asset, dest: str, site: Optional[str],
             download(github.file_url(tag, asset.name, site), dest, size=asset.size,
                      sha256=asset.sha256, progress=progress)
         elif source.kind == "url":
-            base = source.url if source.url.endswith("/") else source.url + "/"
-            download(base + urllib.parse.quote(asset.name, safe=""), dest, size=asset.size,
+            download(file_address(source.url, asset.name), dest, size=asset.size,
                      sha256=asset.sha256, progress=progress)
         elif source.kind == "folder":
             _copy(os.path.join(source.path, asset.name), dest, asset, progress)
@@ -315,14 +318,16 @@ def _fetch(source: Any, tag: str, asset: Asset, dest: str, site: Optional[str],
 def stage(data_dir: str, settings: Any, current: str, asset_key: Optional[str],
           cache: check.Cache, *, version: Optional[str] = None, api: Optional[str] = None,
           site: Optional[str] = None, progress: Optional[Callable[[int, int], None]] = None,
-          say: Optional[Callable[[str], None]] = None, peers: Any = None
+          say: Optional[Callable[[str], None]] = None, peers: Any = None,
+          checked: Optional[Callable[[dict[str, Any]], None]] = None
           ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage the release the sources of `settings` (UpdateSettings) have for an
     installation that runs `current` and needs the manifest's file `asset_key`; with
     `version`, only that version. `cache` is the check's (updated in place); `api` /
     `site`: GitHub's addresses (tests); `progress(done, total)`: bytes of the file so far;
     `say(line)`: what is being done (the log); `peers`: how cluster nodes are asked
-    (relay.Peers; None: a `peer` source is not). Returns (the staged.json written, the
+    (relay.Peers; None: a `peer` source is not); `checked(result)`: called once everything
+    was asked (`cache` changes no more), before the file is fetched. Returns (the staged.json written, the
     check's result it was decided from). Raises StageError; the caller holds
     install.locked()."""
     kept: dict[str, Any] = {}
@@ -331,7 +336,7 @@ def stage(data_dir: str, settings: Any, current: str, asset_key: Optional[str],
     try:
         staged = _stage(data_dir, current, asset_key, cache, result, kept.get("source"),
                         kept.get("found"), version, api, site, progress,
-                        say or (lambda _line: None), peers)
+                        say or (lambda _line: None), peers, checked)
     except StageError as e:
         e.result = result
         raise
@@ -342,7 +347,8 @@ def _stage(data_dir: str, current: str, asset_key: Optional[str], cache: check.C
            result: dict[str, Any], source: Any, found: Optional[check.Found],
            version: Optional[str], api: Optional[str], site: Optional[str],
            progress: Optional[Callable[[int, int], None]],
-           say: Callable[[str], None], peers: Any = None) -> dict[str, Any]:
+           say: Callable[[str], None], peers: Any = None,
+           checked: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
     """stage(), once the sources were asked: `result` is what the check found, `source`
     the one that answered and `found` what it has."""
     state = result.get("state")
@@ -384,6 +390,8 @@ def _stage(data_dir: str, current: str, asset_key: Optional[str], cache: check.C
         folder = staged_dir(data_dir, m.version)
     except InstallError as e:
         raise StageError("current", str(e)) from None
+    if checked is not None:
+        checked(result)
     wanted = {"key": asset.key, "name": asset.name, "sha256": asset.sha256, "size": asset.size}
     path = os.path.join(folder, asset.name)
     try:

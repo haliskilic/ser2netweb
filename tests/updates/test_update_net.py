@@ -26,6 +26,7 @@ asked, nothing is written outside a temporary folder.
 
 Run: python3 tests/updates/test_update_net.py
 """
+import contextlib
 import email.message
 import hashlib
 import http.server
@@ -43,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._fake_github import FakeGitHub, bundle, release_files, statement
 
 from ser2netweb.updates import MANIFEST, REPO, SUMS, github, mirror, net
+from ser2netweb.updates.manifest import verify_folder
 from ser2netweb.updates.mirror import MirrorError, make_mirror
 from ser2netweb.updates.net import FetchError, download, fetch
 
@@ -194,8 +196,8 @@ def test_fetch():
         assert str(e) == "the answer is larger than 49 bytes"
         # cut off, and past the deadline
         s.routes["/cut"] = cut_off(100, b"z" * 10)
-        got = fetch(s.url + "/cut", max_bytes=1000)   # (what came: its reader finds it short)
-        assert got.body == b"z" * 10, got.body
+        e = fetch_error(lambda: fetch(s.url + "/cut", max_bytes=1000))
+        assert str(e) == "the answer was cut off: 10 of 100 bytes came", e
         release = threading.Event()
         s.routes["/stall"] = stall(100, b"z" * 10, release)
         try:
@@ -217,6 +219,76 @@ def test_fetch():
         assert str(e).startswith("not an http(s) address"), (url, e)
     print("fetch: a refusal keeps when to ask again; no length and too long, too large, cut "
           "off, past the deadline refused; only User-Agent and what was asked; http(s) only  OK")
+
+
+def trickle(promised, until, every_s=0.1):
+    """An answer that says `promised` bytes and sends one every `every_s` seconds (until
+    the event `until` is set)."""
+    def fn(h):
+        h.send_response(200)
+        h.send_header("Content-Length", str(promised))
+        h.end_headers()
+        with contextlib.suppress(OSError):   # (the client went away)
+            while not until.wait(every_s):
+                h.wfile.write(b"x")
+                h.wfile.flush()
+    return fn
+
+
+def test_slow_answers():
+    """An answer that comes a byte at a time: a fetch ends at its deadline, a download says
+    how far it is (and can be ended) at each piece, not once a megabyte is there."""
+    done = threading.Event()
+    with Stand() as s, tempfile.TemporaryDirectory() as tmp:
+        s.routes["/slow"] = trickle(100_000, done)
+        ended = threading.Timer(20.0, done.set)   # (what bounds the test if they don't)
+        ended.start()
+        try:
+            t = time.monotonic()
+            e = fetch_error(lambda: fetch(s.url + "/slow", max_bytes=200_000, timeout=5,
+                                          deadline=1.0))
+            took = time.monotonic() - t
+            assert str(e) == "timed out" and took < 10, (round(took, 1), str(e))
+
+            def stop(got):
+                raise KeyboardInterrupt(got)
+            t = time.monotonic()
+            try:
+                download(s.url + "/slow", os.path.join(tmp, "f"), size=100_000, sha256="0" * 64,
+                         progress=stop)
+            except KeyboardInterrupt as e:
+                took = time.monotonic() - t
+                assert e.args[0] < 1000 and took < 10, (round(took, 1), e.args)
+            else:
+                raise AssertionError("not ended")
+            assert os.listdir(tmp) == [], os.listdir(tmp)
+        finally:
+            ended.cancel()
+            done.set()
+    print("an answer that trickles: fetch() ends at its deadline, download() reports each "
+          "piece  OK")
+
+
+def test_file_address():
+    at = net.file_address
+    for base, want in (
+            ("https://m.lan/s2n", "https://m.lan/s2n/a.json"),
+            ("https://m.lan/s2n/", "https://m.lan/s2n/a.json"),
+            ("https://m.lan", "https://m.lan/a.json"),
+            ("https://m.lan:8443/güncelle/", "https://m.lan:8443/g%C3%BCncelle/a.json"),
+            ("https://m.lan/g%C3%BCncelle", "https://m.lan/g%C3%BCncelle/a.json"),
+            ("https://m.lan/a b/", "https://m.lan/a%20b/a.json"),
+            ("https://m.lan/s2n?key=ab%20c&x=1", "https://m.lan/s2n/a.json?key=ab%20c&x=1"),
+            ("https://m.lan/s2n#top", "https://m.lan/s2n/a.json"),
+            ("https://güncel.lan:81/x", "https://xn--gncel-kva.lan:81/x/a.json"),
+            ("https://güncel:8443/x/", "https://xn--gncel-kva:8443/x/a.json"),
+            ("https://güncel/x", "https://xn--gncel-kva/x/a.json"),
+            ("https://jo:p@güncel:81/x", "https://jo:p@xn--gncel-kva:81/x/a.json"),
+            ("https://[fd00::1]:8080/x", "https://[fd00::1]:8080/x/a.json")):
+        assert at(base, "a.json") == want, (at(base, "a.json"), want)
+    assert at("https://m.lan/x", "a+b 1.whl") == "https://m.lan/x/a%2Bb%201.whl"
+    print("the address of a file on a web server: letters outside ASCII, a query, a "
+          "fragment, what is encoded already  OK")
 
 
 def test_download():
@@ -453,6 +525,79 @@ def test_mirror_refusals():
           "SHA256SUMS that disagrees or lacks the manifest  OK")
 
 
+def test_mirror_cut_off():
+    """A run that breaks off changes nothing in the folder: it stays the release it was; the
+    next run goes on, and what the broken-off one fetched does not stay."""
+    with FakeGitHub() as gh, tempfile.TemporaryDirectory() as tmp:
+        kw = {"api": gh.url, "site": gh.url}
+        gh.publish("9.2.0")
+        folder = os.path.join(tmp, "mirror")
+        make_mirror(folder, None, say=lambda _line: None, **kw)
+        with open(os.path.join(folder, "notes.txt"), "w") as fh:
+            fh.write("the admin's own")
+
+        def read(name):
+            with open(os.path.join(folder, name), "rb") as fh:
+                return fh.read()
+
+        def publish(version):   # (the exe has the same name in each, not the same bytes)
+            files, manifest, sums = release_files(version, 2048 + int(version[-1]))
+            return gh.publish(version, files=files, manifest=manifest, sums=sums)
+
+        def cut_run(version, at):
+            every = publish(version)
+            names = [a["name"] for a in json.loads(every[MANIFEST])["assets"].values()]
+            gh.releases[f"v{version}"]["files"] = {n: d for n, d in every.items()
+                                                   if n != names[at]}
+            # (the API lists it all the same)
+            listed = {"tag_name": f"v{version}", "assets": []}
+            kept, gh._release_json = gh._release_json, lambda _tag: listed
+            try:
+                _refused_mirror(folder, None, f"{names[at]}: HTTP 404", **kw)
+            finally:
+                gh._release_json = kept
+            gh.releases[f"v{version}"]["files"] = every
+            return every
+        old = gh.releases["v9.2.0"]["files"]
+        cut_run("9.2.1", -1)
+        assert verify_folder(folder) == [], verify_folder(folder)[:1]
+        assert read(MANIFEST) == old[MANIFEST], "still 9.2.0"
+        # the same release again: only what is missing is fetched
+        said = []
+        make_mirror(folder, None, say=said.append, **kw)
+        assert sum(": downloading " in line for line in said) == 1, said
+        # cut off again, and the release after that one mirrored: nothing of it is left
+        every = cut_run("9.2.2", -1)
+        # (killed in the middle of a file: its .part is there still)
+        whl = next(n for n in every if n.endswith(".whl"))
+        with open(os.path.join(folder, whl + mirror.NEW + ".part"), "wb") as fh:
+            fh.write(b"the first bytes")
+        every = publish("9.2.3")
+        make_mirror(folder, None, say=lambda _line: None, **kw)
+        assert set(os.listdir(folder)) == {*every, "notes.txt"}, \
+            sorted(set(os.listdir(folder)) - set(every))
+        # cut off between the names: finished by the next run, nothing left either
+        publish("9.2.4")
+        put, done = mirror._put, []
+
+        def once(tmp_name, path):
+            if len(done) == 5:
+                raise OSError(5, "Input/output error")
+            done.append(path)
+            put(tmp_name, path)
+        mirror._put = once
+        try:
+            _refused_mirror(folder, None, "Input/output error", **kw)
+        finally:
+            mirror._put = put
+        every = publish("9.2.5")
+        make_mirror(folder, None, say=lambda _line: None, **kw)
+        assert set(os.listdir(folder)) == {*every, "notes.txt"}, \
+            sorted(set(os.listdir(folder)) - set(every))
+    print("--make-update-mirror cut off: the folder stays the release it was, the next run "
+          "goes on, nothing is left over  OK")
+
+
 def test_mirror_files():
     with FakeGitHub() as gh, tempfile.TemporaryDirectory() as tmp:
         kw = {"api": gh.url, "site": gh.url}
@@ -504,11 +649,14 @@ def test_mirror_files():
 def main():
     test_retry_at_and_reason()
     test_fetch()
+    test_slow_answers()
+    test_file_address()
     test_download()
     test_github_answers()
     test_attestations()
     test_github_deep_nesting()
     test_mirror_refusals()
+    test_mirror_cut_off()
     test_mirror_files()
     print("\nPASS: update requests, GitHub's answers, the update mirror")
 

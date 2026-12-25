@@ -178,9 +178,8 @@ def parse(raw: bytes) -> Manifest:
     if not isinstance(date, str) or not _DATE.fullmatch(date):
         raise ManifestError(f"date {date!r} is not YYYY-MM-DD")
     notes = d.get("notes_url", "")
-    # (the release's own pages only: a manifest sends nobody to another site)
-    if not isinstance(notes, str) or len(notes) > 500 or not notes.startswith(
-            f"https://github.com/{REPO}/"):
+    # (the release's own page only: a manifest sends nobody anywhere else)
+    if notes != f"https://github.com/{REPO}/releases/tag/v{version}":
         notes = ""
     min_from = d.get("min_from", "")
     if min_from and parse_version(min_from) is None:

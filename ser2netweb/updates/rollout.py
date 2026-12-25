@@ -11,7 +11,8 @@ same without allow_peer_install (its admin starts the rollout), and its own upda
 must offer X. eligible() says why each node can't.
 
 The run (the task "update-rollout"):
-  1. the canary is asked and waited for;
+  1. the canary is asked and waited for; when it is skipped, the next node is the canary
+     (one node at a time until one runs the version);
   2. then the other nodes in the panel's order, `batch` (1..BATCH_MAX) at a time;
   3. this node last: its entry "installing", then UpdateChecker.install(X) as an admin's
      Install would (the installer restarts ser2netweb; the rollout goes on at the start).
@@ -23,7 +24,12 @@ check offers and verified itself (UpdateChecker.peer_install). Its answer:
                                          then skipped
   any other refusal                      skipped, with its detail (not-allowed,
                                          approval-needed, not-found, not-installable, off)
-  no (signed) answer                     skipped: offline
+  no (signed) answer                     it may have taken the request all the same (the
+                                         answer was lost or late): looked at every POLL_S
+                                         (while it downloads: for BUSY_MAX_S) and asked
+                                         again, ASK_AGAIN times, then skipped:
+                                         offline (at once when it did not answer before the
+                                         request either)
 A skip is not a failure. An asked node is looked at every POLL_S (its /api/cluster/local,
 asked again: ClusterDiscovery.forget()): installed when it runs X and its last
 installation ("updates": {"last": ...}) is X, installed, at or after the time it answered
@@ -71,6 +77,7 @@ POLL_S = 10.0              # an asked node's /api/cluster/local is looked at thi
 NODE_TIMEOUT_S = 1200.0    # a node that decided nothing for this long has failed
 BUSY_RETRY_S = 60.0        # a node that answered "busy" is asked again this soon ...
 BUSY_MAX_S = 1800.0        # ... for this long, then skipped
+ASK_AGAIN = 2              # a node whose answer did not come is asked again this often
 BATCH_MAX = 5              # nodes asked at a time after the canary
 NODES_MAX = 100            # nodes in one rollout (rollout.json stays below its size limit)
 PEER_PATH = "/api/cluster/update/install"
@@ -511,8 +518,12 @@ class Rollout:
                 if not waiting:
                     break
                 head = waiting[0]
-                if head["canary"] or head["self"]:
+                if head["self"] or not any(n["state"] == "installed" for n in d["nodes"]):
+                    # (no node runs the version yet: one at a time, this one is the first)
                     group = [head]
+                    if not head["self"]:
+                        for n in d["nodes"]:
+                            n["canary"] = n is head
                 else:
                     group = [n for n in waiting if not n["self"]][:d["batch"]]
                 await asyncio.gather(*[self._node(n) for n in group])
@@ -565,15 +576,17 @@ class Rollout:
         """Ask the node `n` to install the version: True once it took the request."""
         d = self._data or {}
         first = self.clock()
+        again, sent = ASK_AGAIN, None   # sent: what it said before a request without answer
         while True:
             fleet = getattr(self.state, "fleet", None)
+            local = await self._local(n)
             if n.get("remote"):   # (its REST API, with the token this node keeps for it)
                 answer = await fleet.ask_install(n["id"][len(REMOTE):], d["version"],
                                                  force=bool(d["force"]), by=d["by"]) \
                     if fleet is not None else None
                 target = None
             else:
-                target = self._target(n) if await self._local(n) is not None else None
+                target = self._target(n) if local is not None else None
                 answer = None
             if target is not None:
                 answer = await self.state.cluster.post_peer(
@@ -581,8 +594,15 @@ class Rollout:
                                         "force": "1" if d["force"] else "0"},
                     actor=d["by"], signed=True)
             if not isinstance(answer, dict):
-                await self._set(n, "skipped", "offline: it did not answer (signed)")
-                return False
+                sent = sent or local
+                if sent is not None and await self._took_it(n, sent, first + BUSY_MAX_S):
+                    await self._set(n, "asked", "")
+                    return True
+                if sent is None or again <= 0 or self._stopping():
+                    await self._set(n, "skipped", "offline: it did not answer (signed)")
+                    return False
+                again -= 1
+                continue
             if answer.get("ok") is True:
                 n["asked_at"] = _number(answer.get("at"))
                 await self._set(n, "asked", "")
@@ -605,6 +625,42 @@ class Rollout:
             if self._stopping():
                 await self._set(n, "skipped", "not asked: the rollout was stopped")
                 return False
+
+    async def _took_it(self, n: dict[str, Any], before: dict[str, Any], until: float) -> bool:
+        """Whether the node `n`, whose answer to the request did not come, took it: its
+        /api/cluster/local says so within BUSY_RETRY_S (it installs, or it ended an
+        installation since `before`, its answer from before the request). "downloading"
+        does not say it: a node downloads a release its check found for itself too, and is
+        looked at until that ended (`until` at the latest). Then its "asked_at" (its own
+        clock) is set just after the last installation it had before."""
+        version = (self._data or {}).get("version")
+        had = read_updates(before.get("updates")).get("last") or {}
+        asked_at = (had.get("at") or 0.0) + 0.001
+        end = self.clock() + BUSY_RETRY_S
+        downloading, gone = False, False   # it said so; it does not answer now
+        while self.clock() < end:
+            await self.sleep(POLL_S)
+            data = await self._local(n)
+            gone = data is None
+            if data is None:
+                continue
+            updates = read_updates(data.get("updates"))
+            last, install = updates.get("last") or {}, updates.get("install")
+            ended = last.get("to") == version and (last.get("id"), last.get("at")) != (
+                had.get("id"), had.get("at"))
+            # (a download of its own that fails leaves "idle", an installation's "failed")
+            if ended or install in ("installing", "waiting-restart") or (
+                    downloading and install in (_install.FAILED, _install.ROLLED_BACK)):
+                n["asked_at"] = asked_at
+                return True
+            if install == "downloading":
+                downloading, end = True, min(self.clock() + BUSY_RETRY_S, until)
+            elif downloading:
+                return False   # (its own download, and it is over: asked again now)
+        if downloading and gone:   # (maybe the installer's restart: waited for)
+            n["asked_at"] = asked_at
+            return True
+        return False
 
     async def _install_own(self, n: dict[str, Any]) -> bool:
         """This node's own installation (last): True once it has started."""

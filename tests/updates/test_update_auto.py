@@ -269,16 +269,17 @@ def test_one_attempt_per_window():
                 await c.wait_installing()
                 assert c.install_status()["state"] == "failed" and not fake.calls
                 assert c.failed_before(PATCH) is None, "not remembered as failed"
+                assert stage.read_staged(tmp) is None, "the changed file is removed"
                 c.clock.t = INSIDE + 600
+                assert c._fetch_due() is None   # (the loop's next pass: fetched again)
+                await c.wait_installing()
+                assert c.staged()["version"] == PATCH, c.install_status()
                 assert await c._auto() == T1 + SPREAD
                 a = auto(c)
                 assert a["state"] == "waiting-window" and "tried in this maintenance window" \
                     in a["why"], a
                 assert not fake.calls
-                # the next window tries again (the file is fetched again)
-                stage.remove_staged(tmp)
-                await c.check()
-                await c.wait_installing()
+                # the next window tries again
                 c.clock.t = T1 + SPREAD + 1
                 await c._auto()
                 await c.wait_installing()
@@ -351,7 +352,7 @@ def test_not_self_verified():
 
         async def scenario():
             # a patch release that rests on a cluster relay's vouch
-            st = make_state(data)
+            st = make_state(data, sources=[UpdateSource("peer", node="node-2")])
             fake = Fake()
             with installer(fake):
                 c = checker(st, gh, INSIDE)
@@ -557,11 +558,12 @@ def test_peer_install():
                 c._data["failed"] = [{"version": PATCH, "at": 1.0, "reason": "no"}]
                 await refused("not-installable", c.peer_install(PATCH, **ask), "failed")
                 c._data["failed"] = []
-                kept = c.result
+                kept, sources = c.result, st.config.updates.sources
                 c.result = _peer_result(PATCH, {"sums": "ok", "github": "unreachable",
                                                 "relay": "vouched"})
+                st.config.updates.sources = [UpdateSource("peer", node="node-2")]
                 await refused("approval-needed", c.peer_install(PATCH, **ask), "relays it")
-                c.result = kept
+                c.result, st.config.updates.sources = kept, sources
                 st.pending_imports = {"t": {"created": time.monotonic(), "user": "op"}}
                 await refused("busy", c.peer_install(PATCH, **ask))
                 assert not fake.calls

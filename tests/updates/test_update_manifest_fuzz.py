@@ -144,6 +144,15 @@ def test_parse_more():
     _refused(lambda: parse(changed(lambda d: d.update(version="v3.3.0", tag="vv3.3.0"))),
              "is not a version")
     _refused(lambda: parse(b"\xff\xfe{}"), "not JSON")
+    # a number int() refuses to read (thousands of digits) is a version like none
+    for text in ("9" * 5000 + ".0.0", "3." + "1" * 5000 + ".0", "3.3.0-rc." + "1" * 5000):
+        assert parse_v(text) is None and not newer(text, "3.0.0"), text[:20]
+        _refused(lambda text=text: parse(changed(lambda d: d.update(
+            version=text, tag=f"v{text}"))), "is not a version")
+    # the notes: the release's own page only
+    for url in (f"https://github.com/{REPO}/../../other/repo",
+                f"https://github.com/{REPO}/releases/tag/v3.2.0"):
+        assert parse(changed(lambda d, url=url: d.update(notes_url=url))).notes_url == "", url
     m = parse(changed(lambda d: (d.pop("min_from"), d.update(notes_url=5))))
     assert m.min_from == "" and m.notes_url == "", "no min_from: none; a link of no text: none"
     assert m.asset("nosuchkey") is None and m.asset("wheel").size == 2048

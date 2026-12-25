@@ -450,6 +450,7 @@ PORTABLE = [
     "updates/test_update_linux.py",     # root's updater of the Linux binary: refusals, install, rollback
     "updates/test_update_linux_edges.py",  # ... its edges: trust, sources, lock, faults, finishing, signals
     "updates/test_update_policy.py",    # what the auto mode installs by itself, what waits for an approval
+    "updates/test_update_checker.py",   # ... from one check to the next: failed checks, changed settings, clocks, languages
     "updates/test_update_auto.py",      # the mode auto: the window, approvals, a rollout's request, REST
     "updates/test_update_auto_edges.py",  # ... at the install, rings with a failing cluster, approvals, peers' requests
     "updates/test_update_follow.py",    # an update another process handed over is followed at once
