@@ -23,6 +23,7 @@ each route asks of them, and what it answers for each of their refusals.
     fingerprint when there is one, a rollout (202, its refusal with the nodes);
   * the enrolment (POST /api/v1/fleet/enroll): a node with no password yet (503), a body
     over its limit (413), too many sign-ins at once (429), no room for another token (409);
+  * a JSON body with an unpaired surrogate escape: 400;
   * the texts: a token's scopes, a full admin token, a viewer's.
 
 Run: python3 tests/updates/test_fleet_routes.py
@@ -401,6 +402,26 @@ def test_scan_refusals_translated():
     print("a scan's refusals, each in the page's language  OK")
 
 
+def test_surrogates_in_json():
+    # an unpaired surrogate escape: 400 like any other wrong value, never an exception
+    bad = "\ud800"
+    with App(config()) as a:
+        for path, body in (("/fleet/actions", {"action": bad, "nodes": ["x"]}),
+                           ("/fleet/actions", {"action": "check", "nodes": [bad]}),
+                           ("/updates/install", {"version": bad}),
+                           ("/updates/rollout", {"version": bad, "nodes": ["x"]}),
+                           ("/updates/rollout", {"version": NEW, "nodes": ["x"], bad: 1}),
+                           ("/config/restore", {"version": bad})):
+            st, got = api(a, "POST", "/api/v1" + path, body)
+            assert st == 400 and got["error"] == "invalid_json" and "surrogate" in \
+                got["detail"], (path, st, got)
+        # nested as deep as it gets: a 400 as well
+        st, got = api(a, "POST", "/api/v1/updates/install",
+                      raw=b'{"version":' + b"[" * 900 + b"]" * 900 + b"}")
+        assert st == 400, (st, got)
+    print("JSON bodies with an unpaired surrogate escape: 400  OK")
+
+
 def test_scan_form():
     with App(config()) as a:
         s = sign_in(a)
@@ -604,6 +625,7 @@ def main():
     test_add_steps()
     test_add_checks_first()
     test_scan_refusals_translated()
+    test_surrogates_in_json()
     test_scan_form()
     test_rest_nodes()
     test_rest_actions()

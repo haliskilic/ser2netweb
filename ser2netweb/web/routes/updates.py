@@ -24,6 +24,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
 from ... import __version__
+from ...config import unstorable_text
 from ...i18n import _, ngettext
 from ...updates import REPO
 from ...updates import guards as _guards
@@ -361,16 +362,21 @@ def _caller(request: Request) -> str:
 async def _json_object(request: Request,
                        required: bool) -> tuple[Optional[dict], Optional[Response]]:
     """(the request's JSON object, None), or (None, the 400 answer): a body that is no
-    JSON object; an empty one is {} unless `required`."""
+    JSON object, or has text that can't be written as UTF-8 (an unpaired surrogate escape:
+    neither an answer nor config.json could hold it); an empty one is {} unless `required`."""
     raw = await request.body()
     if not raw.strip() and not required:
         return {}, None
     try:
         body = await request.json()
+        spot = unstorable_text(body)   # (raises RecursionError for one nested too deeply)
     except HTTPException:
         raise
     except Exception:
         return None, JSONResponse({"error": "invalid_json"}, status_code=400)
+    if spot is not None:
+        return None, JSONResponse({"error": "invalid_json", "detail": (
+            f"{spot}: an unpaired surrogate escape (\\ud800 to \\udfff)")}, status_code=400)
     if not isinstance(body, dict):
         return None, JSONResponse({"error": "invalid_json", "detail": "object expected"},
                                   status_code=400)
