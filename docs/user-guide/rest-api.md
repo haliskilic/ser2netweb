@@ -469,6 +469,24 @@ A `HEAD` of `/export` is a `HEAD` there: the headers, nothing made, not audited.
 The `detail` of another node's error is that node's own text for an admin's token, a plain
 one ("<node> does not answer") for any other.
 
+**The serial line of a mapping** (3.13.0; a viewer token may only read): `GET
+/api/v1/mappings/<id>/lines` (feature `lines`) answers `dtr` and `rts` (`true`: asserted; `null`:
+the port is closed or has no such line), `open` and the names of the mapping's `actions`
+(`options.line_actions`: `name`, `steps`, `confirm`; [the steps](console.md#dtr-rts-and-reset-patterns)).
+`POST` takes `{"dtr": true, "rts": false}` (one or both), `{"pulse": "dtr", "ms": 100}` (the
+line's other state for that long, then back), `{"action": "ESP32 reset"}` or `{"steps": "dtr off, rts on,
+100 ms, rts off"}`, and with any of them `"capture_s"` (0 to 30): the answer then comes that
+much later, with `captured`: what the device sent from the first change on, as `text`, `hex` and
+`base64` (at most 64 KB; `dropped`: bytes past that). Refusals: 409 `unsupported` (`reason` as
+below), `busy` (`job`), `port` (not open), `no_lines`, `in_use` (flow control or RS-485 drives
+the line), `rfc2217` (a connected RFC 2217 client sets the lines); 404 `no_action`; 429 `limit`
+(32 calls wait for devices already).
+```bash
+# reset a board and read what it prints in the next 5 seconds
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"action":"ESP32 reset","capture_s":5}' http://HOST:8080/api/v1/mappings/<id>/lines
+```
+
 **Console commands, sequences and file transfers** (API 1.10.0, feature
 `console-sequences`; [the user side](console.md)): an operator or admin
 token (a viewer token gets 403, reading too). `GET /api/v1/console/library?mapping=<id>`

@@ -324,6 +324,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   parameters, run on the server on one mapping or many at once with their own values (a
   table or CSV), alone on the port while they run, with transcripts; XMODEM / YMODEM file
   sending; all of it in the REST API too ([more](console.md)).
+- **DTR and RTS by hand** (3.13.0): switched from the console, over REST and in sequences, with
+  named patterns per mapping such as a board's reset
+  ([more](console.md#dtr-rts-and-reset-patterns)).
 
 ## Notifications
 

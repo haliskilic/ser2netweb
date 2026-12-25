@@ -123,6 +123,8 @@ class Link(Protocol):
 
     async def send_break(self) -> None: ...
 
+    async def play_lines(self, what: str, action: bool = False) -> None: ...
+
 
 class Inbox:
     """What the device sends, for a running job (module docstring)."""
@@ -666,6 +668,16 @@ class Session:
         except LinkError as e:
             raise StepFailed(e.reason, str(e)) from None
 
+    async def play_lines(self, what: str, action: bool = False) -> None:
+        """Play a pattern on DTR / RTS (linesteps), or the mapping's line action `what`."""
+        self.check()
+        self._marks()
+        self.transcript.add("sent", ("line action " if action else "lines ") + what)
+        try:
+            await self.race(self.link.play_lines(what, action))
+        except LinkError as e:
+            raise StepFailed(e.reason, str(e)) from None
+
     async def _echoed(self, line: bytes, text: str) -> None:
         got = ""
         loop = asyncio.get_running_loop()
@@ -720,6 +732,8 @@ class SequenceRun:
             await s.wait(Regex(a.regex) if a.regex else a.pattern, a.timeout)
         elif a.type == "verify":
             await s.verify(Regex(a.regex) if a.regex else a.pattern, a.timeout)
+        elif a.type == "line":
+            await s.play_lines(a.lines_action or a.lines_text, bool(a.lines_action))
         else:
             await s.delay(a.seconds)
 

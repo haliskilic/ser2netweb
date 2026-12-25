@@ -46,6 +46,8 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
   128 KB'ına bakılır (düzenli ifadede son 64 KB'ına): ardından bundan fazlası gelen bir metin
   için bekleme kullanın;
 - **bekle (süre)**: N saniye;
+- **DTR / RTS** (3.13.0): eşlemenin [hat eylemlerinden](#dtr-rts-ve-sıfırlama-desenleri) biri ya da
+  kendi adımları;
 - **Cihaz bunları gönderirse dur**: geldiğinde çalışmakta olan adımı başarısız kılan metinler
   ya da düzenli ifadeler (başında `re:`; `Unknown command`, `## Error`);
 - **hız ayarı**: her karakterden ve her satırdan sonra bir bekleme; tam hızda karakter
@@ -193,6 +195,47 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
 - Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
   canlı veriyi alır, Modbus gateway hiç tutmaz. Seri↔seri köprüde, o konsolun canlı
   gösterdiği gibi, iki portun da gönderdiklerini tutar.
+
+## DTR, RTS ve sıfırlama desenleri
+
+3.13.0'dan beri operatör konsolunun üstündeki **DTR / RTS** menüsü, seri portun bu iki çıkış
+hattının durumunu gösterir ve değiştirir; eşlemenin adlandırılmış **hat eylemlerini**, örneğin
+bir kartın sıfırlanmasını da uygular. Bu hatlar değişince birçok kart sıfırlanır: *Konsolda
+uygulamadan önce sor* kapatılmadıkça eylem önce sorar.
+
+Eylemler eşleme formunda, *Veri işleme → DTR / RTS eylemleri* altındadır (en çok 16; REST
+API'de `options.line_actions`). Her birinin bir adı ve virgülle ayrılmış adımları vardır:
+
+- `dtr on`, `dtr off`, `rts on`, `rts off`, `break on`, `break off` ve `100 ms` gibi süreler;
+- bir sürenin önünde yazanlar birlikte değişir (Linux ve macOS'ta DTR ile RTS tek seferde) ve o
+  kadar öyle kalır: `dtr off, rts on, 100 ms, rts off`;
+- en çok 32 adım ve 10 saniye; `break on` sonunda `break off` ister.
+
+*on*, hattın etkin olmasıdır. TTL adaptörlerinin çoğunda bu, pinde **düşük** seviyedir: RTS bir
+reset girişine bağlıysa `rts on` kartı sıfırlamada tutar. Formda başlangıç için örnekler var;
+kendi kartının bağlantısıyla karşılaştır:
+
+| Örnek | Nerede |
+|---|---|
+| ESP32 reset, ESP32 bootloader | alışılmış iki transistörlü devresi olan kartlar (RTS EN'e, DTR IO0'a) |
+| Arduino reset | DTR'deki bir kondansatörle sıfırlanan kartlar |
+| STM32 BOOT0 | DTR'si NRST'ye, RTS'si BOOT0'a bağlı bir adaptör |
+
+Bir dizi, eylemi adıyla ya da kendi adımlarıyla uygular (*DTR /
+RTS* adımı); REST API de aynısını yapar ve cihazın ardından gönderdiklerini yanıtta verebilir
+([REST API](rest-api.md)). Sınırları:
+
+- Desen nasıl biterse bitsin (durdurma, hata), hatlar son adımların bıraktığı durumda kalır.
+- Salt okunur bir eşlemede, Modbus gateway'de ve seri↔seri köprüde, bir iş portu tutarken,
+  portun kendisinin sürdüğü bir hatta (RTS/CTS akış denetimi ya da RS-485 ile RTS, DSR/DTR ile
+  DTR) ve hatları kendisi ayarlayan bir RFC 2217 istemcisi bağlıyken reddedilir. Sanal bir
+  portta (pseudo-terminal) bu hatlar yoktur.
+- Süreler birkaç milisaniye, yoğun bir makinede daha fazla sapabilir: yaklaşık 10 ms ve üstü
+  için uygundur.
+- Hatlar, bir şey onları değiştirene ya da port yeniden açılana dek öyle kalır. *Seri portu
+  yalnızca bir istemci bağlıyken aç* seçiliyse bu uzun sürmez: port son istemciden sonra kapanır.
+- Her değişiklik denetim kaydına (`mapping_lines`) ve [hattın geçmişine](line-history.md)
+  eylemin adıyla `serial-setting` olarak yazılır.
 
 ---
 

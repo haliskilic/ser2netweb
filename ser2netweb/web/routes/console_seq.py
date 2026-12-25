@@ -778,15 +778,18 @@ def routes(ctx: Ctx) -> list[Route]:
 def openapi_schemas() -> dict[str, Any]:
     step = {"type": "object", "description": "A step: {\"type\": \"send\", \"text\" | \"hex\" | "
             "\"key\", \"eol\", \"echo\"}, {\"type\": \"wait\" | \"verify\", \"text\" | \"regex\", "
-            "\"timeout_s\"}, {\"type\": \"delay\", \"seconds\"}; each may have a \"note\". "
+            "\"timeout_s\"}, {\"type\": \"delay\", \"seconds\"}, {\"type\": \"line\", "
+            "\"action\" (a line action of the mapping) | \"set\" (a DTR / RTS pattern; feature "
+            "lines)}; each may have a \"note\". "
             "Keys: ctrl-a .. ctrl-z, esc, enter, tab, backspace, delete, space, break (a "
             "serial BREAK). {name} in a send's text or hex and in a pattern is a parameter.",
             "properties": {
-                "type": {"type": "string", "enum": ["send", "wait", "verify", "delay"]},
+                "type": {"type": "string", "enum": ["send", "wait", "verify", "delay", "line"]},
                 "text": {"type": "string"}, "hex": {"type": "string"},
                 "key": {"type": "string"}, "regex": {"type": "string"},
                 "eol": {"type": "string", "enum": ["cr", "lf", "crlf", "none"]},
                 "echo": {"type": "boolean"}, "timeout_s": {"type": "number"},
+                "action": {"type": "string"}, "set": {"type": "string"},
                 "seconds": {"type": "number"}, "note": {"type": "string"}}}
     pattern = {"type": "object", "properties": {"text": {"type": "string"},
                                                 "regex": {"type": "string"}}}

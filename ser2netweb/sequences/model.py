@@ -31,7 +31,10 @@ Steps:
   wait    for text (literal) or a regex in what the device sends after the last send /
           the last match (timeout_s);
   verify  a text or regex must be in what the device sent since the last send (timeout_s);
-  delay   seconds.
+  delay   seconds;
+  line    switches DTR / RTS (3.13.0): "action", the name of one of the mapping's line
+          actions, or "set", a pattern such as "dtr off, rts on, 100 ms, rts off"
+          (ser2netweb/linesteps.py).
 Each step may have a "note" (shown in the results).
 
 Parameters: {name} in a send's text or hex and in a wait's or verify's pattern is replaced
@@ -54,6 +57,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from .. import linesteps
 from ..i18n import _
 
 # ------------------------------------------------------------------ limits
@@ -77,7 +81,7 @@ TIMEOUT_DEFAULT_S = 10.0
 ECHO_TIMEOUT_DEFAULT_S = 2.0
 
 LINE_ENDINGS = {"cr": b"\r", "lf": b"\n", "crlf": b"\r\n", "none": b""}
-STEP_TYPES = ("send", "wait", "verify", "delay")
+STEP_TYPES = ("send", "wait", "verify", "delay", "line")
 PARAM_KINDS = ("text", "integer", "ipv4", "mac", "hex", "choice")
 BREAK_KEY = "break"
 KEYS: dict[str, bytes] = {
@@ -154,6 +158,8 @@ class Step:
     timeout_s: Optional[float] = None
     seconds: float = 0.0    # delay
     note: str = ""
+    action: str = ""        # line: a line action of the mapping
+    set: str = ""           # line: a pattern
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"type": self.type}
@@ -170,6 +176,8 @@ class Step:
             d.update({"regex": self.regex} if self.regex else {"text": self.text})
             if self.timeout_s is not None:
                 d["timeout_s"] = self.timeout_s
+        elif self.type == "line":
+            d.update({"action": self.action} if self.action else {"set": self.set})
         else:
             d["seconds"] = self.seconds
         if self.note:
@@ -389,6 +397,18 @@ def parse_step(raw: Any, path: str) -> Step:
         pat = _pattern(d, p, {"type", "text", "regex", "timeout_s", "note"})
         return Step(kind, text=pat.text, regex=pat.regex, note=note,
                     timeout_s=_number(d, "timeout_s", p, *TIMEOUT_RANGE_S, None))
+    if kind == "line":
+        _keys(d, {"type", "action", "set", "note"}, path)
+        action = _str(d, "action", p, linesteps.NAME_MAX).strip()
+        pattern = _str(d, "set", p, linesteps.TEXT_MAX).strip()
+        if bool(action) == bool(pattern):
+            raise SequenceError(path, _("needs an action or a set (one of them)"))
+        if pattern:
+            try:
+                pattern = linesteps.to_text(linesteps.parse(pattern))
+            except ValueError as e:
+                raise SequenceError(f"{p}set", str(e)) from None
+        return Step("line", action=action, set=pattern, note=note)
     _keys(d, {"type", "seconds", "note"}, path)
     seconds = _number(d, "seconds", p, *DELAY_RANGE_S, None)
     if seconds is None:
@@ -623,6 +643,8 @@ class Action:
     regex: str = ""
     timeout: float = TIMEOUT_DEFAULT_S
     seconds: float = 0.0
+    lines_action: str = ""     # line: the mapping's action of this name, or ...
+    lines_text: str = ""       # ... this pattern
 
     def preview(self) -> dict[str, Any]:
         d: dict[str, Any] = {"index": self.index, "type": self.type, "shown": self.shown}
@@ -699,6 +721,10 @@ def compile_sequence(seq: Sequence, values: dict[str, str], encoding: str = "utf
                 filled = fill(step.text, f"{path}.text")
                 out.append(Action(i, step.type, f"{step.type} “{filled}”", step.note,
                                   pattern=filled, timeout=timeout))
+        elif step.type == "line":
+            out.append(Action(i, "line", f"line action {step.action}" if step.action
+                              else f"lines {step.set}", step.note, lines_action=step.action,
+                              lines_text=step.set))
         else:
             out.append(Action(i, "delay", f"delay {step.seconds:g} s", step.note,
                               seconds=step.seconds))

@@ -388,7 +388,8 @@ document.addEventListener("DOMContentLoaded", function () {
   syncPortPaths(document);
 });
 
-// 2b') The mapping form's content rules ([data-content-rules]): "Add a rule" puts a copy
+// 2b') The mapping form's content rules and line actions ([data-content-rules], whose
+//      data-prefix names the rows' fields: opt_cr, opt_la): "Add a rule" puts a copy
 //      of the row template at the end, Remove takes its row out. Then the rows' fields are
 //      numbered (opt_cr<N>_<key>, from their data-cr) and opt_content_rules_shown says how
 //      many rows there are, so the save reads exactly the rows shown. The pattern's
@@ -397,7 +398,7 @@ function numberContentRules(box) {
   var rows = box.querySelectorAll("[data-cr-rows] > [data-cr-row]");
   rows.forEach(function (row, i) {
     row.querySelectorAll("[data-cr]").forEach(function (f) {
-      f.name = "opt_cr" + i + "_" + f.getAttribute("data-cr");
+      f.name = (box.getAttribute("data-prefix") || "opt_cr") + i + "_" + f.getAttribute("data-cr");
     });
   });
   var count = box.querySelector("[data-cr-count]");
@@ -413,12 +414,18 @@ document.addEventListener("click", function (e) {
   if (add) {
     var tpl = box.querySelector("template[data-cr-template]");
     var row = tpl.content.firstElementChild.cloneNode(true);
-    row.querySelectorAll('[data-cr="pattern"], [data-cr="interval_s"]').forEach(function (f) {
+    row.querySelectorAll('[data-cr="pattern"], [data-cr="interval_s"], [data-cr="steps"], .needed').forEach(function (f) {
       f.required = true;
     });
+    // a line action from the example chosen next to the button: its name and its steps
+    var preset = box.querySelector("[data-cr-preset]"), chosen = preset && preset.selectedOptions[0];
+    if (chosen && preset.value) {
+      row.querySelector('[data-cr="name"]').value = chosen.textContent;
+      row.querySelector('[data-cr="steps"]').value = preset.value;
+    }
     box.querySelector("[data-cr-rows]").appendChild(row);
     numberContentRules(box);
-    var first = row.querySelector('[data-cr="pattern"]');
+    var first = row.querySelector('[data-cr="pattern"], [data-cr="name"].needed');
     if (first) first.focus();
   } else {
     var gone = remove.closest("[data-cr-row]");
@@ -1449,7 +1456,7 @@ var panelFocus = (function () {
 (function () {
   var open = null;
   function items(list) {
-    return Array.prototype.filter.call(list.querySelectorAll('[role="menuitem"]'),
+    return Array.prototype.filter.call(list.querySelectorAll('[role^="menuitem"]'),
                                        function (b) { return !b.disabled && !b.hidden; });
   }
   function place(t, list) {
@@ -1487,6 +1494,14 @@ var panelFocus = (function () {
     var its = items(list);
     if (its.length) (which === "last" ? its[its.length - 1] : its[0]).focus();
   }
+  // (3.13.0) a list read anew as it opens (the console's DTR / RTS): the focus goes to its
+  // first item, unless it is on one already (htmx keeps it on the item with the same id)
+  document.addEventListener("htmx:afterSettle", function (e) {
+    if (!open || e.target !== open.list) return;
+    place(open.toggle, open.list);
+    var its = items(open.list);
+    if (its.length && !open.list.contains(document.activeElement)) its[0].focus();
+  });
   document.addEventListener("click", function (e) {
     var t = e.target.closest ? e.target.closest("[data-menu-toggle]") : null;
     if (t) {
@@ -1498,7 +1513,7 @@ var panelFocus = (function () {
     if (!open.list.contains(e.target)) { close(false); return; }
     // an item chosen: htmx has taken the click (and asked first, where it asks); the menu
     // closes and the focus goes back to its button (a panel it opens takes it then)
-    if (e.target.closest('[role="menuitem"]')) setTimeout(function () { close(true); }, 0);
+    if (e.target.closest('[role^="menuitem"]')) setTimeout(function () { close(true); }, 0);
   });
   document.addEventListener("keydown", function (e) {
     var t = e.target.closest ? e.target.closest("[data-menu-toggle]") : null;

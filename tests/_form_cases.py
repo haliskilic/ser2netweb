@@ -123,6 +123,10 @@ _OPTIONS = {
     "poll_string": "P\\r\\n", "poll_interval_s": 0.5, "poll_with_clients": True,
     "pack_gap_ms": 25, "pack_delimiter": "\\r\\x0a", "pack_max_bytes": 1400,
     "modbus_unit_map": {"255": 1, "0": 2},
+    # (3.13.0; a release before it drops them)
+    "line_actions": [
+        {"name": "Reset", "steps": "dtr off, rts on, 100 ms, rts off", "confirm": False},
+        {"name": "Boot <&> mode", "steps": "dtr on, 50 ms, dtr off", "confirm": True}],
     # (3.6.0; a release before it drops them)
     "content_rules": [
         {"name": "Overheat", "match": "regex", "pattern": "TEMP=(\\d+) ALARM",

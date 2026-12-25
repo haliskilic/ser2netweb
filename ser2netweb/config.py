@@ -37,7 +37,7 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field, asdict
 from typing import Any, Iterable, Optional, Union
-from . import __version__, contentrules, envvars, i18n
+from . import __version__, contentrules, envvars, i18n, linesteps
 from .i18n import LANGUAGES, _
 from .bootenv import board as _bootenv_board
 from .bootenv import section as _bootenv
@@ -1660,6 +1660,60 @@ def _content_rules(value: Any, notes: list[FieldNote], path: str) -> list[Conten
 
 
 @dataclass
+class LineAction:
+    """A named pattern on a mapping's DTR / RTS lines (linesteps.py)."""
+    name: str = ""
+    steps: str = ""          # "dtr off, rts on, 100 ms, rts off"
+    confirm: bool = True     # the console asks first (REST and sequences don't)
+
+
+def line_actions_problem(actions: list[LineAction]) -> str:
+    """Why an edit refuses these line actions ("" when it doesn't). One stored that can't be
+    used stays in the file and fails when it is played, with the reason."""
+    if len(actions) > linesteps.ACTIONS_MAX:
+        return _("A mapping has at most {0} line actions.").format(linesteps.ACTIONS_MAX)
+    seen = set()
+    for i, a in enumerate(actions):
+        if not isinstance(a.name, str) or not a.name.strip() \
+                or len(a.name) > linesteps.NAME_MAX or _CONTROL_CHARS.search(a.name) \
+                or ":" in a.name:
+            return _("Line action {0}: its name must be 1 to {1} characters, without a colon "
+                     "or control characters.").format(i + 1, linesteps.NAME_MAX)
+        if fold(a.name) in seen:
+            return _("Two line actions are called {0}.").format(repr(a.name))
+        seen.add(fold(a.name))
+        try:
+            linesteps.parse(a.steps)
+        except ValueError as e:
+            return _("Line action {0}: {1}.").format(repr(a.name), e)
+    return ""
+
+
+def line_action(options: "MappingOptions", name: str) -> Optional[LineAction]:
+    """The line action called `name` (as names compare: letter case doesn't matter)."""
+    return next((a for a in options.line_actions if isinstance(a.name, str)
+                 and fold(a.name) == fold(name)), None)
+
+
+def _line_actions(value: Any, notes: list[FieldNote], path: str) -> list[LineAction]:
+    """options.line_actions as stored (as _content_rules reads its list)."""
+    if value is None or value == []:
+        return []
+    if not isinstance(value, list):
+        notes.append(FieldNote(path, "invalid", value, [], "list"))
+        return []
+    out = []
+    for i, item in enumerate(value):
+        if not isinstance(item, dict):
+            notes.append(FieldNote(f"{path}[{i}]", "invalid", item, None, "object"))
+            continue
+        action = LineAction(**_read_fields(LineAction, item, notes, f"{path}[{i}]."))
+        action.name = action.name.strip()
+        out.append(action)
+    return out
+
+
+@dataclass
 class MappingOptions:
     banner: str = ""
     openstr: str = ""
@@ -1736,6 +1790,10 @@ class MappingOptions:
     # hex pattern in the traffic is logged and notified (contentwatch.py). Written to
     # config.json only when there are any (a release before 3.6.0 drops the key).
     content_rules: list[ContentRule] = field(default_factory=list)
+    # Named patterns on DTR / RTS (LineAction, at most linesteps.ACTIONS_MAX), such as a
+    # board's reset: the console's Lines menu, REST and sequences play them. Written to
+    # config.json only when there are any (a release before 3.13.0 drops the key).
+    line_actions: list[LineAction] = field(default_factory=list)
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -1743,9 +1801,11 @@ class MappingOptions:
         d = dict(d or {})
         notes = [] if notes is None else notes
         opts = MappingOptions(**_read_fields(MappingOptions, d, notes, path,
-                                             skip=("content_rules",)),
+                                             skip=("content_rules", "line_actions")),
                               content_rules=_content_rules(d.get("content_rules"), notes,
-                                                           path + "content_rules"))
+                                                           path + "content_rules"),
+                              line_actions=_line_actions(d.get("line_actions"), notes,
+                                                         path + "line_actions"))
         opts.idle_timeout_s = _legacy_seconds(opts.idle_timeout_s)
         opts.trace_both = trace_file_name(opts.trace_both)
         if not (_is_number(opts.trace_until) and math.isfinite(opts.trace_until)
@@ -2426,6 +2486,8 @@ class MappingConfig:
         if not d["options"]["content_rules"]:
             # only when there are any: a config.json without them stays as it was
             del d["options"]["content_rules"]
+        if not d["options"]["line_actions"]:
+            del d["options"]["line_actions"]
         return d
 
     def input_warnings(self) -> list[str]:
@@ -2608,6 +2670,8 @@ class MappingConfig:
             raise ConfigError(_("Unknown console text encoding {0}: use one of {1}.").format(
                 repr(self.options.console_encoding), ", ".join(CONSOLE_ENCODINGS)))
         self._validate_content_rules()
+        if problem := line_actions_problem(self.options.line_actions):
+            raise ConfigError(problem)
         if self.kind == "net" and self.network.protocol == "modbus":
             low, high = MODBUS_TIMEOUT_RANGE_S
             timeout = self.options.modbus_response_timeout_s

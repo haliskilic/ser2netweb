@@ -39,14 +39,16 @@ from typing import TYPE_CHECKING, Any
 from starlette.responses import PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route, WebSocketRoute
 
+from ... import linesteps
+from ...config import line_action
 from ...engine import netguard
-from ...engine.bridge import TO_DEVICE
+from ...engine.bridge import TO_DEVICE, LineRefused
 from ...history.capture import Session, line_of
 from ...history.manager import mapping_key
 from ...i18n import _
 from .. import auth, proxy
-from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, notice,
-                     sees_to_device)
+from .common import (Ctx, acting_user, client_ip, console_interactive, current_user, lines_now,
+                     notice, read_form, sees_to_device)
 from .console_seq import job_user
 
 if TYPE_CHECKING:
@@ -447,8 +449,79 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         return Response(status_code=204, headers=notice(
             _("A serial BREAK was sent on “{0}”.").format(mapping.name)))
 
+    # ---------------- DTR / RTS (the console's menu, 3.13.0) ----------------
+    def _lines_menu(request: Request, mapping: MappingConfig,
+                    headers: dict[str, str] | None = None) -> Response:
+        return ctx.render(request, "_console_lines.html", headers=headers, mid=mapping.id,
+                          mapping_name=mapping.name, actions=mapping.options.line_actions,
+                          lines=lines_now(state.supervisor.get_runner(mapping.id)))
+
+    def _lines_target(request: Request) -> tuple[MappingConfig | None, Response | None]:
+        """The mapping whose lines this user may switch, or the refusal."""
+        if deny := ctx.require_role(request, "operator"):
+            return None, deny
+        mapping = state.config.get_mapping(request.path_params["mid"])
+        if mapping is None:
+            return None, PlainTextResponse(_("Mapping not found"), status_code=404)
+        if not console_interactive(current_user(request), mapping):
+            return None, PlainTextResponse(
+                _("DTR and RTS can't be switched on this mapping."), status_code=400)
+        return mapping, None
+
+    async def lines_menu(request: Request) -> Response:
+        """GET /api/mappings/{mid}/lines: the menu's items, with the lines as they stand."""
+        mapping, bad = _lines_target(request)
+        if mapping is None:
+            return bad or Response(status_code=404)
+        return _lines_menu(request, mapping)
+
+    async def set_lines(request: Request) -> Response:
+        """POST /api/mappings/{mid}/lines: dtr or rts = on / off, or action = a line action's
+        name (options.line_actions). Audited as mapping_lines; the answer is the menu's
+        items again, a refusal (409) its reason."""
+        mapping, bad = _lines_target(request)
+        if mapping is None:
+            return bad or Response(status_code=404)
+        form = await read_form(request)
+        name = form.get("action", "")
+        action = line_action(mapping.options, name) if name else None
+        if name and action is None:
+            return PlainTextResponse(_("The mapping has no action “{0}” any more.").format(name),
+                                     status_code=404)
+        text = action.steps if action is not None else ", ".join(
+            f"{line} {form[line]}" for line in ("dtr", "rts") if form.get(line))
+        try:
+            steps = linesteps.parse(text)
+        except ValueError as e:
+            return PlainTextResponse(_("Nothing was switched: {0}.").format(e), status_code=400)
+        runner = state.supervisor.get_runner(mapping.id)
+        play = getattr(runner, "play_lines", None)
+        try:
+            if play is None:
+                raise LineRefused("port", "")
+            await play(steps, f"web console, {ctx.actor(request)}", user=acting_user(request),
+                       action=action.name if action is not None else "")
+        except LineRefused as e:
+            held = getattr(runner, "writer_hold", None)
+            return PlainTextResponse({
+                "busy": _("Another job holds the serial port: {0}").format(
+                    held.label if held is not None else ""),
+                "port": _("Nothing was switched: the serial port is not open."),
+                "no_lines": _("This serial port has no DTR / RTS lines, or can't switch them."),
+                "in_use": _("The port uses this line itself (flow control or RS-485)."),
+                "rfc2217": _("An RFC 2217 client is connected and sets these lines itself."),
+            }.get(e.code, str(e)), status_code=409)
+        ctx.audit(request, "mapping_lines",
+                  f"{mapping.name}: {action.name if action is not None else text}")
+        said = (_("“{0}” was played on “{1}”.").format(action.name, mapping.name)
+                if action is not None else
+                _("{0} on “{1}” was switched.").format(text.split()[0].upper(), mapping.name))
+        return _lines_menu(request, mapping, notice(said))
+
     return [
         WebSocketRoute("/api/mappings/{mid}/console", console_ws),
+        Route("/api/mappings/{mid}/lines", lines_menu, methods=["GET"]),
+        Route("/api/mappings/{mid}/lines", set_lines, methods=["POST"]),
         WebSocketRoute("/api/mappings/{mid}/traffic", traffic_ws),
         Route("/api/mappings/{mid}/break", send_break, methods=["POST"]),
     ]

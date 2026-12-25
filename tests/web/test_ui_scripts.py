@@ -361,6 +361,88 @@ async def console_replay(w):
     assert await page.evaluate(SCREEN_JS) == "hello"
 
 
+LINES = """<button type="button" role="menuitemcheckbox" tabindex="-1" class="menu-item" id="console-line-dtr"
+  aria-checked="{0}" hx-post="/api/mappings/board1/lines" hx-vals='{{"dtr": "off"}}' hx-target="#console-lines-menu">DTR: x</button>
+  <button type="button" role="menuitem" tabindex="-1" class="menu-item" id="console-line-action-0" name="action" value="Reset"
+  hx-post="/api/mappings/board1/lines" hx-target="#console-lines-menu" hx-confirm="Play?">Reset</button>"""
+
+
+async def console_lines(w):
+    """(3.13.0) The console's DTR / RTS menu, the line actions of the mapping's form (an
+    example fills a new row) and a sequence's line step."""
+    page, posted = w.page, []
+
+    async def lines(req, path):
+        if req.method == "POST":
+            posted.append(req.post_data)
+        return 200, LINES.format("true" if len(posted) < 2 else "false")
+    w.on("GET", r"/api/mappings/board1/lines$", lines)
+    w.on("POST", r"/api/mappings/board1/lines$", lines)
+    await console(w)
+    assert await page.locator("#console-lines-menu button").first.is_disabled(), "a closed port's DTR"
+    await page.focus("#console-lines")
+    await page.keyboard.press("Enter")
+    # opened and read anew: the items answered are there, the focus on one of them
+    assert await w.until("() => document.activeElement.id === 'console-line-action-0' || document.activeElement.id === 'console-line-dtr'"), \
+        await page.evaluate("() => document.activeElement.outerHTML.slice(0, 200)")
+    await page.click("#console-line-dtr")
+    assert await w.wait(lambda: posted == ["dtr=off"]), posted
+    assert await w.until("() => document.getElementById('console-lines-menu').hidden")
+    asked = []
+
+    async def dialog(d):
+        asked.append(d.message)
+        await d.accept()
+    page.once("dialog", dialog)
+    await page.click("#console-lines")
+    await page.click("#console-line-action-0")
+    assert await w.wait(lambda: posted[1:] == ["action=Reset"]) and asked == ["Play?"], (posted, asked)
+    # a sequence's step: the mapping's action, or steps of its own
+    pane = page.locator("#cmds-pane")
+    await page.click("[data-cmd-new]")
+    await pane.locator("select").nth(0).select_option("sequence")
+    await pane.locator("input[maxlength='64']").first.fill("lineseq")
+    for _ in range(2):
+        await pane.locator("button:text-is('Add a step')").click()
+    row = pane.locator(".cmds-steprows li")
+    await row.nth(0).locator("select").first.select_option("line")
+    await row.nth(0).locator(".cmds-grow").fill("Reset")
+    await row.nth(1).locator("select").first.select_option("line")
+    await row.nth(1).locator("select").nth(1).select_option("set")
+    await row.nth(1).locator(".cmds-grow").fill("rts on,5 ms,rts off")
+    await pane.locator("button:text-is('Save')").click()
+    assert await w.until("() => document.querySelector('#cmds-pane').hidden", ms=8000), \
+        await pane.locator("p.err").last.text_content()
+    _st, lib = await w.call("GET", "/api/console/library?mapping=board1")
+    steps = next(i["steps"] for lv in ("mapping", "personal", "shared") for i in lib.get(lv, []) if i["name"] == "lineseq")
+    assert steps == [{"type": "line", "action": "Reset"}, {"type": "line", "set": "rts on, 5 ms, rts off"}], steps
+    # the form: an example, an own one, one removed; saved
+    await page.evaluate("() => { htmx.ajax('GET', '/api/mappings/board1/form', {target: '#form-panel', swap: 'innerHTML'}); }")
+    box = page.locator("[data-prefix=opt_la]")
+    await page.locator("#mf-data > summary").click()
+    await box.locator("[data-cr-preset]").select_option(label="ESP32 reset")
+    for _ in range(2):
+        await box.locator("[data-cr-add]").click()
+    await box.locator("[data-cr-preset]").select_option("")
+    await box.locator("[data-cr-add]").click()
+    rows = box.locator("[data-cr-rows] [data-cr-row]")
+    assert await rows.nth(0).locator("[data-cr=name]").input_value() == "ESP32 reset"
+    assert await rows.nth(2).locator("[data-cr=name]").input_value() == ""
+    await rows.nth(2).locator("[data-cr=name]").fill("Mine")
+    await rows.nth(2).locator("[data-cr=steps]").fill("dtr on")
+    await rows.nth(2).locator("[data-cr=confirm]").uncheck()
+    await rows.nth(1).locator("[data-cr-remove]").click()
+    names = "() => [...document.querySelectorAll('[data-prefix=opt_la] [data-cr-rows] input')].map(i => i.name).join()"
+    assert await page.evaluate(names) == ("opt_la0_name,opt_la0_steps,opt_la0_confirm,"
+                                          "opt_la1_name,opt_la1_steps,opt_la1_confirm"), await page.evaluate(names)
+    await page.locator("#form-panel form.mform button[type=submit]").first.click()
+    assert await w.until("() => !document.querySelector('#form-panel form.mform')", ms=8000), \
+        await page.locator("#form-panel").inner_text()
+    _st, html = await w.call("GET", "/api/mappings/board1/form")
+    assert re.findall(r'name="opt_la\d_(?:name|steps)" value="([^"]*)"', html) == [
+        "ESP32 reset", "dtr off, rts on, 100 ms, rts off", "Mine", "dtr on"], html[:300]
+
+
 async def console_late_library(w):
     for m in ("board1", "board2"):
         st, got = await w.call("POST", "/api/console/library", {"level": "mapping", "mapping": m,
@@ -994,7 +1076,7 @@ async def can_trace(w):
 
 CHECKS = [
     (console_editor, BOARDS, {}), (console_bulk, BOARDS, {}), (console_jobs, BOARDS, {}),
-    (console_replay, BOARDS, {}),
+    (console_replay, BOARDS, {}), (console_lines, BOARDS, {}),
     (console_late_library, BOARDS, {}), (boot_polls, BOARDS, {}), (boot_jobs_list, BOARDS, {}),
     (boot_refusals, BOARDS, {}), (boot_late_default, BOARDS, {}), (turkish_words, BOARDS, {"lang": "tr"}),
     (can_timeline, buses("uis1"), {"can": True}), (can_recording, buses("uis2"), {"can": True}),

@@ -26,10 +26,13 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
-from ..engine.bridge import MappingRunner
+from ..config import line_action
+from ..engine.bridge import LineRefused, MappingRunner
+from ..engine.serial_compat import read_lines, set_lines
 from ..engine.writerhold import WriterHold
 from ..history.capture import Actor
 from ..history.capture import Session as LineSession
+from ..linesteps import parse as parse_lines
 from .engine import Inbox, LinkError
 
 if TYPE_CHECKING:
@@ -151,12 +154,9 @@ class RunnerLink:
         ser = self.runner.serial_instance
         if ser is None:
             return False
-        was = {"dtr": getattr(ser, "dtr", None), "rts": getattr(ser, "rts", None)}
+        was = read_lines(ser)
         try:
-            if dtr is not None:
-                ser.dtr = dtr
-            if rts is not None:
-                ser.rts = rts
+            set_lines(ser, dtr, rts)
         except Exception:
             return False
         # (in the line's history as an RFC 2217 client's line change is: a board's reset)
@@ -164,6 +164,27 @@ class RunnerLink:
             if value is not None:
                 self.event("serial-setting", setting=name, value=value, was=was[name])
         return True
+
+    async def play_lines(self, what: str, action: bool = False) -> None:
+        """Play the pattern `what` on DTR / RTS, or the mapping's line action of that name."""
+        self._check()
+        text = what
+        if action:
+            named = line_action(self.runner.mapping.options, what)
+            if named is None:
+                raise LinkError("failed", f"the mapping has no line action “{what}”")
+            text = named.steps
+        try:
+            await self.runner.play_lines(
+                parse_lines(text), self.label, self._sid(),
+                self.session.user if self.session is not None else "", hold=self.hold,
+                action=what if action else "")
+        except ValueError as e:   # (a stored action that is none)
+            raise LinkError("failed", f"line action “{what}”: {e}") from None
+        except LineRefused as e:
+            self._check()
+            raise LinkError(e.code if e.code in ("port", "busy") else "failed",
+                            str(e)) from None
 
     async def wait_open(self, timeout: float = PORT_OPEN_WAIT_S) -> bool:
         """Wait until the serial port is open (at most `timeout`)."""

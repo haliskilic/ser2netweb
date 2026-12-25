@@ -33,6 +33,7 @@ from .routes import bootenv as bootenv_routes
 from .routes import console_seq as console_routes
 from .routes import changes as changes_routes
 from .routes import fleet as fleet_routes
+from .routes import line_calls
 from .routes import replay as replay_routes
 from .routes import archive as archive_routes
 from .routes import history as history_routes
@@ -983,6 +984,8 @@ def build_api_routes(state: AppState) -> list[Route]:
         Route(f"{API_PREFIX}/mappings/{{mid}}/save-default", mapping_save_default,
               methods=["POST"]),
         Route(f"{API_PREFIX}/mappings/{{mid}}/revert", mapping_revert, methods=["POST"]),
+        # the serial line's calls: DTR / RTS, ... (routes/line_calls.py)
+        *line_calls.api_routes(state),
         Route(f"{API_PREFIX}/mappings/{{mid}}/{{action}}", mapping_action, methods=["POST"]),
         # the CAN buses (routes/can.py; their stream is a WebSocket of routes/can_stream.py)
         *can_routes.api_routes(state),
@@ -1023,6 +1026,7 @@ _MAPPING_CLASSES = {
     "MappingOptions": config.MappingOptions, "MqttSettings": config.MqttSettings,
     "ModbusPoll": config.ModbusPoll, "ModbusPoint": config.ModbusPoint,
     "ContentRule": config.ContentRule,
+    "LineAction": config.LineAction,
 }
 # the values a field may have (what validate() accepts)
 _ENUMS = {
@@ -1091,6 +1095,17 @@ _NOTES = {
                                              "the device sent last (0-256, 0 = off; API "
                                              "feature console-replay). Not on a Modbus "
                                              "gateway.",
+    ("MappingOptions", "line_actions"): "Named patterns on DTR / RTS, such as a board's "
+                                        "reset (at most 16, API feature lines): POST "
+                                        "/mappings/{mid}/lines plays one. Left out of an "
+                                        "answer when there are none.",
+    ("LineAction", "name"): "At most 64 characters, no colon; letter case doesn't tell two "
+                            "apart.",
+    ("LineAction", "steps"): "What is switched, and how long it is held: dtr, rts or break "
+                             "with on or off, and times in ms, separated by commas, e.g. "
+                             "\"dtr off, rts on, 100 ms, rts off\". Lines before the same time "
+                             "switch together; at most 32 steps and 10 s.",
+    ("LineAction", "confirm"): "The web console asks before it plays it (REST doesn't).",
     ("MqttSettings", "password"): "Masked as ******** for a viewer token; sent back so in a PUT "
                                   "or PATCH, the stored one stays.",
     ("MqttSettings", "client_key_password"): "The password of an encrypted client_key. "
@@ -1327,6 +1342,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     schemas.update(history_routes.openapi_schemas())
     schemas.update(archive_routes.openapi_schemas())
     schemas.update(console_routes.openapi_schemas())
+    schemas.update(line_calls.openapi_schemas())
     schemas.update(changes_routes.openapi_schemas())
     schemas.update(bootenv_routes.openapi_schemas())
     schemas.update(history_nodes_routes.openapi_schemas())
@@ -2013,6 +2029,7 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
             **history_routes.openapi_paths(op),
             **archive_routes.openapi_paths(op),
             **console_routes.openapi_paths(op),
+            **line_calls.openapi_paths(op),
             **changes_routes.openapi_paths(op),
             **bootenv_routes.openapi_paths(op),
             **history_nodes_routes.openapi_paths(op),

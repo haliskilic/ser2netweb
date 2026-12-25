@@ -47,6 +47,8 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
   128 KB of the output are looked through (a regular expression: the last 64 KB): for a text
   that comes before more than that, use a wait;
 - **delay** N seconds;
+- **DTR / RTS** (3.13.0): one of the mapping's [line actions](#dtr-rts-and-reset-patterns), or steps
+  of its own;
 - **Stop when the device sends**: texts or regular expressions (`re:` in front) that fail
   the run at the step running when one comes (`Unknown command`, `## Error`);
 - **pacing**: a pause after each character and after each line, for a device that loses
@@ -194,6 +196,47 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 - Only the web console's text view shows it: network clients and the hex view get live data
   only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
   ports sent, as that console shows live.
+
+## DTR, RTS and reset patterns
+
+Since 3.13.0 the **DTR / RTS** menu above an operator's console shows how the two output lines
+of the serial port stand and switches them, and plays the mapping's named **line actions**, such
+as a board's reset. Many boards reset when these lines change: an action asks first unless its
+*Ask before it is played in the console* is off.
+
+The actions are in the mapping's form, *Data handling → DTR / RTS actions* (at most 16;
+`options.line_actions` in the REST API). Each has a name and its steps, separated by commas:
+
+- `dtr on`, `dtr off`, `rts on`, `rts off`, `break on`, `break off`, and times such as `100 ms`;
+- what stands before a time is switched together (on Linux and macOS DTR and RTS in one go) and
+  held that long: `dtr off, rts on, 100 ms, rts off`;
+- at most 32 steps and 10 seconds; a `break on` has to be ended with `break off`.
+
+*on* is the line asserted. At the pin of most TTL adapters that is the **low** level: with RTS
+wired to a reset input, `rts on` holds the board in reset. The form has examples to start from;
+check them against your board's wiring:
+
+| Example | For |
+|---|---|
+| ESP32 reset, ESP32 bootloader | boards with the usual two-transistor circuit (RTS to EN, DTR to IO0) |
+| Arduino reset | boards that reset through a capacitor on DTR |
+| STM32 BOOT0 | an adapter with DTR on NRST and RTS on BOOT0 |
+
+A sequence plays an action by its name or steps of its own
+(its *DTR / RTS* step), and the REST API does the same and can answer what the device sent after
+it ([REST API](rest-api.md)). Limits:
+
+- However a pattern ends (a stop, an error), the lines are left as its last steps leave them.
+- It is refused on a read-only mapping, a Modbus gateway and a serial-to-serial bridge, while a
+  job holds the port, for a line the port drives itself (RTS with RTS/CTS flow control or
+  RS-485, DTR with DSR/DTR), and while an RFC 2217 client is connected, which sets the lines
+  itself. A virtual port (a pseudo-terminal) has no such lines.
+- The times are right to a few milliseconds, more on a busy machine: from about 10 ms on.
+- The lines keep their state until something changes them or the port is opened again. With
+  *Open the serial port only while a client is connected* that is soon: the port closes after the
+  last client.
+- Every change is in the audit log (`mapping_lines`) and in the [line's
+  history](line-history.md) as `serial-setting`, with the action's name.
 
 ---
 

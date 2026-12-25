@@ -499,6 +499,25 @@ yanıt vermeyebilir (`502` `timeout`): denetimi orada sürer, sonucu hattın `ch
 yazılmaz. Başka bir düğümün hatasının `detail`'i bir adminin token'ı için o düğümün kendi
 metni, diğerleri için sade bir metindir ("<node> does not answer").
 
+**Bir eşlemenin seri hattı** (3.13.0; viewer token'ı yalnızca okur): `GET
+/api/v1/mappings/<id>/lines` (özellik `lines`) `dtr` ve `rts`'yi (`true`: etkin; `null`: port
+kapalı ya da böyle bir hattı yok), `open`'ı ve eşlemenin eylemlerinin adlarını (`actions`;
+`options.line_actions`: `name`, `steps`, `confirm`; [adımlar](console.md#dtr-rts-ve-sıfırlama-desenleri))
+yanıtlar. `POST` şunlardan birini alır: `{"dtr": true, "rts": false}` (biri ya da ikisi),
+`{"pulse": "dtr", "ms": 100}` (hat o süre boyunca öbür durumda, sonra eski hâlinde), `{"action":
+"ESP32 reset"}` ya da `{"steps": "dtr off, rts on, 100 ms, rts off"}`; her birinin yanında
+`"capture_s"` (0 ile 30) verilebilir: yanıt o kadar sonra gelir ve `captured`, ilk değişiklikten
+itibaren cihazın gönderdiklerini `text`, `hex` ve `base64` olarak taşır (en çok 64 KB; `dropped`:
+fazlası kaç bayt). Reddedilirse: 409 `unsupported` (`reason` aşağıdaki gibi), `busy` (`job`),
+`port` (açık değil), `no_lines`, `in_use` (hattı akış denetimi ya da RS-485 sürüyor), `rfc2217`
+(bağlı bir RFC 2217 istemcisi hatları ayarlıyor); 404 `no_action`; 429 `limit` (zaten 32 çağrı
+cihaz bekliyor).
+```bash
+# bir kartı sıfırla ve sonraki 5 saniyede yazdıklarını oku
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"action":"ESP32 reset","capture_s":5}' http://HOST:8080/api/v1/mappings/<id>/lines
+```
+
 **Konsol komutları, diziler ve dosya aktarımları** (API 1.10.0, özellik `console-sequences`;
 [kullanıcı tarafı](console.md)): operator ya da admin token'ı gerekir (viewer
 token'ı okurken de 403 alır). `GET /api/v1/console/library?mapping=<kimlik>` ortak öğeleri, o

@@ -469,6 +469,8 @@
         } else if (s.type === "wait" || s.type === "verify") {
           if (s.regex) o.regex = s.regex; else o.text = s.text || "";
           if (s.timeout_s !== undefined && s.timeout_s !== "" && s.timeout_s !== null) o.timeout_s = Number(s.timeout_s);
+        } else if (s.type === "line") {
+          if (typeof s.set === "string") o.set = s.set; else o.action = s.action || "";
         } else {
           o.seconds = Number(s.seconds || 0);
         }
@@ -582,7 +584,7 @@
       function stepRow(s, i) {
         var li = el("li", "cmds-row");
         var type = select([["send", t("step_send", "send")], ["wait", t("step_wait", "wait for")],
-                           ["verify", t("step_verify", "verify")], ["delay", t("step_delay", "delay")]], s.type);
+                           ["verify", t("step_verify", "verify")], ["delay", t("step_delay", "delay")], ["line", "DTR / RTS"]], s.type);
         type.setAttribute("aria-label", t("kind", "Kind"));
         type.addEventListener("change", function () {
           var note = s.note;
@@ -590,6 +592,7 @@
           s.type = type.value;
           if (note) s.note = note;
           if (s.type === "delay") s.seconds = 1;
+          if (s.type === "line") s.action = "";
           renderSteps();
         });
         li.appendChild(type);
@@ -642,6 +645,20 @@
           var to = input("number", s.timeout_s !== undefined ? s.timeout_s : "", {min: "0.1", step: "0.1", placeholder: t("timeout", "Wait timeout (s)"), "aria-label": t("timeout", "Wait timeout (s)")});
           to.addEventListener("input", function () { s.timeout_s = to.value === "" ? undefined : to.value; });
           li.appendChild(to);
+        } else if (s.type === "line") {   // (3.13.0) a line action of the mapping, or a pattern
+          var way = select([["action", t("line_action", "the mapping’s action")], ["set", t("line_set", "these steps")]],
+                           typeof s.set === "string" ? "set" : "action");
+          way.setAttribute("aria-label", "DTR / RTS");
+          way.addEventListener("change", function () {
+            delete s.action; delete s.set;
+            s[way.value] = "";
+            renderSteps();
+          });
+          li.appendChild(way);
+          var lv = input("text", s[way.value] || "", {spellcheck: "false", "class": "cmds-grow", "aria-label": way.selectedOptions[0].textContent,
+                         placeholder: way.value === "set" ? "dtr off, rts on, 100 ms, rts off" : ""});
+          lv.addEventListener("input", function () { s[way.value] = lv.value; });
+          li.appendChild(lv);
         } else {
           var sec = input("number", s.seconds || 0, {min: "0", step: "0.1", "aria-label": t("seconds", "seconds")});
           sec.addEventListener("input", function () { s.seconds = sec.value; });

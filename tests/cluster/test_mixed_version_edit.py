@@ -74,6 +74,7 @@ BLOCK_FIELDS = {"usb_match": {"serial_usb_match_shown"}, "trace_rotation": {"opt
                 "poll_string": {"opt_poll_string", "opt_poll_interval_s"},
                 "no_data_alarm": {"opt_no_data_alarm_s", "opt_no_data_reply_only"},
                 "console_encoding": {"opt_console_encoding"},
+                "line_actions": {"opt_line_actions_shown"},
                 "console_replay": {"opt_console_replay_kb"},
                 "serial_mqtt": {"mqtt_line_end", "mqtt_tx_shown", "mqtt_tx_enabled"},
                 "mqtt_retain": {"mqtt_retain_shown", "mqtt_retain"},

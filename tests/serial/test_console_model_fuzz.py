@@ -120,6 +120,9 @@ def gen_step(r: random.Random, names: list[str]) -> dict:
             d["text"] = _with_params(r, names, _word(r))
         if r.random() < 0.5:
             d["timeout_s"] = r.choice([0.1, 1, 2.5, 30, 3600])
+    elif t == "line":
+        d.update(r.choice([{"action": r.choice(["Reset", "Önyükleme 1"])},
+                           {"set": "dtr off, rts on, 100 ms, rts off"}]))
     else:
         d["seconds"] = r.choice([0, 0.0, 0.25, 1, 3600])
     if r.random() < 0.2:

@@ -115,6 +115,19 @@
 </div>
 {%- endmacro %}
 
+{#- a line action's row (opt_la<N>_...): the same rules as a content rule's row #}
+{% macro line_action_row(i, a) %}
+{%- macro named(key) %} data-cr="{{ key }}"{% if a is not none %} name="opt_la{{ i }}_{{ key }}"{% endif %}{% endmacro %}
+<div class="list-row" data-cr-row>
+  <div class="grid2">
+    <label>{{ _("Action name") }} <input type="text" class="needed"{{ named('name') }} value="{{ a.name if a else '' }}" maxlength="64" pattern="[^:]+" title="{{ _('without a colon') }}"{% if a is not none %} required{% endif %} placeholder="{{ _('e.g. %(example)s', example='Reset') }}"></label>
+    <label>{{ _("Steps") }} <input type="text" class="mono"{{ named('steps') }} value="{{ a.steps if a else '' }}" maxlength="1000"{% if a is not none %} required{% endif %} placeholder="dtr off, rts on, 100 ms, rts off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+    <label class="chk"><input type="checkbox"{{ named('confirm') }} {% if not a or a.confirm is sameas true %}checked{% endif %}> {{ _("Ask before it is played in the console") }}</label>
+    <div class="row-actions start"><button type="button" class="btn sm danger" data-cr-remove>{{ _("Remove") }}</button></div>
+  </div>
+</div>
+{%- endmacro %}
+
 {% set ip_values = ips | map(attribute='value') | list %}
 {% set bind_choice = '*' if mapping.network.both_families else mapping.network.bind_ip %}
 {% set bind_is_custom = bind_choice not in ip_values %}
@@ -408,7 +421,7 @@
   </details>
 
   <details class="fsec" id="mf-data" data-index-title="{{ _('Data handling') }}">
-    {{ fsec_head(_("Data handling"), _("Banner, close-on string, packing, polling, protocol options")) }}
+    {{ fsec_head(_("Data handling"), _("Banner, close-on string, packing, polling, DTR / RTS actions, protocol options")) }}
     <div class="fsec-body">
     {%- set hidden_chars = _("It holds control characters (NUL, CR or LF) that this box can’t show; they are kept unless you change the text.") %}
     <div class="grid2" data-show-when="network_protocol=raw,telnet,rfc2217">
@@ -455,6 +468,20 @@
       <label>{{ _("Packing frame size (bytes)") }}
         <input type="number" name="opt_pack_max_bytes" min="0" max="65507" value="{{ mapping.options.pack_max_bytes }}">
         <span class="hint">{{ _("A frame is sent once it has this many bytes. 0: 4096 while packing is on.") }}</span></label>
+    </div>
+    {% endif %}
+    {% if 'line_actions' not in hide %}
+    {%- set la_max = line_actions_max|default(16) %}
+    <div class="fsec-group" data-show-when="network_protocol=raw,telnet,rfc2217" data-content-rules data-prefix="opt_la" data-max="{{ la_max }}">
+      <h4 class="fsec-sub">{{ _("DTR / RTS actions") }}</h4>
+      <p class="hint mb-sm">{{ _("Named patterns on the port’s DTR and RTS lines, such as a board’s reset: the console’s DTR / RTS menu, sequences and the REST API play them. Steps are separated by commas: dtr, rts or break with on or off, and times in ms; what stands before a time switches together. On most TTL adapters, on is the low level at the pin. Check the examples against your board’s wiring.") }}</p>
+      <input type="hidden" name="opt_line_actions_shown" value="{{ mapping.options.line_actions|length }}" data-cr-count>
+      <div data-cr-rows>{% for a in mapping.options.line_actions %}{{ line_action_row(loop.index0, a) }}{% endfor %}</div>
+      <template data-cr-template>{{ line_action_row(0, none) }}</template>
+      <div class="btn-group">
+        <select data-cr-preset aria-label="{{ _('Example for the new action') }}"><option value="">{{ _("empty") }}</option>{% for name, steps in line_presets|default([]) %}<option value="{{ steps }}">{{ name }}</option>{% endfor %}</select>
+        <button type="button" class="btn sm" data-cr-add{% if mapping.options.line_actions|length >= la_max %} disabled{% endif %}>{{ _("Add an action") }}</button>
+      </div>
     </div>
     {% endif %}
     {% if 'poll_string' not in hide %}

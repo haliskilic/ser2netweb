@@ -208,6 +208,9 @@ ROUTES = {
     ("POST", "/api/v1/mappings/{mid}/save-default"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/revert"): (TOKEN_WRITE, NONE),
     ("POST", "/api/v1/mappings/{mid}/{action}"): (TOKEN_WRITE, NONE),
+    # ---- routes/line_calls.py: the serial line ----
+    ("GET", "/api/v1/mappings/{mid}/lines"): (TOKEN_READ, NONE),
+    ("POST", "/api/v1/mappings/{mid}/lines"): (TOKEN_WRITE, NONE),
     # ---- routes/updates.py: the update check (a check asks the sources: admins) and the
     # installation of the release it found ----
     ("GET", "/api/v1/updates"): (TOKEN_READ, NONE),
@@ -635,6 +638,8 @@ ROUTES = {
     # ---- routes/console.py (the to-device direction: see test_traffic_feed) ----
     ("WS", "/api/mappings/{mid}/console"): (VIEWER, ORIGIN),
     ("WS", "/api/mappings/{mid}/traffic"): (VIEWER, ORIGIN),
+    ("GET", "/api/mappings/{mid}/lines"): (OPERATOR, NONE),  # the console's DTR / RTS menu
+    ("POST", "/api/mappings/{mid}/lines"): (OPERATOR, HEADER),
     ("POST", "/api/mappings/{mid}/break"): (OPERATOR, HEADER),  # the console's serial BREAK
     # ---- routes/cluster.py ----
     ("GET", "/api/cluster/status"): (VIEWER, NONE),  # open-access visitors: this node only

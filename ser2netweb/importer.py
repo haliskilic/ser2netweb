@@ -366,6 +366,7 @@ def _masked(item: Union[MappingConfig, CanBusConfig],
 CONTENT_RULES = "options.content_rules"
 _FULL_MAPPING = MappingConfig().to_dict()
 _FULL_MAPPING["options"]["content_rules"] = []   # (to_dict leaves an empty list out)
+_FULL_MAPPING["options"]["line_actions"] = []
 _FULL_BUS = CanBusConfig().to_dict()
 _FULL_POINT = dataclasses.asdict(ModbusPoint())
 _POINT = re.compile(r"modbus_poll\.points\[(\d+)\]")

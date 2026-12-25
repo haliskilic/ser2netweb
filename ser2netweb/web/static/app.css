@@ -855,6 +855,8 @@ a.menu-item { display: flex; align-items: center; }   /* (an item that goes to a
 .menu-item.danger { color: var(--err); }
 .menu-item.danger:hover { background: var(--danger-tint); }
 .menu-item:disabled { opacity: .55; cursor: default; }
+.menu-item[role="menuitemcheckbox"][aria-checked="true"]::before { content: "✓ "; }
+.menu-note { padding: 6px 12px; max-width: 18rem; white-space: normal; }
 .menu-sep { height: 1px; margin: 4px 2px; background: var(--border); }
 
 /* a panel that folds away (the LAN cluster): its head is the <summary> */
