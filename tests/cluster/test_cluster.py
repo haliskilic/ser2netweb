@@ -413,7 +413,7 @@ def test_endpoints():
         print("legacy authentication off: raw key refused; refusals and raw-key use logged and "
               "audited once per change  OK")
 
-        print("\nPASS: LAN cluster discovery + key-guarded aggregated view")
+        print("LAN cluster discovery + key-guarded aggregated view  OK")
     finally:
         srv.terminate()
         try:
@@ -836,7 +836,7 @@ def test_manual_peer_and_remote_control():
         proxy.close()
         print("peer calls ignored HTTP(S)_PROXY / ALL_PROXY  OK")
 
-        print("\nPASS: manual peers + per-node health + remote control + remote edit")
+        print("manual peers + per-node health + remote control + remote edit  OK")
     finally:
         for proc, tmp in ((pa, ta), (pb, tb)):
             proc.terminate()
@@ -1239,6 +1239,7 @@ def main():
     test_manual_peer_and_remote_control()
     test_edit_on_a_peer_with_its_own_id()
     test_signed_legacy_and_mismatch()
+    print("\nPASS: LAN cluster")
 
 
 if __name__ == "__main__":

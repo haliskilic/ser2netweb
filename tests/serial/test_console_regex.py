@@ -459,3 +459,4 @@ if __name__ == "__main__":
     test_no_regex_on_the_loop()
     test_frozen_worker_command()
     test_worker()
+    print("\nPASS: the console's regexes in a worker process with a time limit")

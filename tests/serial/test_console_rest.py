@@ -693,3 +693,4 @@ def _checks(a, devices, ports):
 
 if __name__ == "__main__":
     test_console_rest()
+    print("\nPASS: the console's commands, sequences and transfers over REST")

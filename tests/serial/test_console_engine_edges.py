@@ -392,6 +392,7 @@ def main() -> None:
     test_error_patterns()
     test_wait_edges()
     test_sequence_run()
+    print("\nPASS: the console's step engine at its edges")
 
 
 if __name__ == "__main__":

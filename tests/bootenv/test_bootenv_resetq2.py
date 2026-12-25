@@ -545,6 +545,7 @@ def main():
     test_rereview()
     test_third_review()
     test_verification()
+    print("\nPASS: bootloader resets by webhook, part 2")
 
 
 if __name__ == "__main__":

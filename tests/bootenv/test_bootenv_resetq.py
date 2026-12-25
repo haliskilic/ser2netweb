@@ -896,6 +896,7 @@ def main():
         print("skipped: the simulator part needs POSIX pseudo-terminals")
         return
     test_with_boards()
+    print("\nPASS: bootloader resets by webhook")
 
 
 if __name__ == "__main__":

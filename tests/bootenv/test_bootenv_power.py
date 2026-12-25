@@ -600,6 +600,7 @@ def main():
     test_admin_actions()
     test_server_stop()
     test_outlet_locks()
+    print("\nPASS: power-on requests of two-step webhook resets")
 
 
 if __name__ == "__main__":

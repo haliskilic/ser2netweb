@@ -636,6 +636,7 @@ def main():
     test_prechecks_pacing_abort()
     test_linux_custom_single_bulk()
     test_review_regressions()
+    print("\nPASS: bootloader environment jobs on a simulated U-Boot")
 
 
 if __name__ == "__main__":

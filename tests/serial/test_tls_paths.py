@@ -278,7 +278,7 @@ def main():
     test_start_after_a_move()
     test_relative_paths_at_start()
     test_restore_and_import_after_a_move()
-    print("\nALL PASS")
+    print("\nPASS: TLS file paths")
 
 
 if __name__ == "__main__":

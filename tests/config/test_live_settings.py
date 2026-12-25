@@ -1099,7 +1099,7 @@ def main() -> None:
     test_restore_runners()
     test_upgrade()
     test_can()
-    print("ALL LIVE SETTINGS TESTS PASSED")
+    print("\nPASS: live and default settings")
 
 
 if __name__ == "__main__":

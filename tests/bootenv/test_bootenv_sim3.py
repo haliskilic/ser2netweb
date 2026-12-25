@@ -247,6 +247,7 @@ def main():
         print("skipped: needs POSIX pseudo-terminals")
         return
     test_final_check()
+    print("\nPASS: bootloader environment jobs on a simulated U-Boot, part 3")
 
 
 if __name__ == "__main__":

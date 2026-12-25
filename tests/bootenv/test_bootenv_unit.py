@@ -614,6 +614,7 @@ def main():
     test_section()
     test_rereview()
     test_preview_defaults()
+    print("\nPASS: the bootloader environment's pure parts")
 
 
 if __name__ == "__main__":

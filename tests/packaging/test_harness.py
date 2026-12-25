@@ -6,6 +6,8 @@ Checked:
   * a test that runs past the timeout is killed with everything it started (servers,
     socat): run_all kills its process group (POSIX) or its process tree (Windows
     taskkill /T), so nothing is left holding ports, devices or the output pipes;
+  * a test file passes only when it also reached its end: its last line starts with PASS (or
+    SKIP), so one ended half-way by a sys.exit(0) of the code under test fails;
   * -j N: files run N at a time (two that wait for each other both pass), each one's
     PASS / FAIL block (stdout and stderr) printed whole, failures and skips collected; the
     longest first (DURATIONS), the SERIAL ones apart, every name there a listed file; -j
@@ -132,7 +134,7 @@ while not os.path.exists(os.path.join(here, other + ".started")):
     if time.monotonic() > end:
         sys.exit("the other never ran next to me")
     time.sleep(0.05)
-print("met", other)
+print("PASS: met", other)
 """
 
 
@@ -140,7 +142,8 @@ def test_parallel_runs():
     d = tempfile.mkdtemp(prefix="s2n_harness_")
     scripts = {
         "meet_x.py": _MEETS, "meet_y.py": _MEETS,
-        "skips.py": 'print("one part")\nprint("SKIP: the other part (no such tool)")\n',
+        "skips.py": 'print("one part")\nprint("SKIP: the other part (no such tool)")\n'
+                    'print("PASS: the rest")\n',
         "fails.py": ('import sys\nprint("what it printed")\n'
                      'sys.stderr.write("Traceback: the reason\\n")\nsys.exit(3)\n'),
     }
@@ -174,6 +177,42 @@ def test_parallel_runs():
     assert by_name["gone.py"].startswith("FAIL  gone.py  (missing"), text
     print("run_all -j: files side by side, each one's block whole (stdout + stderr), failures "
           "and skipped parts collected  OK")
+
+
+def _run_scripts(scripts: dict, verbose: bool = False, **lists) -> tuple[dict, str]:
+    """run_all.run_one() on each of ``scripts`` (name -> text, in a folder of their own):
+    ({name: passed}, all it wrote on stdout and stderr)."""
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    out = io.StringIO()
+    try:
+        for name, text in scripts.items():
+            with open(os.path.join(d, name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        with mock.patch.object(run_all, "HERE", d), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(out):
+            passed = {name: run_all.run_one(name, verbose, **lists) for name in scripts}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    return passed, out.getvalue()
+
+
+def test_ends_at_its_last_line():
+    """Status 0 alone is no pass: something under test may have ended the process."""
+    passed, text = _run_scripts({
+        "whole.py": 'print("one  OK")\nprint("\\nPASS: all of it")\n',
+        "skips_all.py": 'print("SKIP: POSIX only")\nraise SystemExit(0)\n',
+        "ends_early.py": ('import sys\nprint("one  OK")\nsys.exit(0)\n'
+                          'print("PASS: never reached")\n'),
+        "early_pass.py": 'print("PASS: part one")\nprint("two  OK")\nraise SystemExit\n',
+        "silent.py": "",
+        "fails_late.py": 'print("PASS: all of it")\nraise SystemExit(2)\n',
+    })
+    assert passed == {"whole.py": True, "skips_all.py": True, "ends_early.py": False,
+                      "early_pass.py": False, "silent.py": False, "fails_late.py": False}, passed
+    assert re.search(r"(?m)^FAIL  ends_early\.py  \([\d.]+s, status 0, but its last line is no "
+                     r"PASS or SKIP line: ended early\?\)\none  OK$", text), text
+    assert re.search(r"(?m)^FAIL  fails_late\.py  \([\d.]+s\)$", text), text
+    print("run_all: a file that ends with status 0 before its last line (PASS / SKIP) fails  OK")
 
 
 def test_parallel_plan_and_jobs():
@@ -620,6 +659,7 @@ if __name__ == "__main__":
     test_every_test_is_registered()
     test_timeout_kills_what_the_test_started()
     test_parallel_runs()
+    test_ends_at_its_last_line()
     test_parallel_plan_and_jobs()
     test_port_claims()
     test_server_moves_off_a_taken_port()

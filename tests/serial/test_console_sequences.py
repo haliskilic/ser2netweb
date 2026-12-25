@@ -979,3 +979,4 @@ if __name__ == "__main__":
     test_frame_seconds()
     test_retention_and_library()
     test_may_still_write()
+    print("\nPASS: the console's sequences")

@@ -823,8 +823,7 @@ def main() -> None:
     test_dormant_folders_and_removal()
     test_budget_edges()
     test_cli_edges()
-    print(f"all history manager / budget / CLI edge tests passed in "
-          f"{time.monotonic() - t0:.1f} s")
+    print(f"\nPASS: history manager / budget / CLI edges ({time.monotonic() - t0:.1f} s)")
 
 
 if __name__ == "__main__":

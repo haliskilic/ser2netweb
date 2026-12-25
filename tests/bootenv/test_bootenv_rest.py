@@ -722,3 +722,4 @@ def _checks(a, sims):
 
 if __name__ == "__main__":
     test_bootenv_rest()
+    print("\nPASS: the bootloader environment through the REST API and the pages")

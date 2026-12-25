@@ -100,6 +100,9 @@ output: a file, never an unread pipe) and listens on `free_port()` / `free_udp_p
 port 0, never on a fixed port: in the ephemeral range an earlier test's closed connection
 can still hold it. `tests/packaging/test_harness.py` fails on a fixed listening port unless a
 `# fixed port: <why>` comment explains it, and on a test file `tests/run_all.py` doesn't list.
+A test file's last line starts with `PASS` (or with `SKIP`, when the rest can't run here):
+`tests/run_all.py` fails one that ends with status 0 without it. A part that can't run prints a
+line that starts with `SKIP`.
 
 ### Rules that keep upgrades painless
 - **Old `config.json` files must keep working.** Every new setting has a default; never
@@ -398,7 +401,10 @@ Sunucu başlatan bir test `tests/_server.py`'yi kullanır (`Server` ya da çıkt
 `free_port()` / `free_udp_port()` ya da 0 portunu dinler: geçici port aralığındaki bir port,
 önceki bir testin kapanmış bağlantısında hâlâ tutuluyor olabilir. `tests/packaging/test_harness.py`,
 `# fixed port: <neden>` yorumuyla açıklanmayan sabit bir dinleme portunda ve
-`tests/run_all.py`'nin listelemediği bir test dosyasında başarısız olur.
+`tests/run_all.py`'nin listelemediği bir test dosyasında başarısız olur. Bir test dosyasının
+son satırı `PASS` ile (kalanı burada çalışamıyorsa `SKIP` ile) başlar: `tests/run_all.py`, bu
+satır olmadan 0 koduyla biten bir dosyayı başarısız sayar. Çalıştırılamayan bir bölüm `SKIP`
+ile başlayan bir satır yazar.
 
 ### Yükseltmeleri sorunsuz tutan kurallar
 - **Eski `config.json` dosyaları çalışmaya devam etmeli.** Her yeni ayarın varsayılanı

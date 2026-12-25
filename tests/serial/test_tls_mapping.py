@@ -602,8 +602,8 @@ def test_admin_ui(pki: Pki):
 
 
 def main():
+    test_api_masks_the_password()
     if not need("cryptography", what="per-mapping TLS files (test certificates)"):
-        test_api_masks_the_password()
         return
     tmp = tempfile.mkdtemp(prefix="s2n_tlsmap_")
     try:
@@ -611,7 +611,6 @@ def main():
         test_key_passwords(pki)
         test_context_options(pki)
         test_import_warns(pki)
-        test_api_masks_the_password()
         asyncio.run(_listener_starts(pki))
         test_connect_out_rules()
         test_older_forms_keep_the_fields()
@@ -621,7 +620,7 @@ def main():
         test_admin_ui(pki)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print("\nALL PASS")
+    print("\nPASS: per-mapping TLS files")
 
 
 if __name__ == "__main__":

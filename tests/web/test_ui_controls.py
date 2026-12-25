@@ -1270,6 +1270,4 @@ def main():
 
 
 if __name__ == "__main__":
-    t0 = time.monotonic()
     main()
-    print(f"({time.monotonic() - t0:.0f} s)")

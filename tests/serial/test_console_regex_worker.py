@@ -629,6 +629,7 @@ def main() -> None:
     test_popen_environment()
     test_stop_and_kill()
     test_kill_job()
+    print("\nPASS: the console's regex worker and process handling")
 
 
 if __name__ == "__main__":

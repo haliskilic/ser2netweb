@@ -9,10 +9,12 @@ tests (Linux only; requires the `socat` binary on PATH).
     python3 tests/run_all.py -v         # also show the output of passing tests
     python3 tests/run_all.py -j 4       # 4 test files at a time (-j auto: one per CPU)
 
-Exit code is non-zero if any selected test fails, so CI can gate on it. A passing test
-that skipped a part (a line starting with SKIP: an optional package, a tool or an opt-in
-environment variable is missing) has those lines repeated under its PASS line, and the
-summary lists it.
+Exit code is non-zero if any selected test fails, so CI can gate on it. A test file passes
+when it exits with status 0 and its last line starts with PASS (it reached its end) or SKIP
+(nothing of it, or nothing more of it, runs here): one that something under test ended
+half-way with sys.exit(0) fails. A passing test that skipped a part (a line starting with
+SKIP: an optional package, a tool or an opt-in environment variable is missing) has those
+lines repeated under its PASS line, and the summary lists it.
 
 -j N (N > 1; default DEFAULT_JOBS) runs N files at a time, each in a process of its own as
 always, the longest first (DURATIONS), and prints each file's PASS / FAIL block whole when
@@ -40,6 +42,7 @@ TIMEOUTS = {
     "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
 }
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
+_LAST_LINE = re.compile(r"\s*(PASS|SKIP)\b")   # of a test file that ran to its end
 
 # Confirmed cross-platform (stdlib + ./lib; no socat, no real serial device).
 PORTABLE = [
@@ -627,8 +630,10 @@ def _result(name: str, verbose: bool = False) -> tuple[bool, str, str, bool]:
     if code is None:
         return (False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
                 + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False)
-    ok = code == 0
-    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s)\n"
+    ended = bool(_LAST_LINE.match((stdout.rstrip().splitlines() or [""])[-1]))
+    ok = code == 0 and ended
+    why = "" if ok or code else ", status 0, but its last line is no PASS or SKIP line: ended early?"
+    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s{why})\n"
     if not ok:
         return False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False
     tail = stdout[-4000:] if verbose else ""

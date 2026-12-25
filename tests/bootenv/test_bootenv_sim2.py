@@ -448,6 +448,7 @@ def main():
         return
     test_second_review()
     test_third_review()
+    print("\nPASS: bootloader environment jobs on a simulated U-Boot, part 2")
 
 
 if __name__ == "__main__":

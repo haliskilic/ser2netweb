@@ -905,6 +905,7 @@ def main():
     test_duplicate()
     test_persisting_paths()
     test_put_merges_under_the_lock()
+    print("\nPASS: a mapping's board (type, connection settings, migration, REST)")
 
 
 if __name__ == "__main__":
