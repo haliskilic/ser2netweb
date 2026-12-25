@@ -282,6 +282,7 @@ def check_update(config_path: str, *, api: str | None = None, site: str | None =
     if not s.active:
         lines.append("  (the mode is off: the running ser2netweb checks nothing by itself)")
     kind = howto.install_kind()
+    service = _service_of_this_exe("ser2netweb")
     result = check.run_check(s, __version__, howto.asset_key(kind), check.Cache(),
                              api=api, site=site)
     state, latest = result["state"], result.get("latest") or {}
@@ -306,7 +307,7 @@ def check_update(config_path: str, *, api: str | None = None, site: str | None =
     for p in result.get("problems") or []:
         lines.append("  ! " + check.problem_text(p["code"], p["args"]))
     if state in ("available", "unverified"):
-        how = howto.howto(version, kind)
+        how = howto.howto(version, kind, service_name=service)
         lines.append(f"release notes: https://github.com/{REPO}/releases/tag/v{version}")
         lines.append(f"to update this installation ({how.label}): " + " ".join(how.steps))
         lines += [f"  {c}" for c in how.commands]
@@ -331,8 +332,9 @@ def make_update_mirror(folder: str, version: object, *, api: str | None = None,
 # the audit log's user column for what the command line did (accounts.ACTOR)
 UPDATE_ACTOR = "(command line)"
 # how long --update waits for an installer that restarts ser2netweb to say how it ended:
-# the stop and start of the service around the new version's HEALTH_TIMEOUT_S
-UPDATE_OUTCOME_EXTRA_S = 180.0
+# the stop (winservice.STOP_TIMEOUT_S at most) and start (START_TIMEOUT_S) of the service
+# around the new version's HEALTH_TIMEOUT_S
+UPDATE_OUTCOME_EXTRA_S = 300.0
 
 
 @contextlib.contextmanager
@@ -384,19 +386,114 @@ def _root_installer():
     return getattr(linux, "install_release", None)
 
 
+def _readable_release(folder: str, data_dir: str, asset_key: str | None):
+    """For --from DIR as root, where the account `data_dir` belongs to can't read the
+    release's files in `folder`: a temporary folder with a copy of them, which it can
+    (tempfile.TemporaryDirectory, the caller's to clean up); None when it reads them, or
+    root can't either (staging then says what is wrong)."""
+    import shutil
+    import tempfile
+
+    from ser2netweb.updates import MANIFEST, SUMS
+    from ser2netweb.updates.manifest import ManifestError, parse
+
+    def files() -> list[str]:
+        with open(os.path.join(folder, MANIFEST), "rb") as fh:
+            raw = fh.read()
+        names = [MANIFEST, SUMS]
+        with contextlib.suppress(ManifestError):   # (one that can't be read is reported later)
+            asset = parse(raw).asset(asset_key) if asset_key else None
+            names += [asset.name] if asset is not None else []
+        for name in names:
+            with open(os.path.join(folder, name), "rb"):
+                pass
+        return names
+
+    with _as_owner_of(data_dir), contextlib.suppress(OSError):
+        files()
+        return None
+    if sys.platform == "win32":
+        return None
+    try:
+        names = files()
+    except OSError:
+        return None
+    copy = tempfile.TemporaryDirectory(prefix="ser2netweb-release-")
+    try:
+        for name in names:
+            shutil.copyfile(os.path.join(folder, name), os.path.join(copy.name, name))
+            os.chmod(os.path.join(copy.name, name), 0o644)
+        owner = os.stat(data_dir)
+        os.chown(copy.name, owner.st_uid, owner.st_gid)
+    except BaseException:
+        copy.cleanup()
+        raise
+    return copy
+
+
+def _roots_updates_folder(data_dir: str) -> str:
+    """What to do when <data>/updates is root's in another account's data folder (an
+    --update run as root up to 3.12.0 made it so): that account, which ser2netweb runs as
+    and an update is prepared as, can't use it. "" when it is not so."""
+    from ser2netweb.updates import install
+
+    if sys.platform == "win32" or os.geteuid() != 0:
+        return ""
+    folder = install.updates_dir(data_dir)
+    try:
+        owner, st = os.stat(data_dir), os.lstat(folder)
+    except OSError:
+        return ""
+    if owner.st_uid == 0 or st.st_uid != 0:
+        return ""
+    return (f"{folder} belongs to root, so the account of the data folder can't use it: run "
+            f"chown -R {owner.st_uid}:{owner.st_gid} '{folder}', then this again")
+
+
 def _service_of_this_exe(name: str) -> str:
-    """`name` when this process is the exe --install-service keeps for the Windows service
-    `name` (its update goes through the service's installer), else ""."""
+    """The Windows service whose exe (the copy --install-service keeps) this process is,
+    so that its update goes through the service's installer; else "". It is `name`
+    (--service-name) when that one's exe runs; else, as every service's exe has its name
+    (line2.exe), the one the exe is named after, when it is registered to run it."""
     if sys.platform != "win32" or not FROZEN:
         return ""
     from ser2netweb import winservice
 
+    def runs(service: str) -> bool:
+        return mine == os.path.normcase(os.path.abspath(
+            winservice.installed_exe_path(winservice.check_name(service))))
+
+    mine = os.path.normcase(os.path.abspath(sys.executable))
     try:
-        mine = os.path.normcase(os.path.abspath(sys.executable))
-        return name if mine == os.path.normcase(os.path.abspath(
-            winservice.installed_exe_path(winservice.check_name(name)))) else ""
+        if runs(name):
+            return name
+        own = os.path.splitext(os.path.basename(sys.executable))[0]
+        if not runs(own):
+            own = winservice.DEFAULT_NAME
+        if runs(own):
+            registered = winservice.registration(own)
+            if os.path.normcase(os.path.abspath(registered["executable"])) == mine:
+                return own
     except winservice.ServiceError:
-        return ""
+        pass
+    return ""
+
+
+def _update_ended(data_dir: str, request_id: str) -> dict | None:
+    """How the installer's work on the request ended (its outcome.json), None while it is
+    under way. The new version removes the update's files as soon as it has read that
+    file, maybe before this process looks: update-state.json then still says it."""
+    from ser2netweb.updates import install, service
+
+    handed_over = install.read_pending(data_dir) is not None   # (before the outcome is read)
+    outcome = install.read_outcome(data_dir, request_id)
+    if outcome is not None or handed_over:
+        return outcome
+    last = service.load_state(os.path.join(data_dir, service.STATE_FILE)).get("last")
+    if isinstance(last, dict) and last.get("id") == request_id \
+            and last.get("state") in install.OUTCOMES:
+        return last
+    return None
 
 
 def _asked(question: str, stdin) -> str:
@@ -453,6 +550,9 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
             return fail(f"{folder} is not a folder")
         settings = dataclasses.replace(settings, sources=[UpdateSource("folder", path=folder)])
     kind = howto.install_kind()
+    if version == __version__:
+        say(f"up to date: ser2netweb {version} is installed already")
+        return 0
     root_install = _root_installer() if direct is None else direct
     service = _service_of_this_exe(service_name)
     installer = install.installer_for(types.SimpleNamespace(service_name=service,
@@ -474,9 +574,20 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
     own = tempfile.TemporaryDirectory(prefix="ser2netweb-update-") \
         if root_install is not None else None
     stage_dir = own.name if own is not None else data_dir
+    # (else all that is written in the data folder is written as its owner)
+    acting = _as_owner_of(data_dir) if own is None else contextlib.nullcontext()
+    copy = None
     try:
+        if own is None:
+            if why := _roots_updates_folder(data_dir):
+                return fail(why)
+            if source_dir is not None:
+                copy = _readable_release(folder, data_dir, howto.asset_key(kind))
+                if copy is not None:
+                    settings = dataclasses.replace(
+                        settings, sources=[UpdateSource("folder", path=copy.name)])
         try:
-            with install.locked(data_dir if own is None else stage_dir):
+            with acting, install.locked(stage_dir):
                 staged, _result = stage.stage(
                     stage_dir, settings, __version__, howto.asset_key(kind), check.Cache(),
                     version=version, api=api, site=site, say=say)
@@ -504,9 +615,12 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
                             "together with --yes, or answer the question on a terminal")
             elif _asked(f"Type {new} to approve installing it all the same: ", stdin) != new:
                 return fail("not approved: nothing was installed")
-            with _as_owner_of(data_dir):
-                if own is None:
-                    staged = stage.approve(data_dir, staged, by)
+            if own is None:
+                try:
+                    with _as_owner_of(data_dir):
+                        staged = stage.approve(data_dir, staged, by)
+                except OSError as e:
+                    return fail(f"the approval could not be kept: {e}")
         elif not yes:
             if not interactive:
                 return fail("this asks before it installs: run it on a terminal, or with --yes")
@@ -556,7 +670,7 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
                 + (f": {outcome['detail']}" if outcome and outcome.get("detail") else ""))
             return 0 if code == 0 else 1
         try:
-            with install.locked(data_dir):
+            with _as_owner_of(data_dir), install.locked(data_dir):
                 stage.verify_staged(data_dir, staged)
                 request = install.hand_over(data_dir, staged, installer.kind, by,
                                             running=__version__, service=service)
@@ -597,7 +711,7 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
         outcome = None
         while outcome is None and time.monotonic() < end:
             time.sleep(1.0)
-            outcome = install.read_outcome(data_dir, request["id"])
+            outcome = _update_ended(data_dir, request["id"])
         if outcome is None:
             return fail("the installer has not said how it ended: see all.log and the "
                         f"files in {install.updates_dir(data_dir)}")
@@ -607,8 +721,9 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
         return fail(f"ser2netweb {new} was not installed ({outcome['state']}): "
                     f"{outcome.get('detail') or 'the installer gave no reason'}")
     finally:
-        if own is not None:
-            own.cleanup()
+        for temporary in (own, copy):
+            if temporary is not None:
+                temporary.cleanup()
 
 
 # what --about writes for the folders it shortens (a bug report shows which copy of a

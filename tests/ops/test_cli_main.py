@@ -305,6 +305,19 @@ def test_root_and_windows_detection():
             assert cli._service_of_this_exe("bad name/") == "", "a name it refuses"
         with patched(sys, executable=os.path.join(tempfile.gettempdir(), "other.exe")):
             assert cli._service_of_this_exe("line2") == ""
+        # run without --service-name: the service its exe is named after, when registered
+        def registration(name):
+            if name not in ("line2", "ser2netweb"):
+                raise winservice.ServiceError(f"There is no service named '{name}'.")
+            return {"executable": winservice.installed_exe_path(name)}
+        with patched(winservice, registration=registration):
+            for service in ("line2", "ser2netweb"):
+                with patched(sys, executable=winservice.installed_exe_path(service)):
+                    for asked in ("ser2netweb", "line2"):
+                        got = cli._service_of_this_exe(asked)
+                        assert got == service, (got, service, asked)
+            with patched(sys, executable=winservice.installed_exe_path("line3")):
+                assert cli._service_of_this_exe("ser2netweb") == "", "no such service"
     assert cli._service_of_this_exe("line2") == "", "not frozen / not Windows"
     print("root's installer only for root running the installed binary (--update then uses "
           "its service's data directory); a service's exe recognised by its path  OK")

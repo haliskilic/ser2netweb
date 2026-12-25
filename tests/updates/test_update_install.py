@@ -2458,6 +2458,139 @@ def test_command_line():
           "the system's binary goes to the Linux installer  OK")
 
 
+_watched: dict = {"data": "", "owner": False, "outside": []}   # (an audit hook stays for good)
+
+
+def _watch_writes(event, args):
+    data = _watched["data"]
+    if not data or _watched["owner"]:
+        return
+    if event == "open":
+        if not isinstance(args[2], int) or not args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            return
+    elif event not in ("os.mkdir", "os.remove", "os.rename", "os.rmdir", "os.chmod",
+                       "shutil.rmtree"):
+        return
+    paths = args[:2] if event == "os.rename" else args[:1]
+    for path in paths:
+        if isinstance(path, str) and os.path.abspath(path).startswith(data + os.sep):
+            _watched["outside"].append((event, os.path.relpath(path, data)))
+
+
+def test_written_as_the_owner():
+    """--update as root in another account's data folder (stood in for: this isn't root):
+    everything in it is written and removed as that account; what only root can read in
+    --from DIR is read by root; an updates/ that is root's is said."""
+    sys.addaudithook(_watch_writes)
+
+    def owner_of(hidden=""):
+        @contextlib.contextmanager
+        def as_owner(folder):
+            was, _watched["owner"] = _watched["owner"], True
+            if hidden:
+                os.rename(hidden, hidden + ".hidden")   # (a folder that account can't read)
+            try:
+                yield
+            finally:
+                if hidden:
+                    os.rename(hidden + ".hidden", hidden)
+                _watched["owner"] = was
+        return as_owner
+
+    kept = cli._as_owner_of
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = os.path.realpath(tmp)
+        mirror = _mirror(tmp, MAJOR)
+        try:
+            cases = [("verified", False, ""), ("named", True, "")]
+            if os.name == "posix":   # (elsewhere nobody acts as another account)
+                cases.append(("unreadable", False, mirror))
+            for name, github, hidden in cases:
+                data = os.path.join(tmp, name)
+                os.makedirs(os.path.join(data, "updates", "staged", "1.0.0"))
+                config = os.path.join(data, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"updates": {"require_github_match": github}}, fh)
+                _watched.update(data=data, outside=[])
+                cli._as_owner_of = owner_of(hidden)
+                fake = Fake(kind=install.PIP, restarts=False)
+                begin = fake.begin
+
+                def unwatched(folder, request, begin=begin, data=data):
+                    _watched["data"] = ""   # (the stand-in takes the lock itself)
+                    begin(folder, request)
+                    _watched["data"] = data
+                fake.begin = unwatched
+                with installer(fake):
+                    code, out, err = _update(config, yes=True, version=MAJOR, source_dir=mirror,
+                                             api="http://127.0.0.1:9", site="http://127.0.0.1:9")
+                _watched["data"] = ""
+                assert code == 0 and len(fake.calls) == 1, (name, err, out)
+                assert not _watched["outside"], (name, _watched["outside"][:6])
+                assert os.listdir(os.path.join(data, "updates", "staged")) == [MAJOR]
+        finally:
+            _watched["data"] = ""
+            cli._as_owner_of = kept
+        if os.name == "posix":
+            real = os.geteuid, os.stat, os.lstat
+            data = os.path.join(tmp, "verified")
+            root = types.SimpleNamespace(st_uid=0, st_gid=0)
+            account = types.SimpleNamespace(st_uid=991, st_gid=990)
+            os.geteuid = lambda: 0
+            os.stat = lambda p, **k: account if p == data else real[1](p, **k)
+            os.lstat = lambda p, **k: (root if p == os.path.join(data, "updates")
+                                       else real[2](p, **k))
+            try:
+                said = cli._roots_updates_folder(data)
+            finally:
+                os.geteuid, os.stat, os.lstat = real
+            assert f"chown -R 991:990 '{os.path.join(data, 'updates')}'" in said, said
+            assert cli._roots_updates_folder(data) == ""
+    print("--update as root: what it writes and removes in the data folder is the folder's "
+          "owner's; a --from folder only root can read; an updates/ of root's is said  OK")
+
+
+def test_outcome_already_removed():
+    """The new version read the installer's outcome.json and removed it before --update
+    looked: update-state.json says how it ended. An exit code 0 for the version that runs."""
+    from ser2netweb.updates import service
+
+    with tempfile.TemporaryDirectory() as tmp:
+        mirror = _mirror(tmp, MAJOR)
+        kept = cli.UPDATE_OUTCOME_EXTRA_S, install.HEALTH_TIMEOUT_S
+        cli.UPDATE_OUTCOME_EXTRA_S, install.HEALTH_TIMEOUT_S = 2.0, 1.0
+        try:
+            for state, files_gone, expected in (
+                    (install.INSTALLED, True, 0), (install.ROLLED_BACK, True, 1),
+                    (install.INSTALLED, False, 1)):   # (the installer still decides)
+                def then(data_dir, request, state=state, files_gone=files_gone):
+                    service.save_state(os.path.join(data_dir, service.STATE_FILE), {
+                        "format": service.STATE_FORMAT,
+                        "last": {"id": request["id"], "state": state, "detail": "said so"}})
+                    if files_gone:
+                        install.clean_up(data_dir)
+                data = os.path.join(tmp, f"{state}-{files_gone}")
+                os.makedirs(data)
+                config = os.path.join(data, "config.json")
+                with open(config, "w", encoding="utf-8") as fh:
+                    json.dump({"updates": {"require_github_match": False}}, fh)
+                with installer(Fake(kind=install.WINDOWS_SERVICE, then=then)):
+                    code, out, err = _update(config, yes=True, source_dir=mirror)
+                assert code == expected, (state, files_gone, code, err)
+                if state == install.ROLLED_BACK:
+                    assert "(rolled-back): said so" in err, err
+                elif not files_gone:
+                    assert "has not said how it ended" in err, err
+        finally:
+            cli.UPDATE_OUTCOME_EXTRA_S, install.HEALTH_TIMEOUT_S = kept
+        # the version that runs, asked for by name: up to date, as without --version
+        with installer(Fake(kind=install.PIP, restarts=False)):
+            code, out, err = _update(config, yes=True, version=__version__, source_dir=mirror)
+        assert code == 0 and f"up to date: ser2netweb {__version__}" in out, (code, err)
+    print("--update: an outcome the new version removed first is read from update-state.json; "
+          "--version X of the version that runs is up to date  OK")
+
+
 def main():
     test_installer_for()
     test_pip()
@@ -2473,6 +2606,8 @@ def main():
     test_rest_api()
     test_pages()
     test_command_line()
+    test_written_as_the_owner()
+    test_outcome_already_removed()
     print("\nPASS: installing a release (the flow, the check of itself, REST, pages, "
           "--update)")
 
