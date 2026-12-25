@@ -125,6 +125,7 @@ PORTABLE = [
     "can/test_can_sim_edges.py",  # simulated CAN bus, rarer rules: one-shot lost arbitration, ESI, wait_idle
     "can/test_can_hub.py",        # CAN hub: fan-out, filters, loss accounting, ring, statistics
     "can/test_can_hub_faults.py",  # CAN hub when things fail: adapter calls, the reader, sinks, limits
+    "can/test_can_hub_settings.py",  # CAN hub: settings compared, no berr mode, identifier table, send records
     "can/test_can_stream_codec.py",  # the native CAN stream's codec: round trips, refusals, seeded fuzz
     "can/test_can_scheduler.py",  # CAN transmission: priority, window, stuck, periodic, locks
     "can/test_can_scheduler_host.py",  # CAN transmit scheduler alone: frame checks, echoes, expiry, adapter faults

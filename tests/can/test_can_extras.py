@@ -173,7 +173,7 @@ class FakeHub:
         self.snaps += 1
         return {"n": self.snaps}
 
-    def ids(self):
+    def ids(self, brief=False):
         return {0x100: {"count": 1}}
 
 

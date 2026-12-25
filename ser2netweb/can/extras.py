@@ -202,7 +202,7 @@ class BusExtras:
     def sample(self) -> None:
         """One sample of the hub's status for the diagnosis's trends. Blocking (briefly)."""
         if self.observer is not None:
-            self.observer.sample(self.hub.snapshot(), self.hub.ids())
+            self.observer.sample(self.hub.snapshot(), self.hub.ids(brief=True))
 
     def status_parts(self) -> dict[str, Any]:
         """What the bus's status (CanManager.status) says of these parts, JSON-ready:

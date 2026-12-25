@@ -33,7 +33,7 @@ from typing import Any, Callable, Collection, Iterator, Optional, Protocol
 from .backend import (AdapterMissing, BackendError, BusSettings, CanBackend, LinkInfo,
                       NotPermitted, NotSupported, RawRx, make_backend)
 from .config import (PERIODIC_MAX, CanBusConfig, ConfigError, allow_ids_ranges, hex_bytes,
-                     id_allowed)
+                     id_allowed, segments_bitrate)
 from .errors import (CAN_ERR_BUSOFF, CAN_ERR_RESTARTED, CLASS_NAMES, counters_fit,
                      reported_state, trusted_counters)
 from .frame import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_RTR_FLAG, F_BRS, F_FD, F_TX, ORIGIN_BUS,
@@ -46,6 +46,10 @@ from .sim import settings_of
 ROLE_RANK = {"viewer": 0, "operator": 1, "admin": 2}
 LOCK_KINDS = ("tx", "config")
 IDS_MAX = 8192            # identifiers the per-identifier table keeps (a fuzzer sends them all)
+IDS_SLICE = 256           # ... of which ids() copies this many at a time
+# who sends gets a can_send audit record at once, then one in this time with what was sent
+# since: a script that sends a frame per call would push everything else out of the audit log
+TX_AUDIT_S = 60.0
 # an identifier counts as gone silent only after it came steadily (no pause of more than 3
 # average periods) for this long: a request and its answer, or a short test run, stop
 # without anything going missing
@@ -116,6 +120,7 @@ class Session:
     want_own: bool = False   # this session's own echoes as frames too (monitors: True)
     want_errors: bool = True
     filters: tuple[tuple[int, int], ...] = ()   # (can_id, mask) pairs, OR-ed; () = every frame
+    want_frames: bool = True   # False: events only
     rx_frames: int = 0
     rx_lost: int = 0
     tx_ok: int = 0
@@ -511,8 +516,26 @@ def _settings_dict(s: Optional[BusSettings]) -> Optional[dict[str, Any]]:
     return dataclasses.asdict(s) if s is not None else None
 
 
-_COMPARED = ("bitrate", "fd", "listen_only", "one_shot", "restart_ms", "berr_reporting",
+_COMPARED = ("fd", "listen_only", "one_shot", "restart_ms", "berr_reporting",
              "cc_len8_dlc", "loopback", "presume_ack")
+RATE_TOLERANCE = 0.01   # 83000 asked for runs at 83333 (CANlib's preset), 666667 at 666666
+
+
+def bit_rates(s: BusSettings) -> tuple[int, int]:
+    """The nominal and data bit rate `s` asks for: what its segments make where they are
+    given (a time quantum), as config.validate has it."""
+    return (segments_bitrate(s.tq, s.prop_seg, s.phase_seg1, s.phase_seg2) or s.bitrate,
+            segments_bitrate(s.data_tq, s.data_prop_seg, s.data_phase_seg1,
+                             s.data_phase_seg2) or s.data_bitrate)
+
+
+def _rate_differs(wanted: BusSettings, actual: BusSettings, data: bool) -> bool:
+    """(the adapter's rate as it tells it, or as its own segments make it: a quantum of
+    12.5 ns is told as 13)"""
+    rate = bit_rates(wanted)[data]
+    return not any(abs(rate - a) <= RATE_TOLERANCE * a
+                   for a in (actual.data_bitrate if data else actual.bitrate,
+                             bit_rates(actual)[data]))
 
 
 def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
@@ -522,13 +545,15 @@ def settings_differ(wanted: BusSettings, actual: Optional[BusSettings]) -> bool:
         return False
     if any(getattr(wanted, k) != getattr(actual, k) for k in _COMPARED):
         return True
+    if _rate_differs(wanted, actual, False):
+        return True
     # triple sampling not asked for is the adapter's choice, like a sample point left 0
     # (CANlib's preset bit rates sample three times on a Kvaser Leaf v3)
     if wanted.triple_sampling and not actual.triple_sampling:
         return True
     if wanted.fd and (wanted.fd_non_iso != actual.fd_non_iso or _tdc_differs(wanted, actual)):
         return True
-    if wanted.fd and wanted.data_bitrate != actual.data_bitrate:
+    if wanted.fd and _rate_differs(wanted, actual, True):
         return True
     for key, tolerance in (("sample_point", 0.006), ("sjw", 0)):
         w, a = getattr(wanted, key), getattr(actual, key)
@@ -599,6 +624,7 @@ class CanHub:
         # the reader, seeing the interface go down, opens it again and must not set it up
         # a second time in the middle (kvaser_usb: every such start is a down and up)
         self._reconfig = threading.Lock()
+        self._no_berr = False       # the adapter was found to have no berr-reporting mode
         self._unsupported = False   # the last _apply(): the adapter can't do that at all
         self._untouched = False     # ... it refused before it changed anything
         self._deliver_lock = threading.Lock()   # seq, ring, statistics, fan-out
@@ -630,8 +656,10 @@ class CanHub:
         self._threads: list[threading.Thread] = []
         self._since = 0.0
         self._job_session: Optional[Session] = None
-        # session id -> [count, ids, user, peer] (the session may be gone when it is written)
-        self._tx_audit: dict[int, list[Any]] = {}
+        # (user, peer) -> [frames, ids] sent since their last can_send audit record, and when
+        # that was (monotonic)
+        self._tx_audit: dict[tuple[str, str], tuple[list[int], set[int]]] = {}
+        self._tx_audited: dict[tuple[str, str], float] = {}
         self._last_summary: dict[str, Any] = {}
         # the bus's traffic history (history.BusHistory; CanManager gives it before start)
         self.history: Optional[BusHistory] = None
@@ -673,6 +701,7 @@ class CanHub:
             threads, self._threads = self._threads, []
         for s in sessions:
             self.close_session(s, "stopped")
+        self._flush_tx_audit(final=True)
         self.sched.stop(max(0.1, deadline - time.monotonic()))
         for t in threads:
             t.join(max(0.1, deadline - time.monotonic()))
@@ -720,13 +749,16 @@ class CanHub:
     def open_session(self, kind: str, user: str, role: str, peer: str, may_tx: bool,
                      sink: Optional[FrameSink], *, want_own: bool = False,
                      want_errors: bool = True,
-                     filters: tuple[tuple[int, int], ...] = ()) -> Session:
+                     filters: tuple[tuple[int, int], ...] = (),
+                     want_frames: bool = True) -> Session:
         """A new session. On a hub that stops or has stopped (the caller looked it up just
-        before) it is closed already, and its sink gets the `closed` event."""
+        before) it is closed already, and its sink gets the `closed` event. `want_frames`
+        False: its sink gets events only (one that just sends)."""
         with self._lock:
             s = Session(self._next_sid, kind, user, role if role in ROLE_RANK else "viewer",
                         peer, bool(may_tx) and role != "viewer", want_own=want_own,
-                        want_errors=want_errors, filters=tuple(filters), sink=sink)
+                        want_errors=want_errors, filters=tuple(filters), sink=sink,
+                        want_frames=want_frames)
             self._next_sid += 1
             s.closed = self._stop.is_set()   # (stop() closes the ones it finds, once)
             if not s.closed:
@@ -757,7 +789,7 @@ class CanHub:
         # order)
         with self._deliver_lock:
             dropped, in_flight = self.sched.close_session(s.id)
-        self._flush_tx_audit(only=s)
+        self._flush_tx_audit((s.user, s.peer))
         hist = self.history
         if hist is not None:
             # (what it had queued never goes: failed, before its close; what is in the
@@ -806,35 +838,47 @@ class CanHub:
         """The sequence number of the newest frame delivered (0: none yet)."""
         return self._seq
 
-    def ids(self, only: Optional[Collection[int]] = None) -> list[dict[str, Any]]:
+    def ids(self, only: Optional[Collection[int]] = None, *,
+            brief: bool = False) -> list[dict[str, Any]]:
         """The per-identifier table, by identifier (`only`: just these identifiers, with
         their flags, as far as they were seen). Times: last_ts in ns since the epoch (as
         text, like the JSON frames), periods in ms; `steady_s`: how long it has come
         without a pause of more than 3 average periods; `timeout` when nothing came for
-        more than 3 times the average period after it came steadily for STEADY_MIN_NS."""
-        now = time.time_ns()
+        more than 3 times the average period after it came steadily for STEADY_MIN_NS.
+        `brief`: only can_id, count, tx and timeout.
+
+        The values are copied IDS_SLICE identifiers at a time and the rows made without the
+        delivery lock: with thousands of identifiers the reader would wait too long for it."""
         with self._deliver_lock:
-            if only is None:
-                items = sorted(self._ids.items())
-            else:
-                items = sorted((i, self._ids[i]) for i in set(only) if i in self._ids)
-            out = []
-            for can_id, st in items:
-                n = len(st.intervals)
-                avg = st.iv_sum / n if n else 0.0
+            wanted = list(self._ids) if only is None else [i for i in set(only) if i in self._ids]
+        wanted.sort()
+        out: list[dict[str, Any]] = []
+        for start in range(0, len(wanted), IDS_SLICE):
+            with self._deliver_lock:   # (an identifier never leaves the table)
+                now = time.time_ns()
+                part = [(i, st.count, st.tx, st.length, st.last_data, st.flags, st.last_ts,
+                         st.steady_since, st.iv_sum, len(st.intervals),
+                         () if brief else tuple(st.intervals))
+                        for i in wanted[start:start + IDS_SLICE] for st in (self._ids[i],)]
+            for (can_id, count, tx, length, data, flags, last_ts, steady_since, iv_sum, n,
+                 intervals) in part:
+                avg = iv_sum / n if n else 0.0
+                timeout = bool(n >= 2 and last_ts - steady_since >= STEADY_MIN_NS
+                               and now - last_ts > 3 * avg)
+                if brief:
+                    out.append({"can_id": can_id, "count": count, "tx": tx, "timeout": timeout})
+                    continue
                 out.append({
-                    "id": fmt_id(can_id), "can_id": can_id, "count": st.count, "tx": st.tx,
-                    "len": st.length, "data": st.last_data.hex(),
-                    "fd": bool(st.flags & F_FD), "brs": bool(st.flags & F_BRS),
+                    "id": fmt_id(can_id), "can_id": can_id, "count": count, "tx": tx,
+                    "len": length, "data": data.hex(),
+                    "fd": bool(flags & F_FD), "brs": bool(flags & F_BRS),
                     "rtr": bool(can_id & CAN_RTR_FLAG),
-                    "last_ts": str(st.last_ts), "age_ms": (now - st.last_ts) / 1e6,
-                    "period_min_ms": min(st.intervals) / 1e6 if n else None,
+                    "last_ts": str(last_ts), "age_ms": (now - last_ts) / 1e6,
+                    "period_min_ms": min(intervals) / 1e6 if n else None,
                     "period_avg_ms": avg / 1e6 if n else None,
-                    "period_max_ms": max(st.intervals) / 1e6 if n else None,
-                    "steady_s": (st.last_ts - st.steady_since) / 1e9,
-                    "timeout": bool(n >= 2 and st.last_ts - st.steady_since >= STEADY_MIN_NS
-                                    and now - st.last_ts > 3 * avg)})
-            return out
+                    "period_max_ms": max(intervals) / 1e6 if n else None,
+                    "steady_s": (last_ts - steady_since) / 1e9, "timeout": timeout})
+        return out
 
     # ------------------------------------------------------------------ transmission
     def submit(self, s: Session, requests: list[TxRequest]) -> list[str]:
@@ -844,10 +888,10 @@ class CanHub:
         ok = [r for r, c in zip(requests, codes, strict=True) if c == "queued"]
         if ok:
             with self._lock:
-                entry = self._tx_audit.setdefault(s.id, [0, set(), s.user, s.peer])
-                entry[0] += len(ok)
-                if len(entry[1]) < 16:
-                    entry[1].update(r.can_id for r in ok)
+                count, ids = self._tx_audit.setdefault((s.user, s.peer), ([0], set()))
+                count[0] += len(ok)
+                if len(ids) < 16:
+                    ids.update(r.can_id for r in ok)
         return codes
 
     def flush(self, s: Session) -> dict[str, Any]:
@@ -1127,7 +1171,7 @@ class CanHub:
         actual = link.settings if link is not None else None
         result = {"ok": not warning, "warning": warning,
                   "wanted": _settings_dict(self._wanted), "actual": _settings_dict(actual),
-                  "differs": settings_differ(self._wanted, actual), "user": s.user}
+                  "differs": self._differs(link), "user": s.user}
         self._audit_record(s.user, "can_settings", _short(settings)
                            + (f" (not applied: {warning})" if warning else ""), s.peer)
         self._history("settings", s.user, s.id, previous=_settings_dict(previous),
@@ -1158,7 +1202,7 @@ class CanHub:
                          "detail": dict(link.detail)},
                 "settings": {"wanted": _settings_dict(self._wanted),
                              "actual": _settings_dict(actual),
-                             "differs": settings_differ(self._wanted, actual),
+                             "differs": self._differs(link),
                              "manage": bool(self.bus.bus.manage), "warning": self._warning},
                 "rates": {"rx_fps": round(st.rx_fps, 1), "tx_fps": round(st.tx_fps, 1),
                           "err_fps": round(st.err_fps, 1),
@@ -1568,7 +1612,7 @@ class CanHub:
         errors = any(f.can_id & CAN_ERR_FLAG for f in frames)
         for s in self._subscribers:
             sink = s.sink
-            if sink is None or s.closed:
+            if sink is None or s.closed or not s.want_frames:
                 continue
             if (s.filters or (errors and not s.want_errors)
                     or (not s.want_own and s.id in senders)):
@@ -1663,7 +1707,7 @@ class CanHub:
                         self._link = link
                         self._update_modes_locked()
                         if self._warning and link.settings is not None and \
-                                not settings_differ(self._wanted, link.settings):
+                                not self._differs(link):
                             self._warning = ""   # (the adapter runs them now after all)
                 hist = self.history
                 if hist is not None and current:
@@ -1699,7 +1743,7 @@ class CanHub:
         self._unsupported = self._untouched = False
         bug: Optional[Exception] = None   # (logged with its traceback)
         try:
-            backend.apply(settings)
+            self._apply_modes(backend, settings)
         except (NotPermitted, NotSupported) as e:
             self._unsupported = isinstance(e, NotSupported)
             self._untouched = True
@@ -1727,12 +1771,57 @@ class CanHub:
             self._warning = warning
         return warning
 
+    def _apply_modes(self, backend: CanBackend, settings: BusSettings) -> None:
+        """backend.apply(); an adapter whose driver has no berr-reporting mode (an MCP2515,
+        a Kvaser before Linux 6.14) is set up without it: only state changes are reported."""
+        if not settings.berr_reporting:
+            backend.apply(settings)
+            return
+        without = dataclasses.replace(settings, berr_reporting=False)
+        link = self._safe_link(backend)
+        if self._lacks_berr(link):
+            backend.apply(without)
+        else:
+            try:
+                backend.apply(settings)
+                return
+            except (NotPermitted, AdapterMissing):
+                raise
+            except BackendError as e:
+                # (before Linux 6.0 the driver's modes are not told: only the try shows it)
+                if not isinstance(e, NotSupported) and "not supported" not in str(e).lower():
+                    raise
+                try:
+                    backend.apply(without)
+                except (BackendError, OSError):
+                    raise e from None   # (it is something else)
+        if not self._no_berr:
+            self._no_berr = True
+            self.log.info("CAN bus %s: the adapter can't report every bus error "
+                          "(berr-reporting): it runs without, only changes of the error "
+                          "state are reported", self.bus.label())
+
+    def _lacks_berr(self, link: Optional[LinkInfo]) -> bool:
+        """Whether the adapter is known to have no berr-reporting mode."""
+        return self._no_berr or (link is not None and "ctrlmode_supported" in link.detail
+                                 and "berr-reporting" not in link.caps)
+
+    def _differs(self, link: Optional[LinkInfo]) -> bool:
+        """Whether the adapter runs other settings than the wanted ones (reporting every bus
+        error is not counted where it can't)."""
+        if link is None or link.settings is None:
+            return False
+        wanted = self._wanted
+        if wanted.berr_reporting and not link.settings.berr_reporting and self._lacks_berr(link):
+            wanted = dataclasses.replace(wanted, berr_reporting=False)
+        return settings_differ(wanted, link.settings)
+
     def _needs_apply(self, link: LinkInfo) -> bool:
         """Whether a managed adapter must be set up (again): it runs other settings than
         the wanted ones, or it is down, or it is a CAN controller without bit timing yet
         (a USB adapter plugged in again comes up down and unconfigured)."""
         if link.settings is not None:
-            return not link.up or settings_differ(self._wanted, link.settings)
+            return not link.up or self._differs(link)
         return not link.up or link.detail.get("kind") == "can"
 
     def _update_modes_locked(self) -> None:
@@ -1865,7 +1954,7 @@ class CanHub:
                     "warning": self._warning,
                     "link": {"state": link.state, "up": link.up, "tec": link.tec,
                              "rec": link.rec},
-                    "tx": {"stuck": sched["stuck"], "stuck_since": sched["stuck_since"],
+                    "tx": {"enabled": bool(self.bus.tx.enabled), "stuck": sched["stuck"], "stuck_since": sched["stuck_since"],
                            "stuck_frame": sched["stuck_frame"], "paused": sched["paused"]}}
 
     def _state_event(self) -> None:
@@ -1920,16 +2009,24 @@ class CanHub:
             self.log.exception("CAN bus %s: writing the audit record failed",
                                self.bus.label())
 
-    def _flush_tx_audit(self, only: Optional[Session] = None) -> None:
-        """One record per session and second: "N frames, ids ...". `only`: the record of
-        a session that ends (it is no longer listed)."""
+    def _flush_tx_audit(self, only: Optional[tuple[str, str]] = None, *,
+                        final: bool = False) -> None:
+        """The can_send records that are due: "N frames, ids ..." for each user and address,
+        the first at once, then one per TX_AUDIT_S. `only`: just theirs (a session of
+        theirs ends); `final`: all, due or not (the hub stops)."""
+        now = time.monotonic()
         with self._lock:
-            if only is not None:
-                pending = ({only.id: self._tx_audit.pop(only.id)}
-                           if only.id in self._tx_audit else {})
-            else:
-                pending, self._tx_audit = self._tx_audit, {}
-        for count, ids, user, peer in pending.values():
+            told = self._tx_audited
+            due = [k for k in ([only] if only is not None else list(self._tx_audit))
+                   if k in self._tx_audit
+                   and (final or k not in told or now - told[k] >= TX_AUDIT_S)]
+            pending = [(k, *self._tx_audit.pop(k)) for k in due]
+            for k in due:
+                told[k] = now
+            if only is None:
+                for k in [k for k, at in told.items() if now - at >= TX_AUDIT_S]:
+                    del told[k]   # (their next record goes at once again)
+        for (user, peer), (count,), ids in pending:
             shown = ", ".join(fmt_id(i) for i in sorted(ids, key=lambda x: x & ~CAN_EFF_FLAG)[:8])
             more = " …" if len(ids) > 8 else ""
             self._audit_record(user, "can_send", f"{count} frame(s), ids {shown}{more}", peer)

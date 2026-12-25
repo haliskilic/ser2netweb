@@ -1051,11 +1051,15 @@ _SETTING_NAMES = {
 def _differences(wanted: dict[str, Any], actual: dict[str, Any]) -> list[tuple[str, str, str]]:
     """(name, wanted, what the adapter has) of each setting that differs, as
     hub.settings_differ() compares them."""
-    from .hub import settings_differ
+    from .hub import bit_rates, settings_differ
     known = {x.name for x in fields(BusSettings)}
     if not actual or not wanted:
         return []
     has = BusSettings(**{k: v for k, v in actual.items() if k in known})
+    # (segments decide the bit rates: compared as the rates they make)
+    rates = bit_rates(BusSettings(**{k: v for k, v in wanted.items() if k in known}))
+    wanted = {**wanted, "bitrate": rates[0], "data_bitrate": rates[1]}
+    segments = {"bitrate": {"tq": 0}, "data_bitrate": {"data_tq": 0}}
 
     def text(v: Any) -> str:
         if isinstance(v, bool):
@@ -1064,7 +1068,8 @@ def _differences(wanted: dict[str, Any], actual: dict[str, Any]) -> list[tuple[s
 
     out = []
     for key, name in _SETTING_NAMES.items():
-        if key in wanted and settings_differ(replace(has, **{key: wanted[key]}), has):
+        if key in wanted and settings_differ(
+                replace(has, **{**segments.get(key, {}), key: wanted[key]}), has):
             out.append((name, text(wanted[key]), text(getattr(has, key))))
     return out
 
@@ -1076,7 +1081,10 @@ def _settings_differ(f: _Facts, done: set[str]) -> Optional[dict[str, Any]]:
     evidence = [_("Wanted: {0}.").format(_short(f.wanted)),
                 _("The adapter runs: {0}.").format(_short(f.actual))]
     evidence += [_("Differs: {0} (wanted {1}, the adapter has {2}).").format(*x)
-                 for x in _differences(f.wanted, f.actual)]
+                 for x in _differences(f.wanted, f.actual)
+                 # (one whose driver says it lacks that mode can't report more)
+                 if x[0] != "berr-reporting" or "ctrlmode_supported" not in f.detail
+                 or x[0] in f.caps]
     if warning:
         evidence.append(warning)
     evidence += [str(w) for w in (f.detail.get("warnings") or [])][:3]

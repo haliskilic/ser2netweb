@@ -651,8 +651,7 @@ class CanCalls:
         """A session for one call (closed by the caller): it takes no frames, only the
         events of what it does."""
         return hub.open_session(c.kind, c.user, c.role, c.ip, c.rank >= ROLE_RANK["operator"],
-                                sink, want_errors=False,
-                                filters=((CAN_ERR_FLAG, CAN_ERR_FLAG),))
+                                sink, want_errors=False, want_frames=False)
 
     async def _apply(self) -> list[str]:
         """Bring the hubs in line with the configuration; what failed to start."""
