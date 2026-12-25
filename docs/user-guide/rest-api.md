@@ -393,11 +393,14 @@ whose page makes the same calls under `/api/history/archive/...` (an admin's ses
 `X-CSRF-Token` header), audited. The `GET`s take an admin token (the REST API token with the
 admin role, an admin's own access token; `403` for operator, viewer and scoped tokens):
 `GET /history/archive` lists the destinations with their `status` (`state`: idle, uploading,
-ok, failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
+ok, waiting (a raw archive that has everything but the segments still being written: nothing
+is wrong), partial (some lines failed: `line_errors` has each with why), failing, host-key,
+unavailable, off; `last_ok`, `error`, `failures`, `next_try`,
 `next_due`, `files`, `bytes`, `missed` and `missed_acknowledged` (the records dropped before
 they were sent, and of them what an admin acknowledged), `last_file`, `unsent` per line,
-`behind`, `lines`:
-each line's watermark `no` and file number `seq`), what kinds there are (and which miss their
+`waiting` (the lines whose rest is in the segment being written), `behind`, `lines`:
+each line's watermark `no` and file number `seq`, `backup_at`: when the last configuration
+backup went (Unix time; `null`: none)), what kinds there are (and which miss their
 package), the formats, schedules and template fields; `GET /history/archive/{id}` one
 destination; `GET /history/archive/preview?template=&line=&format=&gzip=` the name a file
 would get now. A destination's answer has its secrets as `********` where set. The web UI's

@@ -157,17 +157,45 @@
     return d;
   }
 
+  // The SFTP host key the form sends is that of the server in it: with another server name
+  // or port typed the field is empty (Test connection then shows that server's key as one to
+  // confirm, and a save leaves it to be confirmed), back at the one before it is there again.
+  var keyField = form.querySelector("[data-archive-host-key]");
+  var confirmedField = form.querySelector("[data-archive-host-key-confirmed]");
+  var keys = {};   // a server -> its key, and "1" when it was confirmed in this form
+  function server(host, port) { return String(host).trim() + " " + (parseInt(port, 10) || 0); }
+  function raw(name) {   // (also of a field the chosen kind hides and switches off)
+    var el = form.querySelector('[name="' + name + '"]');
+    return el ? el.value : "";
+  }
+  function pickKey() {
+    var k = keys[server(raw("host"), raw("port"))] || {key: "", confirmed: ""};
+    if (keyField) keyField.value = k.key;
+    if (confirmedField) confirmedField.value = k.confirmed;
+  }
+  if (keyField) {
+    try {
+      var stored = JSON.parse(keyField.getAttribute("data-pinned") || "null");
+      if (stored) keys[server(stored.host, stored.port)] = {key: stored.key, confirmed: ""};
+    } catch (e) { /* (none) */ }
+    if (keyField.value) {
+      keys[server(raw("host"), raw("port"))] = {
+        key: keyField.value, confirmed: confirmedField ? confirmedField.value : ""};
+    }
+  }
+
   var testBtn = form.querySelector("[data-archive-test-form]");
   var testBox = form.querySelector("[data-archive-test-result]");
   if (testBtn && testBox) {
     testBtn.addEventListener("click", function () {
+      var tested = server(raw("host"), raw("port"));
       testBox.hidden = false;
       testBox.textContent = texts.testing;
       testBtn.disabled = true;
       call("POST", "/test", destination()).then(function (data) {
         showResult(testBox, data, function (key, box) {
-          var hidden = form.querySelector("[data-archive-host-key]");
-          if (hidden) hidden.value = key;
+          keys[tested] = {key: key, confirmed: "1"};
+          pickKey();
           var note = document.createElement("div");
           note.textContent = texts.confirmed_new;
           box.appendChild(note);
@@ -208,6 +236,7 @@
   form.addEventListener("input", function (e) {
     var n = e.target && e.target.name;
     if (n === "template" || n === "format" || n === "gzip" || n === "lines") later();
+    if (n === "host" || n === "port") pickKey();
   });
   form.addEventListener("change", function (e) {
     var n = e.target && e.target.name;

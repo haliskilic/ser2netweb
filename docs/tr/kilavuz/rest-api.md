@@ -420,10 +420,14 @@ bir admin web arayüzünde yapar, onun sayfası aynı çağrıları `/api/histor
 altında yapar (bir adminin oturumu, `X-CSRF-Token` başlığı) ve denetim kaydına yazılır.
 `GET`'ler bir admin token'ı alır (admin rollü REST API token'ı, bir adminin kendi erişim
 token'ı; operatör, viewer ve kapsamlı token'lar `403` alır): `GET /history/archive` hedefleri `status`'larıyla (`state`: idle, uploading, ok,
+waiting (hâlâ yazılan segmentler dışında her şeyi almış bir ham arşiv: bir sorun yok),
+partial (bazı hatlar başarısız: `line_errors` her birini nedeniyle verir),
 failing, host-key, unavailable, off; `last_ok`, `error`, `failures`, `next_try`, `next_due`,
 `files`, `bytes`, `missed` ve `missed_acknowledged` (gönderilmeden silinen kayıtlar ve
-onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `behind`, `lines`: her hatta
-kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`), hangi türlerin olduğunu (ve
+onlardan bir adminin onayladıkları), `last_file`, hat başına `unsent`, `waiting` (kalanı
+yazılmakta olan segmentte bulunan hatlar), `behind`, `lines`: her hatta
+kaldığı yer `no` (son aldığı kayıt) ve dosya numarası `seq`, `backup_at`: son yapılandırma
+yedeğinin gittiği zaman (Unix zamanı; yoksa `null`)), hangi türlerin olduğunu (ve
 hangilerinin paketi eksik olduğunu), biçimleri, zamanlamaları ve şablon alanlarını listeler;
 `GET /history/archive/{id}` bir hedefi; `GET /history/archive/preview?template=&line=&format=&gzip=`
 bir dosyanın şu an alacağı adı verir. Bir hedefin yanıtında sırları, belirlenmişse `********`
