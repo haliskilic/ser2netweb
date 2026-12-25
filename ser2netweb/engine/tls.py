@@ -22,8 +22,13 @@ to it and ends the handshake of one without such a certificate.
 """
 from __future__ import annotations
 
+import base64
+import contextlib
+import errno
 import hashlib
+import os
 import re
+import stat
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..config import data_path
@@ -32,6 +37,10 @@ if TYPE_CHECKING:
     import ssl
 
     from ..config import NetworkSettings
+
+
+# the largest certificate, key or CA file that is read (a system's CA bundle: some 200 KB)
+MAX_FILE_BYTES = 4 * 1024 * 1024
 
 
 class TlsFileError(ValueError):
@@ -46,6 +55,41 @@ class TlsFileError(ValueError):
         self.kind, self.path, self.detail = kind, path, detail
 
 
+def _read_file(path: str) -> bytes:
+    """A certificate, key or CA file. OSError when it can't be read, and for what is none: a
+    device or a pipe (reading one may never end), or a file over MAX_FILE_BYTES."""
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        if stat.S_ISDIR(st.st_mode):
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), path)
+        raise OSError(errno.EINVAL, "not a regular file", path)
+    if st.st_size > MAX_FILE_BYTES:
+        raise OSError(errno.EFBIG, os.strerror(errno.EFBIG), path)
+    with open(path, "rb") as fh:
+        return fh.read(MAX_FILE_BYTES)
+
+
+def first_certificate(data: bytes) -> str:
+    """The SHA-256 (hex) of the first PEM certificate in `data`, "" without one: which
+    certificate a listener serves (served_certificate)."""
+    begin, end = b"-----BEGIN CERTIFICATE-----", b"-----END CERTIFICATE-----"
+    start = data.find(begin)
+    stop = data.find(end, start)
+    if start < 0 or stop < 0:
+        return ""
+    try:
+        der = base64.b64decode(data[start + len(begin):stop].decode("ascii"))
+    except ValueError:
+        return ""
+    return hashlib.sha256(der).hexdigest()
+
+
+def served_certificate(ctx: Any) -> str:
+    """first_certificate of the file a context of load_cert_chain was made from (""
+    unknown): the file may hold another one by now."""
+    return str(getattr(ctx, "ser2netweb_certificate", ""))
+
+
 def load_cert_chain(ctx: ssl.SSLContext, cert: Any, key: Any = "", password: Any = "") -> None:
     """ctx.load_cert_chain for a certificate and its key (blank ``key``: in the certificate's
     file), decrypting an encrypted key with ``password`` and never asking for one. Raises
@@ -53,12 +97,13 @@ def load_cert_chain(ctx: ssl.SSLContext, cert: Any, key: Any = "", password: Any
     import ssl
 
     cert_file, key_file = data_path(cert), data_path(key)
+    first = ""
     for path in (cert_file, key_file):
         if not path:
             continue
         try:
-            with open(path, "rb"):
-                pass
+            data = _read_file(path)
+            first = first or first_certificate(data)
         except OSError as e:
             why = str(e.strerror or e)
             raise TlsFileError("unreadable", f"the TLS file {path!r} can't be read: {why}",
@@ -85,6 +130,8 @@ def load_cert_chain(ctx: ssl.SSLContext, cert: Any, key: Any = "", password: Any
         why = str(e.strerror or e)
         raise TlsFileError("unreadable", f"the TLS certificate or key can't be read: {why}",
                            cert_file, why) from None
+    with contextlib.suppress(AttributeError):   # (a stand-in without room for it)
+        ctx.ser2netweb_certificate = first  # type: ignore[attr-defined]
 
 
 def _load_ca(ctx: ssl.SSLContext, path: str) -> None:
@@ -92,8 +139,7 @@ def _load_ca(ctx: ssl.SSLContext, path: str) -> None:
     import ssl
 
     try:
-        with open(path, "rb") as fh:
-            data = fh.read()
+        data = _read_file(path)
     except OSError as e:
         why = str(e.strerror or e)
         raise TlsFileError("ca_unreadable", f"the CA file {path!r} can't be read: {why}",

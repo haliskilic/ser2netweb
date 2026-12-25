@@ -66,13 +66,28 @@ document.addEventListener("htmx:configRequest", function (e) {
   var m = document.querySelector('meta[name="csrf-token"]');
   if (m) e.detail.headers["X-CSRF-Token"] = m.getAttribute("content");
 });
-document.addEventListener("htmx:afterRequest", function (e) {
-  var xhr = e.detail.xhr, t = xhr && xhr.status ? xhr.getResponseHeader("X-CSRF-Token") : null;
+function takeCsrf(t) {
   if (!t) return;
   var m = document.querySelector('meta[name="csrf-token"]');
   if (m) m.setAttribute("content", t);
   document.querySelectorAll('input[name="_csrf"]').forEach(function (i) { i.value = t; });
+}
+document.addEventListener("htmx:afterRequest", function (e) {
+  var xhr = e.detail.xhr;
+  if (xhr && xhr.status) takeCsrf(xhr.getResponseHeader("X-CSRF-Token"));
 });
+// ... and with the answer to a script's call (fetch, with the token in options.headers): one
+// refused for its old token is made once more with the new one (nothing was done yet). A
+// page's own script may run before this one: it uses fetch until then
+window.csrfFetch = function (url, options) {
+  return fetch(url, options).then(function (r) {
+    var t = r.headers.get("X-CSRF-Token"), h = options.headers || {};
+    takeCsrf(t);
+    if (!t || r.status !== 403 || !h["X-CSRF-Token"] || h["X-CSRF-Token"] === t) return r;
+    h["X-CSRF-Token"] = t;
+    return fetch(url, options);
+  });
+};
 
 // 1a) Detected-ports panel: "show / hide the ports without hardware" sticks across the
 //     5-second refreshes and the Refresh button (the panel carries the choice; it is the
@@ -496,7 +511,8 @@ document.addEventListener("htmx:beforeRequest", function (e) {
 // panel's newest request's leaves what was opened since as it is, and one that would replace
 // changes typed after it was asked for asks first. A save refused that late is said in the
 // feedback area (7). A panel's own refresh is no request of the user's: it is left out once
-// the panel it was sent from is gone.
+// the panel it was sent from is gone. The answer to the form that is still open counts also
+// after a newer request (one that failed, say, and so replaced nothing): what it saved is done.
 var panelAsks = 0;
 document.addEventListener("htmx:beforeRequest", function (e) {
   var xhr = e.detail.xhr;
@@ -509,7 +525,7 @@ document.addEventListener("htmx:beforeSwap", function (e) {
   var d = e.detail, xhr = d.xhr, el = d.askedBy, f = dirtyForm();
   if (!xhr || !xhr.panelAsk || d.shouldSwap === false) return;
   if (polls(el) ? document.contains(el)
-                : xhr.panelAsk === panelAsks && (!f || f === xhr.panelDirty || f.contains(el) || mayDiscard()))
+                : (el && el.closest && document.contains(el) && el.closest("#form-panel form.mform")) || xhr.panelAsk === panelAsks && (!f || f === xhr.panelDirty || f.contains(el) || mayDiscard()))
     return;
   d.shouldSwap = false;
   xhr.panelKept = true;
@@ -1230,7 +1246,7 @@ document.addEventListener("htmx:configRequest", function (e) {
       stop = new AbortController();
       timer = setTimeout(function () { stop.abort(); }, limit);
     }
-    return fetch(url, {
+    return csrfFetch(url, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body), signal: stop ? stop.signal : undefined
     }).then(function (r) {

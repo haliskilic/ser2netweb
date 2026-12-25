@@ -234,6 +234,7 @@ PORTABLE = [
     "ops/test_helper_usb_edges.py",   # the helper's USB/IP lending vs a stand-in kernel that resists (Linux)
     "ops/test_notifications.py",
     "ops/test_notify_delivery.py",    # unusable webhook URLs, Basic auth, refused recipients, mail headers
+    "ops/test_notify_budget.py",      # both channels at once, room for device events, the last state sent
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
@@ -304,6 +305,7 @@ PORTABLE = [
     "serial/test_tls_mapping.py",         # a mapping's TLS files; needs cryptography (SKIP without)
     "serial/test_tls_paths.py",           # TLS paths in a moved data directory; most need cryptography
     "web/test_browser_hardening.py",  # CSP and the other protections the browser is told to apply
+    "web/test_request_end.py",        # a session or token that ends before the body, suspended tokens, imports
     "mqtt/test_mqtt_password_form.py",  # the mapping form never holds the stored MQTT password
     "web/test_reverse_proxy.py",   # WebSockets, the SSO redirect URI, the UI through a proxy
     "web/test_hsts.py",            # Strict-Transport-Security max-age (admin_ui.hsts_max_age)
@@ -333,12 +335,14 @@ PORTABLE = [
     "web/test_text_fold.py",      # Turkish / Unicode search and sort (app.js part with node)
     "ops/test_explain.py",        # OS / network errors explained in the page's language
     "config/test_config_types.py",
+    "config/test_config_nulls_and_races.py",   # null switches, copied ids, an edit during a save
     "config/test_config_rules.py",    # validate / validate_input rules and messages; seeded fuzz of the readers
     "config/test_ignored_settings.py",
     "config/test_allow_list_unusable.py",
     "config/test_downgrade.py",
     "serial/test_supervisor_turns.py",
     "serial/test_engine_edges.py",    # supervisor retries, serial link, port list/watcher, pool, hold, RFC 2217, TLS
+    "serial/test_port_files.py",      # ports from sysfs, TLS paths that are no file, a pool's odd error
     "config/test_config_edits.py",
     "serial/test_start_idempotent.py",
     "web/test_mapping_form_roundtrip.py",  # every setting survives an unchanged form save

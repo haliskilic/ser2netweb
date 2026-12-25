@@ -101,7 +101,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Optional, Union
 
 from .config import AppConfig, ConfigError, MappingConfig, mqtt_clashes
-from .history.capture import Later
+from .history.capture import Later, record_event
 from .i18n import _
 
 if TYPE_CHECKING:
@@ -764,6 +764,33 @@ def rebase(state: AppState, mappings: list[MappingConfig],
     state.config.mappings[:] = live_maps
     state.config.can_buses[:] = live_buses
     return dropped
+
+
+class RebaseEvents(Later):
+    """rebase()'s events, written with write(): a mapping or CAN bus it adds has no traffic
+    history yet, so its line's store is opened first."""
+
+    def __init__(self, state: AppState) -> None:
+        super().__init__(state)
+        self.added: list[tuple[str, str, Any, dict[str, Any]]] = []
+
+    def add(self, key: str, what: str, user: str = "", **details: Any) -> None:
+        if details.get("change") == ADDED:
+            self.added.append((key, what, user, details))
+        else:
+            super().add(key, what, user, **details)
+
+    async def write(self) -> None:
+        self.emit()
+        added, self.added = self.added, []
+        history = getattr(self.state, "history", None)
+        for key, what, user, details in added:
+            if history is not None:
+                try:
+                    await history.ensure(key)
+                except Exception:   # (record_event() records nothing without a store)
+                    pass
+            record_event(self.state, key, what, user, **details)
 
 
 async def delete_dropped(state: AppState, dropped: list[tuple[str, str]]) -> None:

@@ -129,6 +129,15 @@ class ApiRequest(Request):
     A body that is no JSON raises ValueError, as Starlette's json() does."""
 
     async def json(self) -> Any:
+        try:
+            return await self._json()
+        except RefusedBody as e:
+            self.refused = e
+            raise
+
+    refused: Optional[RefusedBody] = None   # (json()'s refusal, also when a handler swallows it)
+
+    async def _json(self) -> Any:
         if not hasattr(self, "_checked"):
             raw = await self.body()
             try:
@@ -152,10 +161,17 @@ def _api_route(route: Route) -> Route:
 
     @functools.wraps(handler)
     async def endpoint(request: Request) -> Response:
+        asked = ApiRequest(request.scope, request.receive)
         try:
-            return await handler(ApiRequest(request.scope, request.receive))
-        except RefusedBody as e:
+            response = await handler(asked)
+        except RefusedBody:
+            response = None
+        # (a handler that takes any exception of json() for no JSON answered 400 itself)
+        if (e := asked.refused) is not None and (response is None
+                                                 or response.status_code == 400):
             return JSONResponse({"error": e.error, "detail": e.detail}, status_code=400)
+        assert response is not None  # noqa: S101 (only a RefusedBody leaves none)
+        return response
 
     return Route(route.path, endpoint, methods=route.methods,
                  max_body_size=getattr(route.app, "max_body_size", None))

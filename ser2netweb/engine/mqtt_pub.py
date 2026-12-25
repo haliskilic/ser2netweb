@@ -409,10 +409,11 @@ class MqttPublisher:
         return f"code {int(rc)}"
 
     def publish_raw(self, topic: str, payload: bytes, qos: Optional[int] = None,
-                    retain: bool = False) -> None:
-        """Publish to an absolute topic (e.g. Sparkplug B spBv1.0/...)."""
+                    retain: bool = False, data: bool = False) -> None:
+        """Publish to an absolute topic (e.g. Sparkplug B spBv1.0/...). `data`: a value that
+        expires when it is retained (mqtt.message_expiry_s; _publish)."""
         if self._connected:
-            self._publish(topic, payload, retain=retain, qos=qos)
+            self._publish(topic, payload, retain=retain, qos=qos, data=data)
 
     def _set_will(self) -> None:
         will = self._will() if callable(self._will) else self._will
@@ -422,14 +423,16 @@ class MqttPublisher:
 
     @_reported
     def _paho_on_disconnect(self, client, userdata, *args) -> None:
-        if callable(self._will) and not self._closing:  # paho reconnects with whatever will is set now
-            self._set_will()
-            self._renewals += 1
         # paho 2: (flags, reason code, properties); paho 1.x: (rc,), MQTT 5: (rc, properties)
         rc = args[1] if len(args) >= 3 else args[0] if args else 0
         refused, self._refused = self._refused, False
-        self._call_soon(self.handle_disconnect, self._text(rc), _failed(rc), refused,
-                        _reason_code(rc) if self._v5 else None)
+        try:
+            if callable(self._will) and not self._closing:
+                self._set_will()   # paho reconnects with whatever will is set now
+                self._renewals += 1
+        finally:   # (the loss is told also when making the will fails)
+            self._call_soon(self.handle_disconnect, self._text(rc), _failed(rc), refused,
+                            _reason_code(rc) if self._v5 else None)
 
     async def restart(self, final: Optional[tuple] = None) -> None:
         """End this MQTT session and begin a new one: send ``final`` (topic, payload, qos,

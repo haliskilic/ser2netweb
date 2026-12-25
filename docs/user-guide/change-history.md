@@ -27,7 +27,7 @@ restart runs):
   save replaced it). A version written before 3.6.0 has no author noted: it shows the audit
   records written within seconds of it instead (`mapping_save_default`,
   `config_backup_restore`, …; no sign-in, read or download). The Live row lists the audit
-  records of its live changes. A reload of `config.json` (SIGHUP, `--reload`, *Reload
+  records of its live changes since the newest version. A reload of `config.json` (SIGHUP, `--reload`, *Reload
   config.json*) keeps the file it applied as a version too. A timed capture's begin and end
   take no version of their own when nothing else changed (they update the newest, which
   keeps its time and author). A mapping written by hand without an `id` gets one derived

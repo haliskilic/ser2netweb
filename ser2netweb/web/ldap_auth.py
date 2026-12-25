@@ -582,6 +582,12 @@ def authenticate(settings: LdapSettings, username: str, password: str,
                 return None
             entry = svc.entries[0]
             user_dn = entry.entry_dn
+            if len(svc.entries) > 1:   # (which one is first is the server's choice)
+                log(f"WARNING: LDAP: {len(svc.entries)} entries under "
+                    f"{settings.user_search_base!r} match the user search filter "
+                    f"{settings.user_search_filter!r} with the name typed: only the first one "
+                    f"listed ({user_dn}) can sign in under it. Make the filter or the search "
+                    "base match one entry per name")
             groups = DirectoryGroups(_values(entry, settings.group_attr))
             _unbind(factory(server, user_dn, password))   # verify the password
             if settings.nested_groups:

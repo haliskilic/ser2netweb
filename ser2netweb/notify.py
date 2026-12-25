@@ -40,7 +40,11 @@ events' text as plain text (escaped, or in a card element without Markdown), so 
 mention anyone or show a link under another text.
 The same event for the same mapping (client events: and client address; failed sign-ins:
 per address) is sent at most once per ``repeat_s``, and at most MAX_PER_MINUTE messages go
-out per minute. content_match (CONTENT_EVENTS) has a queue and a sender of its own, and
+out per minute, NOISY_PER_MINUTE of them client events and failed sign-ins (they also get
+only NOISY_QUEUE places of the queue), so many of those don't push a lost device out. A
+device or link that was lost, came back and was lost again within the interval (or the
+other way round) is sent once more when the interval ends, if it is still so (_catch_up).
+content_match (CONTENT_EVENTS) has a queue and a sender of its own, and
 its budget is contentwatch's (NOTIFY_PER_MINUTE, shared fairly among the rules): however
 many rules match, the device and link events are neither held up nor left out for them,
 and content_rule_off, which is rare and must arrive, goes with them. An event left out (its
@@ -76,6 +80,7 @@ from typing import Any, Awaitable, Callable, Optional
 from . import __version__, certwatch, i18n, storage, user_agent
 from .config import node_name as configured_name
 from .engine.cluster import PEER_TTL, peer_addr
+from .engine.netguard import LogEvery
 from .explain import explain
 from .i18n import _
 from .logtext import one_line
@@ -84,6 +89,12 @@ from .web import proxy
 POLL_S = 2.0
 DISK_CHECK_S = 60.0
 MAX_PER_MINUTE = 20
+# the events anyone who can connect may cause as often as they like get only part of that
+# budget and of the queue: a lost device in the same minute is still told
+NOISY_EVENTS = ("client_connected", "client_disconnected", "login_failed")
+NOISY_PER_MINUTE = 15
+QUEUE_MAX = 200
+NOISY_QUEUE = 150
 # the traffic content matches (contentwatch.py): a queue and a sender of their own; their
 # budget is contentwatch's
 CONTENT_EVENTS = ("content_match",)
@@ -94,6 +105,10 @@ TIMEOUT_S = 10.0
 MAX_KEYS = 4096  # events remembered for the repeat interval (the oldest go first)
 # the events whose detail is a client's address (bridge: "ip:port", IPv6 without brackets)
 CLIENT_EVENTS = ("client_connected", "client_disconnected")
+# a device's and a connect-out link's two states: one held back as a repeat that is still so
+# when its repeat interval is over is sent then (Notifier._catch_up)
+_OTHER = {"device_lost": "device_back", "device_back": "device_lost",
+          "link_lost": "link_back", "link_back": "link_lost"}
 SERVICE_STARTED_S = 15.0  # after the start: the devices that open at all have opened
 PEER_PROBE_S = 60.0       # a configured peer (no beacons) is asked this often ...
 PEER_PROBE_MISSES = 2     # ... and is offline after this many answers missed in a row
@@ -139,6 +154,17 @@ def title(event: str) -> str:
         "archive_behind": _("archive destination behind"),
         "test": _("test notification"),
     }.get(event, event)
+
+
+def microsoft_note() -> str:
+    """What to do about a password sign-in at Microsoft's mail servers
+    (NotificationSettings.microsoft_password): in Settings, and in the log at start."""
+    return _("E-mail signs in to a Microsoft mail server with a password. Microsoft 365 turns "
+             "password sign-in for SMTP off by default for existing organizations, step by step "
+             "from the end of January 2027; e-mail notifications then stop with a refused "
+             "sign-in. What helps: a Microsoft 365 admin can exempt the mailbox for a while (until "
+             "31 March 2027), or send through a mail relay or another mail server, or use a "
+             "webhook.")
 
 
 _LOST = ("reconnecting", "device-missing")
@@ -765,10 +791,16 @@ class _Queued(tuple):
 class Notifier:
     def __init__(self, state) -> None:
         self.state = state
-        self._queue: asyncio.Queue = asyncio.Queue(maxsize=200)
+        self._queue: asyncio.Queue = asyncio.Queue(maxsize=QUEUE_MAX)
         self._content_queue: asyncio.Queue = asyncio.Queue(maxsize=CONTENT_QUEUE)
         self._last: dict[tuple[str, str], float] = {}
         self._sent: deque = deque()
+        self._noisy: deque = deque()    # (those of NOISY_EVENTS)
+        self._full = LogEvery(state.log)   # an event left out because its queue is full
+        # (one of _OTHER's pairs, key): the event queued last, and the one held back as a
+        # repeat since (event, mapping, detail)
+        self._told: dict[tuple[str, str], str] = {}
+        self._held: dict[tuple[str, str], tuple[str, str, str]] = {}
         self._prev: dict = {}
         self._tasks: list[asyncio.Task] = []
         self.disk_low = False      # the data disk is below storage.floor() (until room again)
@@ -798,6 +830,11 @@ class Notifier:
             syslog.names_fn = lambda: account_names(self.state.config)
         self._prev = baseline(self.state.supervisor.all_status())
         self._started = time.monotonic()
+        s = self.settings
+        if s.enabled and s.recipients and s.microsoft_password:
+            with i18n.english():
+                self.state.log(f"WARNING: notifications: {microsoft_note()} (docs/user-guide/"
+                               "features.md, Notifications)")
         self._tasks = [asyncio.create_task(self._watch(), name="notify-watch"),
                        asyncio.create_task(self._worker(self._queue), name="notify-send"),
                        asyncio.create_task(self._worker(self._content_queue),
@@ -842,6 +879,13 @@ class Notifier:
         syslog = getattr(self.state, "syslog", None)
         if syslog is not None:
             syslog.emit_alert(event, mapping=mapping, detail=detail, extra=extra)
+        return self._emit(event, key, mapping, detail, sent, channels, extra, repeat_s)
+
+    def _emit(self, event: str, key: str, mapping: str, detail: str = "",
+              sent: Optional[Callable[[list[str], list[str]], Awaitable[None]]] = None,
+              channels: Optional[list[str]] = None, extra: Optional[dict] = None,
+              repeat_s: Optional[float] = None) -> bool:
+        """emit() without the Syslog alert."""
         s = self.settings
         # (a content rule switched off also goes to whoever gets its matches: else its alerts
         # would just stop)
@@ -853,22 +897,56 @@ class Notifier:
             return False
         now = time.monotonic()
         last = self._last.get((event, key))
+        pair = self._pair(event, key)
+        if pair is not None:
+            self._held.pop(pair, None)   # (this is its state now)
         if last is not None and now - last < (s.repeat_s if repeat_s is None else repeat_s):
+            if pair is not None and self._told.get(pair) != event:
+                self._held[pair] = (event, mapping, detail)
             return False
         if s.mask_personal_data and event in CLIENT_EVENTS:
             detail = mask_address(detail)
         item = _Queued((event, mapping, detail)
                        + ((sent, channels, extra) if sent or channels or extra else ()))
         item.key, item.at = (event, key), now
+        queue = self._content_queue if event in CONTENT_EVENTS else self._queue
         try:
-            (self._content_queue if event in CONTENT_EVENTS else self._queue).put_nowait(item)
+            if event in NOISY_EVENTS and queue.qsize() >= NOISY_QUEUE:
+                raise asyncio.QueueFull
+            queue.put_nowait(item)
         except asyncio.QueueFull:
+            self._full(f"notifications: too many are waiting to be sent, not sent: "
+                       f"{event} {mapping}".rstrip())
             return False
+        if pair is not None:
+            self._told[pair] = event
         self._last.pop((event, key), None)  # added at the end: in the order of their times
         self._last[(event, key)] = now
         while len(self._last) > MAX_KEYS:
             del self._last[next(iter(self._last))]
         return True
+
+    @staticmethod
+    def _pair(event: str, key: str) -> Optional[tuple[str, str]]:
+        other = _OTHER.get(event)
+        return None if other is None else (min(event, other), key)
+
+    def _catch_up(self, statuses: dict, names: dict) -> None:
+        """A device or link lost (or back) again within its repeat interval was held back:
+        once that is over, it is sent if it is still so, so the last message about it says
+        how it is."""
+        for pair, (event, name, detail) in list(self._held.items()):
+            key = pair[1]
+            last, st = self._last.get((event, key)), statuses.get(key) or {}
+            if last is not None and time.monotonic() - last < self.settings.repeat_s:
+                continue
+            del self._held[pair]
+            still = {"device_lost": _state(st) in _LOST, "device_back": _state(st) == "running",
+                     "link_lost": st.get("link") == "down", "link_back": st.get("link") == "up"}
+            if key in names and still[event]:
+                self._emit(event, key, name, detail)
+        for pair in [p for p in self._told if p[1] not in names]:   # (a mapping that is gone)
+            del self._told[pair]
 
     def _forget_expired(self) -> None:
         """Drop the events sent longer than repeat_s ago: they can't hold a repeat back
@@ -890,6 +968,7 @@ class Notifier:
                 for event, key, name, detail in status_events(self._prev, statuses, names):
                     self.emit(event, key, name, detail)
                 self._prev = snapshot(statuses, self._prev)
+                self._catch_up(statuses, names)
                 self.check_silence(statuses)
                 now = time.monotonic()
                 if self._disk_checked is None or now - self._disk_checked >= DISK_CHECK_S:
@@ -1070,16 +1149,23 @@ class Notifier:
         tried = [c for c in configured_channels(self.settings)
                  if channels is None or c in channels]
         now = time.monotonic()
-        while self._sent and now - self._sent[0] > 60:
-            self._sent.popleft()
+        for times in (self._sent, self._noisy):
+            while times and now - times[0] > 60:
+                times.popleft()
         if event not in CONTENT_EVENTS:   # (content_match: contentwatch keeps its budget)
-            if len(self._sent) >= MAX_PER_MINUTE:
+            noisy = event in NOISY_EVENTS
+            if len(self._sent) >= MAX_PER_MINUTE or (
+                    noisy and len(self._noisy) >= NOISY_PER_MINUTE):
                 rule = f" rule {extra['rule']!r}" if extra and "rule" in extra else ""
-                self.state.log(f"notifications: rate limit ({MAX_PER_MINUTE}/min), "
+                limit = (f"{NOISY_PER_MINUTE}/min for client and sign-in events"
+                         if len(self._sent) < MAX_PER_MINUTE else f"{MAX_PER_MINUTE}/min")
+                self.state.log(f"notifications: rate limit ({limit}), "
                                f"not sent: {event} {mapping}{rule}")
                 self._not_sent(queued)
                 return tried, tried
             self._sent.append(now)
+            if noisy:
+                self._noisy.append(now)
         warnings: list[str] = []
         # (channels and extra only when there are some: a deliver of its own, a test's,
         # need not know them)
@@ -1128,29 +1214,35 @@ class Notifier:
     async def _deliver(self, s, event: str, mapping: str, detail: str,
                        warnings: list, channels: Optional[list[str]] = None,
                        extra: Optional[dict] = None) -> list["Failure"]:
-        errors = []
+        """The channels at the same time: a webhook that doesn't answer (TIMEOUT_S, or longer
+        for a slow name lookup) doesn't hold up the e-mail of the same event."""
         cfg = self.state.config
         url = proxy.public_url(cfg.admin_ui)
         name = configured_name(cfg.admin_ui)   # '' = the host name
         use = configured_channels(s) if channels is None else [
             c for c in configured_channels(s) if c in channels]
-        if "webhook" in use:
-            try:
-                more: dict[str, Any] = {"extra": extra} if extra else {}   # (only then)
-                if warning := await asyncio.to_thread(send_webhook, s, event, mapping, detail,
-                                                      url, name=name,
-                                                      instance_id=cfg.instance_id, **more):
-                    warnings.append(warning)
-            except Exception as e:
-                errors.append(Failure("webhook", s.webhook_format, e, s.webhook_url.strip()))
-        if "e-mail" in use:
-            try:
-                if warning := await asyncio.to_thread(send_email, s, event, mapping, detail,
-                                                      url, name=name):
-                    warnings.append(warning)
-            except Exception as e:
-                errors.append(Failure("e-mail", f"{s.smtp_host}:{s.smtp_port}", e,
-                                      s.smtp_username + s.smtp_password))
+
+        async def webhook() -> str:
+            more: dict[str, Any] = {"extra": extra} if extra else {}   # (only then)
+            return await asyncio.to_thread(send_webhook, s, event, mapping, detail, url,
+                                           name=name, instance_id=cfg.instance_id, **more)
+
+        async def e_mail() -> str:
+            return await asyncio.to_thread(send_email, s, event, mapping, detail, url, name=name)
+        senders = {"webhook": webhook, "e-mail": e_mail}
+        results = await asyncio.gather(*(senders[c]() for c in use), return_exceptions=True)
+        errors = []
+        for channel, result in zip(use, results, strict=True):
+            if isinstance(result, Exception):
+                errors.append(
+                    Failure("webhook", s.webhook_format, result, s.webhook_url.strip())
+                    if channel == "webhook" else
+                    Failure("e-mail", f"{s.smtp_host}:{s.smtp_port}", result,
+                            s.smtp_username + s.smtp_password))
+            elif isinstance(result, BaseException):
+                raise result
+            elif result:
+                warnings.append(result)
         return errors
 
 

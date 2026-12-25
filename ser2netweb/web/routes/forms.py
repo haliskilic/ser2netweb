@@ -758,7 +758,7 @@ def _stays_bound(old: SerialSettings, port: dict[str, Any] | None, ports: Ports)
     It does unless `port` is the bound adapter: the identity is then read from it again (it
     may say more now: a serial number). An adapter in another USB socket than the binding
     names (location) counts as the bound one when no other port is, and only with a serial
-    number of its own: an identical adapter without one could be another."""
+    number of its own, the binding's: an identical adapter without one could be another."""
     want = old.identity
     if port is None or not port.get("vid") or not port.get("pid"):
         return True
@@ -766,7 +766,7 @@ def _stays_bound(old: SerialSettings, port: dict[str, Any] | None, ports: Ports)
         return False
     adapter = {k: v for k, v in want.items() if k != "location"}
     return not (want.get("location") and adapter.get("vid") and adapter.get("pid")
-                and port.get("serial_number") and serial_io._match_listed(port, adapter)
+                and adapter.get("serial_number") and serial_io._match_listed(port, adapter)
                 and not any(serial_io._match_listed(p, want) for p in ports))
 
 
@@ -1023,10 +1023,14 @@ def _usb_moved(side: SerialSettings, ports: Ports,
                links: dict[str, str] | None = None) -> dict[str, str] | None:
     """For a serial side bound to a USB identity, when its port name belongs to another USB
     adapter now (which the engine doesn't open, serial_io.resolve): that one's identity
-    ("here") and the port the bound adapter is now ("device", "" when it isn't there)."""
+    ("here") and the port the bound adapter is now ("device", "" when it isn't there); with
+    "socket" when it is the bound adapter itself, in another USB socket."""
     want, here = side.identity, portlist.choice(ports, side.port, links)["port"]
     if not want or here is None or not here.get("vid") or serial_io._match_listed(here, want):
         return None
+    if not _stays_bound(side, here, ports):
+        # (the bound adapter in another USB socket: a save binds it there, apply_usb_match)
+        return {"here": identity_text(here), "device": "", "socket": "1"}
     return {"here": identity_text(here),
             "device": next((str(p.get("device")) for p in ports
                             if serial_io._match_listed(p, want)), "")}

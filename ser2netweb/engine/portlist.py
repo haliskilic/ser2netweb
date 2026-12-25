@@ -122,8 +122,36 @@ def has_hardware(device: str, sys_class: str = "/sys/class/tty") -> Optional[boo
         return None
 
 
+def _sysfs_devices(sys_class: str, stat_device: Callable[[str], Any]) -> list[str]:
+    """serial_devices() where /proc/tty/drivers can't be read (the systemd units'
+    ProcSubset=pid hides it): the ttys sysfs lists with a device behind them (a console, a
+    pseudo-terminal has none), with their node in /dev by the same number."""
+    if sys.platform == "win32":  # (no sysfs, no device numbers)
+        return []
+    found = []
+    try:
+        names = os.listdir(sys_class)
+    except OSError:
+        return []
+    for name in names:
+        if not os.path.exists(os.path.join(sys_class, name, "device")):
+            continue
+        node = "/dev/" + name.replace("!", "/")   # (sysfs writes a "/" in a name so)
+        try:
+            with open(os.path.join(sys_class, name, "dev"), encoding="ascii") as fh:
+                number = fh.read().strip()
+            st = stat_device(node)
+        except (OSError, ValueError):
+            continue
+        if stat.S_ISCHR(st.st_mode) and \
+                f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}" == number:
+            found.append(node)
+    return sorted(found)
+
+
 def serial_devices(drivers: str = PROC_TTY_DRIVERS,
-                   stat_device: Callable[[str], Any] = os.stat) -> list[str]:
+                   stat_device: Callable[[str], Any] = os.stat,
+                   sys_class: str = SYS_CLASS_TTY) -> list[str]:
     """Linux: the device nodes of the kernel's serial drivers, whatever they are called (the
     drivers of type "serial" in /proc/tty/drivers, their nodes by the major and minor numbers
     each one lists). pyserial 3.5 looks for seven name patterns only (not ttymxc / ttyLP on
@@ -138,7 +166,7 @@ def serial_devices(drivers: str = PROC_TTY_DRIVERS,
         with open(drivers, encoding="ascii", errors="replace") as fh:
             lines = fh.read().splitlines()
     except OSError:
-        return []
+        return _sysfs_devices(sys_class, stat_device)
     found: set[str] = set()
     for line in lines:
         # name, node prefix, major, minors ("64-111" or one number), type
@@ -543,7 +571,9 @@ class PortWatcher:
         # would hand the stopped watcher's list to portlist.recent again
         if not self._stop.is_set():
             _remember(new)
-        if {p["device"] for p in new} != {p["device"] for p in self._ports}:
+        # (the names too: udev makes a by-id link a moment after the port is there, and a
+        # mapping set to that name waits for it)
+        if {tuple(names(p)) for p in new} != {tuple(names(p)) for p in self._ports}:
             self._ports = new
             self._version += 1
             if self._on_change:

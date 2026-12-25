@@ -567,7 +567,8 @@ def lower_role(a: str, b: str) -> str:
 def acting_token(cfg: AppConfig, token: ApiToken) -> ApiToken | None:
     """The token as a request acts with it: an admin-issued one as it is; a personal one
     (config.PersonalToken) with its account's role now, at most the token's own role, or
-    None when its account can't act any more (gone, or LDAP/OIDC switched off) or an admin
+    None when its account can't act any more (gone, LDAP/OIDC switched off, or its groups gave
+    no role at its last sign-in) or an admin
     switched personal tokens off (personal_tokens_off)."""
     from ..config import PersonalToken
 

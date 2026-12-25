@@ -11,6 +11,7 @@ live-change (change: added | changed | removed), start, stop, restart."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import itertools
 import json
@@ -21,10 +22,10 @@ from ... import contentrules, contentworker, i18n, importer, live
 from ...bootenv import transfer
 from ...bootenv.service import probe_board, probe_profile
 from ...config import (
-    ConfigError, ContentRule, MappingConfig, _ip_overlaps, content_rule_text, mapping_revision,
-    mqtt_clashes, serial_conflict, sparkplug_identity, valid_mapping_id,
+    ConfigError, ContentRule, MappingConfig, _ip_overlaps, content_rule_text, mapping_clashes,
+    mapping_revision, mqtt_clashes, sparkplug_identity, valid_mapping_id,
 )
-from ...history.capture import Later, mapping_event
+from ...history.capture import Later, bus_event, mapping_event
 from ...sequences.model import SequenceError
 from ...i18n import _
 from .forms import apply_usb_match as apply_usb_match  # where it was before 2.9.0
@@ -111,6 +112,8 @@ async def save_mapping_from_form(state: AppState, form: Form, user: str = ""
                     raise ConfigError(_gone())
                 if stale(existing):   # ... or changed
                     raise ConfigError(_changed())
+                # (a timed capture started or stopped meanwhile is no setting of the form's)
+                mapping.options.trace_until = existing.options.trace_until
                 state.config.mappings[state.config.mappings.index(existing)] = mapping
             else:
                 state.config.mappings.append(mapping)
@@ -419,7 +422,31 @@ async def import_preview(state: AppState, plan: importer.ImportPlan,
     expressions are tried as the import tries them: probe_bootloaders). Shared by the
     import form's preview and the REST API's dry run. A classic ser2net file updates a
     mapping through importer._overlay (plan.classic), as the import itself does."""
-    current = state.config.mappings
+    # (the plans and checks grow with the mappings: in a worker thread, from the lists as
+    # they are now, so no bridge waits for them)
+    config = dataclasses.replace(state.config, mappings=list(state.config.mappings),
+                                 can_buses=list(state.config.can_buses),
+                                 pools=list(state.config.pools))
+    disk = state.disk_config()
+    disk = dataclasses.replace(disk, mappings=list(disk.mappings), can_buses=list(disk.can_buses))
+    rows, resolved, candidate, touched = await asyncio.to_thread(_preview_plan, config, plan,
+                                                                 mode)
+    planned = importer.bootloader_plan(config.bootenv, plan, resolved, config.mappings)
+    importer.bootloader_rows(rows, planned)
+    rows += importer.can_rows(config.can_buses, plan.can_buses, mode)
+    try:
+        await probe_bootloaders(plan, planned)
+    except ConfigError as e:
+        return rows, str(e)
+    return rows, await asyncio.to_thread(_preview_problem, config, disk, plan, mode, candidate,
+                                         touched)
+
+
+def _preview_plan(config: AppConfig, plan: importer.ImportPlan, mode: str
+                  ) -> tuple[list[dict], list[str], list[MappingConfig], list[MappingConfig]]:
+    """The mappings' preview rows, the id each incoming mapping gets, the mappings after
+    the import and the new and changed ones among them (blocking)."""
+    current = config.mappings
     _general, notes = plan.split_warnings()
     rows = importer.plan_rows(current, plan.mappings, mode, classic=plan.classic, notes=notes,
                               absent=plan.absent)
@@ -427,24 +454,22 @@ async def import_preview(state: AppState, plan: importer.ImportPlan,
     candidate, touched = importer.apply_import(current, plan.mappings, mode,
                                                classic=plan.classic, absent=plan.absent,
                                                resolved=resolved)
-    # (each mapping's bootloader after the import, by the id it gets: 3.9.0)
-    planned = importer.bootloader_plan(state.config.bootenv, plan, resolved, current)
-    importer.bootloader_rows(rows, planned)
-    rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
-    try:
-        await probe_bootloaders(plan, planned)
-    except ConfigError as e:
-        return rows, str(e)
-    buses, touched_buses = importer.apply_can_import(state.config.can_buses, plan.can_buses,
-                                                     mode)
-    result = dataclasses.replace(state.config, mappings=candidate, can_buses=buses)
+    return rows, resolved, candidate, touched
+
+
+def _preview_problem(config: AppConfig, disk: AppConfig, plan: importer.ImportPlan, mode: str,
+                     candidate: list[MappingConfig], touched: list[MappingConfig]) -> str | None:
+    """Why `config` with the import's mappings (`candidate`) and CAN buses could not be
+    saved, None when it could (blocking)."""
+    buses, touched_buses = importer.apply_can_import(config.can_buses, plan.can_buses, mode)
+    result = dataclasses.replace(config, mappings=candidate, can_buses=buses)
     try:
         result.validate_for_save()
     except ConfigError as e:
-        return rows, str(e)
-    return rows, (import_conflict(state.config, touched, candidate)
-                  or _pools_conflict(result, plan) or _pools_conflict(state.disk_config(), plan)
-                  or _can_conflict(result, touched_buses) or None)
+        return str(e)
+    return (import_conflict(result, touched, candidate)
+            or _pools_conflict(result, plan) or _pools_conflict(disk, plan)
+            or _can_conflict(result, touched_buses) or None)
 
 
 def _can_conflict(result: AppConfig, buses: list[CanBusConfig]) -> str:
@@ -477,18 +502,16 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
     # the regular expressions of what it would write now, tried before the lock (the
     # regex worker); the plan made under the lock may write nothing else
     resolved: list[str] = []
-    importer.apply_import(state.config.mappings, plan.mappings, mode, classic=plan.classic,
-                          absent=plan.absent, resolved=resolved)
+    await asyncio.to_thread(importer.apply_import, list(state.config.mappings), plan.mappings,
+                            mode, classic=plan.classic, absent=plan.absent, resolved=resolved)
     probed = await probe_bootloaders(plan, importer.bootloader_plan(
         state.config.bootenv, plan, resolved, state.config.mappings))
     async with state.edit_config() as edit:
         before = {m.id for m in state.config.mappings}
-        rows = importer.plan_rows(state.config.mappings, plan.mappings, mode,
-                                  classic=plan.classic, absent=plan.absent)
-        resolved = []
-        new_maps, touched = importer.apply_import(state.config.mappings, plan.mappings, mode,
-                                                  classic=plan.classic, absent=plan.absent,
-                                                  resolved=resolved)
+        buses_before = {b.id: b.to_dict() for b in state.config.can_buses}
+        # (planned in a worker thread; the lock keeps the configuration as it is meanwhile)
+        rows, resolved, new_maps, touched = await asyncio.to_thread(_preview_plan, state.config,
+                                                                    plan, mode)
         planned = importer.bootloader_plan(state.config.bootenv, plan, resolved,
                                            state.config.mappings)
         if not _probe_keys(planned) <= probed:
@@ -498,7 +521,10 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
         rows += importer.can_rows(state.config.can_buses, plan.can_buses, mode)
         buses, touched_buses = importer.apply_can_import(state.config.can_buses,
                                                          plan.can_buses, mode)
-        if conflict := import_conflict(state.config, touched, new_maps):  # the UI's port, ...
+        # the UI's port, a serial port ..., next to the CAN buses as they are after it
+        if conflict := await asyncio.to_thread(
+                import_conflict, dataclasses.replace(state.config, can_buses=buses), touched,
+                new_maps):
             raise ConfigError(conflict)
         state.config.mappings = new_maps
         state.config.can_buses = buses
@@ -519,6 +545,7 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
     for m in touched:
         await record_change(state, m.id, "changed" if m.id in before else "added", user)
     if plan.can_buses is not None:  # (the CAN buses: side by side with the mappings)
+        await _record_buses(state, buses_before, user)
         await state.can.apply(state.config.can_buses)
     if mode == "replace":
         await state.supervisor.stop_all()
@@ -529,6 +556,26 @@ async def import_mappings(state: AppState, plan: importer.ImportPlan, mode: str,
             await state.supervisor.apply_mapping(m)
         await state.supervisor.apply_pools(state.config.pools)
     return rows, new_maps, edit
+
+
+async def _record_buses(state: AppState, before: dict[str, dict], user: str) -> None:
+    """The LINE_EVENT live-change of each CAN bus an import added, changed or removed, as
+    the bus's own calls record it (a new one's line is opened for it first)."""
+    now = {b.id: b.to_dict() for b in state.config.can_buses}
+    history = getattr(state, "history", None)
+    for bid in sorted(before.keys() | now.keys()):
+        was, is_now = before.get(bid), now.get(bid)
+        if was == is_now:
+            continue
+        details: dict = {"change": "added" if was is None else
+                         "removed" if is_now is None else "changed"}
+        if was is not None and is_now is not None:
+            details["sections"] = sorted(k for k in was.keys() | is_now.keys()
+                                         if was.get(k) != is_now.get(k))
+        elif was is None and history is not None:
+            with contextlib.suppress(Exception):   # (bus_event() records nothing then)
+                await history.ensure(f"c-{bid}")
+        bus_event(state, bid, "live-change", user, **details, via="import")
 
 
 def _probe_keys(planned: transfer.Plan) -> set[str]:
@@ -564,14 +611,16 @@ async def probe_bootloaders(plan: importer.ImportPlan, planned: transfer.Plan) -
 
 def import_conflict(config: AppConfig, mappings: list[MappingConfig],
                     result: list[MappingConfig]) -> str:
-    """The first of ``mappings`` (an import's new and changed ones) that can't listen next
-    to ser2netweb's own listeners (AppConfig.own_port_conflict) or would share a serial port
-    with another enabled one of ``result`` (the mappings after the import; serial_conflict),
-    else the first that would share its MQTT client ID, Sparkplug B edge node or a command
-    topic with another enabled one on its broker (importer.mqtt_clash); "" when none."""
+    """The first of ``mappings`` (an import's new and changed ones) that can't be saved in
+    ``config`` (with the CAN buses as the import leaves them) as an edit of it could not
+    (edit_conflict): it can't listen next to ser2netweb's own listeners (AppConfig.own_port_conflict)
+    or has the admin UI's TLS key (admin_key_reuse), else the first that would share a serial
+    port with another enabled one of ``result`` (the mappings after the import), or its MQTT
+    client ID, Sparkplug B edge node or a command topic (config.mapping_clashes); "" when
+    none. Blocking (TLS files)."""
     return (next((c for m in mappings
-                  if (c := config.own_port_conflict(m) or serial_conflict(m, result))), "")
-            or importer.mqtt_clash(result, list(mappings)) or "")
+                  if (c := config.own_port_conflict(m) or config.admin_key_reuse(m))), "")
+            or mapping_clashes(mappings, result))
 
 
 def import_counts(rows: list[dict]) -> dict[str, int]:

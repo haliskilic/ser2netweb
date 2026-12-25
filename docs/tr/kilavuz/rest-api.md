@@ -242,7 +242,9 @@ dönüşür). Bu yüzden ya eşlemeyi `GET` ile alın, değiştirin ve tamamın�
 gönderin, ya da **`PATCH`** kullanın: yalnızca gövdenin adını verdiği alanları değiştiren bir
 RFC 7396 JSON merge patch. Bir nesne kayıtlı olanla birleşir (`{"network":{"port":4002}}` bind
 adresini ve izin listesini korur), bir liste ya da değer eskisinin yerine geçer, `null` ise
-alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Sonuç her düzenleme
+alanı varsayılanına döndürür (`{"network":{"allowed_client_ips":null}}`). Bir `POST` ya da
+`PUT`'ta `null` ayarı boş bırakır; bir sayı, koruyan bir anahtar (`mqtt.tls_check_hostname`),
+`serial.exclusive` ve `network.tcp_keepalive` o zaman varsayılanını alır. Sonuç her düzenleme
 gibi denetlenir; reddedilen bir patch hiçbir şeyi değiştirmez (HTTP 400). Bir değişiklik
 varsayılan olarak kaydedilene kadar canlıdır (yukarıda); varsayılan olarak kaydetme önceki
 yapılandırmayı `backups/` içinde tutar.
@@ -286,7 +288,9 @@ bir yerinde, bir anahtarda bile, eşi olmayan bir surrogate kaçışı bulunan g
 bir emojinin ortasından kesilmiş metin, ikinci yarısı olmayan `"\ud83d"`; saklanamaz) her çağrı
 hiçbir şeyi değiştirmeden `400` ile reddeder (`POST /import` böyle bir anahtarı `warnings`
 içinde adlandırıp yok sayar). Beklenmeyen bir sunucu hatası da JSON bir `500`
-döner.
+döner. Bilinmeyen bir yol
+`404` (`not_found`), yolun desteklemediği bir metot `405` (`method_not_allowed`;
+desteklenenler `Allow`'da) JSON yanıtını alır.
 Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match", "pattern",
 "direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği
 `content-alerts`; hiç yoksa

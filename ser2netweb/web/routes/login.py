@@ -133,23 +133,30 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def _end_refused_sessions(source: str, username: str) -> None:
         """The directory or identity provider confirmed who this is, but their groups
         give no role any more: end the sessions their shadow account still has, which
-        would otherwise keep the role saved with it until they expire."""
-        if _person(source, username) in refused:
-            return
-        accounts = []
+        would otherwise keep the role saved with it until they expire, and suspend its access
+        tokens (User.no_role) until a sign-in gives it a role again."""
+        if _person(source, username) in refused and all(
+                u.no_role for u in state.config.external_accounts(username, source)):
+            return   # (said already; not after a reload or a restore brought them back)
+        accounts, tokens = [], 0
         changes.act_as(username)   # (the change history's author of what is saved)
         try:
             async with state.edit_config(keep_on_failure=True):  # ended in memory anyway
                 accounts = state.config.external_accounts(username, source)
                 for user in accounts:
                     user.pwd_version += 1
+                    user.no_role = True
+                tokens = sum(1 for t in state.config.personal_tokens for u in accounts
+                             if t.user == u.username and t.source == u.source)
         except ConfigError as e:  # still ended in memory, until a restart
             state.log(f"could not save the sign-out of {username!r}: {e}")
         if not accounts:
             return
         refused.add(_person(source, username))
         state.log(f"{source.upper()}: {username!r} signed out everywhere: their groups give "
-                  f"no role any more")
+                  f"no role any more"
+                  + (f"; {tokens} access token(s) of theirs suspended until a sign-in gives "
+                     "them a role again" if tokens else ""))
 
     def _record_failure(ip: str, user: str, source: str = "", reason: str = "",
                         action: str = "login_failed", detail: str = "") -> None:
@@ -438,7 +445,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             changes.act_as(user.username)   # (the change history's author)
             try:  # only this hash changes: an unrelated setting must not stop it
                 await state.write_config(validate=False)
-            except OSError as e:
+            except Exception as e:   # (whatever the save raised: the old hash stays)
                 user.password_hash = old
                 state.log(f"could not save the renewed password hash of {user.username!r}: {e}")
                 return

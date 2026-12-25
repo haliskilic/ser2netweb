@@ -103,5 +103,8 @@ failed: …` (keşif belgesinde bir `http://` adresi).
 - Roller yalnızca girişte yenilenir: bir gruptan çıkarılan kullanıcı, oturumu bitene kadar
   rolünü korur (**Ayarlar → Web arayüzü erişimi → Oturum süresi**; **Herkesin oturumunu
   kapat** tüm oturumları bir anda bitirir).
+- Gruplar artık rol vermediği için reddedilen bir giriş, hesabın oturumlarını bitirir ve erişim
+  token'larını askıya alır (**Ayarlar → Erişim token'ları** onları işaretler, REST API 401
+  yanıtı verir); yeniden rol veren ilk girişte token'lar da yeniden çalışır.
 - Başarısız bir dizin ya da SSO girişi, başarısız bir parola girişi gibi kaydedilir: denetim
   kaydına ve işaretliyse *Bu arayüzde başarısız giriş denemesi* bildirimiyle.

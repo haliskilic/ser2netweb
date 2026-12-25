@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import datetime
-import hashlib
 import ipaddress
 import ssl
 import time
@@ -116,16 +115,7 @@ def colon_hex(digest: str) -> str:
 def pem_sha256(data: bytes) -> str:
     """The SHA-256 (hex) of the first PEM certificate in `data` (its DER), "" when there
     is none that decodes."""
-    begin, end = b"-----BEGIN CERTIFICATE-----", b"-----END CERTIFICATE-----"
-    start = data.find(begin)
-    stop = data.find(end, start)
-    if start < 0 or stop < 0:
-        return ""
-    try:
-        der = ssl.PEM_cert_to_DER_cert(data[start:stop + len(end)].decode("ascii"))
-    except (ValueError, UnicodeDecodeError):
-        return ""
-    return hashlib.sha256(der).hexdigest()
+    return tls.first_certificate(data)
 
 
 def _utc(value: datetime.datetime) -> float:

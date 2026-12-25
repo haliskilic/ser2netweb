@@ -40,15 +40,7 @@
     var m = document.querySelector('meta[name="csrf-token"]');
     return m ? m.getAttribute("content") : "";
   }
-  function fresh(r) {
-    var tok = r.headers.get("X-CSRF-Token");
-    if (tok) {
-      var m = document.querySelector('meta[name="csrf-token"]');
-      if (m) m.setAttribute("content", tok);
-    }
-  }
   function answer(r) {
-    fresh(r);
     return r.text().then(function (text) {
       var data = null;
       try { data = JSON.parse(text); } catch (e) {}
@@ -60,7 +52,7 @@
     var headers = {"Accept": "application/json"};
     if (method !== "GET") headers["X-CSRF-Token"] = csrf();
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(base() + "/api/console" + path, {
+    return (window.csrfFetch || fetch)(base() + "/api/console" + path, {
       method: method, credentials: "same-origin", headers: headers, cache: "no-store",
       body: body === undefined ? undefined : JSON.stringify(body)
     }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; });
@@ -949,7 +941,7 @@
         files.forEach(function (f) { payload.append("file", f, f.name); });
       }
       ev.target.disabled = true;
-      fetch(url, {
+      (window.csrfFetch || fetch)(url, {
         method: "POST", credentials: "same-origin", cache: "no-store", body: payload, headers: headers
       }).then(answer, function () { return {ok: false, status: 0, data: null, text: ""}; }).then(function (r) {
         ev.target.disabled = false;

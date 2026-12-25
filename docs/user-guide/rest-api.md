@@ -229,6 +229,9 @@ mapping, change it and `PUT` all of it back, or use **`PATCH`**: an RFC 7396 JSO
 that changes only what the body names. An object merges into the stored one
 (`{"network":{"port":4002}}` keeps the bind address and the allow-list), a list or a value
 replaces it, and `null` resets a field to its default (`{"network":{"allowed_client_ips":null}}`).
+In a `POST` or `PUT`, `null` leaves a setting unset; a number, a protective switch
+(`mqtt.tls_check_hostname`), `serial.exclusive` and `network.tcp_keepalive` then have their
+default.
 The result is checked like any edit; a refused patch changes nothing (HTTP 400). A change
 is live until it is saved as default (above); a save as default keeps the previous
 configuration in `backups/`.
@@ -267,7 +270,8 @@ not settings are ignored and named in the response's `warnings` list. Every call
 and one with an unpaired surrogate escape anywhere in it, in a key too (`validation`: a text cut
 in the middle of an emoji, `"\ud83d"` without its second half, which can't be stored;
 `POST /import` names a key with one in `warnings` and ignores it). An unexpected server error
-is a JSON `500` too.
+is a JSON `500` too, an unknown path a `404` (`not_found`), a method the path doesn't have a
+`405` (`method_not_allowed`, the ones it has in `Allow`).
 A mapping's content rules are `options.content_rules` (a list of `{"name", "match",
 "pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
 `content-alerts`; left

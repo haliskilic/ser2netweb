@@ -101,5 +101,8 @@ failed: …` (an `http://` address in the discovery document).
 - Roles are refreshed at sign-in only: a user removed from a group keeps the role until the
   session ends (**Settings → Web UI access → Session lifetime**; **Sign out everyone**
   ends all sessions at once).
+- A sign-in that is refused because the groups give no role any more ends the account's
+  sessions and suspends its access tokens (**Settings → Access tokens** marks them, the REST
+  API answers them with 401); the next sign-in that gives a role makes them work again.
 - A failed directory or SSO sign-in is recorded like a failed password sign-in: in the
   audit log, and with the *Failed sign-in* notification when it is ticked.
