@@ -25,14 +25,19 @@ always to a configured reply address.
 
 Traffic counters (RunnerStatus) count at the device, once: bytes_in what was read from
 it, bytes_out what was handed to it, bytes_dropped what the network sent for it that
-was not written (the port was not open, or the UDP queue was full).
+was not written (the port was not open, the UDP queue was full, the client's session or the
+port ended before the port took it).
 
 What a telnet / RFC 2217 client sends is carried out in order (ProtocolSession.
 from_network_parts): its data, a serial BREAK it asks for (IAC BRK) and the commands that
 act on the port (RFC 2217 SET-* / PURGE-DATA), each after the data before it was written
 and, for a BREAK or a setting, has left the port (at most SETTLE_MAX_S). A BREAK holds the
 line in the break condition for BREAK_S without blocking the event loop (pyserial's
-send_break() sleeps in the calling thread); a read-only mapping sends none.
+send_break() sleeps in the calling thread); a read-only mapping sends none. BREAKs without
+data in between are one, and at most BREAKS_PER_READ of a read are carried out.
+
+While a client's data waits for the port, nothing is read from the client: _ClientConn._look
+then sees whether it is still there, and whether the port gets on.
 
 With MQTT, the device's lines are published; with mqtt.tx_enabled each message on
 <base_topic>/tx is written to the port as it is, in one piece between what TCP clients
@@ -182,6 +187,12 @@ class _Disconnect(ConnectionError):
     """Ends a client session for a known reason (the message is logged)."""
 
 
+def _abort_opened(opening: asyncio.Future) -> None:
+    """Drop a connection made for somebody who was cancelled meanwhile."""
+    if not opening.cancelled() and opening.exception() is None:
+        opening.result()[1].transport.abort()
+
+
 async def _close_client(writer: asyncio.StreamWriter) -> None:
     """Close a client's connection gracefully (what is queued for it goes out first), and
     abort it if that takes longer than TCP_CLOSE_TIMEOUT_S."""
@@ -199,6 +210,17 @@ async def _close_client(writer: asyncio.StreamWriter) -> None:
 def _data_ended(reader: Any) -> bool:
     """The peer has ended its data (what it sent before may still be in the reader)."""
     return bool(getattr(reader, "_eof", False)) or reader.at_eof()
+
+
+def _left_early(reader: Any, writer: Any, protocol: str) -> bool:
+    """A client that waited for the serial port is gone: its connection is lost, or it
+    ended its data and left nothing for the device (an RFC 2217 client's requests are
+    nothing without a client that waits for the answers)."""
+    if reader.exception() is not None:
+        return True
+    if _data_ended(reader):
+        return protocol == "rfc2217" or reader.at_eof()
+    return writer.is_closing()
 
 
 def _keep_after_end(reader: asyncio.StreamReader) -> None:
@@ -227,6 +249,20 @@ def _socket_events(sock: Any) -> tuple[bool, bool]:
     poll.register(fd, rdhup)  # (POLLERR and POLLHUP are always told)
     events = sum(ev for _fd, ev in poll.poll(0))
     return bool(events & (select.POLLERR | select.POLLHUP)), bool(events & rdhup)
+
+
+def _unacknowledged(sock: Any) -> int:
+    """What the OS still holds for the peer (Linux; 0 where that can't be told): it goes
+    down while a slow peer reads, long before the socket takes more."""
+    if sys.platform == "win32" or sock is None or sock.fileno() < 0:
+        return 0
+    import fcntl
+    import termios
+    try:
+        return int.from_bytes(fcntl.ioctl(sock.fileno(), termios.TIOCOUTQ, bytes(4)),
+                              sys.byteorder)
+    except OSError:
+        return 0
 
 
 class Packer:
@@ -833,6 +869,12 @@ class RunnerStatus:
                          "listen_only": getattr(c, "listen_only", False)}
                         for c in sorted(clients, key=lambda c: c.seq)]
 
+    def count_own(self, n: int) -> None:
+        """``n`` bytes of the mapping's own (the open or close string) went to the device:
+        in bytes_out, but watch_traffic does not wait for an answer to them."""
+        self.bytes_out += n
+        self._seen = (self._seen[0], self._seen[1] + n)
+
     def watch_traffic(self, now: float) -> None:
         """Compare the counters with the last look (as_dict, every POLL_S at least: the
         notifier's): new bytes from the device end its silence; bytes to it with no reply
@@ -1395,6 +1437,7 @@ class _ClientConn:
         waiting = 0
         with contextlib.suppress(Exception):
             waiting = self.writer.transport.get_write_buffer_size()
+            waiting += _unacknowledged(self.writer.get_extra_info("socket"))
         left = (self._out.qsize(), waiting)
         if left == self._close_left:
             self.kick(self.close_reason)
@@ -2149,20 +2192,27 @@ class MappingRunner:
                 or sw.is_closing()):
             return
         with contextlib.suppress(Exception):
-            text = self.mapping.options.closestr.encode("utf-8", "replace")
-            sw.write(text)
-            self.history.to_device(0, text)
-            await sw.drain()
+            await self._send_own(sw, self.mapping.options.closestr)
 
     async def _send_open_string(self) -> None:
         """The open string (a port opened while a job held it), when the port is open."""
         sw = self._link.writer
         if not self.mapping.options.openstr or sw is None or sw.is_closing():
             return
-        text = self.mapping.options.openstr.encode("utf-8", "replace")
-        sw.write(text)
-        self.history.to_device(0, text)
-        await sw.drain()
+        await self._send_own(sw, self.mapping.options.openstr)
+
+    async def _send_own(self, writer: asyncio.StreamWriter, text: str) -> None:
+        """Write the open or close string: recorded and counted like everything that goes
+        to the device. No answer to it is waited for (RunnerStatus.reply_wait_s): neither
+        is a question of a client's."""
+        data = text.encode("utf-8", "replace")
+        if self._tracer:
+            self._tracer.write("net>ser", data)
+        self.history.to_device(0, data)
+        self._feed_traffic(TO_DEVICE, data)
+        writer.write(data)
+        self.status.count_own(len(data))
+        await writer.drain()
 
     def _restore_port_settings(self) -> Optional[Awaitable[None]]:
         """rfc2217_restore_on_disconnect: once the RFC 2217 client has left, put the port
@@ -2274,10 +2324,7 @@ class MappingRunner:
             if self._hold is not None:   # (a port reopened while a job holds it: after it)
                 self.unless_held(self._send_open_string, "the open string goes")
             else:
-                text = self.mapping.options.openstr.encode("utf-8", "replace")
-                writer.write(text)
-                self.history.to_device(0, text)
-                await writer.drain()
+                await self._send_own(writer, self.mapping.options.openstr)
         try:
             await self._serial_read_loop(reader)
         finally:
@@ -2480,7 +2527,11 @@ class MappingRunner:
                     self._refused(peer_ip, peer_label, "port-not-open")
                     writer.close()
                 return None
-            if self._stop.is_set():
+            gone = _left_early(reader, writer, self.mapping.network.protocol)
+            if gone:
+                self._refusal_log(f"{peer_label} left while it waited for the serial port")
+            if gone or self._stop.is_set():
+                self._demand_changed()  # (open on connect: not wanted for this one)
                 if not handed:
                     writer.close()
                 return None
@@ -2603,12 +2654,19 @@ class MappingRunner:
         ssl_ctx = self._client_ssl()
         error: BaseException = ConnectionError(f"no address for {host}")
         for family, _type, _proto, _name, sockaddr in infos:
-            try:
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(
-                        str(sockaddr[0]), int(sockaddr[1]), family=family, ssl=ssl_ctx,
-                        server_hostname=host if ssl_ctx else None),
-                    timeout=net.connect_timeout_s or None)
+            address = str(sockaddr[0])
+            if family == socket.AF_INET6 and len(sockaddr) > 3 and sockaddr[3] \
+                    and "%" not in address:
+                address += f"%{sockaddr[3]}"  # a link-local address: only with its zone
+            opening = asyncio.ensure_future(asyncio.open_connection(
+                address, int(sockaddr[1]), family=family, ssl=ssl_ctx,
+                server_hostname=host if ssl_ctx else None))
+            try:  # (stop() cancels it: asyncwait, never a lost cancellation)
+                reader, writer = await asyncwait.wait_for(opening,
+                                                          net.connect_timeout_s or None)
+            except asyncio.CancelledError:
+                opening.add_done_callback(_abort_opened)  # (made in that very moment)
+                raise
             except asyncio.TimeoutError as e:
                 if getattr(e, "errno", None) is not None:
                     error = e  # the OS's own connect timeout, not ours
@@ -2642,8 +2700,12 @@ class MappingRunner:
                 raise
             except Exception as e:
                 st.connect_failures += 1
-                errors.append(str(e) if len(targets) == 1
-                              else f"{host_port(*targets[i])}: {e}")
+                why = str(e)
+                if not why and self.mapping.network.tls and isinstance(e, ConnectionError):
+                    why = "the server closed the connection during the TLS handshake"
+                why = why or describe_disconnect(e)
+                errors.append(why if len(targets) == 1
+                              else f"{host_port(*targets[i])}: {why}")
             if self._stop.is_set():
                 break
         raise ConnectionError("; ".join(errors))
@@ -2693,6 +2755,9 @@ class MappingRunner:
                         index, reader, writer, tls_note = await self._connect_round(
                             targets, first)
                         current = first
+                    if self._stop.is_set():  # (stopped just as the connection was made)
+                        writer.transport.abort()
+                        break
                     target = host_port(*targets[index])
                     st.link_target = target
                     self._enable_keepalive(writer, target)

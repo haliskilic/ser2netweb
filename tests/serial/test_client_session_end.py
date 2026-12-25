@@ -17,7 +17,8 @@ clients over loopback:
     meanwhile, and cuts off one that reads nothing;
   - RFC 2217: what a client wrote goes out at its own settings: the port is put back
     (rfc2217_restore_on_disconnect), and the next client's setting made, once it has; a
-    client that comes by kicking the one before it finds the mapping's settings too.
+    client that comes by kicking the one before it finds the mapping's settings too;
+  - a client that gave up waiting for the port does not take a connected one's place.
 
 Run: python3 tests/serial/test_client_session_end.py
 """
@@ -268,6 +269,8 @@ def test_unplugged_mid_write():
 async def _fill(port, conn):
     """The device talks until the client's queue fills up (the sockets take the first
     part); how much it said."""
+    # (small socket buffers: whether the client reads shows at once)
+    conn.writer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
     size, end = 0, asyncio.get_running_loop().time() + 20
     while conn._out.qsize() < 20:
         assert asyncio.get_running_loop().time() < end, "the client's queue stays empty"
@@ -393,6 +396,51 @@ def test_rfc2217_settings_and_data():
           "another one takes its place; then the mapping's are back  OK")
 
 
+async def _left_while_waiting():
+    """The port is away: a newcomer waits for it and gives up. Once it is back, the client
+    that stayed connected keeps its place."""
+    for protocol, sends in (("rfc2217", baud(0)), ("raw", b"")):
+        port, logs = SlowPort(), []
+        m = mapping(protocol, kick_old_user=True, options={"rfc2217_net_timeout_s": 5})
+        async with running(m, port, logs) as runner:
+            await until(lambda: runner._link.is_open)
+            _r, a = await connect(runner)
+            await until(lambda: runner.status.client_count == 1)
+            port.fail(OSError(5, "I/O error"))
+            await until(lambda: runner.status.open_failures)
+            runner.mapping.network.open_on_connect = protocol == "raw"  # (it waits, too)
+            _r, b = await connect(runner)
+            await until(lambda: runner._pending == 1)
+            b.write(sends)
+            await b.drain()
+            b.close()
+            await asyncio.sleep(0.2)
+            port.present = True
+            await until(lambda: runner._link.is_open and runner._pending == 0)
+            await asyncio.sleep(0.2)
+            assert runner.status.client_count == 1 and not ended(logs), logs
+            assert not any("kicking" in ln for ln in logs), logs
+            # one that sent something for the device before it left is served
+            if protocol == "raw":
+                port.present = False
+                port.fail(OSError(5, "I/O error"))
+                await until(lambda: not runner._link.is_open)
+                _r, b = await connect(runner)
+                await until(lambda: runner._pending == 1)
+                b.write(b"job")
+                await b.drain()
+                b.close()
+                await asyncio.sleep(0.2)
+                port.present = True
+                await until(lambda: port.waiting == b"job")
+            a.close()
+
+
+def test_left_while_waiting():
+    asyncio.run(_left_while_waiting())
+    print("a client that left while it waited for the port takes nobody's place  OK")
+
+
 def main():
     test_idle_in_transfer()
     test_job_and_close()
@@ -402,6 +450,7 @@ def main():
     test_unplugged_mid_write()
     test_graceful_close()
     test_rfc2217_settings_and_data()
+    test_left_while_waiting()
     print("\nPASS: a client's session ends when the client does")
 
 

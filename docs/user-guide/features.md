@@ -39,7 +39,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   `send brk` in telnet) and an RFC 2217 client's (SET-CONTROL BREAK on/off, or IAC BRK)
   reach the serial line after the data sent before them (a telnet BREAK lasts 0.25 s); a
   read-only mapping sends none, and a BREAK an RFC 2217 client leaves on is turned off when
-  it disconnects. Raw TCP has no in-band BREAK. Commands keep their order with the data:
+  it disconnects. BREAKs sent in one go with no data between them are one, and at most a few
+  are carried out from one go. Raw TCP has no in-band BREAK. Commands keep their order with the data:
   what a client sends before an RFC 2217 setting change goes out at the old setting. An
   RFC 2217 client is also answered on SIGNATURE (`ser2net`, or the mapping's **RFC 2217
   signature**), on the BREAK / DTR / RTS and inbound flow control queries and on the
@@ -191,7 +192,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
     away; the mapping then stays *device missing* with the reason while it waits, and
     the notifications say *device lost* once and *device back* only after an open that
     works) and closes it **Keep the port open after the last client (s)**
-    (`port_linger_s`, 2 by default) after the last one left, so another program can use
+    (`port_linger_s`, 2 by default) after the last one left, and once the device has taken
+    what that one sent, so another program can use
     the device in between. The open string then goes out at each of those opens, and RTS /
     DTR are set each time. The web console counts as a client; the hex view, MQTT and the
     poll string do not open the port.
@@ -307,7 +309,8 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   `ser2net_mapping_bytes_out_total` in `/metrics`) are the bytes read from and written to
   the serial device, counted once however many clients share it (serial↔serial: A → B /
   B → A). Data from the network that could not be written to the device (its port was not
-  open, or a UDP datagram found the queue full) is counted as dropped (`bytes_dropped`,
+  open or closed before the device took it, the client's session ended first, or a UDP
+  datagram found the queue full) is counted as dropped (`bytes_dropped`,
   `ser2net_mapping_bytes_dropped_total`), flagged on the dashboard and logged.
 - **Traffic history** (3.6.0): every mapping and CAN bus keeps who connected, when and from
   where, what went to the device and came back, and what happened on the line, in a

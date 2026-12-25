@@ -21,8 +21,8 @@ and network lines](line-history.md)). CAN buses have their own alerts ([CAN buse
   **Text** (the text as it is, letter case counts), **Regular expression** (Python syntax;
   `(?i)` at the start ignores letter case) or **Hex bytes** (`02 FF 10`, `02:ff:10`,
   `0x02 0xFF`, `02ff10`; up to 64 bytes) —, where to look (**What the device sends**, **What
-  is sent to the device** — by a client, the web console, MQTT or the poll string — or **Both
-  directions**; on a serial-to-serial bridge the device is port A: what port A sends, what
+  is sent to the device** — by a client, the web console, MQTT, the poll string or
+  the mapping's open and close strings — or **Both directions**; on a serial-to-serial bridge the device is port A: what port A sends, what
   port B sends), **Notify at most every** so many seconds (1–86400, 60 by default) and an
   **On** box. A text or regular expression has at most 256 characters (a hex pattern at
   most 320).

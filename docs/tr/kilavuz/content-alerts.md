@@ -21,7 +21,8 @@ vardır ([CAN hatları](can.md)).
   (metin olduğu gibi, büyük/küçük harf fark eder), **Düzenli ifade** (Python sözdizimi; başa
   `(?i)` büyük/küçük harfi yok sayar) ya da **Hex baytlar** (`02 FF 10`, `02:ff:10`,
   `0x02 0xFF`, `02ff10`; en fazla 64 bayt) —, nereye bakılacağı (**Cihazın gönderdikleri**,
-  **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT ya da sorgu dizesi — veya
+  **Cihaza gönderilenler** — bir istemci, web konsolu, MQTT, sorgu dizesi ya da
+  eşlemenin açılış ve kapanış dizgeleri — veya
   **İki yön**; seriden seriye bir köprüde cihaz A portudur: A portunun ve B portunun
   gönderdikleri), **En sık bildirim aralığı** (1–86400 saniye, varsayılan 60) ve bir
   **Açık** kutusu. Bir metin ya da düzenli ifade en fazla 256 karakterdir (bir hex desen en

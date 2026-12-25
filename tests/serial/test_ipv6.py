@@ -582,6 +582,54 @@ def test_listeners():
           "alone IPv6 only  OK")
 
 
+def _link_local() -> str:
+    """An IPv6 link-local address of this machine with its zone ("" when it has none, or
+    can't tell: Linux only)."""
+    try:
+        with open("/proc/net/if_inet6", encoding="ascii") as fh:
+            rows = [line.split() for line in fh]
+    except OSError:
+        return ""
+    for address, _index, _prefix, scope, flags, name in rows:
+        if scope == "20" and not int(flags, 16) & 0x40:  # (link-local, not tentative)
+            return f"{ipaddress.IPv6Address(bytes.fromhex(address))}%{name}"
+    return ""
+
+
+async def _connect_out_link_local(host):
+    """A connect-out to a link-local address works only with its zone."""
+    linked = asyncio.Event()
+
+    async def serve(_reader, writer):
+        linked.set()
+        writer.close()
+
+    info = socket.getaddrinfo(host, 0, type=socket.SOCK_STREAM)[0]
+    sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    sock.bind(info[4])
+    server = await asyncio.start_server(serve, sock=sock)
+    m = mapping(mode="client", remote_host=host, remote_port=sock.getsockname()[1])
+    m.validate()
+    runner = MappingRunner(m)
+    try:
+        with mock.patch.object(serial_io, "open_serial", _never_opens):
+            await runner.start()
+            await _wait(lambda: linked.is_set() or runner.status.link_error)
+            assert linked.is_set(), runner.status.link_error
+    finally:
+        await runner.stop()
+        server.close()
+
+
+def test_connect_out_link_local():
+    host = _link_local()
+    if not host:
+        print("SKIP (part): no IPv6 link-local address here: connect-out to one not tried")
+        return
+    asyncio.run(_connect_out_link_local(host))
+    print("connect-out: a link-local address is connected to with its zone  OK")
+
+
 def main():
     test_bind_ip_rule()
     test_console_custom_ip()
@@ -598,6 +646,7 @@ def main():
     test_address_keys()
     test_no_ipv6_here()
     test_listeners()
+    test_connect_out_link_local()
     print("\nPASS: IPv6 bind addresses")
 
 
