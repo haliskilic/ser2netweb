@@ -6,6 +6,193 @@ versions follow [Semantic Versioning](https://semver.org/). Detailed notes for e
 
 ## [Unreleased]
 
+## [3.12.1] — 2026-12-25
+This release is the result of a review of the whole code base, which found and fixed several
+hundred bugs. It adds little, but some things behave differently after the update: read
+*Changed* first.
+
+### Added
+- **Microsoft 365 e-mail:** *Settings → Notifications* and the start-up log warn when
+  notifications sign in to a Microsoft mail server with a password. Microsoft turns that
+  sign-in off by default for existing organizations, step by step from the end of January 2027;
+  the warning and the guide say what helps.
+- **Linux, CAN adapters with several channels:** `:N` after the serial number or port selects
+  channel N.
+- **ser2netweb-can 0.1.1:** `dump --interface NAME`; `attach --replay` (see *Changed*); the
+  library has `status()` and `periodic` events. Update it on the developer PCs too.
+- **REST API:** `"drop_live": true` for `POST /api/v1/updates/install` installs although live
+  changes are not saved as default; a CAN bus's `GET …/frames` says when the bus's run started.
+
+### Changed
+- **Braces in console commands and sequences go out as typed**, so JSON such as
+  `{"cmd":{"led":1}}` arrives whole. Up to 3.12.0 every `{{` and `}}` was sent as one brace;
+  doubled braces are now sent doubled. Saved items are not changed: a note at each start names
+  those that go out differently; write one brace where one is meant. `{{name}}` stays the text
+  `{name}`.
+- **LDAP:** a server name that begins with `ldaps`, entered without `ldap://` or `ldaps://`,
+  now has its certificate checked. With a CA of your own, set *CA certificate file* before the
+  update. A user whose groups can't be read is refused at that sign-in (the role stays); an
+  answer of the directory that takes over 20 s is given up.
+- **LDAP and SSO accounts:** a sign-in refused because the groups give no role any more ends
+  the account's sessions and suspends its access tokens, until a sign-in gives it a role again.
+- **`null` in a protective switch** (login required, certificate checks), in `config.json` or a
+  REST body, now means the switch's default; it was read as off. The same goes for
+  `serial.exclusive` and `network.tcp_keepalive`. An account's role in other letter case
+  (`Admin`) is that role; it was read as viewer. A load note names what was read so.
+- **python-can:** the `can` extra takes versions below 4.7 (not tested with ser2netweb yet).
+- **ser2netweb-can `attach`** leaves out frames older than a second after a break of the
+  connection and counts them; `--replay` writes them as before. A second bridge between the
+  same bus and interface is refused.
+- **CAN limits and simulation:** 256 periodic frames per client and 1024 for all clients of a
+  bus; 4 running serial + CAN timelines per user and 16 in all, and ended ones go after a day.
+  `signals.autostart` starts the simulation about a second after the bus can send.
+- **CAN adapters:** a Vector, IXXAT or neoVI bus now uses its stored serial number; a wrong
+  one, ignored before, makes the bus report the adapter as missing. A Vector serial number that
+  is not digits only is still ignored, with a warning.
+- **CAN `expect` jobs:** without a stimulus the times count from the first frame that matches,
+  not from the start. The result lists the first 200 entries of each kind; `missing_count`,
+  `different_count`, `extra_count` and `timing_count` have the full numbers.
+- **CAN commands over MQTT and signal values:** `fd`, `brs` and `rtr` must be true or false, as
+  in the REST API; an `id` or `data` given as a number is still read by its digits as hex, and
+  the log says so once. A value name that stands for several numbers, or a signal the given
+  multiplexer value does not select, is refused with the reason.
+- **Audit log:** a client's CAN sends are recorded at once, then at most once a minute per user
+  and address, with the number of frames.
+- **Archives in a folder:** when a destination's folder is gone after it had files (a share
+  that is not mounted), the round fails and says so; the folder is not made again on the local
+  disk. To begin a new archive there, make the folder by hand.
+- **BLF downloads** of the traffic history leave out frames that were refused, expired or
+  failed; the text formats keep them with a comment.
+- **Bootloader environment:** an apply whose backup can't be kept on disk stops before it
+  writes. Over REST, one that names neither a profile nor a text but holds other fields is
+  refused (it wrote the default environment), and so are files that are not UTF-8 and new
+  webhook URLs with a user name and password in them (use the header line).
+- **Modbus gateway:** after an unanswered request the next read may go on the bus twice. The
+  first single write after the port opens follows a read of its address if nothing was read
+  yet: up to a response timeout later when the unit doesn't answer that read.
+- **REST API:** an unknown path or method answers 404 / 405 as JSON, not text.
+- **Mappings export:** an operator's has no CAN buses any more; an admin's has them.
+- **Command line:** `history verify` and `history export` end with status 2 where there is no
+  history; `--install-service --data-dir` refuses a folder with other files in it, and the
+  Linux binary run by hand installs one release per run.
+- **Docker, systemd:** where `/data` belongs to a user but to root's group, the server runs
+  with group 10001 and can't read files open only to root's group. The units no longer set
+  `ProtectClock=`, which on older systemd may keep the service from opening serial ports.
+- **Going back to 3.12.0:** `config.json` loads as it is, but suspended access tokens of LDAP /
+  SSO accounts work again: delete those that should not first. Console items send one brace for
+  `{{` and `}}` again, nested JSON included. An adapter named with `:N`, or on Linux by a
+  Kvaser's short serial number, is not found: write the plain value first. Lost are a release
+  kept through a failed update check and the archive's list of skipped record numbers.
+
+### Fixed
+**Serial lines and clients**
+- What a client sent before it left is written whole: *Open the serial port only while a client
+  is connected* closed the port 2 s after the linger, a job was cut when the device answered
+  meanwhile, and RFC 2217 settings changed while data was still going out.
+- A port could stay open and locked after a stop; clients that had left kept their place, and
+  one that gave up waiting could take a connected client's.
+- Editing a mapping bound to a USB adapter no longer binds it to the one now at its port.
+- Notifications: a serial device missing at the start is always reported, *data again* only
+  when data came. A webhook that doesn't answer no longer delays the e-mail, nor one refused
+  recipient the others' message.
+
+**Modbus gateway and MQTT**
+- A reply later than the response timeout could be taken as the value of the next read, of
+  another register. Such a read is now made again.
+- With an RS-485 adapter that echoes, a single write the unit refused or did not answer was
+  reported as done. A pulsed coil is always switched off again, also when the mapping is
+  stopped. A safe value waiting for a busy bus is not written once the broker is back.
+- MQTT: a topic that is not UTF-8, or an unexpected error, no longer ends the connection for
+  good. Sparkplug B: births after a lost connection, `bdSeq` and refused DCMD points are right.
+
+**CAN**
+- An adapter that is slow or takes no frames no longer holds up the web UI or serial lines.
+- `tx.allow_ids` and `mqtt.frame_ids` written as a JSON list no longer allow every identifier.
+- Transmission no longer stops for good after a receive overflow or repeated bus-offs; on
+  Windows several clients are no longer limited to about 400 frames/s.
+- PCAN silently ran 500 kbit/s for rates such as 83.333 kbit/s; CAN FD works on PCAN and SLCAN.
+- Transmit and settings locks outlast a restart of the bus; jobs and replays that send end once
+  whoever started them may not transmit any more.
+- Signals: every page of a multiplexed message is listed, sent and published over MQTT;
+  messages longer than 8 bytes go out as CAN FD; more spellings of DBC files are read.
+- Recordings, captures and replays: frames were lost or written twice at a trigger, a clock
+  change or on a busy bus, or overwritten by a recording begun at the same moment.
+- CAN over MQTT and long socketcand ISO-TP transfers work on slow connections and buses. Alerts
+  also tell of a bus-off that was over at once, and of the end of what they reported.
+- ser2netweb-can and python-can keep up with steady traffic and bursts, and connect again after
+  any failure with the right periodic frames; frames the network held back too long are
+  dropped.
+
+**Traffic history and archives**
+- **An archive destination for chosen lines** became *every line* when saved with none ticked.
+- A line whose new segment could not be begun once (a full disk) records again once it can.
+- History that can't be read shows as a gap and ends a download; it was silently left out.
+- On an almost full disk no more old history is deleted than needed (btrfs, ZFS, snapshots);
+  reading a slow line and archiving take far less memory.
+- FTP(S) and WebDAV archives work with more servers, Nextcloud among them; an upload missed
+  while ser2netweb was off is made at the next start.
+
+**Console and bootloader**
+- A console sequence no longer goes on when an error text came together with the prompt, and a
+  check looks through at least the last 128 KB of the output (a regular expression: 64 KB).
+- Slow regular expressions in content rules, captures and timelines no longer stop the server.
+- **Bootloader environment:** characters lost while it is read are noticed, not stored later;
+  *Several boards* gives each board its own values.
+- Boards that run Linux are reached with bash 5.1 and later, busybox and slow logins, and a
+  stopped job leaves no login open.
+
+**Accounts and settings**
+- A TLS certificate with an unusual name no longer keeps ser2netweb from starting.
+- An SSO provider that doesn't answer no longer holds up serial ports and other sign-ins; once
+  corrected, it works at the next try. LDAP: StartTLS with `ldaps://` works.
+- A port pool with a number as bind IP was saved, and ser2netweb then did not start.
+- `config.json` edited by hand: a byte order mark no longer stops the start; an edit in another
+  encoding no longer makes every save fail, and one the service can't read is no longer
+  overwritten: both are kept in `backups/`.
+- **Importing a file again** loses no mapping or bus, keeps what the file doesn't say (alerts,
+  passwords, fixed and enabled mappings), and the preview shows all that changes.
+
+**Updates and fleet**
+- A rollout noted a node as *skipped: offline* while it installed the release; a skipped first
+  node's part goes to the next one.
+- pip installations: a stop while pip works no longer leaves ser2netweb unable to start. The
+  Linux binary run by hand keeps working after an update until its restart.
+- One failed check no longer takes away the release found; a damaged manifest no longer blocks
+  it; an approval holds only for its reasons; *Automatic* does not install again what was taken
+  back, and waits for a running console sequence or file transfer.
+- Fleet view: a TLS mapping on another node can be edited, and what was typed is kept when that
+  node does not answer. A remote action has 20 s; unanswered, its outcome is shown as not
+  known.
+
+**Windows and packages**
+- `--install-service` can upgrade a failing service, and `--uninstall-service` leaves other
+  programs' services and files alone. A new service named like one of the data folder's own
+  folders lost its files at the default service's next start: now refused.
+- .deb / .rpm start where `/tmp` is `noexec`; `start.bat` finds a suitable Python.
+
+**REST API and pages**
+- Malformed values, too deep nesting and text with half an emoji answer 400 with the reason,
+  before anything is changed; a `config.json` that can't be written answers 500 `save_failed`,
+  for the Fleet's nodes too (it was 409).
+- *Create* / *Apply* did nothing when a hidden field was wrong; late answers no longer replace
+  a form or a search opened since; pages that get no answer say that they are not up to date.
+
+### Security
+- Stored passwords, tokens and webhook addresses no longer appear in load notes, logs, job
+  results or ser2netweb-can's messages; those in a CAN adapter's python-can arguments are
+  masked.
+- An operator's mappings export no longer holds the CAN buses' MQTT passwords.
+- Viewers no longer see what a console job typed or the device answered in a line's history and
+  a mapping's log, text sent to a serial device in a CAN capture's status and the bus's log,
+  nor the details of events of another node's lines.
+- Wrong current passwords in *Two-factor sign-in* settings and failed SSO sign-ins are limited;
+  a password changed while the old one is being checked wins, and a request whose session or
+  token ended while it was being received does nothing. `ser2netweb --update` run as root works
+  in the data folder as the account that owns it.
+- Syslog's *Leave out personal data* covers the account names in every line; CSV downloads of
+  the traffic history also guard cells against formulas after a `;`.
+- Update commands with this installation's paths are whole only for admins and Fleet tokens.
+
 ## [3.12.0] — 2026-12-23
 ### Added
 - **The outcome of every frame of a REST CAN send** (#290): `POST /api/v1/can/buses/{id}/send`
@@ -2846,7 +3033,8 @@ Hardening and operations.
 ## [1.0] — 2026-06-06
 First release: serial↔TCP (raw, telnet, RFC 2217), web UI, access control, logs.
 
-[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.12.0...HEAD
+[Unreleased]: https://github.com/haliskilic/ser2netweb/compare/v3.12.1...HEAD
+[3.12.1]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.1
 [3.12.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.12.0
 [3.11.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.11.0
 [3.10.0]: https://github.com/haliskilic/ser2netweb/releases/tag/v3.10.0

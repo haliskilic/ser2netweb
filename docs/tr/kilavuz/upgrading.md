@@ -52,6 +52,7 @@ satır):
 
 | Sürüm | İlk başlatması neyi değiştirir |
 |---|---|
+| 3.12.1 | verilerde hiçbir şey; bir not, artık yazıldığı gibi gönderilen çift parantezli kayıtlı konsol komutlarını ve dizilerini adıyla bildirir ([Konsol](console.md)) |
 | 3.12.0 | verilerde hiçbir şey; her çerçeveyi doğrulayan bir adaptördeki her CAN hattı *Tek gönderen için grup gönderimi* 8 ms ile gönderir (`tx.burst_ms`, `config.json` dosyasının bir sonraki kaydında yazılır): `0` önceki zamanlamayı korur ([CAN hattı](../CAN.md)) |
 | 3.11.0 | yapılandırmada ve verilerde hiçbir şey |
 | 3.10.0 | yapılandırmada ve verilerde hiçbir şey |
@@ -78,7 +79,7 @@ bir istemciye, yazılımın sürümünü ayrıştırmasına gerek kalmadan neyi 
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8080/api/v1/info
-# {"version": "3.12.0", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
+# {"version": "3.12.1", "api": "1.13.0", "features": ["warnings", "changed", …], "preview": ["bootloader-env", "bootloader-board"], …}
 ```
 
 | Sürüm | REST API | Eklediği özellikler |
