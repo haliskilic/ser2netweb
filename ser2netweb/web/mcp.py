@@ -411,6 +411,12 @@ def _types(sent: bool) -> list[str]:
     return ["from_device", "can_rx", "pair"] + (["to_device", "can_tx"] if sent else [])
 
 
+def _echo(ev: Any) -> bool:
+    """An adapter's copy of what was sent to the device: what was typed, so never shown as
+    the device's output (with include_sent, the record of what was sent has it)."""
+    return ev.is_echo
+
+
 class Tools:
     """What the tools read (one per app)."""
 
@@ -618,7 +624,8 @@ class Tools:
 
             page = history.page_of(reader, start, end, flt,
                                    None if cursor is None else str(cursor), EVENTS_MAX,
-                                   "asc" if asc else "desc", SCAN_BUDGET_S, cancel, size_of, limit)
+                                   "asc" if asc else "desc", SCAN_BUDGET_S, cancel, size_of, limit,
+                                   skip=_echo)
             evs = page["events"]
             lines: dict[int, list[str]] = {}
             if lines_of_records and evs:
@@ -693,7 +700,8 @@ class Tools:
             page = history.page_of(reader, start, end, flt,
                                    None if before is None else str(before),
                                    args.get("limit", 20), "desc", SCAN_BUDGET_S, cancel,
-                                   lambda ev: 90 + min(SNIPPET, len(ev.data) * 3), OUTPUT_MAX)
+                                   lambda ev: 90 + min(SNIPPET, len(ev.data) * 3), OUTPUT_MAX,
+                                   skip=_echo)
             encoding = str(line.get("encoding") or "utf-8")
             text = "\n".join(
                 f"[{nonce} record={ev.no} {hx.iso_utc(ev.ts)} {_way(ev)}] "

@@ -440,7 +440,7 @@ class _Source:
             last = ev.no
             if ev.type == R.CLOCK:
                 pace.clock(ev.attrs)
-            elif _device_side(ev) and ev.data:
+            elif _device_side(ev) and ev.data and not ev.is_echo:
                 out.append((pace.at(ev.ts), ev.data))
                 size += len(ev.data)
                 if len(out) >= BATCH_RECORDS or size >= BATCH_BYTES:
@@ -545,7 +545,7 @@ def probe(folder: str, spec: ReplaySpec) -> _Span:
             hit = None
             for ev in reader.iter_events(spec.from_ns, spec.to_ns, session=spec.session,
                                          types=_DEVICE_TYPES, order=order):
-                if _device_side(ev) and ev.data:
+                if _device_side(ev) and ev.data and not ev.is_echo:
                     hit = ev.ts, ev.no
                     break
             if hit is None:

@@ -294,7 +294,9 @@ geri yolluyor (yankı)** (`serial.advanced.local_echo`):
 | **Hayır** (`off`) | yankı aranmaz: adaptörün yankısı yoksa ve yazmadan önceki ek okumayı istemiyorsan bunu seç | yankı iletilir |
 
 Yankı varsa pano, eşlemenin durumunun altında *adaptör gönderileni yankılıyor* yazar (durumda
-`echo`), trace'te de `ser>echo` olarak görünür. Adaptöre uymayan bir ayar log'a yazılır:
+`echo`), trace'te de `ser>echo` olarak görünür. Trafik geçmişi yankıyı adıyla saklar; yeniden
+oynatma, çözülmüş Modbus çerçeveleri ve yapay zekâ asistanları onu atlar. Adaptöre uymayan bir
+ayar log'a yazılır:
 **Evet** seçili ama yankı yoksa tekli yazmalar `0x0B` exception alır; **Hayır** seçili ama yankı
 varsa, hatta olmayan bir slave'e yazma yapılmış gibi bildirilir.
 

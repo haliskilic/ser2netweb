@@ -3932,6 +3932,7 @@
   "No older events.": "Daha eski olay yok.",
   "No newer events.": "Daha yeni olay yok.",
   "%(oldest)s to %(newest)s": "%(oldest)s ile %(newest)s arası",
+  "the adapter’s echo of what was sent": "gönderilenin adaptörden dönen yankısı",
   "%(used)s (recording is off)": "%(used)s (kayıt kapalı)",
   "%(used)s of %(limit)s": "%(used)s / %(limit)s",
   "1 to %(max)s; 100 by default; a line may have its own below": "1 ile %(max)s arası; varsayılan 100; aşağıda bir hattın kendi boyutu olabilir",

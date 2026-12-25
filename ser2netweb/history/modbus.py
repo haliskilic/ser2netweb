@@ -333,7 +333,7 @@ class ModbusDecoder:
 
     def feed(self, event: Any) -> list[tuple[int, dict[str, Any]]]:
         direction = event.direction
-        if direction not in ("to", "from") or not event.is_data:
+        if direction not in ("to", "from") or not event.is_data or event.is_echo:
             return []
         data = bytes(event.data)
         if len(data) > self.MAX_EVENT:

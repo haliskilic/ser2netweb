@@ -516,6 +516,29 @@ def test_tools() -> None:
     print("tools: lines, status, output, paging, search; what was typed only when asked  OK")
 
 
+def test_echo() -> None:
+    """What an adapter echoes was typed: never shown as the device's output."""
+    with App(config()) as a:
+        folder = a.state.history.folder
+        os.makedirs(folder, exist_ok=True)
+        st = data._store(folder, "m-a00000000009", "many", "mapping", data.Clock())
+        st.from_device(b"Password: ")
+        st.to_device(1, b"s3cret-pass\r\n")
+        st.from_device(b"s3cret-pass\r\n", 0, dropped=True, echo=True)
+        st.from_device(b"Welcome\r\n")
+        st.from_device(b"s3cret-pass\r\n", 0, dropped=True, echo=True)
+        st.close()
+        head, text = tool(a, "read_output", line="many")
+        assert "Welcome" in text and "s3cret" not in text, text
+        assert "s3cret" not in (tool(a, "read_output", line="many", format="hex")[1] or "")
+        assert tool(a, "search_history", line="many", text="s3cret")[0]["found"] == 0
+        head2, text = tool(a, "search_history", line="many", text="s3cret", include_sent=True)
+        assert head2["found"] == 1 and "sent-to-device" in text, (head2, text)
+        more, text = tool(a, "read_output", line="many", after=head["continue_after"])
+        assert text is None and more["continue_after"] > head["continue_after"], more
+    print("echo: what was typed stays out of the output and of a search  OK")
+
+
 def adu(tid: int, count: int = 16) -> bytes:
     pdu = bytes([3, 2 * count]) + bytes(range(2 * count))
     return struct.pack(">HHHB", tid, 0, len(pdu) + 1, 1) + pdu
@@ -710,6 +733,7 @@ def main():
     test_legacy()
     test_bad_bodies()
     test_tools()
+    test_echo()
     test_modbus_paging()
     test_time()
     test_untrusted_text()

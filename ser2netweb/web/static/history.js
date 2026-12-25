@@ -675,6 +675,8 @@
       tr.appendChild(el("td", "mono", data ? e.len : ""));
       var c = el("td", "mono h-content");
       if (data && self.content) {
+        // (3.13.0: the adapter's copy of what was sent, not the device's output)
+        if (e.meta && e.meta.echo) c.appendChild(el("div", "h-echo muted", self.t("echo")));
         if (e.type === "can_rx" || e.type === "can_tx") c.appendChild(el("div", "", self.canText(e)));
         else {
           if (show !== "text") c.appendChild(el("div", "h-hex", self.hexText(e.hex || "")));
