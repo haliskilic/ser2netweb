@@ -133,6 +133,7 @@ PORTABLE = [
     "can/test_can_socketcan_faults.py",  # SocketCAN faults: rtnetlink, reader/writer, helper, sysfs; vcan part
     "can/test_can_frame_backend.py",  # CAN frame helpers, identifiers as text (seeded), backend choice, error states
     "mqtt/test_mqtt_pub.py",
+    "mqtt/test_mqtt_recovery.py",  # MQTT/Sparkplug sessions that break; broker parts need paho
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
@@ -239,6 +240,8 @@ PORTABLE = [
     "web/test_dashboard.py",
     "modbus/test_modbus_mqtt_write.py",
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
+    "modbus/test_modbus_late_replies.py",  # late replies, echoes, stops, masters that are gone
+    "modbus/test_modbus_edge_state.py",   # what edge mode tells the broker, the log, the page
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s
     "modbus/test_modbus_write.py",
     "modbus/test_modbus_parse_fuzz.py",  # MQTT write payloads / JSON requests / register data: seeded fuzz
