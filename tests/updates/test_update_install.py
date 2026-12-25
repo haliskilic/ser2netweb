@@ -2304,6 +2304,9 @@ def test_command_line():
             data, config = fresh("asks", {"admin_ui": {"port": 8080}})
             code, out, err = _update(config, stdin=io.StringIO(""), **where)
             assert code == 1 and "asks before it installs" in err and "--yes" in err, err
+            # (nor where nobody answers: Windows calls NUL a terminal)
+            code, out, err = _update(config, stdin=_Terminal(""), **where)
+            assert code == 1 and "asks before it installs" in err and "--yes" in err, err
             code, out, err = _update(config, stdin=_Terminal("n\n"), **where)
             assert code == 1 and f"Install ser2netweb {MINOR} over {__version__} now?" in out
             assert "nothing was installed" in err and not fake.calls
@@ -2362,6 +2365,8 @@ def test_command_line():
             assert files_of(data) == [] and len(fake.calls) == 3
             code, out, err = _update(config, source_dir=mirror, stdin=_Terminal("yes\n"), **where)
             assert code == 1 and "not approved" in err and len(fake.calls) == 3
+            code, out, err = _update(config, source_dir=mirror, stdin=_Terminal(""), **where)
+            assert code == 1 and f"--version {MAJOR}" in err and len(fake.calls) == 3, err
             code, out, err = _update(config, source_dir=mirror, stdin=_Terminal(f"{MAJOR}\n"),
                                      **where)
             assert code == 0 and len(fake.calls) == 4, (out, err)

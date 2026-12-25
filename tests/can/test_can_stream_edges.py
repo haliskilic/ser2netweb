@@ -82,11 +82,14 @@ class Sock:
         self.closed: int | None = None
         self.reason = ""
         self.fail = False
+        self.gate = asyncio.Event()     # cleared: the client takes nothing
+        self.gate.set()
 
     async def receive(self) -> dict:
         return await self.inbox.get()
 
     async def send(self, message: dict) -> None:
+        await self.gate.wait()
         if self.first is None:
             self.first = message
         if self.fail and message["type"] == "websocket.send":
@@ -259,23 +262,19 @@ def test_answers_not_taken(lab: Lab):
     """A client that sends without taking the answers is not read meanwhile."""
     async def run():
         sock, task = await opened(lab)
-        free = asyncio.Event()
-        real = sock.send
-
-        async def shut(message):
-            await free.wait()
-            await real(message)
-        sock.send = shut
+        sock.gate.clear()
         batch = stream.encode_send([stream.WireRequest(i + 1, 0x123, 0, 1, 0, 0, b"\x01")
                                     for i in range(4000)])
         session = next(iter(lab.hub(LAB).sessions()))
         for _ in range(8):
             sock.put(batch)
-        await asyncio.sleep(0.5)
+        await until(lambda: session.sink.pending_events() > can_stream.ANSWERS_WAITING,
+                    what="more answers waiting than the limit")
+        await asyncio.sleep(0.5)        # (and no more of its messages is read)
         waiting = session.sink.pending_events()
         assert waiting <= can_stream.ANSWERS_WAITING + 4000 and sock.inbox.qsize() >= 4, (
             waiting, sock.inbox.qsize())
-        free.set()
+        sock.gate.set()
         await until(lambda: sock.inbox.qsize() == 0, 60, "the rest read")
         assert session.sink.lost_events == 0
         task.cancel()

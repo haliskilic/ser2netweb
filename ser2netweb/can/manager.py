@@ -105,14 +105,18 @@ class _BusLogFile(logging.FileHandler):
         self._failed, self._told = failed, False
 
     def emit(self, record: logging.LogRecord) -> None:
-        try:
-            super().emit(record)
-        except OSError as e:   # (of the opening; writing has handleError)
-            if not self._told:
-                self._told = True
-                self._failed(e)
-        else:
-            self._told = False
+        # (opened here: a newer Python's FileHandler.emit() gives an error of the opening to
+        # handleError, a traceback on stderr per line, instead of raising it)
+        if self.stream is None:
+            try:
+                self.stream = self._open()
+            except OSError as e:
+                if not self._told:
+                    self._told = True
+                    self._failed(e)
+                return
+        self._told = False
+        super().emit(record)
 
 
 class _ToAllLog(logging.Handler):

@@ -66,6 +66,10 @@ def config():
                           "serial": {"port": "/dev/s2n-arch-r2"}, "network": {"port": 47502}}]}
 
 
+# what the test of a folder can say (Windows: os.access() tells nothing about a folder)
+WRITABLE = "shows at the first upload" if sys.platform == "win32" else "can be written"
+
+
 def sign_in(a):
     st, h, _ = a.call("POST", "/login", fields={"username": "admin", "password": PW,
                                                 "_csrf": CSRF},
@@ -106,7 +110,7 @@ def test_calls(a, cookie):
     # Test connection of a saved destination: answered, audited; at most so many a minute
     for i in range(aroutes.TESTS_PER_MINUTE):
         st, doc, _ = ui(a, cookie, "POST", f"{UI}/{dest.id}/test")
-        assert st == 200 and doc["ok"] and "can be written" in doc["detail"], (i, st, doc)
+        assert st == 200 and doc["ok"] and WRITABLE in doc["detail"], (i, st, doc)
     st, doc, _ = ui(a, cookie, "POST", f"{UI}/{dest.id}/test")
     assert st == 429 and doc["error"] == "too_many", (st, doc)
     st, doc, _ = ui(a, cookie, "POST", f"{UI}/test", {"name": "x", "protocol": "folder",

@@ -74,3 +74,9 @@ override_dh_installsystemd:
 
 override_dh_installchangelogs:
 	dh_installchangelogs CHANGELOG.md
+
+# debian/copyright names base-files' copy of the AGPL; where that has none (Ubuntu 26.04)
+# the package brings LICENSE itself
+execute_after_dh_installdocs:
+	test -e /usr/share/common-licenses/AGPL-3.0 || \
+	  install -D -m 644 LICENSE debian/ser2netweb/usr/share/doc/ser2netweb/LICENSE

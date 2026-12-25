@@ -4,7 +4,7 @@ reported truthfully (ser2netweb/optional.py):
   * "not installed" only for a ModuleNotFoundError of the package itself; a missing
     dependency, an incompatible version (ImportError, TypeError) or a warning turned
     into an error is "installed but failed to import: <the error>"; the hint is
-    `pip install -r requirements/optional.txt` (+ restart), the SER2NETWEB_LIB_OVERRIDE
+    `python3 -m pip install --target lib -r requirements/optional.txt` (+ restart), the SER2NETWEB_LIB_OVERRIDE
     folder when that is set, and no pip for a standalone executable;
   * LDAP / OIDC sign-in and MQTT publishing with such a package log that line and fail
     cleanly — a sign-in gets 401, never a 500;
@@ -33,7 +33,8 @@ from ser2netweb.web import ldap_auth, oidc_auth
 from ser2netweb.web.auth import hash_password
 
 PW = "optional-pkg-pass-1"
-PIP = "pip install -r requirements/optional.txt"
+PIP = (("python" if sys.platform == "win32" else "python3")
+       + " -m pip install --target lib -r requirements/optional.txt")
 
 # fake packages: {name: {relative file: source}}
 BROKEN = {
@@ -315,8 +316,7 @@ def test_settings_and_sign_in():
             admin.login("admin", PW)
             _, _, page = admin.get("/settings")
             assert ("LDAP sign-in is on, but <span class=\"mono\">ldap3</span> is not installed, "
-                    "so it won’t work until you install it: <span class=\"mono\">pip install -r "
-                    "requirements/optional.txt</span>") in page, "no not-installed banner"
+                    f"so it won’t work until you install it: <span class=\"mono\">{PIP}</span>") in page, "no not-installed banner"
             assert "failed to import" not in page
             print("server: a missing ldap3 is 'not installed' with the pip command  OK")
     finally:

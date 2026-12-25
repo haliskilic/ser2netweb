@@ -772,8 +772,12 @@ def test_delete_that_fails_deletes_nothing():
         assert sorted(os.listdir(folder)) == before, sorted(os.listdir(folder))
         assert h.anchor(key) == head, h.anchor(key)
         assert env.run(h.verify(key))["ok"]
-        # the folder gets its other name, but no file of it can be deleted
-        os.unlink = unlink_in_use
+        # the folder gets its other name, but no file of it can be deleted (none: which one
+        # is tried first is the file system's order)
+        def unlink_none(path, *a, **kw):
+            raise PermissionError(13, "in use", str(path))
+
+        os.unlink = unlink_none
         try:
             env.run(h.delete(key, user="admin"))
         except OSError:

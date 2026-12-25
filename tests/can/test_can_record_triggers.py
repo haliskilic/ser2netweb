@@ -34,6 +34,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 
+from ser2netweb import clockwatch
 from ser2netweb.can import record as rec
 from ser2netweb.can import textregex
 from ser2netweb.can.config import CanBusConfig
@@ -510,11 +511,14 @@ def test_late_start_takes_the_ring():
 
 
 def test_clock_set_during_the_post_time():
-    real = time.time_ns
-    shift = [0]
+    real, steady = time.time_ns, clockwatch._read_reference
+    shift, late = [0], [0.0]
     time.time_ns = lambda: real() + shift[0]
+    clockwatch._read_reference = lambda: steady() - (late[0] if shift[0] else 0.0)
     try:
-        for step in (3600, -3600):
+        # (late: Windows' steady clock moves in ticks of 16 ms, the step reads that much off;
+        # more here, for a thread that wakes up later than a tick)
+        for step, late[0] in ((3600, 0.0), (-3600, 0.0), (-3600, 0.08), (3600, 0.08)):
             with Env() as env:
                 hub = env.bus
                 shift[0] = 0
@@ -532,7 +536,7 @@ def test_clock_set_during_the_post_time():
                 assert took >= 0.9, f"clock {step} s: ended after {took:.2f} s"
                 assert _result(cap)["end_reason"] == "post-trigger time over", _result(cap)
     finally:
-        time.time_ns = real
+        time.time_ns, clockwatch._read_reference = real, steady
     print("the wall clock set an hour forward or back: the time after the trigger holds  OK")
 
 

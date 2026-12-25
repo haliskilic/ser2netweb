@@ -516,10 +516,12 @@ def _update_ended(data_dir: str, request_id: str) -> dict | None:
     return None
 
 
-def _asked(question: str, stdin) -> str:
-    """The answer typed to `question` ("" at the end of the input)."""
+def _asked(question: str, stdin) -> str | None:
+    """The answer typed to `question`; None at the end of the input: nobody is there
+    (Windows calls NUL a terminal, the input of a scheduled task)."""
     _write_utf8(question)
-    return (stdin.readline() if stdin is not None else "").strip()
+    answer = stdin.readline() if stdin is not None else ""
+    return answer.strip() if answer else None
 
 
 def update(config_path: str, *, version: str | None = None, source_dir: str | None = None,
@@ -625,6 +627,9 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
         # ---- the approval of an unverified release, the question ----
         by = UPDATE_ACTOR
         interactive = bool(getattr(stdin, "isatty", lambda: False)())
+        unasked = "this asks before it installs: run it on a terminal, or with --yes"
+        unapproved = (f"{new} is installed only with an approval: give --version {new} "
+                      "together with --yes, or answer the question on a terminal")
         if staged["state"] == stage.UNVERIFIED:
             how = ", ".join(f"{k} {v}" for k, v in sorted(staged["verification"].items()))
             say(f"ser2netweb {new} from {staged['source']['kind']} could not be verified "
@@ -632,10 +637,12 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
             if yes and version == new:
                 pass   # (named and confirmed on the command line)
             elif yes or not interactive:
-                return fail(f"{new} is installed only with an approval: give --version {new} "
-                            "together with --yes, or answer the question on a terminal")
-            elif _asked(f"Type {new} to approve installing it all the same: ", stdin) != new:
-                return fail("not approved: nothing was installed")
+                return fail(unapproved)
+            else:
+                answer = _asked(f"Type {new} to approve installing it all the same: ", stdin)
+                if answer != new:
+                    return fail(unapproved if answer is None
+                                else "not approved: nothing was installed")
             if not direct_root:
                 try:
                     with _as_owner_of(data_dir):
@@ -644,12 +651,15 @@ def update(config_path: str, *, version: str | None = None, source_dir: str | No
                     return fail(f"the approval could not be kept: {e}")
         elif not yes:
             if not interactive:
-                return fail("this asks before it installs: run it on a terminal, or with --yes")
+                return fail(unasked)
             running = datalock.holder(data_dir)
             note = (f" ser2netweb runs with this data directory (process {running}): its "
                     "clients are disconnected when it restarts." if running else "")
-            if _asked(f"Install ser2netweb {new} over {__version__} now?{note} [y/N] ",
-                      stdin).lower() not in ("y", "yes"):
+            answer = _asked(f"Install ser2netweb {new} over {__version__} now?{note} [y/N] ",
+                            stdin)
+            if answer is None:
+                return fail(unasked)
+            if answer.lower() not in ("y", "yes"):
                 return fail("nothing was installed")
 
         # ---- the backup, the hand-over, the installer ----
