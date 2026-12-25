@@ -772,6 +772,22 @@ def test_delete_that_fails_deletes_nothing():
         assert sorted(os.listdir(folder)) == before, sorted(os.listdir(folder))
         assert h.anchor(key) == head, h.anchor(key)
         assert env.run(h.verify(key))["ok"]
+        # the folder gets its other name, but no file of it can be deleted
+        os.unlink = unlink_in_use
+        try:
+            env.run(h.delete(key, user="admin"))
+        except OSError:
+            pass
+        else:
+            raise AssertionError("deleted although no file could be")
+        finally:
+            os.unlink = real_unlink
+        assert sorted(os.listdir(folder)) == before, sorted(os.listdir(folder))
+        assert h.anchor(key) == head, h.anchor(key)
+        saved = read_anchors(os.path.join(h.folder, "anchors.log"))[key]
+        assert (saved["seq"], saved["chain"]) == (head["seq"], head["chain"]), saved
+        v = env.run(h.verify(key))
+        assert v["ok"] and "anchors_log" not in v, v
         # a stop right after the folder got its other name
         env.run(h.close())
         left = os.path.join(h.folder, manager_module.DELETED + key + "-0123abcd")

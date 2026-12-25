@@ -1011,6 +1011,7 @@ class HistoryManager:
         later is not checked against the old ones (_finish_deletes: also after a stop in
         between)."""
         aside = os.path.join(self.folder, f"{DELETED}{key}-{secrets.token_hex(4)}")
+        head = self._anchors.get(key)
         with self.pool.room_lock:
             try:
                 _retried(os.rename, folder, aside)
@@ -1031,6 +1032,12 @@ class HistoryManager:
             except OSError:
                 if os.path.lexists(aside):
                     _retried(os.rename, aside, folder)
+                    if head is not None:   # (it holds again)
+                        try:
+                            self._append_heads([head])
+                        except OSError as e:
+                            self.state.log(f"history {key}: its chain head can't be written "
+                                           f"again: {e}")
                 raise
 
     def _finish_deletes(self) -> None:
