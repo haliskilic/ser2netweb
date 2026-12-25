@@ -27,7 +27,7 @@
     <span class="stat-v mono">{{ totals.rx or 0 }} / {{ totals.tx or 0 }}</span></div>
   <div class="stat" title="{{ _('frames the adapter or this computer could not keep (a full receive buffer)') }}"><span class="stat-k">{{ _("Lost") }}</span>
     <span class="stat-v mono{% if totals.dropped %} warn-text{% endif %}">{{ totals.dropped or 0 }}</span></div>
-  <div class="stat"><span class="stat-k">{{ _("Bit rate") }}</span>
+  <div class="stat"{% if wanted %} data-carries-fd="{{ '1' if wanted.fd else '0' }}" data-carries-len8="{{ '1' if wanted.cc_len8_dlc else '0' }}"{% endif %}><span class="stat-k">{{ _("Bit rate") }}</span>
     <span class="stat-v">{{ bitrate(wanted.bitrate or bus.bus.bitrate) }}{% if wanted.fd %} <span class="tag">FD {{ bitrate(wanted.data_bitrate) }}</span>{% endif %}
       · {{ _("listens only") if wanted.listen_only else _("takes part") }}</span></div>
   <div class="stat"><span class="stat-k">{{ _("Clients") }}</span>

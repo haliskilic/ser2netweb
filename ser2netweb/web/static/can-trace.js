@@ -39,9 +39,10 @@
   var counter = 0;             // a number per kept item (n), for trimming the view
   var base = null;             // the first frame's time: {hi, lo, sec, ns}
   var lastById = {};           // can_id -> its last frame's time (ns from base)
+  var idsKept = 0;             // how many identifiers it has (forgetIds)
   var filter = null, showErrors = true, showOwn = true, timeMode = "abs";
   var paused = false, pausedSkipped = 0;
-  var follow = true, programmatic = false, dirty = false, timer = 0;
+  var follow = true, moved = -1, dirty = false, timer = 0;
   var rowPool = [], rowH = 20, selected = null;
   var ws = null, opened = false, retries = 0, retryTimer = 0, lastSeq = 0, session = 0;
   var gone = false, waiting = false, reqNo = 0, decoder = null, encoder = null, headerAsked = 0;
@@ -163,6 +164,7 @@
   function add(f) {
     var k = key(f), prev = lastById[k];
     f.same = prev === undefined ? -1 : f.t - prev;
+    if (prev === undefined) idsKept++;
     lastById[k] = f.t;
     f.n = ++counter;
     frames.push(f);
@@ -186,10 +188,25 @@
     var removed = drop - viewStart;
     viewStart = drop;
     if (viewStart > CHUNK) { view.splice(0, viewStart); viewStart = 0; }
-    if (!follow && removed) {
-      programmatic = true;
-      scroller.scrollTop = Math.max(0, scroller.scrollTop - removed * rowH);
-    }
+    if (!follow && removed) moveTo(Math.max(0, scroller.scrollTop - removed * rowH));
+    if (idsKept > 2 * MAX_FRAMES) forgetIds();
+  }
+  // the last times of identifiers whose frames are all gone (a bus with ever new
+  // identifiers, a fuzzer's or a load generator's, would keep one for each)
+  function forgetIds() {
+    var since = firstTime(), kept = {}, n = 0;
+    Object.keys(lastById).forEach(function (k) {
+      if (lastById[k] >= since) { kept[k] = lastById[k]; n++; }
+    });
+    lastById = kept;
+    idsKept = n;
+  }
+  // moves the list; its scroll event is not the user's (known by where it stands then). No
+  // move gives no event: nothing to wait for
+  function moveTo(top) {
+    var was = scroller.scrollTop;
+    scroller.scrollTop = top;
+    if (scroller.scrollTop !== was) moved = scroller.scrollTop;
   }
   function passes(f) {
     if (f.mark) return true;
@@ -224,7 +241,7 @@
     if (spacer.offsetHeight !== height) spacer.style.height = height + "px";
     if (follow) {
       var bottom = Math.max(0, height - scroller.clientHeight);
-      if (Math.abs(scroller.scrollTop - bottom) > 1) { programmatic = true; scroller.scrollTop = bottom; }
+      if (Math.abs(scroller.scrollTop - bottom) > 1) moveTo(bottom);
     }
     var top = scroller.scrollTop, first = Math.max(0, Math.floor(top / rowH) - OVERSCAN);
     var last = Math.min(total, Math.ceil((top + scroller.clientHeight) / rowH) + OVERSCAN);
@@ -289,7 +306,7 @@
   }
   function updateCount() {
     var kept = frames.length - countMarks(), sv = view.length - viewStart;
-    var text = CAN.t("tr_counts", "{0} frames kept · {1} shown", kept, sv);
+    var text = CAN.tn("tr_counts", "{0} frame kept · {1} shown", "{0} frames kept · {1} shown", kept, sv);
     if (paused && pausedSkipped)
       text += " · " + CAN.tn("tr_paused_skipped", "{0} frame not kept while paused", "{0} frames not kept while paused", pausedSkipped);
     set(countEl, text);
@@ -316,7 +333,7 @@
                  "  " + CAN.errorText(f.id, f.data, true));
     } else {
       var raw = f.id & ID_MASK;
-      lines.push("ID  " + CAN.idText(f.id) + "  (" + raw + ", " + (f.id & EFF ? "29-bit" : "11-bit") + ")" +
+      lines.push("ID  " + CAN.idText(f.id) + "  (" + raw + ", " + (f.id & EFF ? CAN.t("tr_29", "29-bit") : CAN.t("tr_11", "11-bit")) + ")" +
                  "  " + flags(f));
     }
     lines.push(CAN.t("tr_d_len", "length") + "  " + f.len + (rawDlc(f) ? "  (DLC " + rawDlc(f) + ")" : ""));
@@ -450,7 +467,9 @@
     if (h > 4) rowH = h;
 
     scroller.addEventListener("scroll", function () {
-      if (programmatic) { programmatic = false; return; }
+      var own = moved === scroller.scrollTop;
+      moved = -1;
+      if (own) return;
       follow = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - rowH * 1.5;
       dirty = true;
       draw();
@@ -479,7 +498,7 @@
       mark();
     });
     panel.querySelector("[data-trace-clear]").addEventListener("click", function () {
-      frames = []; view = []; viewStart = 0; lastById = {}; selected = null; detail.hidden = true;
+      frames = []; view = []; viewStart = 0; lastById = {}; idsKept = 0; selected = null; detail.hidden = true;
       pausedSkipped = 0; follow = true;
       dirty = true;
       mark();

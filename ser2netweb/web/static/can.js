@@ -292,6 +292,7 @@ var CAN = (function () {
     "rate-limit": "refused: more frames per second than the bus allows",
     "queue-full": "refused: too many frames are waiting already",
     "no-ack": "failed: nobody acknowledged it",
+    "bad-frame": "refused: not a valid CAN frame",
     "session-closed": "no result: the bus stopped or started anew first (it may have gone out all the same)"
   };
   function resultText(code, error) {
@@ -303,7 +304,13 @@ var CAN = (function () {
     return text;
   }
 
-  return {t: t, tn: tn, base: base, api: api, upload: upload, failText: failText, say: say,
+  // a whole number as typed ("100000", "1e5"), or null
+  function whole(text) {
+    var s = String(text === null || text === undefined ? "" : text).trim(), n = Number(s);
+    return s && Number.isSafeInteger(n) ? n : null;
+  }
+
+  return {t: t, tn: tn, whole: whole, base: base, api: api, upload: upload, failText: failText, say: say,
           banner: banner, el: el, whileShown: whileShown, redraw: redraw, hhmm: hhmm,
           hex: hex, idText: idText, parseIds: parseIds, idMatches: idMatches,
           errorText: errorText, hexBytes: hexBytes, FD_LENGTHS: FD_LENGTHS,
@@ -698,7 +705,7 @@ var CAN = (function () {
     if (!panel) return;
     var body = panel.querySelector("[data-ids-body]"), count = panel.querySelector("[data-ids-count]");
     var box = panel.querySelector("[data-ids-filter]"), sortSel = panel.querySelector("[data-ids-sort]");
-    var rows = {}, last = [], filter = null, inFlight = false;
+    var rows = {}, last = [], filter = null, inFlight = false, changed = [];
     var L = {id: "ID", count: t("ids_count", "Count"), rate: t("ids_rate", "Rate"),
              period: t("ids_period", "Period (ms)"), data: t("ids_data", "Last data"), age: t("ids_age", "Last seen")};
     function num(v, d) { return v === null || v === undefined ? "–" : (+v).toFixed(d); }
@@ -741,12 +748,17 @@ var CAN = (function () {
         if (!b) { b = el("span", "byte", text); c.data.appendChild(b); tr._bytes.push(b); continue; }
         if (b.textContent !== text) {
           b.textContent = text;
-          b.classList.remove("chg");
-          void b.offsetWidth;   // (starts the fade again)
-          b.classList.add("chg");
+          changed.push(b);
         }
       }
       if (r.rtr && c.data.textContent !== t("tr_remote", "remote request")) c.data.textContent = t("tr_remote", "remote request");
+    }
+    // the changed bytes' fade starts again: one layout for all of them, not one per byte
+    function flash() {
+      changed.forEach(function (b) { b.classList.remove("chg"); });
+      if (changed.length) void body.offsetWidth;
+      changed.forEach(function (b) { b.classList.add("chg"); });
+      changed = [];
     }
     function sortKey(r) {
       var s = sortSel.value;
@@ -781,6 +793,7 @@ var CAN = (function () {
         Object.keys(rows).forEach(function (k) {
           if (!keep[k]) { if (rows[k].parentNode) rows[k].parentNode.removeChild(rows[k]); delete rows[k]; }
         });
+        flash();
       }
       var said = filter ? t("ids_shown", "{0} of {1} shown", shown.length, last.length) : tn("ids_total", "{0} identifier", "{0} identifiers", last.length);
       if (count.textContent !== said) count.textContent = said;
@@ -849,6 +862,22 @@ var CAN = (function () {
     }
     form.addEventListener("input", recheck);
     form.addEventListener("change", recheck);
+    // what the bus carries now (CAN FD frames; a DLC of 9 to 15): the header strip says it,
+    // also after a change made in the Settings tab or by somebody else
+    function carries() {
+      var h = document.querySelector("#can-header [data-carries-fd]"), rawdlc = f("rawdlc");
+      if (!h) return;
+      var fd = h.getAttribute("data-carries-fd") === "1", len8 = h.getAttribute("data-carries-len8") === "1";
+      if (fd === fdBus && (!rawdlc || len8 === !rawdlc.closest("label").hidden)) return;
+      fdBus = fd;
+      page.setAttribute("data-bus-fd", fd ? "1" : "0");
+      Array.prototype.forEach.call(panel.querySelectorAll("[data-fd-only]"), function (x) { x.hidden = !fd; });
+      if (rawdlc) rawdlc.closest("label").hidden = !len8;
+      recheck();
+    }
+    document.addEventListener("htmx:afterSettle", function (e) {
+      if (e.target && e.target.id === "can-header") carries();
+    });
     function result(text, ok, line) {
       var li = el("li", ok ? "ok-text" : "warn-text");
       var d = new Date();
@@ -1037,7 +1066,7 @@ var CAN = (function () {
     form.addEventListener("submit", function (e) {
       e.preventDefault();
       if (form.reportValidity && !form.reportValidity()) return;
-      var body = {};
+      var body = {}, problem = "";
       Array.prototype.forEach.call(form.querySelectorAll("[data-s]"), function (f) {
         if (f.disabled) return;
         var k = f.getAttribute("data-s"), v = f.type === "checkbox" ? f.checked : f.value;
@@ -1047,9 +1076,15 @@ var CAN = (function () {
         }
         if (f.getAttribute("data-st") === "text") v = String(v);   // (the TDC mode)
         else if (v === "true" || v === "false") v = v === "true";
-        else if (typeof v === "string") v = /point/.test(k) ? Number(v) : parseInt(v, 10) || 0;
+        else if (typeof v === "string" && /point/.test(k)) v = Number(v);
+        else if (typeof v === "string") {
+          var n = v.trim() ? CAN.whole(v) : 0;
+          if (n === null) problem = t("tool_bad_int", "{0}: enter a whole number.", k);
+          v = n;
+        }
         body[k] = v;
       });
+      if (problem) { CAN.banner(out, "error", problem, null, true); return; }
       var go = form.querySelector('button[type="submit"]');
       busy(go, true);
       api("PUT", "/buses/" + encodeURIComponent(id) + "/settings", body).then(function (res) {
