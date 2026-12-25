@@ -79,6 +79,7 @@ def section_label(section: str) -> str:
               "ldap": "LDAP", "oidc": "OIDC", "cluster": _("LAN cluster"),
               "notifications": _("Notifications"), "syslog": _("Syslog"),
               "updates": _("Updates"),
+              "history": _("Traffic history"),
               "fleet": _("Fleet updates"), "defaults": _("Serial defaults"),
               "console_library": _("Commands"), changes.BOOTENV: _("Bootloader profiles")}
     return labels.get(section, section)
