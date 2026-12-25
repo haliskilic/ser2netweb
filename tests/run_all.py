@@ -22,6 +22,9 @@ task or a thread that died, a logged traceback); -v shows the end of its stderr 
 always, the longest first (DURATIONS), and prints each file's PASS / FAIL block whole when
 the file ends; then the SERIAL files run one by one with nothing next to them. -j 1 runs
 every file one after the other in the order of the lists.
+
+On POSIX a file that ends with something it started still running has that killed and named
+in its block, and SIGTERM / SIGHUP stop the run as Ctrl+C does: nothing is left behind.
 """
 import contextlib
 import os
@@ -574,10 +577,40 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str, str]:
+def _left_running(pgid: int, wait: float = 2.0) -> list[str]:
+    """What a test file that has ended left running in its process group, now killed: a
+    server it did not stop would hold its ports and a CPU for the rest of the run. "PID
+    command" of each (POSIX; none after ``wait`` seconds, for what is just ending)."""
+    if os.name != "posix":
+        return []
+    end = time.monotonic() + wait
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):  # (macOS: EPERM for zombies only)
+            return []
+        if time.monotonic() > end:
+            break
+        time.sleep(0.05)
+    found = [f"(process group {pgid})"]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        listing = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,stat=,args="], timeout=10,
+                                 stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                                 encoding="utf-8", errors="replace").stdout
+        rows = [ln.split(None, 3) for ln in listing.splitlines()]
+        found = [f"{row[1]} {row[3][:150]}" for row in rows   # (Z: ended, not waited for)
+                 if len(row) == 4 and row[0] == str(pgid) and not row[2].startswith("Z")]
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    return found
+
+
+def run_test(path: str, timeout: float = TEST_TIMEOUT,
+             left: list | None = None) -> tuple[int | None, str, str]:
     """Run one test file: (exit code, stdout, stderr); exit code None when it ran past
     ``timeout`` seconds and was killed, with everything it started (then the output is
-    what it wrote until then)."""
+    what it wrote until then). What a file that ended by itself left running is killed
+    too, and added to ``left`` (_left_running)."""
     # Children write UTF-8 regardless of the console code page (Windows: cp1252),
     # and undecodable bytes never crash the runner.
     # -u (unbuffered, the test alone): one killed at its time limit has written what it
@@ -595,6 +628,9 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
         if stopped:  # (Ctrl+C came while it started: _stop_all did not see it)
             _kill_tree(proc)
         out, err = proc.communicate(timeout=timeout)
+        found = _left_running(proc.pid)
+        if left is not None:
+            left += found
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
@@ -639,7 +675,8 @@ def _result(name: str, verbose: bool = False) -> Result:
     # Per-test wall-clock cap: a wedged test must fail loudly (with its partial
     # output) rather than hang the whole CI job until the 6-hour runner limit.
     limit = TIMEOUTS.get(name, TEST_TIMEOUT)
-    code, stdout, stderr = run_test(path, limit)
+    left: list[str] = []
+    code, stdout, stderr = run_test(path, limit, left)
     dt = time.time() - t0
     if code is None:
         return Result(False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
@@ -647,7 +684,8 @@ def _result(name: str, verbose: bool = False) -> Result:
     ended = bool(_LAST_LINE.match((stdout.rstrip().splitlines() or [""])[-1]))
     ok = code == 0 and ended
     why = "" if ok or code else ", status 0, but its last line is no PASS or SKIP line: ended early?"
-    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s{why})\n"
+    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s{why})\n" + _indented(
+        [f"(left running, killed: {what})" for what in left])
     if not ok:
         return Result(False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]))
     tail = stdout[-4000:] if verbose else ""
@@ -769,7 +807,24 @@ def jobs_from(argv) -> int:
     return int(value)
 
 
+def _stop_on_signals() -> None:
+    """SIGTERM (`timeout`, kill) and SIGHUP (the terminal closed) end the run as Ctrl+C
+    does, with the running tests and what they started: those are in sessions of their own
+    and would go on. A signal ignored from outside (nohup) stays ignored."""
+    def stop(signum, _frame) -> None:
+        for sig in caught:   # (one is enough: don't interrupt the clean-up)
+            signal.signal(sig, signal.SIG_IGN)
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    caught = [sig for sig in (signal.SIGTERM, signal.SIGHUP)
+              if signal.getsignal(sig) == signal.SIG_DFL]
+    for sig in caught:
+        signal.signal(sig, stop)
+
+
 def main(argv) -> int:
+    if os.name == "posix":
+        _stop_on_signals()
     with contextlib.suppress(AttributeError, ValueError):  # don't die on a narrow console
         sys.stdout.reconfigure(errors="replace")
     want_socat = "--socat" in argv

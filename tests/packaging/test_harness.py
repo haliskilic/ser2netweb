@@ -10,6 +10,8 @@ Checked:
     SKIP), so one ended half-way by a sys.exit(0) of the code under test fails;
   * -v shows the end of a passing file's stderr, and the summary names a pass with an error
     there (a background task or a thread that died);
+  * (POSIX) what an ended file left running is killed and named, and SIGTERM / SIGHUP stop
+    the running tests with what they started, as Ctrl+C does;
   * -j N: files run N at a time (two that wait for each other both pass), each one's
     PASS / FAIL block (stdout and stderr) printed whole, failures and skips collected; the
     longest first (DURATIONS), the SERIAL ones apart, every name there a listed file; -j
@@ -52,6 +54,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests import run_all
 from tests import _server
 from tests import flake_hunt
+from tests._optional import need
 from tests._server import Server, show_log_on_failure
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -179,6 +182,100 @@ def test_parallel_runs():
     assert by_name["gone.py"].startswith("FAIL  gone.py  (missing"), text
     print("run_all -j: files side by side, each one's block whole (stdout + stderr), failures "
           "and skipped parts collected  OK")
+
+
+# a "test" that ends and leaves a helper process running, whose output goes nowhere; {tail}:
+# how it goes on
+_LEAVES = """
+import subprocess, sys, time
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(300)  # left-by-a-test"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+open(__file__ + ".pids", "w").write(str(p.pid))
+{tail}
+"""
+
+
+def _gone(pid: int, wait: float = 10.0) -> bool:
+    """The process has ended (a zombie nobody waits for has too) within ``wait`` seconds."""
+    import psutil
+    end = time.monotonic() + wait
+    while time.monotonic() < end:
+        try:
+            if psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def _posix_with_psutil(what: str) -> bool:
+    if os.name != "posix":
+        print(f"SKIP {what}: POSIX process groups and signals")
+        return False
+    return need("psutil", what=what)
+
+
+def test_what_a_file_left_running():
+    if not _posix_with_psutil("what an ended test file left running"):
+        return
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    try:
+        for name, tail, ok in (("passes.py", 'print("PASS")', True),
+                               ("fails.py", 'sys.exit("the reason")', False)):
+            script = os.path.join(d, name)
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(_LEAVES.format(tail=tail))
+            out = io.StringIO()
+            with mock.patch.object(run_all, "HERE", d), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(out):
+                assert run_all.run_one(name) is ok, out.getvalue()
+            with open(script + ".pids", encoding="utf-8") as fh:
+                pid = int(fh.read())
+            assert _gone(pid), f"{name}: the process it started still runs"
+            assert "      (left running, killed: " in out.getvalue(), out.getvalue()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("run_all: what an ended file left running is killed and named in its block  OK")
+
+
+def test_sigterm_stops_the_running_tests():
+    if not _posix_with_psutil("SIGTERM / SIGHUP to run_all"):
+        return
+    import signal
+    d = tempfile.mkdtemp(prefix="s2n_harness_")
+    script = os.path.join(d, "waits.py")
+    try:
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(_LEAVES.format(tail="time.sleep(300)"))
+        runner = ("import sys; from tests import run_all; run_all.HERE = sys.argv[1]; "
+                  "run_all.PORTABLE[:] = ['waits.py']; sys.exit(run_all.main(sys.argv[2:]))")
+        for sig, args in ((signal.SIGTERM, []), (signal.SIGTERM, ["-j", "2"]),
+                          (signal.SIGHUP, [])):
+            log = os.path.join(d, "run.log")
+            with open(log, "wb") as fh:
+                proc = subprocess.Popen([sys.executable, "-c", runner, d, *args],
+                                        cwd=os.path.dirname(HERE), stdin=subprocess.DEVNULL,
+                                        stdout=fh, stderr=fh)
+            try:
+                pid, end = 0, time.monotonic() + 60
+                while not pid and time.monotonic() < end and proc.poll() is None:
+                    with contextlib.suppress(OSError, ValueError):
+                        with open(script + ".pids", encoding="utf-8") as fh:
+                            pid = int(fh.read())
+                    time.sleep(0.05)
+                assert pid, "the test never started: " + open(log, encoding="utf-8").read()
+                proc.send_signal(sig)
+                assert proc.wait(timeout=30) != 0, "a stopped run is no pass"
+                assert _gone(pid), f"{sig.name} {args}: what the running test started goes on"
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            os.remove(script + ".pids")
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("run_all: SIGTERM / SIGHUP stop the running tests with what they started  OK")
 
 
 def _run_scripts(scripts: dict, verbose: bool = False, **lists) -> tuple[dict, str]:
@@ -686,6 +783,8 @@ if __name__ == "__main__":
     test_parallel_runs()
     test_ends_at_its_last_line()
     test_unnoticed_errors_are_named()
+    test_what_a_file_left_running()
+    test_sigterm_stops_the_running_tests()
     test_parallel_plan_and_jobs()
     test_port_claims()
     test_server_moves_off_a_taken_port()
