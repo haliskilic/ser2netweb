@@ -53,6 +53,8 @@ repeat interval.
 The client events send the client's IP address, a failed sign-in the account name and the
 IP address; with ``mask_personal_data`` an address goes out only as its network and no
 account name at all (mask_address, sign_in_detail).
+With email_method "microsoft365" the e-mail goes through Microsoft 365 with an app
+registration's access token instead of a password (mail_oauth.py).
 Standard library only (urllib, smtplib).
 """
 from __future__ import annotations
@@ -77,7 +79,7 @@ from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from typing import Any, Awaitable, Callable, Optional
 
-from . import __version__, certwatch, i18n, storage, user_agent
+from . import __version__, certwatch, i18n, mail_oauth, storage, user_agent
 from .config import node_name as configured_name
 from .engine.cluster import PEER_TTL, peer_addr
 from .engine.netguard import LogEvery
@@ -162,9 +164,9 @@ def microsoft_note() -> str:
     return _("E-mail signs in to a Microsoft mail server with a password. Microsoft 365 turns "
              "password sign-in for SMTP off by default for existing organizations, step by step "
              "from the end of January 2027; e-mail notifications then stop with a refused "
-             "sign-in. What helps: a Microsoft 365 admin can exempt the mailbox for a while (until "
-             "31 March 2027), or send through a mail relay or another mail server, or use a "
-             "webhook.")
+             "sign-in. What helps: send by “Microsoft 365 without a password” (with an app "
+             "registration); or a Microsoft 365 admin can exempt the mailbox for a while (until "
+             "31 March 2027), or use a mail relay, another mail server or a webhook.")
 
 
 _LOST = ("reconnecting", "device-missing")
@@ -677,11 +679,34 @@ def send_email(settings, event: str, mapping: str, detail: str, url: str = "",
     where = f"{name} ({host})" if name and name != host else host
     msg.set_content(text + "\n\n-- \n" + _("ser2netweb {0} on {1}").format(__version__, where)
                     + "\n", cte="quoted-printable")
-    ctx = ssl.create_default_context()
-    # what smtplib would say in EHLO, but a name outside ASCII, which it can't send, encoded
-    # (None: a name without a dot; smtplib gives the address instead)
+    if getattr(settings, "microsoft365", False):   # (settings made before it)
+        refused = _send_microsoft365(settings, msg)
+    else:
+        refused = _send_smtp(settings, msg)
+    if not refused:
+        return ""
+    return (f"e-mail via {mail_server(settings)} was not taken for "
+            + ", ".join(f"{rcpt} ({why})" for rcpt, why in refused.items()))
+
+
+def mail_server(settings) -> str:
+    """Where e-mail goes, for messages: "host:port", or "Microsoft 365"."""
+    if getattr(settings, "microsoft365", False):
+        return "Microsoft 365"
+    return f"{settings.smtp_host}:{settings.smtp_port}"
+
+
+def _local_name() -> Optional[str]:
+    """The name for EHLO: what smtplib would say, but a name outside ASCII, which it can't
+    send, encoded (None: a name without a dot; smtplib gives the address instead)."""
     fqdn = socket.getfqdn()
-    local = ascii_host(fqdn) if "." in fqdn else None
+    return ascii_host(fqdn) if "." in fqdn else None
+
+
+def _send_smtp(settings, msg: EmailMessage) -> dict[str, str]:
+    """Send `msg` through the mail server that is set; the recipients it refused, with why."""
+    ctx = ssl.create_default_context()
+    local = _local_name()
     if settings.smtp_security == "ssl":
         smtp: smtplib.SMTP = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port,
                                              local_hostname=local, timeout=TIMEOUT_S,
@@ -694,15 +719,37 @@ def send_email(settings, event: str, mapping: str, detail: str, url: str = "",
             smtp.starttls(context=ctx)
         if settings.smtp_username:
             login(smtp, settings.smtp_username, settings.smtp_password)
-        if not getattr(settings, "email_separately", False):  # (settings made before it)
-            refused = {rcpt: _smtp_answer(answer)
-                       for rcpt, answer in (smtp.send_message(msg) or {}).items()}
-        else:
-            refused = _send_separately(smtp, msg, settings.recipients)
-    if not refused:
-        return ""
-    return (f"e-mail via {settings.smtp_host}:{settings.smtp_port} was not taken for "
-            + ", ".join(f"{rcpt} ({why})" for rcpt, why in refused.items()))
+        return _send_all(smtp, settings, msg)
+
+
+def _send_microsoft365(settings, msg: EmailMessage) -> dict[str, str]:
+    """Send `msg` through Microsoft 365 as the From's mailbox, with an access token in place of
+    a password (mail_oauth.py); the recipients it refused, with why. A token kept from an
+    earlier mail that is refused is replaced by a new one, once."""
+    app = (settings.m365_tenant.strip(), settings.m365_client_id.strip(),
+           settings.m365_client_secret.strip())
+    while True:
+        token, kept = mail_oauth.access_token(*app)
+        smtp = smtplib.SMTP(mail_oauth.SMTP_HOST, mail_oauth.SMTP_PORT,
+                            local_hostname=_local_name(), timeout=TIMEOUT_S)
+        with smtp:
+            smtp.starttls(context=ssl.create_default_context())
+            try:
+                mail_oauth.sign_in(smtp, mail_oauth.mailbox(settings.email_from), token)
+            except smtplib.SMTPAuthenticationError:
+                mail_oauth.forget(token)
+                if not kept:
+                    raise
+                continue
+            return _send_all(smtp, settings, msg)
+
+
+def _send_all(smtp: smtplib.SMTP, settings, msg: EmailMessage) -> dict[str, str]:
+    """`msg` to every recipient, as one message or one each (settings.email_separately)."""
+    if getattr(settings, "email_separately", False):  # (settings made before it)
+        return _send_separately(smtp, msg, settings.recipients)
+    return {rcpt: _smtp_answer(answer)
+            for rcpt, answer in (smtp.send_message(msg) or {}).items()}
 
 
 def _send_separately(smtp: smtplib.SMTP, msg: EmailMessage,
@@ -1237,8 +1284,9 @@ class Notifier:
                 errors.append(
                     Failure("webhook", s.webhook_format, result, s.webhook_url.strip())
                     if channel == "webhook" else
-                    Failure("e-mail", f"{s.smtp_host}:{s.smtp_port}", result,
-                            s.smtp_username + s.smtp_password))
+                    Failure("e-mail", mail_server(s), result,
+                            "" if s.microsoft365 else s.smtp_username + s.smtp_password,
+                            microsoft365=s.microsoft365))
             elif isinstance(result, BaseException):
                 raise result
             elif result:
@@ -1260,8 +1308,10 @@ class Failure:
     """A channel a notification did not reach: str() is the English line for the log,
     shown() the message for the page, in its language."""
 
-    def __init__(self, channel: str, where: str, error: BaseException, sent: str = ""):
+    def __init__(self, channel: str, where: str, error: BaseException, sent: str = "",
+                 microsoft365: bool = False):
         self.channel, self.where, self.error = channel, where, error
+        self.microsoft365 = microsoft365
         self.non_ascii = not sent.isascii()   # in the URL / the user name or password
 
     def __str__(self) -> str:
@@ -1276,12 +1326,17 @@ class Failure:
                    else _("the user name or password has characters that can't be sent")
                    if self.non_ascii else
                    _("the sender address has characters that can't be sent"))
+        elif isinstance(e, mail_oauth.TokenError):
+            why = e.shown()
+        elif self.microsoft365 and isinstance(e, smtplib.SMTPAuthenticationError):
+            why = mail_oauth.refused_text(e)
         elif isinstance(e, smtplib.SMTPAuthenticationError):
             why = _("the server did not accept the user name or password (SMTP {0})").format(
                 e.smtp_code)
             if self.non_ascii:
                 why += " " + _("— they have letters outside ASCII, which some servers don't take")
-        elif isinstance(e, smtplib.SMTPNotSupportedError) and "AUTH" in str(e):
+        elif (isinstance(e, smtplib.SMTPNotSupportedError) and "AUTH" in str(e)
+              and not self.microsoft365):
             why = _("the server offers no sign-in (SMTP AUTH): leave the user name empty")
         elif isinstance(e, smtplib.SMTPNotSupportedError) and "STARTTLS" in str(e):
             why = _("the server does not offer STARTTLS: choose another security setting")

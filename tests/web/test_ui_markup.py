@@ -452,8 +452,10 @@ def test_htmx_config():
 # third-party secrets and the user name / id beside each: never this UI's sign-in
 SECRET_FIELDS = {"mqtt_password", "ldap_bind_password", "oidc_client_secret", "key",
                  "notify_smtp_password", "notify_webhook_url", "tls_key_password",
+                 "notify_m365_client_secret",
                  "network_tls_key_password"}
-SECRET_IDS = {"mqtt_username", "ldap_bind_dn", "oidc_client_id", "notify_smtp_username"}
+SECRET_IDS = {"mqtt_username", "ldap_bind_dn", "oidc_client_id", "notify_smtp_username",
+              "notify_m365_client_id"}
 PM_OPT_OUT = ("data-1p-ignore", "data-lpignore", "data-bwignore")
 
 

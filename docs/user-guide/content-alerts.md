@@ -162,4 +162,4 @@ and network lines](line-history.md)). CAN buses have their own alerts ([CAN buse
 
 ---
 
-**Next:** [Bootloader environment](bootloader.md) · **Related:** [Features](features.md) · [Traffic history of serial and network lines](line-history.md) · [Traffic history](traffic-history.md)
+**Next:** [Alert mail through Microsoft 365](alert-mail.md) · **Related:** [Features](features.md) · [Traffic history of serial and network lines](line-history.md) · [Traffic history](traffic-history.md)

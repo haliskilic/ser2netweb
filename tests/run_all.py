@@ -236,6 +236,7 @@ PORTABLE = [
     "ops/test_notify_delivery.py",    # unusable webhook URLs, Basic auth, refused recipients, mail headers
     "ops/test_notify_budget.py",      # both channels at once, room for device events, the last state sent
     "ops/test_notify_edges.py",       # non-ASCII URLs, failure texts, STARTTLS order, worker/history/disk edges
+    "ops/test_mail_oauth.py",         # Microsoft 365 without a password, against stand-in servers
     "ops/test_syslog.py",
     "ops/test_syslog_edges.py",      # syslog: severities, bad names, idle-socket checks, stop paths
     "ops/test_monitoring_templates.py",

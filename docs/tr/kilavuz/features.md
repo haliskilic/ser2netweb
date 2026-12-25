@@ -391,14 +391,16 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   PLAIN / LOGIN / CRAM-MD5), adres IDNA ve yüzde kodlamasıyla gönderilir. Webhook adresindeki
   kullanıcı adı ve parola (`https://kullanıcı:parola@sunucu/yol`) HTTP Basic kimlik
   doğrulamasıyla gönderilir.
-  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): ser2netweb bir posta
-  sunucusuna kullanıcı adı ve parolayla giriş yapar; Microsoft ise bu girişi (Basic kimlik
+  **Microsoft 365** (`smtp.office365.com`, `smtp-mail.outlook.com`): Microsoft kullanıcı
+  adı ve parolayla girişi (Basic kimlik
   doğrulamalı SMTP AUTH) mevcut kuruluşlarda Ocak 2027 sonundan itibaren adım adım varsayılan
   olarak kapatıyor. Böyle bir sunucu ayarlıysa Ayarlar → *Bildirimler* ve başlangıç logu bunu
-  söyler. Kuruluşun bir yöneticisi
+  söyler. 3.13.0'dan beri e-posta, bir uygulama kaydıyla Microsoft 365 üzerinden **parolasız**
+  gönderilebilir ([Microsoft 365 ile bildirim e-postası](alert-mail.md)). Bunun dışında
+  kuruluşun bir yöneticisi
   [en çok 50 posta kutusunu](https://techcommunity.microsoft.com/blog/exchange/reminder-smtp-auth-basic-authentication-will-be-disabled-by-default-soon/4583078)
-  31 Mart 2027'ye kadar muaf tutabilir; kalıcı çözüm için kendi posta relay'inizi ya da başka
-  bir posta sunucusunu veya bir webhook'u (örneğin Teams) kullanın.
+  31 Mart 2027'ye kadar muaf tutabilir ya da kendi posta relay'inizi, başka
+  bir posta sunucusunu veya bir webhook'u (örneğin Teams) kullanırsınız.
 
 ## Güvenlik ve hesaplar
 

@@ -3868,6 +3868,9 @@ NOTIFY_DEFAULT_EVENTS = ("device_lost", "device_back", "start_failed", "link_los
                          "board_power_off")
 WEBHOOK_FORMATS = ("json", "slack", "teams", "discord", "telegram")
 SMTP_SECURITY = ("starttls", "ssl", "none")
+# how e-mail is sent: a mail server with (or without) a password, or Microsoft 365 with an app
+# registration (ser2netweb/mail_oauth.py)
+EMAIL_METHODS = ("smtp", "microsoft365")
 # the servers a mail program signs in to at Microsoft 365 and Outlook.com (the US government
 # clouds' too)
 MICROSOFT_SMTP = ("smtp.office365.com", "smtp-mail.outlook.com", "smtp.outlook.com",
@@ -3904,6 +3907,12 @@ class NotificationSettings:
     # mask_personal_data protects: text in a hand-edited one keeps it on (_PROTECTIVE)
     mask_personal_data: bool = field(default=False, metadata=_PROTECTIVE)
     email_separately: bool = field(default=False, metadata=_ONLY_TRUE)
+    # E-mail through Microsoft 365 without a password (3.13.0): the mailbox is email_from's
+    # address, the server Microsoft's; the smtp_* settings stay stored, unused meanwhile
+    email_method: str = "smtp"       # smtp | microsoft365
+    m365_tenant: str = ""            # directory (tenant) id, or a domain of the organization
+    m365_client_id: str = ""         # application (client) id
+    m365_client_secret: str = ""
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -3915,7 +3924,18 @@ class NotificationSettings:
         n.events = [e for e in (n.events or []) if e in NOTIFY_EVENTS]
         # a hand-edited value other than true is off, as before the setting existed
         n.email_separately = n.email_separately is True
+        if n.email_method not in EMAIL_METHODS:   # (hand-edited, or a later version's)
+            notes.append(FieldNote(
+                f"{path}email_method", "replaced", n.email_method, "smtp",
+                why=f"{path}email_method {_shown(n.email_method)} is not one of "
+                    f"{', '.join(EMAIL_METHODS)}: smtp is used"))
+            n.email_method = "smtp"
         return n
+
+    @property
+    def microsoft365(self) -> bool:
+        """E-mail goes through Microsoft 365 with an app registration (mail_oauth.py)."""
+        return self.email_method == "microsoft365"
 
     @property
     def recipients(self) -> list[str]:
@@ -3926,7 +3946,7 @@ class NotificationSettings:
         """E-mail signs in to one of Microsoft's mail servers (MICROSOFT_SMTP) with a user name
         and password, which Microsoft 365 turns off by default (notify.microsoft_note)."""
         host = self.smtp_host.strip().rstrip(".").lower()
-        return bool(self.smtp_username) and (
+        return bool(self.smtp_username) and not self.microsoft365 and (
             host in MICROSOFT_SMTP or host.endswith(".smtp.office365.com"))
 
     def validate(self) -> None:
@@ -3942,16 +3962,34 @@ class NotificationSettings:
             if self.webhook_format == "telegram" and not str(self.telegram_chat_id).strip():
                 raise ConfigError(_("Telegram needs a chat ID."))
         if self.recipients:
-            if not self.smtp_host.strip():
+            if self.microsoft365:
+                self._validate_microsoft365()
+            elif not self.smtp_host.strip():
                 raise ConfigError(_("E-mail notifications need an SMTP server."))
-            if not _is_int(self.smtp_port) or not (1 <= self.smtp_port <= 65535):
+            elif not _is_int(self.smtp_port) or not (1 <= self.smtp_port <= 65535):
                 raise ConfigError(_("SMTP port must be between 1 and 65535."))
-            if self.smtp_security not in SMTP_SECURITY:
+            elif self.smtp_security not in SMTP_SECURITY:
                 raise ConfigError(_("SMTP security must be one of {0}.").format(_choices(SMTP_SECURITY)))
             if any("@" not in a for a in self.recipients):
                 raise ConfigError(_("Each e-mail recipient needs an @."))
         if not _is_int(self.repeat_s) or not (0 <= self.repeat_s <= 86400):
             raise ConfigError(_("The repeat interval must be between 0 and 86400 seconds."))
+
+    def _validate_microsoft365(self) -> None:
+        from . import mail_oauth
+        if not (self.m365_tenant.strip() and self.m365_client_id.strip()
+                and self.m365_client_secret.strip()):
+            raise ConfigError(_("Microsoft 365 needs the tenant ID, the client ID and the client "
+                                "secret of the app registration."))
+        if not mail_oauth.tenant_ok(self.m365_tenant.strip()):
+            raise ConfigError(_("The Microsoft 365 tenant must be the directory (tenant) ID or a "
+                                "domain name of the organization."))
+        if not mail_oauth.client_id_ok(self.m365_client_id.strip()):
+            raise ConfigError(_("The Microsoft 365 client ID must be the application (client) ID, "
+                                "like 00001111-aaaa-2222-bbbb-3333cccc4444."))
+        if not mail_oauth.mailbox(self.email_from):
+            raise ConfigError(_("Microsoft 365 needs a sender (From): the address of the mailbox "
+                                "the app may send as."))
 
 
 # ---------------------------------------------------------------------------

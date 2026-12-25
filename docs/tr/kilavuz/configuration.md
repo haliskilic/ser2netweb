@@ -197,7 +197,7 @@ klasörünü verin:
   isteklerini çalışan ser2netweb'e bıraktığı yer (aşağıya bakın).
 
 **Gizli değerler:** `config.json` LDAP bind parolasını, OIDC client secret'ı, SMTP
-parolasını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eşlemenin MQTT broker
+parolasını, Microsoft 365 uygulamasının client secret'ını, webhook URL'sini (çoğu zaman içinde bir token vardır), her eşlemenin MQTT broker
 parolasını ve MQTT istemci anahtarı parolasını, CAN hatlarınınkileri (`can_buses[].mqtt`), TLS anahtar parolalarını (bir eşlemenin ve
 yönetim arayüzünün), cluster
 anahtarını (tüm düğümlerin eşlemelerini okumaya ve değiştirmeye yeter) ve oturum anahtarı

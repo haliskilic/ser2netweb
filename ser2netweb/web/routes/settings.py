@@ -31,7 +31,7 @@ from ...config import (
     API_TOKEN_DAYS_MAX, API_TOKEN_NAME, API_TOKEN_ROLES, API_TOKEN_SCOPES, API_TOKENS_MAX,
     BACKUPS_MIN_KEPT,
     EXPIRE_DAYS_MAX, EXPIRE_DAYS_MIN, HSTS_MAX_AGE_MAX, LOG_DAYS_MAX, NODE_NAME_ENV,
-    NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY,
+    EMAIL_METHODS, NODE_NAME_MAX, NOTIFY_EVENTS, REQUEST_LOG_MODES, ROLES, SMTP_SECURITY,
     SYSLOG_FACILITIES, SYSLOG_FRAMINGS, SYSLOG_STREAMS, SYSLOG_TRANSPORTS, TRACE_DAYS_MAX,
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
@@ -294,6 +294,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       session_minutes=state.config.session_timeout_s // 60,
                       notify=state.config.notifications, notify_events=NOTIFY_EVENTS,
                       webhook_formats=WEBHOOK_FORMATS, smtp_security=SMTP_SECURITY,
+                      email_methods=EMAIL_METHODS,
                       syslog=state.config.syslog,
                       syslog_status=state.syslog.status() if admin else None,
                       syslog_transports=SYSLOG_TRANSPORTS, syslog_framings=SYSLOG_FRAMINGS,
@@ -1929,6 +1930,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # the personal-data boxes: a form without them (a page opened before the upgrade)
         # keeps what is stored
         privacy = "notify_privacy_fields" in form
+        # what the page doesn't post stays as stored: the fields of the method not chosen (its
+        # script disables them), and the method itself on a page opened before the upgrade
+        method = form.get("notify_email_method", old.email_method)
+
+        def smtp(name: str, default: str) -> str:
+            if method != "smtp" and f"notify_{name}" not in form:
+                return str(getattr(old, name))
+            return form.get(f"notify_{name}", default).strip()
+
+        def m365(name: str) -> str:
+            return form.get(f"notify_{name}", getattr(old, name)).strip()
+        if method != "smtp" and "notify_smtp_port" not in form:
+            port = old.smtp_port
         return NotificationSettings.from_dict({
             "enabled": _checkbox(form, "notify_enabled"),
             "events": [e for e in NOTIFY_EVENTS if _checkbox(form, f"notify_event_{e}")],
@@ -1938,11 +1952,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             "telegram_chat_id": form.get("notify_telegram_chat_id", "").strip(),
             "email_to": form.get("notify_email_to", "").strip(),
             "email_from": form.get("notify_email_from", "").strip(),
-            "smtp_host": form.get("notify_smtp_host", "").strip(),
+            "smtp_host": smtp("smtp_host", ""),
             "smtp_port": port,
-            "smtp_security": form.get("notify_smtp_security", "starttls"),
-            "smtp_username": form.get("notify_smtp_username", "").strip(),
+            "smtp_security": smtp("smtp_security", "starttls"),
+            "smtp_username": smtp("smtp_username", ""),
             "smtp_password": pw if pw else old.smtp_password,   # blank => keep the stored one
+            "email_method": method,
+            "m365_tenant": m365("m365_tenant"),
+            "m365_client_id": m365("m365_client_id"),
+            "m365_client_secret": (form.get("notify_m365_client_secret", "").strip()
+                                   or old.m365_client_secret),   # (blank => as stored)
             "mask_personal_data": (_checkbox(form, "notify_mask_personal_data") if privacy
                                    else old.mask_personal_data),
             "email_separately": (_checkbox(form, "notify_email_separately") if privacy
@@ -1964,17 +1983,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             # refused: the form again with what was sent (if it could be read), but the
             # stored webhook URL and SMTP password
             shown = (None if sent is old else dataclasses.replace(
-                sent, webhook_url=old.webhook_url, smtp_password=old.smtp_password))
+                sent, webhook_url=old.webhook_url, smtp_password=old.smtp_password,
+                m365_client_secret=old.m365_client_secret))
             return await _failed(request, "notifications", str(e) + _typed_again(
-                form, "notify_webhook_url", "notify_smtp_password"), notify=shown)
+                form, "notify_webhook_url", "notify_smtp_password",
+                "notify_m365_client_secret"), notify=shown)
         new = state.config.notifications
         state.log(f"notification settings saved (enabled={new.enabled}, events={','.join(new.events)}, "
                   f"personal data {'masked' if new.mask_personal_data else 'sent'}, e-mail "
-                  f"{'to each recipient' if new.email_separately else 'to all recipients at once'})")
+                  f"{'to each recipient' if new.email_separately else 'to all recipients at once'}"
+                  f"{', through Microsoft 365' if new.microsoft365 else ''})")
         ctx.audit(request, "notification_settings", "; ".join(
             ["enabled" if new.enabled else "disabled"]
             + (["personal data masked"] if new.mask_personal_data else [])
-            + (["e-mail to each recipient"] if new.email_separately else [])))
+            + (["e-mail to each recipient"] if new.email_separately else [])
+            + (["e-mail through Microsoft 365"] if new.microsoft365 else [])))
         if form.get("then") == "test":
             if not configured_channels(new):
                 return _done(request, "notifications", error=_(

@@ -85,6 +85,7 @@ derinleştirdiği sayfanın ardından gelir.
 - [Seri ve ağ hatlarının trafik geçmişi](line-history.md): bir eşlemenin kaydettikleri, sanal cihaz olarak oynatma
 - [Trafik geçmişi](traffic-history.md): Geçmiş sekmesi, indirmeler, boyutlar, diğer düğümler
 - [Trafik içeriği uyarıları](content-alerts.md): trafikteki bir metni ya da baytları bildiren kurallar
+- [Microsoft 365 ile bildirim e-postası](alert-mail.md): posta kutusu parolası olmadan bildirim e-postaları
 - [Değişiklik geçmişi](change-history.md): yapılandırmanın sürümleri, farklar, geri yükleme
 - [CAN hatlarına genel bakış](can.md): ağda paylaşılan bir USB-CAN adaptörü; ayrıntısı:
   [CAN hatları: ayrıntılı rehber](../CAN.md) (hat kurulumu, geliştirici PC'leri için istemci,

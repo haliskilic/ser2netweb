@@ -751,6 +751,20 @@
         <label>{{ _("From") }} <span class="muted">({{ _("blank = ser2net@&lt;host&gt;") }})</span><input type="text" name="notify_email_from" value="{{ notify.email_from }}"></label>
       </div>
       <label class="chk"><input type="checkbox" name="notify_email_separately" {% if notify.email_separately %}checked{% endif %}> {{ _("Send each recipient a message of their own (they don’t see each other’s addresses)") }}</label>
+      <label>{{ _("Send by") }}
+        <select name="notify_email_method">
+          {% set methods = {'smtp': _('Mail server (SMTP)'), 'microsoft365': _('Microsoft 365 without a password')} %}
+          {% for x in email_methods %}<option value="{{ x }}" {% if x == notify.email_method %}selected{% endif %}>{{ methods[x] }}</option>{% endfor %}
+        </select></label>
+      <div data-show-when="notify_email_method=microsoft365">
+      <p class="hint">{{ _("An app registered in Microsoft Entra ID sends as the mailbox under From.") }} <a href="{{ source_url ~ '/blob/main/docs/' ~ ('tr/kilavuz/alert-mail.md' if request.state.lang == 'tr' else 'user-guide/alert-mail.md') }}" target="_blank" rel="noopener noreferrer">{{ _("How to set it up") }}</a></p>
+      <div class="grid3">
+        <label>{{ _("Tenant ID") }} <input type="text" name="notify_m365_tenant" value="{{ notify.m365_tenant }}" placeholder="contoso.onmicrosoft.com" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label>{{ _("Client ID") }} <input type="text" name="notify_m365_client_id" value="{{ notify.m365_client_id }}" placeholder="00001111-aaaa-2222-bbbb-3333cccc4444" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false"></label>
+        <label>{{ _("Client secret") }} <input type="password" name="notify_m365_client_secret" autocomplete="new-password" data-1p-ignore data-lpignore="true" data-bwignore placeholder="{% if notify.m365_client_secret %}{{ unchanged }}{% endif %}"></label>
+      </div>
+      </div>
+      <div data-show-when="notify_email_method=smtp">
       <div class="grid3">
         <label>{{ _("SMTP server") }} <input type="text" name="notify_smtp_host" value="{{ notify.smtp_host }}" placeholder="smtp.example.com"></label>
         <label>{{ _("Port") }} <input type="number" name="notify_smtp_port" min="1" max="65535" value="{{ notify.smtp_port }}"></label>
@@ -770,6 +784,7 @@
       {% if notify.microsoft_password %}
       <div class="banner warn">{{ microsoft_note() }}</div>
       {% endif %}
+      </div>
     </fieldset>
     <div class="row-actions start">
       <button class="btn primary" type="submit">{{ _("Save notifications") }}</button>

@@ -132,7 +132,9 @@ itself.
   excerpt of the traffic around the match, as it is. *Leave out personal data* sends
   addresses only as their network (`10.0.5.x`, IPv6 /48), no account names and no traffic
   excerpts; *Send each recipient a message of their own* keeps the
-  e-mail recipients from seeing each other. Where the data goes (and whether abroad) is up
+  e-mail recipients from seeing each other. With *Microsoft 365 without a password* the app's
+  tenant ID, client ID and secret go to `login.microsoftonline.com` for an access token, and the
+  message to `smtp.office365.com`. Where the data goes (and whether abroad) is up
   to the service you choose.
 - **Syslog (RFC 5424)** (Settings → *Syslog (RFC 5424)*, off by default): streams the chosen
   streams (*audit* records, *alerts*, and/or *system* `all.log` lines) over UDP, TCP or TLS

@@ -133,7 +133,9 @@ başka hiçbiri varsayılan olarak açık değildir.
   *Trafik içeriği eşleşti* (bir eşlemenin içerik kuralları, varsayılan olarak hiç yok)
   trafikten eşleşmenin çevresindeki bir alıntıyı olduğu gibi ekler. *Kişisel verileri gönderme* adresleri yalnızca ağlarıyla (`10.0.5.x`, IPv6 /48)
   gönderir, hesap adlarını ve trafik alıntılarını hiç göndermez; *Her alıcıya ayrı bir mesaj gönder* e-posta
-  alıcılarının birbirini görmesini önler. Verinin nereye (ve yurt dışına) gideceği
+  alıcılarının birbirini görmesini önler. *Parolasız Microsoft 365* seçiliyse uygulamanın tenant
+  ID'si, client ID'si ve client secret'ı erişim anahtarı (token) için `login.microsoftonline.com`'a,
+  mesaj da `smtp.office365.com`'a gider. Verinin nereye (ve yurt dışına) gideceği
   seçtiğiniz servise bağlıdır.
 - **Syslog (RFC 5424)** (Ayarlar → *Syslog (RFC 5424)*, varsayılan kapalı): seçilen akışları
   (*audit* denetim kayıtları, *alerts* uyarılar ve/veya *system* `all.log` satırları) UDP, TCP

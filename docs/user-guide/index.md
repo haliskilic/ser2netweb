@@ -82,6 +82,7 @@ deeper into.
 - [Traffic history of serial and network lines](line-history.md): what a mapping records, replay as a virtual device
 - [Traffic history](traffic-history.md): the History tab, downloads, sizes, other nodes
 - [Content alerts](content-alerts.md): rules that report a text or bytes in the traffic
+- [Alert mail through Microsoft 365](alert-mail.md): notification e-mails without a mailbox password
 - [Change history](change-history.md): versions of the configuration, differences, restore
 - [CAN buses: overview](can.md): a USB-CAN adapter shared over the network; in depth:
   [CAN buses in depth](../CAN.md) (setting up a bus, the developer-PC client, bench results)

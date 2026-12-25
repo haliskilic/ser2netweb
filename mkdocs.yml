@@ -151,6 +151,7 @@ nav:
           - Line traffic history: user-guide/line-history.md
           - Traffic history: user-guide/traffic-history.md
           - Content alerts: user-guide/content-alerts.md
+          - Alert mail through Microsoft 365: user-guide/alert-mail.md
           - Change history: user-guide/change-history.md
           - "CAN buses: overview": user-guide/can.md
           - CAN buses in depth: CAN.md
@@ -206,6 +207,7 @@ nav:
           - Hatların trafik geçmişi: tr/kilavuz/line-history.md
           - Trafik geçmişi: tr/kilavuz/traffic-history.md
           - Trafik içeriği uyarıları: tr/kilavuz/content-alerts.md
+          - Microsoft 365 ile bildirim e-postası: tr/kilavuz/alert-mail.md
           - Değişiklik geçmişi: tr/kilavuz/change-history.md
           - CAN hatlarına genel bakış: tr/kilavuz/can.md
           - "CAN hatları: ayrıntılı rehber": tr/CAN.md

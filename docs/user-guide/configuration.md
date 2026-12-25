@@ -185,7 +185,7 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
   their request to the running ser2netweb (see below).
 
 **Secrets:** `config.json` holds, in plain text, the LDAP bind password, the OIDC client
-secret, the SMTP password, the webhook URL (which often carries a token), each mapping's
+secret, the SMTP password, the Microsoft 365 app's client secret, the webhook URL (which often carries a token), each mapping's
 MQTT broker password and MQTT client key password, the CAN buses' (`can_buses[].mqtt`),
 the TLS key passwords (a mapping's and
 the admin UI's), the cluster
