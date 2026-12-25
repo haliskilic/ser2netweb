@@ -84,6 +84,7 @@ PEER_PATH = "/api/cluster/update/install"
 CAP = "rollout"            # the cap of a node that has PEER_PATH
 FORMAT = 1
 _ID = re.compile(r"[0-9a-f]{16}")
+AUDIT_MAX = 500            # an audit record's detail, at most (state.AUDIT_FIELD_MAX)
 _TEXT_MAX = 200            # a name, an address or a detail in rollout.json, at most
 # a node's install states while an update is under way there
 _UNDER_WAY = ("downloading", "installing", "waiting-restart")
@@ -124,6 +125,18 @@ class RolloutRefused(Exception):
 def _text(value: Any, limit: int = _TEXT_MAX) -> str:
     """A string of a peer's answer as kept and shown: one line, at most `limit`."""
     return " ".join(value.split())[:limit] if isinstance(value, str) else ""
+
+
+def names_in(names: list[str], room: int) -> str:
+    """The names for a record with `room` characters left: as many as fit, then how many
+    more there are."""
+    out = ", ".join(names)
+    kept = len(names)
+    while kept and len(out) > room:
+        kept -= 1
+        more = f"and {len(names) - kept} more"
+        out = ", ".join([*names[:kept], more])
+    return out
 
 
 def _number(value: Any) -> Optional[float]:
@@ -429,10 +442,12 @@ class Rollout:
                            **({"remote": True} if n.get("remote") else {})} for n in plan]}
             self._data, self._ip = data, ip or "local"
             await self._save()
-            names = ", ".join(f"{n['name']} ({n['addr']})" for n in data["nodes"])
-            self._audit(ip, "update_rollout_start",
-                        f"{version} to {len(plan)} node(s): {names}; batch {data['batch']}"
-                        + (", forced" if force else "") + f" (rollout {data['id']})", by)
+            # (the names last: a record of a long list is cut)
+            head = (f"{version} to {len(plan)} node(s); batch {data['batch']}"
+                    + (", forced" if force else "") + f" (rollout {data['id']}): ")
+            self._audit(ip, "update_rollout_start", head + names_in(
+                [f"{n['name']} ({n['addr']})" for n in data["nodes"]],
+                AUDIT_MAX - len(head)), by)
             self.state.log(f"updates: rollout {data['id']}: {by} updates {len(plan)} node(s) "
                            f"to ser2netweb {version}, {data['nodes'][0]['name']} first, then "
                            f"{data['batch']} at a time" + (" (forced)" if force else ""))
@@ -598,7 +613,10 @@ class Rollout:
                 if sent is not None and await self._took_it(n, sent, first + BUSY_MAX_S):
                     await self._set(n, "asked", "")
                     return True
-                if sent is None or again <= 0 or self._stopping():
+                if sent is not None and self._stopping():
+                    await self._set(n, "skipped", "not asked again: the rollout was stopped")
+                    return False
+                if sent is None or again <= 0:
                     await self._set(n, "skipped", "offline: it did not answer (signed)")
                     return False
                 again -= 1
@@ -639,6 +657,9 @@ class Rollout:
         end = self.clock() + BUSY_RETRY_S
         downloading, gone = False, False   # it said so; it does not answer now
         while self.clock() < end:
+            if self._stopping():   # (it may still have taken it: not much longer)
+                until = min(until, self.clock() + BUSY_RETRY_S)
+                end = min(end, until)
             await self.sleep(POLL_S)
             data = await self._local(n)
             gone = data is None

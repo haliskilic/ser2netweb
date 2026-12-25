@@ -118,7 +118,7 @@ from ... import __version__, layout
 from .. import MANIFEST, SUMS, github, howto
 from ..manifest import (MANIFEST_MAX_BYTES, NAME, SUMS_MAX_BYTES, Asset, Manifest,
                         ManifestError, check_sums, parse, parse_sums)
-from ..net import FetchError, fetch
+from ..net import FetchError, fetch, file_address
 from ..version import newer
 from . import (FAILED, FORMAT, HEALTH_TIMEOUT_S, INSTALLED, JSON_MAX_BYTES, LINUX_EXE,
                LINUX_SYSTEMD, OUTCOME_FILE, PENDING_FILE, REQUEST_FILE, RESULT_FILE,
@@ -186,11 +186,21 @@ class System:
 
 
 class _Refused(Exception):
-    """Why nothing is installed (English, one line)."""
+    """Why nothing is installed (English, one line). `retry`: for a reason that passes (a
+    source could not be asked now), so the same request may work later."""
+
+    def __init__(self, why: str, retry: bool = False) -> None:
+        super().__init__(why)
+        self.retry = retry
 
 
 class _No(Exception):
-    """Why one source has no release to install (English, one line): the next is asked."""
+    """Why one source has no release to install (English, one line): the next is asked.
+    `retry`: it could not be asked now (no connection, GitHub's limit of requests)."""
+
+    def __init__(self, why: str, retry: bool = False) -> None:
+        super().__init__(why)
+        self.retry = retry
 
 
 def _line(text: object, limit: int = 300) -> str:
@@ -495,7 +505,7 @@ def _from_github(version: str, key: str, trust: Trust, current: str) -> _Found:
         if e.status == 404:
             raise _No(f"GitHub has no release {tag}") from None
         raise _No(f"GitHub's API could not be asked for {tag} ({_line(e, 80)}): try again "
-                  "later") from None
+                  "later", retry=True) from None
     if release.tag != tag or not github.is_release(release):
         raise _No(f"GitHub's {tag} is a draft or a pre-release")
     try:
@@ -503,7 +513,8 @@ def _from_github(version: str, key: str, trust: Trust, current: str) -> _Found:
     except FetchError as e:
         if e.status == 404:
             raise _No(f"GitHub's release {tag} has no update manifest or no {SUMS}") from None
-        raise _No(f"GitHub's files of {tag} could not be fetched ({_line(e, 80)})") from None
+        raise _No(f"GitHub's files of {tag} could not be fetched ({_line(e, 80)})",
+                  retry=True) from None
     manifest, asset = _checked(raw_manifest, raw_sums, version, key, f"GitHub {tag}", current)
     for a in manifest.assets.values():  # (any file of the release: the manifest is one piece)
         listed = (release.files.get(a.name) or {}).get("digest", "")
@@ -524,7 +535,7 @@ def _from_github(version: str, key: str, trust: Trust, current: str) -> _Found:
                    "unknown": f"GitHub's API could not be asked ({attested.detail}): try "
                               "again later"}.get(attested.state, attested.state)
             raise _No(f"no attestation that {github.WORKFLOW} built {name} for {tag} "
-                      f"({_line(why, 160)})")
+                      f"({_line(why, 160)})", retry=attested.state == "unknown")
     return _Found(manifest, asset, "GitHub", (
         f"the manifest agrees with {SUMS} and with the SHA-256 GitHub's API lists, and "
         f"GitHub attests that {github.WORKFLOW} built {MANIFEST} and {asset.name} for {tag}"))
@@ -540,7 +551,7 @@ def _same_as_github(manifest: Manifest, where: str, trust: Trust) -> None:
             raise _No(f"GitHub has no release {manifest.version} with an update manifest to "
                       f"compare {where} with") from None
         raise _No(f"GitHub could not be reached to compare {where} with its release "
-                  f"({_line(e, 80)})") from None
+                  f"({_line(e, 80)})", retry=True) from None
     except (ManifestError, RecursionError) as e:
         raise _No(f"GitHub's manifest of {manifest.tag} can't be read ({_line(e, 80)})") from None
     if not manifest.same_release(theirs):
@@ -593,12 +604,11 @@ def _from_url(url: str, version: str, key: str, trust: Trust, current: str) -> _
     where = f"the web server {url}"
     if not trust.require_github_match and not url.lower().startswith("https://"):
         raise _No(f"{where} is not https://: not trusted without the comparison with GitHub")
-    base = url if url.endswith("/") else url + "/"
     try:
-        raw_manifest = fetch(base + MANIFEST, max_bytes=MANIFEST_MAX_BYTES).body
-        raw_sums = fetch(base + SUMS, max_bytes=SUMS_MAX_BYTES).body
+        raw_manifest = fetch(file_address(url, MANIFEST), max_bytes=MANIFEST_MAX_BYTES).body
+        raw_sums = fetch(file_address(url, SUMS), max_bytes=SUMS_MAX_BYTES).body
     except FetchError as e:
-        raise _No(f"{where}: {_line(e, 80)}") from None
+        raise _No(f"{where}: {_line(e, 80)}", retry=e.status != 404) from None
     manifest, asset = _checked(raw_manifest, raw_sums, version, key, where, current)
     if trust.require_github_match:
         _same_as_github(manifest, where, trust)
@@ -613,10 +623,11 @@ def _trusted_release(version: str, key: str, trust: Trust, current: str,
                      service: tuple[int, int], root: int,
                      say: Callable[[str], None]) -> _Found:
     """The release `version` from the first trusted source that has it, verified by that
-    source's rules. Raises _Refused with every source's reason."""
+    source's rules. Raises _Refused with every source's reason (`retry`: one of them could
+    only not be asked now)."""
     if trust.problem:
         raise _Refused(trust.problem)
-    reasons = []
+    reasons, retry = [], False
     for source in trust.sources:
         try:
             if source["kind"] == "github":
@@ -627,10 +638,11 @@ def _trusted_release(version: str, key: str, trust: Trust, current: str,
         except _No as e:
             say(f"not from this source: {e}")
             reasons.append(str(e))
+            retry = retry or e.retry
     if not reasons:
         raise _Refused("root's updater trusts no source (the trust file lists none it can use)")
     raise _Refused(f"no source root's updater trusts has a verified release {version}: "
-                   + "; ".join(reasons))
+                   + "; ".join(reasons), retry=retry)
 
 
 # ---------------------------------------------------------------------------------------
@@ -939,11 +951,11 @@ class _Run:
         finally:
             os.close(data)
 
-    def outcome(self, state: str, detail: str) -> None:
+    def outcome(self, state: str, detail: str, retry: bool = False) -> None:
         """outcome.json for ser2netweb (step 6); `from` is this binary's version (the
         note's, for an update a run before began), not what a request said."""
         doc = new_outcome({"id": self.rid, "from": self.ran, "version": self.version},
-                          state, _line(detail, 1000))
+                          state, _line(detail, 1000), retry=retry)
         if self.updates < 0:
             self.say(f"{OUTCOME_FILE} could not be written (no updates folder)")
             return
@@ -952,9 +964,9 @@ class _Run:
         except OSError as e:
             self.say(f"{OUTCOME_FILE} could not be written ({_why(e)})")
 
-    def refuse(self, why: str) -> int:
+    def refuse(self, why: str, retry: bool = False) -> int:
         self.say(f"refused, nothing changed: {_line(why, 1000)}")
-        self.outcome(FAILED, why)
+        self.outcome(FAILED, why, retry)
         return 1
 
     def failed(self, e: Exception) -> int:
@@ -1128,7 +1140,7 @@ class _Run:
                 raise _Refused(f"{program.folder} has no room for {asset.size} bytes")
             program.copy(src, asset.size, asset.sha256)
         except _Refused as e:
-            return self.refuse(str(e))
+            return self.refuse(str(e), e.retry)
         except OSError as e:
             return self.refuse(f"{program.folder}: {_why(e)}")
         self.say(f"the staged file is the release's {asset.name} ({asset.size} bytes, SHA-256 "
@@ -1438,7 +1450,7 @@ class _Run:
                     f"{asset.sha256})")
             src = self.staged(asset.name)
         except _Refused as e:
-            return self.refuse(str(e))
+            return self.refuse(str(e), e.retry)
         try:
             return self.install(self.program, found, src)
         finally:
@@ -1484,7 +1496,7 @@ class _Run:
             except OSError as e:
                 raise _Refused(f"{staged_file} can't be used ({_why(e)})") from None
         except _Refused as e:
-            return self.refuse(str(e))
+            return self.refuse(str(e), e.retry)
         try:
             return self.install(program, found, src)
         finally:
