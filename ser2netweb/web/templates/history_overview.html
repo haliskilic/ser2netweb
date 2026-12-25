@@ -39,8 +39,7 @@
        'busy': _('%(node)s is busy: try again in a moment.', node='{0}'),
        'truncated': _('More sessions match than are shown: narrow the search.'),
        'incomplete': _('Not every node answered, or finished its search in time: search again, or narrow it.'),
-       'found': _('%(num)s sessions', num='{0}'),
-       'failed': _('That did not work (HTTP {0}).'),
+       'found': [_('%(num)s session', num='{0}'), _('%(num)s sessions', num='{0}')],
        'd': _('%(n)s d', n='{0}'), 'h': _('%(n)s h', n='{0}'), 'm': _('%(n)s min', n='{0}'),
        's': _('%(n)s s', n='{0}')
      }|tojson|forceescape }}">

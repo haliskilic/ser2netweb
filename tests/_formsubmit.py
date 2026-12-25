@@ -19,7 +19,8 @@ then applyShowWhen (each [data-show-when="field=v1,v2"] element in document orde
 an <option> is disabled when it doesn't apply, and if it was the selected one the
 first option that is not disabled is selected; any other element sets every input,
 select and textarea inside it disabled or enabled, but a "Custom..." input stays
-disabled while its select is not on "custom"). option_rule=False is app.js
+disabled while its select is not on "custom"; then, in a block that applies but is inside
+a hidden one, a field the browser would refuse is disabled). option_rule=False is app.js
 before 2.9.0 (options were only hidden). tests/web/test_ui_layout.py checks the result
 against a real browser.
 """
@@ -161,6 +162,7 @@ class Form:
             inp = sel.parent.query_name(target)
             if inp is not None:
                 inp.disabled = self.value(sel) != "custom"
+        shown: dict = {}   # a [data-show-when] element -> does it apply
         for el in list(self.form.walk()):            # applyShowWhen
             spec = el.attrs.get("data-show-when")
             if spec is None:
@@ -169,7 +171,7 @@ class Form:
             ctrl = self.form.query_name(field)
             if ctrl is None:
                 continue
-            show = self.value(ctrl) in vals.split(",")
+            show = shown[id(el)] = self.value(ctrl) in vals.split(",")
             if el.tag == "option":
                 if not option_rule:
                     continue
@@ -183,7 +185,19 @@ class Form:
             for inp in el.walk():
                 if inp is not el and inp.tag in CONTROLS:
                     inp.disabled = not show or self._custom_unused(inp)
+        for el in self.form.walk():
+            if el.tag != "option" and shown.get(id(el)) and self._inside_hidden(el, shown):
+                for inp in el.walk():
+                    if inp is not el and inp.tag in CONTROLS and not inp.disabled and self._refused(inp):
+                        inp.disabled = True
         return self
+
+    @staticmethod
+    def _inside_hidden(el: El, shown: dict) -> bool:
+        p = el.parent
+        while p is not None and shown.get(id(p), True):
+            p = p.parent
+        return p is not None
 
     def _custom_unused(self, inp: El) -> bool:
         """app.js customUnused: a "Custom..." input whose select has another value."""
@@ -216,34 +230,37 @@ class Form:
 
     def invalid(self) -> list:
         """What constraint validation refuses (name: why) among the enabled controls."""
+        return [why for el in self._all(*CONTROLS)
+                if not el.disabled and not self._in_disabled_fieldset(el)
+                for why in self._refused(el)]
+
+    def _refused(self, el: El) -> list:
+        """What constraint validation refuses of one control, were it enabled."""
+        name = el.attrs.get("name", "?")
+        kind = el.attrs.get("type", "text").lower() if el.tag == "input" else el.tag
+        if kind in ("hidden", "submit", "button", "reset", "image"):
+            return []
         out = []
-        for el in self._all(*CONTROLS):
-            name = el.attrs.get("name", "?")
-            if el.disabled or self._in_disabled_fieldset(el):
-                continue
-            kind = el.attrs.get("type", "text").lower() if el.tag == "input" else el.tag
-            if kind in ("hidden", "submit", "button", "reset", "image"):
-                continue
-            value = self.value(el)
-            if "required" in el.attrs and (value == "" or (
-                    kind == "checkbox" and "checked" not in el.attrs)):
-                out.append(f"{name}: required")
-            if kind != "number" or value == "":
-                continue
-            v = float(value)
-            low, high = el.attrs.get("min"), el.attrs.get("max")
-            if low not in (None, "") and v < float(low):
-                out.append(f"{name}: {value} < min {low}")
-            if high not in (None, "") and v > float(high):
-                out.append(f"{name}: {value} > max {high}")
-            step = el.attrs.get("step", "1")
-            if step != "any":
-                # the step base: min, else the value attribute (so a value alone always fits)
-                base = float(low) if low not in (None, "") else float(
-                    el.attrs.get("value") or 0) if _FLOAT.fullmatch(el.attrs.get("value", "")) else 0.0
-                n = (v - base) / float(step)
-                if abs(n - round(n)) > 1e-9:
-                    out.append(f"{name}: {value} is off its step {step}")
+        value = self.value(el)
+        if "required" in el.attrs and (value == "" or (
+                kind == "checkbox" and "checked" not in el.attrs)):
+            out.append(f"{name}: required")
+        if kind != "number" or value == "":
+            return out
+        v = float(value)
+        low, high = el.attrs.get("min"), el.attrs.get("max")
+        if low not in (None, "") and v < float(low):
+            out.append(f"{name}: {value} < min {low}")
+        if high not in (None, "") and v > float(high):
+            out.append(f"{name}: {value} > max {high}")
+        step = el.attrs.get("step", "1")
+        if step != "any":
+            # the step base: min, else the value attribute (so a value alone always fits)
+            base = float(low) if low not in (None, "") else float(
+                el.attrs.get("value") or 0) if _FLOAT.fullmatch(el.attrs.get("value", "")) else 0.0
+            n = (v - base) / float(step)
+            if abs(n - round(n)) > 1e-9:
+                out.append(f"{name}: {value} is off its step {step}")
         return out
 
     @staticmethod

@@ -61,6 +61,11 @@
     for (var i = 1; i < arguments.length; i++) s = String(s).split("{" + (i - 1) + "}").join(arguments[i]);
     return s;
   };
+  // a text with a count: [the form for 1, the form for other numbers]
+  Overview.prototype.tn = function (key, n) {
+    var forms = this.texts[key];
+    return String(Array.isArray(forms) ? forms[n === 1 ? 0 : 1] : forms || key).split("{0}").join(n);
+  };
   // a node that can't be read now, as a sentence (old, forbidden, unreachable, busy, error);
   // why it doesn't answer only where there is a reason to say (an admin's, of a remote node:
   // of a cluster node all that is known is that it doesn't)
@@ -85,11 +90,7 @@
     return this.t("s", s % 60);
   };
   Overview.prototype.get = function (path) {
-    return fetch(base() + path, {credentials: "same-origin", cache: "no-store",
-                                 headers: {"Accept": "application/json"}}).then(function (r) {
-      return r.json().then(function (d) { return {ok: r.ok, status: r.status, data: d}; },
-                           function () { return {ok: false, status: r.status, data: null}; });
-    }, function () { return {ok: false, status: 0, data: null}; });
+    return feedback.call("GET", base() + path);
   };
   Overview.prototype.lineHref = function (node, key) {
     return base() + (node.kind === "self" ? "/history/" + encodeURIComponent(key)
@@ -106,7 +107,8 @@
       var body = self.root.querySelector("[data-ho-lines]");
       if (!r.ok || !r.data) {
         body.textContent = "";
-        var tr = el("tr", "empty"), td = el("td", "muted", self.t("failed", r.status));
+        // (an ended session, no answer: said in the feedback area)
+        var tr = el("tr", "empty"), td = el("td", "muted", feedback.why(r) || "—");
         td.colSpan = 7; tr.appendChild(td); body.appendChild(tr);
         return;
       }
@@ -165,10 +167,10 @@
     status.textContent = this.t("loading");
     return this.get("/api/history/search?" + parts.join("&")).then(function (r) {
       if (!r.ok || !r.data) {
-        status.textContent = r.data && r.data.detail ? String(r.data.detail) : self.t("failed", r.status);
+        status.textContent = feedback.why(r);
         return;
       }
-      var text = self.t("found", (r.data.sessions || []).length);
+      var text = self.tn("found", (r.data.sessions || []).length);
       if (r.data.complete === false) text += " · " + self.t("incomplete");
       else if (r.data.truncated) text += " · " + self.t("truncated");
       var off = (r.data.nodes || []).filter(function (n) { return n.status !== "ok"; });
@@ -199,8 +201,9 @@
       tr.appendChild(el("td", "mono", s.peer || "—"));
       tr.appendChild(el("td", "mono nowrap", s.opened ? timeText(s.opened) : "—"));
       tr.appendChild(el("td", "mono nowrap", s.open ? self.t("open") : s.closed ? timeText(s.closed) : "—"));
-      var moved = s.frames_in !== undefined || s.frames_out !== undefined
-        ? (s.frames_in || 0) + " / " + (s.frames_out || 0)
+      // (as history.js: a CAN bus counts frames, a mapping bytes; both once a session closed)
+      var moved = s.line_kind === "can" || (s.bytes_in === undefined && s.bytes_out === undefined)
+        ? (s.frames_in !== undefined || s.frames_out !== undefined ? (s.frames_in || 0) + " / " + (s.frames_out || 0) : "—")
         : self.size(s.bytes_in || 0) + " / " + self.size(s.bytes_out || 0);
       tr.appendChild(el("td", "mono nowrap", moved));
       label(tr, names);
