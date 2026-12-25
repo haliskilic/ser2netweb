@@ -128,7 +128,10 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json
 hattı oluşturmak, değiştirmek ve silmek admin token'ı ister), `GET/PUT/PATCH/DELETE
 /can/buses/{id}`, `POST /can/buses/{id}/{start|stop|restart}`, `GET /can/buses/{id}/default`,
 `POST /can/buses/{id}/{save-default|revert}`, `GET /can/buses/{id}/status`,
-`.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon), `POST .../send` (bir çerçeve ya da
+`.../ids`, `.../frames?after=SEQ&limit=N` (halka tampon; sonraki
+istek yanıttaki `next` ile yapılır: baştan başlayan bir hat çerçevelerini yeniden 1'den
+numaralar, son çerçeveyi aşan bir `SEQ` o zaman tamponu başından verir ve `last_seq` bu
+`SEQ`'dan küçük olur), `POST .../send` (bir çerçeve ya da
 bir liste, `{"id": "123", "data": "0102"}`; her çerçevenin sonucu, yankısı geldiğinde, en çok
 bir saniye ya da `?wait=` ile 0–30 saniye içinde; yanıttaki `batch` gönderimin adıdır, `done`
 her çerçevenin sonucunun belli olup olmadığını söyler; API 1.13.0, `can-send-batch` özelliği), `GET .../send/{batch}` (her çerçeveye
@@ -190,7 +193,9 @@ dosya olarak), `POST .../captures {"start": {"kind": "frame", "can_id": "1A5"}, 
 `/can/timelines` (operatör token'ları); canlı pcapng akışı: `GET .../pcap`; `POST
 .../identify` adaptörün LED'ini yakıp söndürür. Bir hattın `alerts` ve `mqtt` bölümleri ayardır (`PATCH
 /can/buses/{id}`); MQTT parolaları hiçbir yanıtta yer almaz (`********`), boş ya da maskeli
-geri gönderilen parola kayıtlı olanı korur (`null` siler). Web arayüzünün kendi uç
+geri gönderilen parola kayıtlı olanı korur (`null` siler);
+adaptörün python-can `args` değerleri arasındaki bir token ya da parola da maskelenir ve maskeli
+geri gönderilince korunur. Web arayüzünün kendi uç
 noktaları (`/api/status`: panonun tablosu; `X-Content-Hash`'ini geri gönderen sayfaya `204`
 ya da yalnızca değişen sayaçlarla yanıt verir) tarayıcı içindir: script'ler `/api/v1`
 kullanır.

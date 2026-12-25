@@ -25,12 +25,14 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import os
 import re
 import tempfile
 import time
 from typing import TYPE_CHECKING, Any, AsyncIterator, BinaryIO, Optional
 
+from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
@@ -240,6 +242,24 @@ def _media_type(name: str) -> str:
 
 def _stem(bus: CanBusConfig) -> str:
     return _NAME_CHARS.sub("_", bus.label()).strip("._-") or bus.id
+
+
+async def _small_json_body(request: Request) -> tuple[Any, Optional[JSONResponse]]:
+    """_json_body() of a route whose own limit is a log file's: a body over the limit of
+    the other calls is refused as theirs (413), before it is read into memory."""
+    from ..server import MAX_BODY_BYTES  # (server.py imports this module)
+    length = request.headers.get("content-length", "")
+    if length.isdigit() and int(length) > MAX_BODY_BYTES:
+        raise HTTPException(413, "Content Too Large")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw += chunk
+        if len(raw) > MAX_BODY_BYTES:
+            raise HTTPException(413, "Content Too Large")
+    try:
+        return json.loads(raw), None
+    except Exception:
+        return None, _error(400, "invalid_json")
 
 
 class CanRecordCalls(CanCalls):
@@ -572,7 +592,8 @@ class CanRecordCalls(CanCalls):
         records = self._records()
         ctype = request.headers.get("content-type", "").split(";")[0].strip().lower()
         if ctype == "application/json":
-            body, bad = await _json_body(request)
+            # (the route's limit is the log file's; a JSON body has every other call's)
+            body, bad = await _small_json_body(request)
             if bad is not None or (bad := _object(body)) is not None:
                 return bad
             name = body.pop("file", None)

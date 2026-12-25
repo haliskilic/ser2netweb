@@ -74,9 +74,10 @@ def _error(e: LendError) -> JSONResponse:
 
 def _host(request: Request, bind_ip: str) -> str:
     """The address a developer PC reaches the USB/IP listener at: its own bind address,
-    else the host name this request came to."""
+    else the host name this request came to. An IPv6 one without brackets: usbip's -r takes
+    the bare address only."""
     if bind_ip not in WILDCARDS:
-        return f"[{bind_ip}]" if ":" in bind_ip else bind_ip
+        return bind_ip
     return request.url.hostname or "<this server>"
 
 

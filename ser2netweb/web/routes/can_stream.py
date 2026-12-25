@@ -54,6 +54,7 @@ from starlette.routing import WebSocketRoute
 
 from ... import live
 from ...can import stream
+from ...can.config import PERIODIC_MAX
 from ...can.frame import CAN_ERR_FLAG, CAN_RTR_FLAG, Frame, TxRequest
 from ...config import ROLE_RANK, valid_mapping_id
 from ...engine import netguard
@@ -230,7 +231,10 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
         cfg = state.config
         ip = client_ip(ws)
         path = ws.url.path
-        if "authorization" in ws.headers:   # a client with a token (browsers send none)
+        # a client with a token (also an empty one). Any other scheme is not for this server:
+        # a browser sends `Basic ...` along for a reverse proxy that asks for it, and is let
+        # in by its session as without it
+        if ws.headers.get("authorization", "")[:7].strip().lower() == "bearer":
             refusal, token = auth.check_api_token(ws, cfg, state, f"WS {path}", write=False)
             if refusal is not None:
                 by = f" by {token.audit_label}" if token is not None else ""
@@ -465,6 +469,10 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                 if (isinstance(period, bool) or not isinstance(period, (int, float))
                         or isinstance(count, bool) or not isinstance(count, int) or count < 0):
                     raise ValueError("period_ms: a number; count: 0 or more")
+                if len(conn.hub.periodic_list(conn.session)) >= PERIODIC_MAX:
+                    await reply(conn, d, False, "too-many", f"at most {PERIODIC_MAX} periodic "
+                                "frames of one stream: update or remove one")
+                    return
                 job = conn.hub.periodic_add(conn.session, req, int(period * 1e6), count)
                 await reply(conn, d, True, job=job)
             elif op == "periodic_update":

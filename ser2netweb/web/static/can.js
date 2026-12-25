@@ -298,6 +298,8 @@ var CAN = (function () {
     var key = String(code || ""), text = RESULTS[key] !== undefined ? t("res_" + key, RESULTS[key]) : key;
     // (a failure that has words of its own says it alone: "failed: nobody acknowledged it")
     if (key === "failed" && error && RESULTS[error] !== undefined) return t("res_" + error, RESULTS[error]);
+    // (so does a refusal: its error is the same reason, in the REST API's English)
+    if (RESULTS[key] !== undefined && RESULTS[key].indexOf("refused: ") === 0) return text;
     if (error && error !== key && RESULTS[error] !== undefined) text += " (" + t("res_" + error, RESULTS[error]) + ")";
     else if (error && error !== key) text += " (" + error + ")";
     return text;
