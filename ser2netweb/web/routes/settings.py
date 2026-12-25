@@ -36,7 +36,7 @@ from ...config import (
     UI_LANGUAGES, WEBHOOK_FORMATS, LOGIN_NOTICE_MAX,
     LOGIN_NOTICE_URL_MAX, PERSONAL_TOKENS_MAX, PERSONAL_TOKENS_PER_USER, ROLE_RANK, ApiToken,
     AppConfig, ClusterSettings, ConfigError, HistorySettings, PersonalToken, ScopedToken,
-    NotificationSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
+    NotificationSettings, NotText, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
     backup_time,
     clean_login_notice, data_path, external_name_problem, fill_missing_ids, host_port,
     migrate_boards,
@@ -2264,6 +2264,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         name = request.path_params["name"]
         try:
             text = await asyncio.to_thread(state.store.read_backup, name)
+        except NotText as e:   # (an edit kept as it was, in another encoding)
+            return PlainTextResponse(_("Could not read the backup: {0}").format(e),
+                                     status_code=422)
         except (ConfigError, OSError):
             return PlainTextResponse(_("No such backup."), status_code=404)
         ctx.audit(request, "config_backup_download", name)

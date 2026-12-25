@@ -516,28 +516,35 @@ def _is_secret(name: str) -> bool:
     return changes.secret_field(name)
 
 
-_URL_LOGIN = re.compile(r"^(\s*[a-z][a-z0-9+.-]*://)(.*)@", re.IGNORECASE | re.DOTALL)
+def split_url(url: str) -> urllib.parse.SplitResult:
+    """urllib.parse.urlsplit, with ValueError also for brackets around anything but an IPv6
+    address ("https://[nas]/"): Python before 3.10.16 / 3.11.4 takes those."""
+    parts = urllib.parse.urlsplit(url)
+    host = parts.netloc.rpartition("@")[2]
+    if "[" in host or "]" in host:
+        m = re.fullmatch(r"\[([^\[\]]*)\](:.*)?", host, re.DOTALL)
+        if m is None:
+            raise ValueError("Invalid IPv6 URL")
+        ipaddress.IPv6Address(m.group(1))
+    return parts
+
+
+# (the first address wherever it starts, others after a space: a password may hold "://")
+_URL_IN_TEXT = re.compile(r"([a-z][a-z0-9+.-]{0,30}://)(.*?)(?=\s[a-z][a-z0-9+.-]{0,30}://|\Z)",
+                          re.IGNORECASE | re.DOTALL)
 
 
 def _without_login(text: str) -> str:
-    """A URL without the user name and password in it ("https://…@host/"), for messages.
-    Where it can't be told what they are (a "/" in the password), everything up to the
-    last "@" counts as them. Other text is returned as it is."""
-    m = _URL_LOGIN.match(text)
-    if m is None:
-        return text
-    try:
-        parts = urllib.parse.urlsplit(text.strip())
-        parts.port  # noqa: B018 (raises ValueError for a port that is no number)
-        if parts.hostname and "@" not in parts.netloc:   # (an "@" of the path)
-            return text
-        if parts.hostname:
-            _login, _at, host = parts.netloc.rpartition("@")
-            return m.group(1) + "…@" + text[text.index(parts.netloc) + len(parts.netloc)
-                                            - len(host):]
-    except ValueError:
-        pass
-    return m.group(1) + "…@" + text[m.end():]
+    """Text without the user name and password of a URL in it ("https://…@host/"), for
+    messages. A password may hold a "/" or an "@" itself, so everything up to the last "@"
+    counts as them, unless what stands before the path is a host alone ("https://h/a@b")."""
+    def shown(m: re.Match[str]) -> str:
+        _login, at, rest = m.group(2).rpartition("@")
+        first = re.split(r"[/?#]", m.group(2), maxsplit=1)[0]
+        if not at or (first and "@" not in first and ":" not in first):
+            return m.group(0)
+        return f"{m.group(1)}…@{rest}"
+    return _URL_IN_TEXT.sub(shown, text)
 
 
 def _without_secrets(value: Any, depth: int = 0) -> Any:
@@ -3325,7 +3332,7 @@ def login_notice_url_problem(url: Any) -> str | None:
     if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in text):
         return bad
     try:
-        parts = urllib.parse.urlsplit(text)
+        parts = split_url(text)
         parts.port  # noqa: B018 (raises ValueError for a port that is no number)
     except ValueError:
         return bad
@@ -3402,7 +3409,7 @@ def _public_url_parts(value: str):
     if "?" in text or "#" in text:
         return _("The public URL can’t have a query (?…) or a fragment (#…).")
     try:
-        parts = urllib.parse.urlsplit(text)
+        parts = split_url(text)
         port = parts.port
     except ValueError:
         return _("The public URL’s port must be a number from 1 to 65535.")
@@ -3995,7 +4002,7 @@ def update_url_problem(url: Any) -> Optional[str]:
         return _("An update URL is needed.")
     url = url.strip()
     try:
-        parts = urllib.parse.urlsplit(url)
+        parts = split_url(url)
         host = parts.hostname
     except ValueError:
         parts, host = None, None
@@ -4360,7 +4367,7 @@ def fleet_url_problem(url: Any) -> Optional[str]:
         return _("A node needs its address (https://host:port).")
     url = url.strip()
     try:
-        parts = urllib.parse.urlsplit(url)
+        parts = split_url(url)
         host = parts.hostname
         _port = parts.port   # (raises for a port that is no number or out of range)
     except ValueError:
@@ -4379,7 +4386,7 @@ def fleet_url_problem(url: Any) -> Optional[str]:
 def fleet_url(url: str) -> str:
     """A remote node's address as it is kept: the scheme and the host in lower case, no
     trailing slash (fleet_url_problem() said it is usable)."""
-    parts = urllib.parse.urlsplit(url.strip())
+    parts = split_url(url.strip())
     netloc = parts.netloc.rsplit("@", 1)[-1]
     host, sep, port = netloc.rpartition(":") if not netloc.endswith("]") else (netloc, "", "")
     if not sep or not port.isdigit():
@@ -4492,9 +4499,9 @@ class FleetSettings:
                     said.append(f"{at}.{flag} {_shown(item[flag])} is not true or false: "
                                 f"{str(getattr(node, flag)).lower()} is used")
             if not node.name:
-                try:
-                    host = urllib.parse.urlsplit(
-                        _without_login(node.url)).netloc.rpartition("@")[2]
+                try:   # (a usable address has no login: an "@" in its path stays out of it)
+                    host = split_url(node.url if fleet_url_problem(node.url) is None
+                                     else _without_login(node.url)).netloc.rpartition("@")[2]
                 except ValueError:   # (no address: left out below)
                     host = ""
                 node.name = host[:FLEET_NAME_MAX] or node.id
@@ -4699,7 +4706,7 @@ class ArchiveDestination:
                      "sign-in).")
         if p in ("webdav", "s3"):
             try:
-                u = urllib.parse.urlsplit(self.url.strip())
+                u = split_url(self.url.strip())
             except ValueError:   # ("https://[nas]/": brackets hold an IPv6 address only)
                 u = urllib.parse.urlsplit("")
             if u.scheme not in ("https", "http") or not u.hostname or u.query or u.fragment \
@@ -6796,6 +6803,18 @@ def _file_bytes(text: str) -> bytes:
         return text.encode("utf-8", "surrogateescape")
 
 
+def _surrogates_escaped(text: str, data: bytes) -> str:
+    """JSON text made of the file `data` (_file_text) with its unpaired surrogates written
+    as escapes again, as only an escape can give one. In a file that is no UTF-8, U+DC80 to
+    U+DCFF stand for its bytes: they stay."""
+    try:
+        data.decode("utf-8")
+        pattern = "[\ud800-\udfff]"
+    except UnicodeDecodeError:
+        pattern = "[\ud800-\udc7f\udd00-\udfff]"
+    return re.sub(pattern, lambda m: f"\\u{ord(m.group()):04x}", text)
+
+
 # a temporary file of _replace_file (backups/) or of save() (next to config.json) that a
 # power cut, a full disk or a held file left behind; younger ones may be a save under way
 _LEFTOVER = re.compile(r"\.(bak|cfg)\.[a-z0-9_]{8}\.tmp")
@@ -7616,11 +7635,12 @@ class ConfigStore:
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
-        account), with its access tokens and its saved console commands, rewriting each one atomically under its name with everything else as
-        it was: restoring those backups can't bring the account back (a kept one stays kept);
-        and the notes of what it wrote out of AUTHORS_FILE (remove_author). Who kept a
-        version: remove_keeper. Returns how many backups were changed; KeptUnreadable, before
-        anything changed, while KEPT_FILE can't be read (that one goes next)."""
+        account), with its access tokens and its saved console commands, rewriting each one
+        atomically under its name with everything else as it was: restoring those backups
+        can't bring the account back (a kept one stays kept); and the notes of what it wrote
+        out of AUTHORS_FILE (remove_author). Who kept a version: remove_keeper. Returns how
+        many backups were changed; KeptUnreadable, before anything changed, while KEPT_FILE
+        can't be read (that one goes next)."""
         self._kept_or_refuse()
         _remove_leftovers(self.backup_dir)
         changed = 0
@@ -7628,11 +7648,13 @@ class ConfigStore:
             path = os.path.join(self.backup_dir, name)
             try:
                 with open(path, "rb") as fh:
-                    doc = json.loads(_file_text(fh.read()))
+                    data = fh.read()
+                doc = json.loads(_file_text(data))
             except (OSError, ValueError, RecursionError):
                 continue
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
-                _replace_file(self.backup_dir, path, json.dumps(doc, indent=2, ensure_ascii=False))
+                text = json.dumps(doc, indent=2, ensure_ascii=False)
+                _replace_file(self.backup_dir, path, _surrogates_escaped(text, data))
                 changed += 1
         self.remove_author(username)   # (and the notes of what it wrote: AUTHORS_FILE)
         return changed
@@ -7732,8 +7754,9 @@ def _content_digest(data: bytes) -> str:
 def _backup_summary(path: str) -> dict[str, Any] | None:
     """What the backups list shows of one backup's contents: mappings, users, accounts and
     the release that wrote it (no counts and no accounts for a file that isn't a
-    configuration; "commands_of": who has saved console commands in it but no account; None itself when it can't be read now), and the digest of its text (is
-    it what config.json holds: ConfigStore.backups)."""
+    configuration; "commands_of": who has saved console commands in it but no account; None
+    itself when it can't be read now), and the digest of its text (is it what config.json
+    holds: ConfigStore.backups)."""
     try:
         with open(path, "rb") as fh:
             data = fh.read()

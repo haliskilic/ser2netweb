@@ -126,6 +126,38 @@ def test_saved_commands():
     print("store: an account's saved console commands leave the backups with it  OK")
 
 
+def test_text_utf8_cannot_carry():
+    """A backup with an unpaired surrogate (an escape in a file edited by hand, kept as it
+    was): the account goes, the escapes stay, and so do the bytes of one that is no UTF-8."""
+    d = tempfile.mkdtemp(prefix="s2n_erase_esc_")
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        os.makedirs(store.backup_dir)
+
+        def write(name, data):
+            with open(os.path.join(store.backup_dir, name), "wb") as fh:
+                fh.write(data)
+
+        def read(name):
+            with open(os.path.join(store.backup_dir, name), "rb") as fh:
+                return fh.read()
+        text = ('{"users": [{"username": "jane", "role": "viewer"}], "mappings": '
+                '[{"name": "Ba\u011fla \\ud83d \\udc80 \\ud83d\\ude00"}]}')
+        names = [f"config-2026010{n}T000000Z.json" for n in (1, 2, 3)]
+        write(names[0], json.dumps({"users": [{"username": "jane"}]}).encode())
+        write(names[1], text.encode("utf-8"))
+        write(names[2], text.replace(" \\udc80", "").encode("cp1254"))
+        assert store.remove_account("jane") == 3
+        assert not any(b"jane" in read(n) for n in names)
+        want = json.loads(text)["mappings"]
+        assert json.loads(store.read_backup(names[1])) == {"users": [], "mappings": want}
+        kept = read(names[2])
+        assert "Ba\u011fla".encode("cp1254") in kept and b"\\ud83d" in kept, kept
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("store: an account leaves a backup with an unpaired surrogate too, which stays  OK")
+
+
 def _audit(srv) -> str:
     with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
         return fh.read()
@@ -216,6 +248,7 @@ def test_settings():
 def main():
     test_store()
     test_saved_commands()
+    test_text_utf8_cannot_carry()
     test_settings()
     print("\nPASS: deleted accounts and the configuration backups")
 

@@ -21,6 +21,8 @@ import os
 import shutil
 import sys
 import tempfile
+import urllib.parse
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -64,7 +66,8 @@ def test_no_secret_in_notes():
         "notifications": {"smtp_password": pin, "webhook_url": {"a": pin},
                           "telegram_bot_token": pin},
         "updates": {"sources": [{"kind": "url", "url": "https://u:S3cret@10.0.0.5/x/"},
-                                {"kind": "url", "url": login}, login]},
+                                {"kind": "url", "url": login}, login,
+                                "url https://user:S3cret@h/", "https://user:12/S3cret@h/"]},
         "fleet": {"nodes": [{"url": "https://u:S3cret@10.0.0.6/", "token": "t"},
                             {"url": login, "token": "t"}, login]},
         "history": {"archive": {"destinations": {"credentials": {"password": "S3cret"}}}},
@@ -86,8 +89,18 @@ def test_no_secret_in_notes():
     assert "S3cret" not in said and '"uri": "x"' in said, said
     said = str(C.update_url_problem("https://u:S3cret@10.0.0.5/x/"))
     assert "S3cret" not in said and "10.0.0.5" in said, said
-    for url in ("https://h/a@b", "a@b.example", "10.0.0.5"):
+    for url in ("https://h/a@b", "a@b.example", "10.0.0.5", "url https://h:8443/x/",
+                "see https://a/ and https://b/c@d"):
         assert C._without_login(url) == url, url
+    for text, shown in (("url https://u:S3cret@h/", "url https://…@h/"),
+                        ("https://u:12/S3cret@h/", "https://…@h/"),
+                        ("https://u:p@S3/cret@h/", "https://…@h/"),
+                        ("https://u:a S3cret@h/", "https://…@h/"),
+                        ("https://a/ https://u:S3cret@h/", "https://a/ https://…@h/")):
+        assert C._without_login(text) == shown, (text, C._without_login(text))
+    # a usable node address with a port and an "@" in its path still names the node
+    cfg = load(fleet={"nodes": [{"url": "https://n1:8443/a@b", "token": "t"}]})
+    assert [n.name for n in cfg.fleet.nodes] == ["n1:8443"], cfg.fleet.nodes
     print("no load note, and no edit's message, shows a password, a key or a URL's login  OK")
 
 
@@ -184,22 +197,34 @@ def test_two_mappings_of_one_id():
     print("two mappings of one id: the later one gets its own, the same at every load  OK")
 
 
-def test_values_the_parsers_refuse():
+def bracketed_hosts(nas: str):
+    """Brackets around a name or an IPv4 address, in each setting that holds a URL."""
     dest = {"id": NODE, "name": "d", "protocol": "webdav"}
-    for url in ("https://[nas]/dav", "https://[192.168.1.5]/dav"):
-        cfg = load(history={"archive": {"destinations": [{**dest, "url": url}]}})
-        assert cfg.history.archive.destinations == []
+    for url in (f"https://[{nas}]/dav", "https://[192.168.1.5]/dav", f"https://x[{nas}]/dav"):
+        cfg = load(history={"archive": {"destinations": [{**dest, "url": url}]}},
+                   fleet={"nodes": [{"url": url, "token": "t"}]})
+        assert cfg.history.archive.destinations == [] and cfg.fleet.nodes == [], url
         noted(cfg, "history.archive.destinations[0]", "https:// URL")
+        noted(cfg, "fleet.nodes[0]", "It was left out")
         assert "https:// URL" in (C.ArchiveDestination(**dest, url=url).problem() or "")
+        for problem in (C.update_url_problem, C.public_url_problem, C.login_notice_url_problem):
+            assert problem(url), (problem.__name__, url)
+    for url in ("https://[fd00::5]:8443", "https://[FD00::5]"):
+        assert C.fleet_url_problem(url) is None and C.update_url_problem(url) is None, url
+
+
+def test_values_the_parsers_refuse():
+    bracketed_hosts("nas")
+    # Python before 3.10.16 / 3.11.4 takes them: the answer is the same there
+    with mock.patch.object(urllib.parse, "_check_bracketed_netloc", lambda *a: None, create=True), \
+            mock.patch.object(urllib.parse, "_check_bracketed_host", lambda *a: None, create=True):
+        bracketed_hosts("nas2")   # (another name: urlsplit keeps its answers)
     for size in ("²", "9" * 5000):
         refused(lambda s=size: C.history_mb(s), "whole number of MB")
         cfg = load(history={"default_mb": size})
         assert cfg.history.default_mb == C.HISTORY_MB_DEFAULT
         noted(cfg, "history.default_mb", "is used")
     assert C.history_mb(" 12 ") == 12
-    cfg = load(fleet={"nodes": [{"url": "https://[n1]:8443", "token": "t"}]})
-    assert cfg.fleet.nodes == []
-    noted(cfg, "fleet.nodes[0]", "It was left out")
     print("an archive URL, a remote node's address and a history size Python refuses: left "
           "out or refused with their message  OK")
 
