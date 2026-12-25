@@ -18,6 +18,9 @@ folder.
     remote node that is this node is asked once, this node last; a node removed
     meanwhile; one node's bug fails only its own result; the audit lines (fleet_check,
     fleet_approve, fleet_install) and the log; an action and a scan ended by stop_task;
+  * a node's odd answer is its own row's error; two actions started at the same time (the
+    second is busy); a node removed while the nodes are asked; the clock set back; a
+    rollout to a node behind a proxy with another clock; config.json that can't be written;
   * adding a node: every refusal (address, token, a node already there, full, the
     fingerprint, plain HTTP, the certificate, the token, not a ser2netweb), two adds of
     one address at the same time (one is added), config.json and the audit (fleet_node_add);
@@ -791,10 +794,199 @@ def test_same_node_twice_and_failures():
           "bug fails its result only; an action whose end fails is said and done  OK")
 
 
+# ---------------------------------------------------------------------------- odd answers, races
+def test_odd_answers():
+    """One node's odd answer is that node's error: the others' rows are there."""
+    async def go(st, f, net, clock):
+        net.serve(C_URL, node_info=info(name="line-c"))
+        for odd in (5, True, {"update-install": 1}, "update-install"):
+            net.serve(A_URL, node_info={**info(), "features": odd})
+            rows = {r["key"]: r for r in await f.survey(fresh=True)}
+            assert rows[REMOTE + A_ID]["status"] == "ok", (odd, rows[REMOTE + A_ID])
+            assert rows[REMOTE + A_ID]["caps"] == [], odd
+            assert rows[REMOTE + C_ID]["status"] == "ok", odd
+        # what nobody thought of: that node's status, said in the log
+        net.answers[(A_URL, "GET", "/api/v1/info")] = ValueError("a bug")
+        rows = {r["key"]: r for r in await f.survey(fresh=True)}
+        a = rows[REMOTE + A_ID]
+        assert (a["status"], a["detail"]) == ("error", "ValueError: a bug"), a
+        assert rows[REMOTE + C_ID]["status"] == "ok"
+        assert any("the answer of line-a (a.example:8443) could not be read" in ln
+                   for ln in st.lines), st.lines[-3:]
+
+    with fleet_of(node(A_ID, A_URL, fp=FP_A, name="line-a"),
+                  node(C_ID, C_URL, fp=FP_B)) as (st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("a node's odd answer (features that is no list, anything else): its own row only  OK")
+
+
+async def _until(cond):
+    for _ in range(1000):
+        if cond():
+            return
+        await asyncio.sleep(0)
+    raise AssertionError("never came")
+
+
+def test_two_actions_at_once():
+    async def go(st, f, net, clock):
+        for url in (A_URL, C_URL):
+            net.serve(url)
+            net.answers[(url, "POST", "/api/v1/updates/install")] = reply(202, {})
+        net.gate = asyncio.Event()       # (the nodes take their time: both are still asked)
+        alice = asyncio.ensure_future(f.act("install", [REMOTE + A_ID], by="alice", ip="x"))
+        bob = asyncio.ensure_future(f.act("install", [REMOTE + C_ID], by="bob", ip="x"))
+        await _until(lambda: len(f._looking) == 2)
+        net.gate.set()
+        first, second = await asyncio.gather(alice, bob, return_exceptions=True)
+        assert isinstance(second, FleetRefused) and second.code == "busy", second
+        assert first["by"] == "alice", first
+        await f.wait()
+        assert ("POST", "/api/v1/updates/install") in net.paths(A_URL), "never asked"
+        assert ("POST", "/api/v1/updates/install") not in net.paths(C_URL)
+        assert results(f.status()) == {REMOTE + A_ID: ("ok", f"installing {NEW}")}, f.status()
+        assert [r["user"] for r in audits(st, "fleet_install")] == ["alice"]
+        # one that was refused holds nothing up
+        try:
+            await f.act("check", ["fleet:nosuch"], by="bob", ip="x")
+        except FleetRefused as e:
+            assert e.code == "not-found", e
+        assert not f.running()
+
+    with fleet_of(node(A_ID, A_URL, fp=FP_A), node(C_ID, C_URL, fp=FP_B)) as (
+            st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("two actions started at the same time: the first is done, the second is busy  OK")
+
+
+def test_removed_during_survey():
+    async def go(st, f, net, clock):
+        net.serve(A_URL)
+        net.serve(C_URL, node_info=info(name="line-c"))
+        net.gate = asyncio.Event()
+        survey = asyncio.ensure_future(f.survey(fresh=True))
+        await _until(lambda: len(f._looking) == 2)
+        await f.remove(A_ID, by="admin", ip="192.0.2.9")
+        net.gate.set()
+        rows = await survey
+        assert [r["key"] for r in rows] == [SELF_ID, REMOTE + C_ID], rows
+        await asyncio.sleep(0)
+        assert A_ID not in f._seen, "a removed node's answer was kept"
+
+    with fleet_of(node(A_ID, A_URL, fp=FP_A), node(C_ID, C_URL, fp=FP_B)) as (
+            st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("a node removed while the nodes are asked: the others' rows, its answer not "
+          "kept  OK")
+
+
+def test_clock_set_back():
+    async def go(st, f, net, clock):
+        net.serve(A_URL)
+        await f.look(f.node(A_ID))
+        clock.t -= 3600
+        n = len(net.calls)
+        await f.look(f.node(A_ID), fresh=False)
+        assert len(net.calls) == n + 2, "an answer from before the clock was set back"
+        await f.look(f.node(A_ID), fresh=False)
+        assert len(net.calls) == n + 2, "reused again from then on"
+
+    with fleet_of(node(A_ID, A_URL, fp=FP_A)) as (st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("the clock set back: a node is asked again, not shown as it was  OK")
+
+
+def test_rollout_behind_proxy():
+    """The proxy's Date header is `skew` seconds ahead of the node's own clock; the node's
+    last installation before was of the same version (it failed)."""
+    async def go(st, f, net, clock, skew, before):
+        r = st.rollout
+        r.clock = clock
+
+        async def sleep(s):
+            clock.t += s
+        r.sleep = sleep
+        asked = []
+
+        def done():
+            return bool(asked) and clock.t >= asked[0] + 40
+
+        def install(_body):
+            asked.append(clock.t)
+            return reply(202, {}, date=clock.t)
+
+        def its_updates(_body):
+            u = updates(state="current" if done() else "available")
+            if done():
+                u["install"]["last"] = {"version": NEW, "state": "installed",
+                                        "at": asked[0] + 40 - skew}
+            elif before is not None:
+                u["install"]["last"] = {"version": NEW, "state": "failed",
+                                        "at": clock.t0 + before}
+            return reply(200, u)
+        clock.t0 = clock.t
+        net.answers[(A_URL, "GET", "/api/v1/info")] = lambda _b: reply(
+            200, info(version=NEW if done() else "3.11.0"))
+        net.answers[(A_URL, "GET", "/api/v1/updates")] = its_updates
+        net.answers[(A_URL, "POST", "/api/v1/updates/install")] = install
+        await r.start(NEW, [REMOTE + A_ID], by="admin", ip="192.0.2.9")
+        await r._task
+        s = r.status()
+        n = s["nodes"][0]
+        assert (s["state"], n["state"]) == ("done", "installed"), (skew, before, n)
+        assert n["asked_at"] == asked[0], n
+        assert clock.t - clock.t0 < 600, (skew, clock.t - clock.t0)
+
+    # (before: seconds from the request to the old entry, by the proxy's clock)
+    for skew, before in ((0, None), (120, None), (120, -3600), (-120, 60)):
+        with fleet_of(node(A_ID, A_URL, fp=FP_A, name="line-a")) as (st, f, net, clock):
+            asyncio.run(go(st, f, net, clock, skew, before))
+    print("a rollout to a node behind a proxy with another clock: its new installation "
+          "counts, the one before does not  OK")
+
+
+def test_not_saved():
+    """config.json can't be written: said as such, and the nodes are as they were."""
+    async def go(st, f, net, clock):
+        net.certs[A_URL] = (FP_B, False)
+        net.certs[C_URL] = (FP_B, False)
+        net.serve(C_URL)
+        kept = st.store.save
+
+        def full(*_a, **_k):
+            raise OSError(28, "No space left on device")
+        st.store.save = full
+        try:
+            for what, call in (
+                    ("remove", lambda: f.remove(A_ID, by="admin", ip="x")),
+                    ("confirm", lambda: f.confirm(A_ID, FP_B, by="admin", ip="x")),
+                    ("add", lambda: f.add(name="c", url=C_URL, token="t", may_install=True,
+                                          plain_http_trusted=False, tls_sha256=FP_B,
+                                          by="admin", ip="x"))):
+                try:
+                    await call()
+                except FleetRefused as e:
+                    assert e.code == "save-failed", (what, e.code, str(e))
+                    assert "No space left" in str(e), (what, str(e))
+                else:
+                    raise AssertionError(what)
+        finally:
+            st.store.save = kept
+        assert [(n.id, n.tls_sha256) for n in f.nodes] == [(A_ID, FP_A)], f.nodes
+
+    with fleet_of(node(A_ID, A_URL, fp=FP_A)) as (st, f, net, clock):
+        asyncio.run(go(st, f, net, clock))
+    print("config.json can't be written: save-failed, not not-found; the nodes as they "
+          "were  OK")
+
+
 # ---------------------------------------------------------------------------- probe, enrol
 def test_probe():
     async def go(st, f, net, clock):
         for url, trusted, code in (("ftp://x", True, "invalid"), ("", True, "invalid"),
+                                   ("https://192.168.1..5:8443", False, "invalid"),
+                                   ("https://" + "x" * 64 + ".example", False, "invalid"),
+                                   ("http://10.0.0.9:8080/ağ", True, "invalid"),
                                    ("http://10.0.0.9:8080", False, "plain-http")):
             try:
                 await f.probe(url, plain_http_trusted=trusted)
@@ -1170,6 +1362,12 @@ def main():
     test_act_self()
     test_act_peer()
     test_same_node_twice_and_failures()
+    test_odd_answers()
+    test_two_actions_at_once()
+    test_removed_during_survey()
+    test_clock_set_back()
+    test_rollout_behind_proxy()
+    test_not_saved()
     test_probe()
     test_enroll()
     test_add()
