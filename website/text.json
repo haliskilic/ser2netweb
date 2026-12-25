@@ -62,7 +62,7 @@
     "install_all_link": "Install & run in the guide",
     "first_run_title": "First run in 3 steps",
     "first_run": [
-      ["Start it", "Run `ser2netweb`: on the first start the console asks which address and port the web UI uses. The packages and the services start without asking, on `127.0.0.1:8080`; the Docker image on port 8080."],
+      ["Start it", "Run `ser2netweb`: on the first start the console asks which address and port the web UI uses. The packages and the Linux and macOS services start without asking, on `127.0.0.1:8080`; the Docker image on port 8080. The Windows service asks once, while it is installed."],
       ["Set the admin password", "Open `http://127.0.0.1:8080` and set the admin password on the first screen. No browser on that machine: `ser2netweb --set-password admin`."],
       ["Add a mapping", "Click “+ Add mapping”, pick the serial port (`COM3`, `/dev/ttyUSB0`) and its baud rate, and give it a TCP port such as `4001`. The device is now at `HOST:4001` for any program that opens a TCP connection; pick the RFC 2217 protocol for clients that change the baud rate."]
     ],
@@ -211,7 +211,7 @@
     "install_all_link": "rehberde Kurulum & Çalıştırma",
     "first_run_title": "3 adımda ilk çalıştırma",
     "first_run": [
-      ["Başlatın", "`ser2netweb` komutunu çalıştırın: ilk açılışta konsol, web arayüzünün hangi adreste ve portta dinleyeceğini sorar. Paketler ve servisler sormadan `127.0.0.1:8080`'de başlar; Docker imajı 8080 portunda."],
+      ["Başlatın", "`ser2netweb` komutunu çalıştırın: ilk açılışta konsol, web arayüzünün hangi adreste ve portta dinleyeceğini sorar. Paketler ile Linux ve macOS servisleri sormadan `127.0.0.1:8080`'de başlar; Docker imajı 8080 portunda. Windows servisi kurulurken bir kez sorar."],
       ["Admin parolasını belirleyin", "`http://127.0.0.1:8080` adresini açın ve ilk ekranda admin parolasını belirleyin. O makinede tarayıcı yoksa: `ser2netweb --set-password admin`."],
       ["Eşleme ekleyin", "“+ Eşleme ekle”ye tıklayın, seri portu (`COM3`, `/dev/ttyUSB0`) ve baud hızını seçin, `4001` gibi bir TCP portu verin. Cihaz artık TCP bağlantısı açan her program için `HOST:4001`'de; baud hızını değiştiren istemciler için RFC 2217 protokolünü seçin."]
     ],

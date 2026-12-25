@@ -284,8 +284,10 @@ unit'in durumunu, MQTT bağlantısının durumunu ve güvenli değerlerinkini (`
 ## Sınırlar
 
 - Eşleme başına tek broker, dolaşılacak bir broker listesi yok; broker ya da Sparkplug primary
-  host'u yokken hiçbir şey saklanmaz (store and forward yok) ve ser2netweb bağlı değilken
-  yayımlanan bir komut sonradan iletilmez.
+  host'u yokken hiçbir şey saklanmaz (store and forward yok). ser2netweb bağlı değilken
+  yayımlanan bir komut sonradan iletilmez; kendinizin açtığı iki istisna vardır: saklanan bir
+  MQTT 5 oturumu (**Temiz başlangıç** kapalı, bkz. *MQTT sürümü*) ve **Retained /set komutunu
+  her bağlantıdan sonra yeniden uygula** ile retained bir `/set`.
 - Düz değerler değişsin değişmesin her okumada yayımlanır; yalnızca Sparkplug B değişiklikte
   raporlar (report by exception).
 - Metin olarak bir ondalıklı sayı, ölçeklenmiş değerin Python'daki en kısa gösterimidir,

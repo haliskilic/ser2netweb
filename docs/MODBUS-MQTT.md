@@ -282,8 +282,10 @@ the MQTT connection's state and the safe values' (`safe`).
 ## Limits
 
 - One broker per mapping, no broker list to walk; nothing is stored while the broker or
-  the Sparkplug primary host is away (no store and forward), and a command published
-  while ser2netweb is not connected is not delivered later.
+  the Sparkplug primary host is away (no store and forward). A command published while
+  ser2netweb is not connected is not delivered later, with two exceptions you turn on
+  yourself: a kept MQTT 5 session (**Clean start** off, see *MQTT version*) and a retained
+  `/set` with **Re-apply a retained /set after every connect**.
 - Plain values are published at every poll, changed or not; only Sparkplug B reports by
   exception.
 - A text float is Python's shortest repr of the scaled value, not rounded to the device's
