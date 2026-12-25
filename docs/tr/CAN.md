@@ -899,7 +899,10 @@ PC'ye takın.
   önce*: imlecin altında ya da odaklanmış bir grafikte klavyeden ← → Home End ile, Escape
   onu gizler), trace'teki bir çerçeve sinyallerini gösterir ve operatörler sinyal
   değerleriyle bir mesaj gönderir; dönen sayaçlar ve sağlama toplamları (XOR, CRC-8 SAE
-  J1850, CRC-8 AUTOSAR, toplam) hattın E2E kurallarından doldurulur.
+  J1850, CRC-8 AUTOSAR, toplam) hattın E2E kurallarından doldurulur. Çoğullanmış
+  (multiplexed) bir mesajın görülen her sayfasının son değerleri listelenir; gönderilen bir
+  değer bulunduğu sayfayı kendisi seçer, bu mümkün değilse gereken çoğullayıcı değeri
+  belirtilerek reddedilir.
 - **Rest-bus simülasyonu** (Simülasyon sekmesi, `.../restbus`): veritabanlarının seçilen
   düğümlerini canlandırır: mesajları çevrim sürelerinde, değerler canlı değiştirilebilir,
   sayaçlar ve sağlama toplamları doldurulur; onu başlatan operatörün tek bir işidir, hattın
