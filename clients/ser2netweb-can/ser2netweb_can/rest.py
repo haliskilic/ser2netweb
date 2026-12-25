@@ -75,12 +75,21 @@ def warn_plain(u: ServerUrl, token: Optional[str]) -> None:
                     "network is not trusted", u.host)
 
 
+def check_token(token: Optional[str]) -> None:
+    """ValueError for a token no HTTP header can carry. (http.client's own error quotes the
+    header, and with it the token.)"""
+    if token and any(ord(c) < 0x20 or ord(c) == 0x7F or ord(c) > 0xFF for c in token):
+        raise ValueError("the API token has a line end or another character a token does not "
+                         "have: copy it again")
+
+
 class RestClient:
     """Blocking REST calls with the bearer token; errors become ApiError subclasses."""
 
     def __init__(self, url: str, token: Optional[str] = None, tls: Optional[TlsOptions] = None,
                  timeout: float = 10.0, user_agent: str = "ser2netweb-can") -> None:
         self.url = parse_url(url)
+        check_token(token)
         self.token = token or None
         self.tls = tls or TlsOptions()
         self.timeout = timeout

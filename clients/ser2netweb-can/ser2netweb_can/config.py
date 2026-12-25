@@ -70,7 +70,7 @@ def read_file(path: str, profile: str = DEFAULT_PROFILE) -> dict[str, str]:
         return {}
     parser = configparser.ConfigParser(interpolation=None)
     try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:   # (Windows editors write a BOM)
             parser.read_file(fh)
     except (OSError, UnicodeDecodeError, configparser.Error) as e:
         raise ValueError(f"{path}: {e}") from None
@@ -101,10 +101,12 @@ def load_settings(*, url: Optional[str] = None, token: Optional[str] = None,
     """The settings, each from the first place that has it: the arguments, the environment,
     the config file's [default]; a profile named here comes before the environment."""
     env = os.environ if env is None else env
-    given = {"url": url, "token": token, "ca_file": ca_file, "fingerprint": fingerprint}
+    # (stripped as the file's values are: a line end after a token is not part of it)
+    given = {key: value.strip() if value else value for key, value in (
+        ("url", url), ("token", token), ("ca_file", ca_file), ("fingerprint", fingerprint))}
     path = path or config_file(env)
     from_file = read_file(path, profile or DEFAULT_PROFILE)
-    from_env = {key: env.get(name, "") for key, name in ENV.items()}
+    from_env = {key: env.get(name, "").strip() for key, name in ENV.items()}
     places: List[Tuple[str, Mapping[str, Optional[str]]]] = [
         ("the arguments", given), (path, from_file), ("the environment", from_env)]
     if not profile:
