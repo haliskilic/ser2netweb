@@ -522,7 +522,10 @@ def test_slow_reader() -> None:
         await wait(lambda: sock.items()[1], what="hello")
         sock.inbox.put_nowait({"type": "websocket.receive", "bytes": stream.encode_control(
             "subscribe", req=1, filters=[])})
-        await wait(lambda: len(sock.items()[1]) >= 2, what="the subscribe reply")
+        # (the reply itself: the hub's `state` event may come before it, and what the bus
+        # carries before the subscribe took effect is not for this client)
+        await wait(lambda: any(e["event"] == "reply" and e["req"] == 1
+                               for e in sock.items()[1]), what="the subscribe reply")
         return sock, task
 
     async def main() -> None:
