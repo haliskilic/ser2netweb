@@ -8,7 +8,8 @@
   - the admin UI's uvicorn gets timeout_graceful_shutdown (a response still under way, a
     large trace download, can't hold up the stop);
   - a job that still blocks a worker thread once everything is stopped (a DNS lookup) is
-    logged and left behind: the process ends without it, with main()'s exit code;
+    logged and left behind: the process ends without it, with main()'s exit code; an
+    update's installation (pip) in such a thread is waited for to its end;
   - POSIX: a SIGTERM that arrives while the engine is still starting (docker stop in the
     first seconds; Python is PID 1 in the container) is not lost and does not kill the
     process: the admin UI is not started, the mappings are stopped, it exits with 0;
@@ -172,6 +173,37 @@ CHILD = textwrap.dedent("""
             loop.run_in_executor(None, lambda: (busy.set(), time.sleep(45)))
             await loop.run_in_executor(None, busy.wait)
             threading.Timer(0.1, runtime.request_shutdown).start()
+        if mode == "install":
+            # an update being installed and one taken back, next to a job that takes long
+            from ser2netweb.updates import install
+            from ser2netweb.updates.install import pip
+            both = threading.Barrier(3)
+
+            def job(name):
+                both.wait(20)
+                rc = pip._run([sys.executable, "-c", "import time; time.sleep(6)"], 60)[0]
+                time.sleep(0.5)   # (what they do after pip)
+                print(name, "DONE", rc, flush=True)
+
+            class Installer(install.Installer):
+                def begin(self, data_dir, request):
+                    job("INSTALL")
+
+                def roll_back(self, data_dir, pending):
+                    job("BACK")
+
+            async def staged(version, mine=False):
+                return {{"state": "available"}}
+            up, loop = self.updates, asyncio.get_running_loop()
+            loop.run_in_executor(None, time.sleep, 45)
+            install.installer_for = lambda state: Installer("pip")
+            up._installer, up._staged_for = Installer("pip"), staged
+            up._hand_over = lambda *a: {{"id": "0" * 16, "from": "1.0.0", "requested_at": 0}}
+            up._work = asyncio.ensure_future(up._install_now("9.9.9", "admin", "", False, False))
+            up._later(up._pip_back({{"id": "1" * 16, "from": "1.0.0", "to": "9.9.8"}}, "test"),
+                      "back")
+            await loop.run_in_executor(None, both.wait, 20)
+            threading.Timer(0.1, runtime.request_shutdown).start()
 
     async def serve(self, *a, **k):
         seen["timeout"] = self.config.timeout_graceful_shutdown
@@ -220,6 +252,19 @@ def test_blocked_worker_is_left():
     assert "RC 0" in out.stdout, out.stdout + out.stderr   # (main() returned: its caller goes on)
     assert "1 worker thread(s) still busy after 1 s, ending without them: ser2netweb_" in log, log
     print(f"a job that blocks a worker thread is named and left behind ({took:.1f} s)  OK")
+
+
+def test_installation_is_finished():
+    out, took, log = _run_child("install")
+    assert out.returncode == 0, (out.returncode, out.stderr[-500:])
+    # (both before main() returned, which releases the data folder)
+    done, _sep, _rest = out.stdout.partition("RC 0")
+    assert "INSTALL DONE 0" in done and "BACK DONE 0" in done, out.stdout + out.stderr
+    assert "waiting for an update's installation to end" in log, log[-2000:]
+    assert "1 worker thread(s) still busy after 1 s, ending without them: ser2netweb_" in log, log
+    assert took < 40, f"the stop waited for the other worker: {took:.0f} s"
+    print(f"an update being installed is finished before the process ends, the other job "
+          f"left behind ({took:.1f} s)  OK")
 
 
 def test_service_managers_wait_long_enough():
@@ -304,4 +349,5 @@ if __name__ == "__main__":
     test_uvicorn_graceful_timeout()
     test_sigterm_while_starting()
     test_blocked_worker_is_left()
+    test_installation_is_finished()
     print("\nPASS: the stop has an overall time limit; a stop during start-up is kept")

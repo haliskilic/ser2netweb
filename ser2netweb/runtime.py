@@ -42,6 +42,7 @@ from .bootenv import board as bootenv_board
 from .engine import bindhint, netguard
 from .engine.serial_link import Backoff
 from .state import AppState, write_audit_record
+from .updates import install as updates_install
 from .web import certinfo, httpguard, proxy
 from .web.server import build_app
 
@@ -405,6 +406,7 @@ def main(config_path: str, reconfigure: bool = False) -> int:
             logging.getLogger("ser2net").exception("fatal error, ser2netweb stops")
             raise
     finally:
+        _finish_installing()   # (with the data folder still held)
         datalock.release(os.path.dirname(os.path.abspath(config_path)))
         if busy := [t for t in _workers if t.is_alive()]:
             _exit_without(busy, code)
@@ -457,16 +459,18 @@ async def leave_workers(loop: asyncio.AbstractEventLoop, pool: concurrent.future
     """The end of a stop: the default pool's threads end, those still in a job after
     WORKER_GRACE_S are left behind (logged, with where they are). The loop would wait for
     them when it closes, and Python before the process ends, with every mapping stopped
-    already: the loop gets an empty pool instead, and _exit_without ends the process."""
+    already: the loop gets an empty pool instead, and _exit_without ends the process. An
+    update being installed is not left behind: main() waits for it (_finish_installing)."""
     pool.shutdown(wait=False, cancel_futures=True)
     end = time.monotonic() + WORKER_GRACE_S
     while True:
-        busy = [t for t in _workers if t.is_alive()]
+        installing = updates_install.finishing()
+        busy = [t for t in _workers if t.is_alive() and t not in installing]
         if not busy or time.monotonic() >= end:
             break
         await asyncio.sleep(0.02)
     loop.set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=1))
-    _workers[:] = busy
+    _workers[:] = busy + installing
     if busy:
         frames = sys._current_frames()
         where = []
@@ -477,6 +481,17 @@ async def leave_workers(loop: asyncio.AbstractEventLoop, pool: concurrent.future
                          if frame is not None else t.name)
         log(f"shutting down: {len(busy)} worker thread(s) still busy after {WORKER_GRACE_S:g} s, "
             f"ending without them: {'; '.join(where)}")
+    if installing:
+        log("shutting down: waiting for an update's installation to end")
+
+
+def _finish_installing() -> None:
+    """Wait until an update being installed (or taken back) in a worker thread is done: a
+    start meanwhile could load a program that is half replaced. A Ctrl-C doesn't end the
+    wait, as it doesn't end pip's (updates/install/pip.py: _run, which has a time limit)."""
+    while busy := updates_install.finishing():
+        with contextlib.suppress(KeyboardInterrupt):
+            busy[0].join(0.5)
 
 
 def _exit_without(threads: list[threading.Thread], code: int) -> None:
@@ -558,7 +573,8 @@ _service_name = ""   # (and the service's name, for the Settings page's hints)
 # (SHUTDOWN_HISTORY_TIMEOUT_S), and the worker threads' (WORKER_GRACE_S):
 # 5 + 20 + 30 + 110 + 4 + 1 = 170 s at most. docker-compose.yml's
 # stop_grace_period and the systemd units' TimeoutStopSec (180 s) cover all of it with a
-# margin of SHUTDOWN_MARGIN_S (tests/test_shutdown.py checks both).
+# margin of SHUTDOWN_MARGIN_S (tests/test_shutdown.py checks both). (An update that is just
+# being installed is waited for on top of that: _finish_installing.)
 SHUTDOWN_HTTP_TIMEOUT_S = 5
 SHUTDOWN_ENGINE_TIMEOUT_S = 20.0
 # ... and when that ran out before the traffic history was closed, it gets this long of its
