@@ -30,7 +30,7 @@ import re
 import secrets
 from typing import Any, Optional
 
-from ..i18n import _
+from ..i18n import _, current
 from .model import ITEM_KINDS, SequenceError, parse_item
 
 LEVELS = ("shared", "mapping", "personal")
@@ -136,20 +136,20 @@ def copy_list(lib: dict[str, Any], source: str, target: str) -> int:
 
 # what a stored item's dict was found to be (a change stores a new dict, never changes
 # one), by the dict's identity: (the dict itself — so its identity can't be reused while it
-# is here —, why it can't be used, its size in config.json). forget_others() keeps only the
-# dicts of the library as it is.
-_known: dict[int, tuple[dict[str, Any], str, int]] = {}
+# is here —, why it can't be used per language it was asked in, its size in config.json).
+# forget_others() keeps only the dicts of the library as it is.
+_known: dict[int, tuple[dict[str, Any], dict[str, str], int]] = {}
 
 
-def _facts(item: dict[str, Any]) -> tuple[dict[str, Any], str, int]:
+def _json_size(item: dict[str, Any]) -> int:
+    # (surrogatepass: half a surrogate pair in an item edited by hand still has a size)
+    return len(json.dumps(item, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+
+
+def _facts(item: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str], int]:
     got = _known.get(id(item))
     if got is None or got[0] is not item:
-        try:
-            parse_item(item)
-            why = ""
-        except SequenceError as e:
-            why = str(e)
-        got = (item, why, len(json.dumps(item, ensure_ascii=False).encode("utf-8")))
+        got = (item, {}, _json_size(item))
         _known[id(item)] = got
     return got
 
@@ -162,9 +162,17 @@ def forget_others(lib: dict[str, Any]) -> None:
 
 
 def problem(item: dict[str, Any]) -> str:
-    """Why `item` can't be used here ("" when it can): worked out once per stored item, not
-    at every listing."""
-    return _facts(item)[1]
+    """Why `item` can't be used here ("" when it can), in the request's language: worked out
+    once per stored item (and language), not at every listing."""
+    whys, lang = _facts(item)[1], current()
+    if lang not in whys:
+        try:
+            parse_item(item)
+            why = ""
+        except SequenceError as e:
+            why = str(e)
+        whys[lang] = why
+    return whys[lang]
 
 
 def size_of(item: dict[str, Any]) -> int:
@@ -190,7 +198,7 @@ def size_problem(lib: dict[str, Any], item: dict[str, Any], replacing: str = "",
     replaces; `counted`: it is in `lib` already, in place of an item of `replaced_size`).
     A change that does not make the library larger is never refused for the library's
     size (one already over it, by a hand edit or an older release, can be made smaller)."""
-    size = len(json.dumps(item, ensure_ascii=False).encode("utf-8"))
+    size = _json_size(item)
     if size > ITEM_MAX_BYTES:
         return _("This command or sequence is {0} KB: at most {1} KB are kept for one.").format(
             size // 1024, ITEM_MAX_BYTES // 1024)

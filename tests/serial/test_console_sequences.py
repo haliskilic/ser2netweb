@@ -35,6 +35,7 @@ from tests import _server  # noqa: F401  (puts the repo root on sys.path)
 from tests._device import FakeDevice, read_for, running, until
 from tests.serial.test_protocol_commands import pump, runner_with_port, sb
 
+from ser2netweb import i18n
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import bridge
 from ser2netweb.history.capture import Session as LineSession
@@ -120,6 +121,36 @@ def test_model():
         raise AssertionError("cp437 has no ş")
     except SequenceError as e:
         assert "cp437" in str(e)
+    # half a surrogate pair (an emoji cut in two) is refused with its place, not a crash later
+    for raw, path in (({"name": "x\ud83d", "text": "a"}, "name"),
+                      ({"name": "x", "text": "a\udc00"}, "text"),
+                      ({"name": "x", "params": [{"name": "p", "kind": "choice",
+                                                 "choices": ["\ud83d"]}],
+                        "steps": [{"type": "delay", "seconds": 0}]}, "params[0].choices")):
+        try:
+            model.parse_item(raw)
+            raise AssertionError(ascii(raw))
+        except SequenceError as e:
+            assert e.path == path, (ascii(raw), e.path)
+    try:
+        model.check_value(text, "\ud83d")
+        raise AssertionError("half a character as a value")
+    except SequenceError as e:
+        assert e.path == "params.v"
+    # what the values add to a sequence is bounded, per step and in all; without values a
+    # sequence of any allowed length compiles
+    wide = {"name": "w", "params": [{"name": "a"}], "steps": [
+        {"type": "send", "text": "{a}" * 1365}]}
+    for steps, value, path in ((1, "x" * 256, "steps[0].text"), (400, "x" * 16, "steps[")):
+        big = model.parse_sequence(dict(wide, steps=wide["steps"] * steps))
+        try:
+            model.compile_sequence(big, {"a": value})
+            raise AssertionError(f"{steps} steps with {len(value)} characters filled in")
+        except SequenceError as e:
+            assert e.path.startswith(path) and "values" in e.message, e
+    plain = model.parse_sequence({"name": "p", "steps": [{"type": "send", "text": "x" * 4096}]
+                                  * model.STEPS_MAX})
+    assert len(model.compile_sequence(plain, {})) == model.STEPS_MAX
     # round trip: what to_dict gives reads back the same
     assert model.parse_sequence(seq.to_dict()).to_dict() == seq.to_dict()
     print("model: JSON read with the wrong part named, parameters (kinds, defaults, patterns, "
@@ -872,6 +903,71 @@ def test_retention_and_library():
     assert (store.JOBS_KEEP, store.BYTES_KEEP, jobs.WAIT_MAX_S, engine.TRANSCRIPT_MAX) == \
         (500, 200 * 1024 * 1024, 60.0, 1024 * 1024)
     _library_checks()
+    _store_failures()
+
+
+def _store_failures():
+    """Files that can't be written: a job interrupted before is still listed (its marker
+    stays for the next start), nothing of a job half written is left, transcripts left by
+    an older release are deleted; half a surrogate pair is written as "?"."""
+    folder = tempfile.mkdtemp(prefix="s2n-jobs-")
+    logs: list[str] = []
+    try:
+        jobs_dir = os.path.join(folder, "jobs")
+        s = store.JobStore(jobs_dir)
+        jid = "a" * 16
+        status = {"id": jid, "kind": "repeat", "title": "poll", "mapping": "m",
+                  "mapping_name": "M", "state": "running", "started": 1000.0}
+        s.started(status)
+        marker = f"running-{jid}.json"
+
+        def full(self, name, data):
+            raise OSError(28, "No space left on device")
+
+        js = jobs.Jobs(types.SimpleNamespace(data_dir=folder, log=logs.append))
+        with mock.patch.object(store.JobStore, "_write", full):
+            asyncio.run(js.load())
+        assert [x["state"] for x in js.listing()] == ["interrupted"], js.listing()
+        assert any("No space left" in line for line in logs), logs
+        got = asyncio.run(js.status_of(jid))
+        assert got["result"]["reason"] == "interrupted" and \
+            asyncio.run(js.transcript_text(jid)).startswith("# ser2netweb repeat “poll”")
+        assert os.listdir(jobs_dir) == [marker], os.listdir(jobs_dir)
+        with mock.patch.object(store.JobStore, "load", side_effect=RuntimeError("odd")):
+            asyncio.run(js.load())
+        assert "RuntimeError: odd" in logs[-1], logs
+        again = store.JobStore(jobs_dir)
+        again.load()
+        assert [x["state"] for x in again.summaries()] == ["interrupted"]
+        assert marker not in os.listdir(jobs_dir), "written once there is room"
+        # the transcript fits, the status does not: neither stays, nor a half-written file
+        kept = sorted(os.listdir(jobs_dir))
+        real = os.replace
+
+        def no_status(src, dst):
+            if dst.endswith(".json"):
+                raise OSError(28, "No space left on device")
+            return real(src, dst)
+
+        done = dict(status, id="b" * 16, state="done", ended=2000.0, result={"state": "done"})
+        with mock.patch.object(store.os, "replace", no_status):
+            assert not again.finished(done, [[1.0, "sent", "x"]])
+        assert sorted(os.listdir(jobs_dir)) == kept, os.listdir(jobs_dir)
+        # one left by an older release: deleted at the start (other names are not touched)
+        orphan = f"{5000:013d}-{'c' * 16}.transcript.gz"
+        for name in (orphan, "notes.transcript.gz"):
+            with open(os.path.join(jobs_dir, name), "wb") as fh:
+                fh.write(b"x" * 100)
+        store.JobStore(jobs_dir).load()
+        assert sorted(os.listdir(jobs_dir)) == sorted(kept + ["notes.transcript.gz"])
+        odd = dict(done, title="cut \ud83d")
+        assert again.finished(odd, [[1.0, "sent", "\ud83d"]])
+        assert again.status(odd["id"])["title"] == "cut ?"
+        assert again.transcript(odd["id"]) == [[1.0, "sent", "?"]]
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    print("jobs on a full disk: an interrupted one listed, its marker kept for the next "
+          "start; nothing half written stays; old transcripts without a status deleted  OK")
 
 
 def _job_store(folder):
@@ -925,6 +1021,20 @@ def _library_checks():
     assert len(notes) == 4 and len(lib["shared"][0]["id"]) == 16, notes
     assert library.view(lib["mappings"]["m1"][0], "mapping", "m1")["problem"]
     assert library.find(lib, "0123456789abcdef")[:2] == ("mapping", "m1")
+    # why an item can't be used: in the language of whoever asks, whoever asked first
+    stored = lib["mappings"]["m1"][0]
+    whys = []
+    for lang in ("tr", "en", "tr"):
+        token = i18n.set_language(lang)
+        try:
+            whys.append(library.problem(stored))
+        finally:
+            i18n.reset(token)
+    assert whys[1] == "steps: a sequence needs at least one step" and \
+        whys[0] == whys[2] != whys[1], whys
+    # (a hand edit with half a surrogate pair: listed with why, its size known)
+    cut = {"id": "6" * 16, "name": "x\ud83d", "text": "a"}
+    assert library.problem(cut).startswith("name: ") and library.size_of(cut) > 0
     assert library.normalize("bad", notes) == library.empty()
     lib["users"] = {"gone": [{"id": "1" * 16, "name": "c", "text": "c"}],
                     "kept": [{"id": "2" * 16, "name": "d", "text": "d"}]}
