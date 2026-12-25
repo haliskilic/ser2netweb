@@ -250,7 +250,13 @@
       dbs.forEach(function (db) {
         var tr = el("tr"), name = cell(tr, L.name, db.name, "mono");
         if (db.error) { name.appendChild(el("div", "err-small", db.error)); }
-        if (db.warnings && db.warnings.length) name.appendChild(el("div", "sub", tn("db_warnings", "{0} warning", "{0} warnings", db.warnings.length, db.warnings.length)));
+        if (db.warnings && db.warnings.length) {
+          var more = el("details", "sub"), ul = el("ul", "cell-list");
+          more.appendChild(el("summary", "", tn("db_warnings", "{0} warning", "{0} warnings", db.warnings.length, db.warnings.length)));
+          db.warnings.forEach(function (w) { ul.appendChild(el("li", "", w)); });
+          more.appendChild(ul);
+          name.appendChild(more);
+        }
         cell(tr, L.att, db.attached ? t("db_yes", "yes") : t("db_no", "no"));
         cell(tr, L.msgs, db.loaded ? (db.messages + " / " + db.signals + (db.format ? " · " + db.format.toUpperCase() : "")) : "–", "mono");
         cell(tr, L.size, size(db.size), "mono");
@@ -297,7 +303,7 @@
           return;
         }
         var d = res.data.database || {};
-        CAN.banner(msg, "ok", t("db_stored", "{0}: {1} messages, {2} signals.", d.name, d.messages, d.signals), (res.data.warnings || []), true);
+        CAN.banner(msg, "ok", t("db_stored", "{0}: {1} messages, {2} signals.", d.name, d.messages, d.signals), (d.warnings || []).concat(res.data.warnings || []), true);
         input.value = "";
         render(res.data);
         onChange();
@@ -483,7 +489,25 @@
         return (low === null || v >= low || same(v, low)) && (high === null || v <= high || same(v, high));
       }).length >= n;
     }
-    function edited(input) { return function () { input.setAttribute("data-edited", "1"); }; }
+    // (a signal of another multiplexer value can't go in the same frame: the one edited
+    // last is sent)
+    function together(a, b) {
+      return !a || !b || a.by !== b.by || !a.when || !b.when || a.when.some(function (x) {
+        return b.when.some(function (y) { return x[0] <= y[1] && y[0] <= x[1]; });
+      });
+    }
+    function edited(input) {
+      return function () {
+        input.setAttribute("data-edited", "1");
+        Array.prototype.forEach.call(form.querySelectorAll("[data-sig][data-edited]"), function (x) {
+          if (x !== input && !together(x._page, input._page)) x.removeAttribute("data-edited");
+        });
+      };
+    }
+    // when a multiplexed signal is in the frame: "Page = 1", "Page = 2 … 4, 7"
+    function pageText(s) {
+      return s.selected_by + " = " + s.selected_when.map(function (r) { return r[0] === r[1] ? r[0] : r[0] + " … " + r[1]; }).join(", ");
+    }
     function numberField(s) {
       var input = el("input");
       input.type = "number";
@@ -543,6 +567,7 @@
           input._value = function () { return input.value === "" ? undefined : +input.value; };
           input._text = function () { return input.value; };
         }
+        input._page = s.selected_by ? {by: s.selected_by, when: s.selected_when} : null;
         input.setAttribute("data-sig", s.name);
         input.setAttribute("data-kind", raws.length ? "choice" : "number");
         input.addEventListener("input", edited(input));
@@ -557,6 +582,7 @@
           range = el("span", "sub", shown(s.minimum) + " … " + shown(s.maximum));
           label.appendChild(range);
         }
+        if (s.selected_by && s.selected_when) label.appendChild(el("span", "sub", t("sig_only_with", "only with {0}", pageText(s))));
         if (number && number !== input) {
           var sync = function () {
             number.hidden = !!input.value;

@@ -88,8 +88,8 @@
     <label data-kinds="signal">{{ _("Test") }}
       <select data-rk="op" data-t="text" data-row-op>{% for k, label in signal_ops %}<option value="{{ k }}"{% if (r.op if r else 'above') == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     {{ rk("value", r.value if r else 0.0, 'float', _("Value"), kinds="signal", ops="above,below,equal,change") }}
-    {{ rk("low", r.low if r else 0.0, 'float', _("From"), kinds="signal", ops="outside,inside") }}
-    {{ rk("high", r.high if r else 0.0, 'float', _("To"), kinds="signal", ops="outside,inside") }}
+    {{ rk("low", r.low if r else 0.0, 'float', _("Lower bound"), kinds="signal", ops="outside,inside") }}
+    {{ rk("high", r.high if r else 0.0, 'float', _("Upper bound"), kinds="signal", ops="outside,inside") }}
     {{ rk("hysteresis", r.hysteresis if r else 0.0, 'float', _("Hysteresis"), kinds="signal,error_rate", min=0) }}
   </div>
   <div class="grid3">
@@ -398,7 +398,7 @@
             {% for k, label in [('off', _('none')), ('json', _('each frame on &lt;topic&gt;/frames/&lt;id&gt;')), ('batch', _('in batches on &lt;topic&gt;/frames'))] %}<option value="{{ k }}"{% if bus.mqtt.frames == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
           </select></label>
         <label>{{ _("Only these identifiers") }} {{ text("mqtt.frame_ids", bus.mqtt.frame_ids) }}<span class="hint">{{ _("blank = all; hex, ranges, x for 29-bit") }}</span></label>
-        <label>{{ _("Batch every (ms)") }} {{ num("mqtt.batch_ms", bus.mqtt.batch_ms, 10, 60000) }}</label>
+        <label>{{ _("Batch every (ms)") }} {{ num("mqtt.batch_ms", bus.mqtt.batch_ms, 10, 60000) }}<span class="hint">{{ _("sent in steps of 50 ms") }}</span></label>
       </div>
       <div class="grid3">
         {{ check("mqtt.signals", bus.mqtt.signals, _("Decoded signals on &lt;topic&gt;/signals/&lt;message&gt;/&lt;signal&gt;")) }}
@@ -406,7 +406,7 @@
           <select name="mqtt.value_format" data-k="mqtt.value_format" data-t="text">
             {% for k, label in [('text', _('text')), ('json', 'JSON')] %}<option value="{{ k }}"{% if bus.mqtt.value_format == k %} selected{% endif %}>{{ label }}</option>{% endfor %}
           </select></label>
-        <label>{{ _("A message’s values at most once per (ms)") }} {{ num("mqtt.signals_ms", bus.mqtt.signals_ms, 0, 3600000) }}</label>
+        <label>{{ _("A message’s values at most once per (ms)") }} {{ num("mqtt.signals_ms", bus.mqtt.signals_ms, 0, 3600000) }}<span class="hint">{{ _("0: every 50 ms, the latest values") }}</span></label>
       </div>
       <div class="grid3">
         {{ check("mqtt.retain", bus.mqtt.retain, _("Retain the signal values")) }}

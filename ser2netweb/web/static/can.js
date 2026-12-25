@@ -373,7 +373,10 @@ var CAN = (function () {
     var page = document.querySelector("[data-can-page]");
     var id = bid(b) || (page && page.getAttribute("data-bid"));
     var name = b.getAttribute("data-name") || (page && page.getAttribute("data-bus-name")) || id;
-    var q = b.getAttribute("data-question") || question(action, name, +b.getAttribute("data-clients") || 0);
+    // (on a bus's page the count of now: its header strip is polled, the button is not)
+    var strip = document.querySelector("#can-header [data-clients-now]");
+    var clients = strip && b.hasAttribute("data-clients") ? strip.getAttribute("data-clients-now") : b.getAttribute("data-clients");
+    var q = b.getAttribute("data-question") || question(action, name, +clients || 0);
     if (q && !window.confirm(q)) return;
     busy(b, true);
     var call = action === "delete" ? api("DELETE", "/buses/" + encodeURIComponent(id))

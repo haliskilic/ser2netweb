@@ -1,7 +1,7 @@
 {#- The Clients tab of a CAN bus's page: who is on the bus through ser2netweb (the hub's
     sessions) and the network services; polled every 3 s while the tab is shown. #}
 {%- set t = {
-  'kind': _('Kind'), 'user': _('User'), 'peer': _('From'), 'may_send': _('May send'),
+  'kind': _('Kind'), 'user': _('User'), 'peer': _('Address'), 'may_send': _('May send'),
   'received': _('Received'), 'lost': _('Lost'), 'sent': _('Sent'), 'refused': _('Refused'),
   'service': _('Service'), 'state': _('State'), 'listen': _('Listens on'),
   'conns': _('Clients'), 'in_out': _('Frames in / out'), 'yes': _('yes'), 'no': _('no'),
