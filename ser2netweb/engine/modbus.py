@@ -258,7 +258,13 @@ def request_framing(buf: bytes | bytearray, quiet: bool = False) -> str:
     "" while its bytes don't tell. RTU is tried first: a CRC that is right at the length the
     function code gives is no coincidence (1 in 65536), while the RTU request 01 03 00 00 00 02
     C4 0B also reads as a Modbus/TCP one. ``quiet``: the master has paused. Raises ValueError
-    for bytes that are neither."""
+    for bytes that are neither.
+
+    While what came is the beginning of a right RTU request it is never taken for a Modbus/TCP
+    one, whole as that may look: an FC16 write to register 0 cut after 12 bytes would become
+    another write to another unit. The rest is waited for (the caller bounds that time). And a
+    Modbus/TCP request has to be as long as its function says, and what follows it to go on as
+    Modbus/TCP, so that a damaged RTU write is refused rather than read as one."""
     if len(buf) < 4:
         return ""
     length = rtu_request_length(buf)
@@ -270,18 +276,56 @@ def request_framing(buf: bytes | bytearray, quiet: bool = False) -> str:
         except ValueError:
             pass
     # may more bytes still make it an RTU request?
-    rtu_open = (len(buf) <= MAX_ADU if length is None else len(buf) < length <= MAX_ADU)
-    tcp_open = len(buf) < 6 or (buf[2] == buf[3] == 0
-                                and 2 <= int.from_bytes(buf[4:6], "big") <= MAX_PDU + 1)
-    tcp_whole = (tcp_open and len(buf) >= 6
-                 and len(buf) >= 6 + int.from_bytes(buf[4:6], "big"))
-    if tcp_whole and (quiet or not rtu_open or length is None):
+    rtu_open = len(buf) <= MAX_ADU if length is None else len(buf) < length <= MAX_ADU
+    tcp_open, tcp_whole = _tcp_requests(buf)
+    if tcp_whole and (length is None or not rtu_open or not _rtu_consistent(buf)):
         return "tcp"
     if not tcp_open and (not rtu_open or (quiet and length is None)):
         raise ValueError("neither Modbus/TCP nor RTU with a right CRC")
     if len(buf) > MAX_ADU + MBAP_LEN:
         raise ValueError("neither Modbus/TCP nor RTU")
     return ""
+
+
+def _rtu_consistent(buf: bytes | bytearray) -> bool:
+    """Whether the beginning of an RTU request agrees with itself: the quantity of FC15, FC16
+    and FC23 is one that is allowed, and the byte count (once it is there) goes with it."""
+    def quantity(at: int) -> int:
+        return int.from_bytes(buf[at:at + 2], "big")
+    function = buf[1]
+    if function == 15 and len(buf) >= 7:
+        return 1 <= quantity(4) <= 1968 and buf[6] == (quantity(4) + 7) // 8
+    if function == 16 and len(buf) >= 7:
+        return 1 <= quantity(4) <= 123 and buf[6] == 2 * quantity(4)
+    if function == 23:
+        return (len(buf) < 6 or 1 <= quantity(4) <= 125) and (len(buf) < 11 or (
+            1 <= quantity(8) <= 121 and buf[10] == 2 * quantity(8)))
+    return True
+
+
+def _tcp_requests(buf: bytes | bytearray) -> tuple[bool, bool]:
+    """(whether ``buf`` can be Modbus/TCP requests one after the other, whether the first is
+    whole)."""
+    at, whole = 0, False
+    while at < len(buf):
+        head = buf[at:at + MBAP_LEN + 1]
+        if any(head[2:4]):
+            return False, False
+        if len(head) < 6:
+            break
+        size = int.from_bytes(head[4:6], "big")
+        if not 2 <= size <= MAX_PDU + 1 or (len(head) > MBAP_LEN
+                                            and not 1 <= head[MBAP_LEN] <= 127):
+            return False, False
+        if at + 6 + size > len(buf):
+            break
+        # (as an RTU frame: the unit, the PDU and two bytes for the CRC)
+        need = rtu_request_length(buf[at + 6:at + 6 + size] + b"\0\0")
+        if size < 3 if need is None else (need != size + 2 and head[MBAP_LEN] != DIAGNOSTICS):
+            return False, False     # (an unknown function without data is no first request)
+        whole = True
+        at += 6 + size
+    return True, whole
 
 
 class RequestReader:
@@ -312,6 +356,9 @@ class RequestReader:
         return rtu_wrap(unit, pdu) if txn is None else build_tcp_adu(txn, unit, pdu)
 
 
+# "auto": the first request of a connection has to be whole, and so tell its framing, this long
+# after its first byte
+FIRST_REQUEST_S = 3.0
 RTU_PAUSE_S = 0.05  # RTU over TCP: a pause this long ends a request of unknown length
 
 

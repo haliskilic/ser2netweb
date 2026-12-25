@@ -125,6 +125,12 @@ async def test_gateway():
     sent = len(bus.requests)
     await r._transaction(2, read(0), master=b)
     assert len(bus.requests) == sent + 1
+    # a "read" with more behind it, which a slave may take for a write (to another unit, too)
+    sent = len(bus.requests)
+    await r._transaction(3, read(0) + b"\x02\x06\x00\x00\x00\x07", master=a)
+    await r._transaction(2, read(0), master=b)
+    assert len(bus.requests) == sent + 2, bus.requests[sent:]
+    sent = len(bus.requests) - 1
     # our own reads (no master) always ask the slave
     await r._transaction(2, read(0))
     assert len(bus.requests) == sent + 2

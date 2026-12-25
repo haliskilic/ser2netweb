@@ -45,6 +45,42 @@ def test_framing():
             assert modbus.request_framing(frame[:cut]) in ("", "tcp") and (
                 pdu[0] == 3 or modbus.request_framing(frame[:cut]) == ""), (pdu, cut)
         assert modbus.request_framing(frame) == "rtu", pdu
+    # RTU writes at address 0 (which read as Modbus/TCP, too), cut anywhere, after a pause as
+    # well: never Modbus/TCP, and what is whole is RTU
+    writes = [bytes.fromhex("10000000060c060020123400000000000000"),    # (as FC3 and FC6 to 12)
+              *(bytes([16, 0, 0, 0, n, 2 * n]) + bytes(range(2 * n)) for n in range(1, 124)),
+              *(bytes([15, 0, 0]) + n.to_bytes(2, "big") + bytes([(n + 7) // 8])
+                + bytes((n + 7) // 8) for n in range(1, 1969, 13)),
+              *(bytes([fc, 0, 0]) + v.to_bytes(2, "big") for fc in (5, 6) for v in range(300)),
+              *(bytes([22, 0, 0, 0, n, 0, n, 6][:7]) for n in range(1, 255)),
+              *(bytes([23, 0, 0, 0, r, 0, 0, 0, w, 2 * w]) + bytes([0, 6] * w)
+                for r in (2, 5, 6, 8, 125) for w in (1, 3, 121))]
+    for pdu in writes:
+        frame = modbus.rtu_wrap(rng_unit(pdu), pdu)
+        for cut in range(1, len(frame)):
+            for quiet in (False, True):
+                assert modbus.request_framing(frame[:cut], quiet) == "", (frame.hex(), cut)
+        assert modbus.request_framing(frame) == "rtu", frame.hex()
+        # ... and one with a damaged CRC is refused, or at most read as a read without data
+        for bit in range(16):
+            bad = bytearray(frame)
+            bad[-1 - bit // 8] ^= 1 << bit % 8
+            try:
+                if modbus.request_framing(bad, True) == "tcp":
+                    _txn, _unit, got = modbus.take_tcp_adu(bad)
+                    assert len(got) == 1 and modbus.is_read_request(got), frame.hex()
+            except ValueError:
+                pass
+    # Modbus/TCP requests of every kind and common ids, whole or two at once: Modbus/TCP
+    stuck = 0
+    for txn in range(0x400):
+        for pdu in (READ, bytes.fromhex("0600010002"), bytes.fromhex("10000500010200ff"), b"\x11",
+                    bytes.fromhex("2b0e0100"), USER, bytes.fromhex("0800000102")):
+            adu = modbus.build_tcp_adu(txn, 1, pdu)
+            got = modbus.request_framing(adu * 2, True)
+            assert got == "tcp", (txn, pdu.hex(), got)
+            stuck += modbus.request_framing(adu, True) != "tcp"
+    assert stuck <= 30, stuck       # (it could still be an RTU write: dropped after 3 s)
     adu = modbus.build_tcp_adu(7, 1, READ)
     for cut in range(1, len(adu)):
         assert modbus.request_framing(adu[:cut]) == "", cut
@@ -55,6 +91,10 @@ def test_framing():
         except ValueError:
             pass
     print(f"told by the first request ({passed} of 65536 Modbus/TCP ids read as RTU)  OK")
+
+
+def rng_unit(pdu):
+    return 1 + sum(pdu) % 247
 
 
 def test_reader():
@@ -123,10 +163,11 @@ async def test_gateway():
             assert a == b == g.SLAVE_RESPONSE_PDU, (a, b)
         assert await rtu_request(rr, rw, 255, READ) == g.SLAVE_RESPONSE_PDU   # (unit map)
         assert await rtu_request(rr, rw, g.SILENT_UNIT, READ) == g.TIMEOUT_PDU
-        # two in one packet; a broadcast before them gets no answer
+        # a broadcast gets no answer, and of requests sent without waiting the last one does
         rw.write(modbus.rtu_wrap(0, bytes.fromhex("0600010002")) + modbus.rtu_wrap(1, READ) * 2)
         want = modbus.rtu_wrap(1, g.SLAVE_RESPONSE_PDU)
-        assert await asyncio.wait_for(rr.readexactly(2 * len(want)), 5) == want * 2
+        assert await asyncio.wait_for(rr.readexactly(len(want)), 5) == want
+        assert await rtu_request(rr, rw, 1, READ) == g.SLAVE_RESPONSE_PDU
         assert sum("speaks RTU over TCP" in m for m in logs) == 1, logs
         rw.write(b"\x01\x03\x00\x00\x00\x02\x00\x00")
         assert await asyncio.wait_for(rr.read(), 5) == b""
@@ -151,6 +192,94 @@ async def test_gateway():
         w.close()
     slave.close()
     print("Modbus/TCP and RTU over TCP masters on one bus  OK")
+
+
+class Writer:
+    def __init__(self):
+        self.out = []
+
+    def get_extra_info(self, key, default=None):
+        return ("127.0.0.1", 5) if key == "peername" else default
+
+    def write(self, data):
+        self.out.append(bytes(data))
+
+    async def drain(self):
+        pass
+
+    def close(self):
+        pass
+
+    def is_closing(self):
+        return False
+
+
+async def test_split_first_request():
+    """An FC16 write to register 0 in two pieces with a pause goes out as it is; one that is
+    never whole ends the connection, with nothing on the bus."""
+    frame = modbus.rtu_wrap(1, bytes.fromhex("10000000060c060020123400000000000000"))
+    for whole in (True, False):
+        logs = []
+        r, bus = g.memory_gateway(lambda u, p: [(0, modbus.rtu_wrap(u, p[:5]))], logs=logs)
+        r._framing = "auto"
+        rd, w = asyncio.StreamReader(), Writer()
+        limit, modbus.FIRST_REQUEST_S = modbus.FIRST_REQUEST_S, 0.4
+        try:
+            task = asyncio.create_task(r._on_client(rd, w))
+            rd.feed_data(frame[:12])
+            await asyncio.sleep(0.15)
+            assert not bus.requests and not task.done(), bus.requests
+            if whole:
+                rd.feed_data(frame[12:])
+                assert await g.wait_for(lambda w=w: w.out)
+                assert bus.requests == [(1, frame[1:-2])], bus.requests
+                rd.feed_eof()
+            await asyncio.wait_for(task, 5)
+        finally:
+            modbus.FIRST_REQUEST_S = limit
+        assert whole or (not bus.requests and any("first request is not whole" in m
+                                                  for m in logs)), logs
+    print("a split write to register 0 is never another write; the wait is bounded  OK")
+
+
+async def test_answers_given_up():
+    """RTU over TCP: the answer to a request the master gave up is not sent for its new one;
+    a write's outcome is logged, and all are counted; so for requests sent at once in one
+    piece. Modbus/TCP gets every answer."""
+    def answer(u, p):
+        if p[0] != 3:
+            return [(0.2, modbus.rtu_wrap(u, p))]
+        return [(0.2, g.regs_reply(u, 1, base=int.from_bytes(p[1:3], "big")))]
+
+    async def client(framing, sends):
+        logs, closed = [], []
+        r, bus = g.memory_gateway(answer, timeout=1.0, logs=logs)
+        r._framing, r.history, r._echo_known = framing, Line(closed), bus.reader
+        rd, w = asyncio.StreamReader(), Writer()
+        task = asyncio.create_task(r._on_client(rd, w))
+        for data in sends:
+            rd.feed_data(data)
+            await asyncio.sleep(0.08)
+        assert await g.wait_for(lambda: len(bus.requests) == len(SENT)), bus.requests
+        await asyncio.sleep(0.3)
+        rd.feed_eof()
+        await asyncio.wait_for(task, 5)
+        return w.out, logs, closed[0], r._bus_status()["units"][0]
+    write = modbus.write_single_register_pdu(5, 7)
+    SENT = [modbus.read_pdu(3, 10, 1), write, modbus.read_pdu(3, 100, 1)]
+    frames = [modbus.rtu_wrap(1, p) for p in SENT]
+    out, logs, closed, stats = await client("rtu", frames)
+    assert out == [g.regs_reply(1, 1, base=100)], out
+    assert sum("before its write (FC6, unit 1" in m and "the write was done" in m
+               for m in logs) == 1, logs
+    assert closed["unsent"] == 2 and stats["ok"] == 3, (closed, stats)
+    assert any("2 answer(s) not sent" in m for m in logs), logs
+    out, _logs, closed, _stats = await client("rtu", [b"".join(frames)])
+    assert out == [g.regs_reply(1, 1, base=100)] and closed["unsent"] == 2, out
+    out, _logs, closed, _stats = await client(
+        "tcp", [modbus.build_tcp_adu(i, 1, p) for i, p in enumerate(SENT)])
+    assert [x[1] for x in out] == [0, 1, 2] and "unsent" not in closed, out
+    print("RTU: an answer that is no longer waited for is not sent, but counted  OK")
 
 
 class Line:
@@ -191,6 +320,8 @@ async def main():
     test_framing()
     test_reader()
     await test_gateway()
+    await test_split_first_request()
+    await test_answers_given_up()
     test_setting()
     print("\nMODBUS RTU CLIENTS OK")
 

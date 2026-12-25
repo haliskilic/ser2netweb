@@ -279,8 +279,10 @@ and an echo, a write to an absent slave is reported as done.
 
 Limits of **Yes** outside a gateway: nothing tells the echo from a device that happens to send
 the same bytes, so a device that answers with exactly what it was sent, on an adapter without
-an echo, loses that answer. A copy is looked for until half a second after the bytes have gone
-out; a short echo that arrives damaged is passed on. Each port of a serial-to-serial mapping
+an echo or when that echo was lost, loses that answer. Each write takes out one copy at most,
+looked for until half a second after the bytes have gone out. An echo that arrives damaged is
+passed on, and the next ones are found again; of writes shorter than four bytes, some echoes
+after it may be passed on too. Each port of a serial-to-serial mapping
 has its own setting.
 
 ### Units that don't answer
@@ -345,12 +347,18 @@ wrong CRC ends the connection. The log says when a master speaks RTU, and the tr
 history's session has `framing` `rtu`; a **Modbus/TCP** gateway that gets RTU frames says so in
 its log.
 
-Limits: RTU has no transaction id, so a master that gives up and asks again may take the late
-answer for the new one: set its timeout longer than the gateway's response timeout, and add
-the time it waits for the other masters. A request with a function code whose length is not
+Limits: RTU has no transaction id, so a master that gives up and asks again could take the late
+answer for the new one. The gateway therefore doesn't send an answer once something newer has
+come from that master; the request was carried out all the same: the log says so for a write,
+and the end of the master's session counts such answers (`unsent`). Set the master's timeout
+longer than the gateway's response timeout, and add the time it waits for the other masters. A
+master that sends requests without waiting for the answers gets only the last one's this way:
+it has to wait for each answer, or use Modbus/TCP. A request with a function code whose length is not
 known ends when the master pauses for 50 ms: send no other request right behind it. With
-**Either**, about one Modbus/TCP connection in 65,536 could begin with bytes that are a right RTU
-frame too; choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
+**Either**, a first request that could still become an RTU one is waited for, and the connection
+is dropped if it is not whole after 3 s; a Modbus/TCP connection whose first bytes read as an
+RTU request (about one in 65,536) or as the beginning of one (for instance transaction id 16 to
+unit 12) is so misread or dropped once. Choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
 
 ### Answers from memory
 

@@ -279,9 +279,11 @@ Yankı varsa pano, eşlemenin durumunun altında *adaptör gönderileni yankıl�
 varsa, hatta olmayan bir slave'e yazma yapılmış gibi bildirilir.
 
 Ağ geçidi dışında **Evet**'in sınırları: yankıyı, rastlantıyla aynı baytları gönderen bir
-cihazdan ayıran hiçbir şey yoktur; yankısı olmayan bir adaptörde, kendisine gönderilenin
-aynısıyla yanıt veren bir cihazın yanıtı kaybolur. Kopya, baytlar hatta çıktıktan yarım saniye
-sonrasına kadar aranır; bozuk gelen kısa bir yankı olduğu gibi iletilir. Seri-seri bir eşlemede
+cihazdan ayıran hiçbir şey yoktur; yankısı olmayan bir adaptörde ya da
+yankı kaybolduğunda, kendisine gönderilenin aynısıyla yanıt veren bir cihazın yanıtı kaybolur. Her
+yazma için en çok bir kopya ayıklanır ve bu kopya, baytlar hatta çıktıktan yarım saniye sonrasına
+kadar aranır. Bozuk gelen bir yankı olduğu gibi iletilir, sonrakiler yeniden bulunur; dört
+bayttan kısa yazmalarda ondan sonraki bazı yankılar da iletilebilir. Seri-seri bir eşlemede
 her portun ayarı ayrıdır.
 
 ### Yanıt vermeyen unit'ler
@@ -346,11 +348,17 @@ Bir master RTU konuşuyorsa bunu log yazar ve trafik geçmişindeki oturumunda `
 olur; **Modbus/TCP** seçili bir ağ geçidi de RTU çerçevesi alınca bunu log'una yazar.
 
 Sınırlar: RTU'da transaction id yoktur; vazgeçip yeniden soran bir master geç gelen yanıtı
-yenisinin yanıtı sanabilir. Zaman aşımını ağ geçidinin yanıt süresinden uzun tut ve diğer
-master'ları bekleyeceği süreyi de ekle. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, master
-50 ms durunca biter: hemen arkasından başka istek gönderme. **İkisi de** seçiliyken yaklaşık
-65.536 Modbus/TCP bağlantısından biri, doğru bir RTU çerçevesi de olan baytlarla başlayabilir;
-RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
+yenisinin yanıtı sanabilirdi. Bu yüzden ağ geçidi, o master'dan daha yeni bir şey gelmişse yanıtı
+göndermez; istek yine de yerine getirilmiştir: bir yazmada bunu log yazar, master'ın oturumunun
+sonunda da böyle yanıtların sayısı bulunur (`unsent`). Master'ın zaman aşımını ağ geçidinin yanıt
+süresinden uzun tut ve diğer master'ları bekleyeceği süreyi de ekle. Yanıtları beklemeden istek
+gönderen bir master bu yüzden yalnızca sonuncunun yanıtını alır: her yanıtı beklemeli ya da
+Modbus/TCP kullanmalıdır. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, master
+50 ms durunca biter: hemen arkasından başka istek gönderme. **İkisi de** seçiliyken,
+RTU isteğine dönüşebilecek bir ilk isteğin devamı beklenir ve istek 3 sn içinde tamamlanmazsa
+bağlantı kapatılır; ilk baytları bir RTU isteği gibi (yaklaşık 65.536'da bir) ya da onun başı gibi
+okunan (örneğin transaction id 16, unit 12) bir Modbus/TCP bağlantısı böylece bir kez yanlış
+okunabilir ya da kapatılabilir. RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
 
 ### Bellekten verilen yanıtlar
 
