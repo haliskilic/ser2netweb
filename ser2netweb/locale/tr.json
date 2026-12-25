@@ -1126,6 +1126,8 @@
   "{0} h": "{0} sa",
   "The certificate file can’t be read (%(error)s): ser2netweb can’t start with TLS until it can.": "Sertifika dosyası okunamıyor (%(error)s): bu düzelene kadar ser2netweb TLS ile başlayamaz.",
   "The certificate file holds no PEM certificate: ser2netweb can’t start with TLS like this.": "Sertifika dosyasında PEM biçiminde bir sertifika yok: ser2netweb bu hâliyle TLS ile başlayamaz.",
+  "The certificate’s details can’t be shown: %(error)s": "Sertifikanın ayrıntıları gösterilemiyor: %(error)s",
+  "(name not readable)": "(ad okunamıyor)",
   "Install the <span class=\"mono\">cryptography</span> package to see the certificate’s details here.": "Sertifikanın ayrıntılarını burada görmek için <span class=\"mono\">cryptography</span> paketini kur.",
   "Certificate: <span class=\"mono\">%(subject)s</span>": "Sertifika: <span class=\"mono\">%(subject)s</span>",
   "self-signed": "self-signed",
