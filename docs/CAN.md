@@ -876,9 +876,10 @@ that.
   timings in turn, restored after; TDC left to the driver at each CAN FD step),
   `latency` (request to response on the adapter's clock; an estimate where the adapter
   doesn't confirm what it sends), `expect` (byte-exact expected frames, also the first
-  10 000 of a log file; the result counts every difference and lists the first 200 of each
-  kind; without a stimulus the times count from the first frame that matches), `responder` (triggered and remote-request
-  replies), `bitrate-scan`. A `canfdtest` or `sequence` that ends before its count is reached
+  10 000 of a log file; the result lists the first 200 `missing`, `different`, `extra` and
+  `timing` entries each, and `missing_count`, `different_count`, `extra_count` and
+  `timing_count` have the full numbers; without a stimulus the times count from the first
+  frame that matches), `responder` (triggered and remote-request replies), `bitrate-scan`. A `canfdtest` or `sequence` that ends before its count is reached
   gives no verdict and says how many frames are missing.
 
 ![The Bit timing tab: the settings for 500 kbit/s and a 2 Mbit/s CAN FD data phase, with TDC](screenshots/can-06-bit-timing.png)
@@ -925,7 +926,8 @@ that.
   or the bus's start waits up to 10 s for the databases to be read, then goes on as usual;
   the commands that come after it wait behind it and go out in the order they came (500 at
   most; one more is refused). A frame to send has its `id` and `data` as text and `fd`, `brs`,
-  `rtr` as true or false, as in the REST API; a number is refused. Frames a slow broker
+  `rtr` as true or false, as in the REST API; a whole number as `id` or `data` is read by its
+  digits as hex (`123` is `0x123`), and the log says so once. Frames a slow broker
   connection can't take are dropped, the oldest first, and counted (`frames_dropped`, in the
   bus's status and in `<base>/bus`). While the broker is away, frames are dropped and counted
   at QoS 0; at QoS 1 and 2 a limited number is kept for the next connection, and what is

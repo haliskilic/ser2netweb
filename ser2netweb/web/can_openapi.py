@@ -733,7 +733,12 @@ def tool_schemas() -> dict[str, Any]:
                        "params}.", id=s, jobs=arr, kinds=arr),
         "CanJob": obj("id, kind, bus, user, state (starting, running, done, cancelled, "
                       "error), verdict (pass, fail, null), progress {done, total, percent}, "
-                      "params, result, summary, error."),
+                      "params, result, summary, error. An expect job's result lists the "
+                      "first 200 of its missing, different, extra and timing entries each "
+                      "(of the timing ones those out of tolerance first); missing_count, "
+                      "different_count, extra_count and timing_count have the full numbers, "
+                      "timing_failures how many were out of tolerance; its params show the "
+                      "first 200 expected and stimulus frames."),
         "CanJobStart": {"type": "object", "required": ["kind"], "properties": {
             "kind": {"type": "string", "enum": ["canfdtest", "sequence", "id-sweep",
                                                 "generator", "timing-matrix", "latency",
