@@ -4,7 +4,7 @@ from the bridge's asyncio event loop (as real remote clients are). For each brid
 the client sends PAYLOAD while concurrently receiving PAYLOAD the device sends.
 Verifies byte-exactness in both directions.
 
-Run: python3 tests/test_fullduplex.py [N_BRIDGES] [PAYLOAD_BYTES]
+Run: python3 tests/serial/test_fullduplex.py [N_BRIDGES] [PAYLOAD_BYTES]
 """
 import asyncio
 import os

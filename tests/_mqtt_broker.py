@@ -39,6 +39,8 @@ import ssl as _ssl
 import threading
 import time
 
+from tests._server import stop_listening
+
 
 class _Client:
     """A client connection: what it subscribed to, and a lock for writing to it (packets
@@ -102,7 +104,7 @@ class MqttBroker:
 
     def close(self) -> None:
         self._closed = True
-        self.sock.close()
+        stop_listening(self.sock)
         self.drop()
 
     def drop(self) -> None:
@@ -155,6 +157,9 @@ class MqttBroker:
             try:
                 conn, _ = self.sock.accept()
             except OSError:
+                return
+            if self._closed:   # (it came while the broker closed)
+                conn.close()
                 return
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 

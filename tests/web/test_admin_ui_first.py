@@ -18,7 +18,7 @@
     validate() itself does not refuse it (a stored clash must keep loading and saving).
 The servers run as child processes on 127.0.0.1.
 
-Run: python3 tests/test_admin_ui_first.py
+Run: python3 tests/web/test_admin_ui_first.py
 """
 import asyncio
 import json

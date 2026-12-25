@@ -25,7 +25,7 @@ and "peer" take part on one simulated bus; peer may send 100-1FF, 7DF and 18DAxx
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_signals_api.py
+Run: python3 tests/can/test_can_signals_api.py
 """
 from __future__ import annotations
 

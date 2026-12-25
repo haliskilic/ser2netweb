@@ -342,7 +342,7 @@ def main():
         test_failing_connection(lab)
         test_counts_and_helpers(lab)
         test_bus_restarted_while_connecting(lab)
-    print(f"ALL OK ({time.monotonic() - t0:.1f} s)")
+    print(f"\nPASS: the CAN stream at its edges ({time.monotonic() - t0:.1f} s)")
 
 
 if __name__ == "__main__":

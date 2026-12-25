@@ -2,7 +2,7 @@
 
 Pure stdlib, cross-platform — exercises CRC, RTU wrap/unwrap, MBAP build/parse
 and the exception PDU with known Modbus test vectors. Run:
-    python3 tests/test_modbus_frame.py
+    python3 tests/modbus/test_modbus_frame.py
 """
 import os
 import sys

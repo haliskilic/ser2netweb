@@ -14,7 +14,7 @@ none (routes.common.read_form: 400 while the body is read), the mappings import 
      field limits): a file part gets 400 before anything else - no failed sign-in is
      counted, the session stays, no account is made
 
-Run: python3 tests/test_form_uploads.py
+Run: python3 tests/web/test_form_uploads.py
 """
 from __future__ import annotations
 

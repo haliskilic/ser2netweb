@@ -25,7 +25,7 @@ refused leaves the frames in flight alone, and one that switches listen-only off
 bus's own periodic list; a bus restart, and an adapter the backend sets up anew by itself
 (reset_guard), fail what was in flight, so nothing stays stuck.
 
-Pure Python on the simulated bus. Run: python3 tests/test_can_scheduler.py
+Pure Python on the simulated bus. Run: python3 tests/can/test_can_scheduler.py
 """
 import contextlib
 import logging
@@ -973,7 +973,7 @@ def test_burst_fills_the_bus():
     computer); the best of three runs. Not on Windows or under coverage (timing)."""
     if sys.platform == "win32" or os.environ.get("COVERAGE_PROCESS_START") \
             or os.environ.get("SER2NETWEB_COV_DATA"):
-        print("burst fill: skipped (Windows or a coverage run)")
+        print("SKIP the burst fill: Windows or a coverage run")
         return
     from ser2netweb.can.frame import frame_bits
     rate, n = 500_000, 1500

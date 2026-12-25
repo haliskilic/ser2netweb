@@ -14,9 +14,9 @@ the peer. The certificate files are looked for on the peer only; a save the peer
 answer shows the form again with all it had (its revision, too); a mapping changed on the peer
 meanwhile is said before any other refusal; a USB identity only the peer can tell is not called
 lost. No sockets: the routes run in this process (tests/_asgi.py) with a stand-in for
-the peer; the two-node proxy path is in tests/test_cluster.py.
+the peer; the two-node proxy path is in tests/cluster/test_cluster.py.
 
-Run: python3 tests/test_cluster_peer_save.py
+Run: python3 tests/cluster/test_cluster_peer_save.py
 """
 import html
 import json

@@ -17,7 +17,7 @@ that release's code:
   * "own_forms": what its own form posts for them (an edit on a node of that release),
     which is what the current version must post to a peer running it.
 
-tests/test_mixed_version_edit.py uses them. Paths of this checkout are written as
+tests/cluster/test_mixed_version_edit.py uses them. Paths of this checkout are written as
 @TLS_FILE@.
 """
 from __future__ import annotations

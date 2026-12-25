@@ -20,7 +20,7 @@ Checks:
     line - one per address and answer a minute, the next says how many more - and the
     security headers.
 
-Run: python3 tests/test_audit_log.py
+Run: python3 tests/ops/test_audit_log.py
 """
 import csv
 import io

@@ -12,7 +12,7 @@
   * REST API: GET answers the revision as ETag; a PUT or DELETE with If-Match is done only
     while the mapping is at that revision (else 412), one without If-Match as before.
 
-Run: python3 tests/test_edit_conflicts.py
+Run: python3 tests/config/test_edit_conflicts.py
 """
 import json
 import re

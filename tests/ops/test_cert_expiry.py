@@ -19,7 +19,7 @@ Checks:
 
 Needs the optional cryptography package (to make certificates); skipped without it.
 
-Run: python3 tests/test_cert_expiry.py
+Run: python3 tests/ops/test_cert_expiry.py
 """
 import asyncio
 import json
@@ -33,6 +33,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._optional import need
 from tests._server import Browser, Server, free_port
 
 from ser2netweb import certwatch, notify
@@ -446,10 +447,7 @@ def test_live(folder):
 
 
 def main():
-    try:
-        import cryptography  # noqa: F401
-    except ImportError:
-        print("SKIP: needs the cryptography package to make certificates")
+    if not need("cryptography", what="cert_expiring (test certificates)"):
         return
     test_event()
     with tempfile.TemporaryDirectory() as folder:

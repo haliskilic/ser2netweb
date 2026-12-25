@@ -6,7 +6,7 @@ M3: a TCP listener and a UDP listener may share the same port number.
 M4: two enabled mappings must not target the same serial device.
 
 Pure stdlib + the app package (needs ./lib on path for ser2netweb.web.routes).
-Run: python3 tests/test_config_validation.py
+Run: python3 tests/config/test_config_validation.py
 """
 import json
 import os

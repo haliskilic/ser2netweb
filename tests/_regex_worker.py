@@ -1,4 +1,4 @@
-"""Stand-in regex worker processes for tests/test_console_regex.py and
+"""Stand-in regex worker processes for tests/serial/test_console_regex.py and
 tests/serial/test_console_regex_worker.py (regexwork.Pool(target=...))."""
 from __future__ import annotations
 

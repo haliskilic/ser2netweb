@@ -17,7 +17,7 @@ tests/test_upgrade_from_<X_Y>.py then loads the frozen file with the current cod
 rename, a dropped key or a stricter rule that would reset or refuse a setting of that
 release fails there. For a new minor release: add its entry to FEATURES (its new settings,
 from its CHANGELOG section), run this with its tag and add a test for the new fixture like
-tests/test_upgrade_from_2_8.py.
+tests/config/test_upgrade_from_2_8.py.
 """
 from __future__ import annotations
 

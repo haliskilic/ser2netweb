@@ -6,7 +6,7 @@
     logged; /metrics reports free / total bytes and what traces and logs take, and
     Settings -> Retention shows them (a real server, on loopback).
 
-Run: python3 tests/test_storage.py
+Run: python3 tests/ops/test_storage.py
 """
 import asyncio
 import logging

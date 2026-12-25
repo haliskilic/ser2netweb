@@ -1,5 +1,5 @@
 """v2.0 web features: metrics endpoint, mapping duplicate, config export/import.
-Run: python3 tests/test_v2_web.py
+Run: python3 tests/web/test_v2_web.py
 """
 import http.cookiejar
 import json

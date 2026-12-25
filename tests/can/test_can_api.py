@@ -33,7 +33,7 @@ the session cookie and the CSRF header), against a real server with simulated bu
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_api.py
+Run: python3 tests/can/test_can_api.py
 """
 from __future__ import annotations
 

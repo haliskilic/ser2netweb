@@ -18,7 +18,7 @@ others only listen.
     edits refuse a bad entry, validate() does not;
   - the form field is its own presence marker.
 
-Run: python3 tests/test_writer_clients.py
+Run: python3 tests/serial/test_writer_clients.py
 """
 import asyncio
 import os

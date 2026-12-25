@@ -430,6 +430,7 @@ def main():
     test_reading()
     test_writing()
     test_rollback()
+    print("\nPASS: the bootloader jobs' console driver")
 
 
 if __name__ == "__main__":

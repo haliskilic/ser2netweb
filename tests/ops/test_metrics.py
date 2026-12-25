@@ -10,7 +10,7 @@ Checks:
     WWW-Authenticate instead of the redirect to the sign-in page; a browser still gets it;
   * a successful scrape is not written to all.log (other requests still are).
 
-Run: python3 tests/test_metrics.py
+Run: python3 tests/ops/test_metrics.py
 """
 import os
 import time

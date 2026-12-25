@@ -1,6 +1,6 @@
 """Live and default settings in the REST API, the web UI and the fleet view (issue #175).
 
-ser2netweb/live.py makes a change of a mapping or a CAN bus live (tests/test_live_settings.py
+ser2netweb/live.py makes a change of a mapping or a CAN bus live (tests/config/test_live_settings.py
 checks the layers and the operations); this checks what is built on them:
   * REST API 1.7.0 (feature live-settings): `live_change` on every mapping and CAN bus
     answer and `saved` on an edit's, the formats otherwise as before; GET /live-changes;
@@ -21,9 +21,9 @@ checks the layers and the operations); this checks what is built on them:
     live-settings, through /api/cluster/live-peer; a peer without the cap (3.3 and older)
     gets none of it, and live-peer refuses it.
 No sockets: the app runs in this process (tests/_asgi.py), the peers are stand-ins; the
-two-node path with signed requests is in tests/test_cluster.py.
+two-node path with signed requests is in tests/cluster/test_cluster.py.
 
-Run: python3 tests/test_live_rest_ui.py
+Run: python3 tests/config/test_live_rest_ui.py
 """
 from __future__ import annotations
 

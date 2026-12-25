@@ -3,7 +3,7 @@ revocation on password change (pwd_version); a cookie, CSRF token or SSO state w
 bytes no token has (non-ASCII) is a mismatch (4xx), not a server error; the SSO state
 cookie and the session cookie are signed with different keys, so neither is taken for
 the other, and a signed token with fields of other types is no session.
-Run: python3 tests/test_web_auth.py
+Run: python3 tests/web/test_web_auth.py
 """
 import http.client
 import http.cookiejar
@@ -160,8 +160,6 @@ def main():
         assert 429 in codes, f"expected a 429 after repeated failures, got {codes}"
         assert codes.count(401) >= 5, codes
         print(f"rate-limit: wrong logins -> {codes.count(401)}x401 then 429  OK")
-
-        print("\nPASS: CSRF + session revocation + login rate-limit")
     finally:
         srv.terminate()
         try:
@@ -231,3 +229,4 @@ if __name__ == "__main__":
     main()
     test_oidc_state_odd_values()
     test_token_kinds()
+    print("\nPASS: CSRF, session revocation, login rate limit, token kinds")

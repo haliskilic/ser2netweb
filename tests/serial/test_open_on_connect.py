@@ -17,7 +17,7 @@
   - not a TCP server mapping: not used, and the mapping says so; the linger is checked
     at edit time, a stored bad one reads as the default; the form has a presence marker.
 
-Run: python3 tests/test_open_on_connect.py
+Run: python3 tests/serial/test_open_on_connect.py
 """
 import asyncio
 import os

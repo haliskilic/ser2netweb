@@ -15,7 +15,7 @@ Checks (stand-in snapshot and signature; nothing is enumerated for real):
     not wait again), and is kept when it comes; one that fails gives the last one too, and
     does not stop the start-up.
 
-Run: python3 tests/test_port_watcher.py
+Run: python3 tests/serial/test_port_watcher.py
 """
 import asyncio
 import logging
@@ -35,7 +35,7 @@ from ser2netweb.engine import portlist
 
 def test_signature_linux_tree():
     if not sys.platform.startswith("linux"):
-        print("port_signature (sysfs): not Linux, skipped")
+        print("SKIP port_signature (sysfs): Linux only")
         return
     d = tempfile.mkdtemp(prefix="s2n_sig_")
     try:

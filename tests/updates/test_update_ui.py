@@ -16,7 +16,7 @@ holds a release).
   * the cluster: caps "updates", "updates" in /api/cluster/local, the fleet view's nodes
     table with each node's version and update state (an older node's: a dash).
 
-Run: python3 tests/test_update_ui.py
+Run: python3 tests/updates/test_update_ui.py
 """
 import json
 import os

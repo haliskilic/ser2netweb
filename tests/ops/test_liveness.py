@@ -13,7 +13,7 @@ Checks:
   * runtime.when_ready hooks (the Windows service's RUNNING) are called once the server
     listens.
 
-Run: python3 tests/test_liveness.py
+Run: python3 tests/ops/test_liveness.py
 """
 import os
 import shutil

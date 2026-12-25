@@ -23,9 +23,9 @@ notice, retention, a named API token), and an account made by 3.2.0. This test:
     off); the CAN buses come back through the REST API as 3.2.0 wrote them, with the
     database read; the sign-in notice is shown.
 
-tests/test_upgrade_from_3_3.py runs the same on the 3.3.1 fixture.
+tests/config/test_upgrade_from_3_3.py runs the same on the 3.3.1 fixture.
 
-Run: python3 tests/test_upgrade_from_3_2.py
+Run: python3 tests/config/test_upgrade_from_3_2.py
 """
 import copy
 import json

@@ -27,7 +27,7 @@ treats them.
     edit, read with a note from config.json (never as "no limit" or "every identifier");
   * a long periodic list is read in linear time, its entries' ids as in earlier versions.
 
-Run: python3 tests/test_can_config.py
+Run: python3 tests/can/test_can_config.py
 """
 import json
 import os

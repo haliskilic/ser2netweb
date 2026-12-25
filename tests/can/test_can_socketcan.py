@@ -19,7 +19,7 @@ coverage's tracer). Without vcan
 that part prints a SKIP line; SER2NETWEB_VCAN_TESTS=1 (set in CI where it could create them)
 makes it fail instead.
 
-Run: tools/in_netns.sh python3 tests/test_can_socketcan.py  (or python3 tests/... on a host
+Run: tools/in_netns.sh python3 tests/can/test_can_socketcan.py  (or python3 tests/... on a host
 that has vcan0 and vcan1)
 """
 import asyncio

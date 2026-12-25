@@ -16,7 +16,7 @@ U-Boot-like device, and the exclusive-writer hold on a real runner.
     a second hold is refused (Busy); the close string and an RFC 2217 client's settings
     put back wait for the hold to end (and its last bytes to leave the port).
 
-Run: python3 tests/test_console_sequences.py
+Run: python3 tests/serial/test_console_sequences.py
 """
 from __future__ import annotations
 
@@ -1089,3 +1089,4 @@ if __name__ == "__main__":
     test_frame_seconds()
     test_retention_and_library()
     test_may_still_write()
+    print("\nPASS: the console's sequences")

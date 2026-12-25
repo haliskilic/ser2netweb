@@ -34,7 +34,7 @@
   * section: config.json's bootenv section normalized, pruned, a default environment
     checked.
 
-Run: python3 tests/test_bootenv_unit.py
+Run: python3 tests/bootenv/test_bootenv_unit.py
 """
 from __future__ import annotations
 
@@ -614,6 +614,7 @@ def main():
     test_section()
     test_rereview()
     test_preview_defaults()
+    print("\nPASS: the bootloader environment's pure parts")
 
 
 if __name__ == "__main__":

@@ -38,7 +38,7 @@ GitHub on 127.0.0.1: the real GitHub is never asked, nothing is installed on thi
     root's installer trusts; in Turkish too;
   * the command line: --update [--version X] [--from DIR] [--yes].
 
-Run: python3 tests/test_update_install.py
+Run: python3 tests/updates/test_update_install.py
 """
 import asyncio
 import contextlib

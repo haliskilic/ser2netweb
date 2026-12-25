@@ -10,7 +10,7 @@
   * a hand-edited value out of range is read as 0 or 3650, with a load note.
 No server: AppState on a temporary data folder.
 
-Run: python3 tests/test_retention.py
+Run: python3 tests/ops/test_retention.py
 """
 import asyncio
 import calendar

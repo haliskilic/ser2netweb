@@ -18,7 +18,7 @@ Checks:
   * an adapter whose details can't be read is listed by its name and fails neither the
     list nor the others (Linux: sysfs, Windows: the enumeration ends early).
 
-Run: python3 tests/test_ports_usb_identity.py
+Run: python3 tests/serial/test_ports_usb_identity.py
 """
 import asyncio
 import errno
@@ -203,7 +203,7 @@ def test_identity_resolution():
 def test_shared_identity_warning():
     """open_serial says when it had to guess among several ports with the identity."""
     if not hasattr(os, "openpty"):
-        print("shared-identity warning: no PTYs here, skipped")
+        print("SKIP the shared-identity warning: no PTYs here")
         return
     pairs = [os.openpty() for _ in range(2)]
     try:
@@ -292,7 +292,7 @@ def test_identity_flags():
 def test_by_path_names():
     import sys as _sys
     if not _sys.platform.startswith("linux"):
-        print("by-path names: not Linux, skipped")
+        print("SKIP by-path names: Linux only")
         return
     d = tempfile.mkdtemp(prefix="s2n_bypath_")
     try:
@@ -361,7 +361,7 @@ def test_serial_drivers_enumerated():
     drivers (/proc/tty/drivers), by the major and minor numbers each one lists."""
     import stat as st_mod
     if not hasattr(os, "makedev"):
-        print("serial drivers: SKIP on Windows (Linux's /proc/tty/drivers; no device "
+        print("SKIP serial drivers: not on Windows (Linux's /proc/tty/drivers; no device "
               "numbers there)")
         return
     d = tempfile.mkdtemp(prefix="s2n_drivers_")

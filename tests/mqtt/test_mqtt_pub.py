@@ -22,7 +22,7 @@ paho's thread without holding up the event loop, and gives up waiting after its 
 when the broker takes nothing (also through the runners' stop() and a Sparkplug node);
 paho callbacks that come after it change nothing.
 
-Run: python3 tests/test_mqtt_pub.py
+Run: python3 tests/mqtt/test_mqtt_pub.py
 """
 import asyncio
 import inspect
@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from tests._mqtt_broker import MqttBroker
 from tests._optional import need
+from tests._server import free_port
 
 from ser2netweb.config import MqttSettings
 from ser2netweb.engine import mqtt_pub
@@ -289,9 +290,7 @@ def test_paho_queue_limit():
     logs = []
     saved = mqtt_pub.MAX_QUEUED_MESSAGES
     mqtt_pub.MAX_QUEUED_MESSAGES = 5
-    with socket.socket() as s:   # a port nothing listens on
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()   # (nothing listens on it)
     pub = MqttPublisher(MqttSettings(enabled=True, host="127.0.0.1", port=port,
                                      base_topic="plant/meter", qos=1), logger=logs.append)
     try:
@@ -504,11 +503,9 @@ class MiniBroker(threading.Thread):
 
 
 def test_paho_publisher_above_fd_setsize():
-    try:
-        import paho.mqtt.client as mqtt
-    except ImportError:
-        print("SKIP paho-mqtt end to end: paho-mqtt is not installed")
+    if not need("paho.mqtt.client", what="paho-mqtt end to end"):
         return
+    import paho.mqtt.client as mqtt
     from tests._fds import high_fds
 
     assert "select.select(" in inspect.getsource(mqtt.Client._loop), \

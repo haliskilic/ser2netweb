@@ -26,7 +26,7 @@ bytes are in a resumed session of their own, never session 0. A UDP mapping give
 UDP_NEW_SESSIONS_PER_S new senders a second a session of their own (the others share one);
 refusals held back past the line's cap are said when the minute is over.
 
-Run: python3 tests/test_history_capture.py
+Run: python3 tests/history/test_history_capture.py
 """
 import asyncio
 import contextlib

@@ -2,7 +2,7 @@
 safe_after_s).
 
 A gateway started by its own start() against the fake RTU slave and the fake MQTT client of
-tests/test_modbus_mqtt_write.py (no broker, no hardware). Checks:
+tests/modbus/test_modbus_mqtt_write.py (no broker, no hardware). Checks:
   * pulse: a write of true to a coil with pulse_ms is followed by a write of false after
     the pulse, with a request of its own: the bus is free meanwhile (the poll goes on), the
     read-back publishes 1, then 0, and the log names both writes; a second true starts the
@@ -26,7 +26,7 @@ tests/test_modbus_mqtt_write.py (no broker, no hardware). Checks:
     config) refuses none of it, and a stored value the edits refuse is ignored with a
     warning in the log.
 
-Run: python3 tests/test_modbus_pulse_safe.py
+Run: python3 tests/modbus/test_modbus_pulse_safe.py
 """
 import asyncio
 import json

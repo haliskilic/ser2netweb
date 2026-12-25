@@ -12,7 +12,7 @@ FC3 and FC6) and a history store of its own:
   * the mapping form's test read is recorded in the name of the session it is given;
   * the poll (edge mode) is ser2netweb's own: session 0, no META.
 
-Run: python3 tests/test_history_modbus.py
+Run: python3 tests/history/test_history_modbus.py
 """
 import asyncio
 import contextlib

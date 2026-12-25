@@ -17,7 +17,7 @@ serial device is a stand-in.
     stored entry that is no target is left out and named in the log;
   - the form fields have a presence marker.
 
-Run: python3 tests/test_connect_failover.py
+Run: python3 tests/serial/test_connect_failover.py
 """
 import asyncio
 import contextlib

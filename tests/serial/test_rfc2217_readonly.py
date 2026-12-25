@@ -7,7 +7,7 @@ writes straight onto the live serial), so suppressing only the data payload left
 the control plane wide open. These tests verify the read-only serial proxy drops
 those mutations while still allowing reads (so modem-state notifications work).
 
-Run: python3 tests/test_rfc2217_readonly.py
+Run: python3 tests/serial/test_rfc2217_readonly.py
 """
 import os
 import sys

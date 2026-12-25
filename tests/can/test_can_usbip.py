@@ -18,7 +18,7 @@ the lease registry, over real TCP connections on 127.0.0.1:
     fault of the registry logged and the connection closed unanswered; the accept loop
     goes on after an aborted connection and ends on a stop.
 
-Run: python3 tests/test_can_usbip.py   (binds 127.0.0.1: use the netns runner)
+Run: python3 tests/can/test_can_usbip.py   (binds 127.0.0.1: use the netns runner)
 """
 from __future__ import annotations
 

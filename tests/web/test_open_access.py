@@ -16,7 +16,7 @@ Spawns the real server and checks, over HTTP / WebSocket:
   - the mapping form saves keepalive / connect timeout / max connection time and
     re-renders them on edit.
 
-Cross-platform. Run: python3 tests/test_open_access.py
+Cross-platform. Run: python3 tests/web/test_open_access.py
 """
 import http.cookiejar
 import json

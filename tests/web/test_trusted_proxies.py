@@ -20,7 +20,7 @@ Checks:
     field is shown read-only and a form without it keeps the stored list.
 
 Calls the web app in this process (no socket).
-Run: python3 tests/test_trusted_proxies.py
+Run: python3 tests/web/test_trusted_proxies.py
 """
 from __future__ import annotations
 

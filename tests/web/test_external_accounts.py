@@ -25,7 +25,7 @@ accounts are written into config.json the way earlier sign-ins left them):
     sign-in — each logged and audited. Deleting one says it can come back while the
     directory allows it.
 
-Run: python3 tests/test_external_accounts.py
+Run: python3 tests/web/test_external_accounts.py
 """
 import html
 import http.cookiejar

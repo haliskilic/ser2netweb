@@ -24,7 +24,7 @@ and while passwords go unencrypted (ldap:// without StartTLS).
 
 The pure parts (settings, the reason in an exception, the messages) always run; the
 rest needs ldap3 and cryptography (SKIP without, or fail with SER2NETWEB_OPTIONAL_TESTS=1).
-Run: python3 tests/test_ldap_tls.py
+Run: python3 tests/web/test_ldap_tls.py
 """
 import contextlib
 import os

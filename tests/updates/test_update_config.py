@@ -16,7 +16,7 @@
     "peer <node>", a bare address or absolute path; anything else is refused;
   * the three update events are notification events, none of them on by default.
 
-Run: python3 tests/test_update_config.py
+Run: python3 tests/updates/test_update_config.py
 """
 import json
 import os

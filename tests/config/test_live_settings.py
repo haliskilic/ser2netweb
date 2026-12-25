@@ -41,7 +41,7 @@ is saved as default; a restart runs the defaults again. Checks:
   * no code writes config.json from the live configuration (ConfigStore.save of
     state.config): every write goes through AppState.write_config.
 
-Run: python3 tests/test_live_settings.py
+Run: python3 tests/config/test_live_settings.py
 """
 from __future__ import annotations
 
@@ -1099,7 +1099,7 @@ def main() -> None:
     test_restore_runners()
     test_upgrade()
     test_can()
-    print("ALL LIVE SETTINGS TESTS PASSED")
+    print("\nPASS: live and default settings")
 
 
 if __name__ == "__main__":

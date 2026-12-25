@@ -21,7 +21,7 @@ Fleet updates enrolment (POST /api/v1/fleet/enroll, web/routes/fleet.py), in thi
     have, 429 also with the right password; only application/json (415); a name taken:
     409; the credentials are in no answer, log line or audit record.
 
-Run: python3 tests/test_fleet_tokens.py
+Run: python3 tests/updates/test_fleet_tokens.py
 """
 import asyncio
 import json

@@ -11,7 +11,7 @@ peers reached it. Checks, with a client connected to a running mapping:
   * restart restarts (`changed: true`, the client is dropped); a stop of a stopped mapping
     is `changed: false`.
 
-Run: python3 tests/test_start_idempotent.py
+Run: python3 tests/serial/test_start_idempotent.py
 """
 import json
 import os

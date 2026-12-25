@@ -18,7 +18,7 @@ parts of a reply, on any platform's event loop): a reply ends when it is as long
 header says, however it is split up, stale bytes in front of it are skipped, and nothing
 holds the bus for longer than a whole frame takes after the response timeout.
 
-Run: python3 tests/test_modbus_gateway.py
+Run: python3 tests/modbus/test_modbus_gateway.py
 """
 import asyncio
 import contextlib
@@ -33,6 +33,7 @@ from contextlib import suppress
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb import notify
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import modbus, serial_io
@@ -48,14 +49,6 @@ SLAVE_RESPONSE_PDU = bytes([0x03, 0x04, 0x00, 0x0A, 0x00, 0x0B])  # read regs: 2
 READ_PDU = bytes([0x03, 0x00, 0x00, 0x00, 0x02])
 TIMEOUT_PDU = bytes([0x83, modbus.GATEWAY_TARGET_FAILED])
 UNAVAILABLE_PDU = bytes([0x83, modbus.GATEWAY_PATH_UNAVAILABLE])
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 async def fake_rtu_slave(reader, writer):

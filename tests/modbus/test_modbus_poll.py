@@ -4,11 +4,10 @@ A Modbus-gateway mapping with MQTT + poll points reads registers off the RTU bus
 and publishes decoded values to MQTT. The RTU bus is a TCP-loopback fake slave and
 the MQTT client is a fake, so this runs cross-platform with no broker/hardware.
 
-Run: python3 tests/test_modbus_poll.py
+Run: python3 tests/modbus/test_modbus_poll.py
 """
 import asyncio
 import os
-import socket
 import struct
 import sys
 from contextlib import suppress
@@ -16,18 +15,11 @@ from contextlib import suppress
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import modbus
 from ser2netweb.engine.modbus_gateway import ModbusGatewayRunner
 from ser2netweb.engine.mqtt_pub import MqttPublisher
-
-
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    p = s.getsockname()[1]
-    s.close()
-    return p
 
 
 class FakeMqtt:

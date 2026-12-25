@@ -8,7 +8,7 @@ commands, with the bus write replaced by a recorder: commands too large or with 
 metrics than their device has points are ignored before they are decoded further, what a
 command leaves out is logged once per command (and at most once a minute), one NCMD gives
 one rebirth at most, and a rebirth asked for again too soon is carried out once, later. Run:
-    python3 tests/test_sparkplug.py
+    python3 tests/mqtt/test_sparkplug.py
 """
 import asyncio
 import math

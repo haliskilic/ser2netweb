@@ -32,7 +32,7 @@ Two layers:
 
 Windows production runs the SelectorEventLoop (ser2netweb/runtime.py), so the scenarios run
 on that loop there; the server-side socket checks also run on the default
-(Proactor) loop. Run: python3 tests/test_dead_peer.py
+(Proactor) loop. Run: python3 tests/serial/test_dead_peer.py
 """
 import asyncio
 import contextlib
@@ -48,6 +48,7 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
+from tests._server import free_port
 from ser2netweb import envvars
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine import sockopts
@@ -59,14 +60,6 @@ KA = {"tcp_keepalive": True, "keepalive_idle_s": 1, "keepalive_interval_s": 1,
       "keepalive_count": 2}
 OPT_IN = envvars.get("SER2NETWEB_BLACKHOLE_TESTS") == "1"
 MARGIN_S = 5.0
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
 
 
 def _mapping(port: int, **network) -> MappingConfig:
@@ -218,7 +211,7 @@ def _blackhole_backend():
 # 1) portable: keepalive is applied to every TCP data socket
 # --------------------------------------------------------------------------
 async def test_server_socket_keepalive_default():
-    port = _free_port()
+    port = free_port()
     runner = MappingRunner(_mapping(port), logger=lambda _m: None)
     await runner.start()
     try:
@@ -235,7 +228,7 @@ async def test_server_socket_keepalive_default():
 
 async def test_server_socket_keepalive_custom_and_off():
     for net, expect_on in ((KA, True), ({"tcp_keepalive": False}, False)):
-        port = _free_port()
+        port = free_port()
         runner = MappingRunner(_mapping(port, **net), logger=lambda _m: None)
         await runner.start()
         try:
@@ -256,7 +249,7 @@ async def test_extreme_keepalive_values_are_safe():
     """The form's maximum values (32767 s / 32767 s / 127) must not break anything:
     they once overflowed TCP_USER_TIMEOUT (a C int) and the uncaught error dropped
     every connection. A socket that rejects the options must not either."""
-    port = _free_port()
+    port = free_port()
     logs = []
     big = {"keepalive_idle_s": 32767, "keepalive_interval_s": 32767, "keepalive_count": 127}
     runner = MappingRunner(_mapping(port, **big), logger=logs.append)
@@ -290,10 +283,10 @@ async def test_linux_user_timeout_only_when_tighter():
     """Linux: TCP_USER_TIMEOUT = idle + interval * count, but only when that is shorter
     than the kernel's own ~15 min give-up for unacknowledged data."""
     if not sys.platform.startswith("linux"):
-        print("TCP_USER_TIMEOUT policy: Linux only  SKIP")
+        print("SKIP TCP_USER_TIMEOUT policy: Linux only")
         return
     for net, expect_ms in ((KA, 3000), ({}, 90_000), ({"keepalive_idle_s": 900}, 0)):
-        port = _free_port()
+        port = free_port()
         runner = MappingRunner(_mapping(port, **net), logger=lambda _m: None)
         await runner.start()
         try:
@@ -311,7 +304,7 @@ async def test_linux_user_timeout_only_when_tighter():
 async def test_closed_and_reset_clients_are_reaped():
     """The paths that already worked: a FIN or an RST that DOES arrive is handled
     promptly on every platform — the bug is only the silent (half-open) loss."""
-    port = _free_port()
+    port = free_port()
     logs = []
     runner = MappingRunner(_mapping(port, max_connections=1), logger=logs.append)
     await runner.start()
@@ -336,11 +329,11 @@ async def test_windows_legacy_keepalive_fallback():
     """Windows before 10 1709 (e.g. Server 2016) has no TCP_KEEPIDLE; the
     SIO_KEEPALIVE_VALS path must still turn keepalive on with our timing."""
     if sys.platform != "win32":
-        print("legacy Windows SIO_KEEPALIVE_VALS fallback: n/a on this OS  SKIP")
+        print("SKIP legacy Windows SIO_KEEPALIVE_VALS fallback: Windows only")
         return
     hidden = {n: getattr(socket, n) for n in ("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT")
               if hasattr(socket, n)}
-    port = _free_port()
+    port = free_port()
     runner = MappingRunner(_mapping(port, **KA), logger=lambda _m: None)
     await runner.start()
     try:
@@ -392,7 +385,7 @@ async def test_connect_out_socket_keepalive():
 
 
 async def test_modbus_gateway_socket_keepalive():
-    port = _free_port()
+    port = free_port()
     gw = ModbusGatewayRunner(_mapping(port, protocol="modbus", **KA), logger=lambda _m: None)
     await gw.start()
     try:
@@ -410,7 +403,7 @@ async def test_modbus_gateway_socket_keepalive():
 # 2) end-to-end with a real half-open connection
 # --------------------------------------------------------------------------
 async def e2e_raw_dead_client_is_reaped(Blackhole):
-    port = _free_port()
+    port = free_port()
     logs = []
     runner = MappingRunner(_mapping(port, max_connections=1, **KA), logger=logs.append)
     await runner.start()
@@ -448,7 +441,7 @@ async def e2e_raw_dead_client_while_streaming(Blackhole):
     Linux sends no keepalive probes — TCP_USER_TIMEOUT bounds it to the same window
     (~15 min of retransmissions otherwise). Windows relies on its own, much shorter
     retransmission limit, hence the more generous budget there."""
-    port = _free_port()
+    port = free_port()
     logs = []
     runner = MappingRunner(_mapping(port, max_connections=1, **KA), logger=logs.append)
     await runner.start()
@@ -500,7 +493,7 @@ async def e2e_legacy_windows_fallback_reaps(Blackhole):
 
 async def e2e_raw_control_without_keepalive(Blackhole):
     """Control = the reported bug: with keepalive OFF the half-open client stays."""
-    port = _free_port()
+    port = free_port()
     runner = MappingRunner(_mapping(port, max_connections=1, tcp_keepalive=False),
                            logger=lambda _m: None)
     await runner.start()
@@ -570,7 +563,7 @@ async def e2e_connect_timeout_on_silent_host(Blackhole):
     """Connect-out to a host that swallows SYNs (down / firewalled-drop): the attempt
     is abandoned after connect_timeout_s and retried, instead of the OS's ~21 s
     (Windows) / ~2 min (Linux) SYN timeout."""
-    port = _free_port()  # nothing listens; dropping the SYN means no RST either
+    port = free_port()  # nothing listens; dropping the SYN means no RST either
     logs = []
     m = MappingConfig.from_dict({
         "name": "silent-host", "enabled": True,
@@ -594,7 +587,7 @@ async def e2e_connect_timeout_on_silent_host(Blackhole):
 
 
 async def e2e_modbus_dead_master_is_reaped(Blackhole):
-    port = _free_port()
+    port = free_port()
     gw = ModbusGatewayRunner(_mapping(port, protocol="modbus", max_connections=1, **KA),
                              logger=lambda _m: None)
     await gw.start()

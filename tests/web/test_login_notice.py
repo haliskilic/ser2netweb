@@ -10,7 +10,7 @@ Checks:
   * only an admin can change it, the form refuses what can't be used, and a change is
     audited.
 
-Run: python3 tests/test_login_notice.py
+Run: python3 tests/web/test_login_notice.py
 """
 import os
 

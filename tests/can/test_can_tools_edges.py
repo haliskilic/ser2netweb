@@ -651,7 +651,7 @@ def main():
         test_signals_and_restbus(lab)
         test_requests_wait_for_the_reading(lab)
         test_delete_waits_for_the_reading(lab)
-    print(f"ALL OK ({time.monotonic() - t0:.1f} s)")
+    print(f"\nPASS: the CAN tools' calls at their edges ({time.monotonic() - t0:.1f} s)")
 
 
 if __name__ == "__main__":

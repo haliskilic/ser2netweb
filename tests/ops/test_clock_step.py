@@ -19,7 +19,7 @@ Checks:
 
 The system clock is never touched: the watch is given the clocks to read.
 
-Run: python3 tests/test_clock_step.py
+Run: python3 tests/ops/test_clock_step.py
 """
 import asyncio
 import json

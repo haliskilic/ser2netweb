@@ -5,7 +5,7 @@ without bound (log maintenance only trimmed per-mapping logs). all.log now uses
 a RotatingFileHandler and audit.log is size-rotated. This drives both past a
 shrunk threshold and checks a backup appears.
 
-Run: python3 tests/test_log_rotation.py
+Run: python3 tests/ops/test_log_rotation.py
 """
 import logging
 import os

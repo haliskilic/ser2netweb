@@ -25,7 +25,7 @@ clash. Checks:
     refusal; on Windows also with config.json really open (a form save used to answer
     400 "Could not save config.json" then).
 
-Run: python3 tests/test_config_edits.py
+Run: python3 tests/config/test_config_edits.py
 """
 import asyncio
 import errno
@@ -367,7 +367,7 @@ def test_replace_in_use():
         print("config.json in use for a moment: the save waits for it (REPLACE_WAIT_S)  OK")
 
         if os.name != "nt":
-            print("config.json really open while saved: Windows only (skipped)")
+            print("SKIP config.json really open while saved: Windows only")
             return
         assert real_wait > 1, real_wait
         holder = open(store.path, encoding="utf-8")  # (no FILE_SHARE_DELETE, as Python's)

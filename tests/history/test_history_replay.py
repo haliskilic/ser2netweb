@@ -26,7 +26,7 @@ traffic written into a mapping's line:
     clients, Modbus broadcasts, where it listens (connect-out, disabled server, an admin's
     bind keeping TLS), the end on a mapping change, at most 8 at once.
 
-Run: python3 tests/test_history_replay.py
+Run: python3 tests/history/test_history_replay.py
 """
 from __future__ import annotations
 
@@ -987,7 +987,7 @@ def run_rereview(a: App, tls: bool) -> None:
         root.call("POST", f"/api/v1/replays/{job['id']}/stop")
         print("binding: an admin's explicit bind keeps the mapping's TLS  OK")
     else:
-        print("binding: TLS SKIPPED (no openssl)")
+        print("SKIP binding with TLS: no openssl")
 
 
 def _folder_now(folder: str) -> str:

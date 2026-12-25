@@ -25,7 +25,7 @@
     through the running gateway, publishing nothing.
 Cross-platform (binds 127.0.0.1 only).
 
-Run: python3 tests/test_modbus_point_reads.py
+Run: python3 tests/modbus/test_modbus_point_reads.py
 """
 import asyncio
 import math

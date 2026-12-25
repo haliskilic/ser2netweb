@@ -23,7 +23,7 @@ Binds sockets on 127.0.0.1 (the beacon part: on a network with a broadcast addre
 dummy NIC of tools/in_netns.sh; else SKIP). The python-can parts need python-can (else SKIP;
 SER2NETWEB_OPTIONAL_TESTS=1 makes that a failure).
 
-Run: tools/in_netns.sh python3 tests/test_can_services.py
+Run: tools/in_netns.sh python3 tests/can/test_can_services.py
 """
 from __future__ import annotations
 

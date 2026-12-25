@@ -17,7 +17,7 @@
   * models that no parser of ours makes are refused; encode checks ranges and names, and
     its hooks write counters and checksums.
 
-Starts parser processes (no sockets). Run: python3 tests/test_can_dbc.py
+Starts parser processes (no sockets). Run: python3 tests/can/test_can_dbc.py
 """
 from __future__ import annotations
 

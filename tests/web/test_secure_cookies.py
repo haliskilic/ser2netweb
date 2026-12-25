@@ -18,7 +18,7 @@ Checks:
     false is put back to false with a load note.
 
 Over a real TLS listener: test_hsts. Calls the web app in this process (no socket).
-Run: python3 tests/test_secure_cookies.py
+Run: python3 tests/web/test_secure_cookies.py
 """
 from __future__ import annotations
 

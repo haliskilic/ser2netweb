@@ -14,7 +14,7 @@ The bulk actions' question is built by app.js (test_ui_layout.py checks it in Ch
 regenerating / revoking the API token: test_api_token_role.py; a second certificate
 generation: test_tls_selfsigned.py.
 
-Run: python3 tests/test_confirmations.py
+Run: python3 tests/web/test_confirmations.py
 """
 import json
 import os

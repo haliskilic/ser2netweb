@@ -9,15 +9,22 @@ tests (Linux only; requires the `socat` binary on PATH).
     python3 tests/run_all.py -v         # also show the output of passing tests
     python3 tests/run_all.py -j 4       # 4 test files at a time (-j auto: one per CPU)
 
-Exit code is non-zero if any selected test fails, so CI can gate on it. A passing test
-that skipped a part (a line starting with SKIP: an optional package, a tool or an opt-in
-environment variable is missing) has those lines repeated under its PASS line, and the
-summary lists it.
+Exit code is non-zero if any selected test fails, so CI can gate on it. A test file passes
+when it exits with status 0 and its last line starts with PASS (it reached its end) or SKIP
+(nothing of it, or nothing more of it, runs here): one that something under test ended
+half-way with sys.exit(0) fails. A passing test that skipped a part (a line starting with
+SKIP: an optional package, a tool or an opt-in environment variable is missing) has those
+lines repeated under its PASS line, and the summary lists it. So does the summary with a
+passing test whose stderr shows an error nothing of it checks (_UNNOTICED: a background
+task or a thread that died, a logged traceback); -v shows the end of its stderr too.
 
 -j N (N > 1; default DEFAULT_JOBS) runs N files at a time, each in a process of its own as
 always, the longest first (DURATIONS), and prints each file's PASS / FAIL block whole when
 the file ends; then the SERIAL files run one by one with nothing next to them. -j 1 runs
 every file one after the other in the order of the lists.
+
+On POSIX a file that ends with something it started still running has that killed and named
+in its block, and SIGTERM / SIGHUP stop the run as Ctrl+C does: nothing is left behind.
 """
 import contextlib
 import os
@@ -30,6 +37,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import NamedTuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -40,6 +48,10 @@ TIMEOUTS = {
     "web/test_ui_layout.py": 600,   # where Playwright is installed: ~4.5 min (CI: its own job)
 }
 _SKIP_LINE = re.compile(r"^\s*SKIP\b")
+# on the stderr of a passing test: an error its checks did not notice (or one it provokes)
+_UNNOTICED = re.compile(r"Traceback \(most recent call last\)|Exception in thread|"
+                        r"exception was never retrieved|was never awaited")
+_LAST_LINE = re.compile(r"\s*(PASS|SKIP)\b")   # of a test file that ran to its end
 
 # Confirmed cross-platform (stdlib + ./lib; no socat, no real serial device).
 PORTABLE = [
@@ -574,10 +586,40 @@ def _kill_tree(proc: subprocess.Popen) -> None:
         proc.kill()
 
 
-def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str, str]:
+def _left_running(pgid: int, wait: float = 2.0) -> list[str]:
+    """What a test file that has ended left running in its process group, now killed: a
+    server it did not stop would hold its ports and a CPU for the rest of the run. "PID
+    command" of each (POSIX; none after ``wait`` seconds, for what is just ending)."""
+    if os.name != "posix":
+        return []
+    end = time.monotonic() + wait
+    while True:
+        try:
+            os.killpg(pgid, 0)
+        except (ProcessLookupError, PermissionError):  # (macOS: EPERM for zombies only)
+            return []
+        if time.monotonic() > end:
+            break
+        time.sleep(0.05)
+    found = [f"(process group {pgid})"]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        listing = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,stat=,args="], timeout=10,
+                                 stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                                 encoding="utf-8", errors="replace").stdout
+        rows = [ln.split(None, 3) for ln in listing.splitlines()]
+        found = [f"{row[1]} {row[3][:150]}" for row in rows   # (Z: ended, not waited for)
+                 if len(row) == 4 and row[0] == str(pgid) and not row[2].startswith("Z")]
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(pgid, signal.SIGKILL)
+    return found
+
+
+def run_test(path: str, timeout: float = TEST_TIMEOUT,
+             left: list | None = None) -> tuple[int | None, str, str]:
     """Run one test file: (exit code, stdout, stderr); exit code None when it ran past
     ``timeout`` seconds and was killed, with everything it started (then the output is
-    what it wrote until then)."""
+    what it wrote until then). What a file that ended by itself left running is killed
+    too, and added to ``left`` (_left_running)."""
     # Children write UTF-8 regardless of the console code page (Windows: cp1252),
     # and undecodable bytes never crash the runner.
     # -u (unbuffered, the test alone): one killed at its time limit has written what it
@@ -595,6 +637,9 @@ def run_test(path: str, timeout: float = TEST_TIMEOUT) -> tuple[int | None, str,
         if stopped:  # (Ctrl+C came while it started: _stop_all did not see it)
             _kill_tree(proc)
         out, err = proc.communicate(timeout=timeout)
+        found = _left_running(proc.pid)
+        if left is not None:
+            left += found
         return proc.returncode, out, err
     except subprocess.TimeoutExpired:
         _kill_tree(proc)
@@ -620,30 +665,61 @@ def _stop_all() -> None:
         _kill_tree(proc)
 
 
-def _result(name: str, verbose: bool = False) -> tuple[bool, str, str, bool]:
-    """Run one listed file: (passed, its block for stdout, for stderr, a pass that skipped
-    a part)."""
+class Result(NamedTuple):
+    """What came of one listed file."""
+    ok: bool
+    out: str                  # its block for stdout
+    err: str = ""             # ... and for stderr
+    skipped: bool = False     # a pass that skipped a part
+    unnoticed: bool = False   # a pass with an error on its stderr (_UNNOTICED)
+
+
+def _result(name: str, verbose: bool = False) -> Result:
+    """Run one listed file."""
     path = os.path.join(HERE, *name.split("/"))
     if not os.path.exists(path):  # listed above but gone: a test that never runs
-        return (False, f"FAIL  {name}  (missing: remove it from tests/run_all.py or restore it)\n",
-                "", False)
+        return Result(False, f"FAIL  {name}  (missing: remove it from tests/run_all.py or "
+                             "restore it)\n")
     t0 = time.time()
     # Per-test wall-clock cap: a wedged test must fail loudly (with its partial
     # output) rather than hang the whole CI job until the 6-hour runner limit.
     limit = TIMEOUTS.get(name, TEST_TIMEOUT)
-    code, stdout, stderr = run_test(path, limit)
+    left: list[str] = []
+    code, stdout, stderr = run_test(path, limit, left)
     dt = time.time() - t0
     if code is None:
-        return (False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
-                + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False)
-    ok = code == 0
-    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s)\n"
+        return Result(False, f"FAIL  {name}  ({dt:.1f}s, TIMED OUT after {limit}s)\n"
+                      + _ended(stdout[-2000:]), _ended(stderr[-2000:]))
+    ended = bool(_LAST_LINE.match((stdout.rstrip().splitlines() or [""])[-1]))
+    ok = code == 0 and ended
+    why = "" if ok or code else ", status 0, but its last line is no PASS or SKIP line: ended early?"
+    head = f"{'PASS' if ok else 'FAIL'}  {name}  ({dt:.1f}s{why})\n" + _indented(
+        [f"(left running, killed: {what})" for what in left])
     if not ok:
-        return False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]), False
+        return Result(False, head + _ended(stdout[-2000:]), _ended(stderr[-2000:]))
     tail = stdout[-4000:] if verbose else ""
     skips = [ln.strip() for ln in stdout.splitlines() if _SKIP_LINE.match(ln)]
     shown = tail.splitlines() + [ln for ln in skips if ln not in tail]
-    return True, head + "".join(f"      {ln}\n" for ln in shown), "", bool(skips)
+    error = _UNNOTICED.search(stderr)
+    return Result(True, head + _indented(shown),
+                  _indented(_stderr_shown(stderr, error).splitlines()) if verbose else "",
+                  bool(skips), bool(error))
+
+
+def _indented(lines: list[str]) -> str:
+    return "".join(f"      {ln}\n" for ln in lines)
+
+
+def _stderr_shown(text: str, error: re.Match | None, size: int = 2000) -> str:
+    """The end of a passing test's stderr, and its first unnoticed error if that is further
+    up."""
+    cut = len(text) - size
+    if cut <= 0:
+        return text
+    if error is None or error.start() >= cut:
+        return text[cut:]
+    first = text[error.start():error.start() + size]
+    return first + "\n...\n" + text[max(cut, error.start() + size):]
 
 
 def _ended(text: str) -> str:
@@ -660,16 +736,24 @@ def _show(out: str, err: str) -> None:
         sys.stderr.flush()
 
 
-def run_one(name: str, verbose: bool = False, skipped: list | None = None) -> bool:
-    ok, out, err, skip = _result(name, verbose)
-    _show(out, err)
-    if skip and skipped is not None:
+def _note(name: str, res: Result, skipped: list | None, unnoticed: list | None) -> None:
+    """A pass the summary names: with a part skipped, with an error on its stderr."""
+    if res.skipped and skipped is not None:
         skipped.append(name)
-    return ok
+    if res.unnoticed and unnoticed is not None:
+        unnoticed.append(name)
+
+
+def run_one(name: str, verbose: bool = False, skipped: list | None = None,
+            unnoticed: list | None = None) -> bool:
+    res = _result(name, verbose)
+    _show(res.out, res.err)
+    _note(name, res, skipped, unnoticed)
+    return res.ok
 
 
 def run_many(names: list[str], jobs: int, verbose: bool = False,
-             skipped: list | None = None) -> list[str]:
+             skipped: list | None = None, unnoticed: list | None = None) -> list[str]:
     """Run `names` `jobs` at a time, in this order, each one's block printed whole once it
     ended (by this thread, the one Ctrl+C interrupts); the names that failed."""
     todo: queue.SimpleQueue = queue.SimpleQueue()
@@ -686,7 +770,7 @@ def run_many(names: list[str], jobs: int, verbose: bool = False,
             try:
                 done.put((name, _result(name, verbose)))
             except BaseException as e:  # (never a file without its result)
-                done.put((name, (False, f"FAIL  {name}  (run_all: {e!r})\n", "", False)))
+                done.put((name, Result(False, f"FAIL  {name}  (run_all: {e!r})\n")))
 
     for _ in range(min(jobs, len(names))):
         threading.Thread(target=worker, daemon=True).start()
@@ -694,15 +778,14 @@ def run_many(names: list[str], jobs: int, verbose: bool = False,
     for _ in names:
         while True:
             try:  # (with a timeout: Windows delivers Ctrl+C only between waits)
-                name, (ok, out, err, skip) = done.get(timeout=0.5)
+                name, res = done.get(timeout=0.5)
                 break
             except queue.Empty:
                 continue
-        _show(out, err)
-        if not ok:
+        _show(res.out, res.err)
+        if not res.ok:
             failed.append(name)
-        elif skip and skipped is not None:
-            skipped.append(name)
+        _note(name, res, skipped, unnoticed)
     return failed
 
 
@@ -733,7 +816,24 @@ def jobs_from(argv) -> int:
     return int(value)
 
 
+def _stop_on_signals() -> None:
+    """SIGTERM (`timeout`, kill) and SIGHUP (the terminal closed) end the run as Ctrl+C
+    does, with the running tests and what they started: those are in sessions of their own
+    and would go on. A signal ignored from outside (nohup) stays ignored."""
+    def stop(signum, _frame) -> None:
+        for sig in caught:   # (one is enough: don't interrupt the clean-up)
+            signal.signal(sig, signal.SIG_IGN)
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    caught = [sig for sig in (signal.SIGTERM, signal.SIGHUP)
+              if signal.getsignal(sig) == signal.SIG_DFL]
+    for sig in caught:
+        signal.signal(sig, stop)
+
+
 def main(argv) -> int:
+    if os.name == "posix":
+        _stop_on_signals()
     with contextlib.suppress(AttributeError, ValueError):  # don't die on a narrow console
         sys.stdout.reconfigure(errors="replace")
     want_socat = "--socat" in argv
@@ -747,9 +847,11 @@ def main(argv) -> int:
             print("note: --socat given but socat binary not found; skipping socat tests")
 
     skipped: list[str] = []
+    unnoticed: list[str] = []
     if jobs == 1:
         print(f"running {len(selected)} test file(s)\n")
-        failed = [name for name in selected if not run_one(name, verbose, skipped)]
+        failed = [name for name in selected
+                  if not run_one(name, verbose, skipped, unnoticed)]
     else:
         rest, alone = schedule(selected)
         print(f"running {len(selected)} test file(s), {jobs} at a time"
@@ -760,7 +862,8 @@ def main(argv) -> int:
         ports = tempfile.mkdtemp(prefix="s2n_run_all_ports_")
         os.environ["SER2NETWEB_TEST_PORTS"] = ports
         try:
-            failed = run_many(rest, jobs, verbose, skipped) + run_many(alone, 1, verbose, skipped)
+            failed = (run_many(rest, jobs, verbose, skipped, unnoticed)
+                      + run_many(alone, 1, verbose, skipped, unnoticed))
         except BaseException:
             _stop_all()
             raise
@@ -770,10 +873,14 @@ def main(argv) -> int:
         order = {name: i for i, name in enumerate(selected)}
         failed.sort(key=lambda name: order[name])
         skipped.sort(key=lambda name: order[name])
+        unnoticed.sort(key=lambda name: order[name])
         print(f"\n(wall time {time.monotonic() - t0:.0f}s)", end="")
     print(f"\n{'-' * 40}\n{len(selected) - len(failed)} passed, {len(failed)} failed")
     if skipped:
         print(f"{len(skipped)} passed with skipped parts (SKIP lines above): " + ", ".join(skipped))
+    if unnoticed:
+        print(f"{len(unnoticed)} passed with an error on stderr (-v shows it): "
+              + ", ".join(unnoticed))
     if failed:
         print("FAILED: " + ", ".join(failed))
         return 1

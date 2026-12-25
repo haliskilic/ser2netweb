@@ -97,7 +97,7 @@ def main():
     test_host_in_commands()
     test_rest_bodies()
     test_page()
-    print("ALL OK")
+    print("\nPASS: lending a CAN adapter over REST and the bus page")
 
 
 if __name__ == "__main__":

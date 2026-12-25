@@ -15,7 +15,7 @@ absolute POSIX and Windows paths). This test:
     tests/_formsubmit.py): nothing changes — PLC-1 keeps its MQTT client id and its USB
     identity, also when the form first came back with an error.
 
-Run: python3 tests/test_upgrade_from_2_7.py
+Run: python3 tests/config/test_upgrade_from_2_7.py
 """
 import copy
 import json

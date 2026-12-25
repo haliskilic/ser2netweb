@@ -29,7 +29,7 @@ repeats), or fails with SER2NETWEB_OPTIONAL_TESTS=1.
     password and sessions; so is a name with invisible characters, an over-long one or
     one in parentheses, while DOMAIN\\name with / and # works.
 
-Run: python3 tests/test_directory_login.py
+Run: python3 tests/web/test_directory_login.py
 """
 import datetime
 import http.cookiejar

@@ -41,7 +41,7 @@ the web app is called in this process, the USB/IP listener over real TCP on 127.
     this test machine), a wrong bus id: "Device not found";
   * nothing runs (no thread) while no bus lends.
 
-Run: python3 tests/test_can_lend.py   (binds 127.0.0.1: use the netns runner)
+Run: python3 tests/can/test_can_lend.py   (binds 127.0.0.1: use the netns runner)
 """
 from __future__ import annotations
 

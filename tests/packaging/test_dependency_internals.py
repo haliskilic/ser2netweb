@@ -298,8 +298,8 @@ def left_out(modules, distro_build=None, platform=sys.platform):
 def _skipped(modules, what):
     gone = left_out(modules)
     if gone:
-        print(f"NOTE (a distribution's build): {', '.join(gone)} not installed (left out off "
-              f"Windows): {what} skipped")
+        print(f"SKIP {what} (a distribution's build): {', '.join(gone)} not installed (left out "
+              "off Windows)")
     return bool(gone)
 
 

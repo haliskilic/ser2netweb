@@ -22,7 +22,7 @@
 
 Needs cryptography (test certificates); the broker parts need paho-mqtt.
 
-Run: python3 tests/test_mqtt_tls.py
+Run: python3 tests/mqtt/test_mqtt_tls.py
 """
 import asyncio
 import os

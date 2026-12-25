@@ -50,7 +50,7 @@ whole process any more). Checked here, without a serial device:
     copy's hash and every behaviour above stay strict there too.
 Runs on Windows too (the transport's timer-polled write path), the PTY parts on POSIX only.
 
-Run: python3 tests/test_serial_compat.py
+Run: python3 tests/serial/test_serial_compat.py
 """
 import ast
 import asyncio
@@ -501,8 +501,8 @@ def stand_in_unused(distro_build=None):
     must refuse what glibc 2.42+ refuses. In a distribution's build its package may be
     patched not to (Fedora's): noted, and PosixSerial is checked on its own."""
     if DISTRO_BUILD if distro_build is None else distro_build:
-        print("NOTE: this pyserial doesn't hand BOTHER to termios (the distribution's patch): "
-              "the stand-in's own check is skipped, PosixSerial is checked alone")
+        print("SKIP the stand-in's own check: this pyserial doesn't hand BOTHER to termios (the "
+              "distribution's patch); PosixSerial is checked alone")
         return
     raise AssertionError("the stand-in must refuse BOTHER as glibc 2.42+ does")
 
@@ -819,7 +819,7 @@ def test_portable_in_a_distribution_build():
     assert bool(problems) == serial_compat.BUILT_IN, problems   # (ours: strict)
     with contextlib.redirect_stdout(io.StringIO()) as out:
         stand_in_unused(True)
-    assert out.getvalue().startswith("NOTE: this pyserial doesn't hand BOTHER"), out.getvalue()
+    assert out.getvalue().startswith("SKIP the stand-in's own check: this pyserial doesn't hand BOTHER"), out.getvalue()
     try:
         stand_in_unused(False)
     except AssertionError:

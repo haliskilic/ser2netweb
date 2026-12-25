@@ -573,6 +573,7 @@ def main() -> None:
     test_hex_fuzz()
     test_refusals()
     test_resolve_and_compile()
+    print("\nPASS: the console's sequence model, fuzzed")
 
 
 if __name__ == "__main__":

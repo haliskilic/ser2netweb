@@ -32,7 +32,7 @@ reconnects.
 Needs paho-mqtt (skips without it; SER2NETWEB_OPTIONAL_TESTS=1 makes that a failure). Runs
 with paho-mqtt 2.x and 1.6.
 
-Run: python3 tests/test_modbus_mqtt_broker.py
+Run: python3 tests/modbus/test_modbus_mqtt_broker.py
 """
 import asyncio
 import contextlib

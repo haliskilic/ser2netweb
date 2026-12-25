@@ -14,7 +14,7 @@ budget on a select() loop with a small limit (select() exists everywhere). Windo
 (skipped elsewhere): a real server with its admin limits off takes 600 idle sockets and
 keeps answering; the proactor loop boots.
 
-Run: python3 tests/test_event_loop.py
+Run: python3 tests/ops/test_event_loop.py
 """
 import asyncio
 import contextlib

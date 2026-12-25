@@ -5,7 +5,7 @@ and IPv6 clients on one mapping (network.dual_stack), and :: taking IPv6 clients
 The listener parts bind 0.0.0.0 / :: with OS-assigned ports (run them in a throwaway
 network namespace locally) and skip where this machine has no IPv6 loopback.
 
-Run: python3 tests/test_ipv6.py
+Run: python3 tests/serial/test_ipv6.py
 """
 import asyncio
 import builtins

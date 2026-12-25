@@ -31,7 +31,7 @@ Checks:
   * no template, redirect or app.js address is written root-relative any more.
 
 Calls the web app in this process (no socket).
-Run: python3 tests/test_public_url.py
+Run: python3 tests/web/test_public_url.py
 """
 from __future__ import annotations
 

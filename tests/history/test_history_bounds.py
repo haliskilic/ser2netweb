@@ -38,7 +38,7 @@ S2N_STALL_MAX (seconds, default 0.5: room for a slow CI runner; the review measu
 24 s) bounds the event loop's longest stall in H1; the review's target is 50 ms, which the
 run prints.
 
-Run: python3 tests/test_history_bounds.py
+Run: python3 tests/history/test_history_bounds.py
 """
 import asyncio
 import contextlib
@@ -62,6 +62,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._asgi import App
 
 from tests import _history_data as data
+from tests._optional import need
 from tests.history import test_history_web as tw
 
 from ser2netweb import storage
@@ -448,11 +449,9 @@ def test_csv_and_text_safety():
 
 # ---------------------------------------------------------------------------- M5
 def test_blf_bounds(a):
-    try:
-        hx.check("blf", "can")
-    except hx.FormatUnavailable:
-        print("M5: BLF skipped (python-can is not installed)")
+    if not need("can", what="M5: BLF"):
         return
+    hx.check("blf", "can")
     tmp = tempfile.mkdtemp(prefix="s2n-bounds-")
     try:
         key = "c-b000000000dd"

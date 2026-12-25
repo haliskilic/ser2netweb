@@ -472,6 +472,7 @@ def main() -> None:
     test_transcript_times()
     test_wait_edges()
     test_sequence_run()
+    print("\nPASS: the console's step engine at its edges")
 
 
 if __name__ == "__main__":

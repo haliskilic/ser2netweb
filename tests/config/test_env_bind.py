@@ -2,7 +2,7 @@
 
 In a container the interactive console picker can't run, so it would default the
 admin UI to loopback and leave it unreachable behind a published port. The env
-override lets compose/run set the bind address. Run: python3 tests/test_env_bind.py
+override lets compose/run set the bind address. Run: python3 tests/config/test_env_bind.py
 """
 import os
 import sys

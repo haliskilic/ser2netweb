@@ -11,7 +11,7 @@
   * --apply-update reaches the platform's installer with the data folder and the service's
     name.
 
-Run: python3 tests/test_update_files.py
+Run: python3 tests/updates/test_update_files.py
 """
 import json
 import os

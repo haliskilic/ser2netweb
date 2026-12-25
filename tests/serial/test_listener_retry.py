@@ -18,7 +18,7 @@
 Every listener is on 127.0.0.1 with an OS-assigned port (or the port of a socket the test
 holds), so it runs on any OS.
 
-Run: python3 tests/test_listener_retry.py
+Run: python3 tests/serial/test_listener_retry.py
 """
 import asyncio
 import os

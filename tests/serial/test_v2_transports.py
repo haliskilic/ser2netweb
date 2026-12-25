@@ -3,7 +3,7 @@
 UDP also: a flood against a device that reads slowly stays bounded (the queue and the
 port's write buffer), the event loop stays responsive and the device gets exactly what is
 counted as written; with a reply address the device's output goes there, not to the sender.
-Run: python3 tests/test_v2_transports.py
+Run: python3 tests/serial/test_v2_transports.py
 """
 import asyncio
 import os

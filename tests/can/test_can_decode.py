@@ -11,7 +11,7 @@
   * CANopen: COB-IDs, NMT, heartbeat / boot-up / node guarding, EMCY, SYNC, TIME, PDOs, SDO
     expedited / segmented / block transfers both ways with toggle, sequence, CRC and abort.
 
-Pure: binds nothing. Run: python3 tests/test_can_decode.py
+Pure: binds nothing. Run: python3 tests/can/test_can_decode.py
 """
 from __future__ import annotations
 

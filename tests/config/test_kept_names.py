@@ -13,7 +13,7 @@ replace leaves alone, and fails when one of them changes:
     browser's localStorage keys, the data directory's lock file, the ./lib stamp, the
     labels of the HMACs behind mapping revisions and signed payloads, the logger name.
 
-Run: python3 tests/test_kept_names.py
+Run: python3 tests/config/test_kept_names.py
 """
 import hashlib
 import hmac

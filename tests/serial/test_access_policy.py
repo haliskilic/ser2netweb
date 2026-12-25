@@ -3,13 +3,13 @@ allow-list, max connections, kick_old_user and priority clients (the oldest clie
 one that connected first, by a counter, not by a clock; with writer_client_ips a client
 that would only listen never evicts a writer), plus the reconnect backoff of
 serial_link.py. Pure: no sockets, no serial port, so it runs on any OS
-(tests/test_access_priority.py drives the same rules end to end over socat PTYs).
+(tests/serial/test_access_priority.py drives the same rules end to end over socat PTYs).
 
 The runners' accept handlers are driven with stand-in streams: connections that arrive
 together (in one pass of the event loop) and RFC2217 clients that wait for the serial
 port must not get past max_connections.
 
-Run: python3 tests/test_access_policy.py
+Run: python3 tests/serial/test_access_policy.py
 """
 import asyncio
 import os

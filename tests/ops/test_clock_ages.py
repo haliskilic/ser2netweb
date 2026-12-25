@@ -14,7 +14,7 @@ minutes after its boot, a clock set back by hand) must not change:
 Each test moves the wall clock of the module it checks (tests/_clock.py); the system
 clock is never changed.
 
-Run: python3 tests/test_clock_ages.py
+Run: python3 tests/ops/test_clock_ages.py
 """
 from __future__ import annotations
 

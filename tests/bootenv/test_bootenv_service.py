@@ -291,6 +291,7 @@ def main():
     test_bookkeeping()
     test_profile_regexes()
     test_jobs_on_the_simulator()
+    print("\nPASS: the bootloader environment's service")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@
 Listens on 127.0.0.1 only, on OS-assigned ports. Needs cryptography for the
 certificates (SKIP without).
 
-Run: python3 tests/test_tls_paths.py
+Run: python3 tests/serial/test_tls_paths.py
 """
 import contextlib
 import json
@@ -278,7 +278,7 @@ def main():
     test_start_after_a_move()
     test_relative_paths_at_start()
     test_restore_and_import_after_a_move()
-    print("\nALL PASS")
+    print("\nPASS: TLS file paths")
 
 
 if __name__ == "__main__":

@@ -25,13 +25,16 @@ asyncssh's own server for SFTP):
     not offered; another change (a name) leaves it offered.
 
 Servers listen on 127.0.0.1 (run it in a network namespace locally, as the other socket
-tests). Run: python3 tests/test_history_archive_protocols.py
+tests). Run: python3 tests/history/test_history_archive_protocols.py
 """
 import asyncio
+import ftplib
 import hashlib
+import io
 import os
 import random
 import re
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -413,6 +416,42 @@ def test_sftp_off_the_loop():
 
 
 # ---------------------------------------------------------------------------- FTP / FTPS
+def test_ftps_session_reuse():
+    """vsftpd (require_ssl_reuse) and others refuse a data connection that doesn't resume the
+    control connection's TLS session: the client resumes it on TLS 1.2 and 1.3."""
+    if not need("cryptography", what="FTPS TLS session reuse (a test CA)"):
+        return
+
+    def upload(client, version) -> None:
+        ctx = srv.server_context(cert, key)
+        ctx.minimum_version = ctx.maximum_version = version
+        server = srv.FtpServer(tmp, "arch", "pw", ctx)
+        try:
+            with client(context=P.tls_context(ca.path), timeout=20) as ftp:
+                ftp.connect("127.0.0.1", server.port)
+                ftp.login("arch", "pw")
+                ftp.prot_p()
+                for _ in range(2):
+                    ftp.storbinary("STOR reuse.bin", io.BytesIO(b"x" * 70_000))
+                assert "reuse.bin" in ftp.nlst(".")
+        finally:
+            server.close()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ca, _ctx = _pki(tmp)
+        cert, key = os.path.join(tmp, "server.pem"), os.path.join(tmp, "server.key")
+        for version in (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3):
+            upload(P._ReusingFTP_TLS, version)
+            try:   # ftplib's own starts a new session: the test server sees the difference
+                upload(ftplib.FTP_TLS, version)
+            except (ftplib.Error, OSError):
+                pass
+            else:
+                raise AssertionError(f"{version.name}: a data connection with a new TLS session "
+                                     "was taken")
+    print("FTPS: data connections resume the control connection's TLS session (1.2, 1.3)  OK")
+
+
 def test_ftps_and_ftp():
     tls_ok = need("cryptography", what="FTPS (a test CA)")
     with tempfile.TemporaryDirectory() as tmp, App(config()) as a:
@@ -895,6 +934,7 @@ if __name__ == "__main__":
     test_smb_mocked()
     test_s3()
     test_webdav()
+    test_ftps_session_reuse()
     test_ftps_and_ftp()
     test_sftp()
     test_sftp_rsa_pin_round()

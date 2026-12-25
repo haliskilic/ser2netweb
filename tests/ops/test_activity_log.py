@@ -10,7 +10,7 @@ Checks:
     audit records are logged whatever it says; an unknown value loads as "all" with a note;
   * Settings -> Audit log saves it (admin only, audited).
 
-Run: python3 tests/test_activity_log.py
+Run: python3 tests/ops/test_activity_log.py
 """
 import logging
 import os

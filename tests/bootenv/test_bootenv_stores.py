@@ -268,6 +268,7 @@ def main():
     test_snapshots()
     test_power_store()
     test_queue_details()
+    print("\nPASS: the bootloader environment's files and reset queue")
 
 
 if __name__ == "__main__":

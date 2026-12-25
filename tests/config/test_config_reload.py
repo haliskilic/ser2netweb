@@ -19,7 +19,7 @@ Settings -> Configuration backups -> Reload config.json.
     (all.log, the audit log, Settings with a restore link);
   * a backup restore is applied the same way (an unchanged mapping keeps its client).
 
-Run: python3 tests/test_config_reload.py
+Run: python3 tests/config/test_config_reload.py
 """
 from __future__ import annotations
 

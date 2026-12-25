@@ -18,7 +18,7 @@
     out of range or one without a string; a stored bad one is not sent (logged);
   - the form: the line end, the tx checkbox and the poll fields carry presence markers.
 
-Run: python3 tests/test_serial_mqtt.py
+Run: python3 tests/mqtt/test_serial_mqtt.py
 """
 import asyncio
 import os

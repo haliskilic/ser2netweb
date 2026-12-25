@@ -20,7 +20,7 @@ an <option> is disabled when it doesn't apply, and if it was the selected one th
 first option that is not disabled is selected; any other element sets every input,
 select and textarea inside it disabled or enabled, but a "Custom..." input stays
 disabled while its select is not on "custom"). option_rule=False is app.js
-before 2.9.0 (options were only hidden). tests/test_ui_layout.py checks the result
+before 2.9.0 (options were only hidden). tests/web/test_ui_layout.py checks the result
 against a real browser.
 """
 from __future__ import annotations

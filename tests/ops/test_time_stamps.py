@@ -16,7 +16,7 @@
 The parts that set a time zone (TZ + time.tzset: this process only, never the system
 clock) run on POSIX; on Windows the same checks run in the machine's own zone.
 
-Run: python3 tests/test_time_stamps.py
+Run: python3 tests/ops/test_time_stamps.py
 """
 from __future__ import annotations
 

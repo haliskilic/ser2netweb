@@ -11,7 +11,7 @@ and starts a capture whose pre-trigger time reaches back before the match; a CAN
 condition puts a mark on the serial side and a note into the mapping's trace; a window is
 exported as text, CSV and JSON; a capture's own serial trigger (SerialTrigger) fires it.
 
-Pure Python, an event loop in a thread (no sockets). Run: python3 tests/test_can_timeline.py
+Pure Python, an event loop in a thread (no sockets). Run: python3 tests/can/test_can_timeline.py
 """
 import asyncio
 import csv

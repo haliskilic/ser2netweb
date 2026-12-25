@@ -14,7 +14,7 @@ theme is applied by a script that is not deferred (no dark first paint).
 The values come from ser2netweb/web/static/app.css itself: its :root and :root[data-theme=light]
 custom properties and the rules below.
 
-Run: python3 tests/test_ui_contrast.py
+Run: python3 tests/web/test_ui_contrast.py
 """
 import os
 import re

@@ -20,7 +20,7 @@ table and the fleet view give it.
   * the fleet view's shape ignores the uptime in seconds and the counters, unless two
     of its rows would get the same counter id (then a change is a whole table again).
 
-Run: python3 tests/test_live_table.py
+Run: python3 tests/web/test_live_table.py
 """
 import asyncio
 import os

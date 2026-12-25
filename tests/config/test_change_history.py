@@ -20,7 +20,7 @@ mapping or CAN bus restored from a version (ser2netweb/changes.py, routes/change
     Settings, the mapping form and a CAN bus's page, Turkish texts.
 No sockets: the app runs in this process (tests/_asgi.py); the mappings stay disabled.
 
-Run: python3 tests/test_change_history.py
+Run: python3 tests/config/test_change_history.py
 """
 from __future__ import annotations
 

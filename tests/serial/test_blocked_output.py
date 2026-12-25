@@ -17,7 +17,7 @@ level is tested in test_serial_fd_ceiling.py). Checked here end to end, on PTYs
   * once the device reads again, all of it arrives in order and the client finishes.
 Skipped on Windows (no PTYs there).
 
-Run: python3 tests/test_blocked_output.py
+Run: python3 tests/serial/test_blocked_output.py
 """
 import asyncio
 import contextlib

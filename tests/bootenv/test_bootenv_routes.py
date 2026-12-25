@@ -1113,6 +1113,7 @@ def main():
     test_refusals_before_a_job()
     test_power_on_requests()
     test_jobs_on_a_silent_device()
+    print("\nPASS: the bootloader environment's routes past their happy paths")
 
 
 if __name__ == "__main__":

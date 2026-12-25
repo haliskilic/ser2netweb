@@ -27,6 +27,7 @@ import types
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from tests._server import free_port
 from ser2netweb import syslog_out
 from ser2netweb.config import SyslogSettings
 
@@ -38,14 +39,6 @@ def _wait_for(pred, timeout: float = 5.0) -> bool:
             return True
         time.sleep(0.02)
     return bool(pred())
-
-
-def _closed_port() -> int:
-    probe = socket.socket()
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
 
 
 def _tcp_pair():
@@ -264,7 +257,7 @@ def test_idle_socket_check_tls():
 
 
 def test_worker_stops_when_switched_off_behind_its_back():
-    current = [SyslogSettings(enabled=True, host="127.0.0.1", port=_closed_port(),
+    current = [SyslogSettings(enabled=True, host="127.0.0.1", port=free_port(),
                               transport="tcp", streams=["system"])]
     errors: list[str] = []
     fwd = syslog_out.SyslogForwarder(lambda: current[0], on_error=errors.append)
@@ -289,7 +282,7 @@ def test_worker_stops_when_switched_off_behind_its_back():
 
 
 def test_empty_host_while_stopping():
-    current = [SyslogSettings(enabled=True, host="127.0.0.1", port=_closed_port(),
+    current = [SyslogSettings(enabled=True, host="127.0.0.1", port=free_port(),
                               transport="tcp", streams=["system"])]
     fwd = syslog_out.SyslogForwarder(lambda: current[0])
     fwd.start()

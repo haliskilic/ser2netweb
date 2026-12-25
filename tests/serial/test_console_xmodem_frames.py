@@ -390,6 +390,7 @@ def main() -> None:
     test_constructor_and_header()
     test_failures()
     test_file_source()
+    print("\nPASS: XMODEM / YMODEM framing and failures")
 
 
 if __name__ == "__main__":

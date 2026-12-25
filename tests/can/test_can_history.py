@@ -33,10 +33,10 @@ Checked:
 
 The CAN load test (many frames per second through a SocketCAN hub with the history on:
 none missing unless a GAP says so, the hub's delivery latency, disk bytes, CPU, the
-compression) is tests/test_can_history_load.py.
+compression) is tests/can/test_can_history_load.py.
 
 Pure Python on the simulated bus; the vcan part prints a SKIP line without vcan0 (set
-SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/test_can_history.py
+SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/can/test_can_history.py
 """
 import logging
 import os

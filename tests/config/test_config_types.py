@@ -16,7 +16,7 @@ Modbus-points field. Checked here:
   * the Modbus poll loop survives a value the publisher can't take, and stop() a poll
     task that died; the REST API answers an unexpected error with JSON.
 
-Run: python3 tests/test_config_types.py
+Run: python3 tests/config/test_config_types.py
 """
 import asyncio
 import json

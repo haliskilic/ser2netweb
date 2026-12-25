@@ -18,7 +18,7 @@ a temporary folder: the real GitHub is never asked.
     same: available; another: rejected; GitHub out of reach: unverified; no such release:
     rejected), or not at all with require_github_match off (not one request to GitHub);
     the URL source likewise from a local web server; a peer source is not asked without
-    the cluster (tests/test_update_relay.py asks one), the next source answers; the first
+    the cluster (tests/updates/test_update_relay.py asks one), the next source answers; the first
     source that answers wins;
   * the checker (UpdateChecker): nothing at all while the mode is off (no request, no state
     file), the first check after the start delay, at most one scheduled check per
@@ -28,7 +28,7 @@ a temporary folder: the real GitHub is never asked.
     version;
   * an https:// redirect to http:// is refused.
 
-Run: python3 tests/test_update_check.py
+Run: python3 tests/updates/test_update_check.py
 """
 import asyncio
 import functools
@@ -327,7 +327,7 @@ def test_folder_and_url():
                                          require_github_match=False),
                           __version__, "wheel", Cache())
             assert r["state"] == "available" and r["source"]["kind"] == "url", r
-            # the order: a peer (not asked without the cluster: tests/test_update_relay.py
+            # the order: a peer (not asked without the cluster: tests/updates/test_update_relay.py
             # asks one), a folder that is not there, then the URL
             r = run_check(UpdateSettings(sources=[
                 UpdateSource("peer", node="abcd1234"),

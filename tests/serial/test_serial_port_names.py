@@ -12,7 +12,7 @@ Windows opens 'com3', 'COM3', '\\.\COM3' and '//./COM3' alike, so:
     saving, with a load note. A serial-to-serial bridge needs two different ports in any
     spelling; the classic ser2net importer takes 'com3' after 'COM3' as the same port.
 
-Run: python3 tests/test_serial_port_names.py
+Run: python3 tests/serial/test_serial_port_names.py
 """
 import json
 import urllib.error

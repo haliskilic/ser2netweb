@@ -14,7 +14,7 @@
     over the nodes, the end margin, catching up after a missed window;
   * decide(): every row of UPDATE_SPEC_P3.md 2.2, in its order.
 
-Run: python3 tests/test_update_policy.py
+Run: python3 tests/updates/test_update_policy.py
 """
 import calendar
 import contextlib

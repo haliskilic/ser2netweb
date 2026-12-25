@@ -33,7 +33,7 @@ ip / ethtool (nothing on this machine's network changes):
     while the helper's line about the first one waits for room in a full pipe leave it
     stopping once, with exit status 0 (no "reentrant call").
 
-Run: python3 tests/test_can_helper.py   (Linux; binds only Unix sockets)
+Run: python3 tests/can/test_can_helper.py   (Linux; binds only Unix sockets)
 """
 import contextlib
 import io

@@ -26,7 +26,7 @@ L2 PUT bodies, L5 the boot caught after power came back, L7 URLs needed).
 The reset is a mapping's board's since 3.8.0 (bootenv/board.py): the boards here get it
 (assign), the profiles hold the variables.
 
-Run: python3 tests/test_bootenv_resetq.py
+Run: python3 tests/bootenv/test_bootenv_resetq.py
 """
 from __future__ import annotations
 
@@ -893,9 +893,10 @@ def main():
     test_requests_and_settings()
     test_queue()
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: the simulator part needs POSIX pseudo-terminals")
+        print("SKIP the simulator part: needs POSIX pseudo-terminals")
         return
     test_with_boards()
+    print("\nPASS: bootloader resets by webhook")
 
 
 if __name__ == "__main__":

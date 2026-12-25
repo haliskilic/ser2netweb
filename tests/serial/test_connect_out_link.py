@@ -13,7 +13,7 @@
 The remote server is a socket on 127.0.0.1 with an OS-assigned port: bound but not
 listening (connections are refused), then listening.
 
-Run: python3 tests/test_connect_out_link.py
+Run: python3 tests/serial/test_connect_out_link.py
 """
 import asyncio
 import os

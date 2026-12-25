@@ -21,7 +21,7 @@ listens on it, "off" is switched off):
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_tools.py
+Run: python3 tests/can/test_can_tools.py
 """
 from __future__ import annotations
 

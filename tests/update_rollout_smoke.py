@@ -61,7 +61,7 @@ NODE_ID, COORD_ID = "a0b1c2d3e4f50001", "a0b1c2d3e4f50002"
 PASSWORD = "rollout-smoke-" + secrets.token_hex(8)
 
 # Test code inside the node's binary: put first on its path under the name of a module the
-# server imports when it starts (as tests/test_update_windows.py does), it hands over to
+# server imports when it starts (as tests/updates/test_update_windows.py does), it hands over to
 # the real module, then points the update check at the stand-in for GitHub (in the service
 # only: root's updater reads root's trust file).
 SHIM_CODE = r'''

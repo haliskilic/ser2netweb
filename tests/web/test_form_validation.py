@@ -7,7 +7,7 @@ save returns status 400 AND a swappable form fragment containing the error banne
 and the form itself (so the panel re-renders with the message visible).
 
 Also exercises the setup + CSRF flow. Spawns the real server (no httpx/TestClient
-dependency), like the other web tests. Run: python3 tests/test_form_validation.py
+dependency), like the other web tests. Run: python3 tests/web/test_form_validation.py
 """
 import http.cookiejar
 import json

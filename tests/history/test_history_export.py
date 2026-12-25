@@ -19,7 +19,7 @@ Checked:
   * file names, media types, the formats a viewer may take (the session lists only),
     times as the REST API takes them.
 
-Run: python3 tests/test_history_export.py [--regen]  (--regen writes the golden files)
+Run: python3 tests/history/test_history_export.py [--regen]  (--regen writes the golden files)
 """
 import gzip
 import io

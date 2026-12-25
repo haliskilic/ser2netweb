@@ -40,7 +40,7 @@ port did not take.
     every reopen), and the dashboard shows them under the state.
 Ports are PTYs (POSIX) and stand-ins; nothing needs serial hardware.
 
-Run: python3 tests/test_serial_diagnostics.py
+Run: python3 tests/serial/test_serial_diagnostics.py
 """
 import asyncio
 import contextlib

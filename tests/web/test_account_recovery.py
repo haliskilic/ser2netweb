@@ -21,7 +21,7 @@
   * as root on a data directory owned by someone else, the command first becomes that
     user (checked with stand-ins for the os calls).
 
-Run: python3 tests/test_account_recovery.py
+Run: python3 tests/web/test_account_recovery.py
 """
 import json
 import os

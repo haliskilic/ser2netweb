@@ -37,6 +37,8 @@ from ldap3.protocol.rfc4511 import (URI, LDAPDN, AttributeDescription, Attribute
                                     SearchResultDone, SearchResultEntry, Vals)
 from pyasn1.codec.ber import decoder, encoder
 
+from tests._server import stop_listening
+
 IN_CHAIN = "1.2.840.113556.1.4.1941"
 START_TLS = "1.3.6.1.4.1.1466.20037"
 
@@ -83,13 +85,16 @@ class FakeDirectory:
 
     def __exit__(self, *exc) -> None:
         self._stop = True
-        self._sock.close()
+        stop_listening(self._sock)
 
     def _serve(self) -> None:
         while not self._stop:
             try:
                 conn, _addr = self._sock.accept()
             except OSError:
+                return
+            if self._stop:   # (it came while the directory closed)
+                conn.close()
                 return
             threading.Thread(target=self._client, args=(conn,), daemon=True).start()
 

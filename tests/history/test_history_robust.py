@@ -33,7 +33,7 @@ Checked, on files in a temporary folder (no sockets, no event loop):
     drops during a download is a GAP "dropped", not "damaged"; a time-ranged archive keeps
     no chain head it does not hold.
 
-Run: python3 tests/test_history_robust.py
+Run: python3 tests/history/test_history_robust.py
 """
 import array
 import hashlib

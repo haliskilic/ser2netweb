@@ -575,7 +575,7 @@ def main():
     test_slow_extras_end()
     test_locks_over_a_restart()
     test_folders_and_adapters()
-    print("ALL OK")
+    print("\nPASS: the CAN buses' manager when a part fails")
 
 
 if __name__ == "__main__":

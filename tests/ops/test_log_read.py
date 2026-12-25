@@ -6,7 +6,7 @@ returns the most recent lines (newest first) while only touching the tail. A CAN
 log (logs/can/<id>.log, its Log tab since 3.8.0) is read the same way, with the same
 limits (the last 1000 lines of the last 512 KB).
 
-Run: python3 tests/test_log_read.py
+Run: python3 tests/ops/test_log_read.py
 """
 import logging
 import os

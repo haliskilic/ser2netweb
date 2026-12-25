@@ -17,7 +17,7 @@
     tail of the bootloader environment); FreeBSD's and MacPorts' recipes name their limits.
 The servers run in child processes on 127.0.0.1.
 
-Run: python3 tests/test_shutdown.py
+Run: python3 tests/ops/test_shutdown.py
 """
 import asyncio
 import glob

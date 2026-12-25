@@ -6,7 +6,7 @@ added switched on — the updates section (mode auto, a source of every kind: a 
 server, a cluster node and GitHub; a check every 12 hours; a weekend maintenance window
 that catches up after a missed one; no comparison with GitHub; installs a cluster peer
 asks for) and the update notification events — and an account made by 3.3.1. This test
-runs tests/test_upgrade_from_3_2.py's checks on it (it loads, validates, notes nothing and
+runs tests/config/test_upgrade_from_3_2.py's checks on it (it loads, validates, notes nothing and
 saves back as it was but for the version that wrote it; the server boots on it and leaves
 it as it is, keeps every value through a save, takes the old passwords and tokens and has
 the CAN buses), and:
@@ -14,7 +14,7 @@ the CAN buses), and:
     window on a Saturday or Sunday at 03:30; 3.5.0's update ring: the main ring without a
     wait, its gate open), and Settings -> Updates shows them as saved.
 
-Run: python3 tests/test_upgrade_from_3_3.py
+Run: python3 tests/config/test_upgrade_from_3_3.py
 """
 import html
 import os

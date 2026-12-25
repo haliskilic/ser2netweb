@@ -26,7 +26,7 @@ what they are asked and a clock the test sets (the window is never slept through
     Settings -> Updates and the dashboard's banner; the form's mode Automatic, missed window
     and allow_peer_install.
 
-Run: python3 tests/test_update_auto.py
+Run: python3 tests/updates/test_update_auto.py
 """
 import asyncio
 import contextlib

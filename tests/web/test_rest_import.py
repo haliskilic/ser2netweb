@@ -13,7 +13,7 @@
   * a classic ser2net.conf is accepted as text; a body that is nothing importable and
     unknown query values are refused.
 
-Run: python3 tests/test_rest_import.py
+Run: python3 tests/web/test_rest_import.py
 """
 import json
 import os
