@@ -51,9 +51,11 @@ asked, the check says so and goes on. The patch / minor / major kind comes from 
   has it, with `ser2netweb --make-update-mirror DIR` (the latest release, or `--version X`):
   it downloads the manifest, `SHA256SUMS` and every installable file, checks the manifest
   against both and GitHub's attestations of each file, each file's size and SHA-256, keeps
-  what is there already, writes the manifest last and removes the files of the release it
-  replaces (nothing else in the folder). Run it again for the next release (a scheduled task
-  or a cron job);
+  what is there already and removes the files of the release it replaces (nothing else in
+  the folder). The new files get their names only once all of them are there (until then
+  they are `<name>.new`), the manifest last: the folder stays the release it was while it is
+  filled, also when that breaks off, and the next run goes on from there. Run it again for
+  the next release (a scheduled task or a cron job);
 - `url <address>` — the same files on a web server (`https://mirror.lan/ser2netweb/`);
 - `peer <node>` — another node of the LAN cluster (its ID or its name) that relays a
   release it verified (*From another cluster node* below).

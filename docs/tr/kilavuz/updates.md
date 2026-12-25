@@ -53,8 +53,10 @@ geçerlidir):
   makinede `ser2netweb --make-update-mirror KLASÖR` ile doldurun (en son sürüm ya da
   `--version X`): manifestoyu, `SHA256SUMS`'u ve kurulabilir her dosyayı indirir; manifestoyu
   ikisiyle ve her dosyanın GitHub onayıyla, her dosyanın boyutunu ve SHA-256'sını kontrol eder;
-  zaten orada olanı korur, manifestoyu en son yazar ve yerini aldığı sürümün dosyalarını
-  kaldırır (klasördeki başka hiçbir şeyi değil). Sonraki sürüm için yeniden çalıştırın
+  zaten orada olanı korur ve yerini aldığı sürümün dosyalarını kaldırır (klasördeki başka
+  hiçbir şeyi değil). Yeni dosyalar adlarını ancak hepsi indikten sonra alır (o zamana kadar
+  `<ad>.new`), manifesto en son yazılır: klasör dolarken, iş yarıda kesilse bile, önceki sürüm
+  olarak kalır; sonraki çalıştırma kaldığı yerden sürer. Sonraki sürüm için yeniden çalıştırın
   (zamanlanmış bir görev ya da cron);
 - `url <adres>` — aynı dosyalar bir web sunucusunda (`https://mirror.lan/ser2netweb/`);
 - `peer <düğüm>` — LAN cluster'ın doğruladığı bir sürümü aktaran başka bir düğümü (kimliği
