@@ -157,15 +157,30 @@ def test_two_recordings_of_one_name():
         assert {len(files[got[n]]) for n in (1, 2)} == {10, 20} and len(files) == 2, files
         # an export that fails before anything is in its file leaves none
         real, rec.open_writer = rec.open_writer, _refuse
+        remove, os.remove = os.remove, _remove_closed
         try:
-            job = ExportJob(hub, {"label": "no"}, user="op", role="operator", folder=d).start()
-            assert job.wait(20) and job.state == "error", job.status()
+            for gz in (False, True):
+                job = ExportJob(hub, {"label": "no", "gzip": gz}, user="op", role="operator",
+                                folder=d).start()
+                assert job.wait(20) and job.state == "error", job.status()
         finally:
-            rec.open_writer = real
+            rec.open_writer, os.remove = real, remove
         assert set(_read(d)) == set(files), os.listdir(d)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     print("two recordings, two exports of one name at one moment: a file each  OK")
+
+
+def _remove_closed(path, _remove=os.remove):
+    """os.remove() as Windows has it: not a file that is open, in this process too."""
+    fds = "/proc/self/fd"
+    for fd in os.listdir(fds) if os.path.isdir(fds) else ():
+        try:
+            if os.path.samefile(os.path.join(fds, fd), path):
+                raise PermissionError(errno.EACCES, "in use", path)
+        except FileNotFoundError:   # (this listing's own)
+            pass
+    _remove(path)
 
 
 def _refuse(*_a, **_kw):

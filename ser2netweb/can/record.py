@@ -28,6 +28,7 @@ lost, counted, and said in the file as a comment where the format has comments (
 ASC, TRC, pcapng; not CSV or BLF)."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import gzip as gzip_module
 import io
@@ -936,7 +937,16 @@ def export_ring(hub: Any, out: Any, fmt: str, *, start_ns: int = 0, end_ns: int 
     target: Any = gzf if gzf is not None else out
     # (the header comes with the first frame, whose time the file's relative times count
     # from; a note before it waits for it; with no frame at all, close() writes it)
-    writer = open_writer(fmt, target, buses=[tag], **opts)
+    try:
+        writer = open_writer(fmt, target, buses=[tag], **opts)
+    except BaseException:   # (an open file can't be removed on Windows)
+        with contextlib.suppress(Exception):
+            if gzf is not None:
+                gzf.close()
+        if raw is not None:
+            with contextlib.suppress(Exception), raw:
+                raw.truncate(0)     # (gzip's header: nothing is in the file)
+        raise
     try:
         oldest = hub.recent(0, 1)
         if notes and not python_can and oldest and (
@@ -1266,6 +1276,7 @@ class Capture(Job, _Recording):
     transmits = False
     EARLY_STOPS = 64               # matches of the stop text remembered while it is armed
     ORDER_NS = 50_000_000          # a stop text this much before the trigger is not its end
+    OLD_CLOCK_MARGIN_NS = 100_000_000
     PORT_FRAMES = INBOX_FRAMES     # frames its session holds for its thread
 
     def __init__(self, hub: Any, params: Any = None, *, user: str, role: str, peer: str = "",
@@ -1499,8 +1510,10 @@ class Capture(Job, _Recording):
             return
         self._end_at += step
         self._clock += step
-        if step < 0:       # (frames stamped before the step may still come)
-            self._old_clock = time.time_ns() - step
+        if step < 0:       # (frames stamped before the step may still come; `step` is off by
+            # up to a tick of the steady clock, 16 ms on Windows, and no frame of the new
+            # clock is near that time)
+            self._old_clock = time.time_ns() - step + self.OLD_CLOCK_MARGIN_NS
 
     def _triggered(self, ts: int, last_before: int, detail: str, seq: int = 0,
                    late: bool = False) -> None:
