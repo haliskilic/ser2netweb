@@ -26,7 +26,7 @@ from . import envvars
 
 def target(config_path: str) -> str:
     try:
-        with open(config_path, encoding="utf-8") as fh:
+        with open(config_path, encoding="utf-8-sig") as fh:   # (a byte order mark: as at start)
             admin = (json.load(fh) or {}).get("admin_ui") or {}
     except (OSError, ValueError, AttributeError):
         admin = {}
