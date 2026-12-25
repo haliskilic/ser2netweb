@@ -260,8 +260,11 @@ Yeniden yüklenmeyen bir düzenleme birkaç saniye içinde fark edilir (`all.log
 Ayarlar'da bir uyarı). Bu arada kaydedilen bir değişiklik — arayüzde, bir başlatma ya da
 durdurma, bir LDAP/OIDC girişi — reddedilmez, ama kullanılan yapılandırmayı yazar: düzenlenen
 dosya önce `backups/`'a alınır; `all.log`, denetim kaydı (`config_outside_edit_replaced`) ve
-Ayarlar o yedeğin adını, geri yükleme bağlantısıyla birlikte verir. Bu yüzden başka bir şey
-kaydetmeden önce yeniden yükleyin.
+Ayarlar o yedeğin adını, geri yükleme bağlantısıyla birlikte verir. (ser2netweb'in çalıştığı
+hesabın okuyamadığı, örneğin root'un koyduğu düzenlenmiş bir dosya
+`backups/outside-edit-<UTC zamanı>.json` adıyla taşınır; adını `all.log` verir. Listedeki
+yedeklerden biri değildir: o hesabın okuyabileceği biçimde yeniden `config.json` yapın ve
+yeniden yükleyin.) Bu yüzden başka bir şey kaydetmeden önce yeniden yükleyin.
 
 **Sıfırdan başlamak:** ser2netweb'i durdurun, sonra veri dizinini (ya da içindeki her şeyi)
 silin; üretilmiş sertifikayı yeniden kullanmak için `tls/`'i bırakın. Yalnızca `config.json`'u

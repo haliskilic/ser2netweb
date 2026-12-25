@@ -96,6 +96,36 @@ def test_store():
           "of every backup, the rest and the names unchanged; one / all backups deleted  OK")
 
 
+def test_saved_commands():
+    """The account's own saved console commands go with it, also what an older release left."""
+    d = tempfile.mkdtemp(prefix="s2n_erase_cmd_")
+    name = "jane.doe@example.com"
+    try:
+        store = ConfigStore(os.path.join(d, "config.json"))
+        own = {"id": "0123456789abcdef", "name": "login", "text": "jane\\r"}
+        cfg = AppConfig(users=[_user("admin", "admin"), _user(name)])
+        cfg.console_library = {"shared": [], "mappings": {}, "users": {name: [own]}}
+        store.save(cfg, validate=False)
+        cfg.console_library["users"]["admin"] = [own]
+        cfg.users.pop()   # (as a backup an older release took the account out of)
+        store.save(cfg, validate=False)
+        assert store.keepers() == set()
+        listed = store.backups()
+        assert "commands_of" not in listed[0] and store.keepers() == {name}, "offered in Settings"
+        assert store.remove_account(name) == 2 and store.remove_account(name) == 0
+        for backup in store.backup_names():
+            text = store.read_backup(backup)
+            assert name not in text, backup
+        assert json.loads(store.read_backup(store.backup_names()[0]))["console_library"] == {
+            "users": {"admin": [own]}}, "the others' stay"
+        assert "console_library" not in json.loads(store.read_backup(store.backup_names()[1]))
+        store.backups()
+        assert store.keepers() == set()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    print("store: an account's saved console commands leave the backups with it  OK")
+
+
 def _audit(srv) -> str:
     with open(os.path.join(srv.data, "audit.log"), encoding="utf-8") as fh:
         return fh.read()
@@ -185,6 +215,7 @@ def test_settings():
 
 def main():
     test_store()
+    test_saved_commands()
     test_settings()
     print("\nPASS: deleted accounts and the configuration backups")
 

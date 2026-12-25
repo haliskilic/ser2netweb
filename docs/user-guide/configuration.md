@@ -243,7 +243,10 @@ isn't reloaded is noticed within seconds (a WARNING in `all.log`, a banner in Se
 change saved meanwhile — in the UI, a start or stop, an LDAP/OIDC sign-in — is not refused,
 but it writes the configuration in use: the edited file is kept in `backups/` first, and
 `all.log`, the audit log (`config_outside_edit_replaced`) and Settings name that backup, with a
-link to restore it. So reload before saving anything else.
+link to restore it. (An edited file the account ser2netweb runs as can't read, such as one put
+there by root, is moved to `backups/outside-edit-<UTC time>.json`; `all.log` names it. It is no
+backup of the list: put it back as `config.json`, readable by that account, and reload.) So
+reload before saving anything else.
 
 **Starting over:** stop ser2netweb, then delete the data directory (or everything in it; keep
 `tls/` to reuse a generated certificate). Deleting only `config.json` resets the accounts,

@@ -13,6 +13,7 @@ config.json still resets all config.
 from __future__ import annotations
 
 import calendar
+import codecs
 import contextlib
 import dataclasses
 import functools
@@ -6699,6 +6700,10 @@ class NoSuchBackup(ConfigError):
     """A backup name that is not one of the backups there are."""
 
 
+class NotText(OSError):
+    """A backup that is no UTF-8 text."""
+
+
 class KeptLimit(ConfigError):
     """KEPT_MAX backups are kept already."""
 
@@ -6763,7 +6768,53 @@ class _Seen(typing.NamedTuple):
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return hashlib.sha256(text.encode("utf-8", "surrogateescape")).hexdigest()
+
+
+def _strict_text(data: bytes) -> str:
+    """The text of a config.json or a backup: UTF-8, without the byte order mark some
+    Windows editors put in front, its line ends read as \\n. UnicodeDecodeError when it is
+    no UTF-8."""
+    text = data.removeprefix(codecs.BOM_UTF8).decode("utf-8")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _file_text(data: bytes) -> str:
+    """_strict_text, but a file that is no UTF-8 (saved in a Windows code page, UTF-16) is
+    read so that _file_bytes gives back its bytes: to keep it as it was, not to use it."""
+    try:
+        return _strict_text(data)
+    except UnicodeDecodeError:
+        return data.decode("utf-8", "surrogateescape")
+
+
+def _file_bytes(text: str) -> bytes:
+    """What a file of `text` holds (_file_text's bytes, else as a text file)."""
+    try:
+        return text.replace("\n", os.linesep).encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "surrogateescape")
+
+
+# a temporary file of _replace_file (backups/) or of save() (next to config.json) that a
+# power cut, a full disk or a held file left behind; younger ones may be a save under way
+_LEFTOVER = re.compile(r"\.(bak|cfg)\.[a-z0-9_]{8}\.tmp")
+_LEFTOVER_AGE_S = 600.0
+
+
+def _remove_leftovers(directory: str) -> None:
+    """Remove such files from `directory`: they are copies of config.json, with its
+    secrets. Best effort."""
+    try:
+        names = [n for n in os.listdir(directory) if _LEFTOVER.fullmatch(n)]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(directory, name)
+        with contextlib.suppress(OSError):
+            # (abs: a clock set back since must not keep one for good)
+            if abs(time.time() - os.lstat(path).st_mtime) > _LEFTOVER_AGE_S:
+                os.remove(path)
 
 
 def _stat_key(st: os.stat_result) -> tuple[int, int]:
@@ -6796,7 +6847,9 @@ class ConfigStore:
     The store remembers what config.json held when it last read or wrote it. A save that
     finds something else there replaces an edit made outside ser2netweb (by hand, a tool)
     that was not reloaded: the save goes ahead (sign-ins, starts and stops must not fail
-    for it), the edited file is kept in backups/ first as any replaced version is, and
+    for it), the edited file is kept in backups/ first as any replaced version is (its
+    bytes, also when it is no UTF-8; one this account can't read is moved there under
+    another name: _set_aside), and
     the replacement is reported (replaced_edit, a WARNING via log, on_replaced).
     changed_on_disk() tells of such an edit before a save does."""
 
@@ -6831,6 +6884,9 @@ class ConfigStore:
                     "ser2netweb a folder of its own for the rest (--data-dir <folder> without "
                     "--config; docs/user-guide/configuration.md)")
         self.backup_dir = os.path.join(directory, "backups")
+        _remove_leftovers(self.backup_dir)
+        if self.own_dir:
+            _remove_leftovers(directory)
         # what each backup holds, by name: ((size, mtime_ns), _backup_summary()) - see backups()
         self._backup_summaries: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
         self._authors_lock = threading.Lock()   # (saves run in worker threads)
@@ -6874,11 +6930,27 @@ class ConfigStore:
         return config
 
     def read_current(self) -> tuple[str, _Seen]:
-        """config.json's text, and what note_read() remembers of it once it is used."""
-        with open(self.path, "r", encoding="utf-8") as fh:
+        """config.json's text, and what note_read() remembers of it once it is used.
+        UnicodeDecodeError when it is no UTF-8."""
+        return self._read_disk(_strict_text)
+
+    def _read_disk(self, text_of: Any = _file_text) -> tuple[str, _Seen]:
+        """config.json as it is on disk, to keep it or compare it (_file_text)."""
+        with open(self.path, "rb") as fh:
             st = os.fstat(fh.fileno())
-            text = fh.read()
+            text = text_of(fh.read())
         return text, _Seen(_stat_key(st), _digest(text))
+
+    def _read_replaced(self) -> tuple[str, _Seen]:
+        """_read_disk() for a save, tried again while the file is in use (REPLACE_WAIT_S)."""
+        end = time.monotonic() + REPLACE_WAIT_S
+        while True:
+            try:
+                return self._read_disk()
+            except PermissionError:
+                if time.monotonic() >= end:
+                    raise
+                time.sleep(0.05)
 
     def note_read(self, seen: _Seen) -> None:
         """The configuration in use is the one read_current() gave (a load, a reload)."""
@@ -6901,7 +6973,7 @@ class ConfigStore:
         if _stat_key(st) == seen.key:
             return None
         try:
-            text, now_seen = self.read_current()
+            _text, now_seen = self._read_disk()
         except FileNotFoundError:
             return 0.0
         except (OSError, ValueError):
@@ -6916,8 +6988,7 @@ class ConfigStore:
         would change nothing (start-up then leaves the file alone). Which release wrote it
         doesn't count: an upgrade alone doesn't rewrite it."""
         try:
-            with open(self.path, "r", encoding="utf-8") as fh:
-                on_disk = json.load(fh)
+            on_disk = json.loads(self.read_current()[0])
         except (OSError, ValueError):
             return False
         mine = json.loads(json.dumps(config.to_dict()))
@@ -6948,14 +7019,30 @@ class ConfigStore:
         is written (authors()); the replaced file of an edit made outside ser2netweb is noted
         as via "file". None: nothing is noted.
         Returns whether the configuration config.json held before is kept in backups/
-        (False: that backup could not be written; logged)."""
+        (False: that backup could not be written; logged). Raises ConfigError (validate, and
+        text UTF-8 can't carry), OSError: config.json can't be written, or it is an edit made
+        outside ser2netweb that can neither be read nor moved out of the way."""
         still_accepted = config.validate_for_save() if validate else config.tolerated
         data = json.dumps(config.to_dict(), indent=2, ensure_ascii=False)
-        directory = os.path.dirname(self.path)
         try:
-            current, current_seen = self.read_current()
+            data.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ConfigError(_("{0} has a character that can't be stored: an unpaired "
+                                "surrogate escape (\\ud800 to \\udfff).").format(
+                                    unstorable_text(config.to_dict()))) from None
+        directory = os.path.dirname(self.path)
+        current: Optional[str] = None
+        current_seen: Optional[_Seen] = None
+        unread: Optional[_Seen] = None   # (an outside edit this account can't read)
+        try:
+            current, current_seen = self._read_replaced()
+        except FileNotFoundError:
+            pass  # first save: nothing to keep
         except OSError:
-            current, current_seen = None, None  # first save: nothing to keep
+            if os.path.isfile(self.path):
+                unread = _Seen(_stat_key(os.stat(self.path)), "")
+                if self._seen is not None and unread.key == self._seen.key:
+                    unread = None   # (what this store wrote: only its permissions changed)
         if current == data:  # config.json holds this already: nothing to write
             config.tolerated = still_accepted
             self._add_backup(data, author=author)  # (newest already, unless backups/ was emptied)
@@ -6986,7 +7073,14 @@ class ConfigStore:
                 fh.flush()
                 os.fsync(fh.fileno())
                 written = _stat_key(os.fstat(fh.fileno()))
-            replace_when_free(tmp, self.path)
+            aside = self._set_aside() if unread is not None else ""
+            try:
+                replace_when_free(tmp, self.path)
+            except OSError:
+                if aside and not os.path.lexists(self.path):   # (never without a config.json)
+                    with contextlib.suppress(OSError):
+                        os.replace(os.path.join(self.backup_dir, aside), self.path)
+                raise
         finally:
             if os.path.exists(tmp):
                 os.unlink(tmp)
@@ -7001,13 +7095,38 @@ class ConfigStore:
                 os.remove(os.path.join(self.backup_dir, replaces))
         if outside and current_seen is not None:
             self._replaced(current_seen, kept_as)
+        elif unread is not None:
+            self._replaced(unread, "", aside)
         return kept
 
-    def _replaced(self, edited: _Seen, backup: str) -> None:
-        """Report that a save replaced an edit made outside ser2netweb (see the class doc)."""
+    def _set_aside(self) -> str:
+        """Move a config.json this account can't read (put in place by root) into backups/,
+        under a name that is no backup's; that name. OSError when it can't be moved."""
+        os.makedirs(self.backup_dir, exist_ok=True)
+        lock_down_dir(self.backup_dir)
+        stamp, n = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now())), 1
+        name = f"outside-edit-{stamp}Z.json"
+        while os.path.lexists(os.path.join(self.backup_dir, name)):
+            n += 1
+            name = f"outside-edit-{stamp}Z-{n}.json"
+        replace_when_free(self.path, os.path.join(self.backup_dir, name))
+        return name
+
+    def _replaced(self, edited: _Seen, backup: str, aside: str = "") -> None:
+        """Report that a save replaced an edit made outside ser2netweb (see the class doc).
+        `aside`: it could not be read and was moved to that name in backups/."""
         mtime = edited.key[0] / 1e9 if edited.key else 0.0
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)) if mtime else "?"
         self.replaced_edit = {"edited": mtime, "saved": time.time(), "backup": backup}
+        if aside:
+            self.log(f"WARNING: config.json had been changed outside ser2netweb ({when}) and "
+                     "this account can't read it; this save replaced it with the "
+                     "configuration in use. The edited file was moved to "
+                     f"{os.path.join(self.backup_dir, aside)}: to use it, put it back as "
+                     "config.json, readable by this account, and reload it")
+            if self.on_replaced is not None:
+                self.on_replaced({**self.replaced_edit, "backup": aside})
+            return
         where = (os.path.join("backups", backup) if backup
                  else "nowhere: its backup could not be written (see above)")
         self.log(f"WARNING: config.json had been changed outside ser2netweb ({when}) and was not "
@@ -7022,8 +7141,8 @@ class ConfigStore:
         """(name, text) of the newest backup, or None."""
         for name in self.backup_names()[:1]:
             try:
-                with open(os.path.join(self.backup_dir, name), encoding="utf-8") as fh:
-                    return name, fh.read()
+                with open(os.path.join(self.backup_dir, name), "rb") as fh:
+                    return name, _file_text(fh.read())
             except OSError:
                 return None
         return None
@@ -7062,12 +7181,7 @@ class ConfigStore:
                     if _backup_order(n)[0] == stamp]
             n = max(same) + 1 if same else 1
             name = f"config-{stamp}Z.json" if n == 1 else f"config-{stamp}Z-{n}.json"
-            fd, tmp = tempfile.mkstemp(dir=self.backup_dir, prefix=".bak.", suffix=".tmp")
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(current)
-                fh.flush()
-                os.fsync(fh.fileno())
-            replace_when_free(tmp, os.path.join(self.backup_dir, name))
+            _replace_file(self.backup_dir, os.path.join(self.backup_dir, name), current)
             if prune:   # (the kept ones neither go nor count)
                 with self._kept_lock:
                     for old in self._unkept_names()[BACKUPS_KEPT:]:
@@ -7092,7 +7206,7 @@ class ConfigStore:
         written (logged). `author`: as save()'s. Blocking."""
         if text is None:
             try:
-                text, _seen = self.read_current()
+                text, _seen = self._read_disk()
             except OSError:
                 return ""
         return self._add_backup(text, author=author)
@@ -7101,10 +7215,12 @@ class ConfigStore:
         return os.path.join(self.backup_dir, AUTHORS_FILE)
 
     def _read_authors(self) -> dict[str, dict[str, Any]]:
+        """AUTHORS_FILE's entries; {} when there is none or it holds something else. OSError
+        when it is there and can't be read now."""
         try:
             with open(self._authors_path(), encoding="utf-8") as fh:
                 doc = json.load(fh)
-        except (OSError, ValueError, RecursionError):   # (nested too deep: as no JSON)
+        except (FileNotFoundError, ValueError, RecursionError):   # (nested too deep: as no JSON)
             return {}
         if not isinstance(doc, dict):
             return {}
@@ -7115,8 +7231,12 @@ class ConfigStore:
         name; a backup written before 3.6.0, or by a call that names nobody, has none.
         Blocking."""
         names = set(self.backup_names())
+        try:
+            noted = self._read_authors()
+        except OSError:
+            return {}
         return {k: ({**v, "time": epoch_or_none(v["time"])} if "time" in v else v)
-                for k, v in self._read_authors().items() if k in names}
+                for k, v in noted.items() if k in names}
 
     def _note_author(self, name: str, author: dict[str, Any]) -> None:
         """Note who wrote backup `name` in AUTHORS_FILE, which keeps only the backups there
@@ -7128,7 +7248,7 @@ class ConfigStore:
     def _rewrite_authors(self, change: Any, what: str) -> int:
         """AUTHORS_FILE with `change` applied ({name: author} -> {name: author}), keeping only
         the backups there are; how many entries it took out. Written only when it differs.
-        Best effort: logged when it can't be written."""
+        Best effort: logged when it can't be written, or read (it then stays as it is)."""
         with self._authors_lock:
             try:
                 names = set(self._listing())   # (not "none" when it can't be listed now)
@@ -7280,7 +7400,8 @@ class ConfigStore:
     def keepers(self) -> set[str]:
         """The account names that kept a version (an access token's account too): what
         Settings offers to remove besides the backups' accounts. Only names an account can
-        have (external_name_problem): no REST API token, no "(no login)"."""
+        have (external_name_problem): no REST API token, no "(no login)". Also the accounts a
+        backup has only saved console commands of (as backups() last read them)."""
         out = set()
         for entry in self.kept().values():
             by = entry["by"]
@@ -7290,6 +7411,10 @@ class ConfigStore:
                 by = by.rpartition(" (token:")[0]
             if external_name_problem(by) is None:
                 out.add(by)
+        # (an account whose saved console commands alone are left in a backup, as backups()
+        # last read them: an older release took it out of the backups without them)
+        out |= {name for _stamp, summary in self._backup_summaries.values()
+                for name in summary["commands_of"] if external_name_problem(name) is None}
         return out
 
     def _write_kept(self, change: Any) -> dict[str, dict[str, Any]]:
@@ -7404,7 +7529,7 @@ class ConfigStore:
         is parsed again. In memory only: the files and their names stay as they are."""
         try:
             with open(self.path, "rb") as fh:
-                current: Optional[str] = hashlib.sha256(fh.read()).hexdigest()
+                current: Optional[str] = _content_digest(fh.read())
         except OSError:
             current = None
         known, kept, out = self._backup_summaries, {}, []
@@ -7425,7 +7550,7 @@ class ConfigStore:
             summary = hit[1] if hit is not None and hit[0] == stamp else _backup_summary(path)
             if summary is not None:
                 kept[name] = (stamp, summary)
-                info.update({k: v for k, v in summary.items() if k != "digest"})
+                info.update({k: v for k, v in summary.items() if k not in ("digest", "commands_of")})
                 info["current"] = current is not None and summary["digest"] == current
             info["size"] = st.st_size
             try:
@@ -7463,6 +7588,7 @@ class ConfigStore:
         how many were deleted. Nothing is deleted when KEPT_FILE can't be read
         (KeptUnreadable) or backups/ can't be listed (OSError)."""
         gone = 0
+        _remove_leftovers(self.backup_dir)
         with self._kept_lock:
             kept = self._kept_or_refuse()
             names = self._listing()
@@ -7490,18 +7616,19 @@ class ConfigStore:
     def remove_account(self, username: str) -> int:
         """Take the account named exactly `username` out of every backup that has it (in
         a backup from before accounts existed, the top-level password_hash is the 'admin'
-        account), rewriting each one atomically under its name with everything else as
+        account), with its access tokens and its saved console commands, rewriting each one atomically under its name with everything else as
         it was: restoring those backups can't bring the account back (a kept one stays kept);
         and the notes of what it wrote out of AUTHORS_FILE (remove_author). Who kept a
         version: remove_keeper. Returns how many backups were changed; KeptUnreadable, before
         anything changed, while KEPT_FILE can't be read (that one goes next)."""
         self._kept_or_refuse()
+        _remove_leftovers(self.backup_dir)
         changed = 0
         for name in self.backup_names():
             path = os.path.join(self.backup_dir, name)
             try:
-                with open(path, encoding="utf-8") as fh:
-                    doc = json.load(fh)
+                with open(path, "rb") as fh:
+                    doc = json.loads(_file_text(fh.read()))
             except (OSError, ValueError, RecursionError):
                 continue
             if isinstance(doc, dict) and _drop_backup_account(doc, username):
@@ -7512,9 +7639,14 @@ class ConfigStore:
 
     def read_backup(self, name: str) -> str:
         """The text of one backup. Raises ConfigError for an unknown / invalid name
-        (only names this store generated are accepted: no path tricks)."""
-        with open(self._known_backup(name), encoding="utf-8") as fh:
-            return fh.read()
+        (only names this store generated are accepted: no path tricks), OSError when it can't
+        be read (NotText: an edit kept as it was, saved in another encoding than UTF-8)."""
+        with open(self._known_backup(name), "rb") as fh:
+            data = fh.read()
+        try:
+            return _strict_text(data)
+        except UnicodeDecodeError:
+            raise NotText(_("it is not UTF-8 text")) from None
 
 
 def _item_identity(key: str, item: dict) -> str:
@@ -7591,10 +7723,16 @@ def _only_run_state(old: str, new: str) -> bool:
     return a is not None and a == strip(new)
 
 
+def _content_digest(data: bytes) -> str:
+    """The digest that tells whether a backup is what config.json holds (a byte order mark
+    apart: a backup is written without)."""
+    return hashlib.sha256(data.removeprefix(codecs.BOM_UTF8)).hexdigest()
+
+
 def _backup_summary(path: str) -> dict[str, Any] | None:
     """What the backups list shows of one backup's contents: mappings, users, accounts and
     the release that wrote it (no counts and no accounts for a file that isn't a
-    configuration; None itself when it can't be read now), and the digest of its text (is
+    configuration; "commands_of": who has saved console commands in it but no account; None itself when it can't be read now), and the digest of its text (is
     it what config.json holds: ConfigStore.backups)."""
     try:
         with open(path, "rb") as fh:
@@ -7602,14 +7740,16 @@ def _backup_summary(path: str) -> dict[str, Any] | None:
     except OSError:
         return None
     empty: dict[str, Any] = {"mappings": None, "users": None, "accounts": [], "written_by": None,
-                             "digest": hashlib.sha256(data).hexdigest()}
+                             "digest": _content_digest(data), "commands_of": []}
     try:
-        doc = json.loads(data.decode("utf-8"))
+        doc = json.loads(_strict_text(data))
     except (ValueError, RecursionError):   # (nested too deep: no configuration either)
         return empty
     try:
         accounts = _backup_accounts(doc)
         writer = doc.get("written_by")
+        names = {a["username"] for a in accounts}
+        empty["commands_of"] = [n for n in _backup_commands(doc) if n not in names]
         return {**empty, "mappings": len(doc.get("mappings") or []), "users": len(accounts),
                 "accounts": accounts,
                 "written_by": writer[:40] if isinstance(writer, str) else None}
@@ -7629,34 +7769,51 @@ def _backup_accounts(doc: dict) -> list[dict]:
     return []
 
 
+def _backup_commands(doc: dict) -> dict[str, Any]:
+    """The accounts' own saved console commands in a backup's JSON, by account name."""
+    library = doc.get("console_library")
+    own = library.get("users") if isinstance(library, dict) else None
+    return own if isinstance(own, dict) else {}
+
+
 def _drop_backup_account(doc: dict, username: str) -> bool:
-    """Take the account named `username` out of a backup's JSON; True if it was there."""
+    """Take the account named `username`, its access tokens and its saved console commands
+    out of a backup's JSON (also what is left of it where the account itself is gone); True
+    if any was there."""
+    found = False
     users = doc.get("users")
     if isinstance(users, list) and users:
         kept = [u for u in users if not (isinstance(u, dict) and u.get("username") == username)]
-        if len(kept) == len(users):
-            return False
-        doc["users"] = kept
-        tokens = doc.get("personal_tokens")
-        if isinstance(tokens, list):  # (the account's own access tokens go with it)
-            doc["personal_tokens"] = [t for t in tokens if not (
-                isinstance(t, dict) and t.get("user") == username)]
-            if not doc["personal_tokens"]:
-                del doc["personal_tokens"]
-        return True
-    if username == "admin" and doc.get("password_hash"):
+        if len(kept) != len(users):
+            doc["users"], found = kept, True
+    elif username == "admin" and doc.get("password_hash"):
         doc.pop("password_hash", None)
         doc.pop("pwd_version", None)
-        return True
-    return False
+        found = True
+    tokens = doc.get("personal_tokens")
+    if isinstance(tokens, list):  # (the account's own access tokens go with it)
+        left = [t for t in tokens if not (isinstance(t, dict) and t.get("user") == username)]
+        if len(left) != len(tokens):
+            doc["personal_tokens"], found = left, True
+            if not left:
+                del doc["personal_tokens"]
+    commands = _backup_commands(doc)
+    if username in commands:   # (and its saved commands, by its name)
+        del commands[username]
+        found = True
+        if not commands:
+            del doc["console_library"]["users"]
+            if not doc["console_library"]:
+                del doc["console_library"]
+    return found
 
 
 def _replace_file(directory: str, path: str, text: str) -> None:
     """Write `text` to `path` atomically (a temp file in `directory`, fsync, rename)."""
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".bak.", suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(_file_bytes(text))
             fh.flush()
             os.fsync(fh.fileno())
         replace_when_free(tmp, path)
