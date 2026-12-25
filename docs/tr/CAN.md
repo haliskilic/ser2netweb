@@ -880,8 +880,9 @@ PC'ye takın.
   `canfdtest -g`'siyle uyumlu bir host), `sequence` (sayaç denetimi), `id-sweep` (kabul
   süzgeçleri), `generator` (cangen benzeri yük, hedef bir hat yükü, DLC 9..15),
   `timing-matrix` (sırayla bit zamanlamaları, sonra geri yüklenir; her CAN FD adımında TDC
-  sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta), `expect` (bayt bayt
-  beklenen çerçeveler, bir kayıt dosyasının ilk 10 000'i de), `responder` (tetiklenen ve
+  sürücüye bırakılır), `latency` (adaptörün saatiyle istekten yanıta; adaptör gönderdiğini
+  onaylamıyorsa tahmini), `expect` (bayt bayt beklenen çerçeveler, bir kayıt dosyasının ilk
+  10 000'i de; sonuç bütün farkları sayar, her türün ilk 200'ünü listeler), `responder` (tetiklenen ve
   uzak isteğe verilen yanıtlar), `bitrate-scan`.
 
 ![Bit zamanlaması sekmesi: 500 kbit/s ve 2 Mbit/s CAN FD veri evresi için ayarlar, TDC ile](../screenshots/tr/can-06-bit-timing.png)
