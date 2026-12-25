@@ -14,7 +14,7 @@ Checked:
     bits asked for; bytes that are no frame are left out; non-data events are ignored;
   * the summaries (the text export's words).
 
-Run: python3 tests/test_history_modbus_decode.py
+Run: python3 tests/history/test_history_modbus_decode.py
 """
 import os
 import sys

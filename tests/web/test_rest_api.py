@@ -4,7 +4,7 @@ Spawns the real server, completes setup, generates an API token via the settings
 endpoint, then exercises the API: unauthenticated -> 401, token -> CRUD +
 start/stop, health/openapi public. Cross-platform (no socat).
 
-Run: python3 tests/test_rest_api.py
+Run: python3 tests/web/test_rest_api.py
 """
 import http.cookiejar
 import json

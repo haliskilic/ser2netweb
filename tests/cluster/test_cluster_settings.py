@@ -14,7 +14,7 @@ and a copy of this installation is reported and can be given a new identity.
     node a new identity" changes the cluster id and the session key: the admin doing
     it stays signed in, every other session ends.
 
-Run: python3 tests/test_cluster_settings.py
+Run: python3 tests/cluster/test_cluster_settings.py
 """
 import json
 import os

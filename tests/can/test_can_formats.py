@@ -19,7 +19,7 @@ and BLF.
   * broken input is skipped and counted, never a crash or a silent drop; a time past
     2**63 ns (a TRC $STARTTIME of 1e999000) is refused before it becomes a huge int.
 
-Pure: binds nothing. Run: python3 tests/test_can_formats.py
+Pure: binds nothing. Run: python3 tests/can/test_can_formats.py
 """
 from __future__ import annotations
 

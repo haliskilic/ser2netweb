@@ -14,7 +14,7 @@
     or correct the name; setup and Add user also check the rule in the browser, and a
     refused name is told which characters aren't allowed (a Turkish İ is easy to miss).
 
-Run: python3 tests/test_first_run_setup.py
+Run: python3 tests/web/test_first_run_setup.py
 """
 import os
 import socket

@@ -24,7 +24,7 @@ executables — and the openssl command is only a fallback for source installs.
 Parts 1, 3 and 4 need cryptography (pip install cryptography) and are skipped without (a
 SKIP line, which tests/run_all.py repeats), or fail with SER2NETWEB_OPTIONAL_TESTS=1.
 
-Run: python3 tests/test_tls_selfsigned.py
+Run: python3 tests/web/test_tls_selfsigned.py
 """
 import asyncio
 import datetime

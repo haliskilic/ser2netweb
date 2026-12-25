@@ -13,7 +13,7 @@ Starlette before 1.6 (a distribution's older Starlette, docs/PACKAGING.md).
 
 In-process ASGI calls only (binds nothing).
 
-Run: python3 tests/test_starlette_compat.py
+Run: python3 tests/web/test_starlette_compat.py
 """
 import asyncio
 import os

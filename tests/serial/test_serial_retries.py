@@ -23,7 +23,7 @@ The retries are made fast (Backoff.pause patched); ports are PTYs, a missing one
 that does not exist yet (a symlink to a PTY "plugs it in", closing the PTY's master end
 unplugs it).
 
-Run: python3 tests/test_serial_retries.py
+Run: python3 tests/serial/test_serial_retries.py
 """
 import asyncio
 import contextlib

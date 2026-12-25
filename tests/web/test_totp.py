@@ -17,7 +17,7 @@
     end, this one stays), turns it off with its password and a code; an admin turns it off
     for another account in the Users panel (that account is signed out), not for itself.
 
-Run: python3 tests/test_totp.py
+Run: python3 tests/web/test_totp.py
 """
 import base64
 import html

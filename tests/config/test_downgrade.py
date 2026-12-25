@@ -13,7 +13,7 @@ backups, and saves at once in Docker). Checks:
   * the CAN buses (can_buses, 3.2) are written only when there are any, and a release
     before them that drops the key leaves them in the newest backup.
 
-Run: python3 tests/test_downgrade.py
+Run: python3 tests/config/test_downgrade.py
 """
 import json
 import os

@@ -25,7 +25,7 @@ asyncssh's own server for SFTP):
     not offered; another change (a name) leaves it offered.
 
 Servers listen on 127.0.0.1 (run it in a network namespace locally, as the other socket
-tests). Run: python3 tests/test_history_archive_protocols.py
+tests). Run: python3 tests/history/test_history_archive_protocols.py
 """
 import asyncio
 import ftplib

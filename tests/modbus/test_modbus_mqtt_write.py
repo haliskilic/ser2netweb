@@ -45,7 +45,7 @@ anywhere without a broker or hardware. Checks:
     the poll asks for the setpoint) is not followed by the value the poll read before it:
     plain and Sparkplug B report new, then new again, never new, old, new.
 
-Run: python3 tests/test_modbus_mqtt_write.py
+Run: python3 tests/modbus/test_modbus_mqtt_write.py
 """
 import asyncio
 import contextlib

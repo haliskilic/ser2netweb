@@ -10,7 +10,7 @@ cluster view show. They are counted at the serial device:
   - a serial<->serial bridge counts port A -> B as in and B -> A as out (as the live view
     shows them) and reports both of its ports as in use.
 
-Run: python3 tests/test_traffic_counters.py
+Run: python3 tests/serial/test_traffic_counters.py
 """
 import asyncio
 import os

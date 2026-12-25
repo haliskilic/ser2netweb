@@ -29,7 +29,7 @@ Checks:
     be used), the OpenAPI description, /info's feature, the mapping form's section and its
     save.
 
-Run: python3 tests/test_content_alerts.py
+Run: python3 tests/history/test_content_alerts.py
 """
 from __future__ import annotations
 

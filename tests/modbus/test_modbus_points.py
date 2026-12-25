@@ -25,7 +25,7 @@
     Turkish names unescaped.
 Cross-platform (the server part binds 127.0.0.1 only).
 
-Run: python3 tests/test_modbus_points.py
+Run: python3 tests/modbus/test_modbus_points.py
 """
 import json
 import types

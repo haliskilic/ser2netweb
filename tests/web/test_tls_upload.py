@@ -23,7 +23,7 @@ Checks:
 
 Needs the optional cryptography package (to make certificates); skipped without it.
 
-Run: python3 tests/test_tls_upload.py
+Run: python3 tests/web/test_tls_upload.py
 """
 import concurrent.futures
 import datetime

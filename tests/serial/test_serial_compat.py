@@ -50,7 +50,7 @@ whole process any more). Checked here, without a serial device:
     copy's hash and every behaviour above stay strict there too.
 Runs on Windows too (the transport's timer-polled write path), the PTY parts on POSIX only.
 
-Run: python3 tests/test_serial_compat.py
+Run: python3 tests/serial/test_serial_compat.py
 """
 import ast
 import asyncio

@@ -24,7 +24,7 @@
   * a frozen build's worker command line and environment (the bootloader's variables kept,
     nothing else of the server's), and cli.main handing --console-regex-worker to it.
 
-Run: python3 tests/test_console_regex.py
+Run: python3 tests/serial/test_console_regex.py
 """
 from __future__ import annotations
 

@@ -24,7 +24,7 @@ treats them.
   * tx.burst_ms (3.12.0): 8 when absent, 0 to 50 at an edit, out of range in config.json
     the nearest value with a load note, never refused.
 
-Run: python3 tests/test_can_config.py
+Run: python3 tests/can/test_can_config.py
 """
 import json
 import os

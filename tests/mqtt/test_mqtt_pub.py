@@ -22,7 +22,7 @@ paho's thread without holding up the event loop, and gives up waiting after its 
 when the broker takes nothing (also through the runners' stop() and a Sparkplug node);
 paho callbacks that come after it change nothing.
 
-Run: python3 tests/test_mqtt_pub.py
+Run: python3 tests/mqtt/test_mqtt_pub.py
 """
 import asyncio
 import inspect

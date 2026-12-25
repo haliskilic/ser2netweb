@@ -32,7 +32,7 @@ Two layers:
 
 Windows production runs the SelectorEventLoop (ser2netweb/runtime.py), so the scenarios run
 on that loop there; the server-side socket checks also run on the default
-(Proactor) loop. Run: python3 tests/test_dead_peer.py
+(Proactor) loop. Run: python3 tests/serial/test_dead_peer.py
 """
 import asyncio
 import contextlib

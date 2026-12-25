@@ -11,7 +11,7 @@
 The serial ports are pseudo-terminals (POSIX; skipped on Windows), on which the break
 ioctl does nothing but succeed.
 
-Run: python3 tests/test_console_break.py
+Run: python3 tests/serial/test_console_break.py
 """
 import json
 import os

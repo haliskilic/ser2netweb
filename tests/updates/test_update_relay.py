@@ -32,7 +32,7 @@ stand-in for GitHub on 127.0.0.1 (tests/_fake_github.py): the real GitHub is nev
   * Settings -> Updates of the Linux binary under systemd: root's installer trusts no
     cluster node, and the page says so.
 
-Run: python3 tests/test_update_relay.py
+Run: python3 tests/updates/test_update_relay.py
 """
 import asyncio
 import base64

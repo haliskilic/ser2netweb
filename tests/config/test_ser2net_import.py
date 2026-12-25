@@ -38,7 +38,7 @@ dicts plus warnings. Checks:
     them passes AppConfig.validate() (no port or serial-device clash).
 Pure parsing: no network, no serial hardware.
 
-Run: python3 tests/test_ser2net_import.py
+Run: python3 tests/config/test_ser2net_import.py
 """
 import os
 import sys

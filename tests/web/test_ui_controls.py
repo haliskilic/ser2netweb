@@ -1,5 +1,5 @@
 """The web UI's controls of 3.10.0 in a real browser (Playwright + Chromium, opt-in like
-tests/test_ui_layout.py):
+tests/web/test_ui_layout.py):
 
   * a mapping row's More menu (a button and a role=menu list): Enter opens it on its first
     item, ↓ ↑ Home End move (round), Escape closes it and gives the focus back to More, ↓ on

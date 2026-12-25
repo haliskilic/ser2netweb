@@ -18,7 +18,7 @@ whose serial ports are tests/_device.py devices (a U-Boot-like prompt, an XMODEM
   * a repeating command ends with its user's console; the hooks (start, sent, end);
   * XMODEM upload through the REST API to a device that receives it; the panel's markup.
 
-Run: python3 tests/test_console_rest.py
+Run: python3 tests/serial/test_console_rest.py
 """
 from __future__ import annotations
 

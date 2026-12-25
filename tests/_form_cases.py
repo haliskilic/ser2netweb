@@ -1,5 +1,5 @@
 """Kitchen-sink mappings for the mapping-form round-trip tests: between them, every
-setting has a value other than its default (tests/test_mapping_form_roundtrip.py checks
+setting has a value other than its default (tests/web/test_mapping_form_roundtrip.py checks
 that, and fills in a setting added later). Plain data, no app imports: also used by
 tests/make_form_fixtures.py under the code of older releases, and by test_ui_layout.
 

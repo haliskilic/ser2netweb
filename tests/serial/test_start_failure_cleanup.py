@@ -6,7 +6,7 @@ device. The old code started the serial task first and left it running — it ke
 serial device open forever, so no other mapping could ever use that port. This test
 forces a start() failure (missing TLS cert) and asserts nothing is left behind.
 
-Run: python3 tests/test_start_failure_cleanup.py
+Run: python3 tests/serial/test_start_failure_cleanup.py
 """
 import asyncio
 import os

@@ -20,7 +20,7 @@ Checked, with a stand-in hub and clock (exact times):
 and on the simulated bus: a bit-rate mismatch drives the adapter bus-off and the running
 engine (an asyncio task) reports it.
 
-No sockets. Run: python3 tests/test_can_alerts.py
+No sockets. Run: python3 tests/can/test_can_alerts.py
 """
 import asyncio
 import logging

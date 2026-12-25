@@ -13,7 +13,7 @@ connect-out target list.
   - a mapping that sets one where it does nothing says so in the form (ignored_settings).
 Pure rendering: no network.
 
-Run: python3 tests/test_sharing_ui.py
+Run: python3 tests/web/test_sharing_ui.py
 """
 import os
 import sys

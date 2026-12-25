@@ -12,7 +12,7 @@ page's "Listening on" (a saved change that waits for the next start doesn't).
   * the cluster beacon advertises the served port and scheme, and the Settings page's
     address hint fits the installation (environment, Windows service, console).
 
-Run: python3 tests/test_tls_live.py   (the certificates need cryptography)
+Run: python3 tests/web/test_tls_live.py   (the certificates need cryptography)
 """
 from __future__ import annotations
 

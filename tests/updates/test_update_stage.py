@@ -22,7 +22,7 @@ asked.
   * the lock of the data folder: one process prepares an update at a time, a process that
     ended holds nothing.
 
-Run: python3 tests/test_update_stage.py
+Run: python3 tests/updates/test_update_stage.py
 """
 import functools
 import hashlib

@@ -34,7 +34,7 @@ Without python-can: the backend says how to install it (always checked). With it
     decoding, time stamps; and the undocumented parts of python-can's kvaser interface the
     backend relies on, read from its source.
 The real CANlib is not on the test machines: what only the hardware can show is listed in
-the report of this backend. Run: python3 tests/test_can_pythoncan.py
+the report of this backend. Run: python3 tests/can/test_can_pythoncan.py
 """
 import concurrent.futures
 import contextlib

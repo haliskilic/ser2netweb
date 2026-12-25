@@ -4,7 +4,7 @@ A Modbus-gateway mapping with MQTT + poll points reads registers off the RTU bus
 and publishes decoded values to MQTT. The RTU bus is a TCP-loopback fake slave and
 the MQTT client is a fake, so this runs cross-platform with no broker/hardware.
 
-Run: python3 tests/test_modbus_poll.py
+Run: python3 tests/modbus/test_modbus_poll.py
 """
 import asyncio
 import os

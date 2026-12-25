@@ -30,7 +30,7 @@ Checked:
     history_broken (off for a target whose event list does not name them);
   * OpenAPI describes every history route; /info has the feature traffic-history.
 
-Run: python3 tests/test_history_web.py
+Run: python3 tests/history/test_history_web.py
 """
 import asyncio
 import json

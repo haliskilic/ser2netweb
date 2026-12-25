@@ -11,9 +11,9 @@ password to store (its own when the field was left blank), so a 2.8 peer, which 
 what it gets, keeps it. A peer's mapping this node can't read (it, or a section of it,
 is not a JSON object) is refused by the edit form and its save, and nothing is posted to
 the peer. No sockets: the routes run in this process (tests/_asgi.py) with a stand-in for
-the peer; the two-node proxy path is in tests/test_cluster.py.
+the peer; the two-node proxy path is in tests/cluster/test_cluster.py.
 
-Run: python3 tests/test_cluster_peer_save.py
+Run: python3 tests/cluster/test_cluster_peer_save.py
 """
 import html
 import os

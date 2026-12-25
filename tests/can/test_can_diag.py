@@ -20,7 +20,7 @@
     a kernel older than 6.9, linuxcan's blacklist and drivers, a missing kvaser_usb, CAN
     sockets refused, no helper; Windows without python-can; the log lines.
 
-Pure Python (the simulated bus; no sockets). Run: python3 tests/test_can_diag.py
+Pure Python (the simulated bus; no sockets). Run: python3 tests/can/test_can_diag.py
 """
 import copy
 import json

@@ -38,7 +38,7 @@ S2N_STALL_MAX (seconds, default 0.5: room for a slow CI runner; the review measu
 24 s) bounds the event loop's longest stall in H1; the review's target is 50 ms, which the
 run prints.
 
-Run: python3 tests/test_history_bounds.py
+Run: python3 tests/history/test_history_bounds.py
 """
 import asyncio
 import contextlib

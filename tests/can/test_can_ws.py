@@ -35,7 +35,7 @@ one simulated bus, so what one sends the other receives).
 
 It binds 127.0.0.1: run it inside a network namespace locally.
 
-Run: python3 tests/test_can_ws.py
+Run: python3 tests/can/test_can_ws.py
 """
 from __future__ import annotations
 

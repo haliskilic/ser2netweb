@@ -16,7 +16,7 @@ supervision (serial_link.SerialLink), so both must report the outage and reopen:
     holds open (os.openpty), which a close by the bridge doesn't take away, as a real
     adapter's port stays when its peer goes away.
 
-Run: python3 tests/test_serial_reconnect.py
+Run: python3 tests/serial/test_serial_reconnect.py
 """
 import asyncio
 import os

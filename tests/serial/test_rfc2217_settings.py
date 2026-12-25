@@ -23,7 +23,7 @@ with the current setting, the client stays connected (no sockets, no serial hard
     data bits, parity, stop bits and flow control once the client has left (RTS/DTR left
     as they are); off (the default), what the client set stays.
 
-Run: python3 tests/test_rfc2217_settings.py
+Run: python3 tests/serial/test_rfc2217_settings.py
 """
 import asyncio
 import os

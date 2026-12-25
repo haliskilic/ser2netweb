@@ -17,7 +17,7 @@ apply, unplugging, receive overflow counted); settings that give a bit rate of 0
 quantum far too long) are refused, and the bus goes on.
 
 Pure Python, no sockets; the bit rates are low and the timeouts generous.
-Run: python3 tests/test_can_sim.py
+Run: python3 tests/can/test_can_sim.py
 """
 import os
 import sys

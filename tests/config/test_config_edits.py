@@ -25,7 +25,7 @@ clash. Checks:
     refusal; on Windows also with config.json really open (a form save used to answer
     400 "Could not save config.json" then).
 
-Run: python3 tests/test_config_edits.py
+Run: python3 tests/config/test_config_edits.py
 """
 import asyncio
 import errno

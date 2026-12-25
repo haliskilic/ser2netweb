@@ -3,7 +3,7 @@ also with proxy variables set (for webhooks / SSO): the probe of this host goes 
 and while a TLS certificate set in Settings waits for the next start (the instance still
 answers plain http).
 
-Run: python3 tests/test_healthcheck.py
+Run: python3 tests/ops/test_healthcheck.py
 """
 import json
 import os

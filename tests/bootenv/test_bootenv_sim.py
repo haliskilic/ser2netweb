@@ -28,12 +28,12 @@ port, the simulator plays the board on its other end (POSIX; skipped on Windows)
     characters never reach a board (method C goes base64); the Linux login is closed; a
     board that keeps printing is left alone, and none is reset while a network client is
     connected; two boards with one serial# both stop; a webhook's redirect is not followed;
-  (the second and third reviews' groups: tests/test_bootenv_sim2.py)
+  (the second and third reviews' groups: tests/bootenv/test_bootenv_sim2.py)
 Each mapping is a U-Boot board with short timeouts (3.8.0: a mapping's board settings —
 reset, autoboot stop, prompt, pacing, Linux login, secrets, templates — are set on it,
 Rig.board; the profiles hold what is written and its profile-only options).
 
-Run: python3 tests/test_bootenv_sim.py
+Run: python3 tests/bootenv/test_bootenv_sim.py
 """
 from __future__ import annotations
 

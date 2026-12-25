@@ -34,7 +34,7 @@ Checked:
   * the `signals` section of a bus: off by default, read with notes, edits refused.
 
 Starts parser processes; the hub runs on the simulated bus (no sockets).
-Run: python3 tests/test_can_signals.py
+Run: python3 tests/can/test_can_signals.py
 """
 import asyncio
 import json

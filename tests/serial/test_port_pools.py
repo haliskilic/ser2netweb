@@ -20,7 +20,7 @@
     leaves no listener behind;
   - REST: GET / PUT /api/v1/pools, pools in /status, the errors; the Settings form.
 
-Run: python3 tests/test_port_pools.py
+Run: python3 tests/serial/test_port_pools.py
 """
 import asyncio
 import contextlib

@@ -19,7 +19,7 @@ adapter that fails right after it opens (an interface that is down) is looked fo
 reopen_s, not in a loop, and the log says it once; the reader goes on after settings an
 adapter's driver chokes on and after a set-up of an opened adapter that fails.
 
-Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_hub.py
+Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_hub.py
 """
 import asyncio
 import json

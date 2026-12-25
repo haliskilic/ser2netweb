@@ -8,7 +8,7 @@ refused at start when transmission is not allowed (tx off, listen-only, a viewer
 else's transmit lock) and ended when it is switched off while it runs; late frames are
 counted; a file that is no log is refused; status() is JSON.
 
-Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_replay.py
+Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_replay.py
 """
 import copy
 import gzip

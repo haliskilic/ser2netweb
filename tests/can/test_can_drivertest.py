@@ -25,7 +25,7 @@ the simulated bus, each with a planted fault the tool must find:
   * jobs: refusals (listen-only, transmission off, viewer, bad parameters), the
     registry's limits, cancel, a hub stop ends the job, status() is JSON.
 
-Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_drivertest.py
+Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_drivertest.py
 """
 import dataclasses
 import io

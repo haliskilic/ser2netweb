@@ -24,7 +24,7 @@ Checked:
     in it: the archive page's status, Settings' summary, a Test connection's answer to the
     page; the REST API's status keeps the English.
 
-Run: python3 tests/test_history_archive_web.py
+Run: python3 tests/history/test_history_archive_web.py
 """
 import json
 import os

@@ -29,7 +29,7 @@ Checks:
   * an open-access visitor's sign-out adds no audit record.
 
 Most checks call the web app in this process (no socket); one boots a real server.
-Run: python3 tests/test_sign_in_limits.py
+Run: python3 tests/web/test_sign_in_limits.py
 """
 from __future__ import annotations
 

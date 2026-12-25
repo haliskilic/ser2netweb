@@ -31,7 +31,7 @@ up, so a wrong import or edit could not be undone. Checks:
     come from the backup like any other setting;
   * viewers/operators can't reach backups.
 
-Run: python3 tests/test_backups_import.py
+Run: python3 tests/config/test_backups_import.py
 """
 import json
 import os

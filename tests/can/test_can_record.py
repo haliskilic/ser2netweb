@@ -14,7 +14,7 @@ maintenance applies keep_mb; the continuous trace follows the bus's record setti
 without restarting the hub; status() is JSON; a BLF recording counts the file being
 written (python-can's) towards its size, so max_mb ends a BLF capture.
 
-Pure Python on the simulated bus (no sockets). Run: python3 tests/test_can_record.py
+Pure Python on the simulated bus (no sockets). Run: python3 tests/can/test_can_record.py
 """
 import asyncio
 import gzip

@@ -12,7 +12,7 @@ ser2netweb runs, and the running one shows it at once, whatever its mode.
     does not know it): same id, the rest as written, once; not while another process
     holds the update's lock (said once).
 
-Run: python3 tests/test_update_follow.py
+Run: python3 tests/updates/test_update_follow.py
 """
 import asyncio
 import os

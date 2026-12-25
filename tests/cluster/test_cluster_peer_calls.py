@@ -45,7 +45,7 @@ The network checks use small HTTP servers on 127.0.0.1 standing in for peers: a 
 node (its own ClusterDiscovery checks each request and signs the reply), a node
 up to 2.8.0 (it only checks X-Cluster-Key), a proxy and a host nothing should reach.
 
-Run: python3 tests/test_cluster_peer_calls.py
+Run: python3 tests/cluster/test_cluster_peer_calls.py
 """
 import asyncio
 import hashlib

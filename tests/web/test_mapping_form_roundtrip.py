@@ -21,7 +21,7 @@ the stored value (ser2netweb/web/routes/forms.py: _OPTIONAL_FORM_FIELDS, _UNMANA
 A setting added without a form field or a rule that keeps it fails here, by name.
 Pure in-process test (no sockets).
 
-Run: python3 tests/test_mapping_form_roundtrip.py
+Run: python3 tests/web/test_mapping_form_roundtrip.py
 """
 from __future__ import annotations
 

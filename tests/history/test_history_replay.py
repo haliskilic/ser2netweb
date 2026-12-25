@@ -26,7 +26,7 @@ traffic written into a mapping's line:
     clients, Modbus broadcasts, where it listens (connect-out, disabled server, an admin's
     bind keeping TLS), the end on a mapping change, at most 8 at once.
 
-Run: python3 tests/test_history_replay.py
+Run: python3 tests/history/test_history_replay.py
 """
 from __future__ import annotations
 

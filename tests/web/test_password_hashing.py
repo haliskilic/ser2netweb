@@ -17,7 +17,7 @@ Checks:
     a current hash isn't saved again.
 
 Calls the web app in this process (no socket).
-Run: python3 tests/test_password_hashing.py
+Run: python3 tests/web/test_password_hashing.py
 """
 from __future__ import annotations
 

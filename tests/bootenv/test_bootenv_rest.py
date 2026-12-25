@@ -29,7 +29,7 @@ simulated U-Boot boards (tests/_uboot_sim.py as tests/_device.py devices: any OS
     variable with a POST; the scope reaches only its routes (not a POST to
     .../bootenv); the dirty mark is an admin's to clear.
 
-Run: python3 tests/test_bootenv_rest.py
+Run: python3 tests/bootenv/test_bootenv_rest.py
 """
 from __future__ import annotations
 

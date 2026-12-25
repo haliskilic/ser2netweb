@@ -42,7 +42,7 @@ updates.ring_wait_days have passed.
     node waits for the early one, is held by its rollback (remembered when the early node
     moves to the main ring), and installs the next release once the early node runs it.
 
-Run: python3 tests/test_update_rings.py
+Run: python3 tests/updates/test_update_rings.py
 """
 import asyncio
 import contextlib

@@ -25,7 +25,7 @@ refused leaves the frames in flight alone, and one that switches listen-only off
 bus's own periodic list; a bus restart, and an adapter the backend sets up anew by itself
 (reset_guard), fail what was in flight, so nothing stays stuck.
 
-Pure Python on the simulated bus. Run: python3 tests/test_can_scheduler.py
+Pure Python on the simulated bus. Run: python3 tests/can/test_can_scheduler.py
 """
 import contextlib
 import logging

@@ -29,7 +29,7 @@ Checked:
     the session search across nodes (address, kind, user, nodes=local, limit); an
     open-access visitor sees this node only.
 
-Run: python3 tests/test_history_nodes.py (binds addresses on 127.0.0.1: run it in a network
+Run: python3 tests/history/test_history_nodes.py (binds addresses on 127.0.0.1: run it in a network
 namespace, as the full suite)
 """
 import asyncio

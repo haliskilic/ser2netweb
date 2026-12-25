@@ -25,8 +25,8 @@ ser2netweb-can and the python-can interface ser2netweb (ser2netweb_can.plugin:Se
 the sdist has the same package, pyproject.toml, README.md, LICENSE and MANIFEST.in, and
 nothing else of the tree (no tests).
 
-Run: python3 tests/test_can_client_package.py
-     python3 tests/test_can_client_package.py --dist pypi-client-dist
+Run: python3 tests/can/test_can_client_package.py
+     python3 tests/can/test_can_client_package.py --dist pypi-client-dist
 """
 from __future__ import annotations
 

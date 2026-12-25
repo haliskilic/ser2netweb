@@ -8,7 +8,7 @@
     English, also when started from a Turkish web UI), the edit form, the REST API and
     the import preview show them; UDP no longer logs "closing N client(s)" for close-on.
 
-Run: python3 tests/test_ignored_settings.py
+Run: python3 tests/config/test_ignored_settings.py
 """
 import asyncio
 import json

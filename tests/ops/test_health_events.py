@@ -16,7 +16,7 @@ Checks (no sockets except the last part's server, in a netns):
   * none of the new events is in the default events; the settings page and the mapping
     form offer them; a mapping form from an older node keeps the stored alarm.
 
-Run: python3 tests/test_health_events.py
+Run: python3 tests/ops/test_health_events.py
 """
 import asyncio
 import re

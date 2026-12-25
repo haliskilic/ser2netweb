@@ -48,7 +48,7 @@ Checked, on files in a temporary folder (no sockets, no event loop):
   * the raw archive (.zip) of all or a time range verifies on its own and reads like the
     folder; `ser2netweb history verify` on a folder, data/history and a zip.
 
-Run: python3 tests/test_history_store.py
+Run: python3 tests/history/test_history_store.py
 """
 import contextlib
 import hashlib

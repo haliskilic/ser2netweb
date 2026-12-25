@@ -1,6 +1,6 @@
 """The markup the long-text layout fix relies on (issue #26) — no browser needed.
 
-tests/test_ui_layout.py measures the real layout in Chromium (opt-in); this
+tests/web/test_ui_layout.py measures the real layout in Chromium (opt-in); this
 portable test guards the template side of the contract on every platform:
 
   * the `softbreak` filter escapes first and only then adds <wbr> after
@@ -27,7 +27,7 @@ portable test guards the template side of the contract on every platform:
     and admins, the profile editor without the board's settings, the console pane's
     snapshots, comparisons and jobs — static/bootenv.js run on a DOM stand-in with node.
 
-Run: python3 tests/test_ui_markup.py
+Run: python3 tests/web/test_ui_markup.py
 """
 import glob
 import html

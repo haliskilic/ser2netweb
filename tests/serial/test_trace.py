@@ -32,7 +32,7 @@ network bytes appended to it. Checks:
     close the gone mappings' runners and log files at once.
 Cross-platform; no serial hardware (the runner's serial port doesn't exist).
 
-Run: python3 tests/test_trace.py
+Run: python3 tests/serial/test_trace.py
 """
 import asyncio
 import contextlib

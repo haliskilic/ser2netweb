@@ -17,7 +17,7 @@
     mode, puts the settings and the settings lock back (or keeps the one found), and
     refuses without the right to configure or while somebody else holds the lock.
 
-Pure Python. Run: python3 tests/test_can_bittiming.py
+Pure Python. Run: python3 tests/can/test_can_bittiming.py
 """
 import json
 import logging

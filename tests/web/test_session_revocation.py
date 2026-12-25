@@ -14,7 +14,7 @@ an ended one back.
   * a config.json without a session key (written by hand, or a downloaded backup, which
     leaves the key out) gets one at the first start, and keeps it.
 
-Run: python3 tests/test_session_revocation.py
+Run: python3 tests/web/test_session_revocation.py
 """
 import http.cookiejar
 import json

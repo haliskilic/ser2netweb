@@ -15,7 +15,7 @@ here in pure Python, over an in-memory link (no serial port, no socket):
     that never starts (timeout), text before the receiver's "C" skipped;
   * a file read from disk (FileSource) in chunks.
 
-Run: python3 tests/test_console_xmodem.py
+Run: python3 tests/serial/test_console_xmodem.py
 """
 from __future__ import annotations
 

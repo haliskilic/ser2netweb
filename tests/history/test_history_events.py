@@ -19,7 +19,7 @@ Checked, on the web app in this process (tests/_asgi.py) with the history runnin
     api-token (auth token); a CAN bus's save-default by a token is recorded with its auth;
   * a change-history restore of a mapping or a CAN bus is a live-change by who restored it.
 
-Run: python3 tests/test_history_events.py
+Run: python3 tests/history/test_history_events.py
 """
 from __future__ import annotations
 

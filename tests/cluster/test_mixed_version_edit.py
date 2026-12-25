@@ -19,7 +19,7 @@ post the same). With them, without running the old code:
 
 Pure in-process test (no sockets).
 
-Run: python3 tests/test_mixed_version_edit.py
+Run: python3 tests/cluster/test_mixed_version_edit.py
 """
 from __future__ import annotations
 

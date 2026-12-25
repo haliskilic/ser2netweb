@@ -19,7 +19,7 @@ Checks:
 
 Needs the optional cryptography package (to make certificates); skipped without it.
 
-Run: python3 tests/test_cert_expiry.py
+Run: python3 tests/ops/test_cert_expiry.py
 """
 import asyncio
 import json

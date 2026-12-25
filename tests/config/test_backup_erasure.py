@@ -10,7 +10,7 @@ Deleting a user leaves the account, with its password hash, in the backups made 
     password_hash; an account that exists now is refused; operators can't do any of it;
   * deleting a user says how many backups still hold it; each step is audited.
 
-Run: python3 tests/test_backup_erasure.py
+Run: python3 tests/config/test_backup_erasure.py
 """
 import json
 import os

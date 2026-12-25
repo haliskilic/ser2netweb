@@ -21,7 +21,7 @@ IAC SE) has a size limit, MAX_SUBNEGOTIATION. Checked here:
   - the pyserial internals the RFC 2217 parser builds on are there (pyserial is pinned:
     a version that renames them fails here first).
 
-Run: python3 tests/test_protocol_parsers.py
+Run: python3 tests/serial/test_protocol_parsers.py
 """
 import asyncio
 import os

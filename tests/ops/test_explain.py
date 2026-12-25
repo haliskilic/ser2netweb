@@ -11,7 +11,7 @@ Checks:
     it doesn't know as it is; a backup or an import that can't be read says where the
     JSON is wrong instead of the parser's English words.
 
-Run: python3 tests/test_explain.py
+Run: python3 tests/ops/test_explain.py
 """
 import json
 import os

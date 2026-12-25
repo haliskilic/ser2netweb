@@ -7,7 +7,7 @@ the JSON payload; a restart of the mapping (a new runner) is followed; a catastr
 regular expression ((a+)+$, stored by hand) on a long line is stopped in the worker process
 and switched off while the bridge, the event loop and the other rules go on.
 
-Run: python3 tests/test_content_alerts_e2e.py
+Run: python3 tests/history/test_content_alerts_e2e.py
 """
 import asyncio
 import os

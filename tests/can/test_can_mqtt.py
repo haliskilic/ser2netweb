@@ -20,7 +20,7 @@ simulated bus. Checked:
     the bus's folder.
 Needs paho-mqtt for the broker parts (SKIP without it; SER2NETWEB_OPTIONAL_TESTS=1 makes
 that a failure). Binds 127.0.0.1: run it through tests/run_all.py or in a network
-namespace. Run: python3 tests/test_can_mqtt.py
+namespace. Run: python3 tests/can/test_can_mqtt.py
 """
 import asyncio
 import json

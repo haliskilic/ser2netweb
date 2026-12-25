@@ -11,7 +11,7 @@ Checks:
   * all.log that can't be renamed for its rotation (Windows: another program has it open)
     keeps every record and every backup, says so once, and is rotated once it can be.
 
-Run: python3 tests/test_error_logs.py
+Run: python3 tests/ops/test_error_logs.py
 """
 import asyncio
 import io

@@ -1,5 +1,5 @@
 """Small servers of the protocols an archive destination speaks, for
-tests/test_history_archive_protocols.py: in this process, on 127.0.0.1 and a port the
+tests/history/test_history_archive_protocols.py: in this process, on 127.0.0.1 and a port the
 system picks, keeping what they receive in a folder.
 
     FtpServer(root, user, password, tls_context=None)   FTP, and FTPS (AUTH TLS) with a

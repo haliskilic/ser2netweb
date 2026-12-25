@@ -92,7 +92,7 @@ CI 'ui' job sets it, so a missing browser fails there instead of skipping). Set
 SER2NETWEB_UI_ARTIFACTS=<dir> to keep a screenshot of every page and width.
 Like test_cluster.py, the two nodes open their UDP cluster-discovery socket.
 
-Run: python3 tests/test_ui_layout.py
+Run: python3 tests/web/test_ui_layout.py
 """
 import json
 import os

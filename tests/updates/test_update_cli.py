@@ -12,7 +12,7 @@
   * both options give a standalone Linux binary the system's CA certificates first
     (SSL_CERT_FILE), as the server gets them at its start.
 
-Run: python3 tests/test_update_cli.py
+Run: python3 tests/updates/test_update_cli.py
 """
 import contextlib
 import io

@@ -9,7 +9,7 @@ Windows COM names and \\.\COM10 keep working. A stored URL port (hand-edited, re
 older config) still loads and saves (Docker re-saves on every boot); it just does not
 open, with a load note.
 
-Run: python3 tests/test_serial_url_ports.py
+Run: python3 tests/serial/test_serial_url_ports.py
 """
 import json
 import os

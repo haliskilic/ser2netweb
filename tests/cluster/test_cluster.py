@@ -20,7 +20,7 @@ Parts:
 Also the fleet view's edit of a mapping on a stand-in v2.7/v2.8 peer whose id this
 version would not take (kept as the peer's).
 
-Run: python3 tests/test_cluster.py
+Run: python3 tests/cluster/test_cluster.py
 """
 import contextlib
 import html as htmllib

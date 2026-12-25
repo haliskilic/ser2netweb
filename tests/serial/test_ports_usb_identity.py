@@ -16,7 +16,7 @@ Checks:
     else one no other mapping has open, with a warning; a configured port that is another
     USB adapter now is not opened (device missing); serial numbers in any letter case.
 
-Run: python3 tests/test_ports_usb_identity.py
+Run: python3 tests/serial/test_ports_usb_identity.py
 """
 import asyncio
 import errno

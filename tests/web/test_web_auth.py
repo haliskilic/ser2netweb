@@ -3,7 +3,7 @@ revocation on password change (pwd_version); a cookie, CSRF token or SSO state w
 bytes no token has (non-ASCII) is a mismatch (4xx), not a server error; the SSO state
 cookie and the session cookie are signed with different keys, so neither is taken for
 the other, and a signed token with fields of other types is no session.
-Run: python3 tests/test_web_auth.py
+Run: python3 tests/web/test_web_auth.py
 """
 import http.client
 import http.cookiejar

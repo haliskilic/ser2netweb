@@ -22,7 +22,7 @@ Checks:
     create, a Copy and a new mapping of an import have none, an import keeps a mapping's
     own.
 
-Run: python3 tests/test_trace_api.py
+Run: python3 tests/serial/test_trace_api.py
 """
 import asyncio
 import contextlib

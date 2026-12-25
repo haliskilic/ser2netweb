@@ -21,7 +21,7 @@ good), while a queue that drains in time is not purged.
 A client connection whose peer reads nothing is closed (aborted) within the graceful
 close timeout, instead of holding its connection slot.
 
-Run: python3 tests/test_stop_with_clients.py
+Run: python3 tests/serial/test_stop_with_clients.py
 """
 import asyncio
 import os

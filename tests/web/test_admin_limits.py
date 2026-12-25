@@ -24,7 +24,7 @@ event loop stopped). Now, on a real server:
   - limits that are not usable in config.json are put back to their defaults on load.
 Binds 127.0.0.1 (and 127.0.0.2-4 for the other-address checks where the OS allows it).
 
-Run: python3 tests/test_admin_limits.py
+Run: python3 tests/web/test_admin_limits.py
 """
 import contextlib
 import os

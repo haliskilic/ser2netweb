@@ -33,7 +33,7 @@ time), "quality": "good"}, retained; a point whose read fails on a live unit and
 of a unit that went offline are published once as quality "bad" (value null), and good
 again once they read; a NaN reading is null; text values are unchanged.
 
-Run: python3 tests/test_modbus_unit_health.py
+Run: python3 tests/modbus/test_modbus_unit_health.py
 """
 import asyncio
 import struct

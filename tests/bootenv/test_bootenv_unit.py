@@ -34,7 +34,7 @@
   * section: config.json's bootenv section normalized, pruned, a default environment
     checked.
 
-Run: python3 tests/test_bootenv_unit.py
+Run: python3 tests/bootenv/test_bootenv_unit.py
 """
 from __future__ import annotations
 

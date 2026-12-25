@@ -11,7 +11,7 @@ everyone was admitted, Modbus writes included, without a word. Now, on a real se
   * the mapping can still be stopped and started (start-up accepted the config as it is);
   * its edit form shows which entries are left out.
 
-Run: python3 tests/test_allow_list_unusable.py
+Run: python3 tests/config/test_allow_list_unusable.py
 """
 import json
 import socket

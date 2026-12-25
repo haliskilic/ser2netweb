@@ -9,7 +9,7 @@
   - every disconnect is logged with its reason.
 
 No serial hardware or privileges needed (the serial side just sits in reconnect).
-Runs on Windows and Linux. Run: python3 tests/test_conn_timers.py
+Runs on Windows and Linux. Run: python3 tests/serial/test_conn_timers.py
 """
 import asyncio
 import os

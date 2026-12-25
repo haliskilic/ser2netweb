@@ -16,7 +16,7 @@
     (401, 503; 403 for a change) and the Error schema; the mapping schemas are made from
     the config dataclasses (every field, its default, open to fields added later).
 
-Run: python3 tests/test_rest_patch.py
+Run: python3 tests/web/test_rest_patch.py
 """
 import dataclasses
 import json

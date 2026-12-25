@@ -30,7 +30,7 @@ runs the matrix of the report (1 Mbit/s full load of 8-byte frames for 30 s, sho
 at the highest frame rate of 1 Mbit/s, and as fast as vcan and the sender go).
 
 Linux with vcan0 only (CI makes vcan0 / vcan1; locally run it in a network namespace that
-has them): prints a SKIP line otherwise (set SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/test_can_history_load.py
+has them): prints a SKIP line otherwise (set SER2NETWEB_VCAN_TESTS=1 to fail instead). Run: python3 tests/can/test_can_history_load.py
 [--long [--case=N]]
 """
 import logging

@@ -14,7 +14,7 @@
 The real-server part over TLS needs cryptography (for the certificate) and runs the
 form part over plain HTTP without it.
 
-Run: python3 tests/test_hsts.py
+Run: python3 tests/web/test_hsts.py
 """
 import http.cookiejar
 import json

@@ -1,7 +1,7 @@
 """End-to-end web test: boot the real server, drive setup/login/mapping CRUD
 over HTTP, and verify the resulting bridge actually forwards bytes.
 
-Run: python3 tests/test_web_e2e.py
+Run: python3 tests/web/test_web_e2e.py
 """
 import http.cookiejar
 import json

@@ -28,7 +28,7 @@ the subnet scan.
     own (api_token_enroll, update_check by the token);
   * the fleet view's note when the versions differ only because of the update rings.
 
-Run: python3 tests/test_fleet.py (it binds addresses of 127.0.0.0/8 other than 127.0.0.1:
+Run: python3 tests/updates/test_fleet.py (it binds addresses of 127.0.0.0/8 other than 127.0.0.1:
 run it in a network namespace, as the full suite)
 """
 import asyncio

@@ -1,7 +1,7 @@
 """A fleet rollout's routes (web/routes/cluster.py, web/routes/rollout.py), in this process
 (tests/_asgi.py): the cluster is a stand-in where the rollout asks peers, this node's
 UpdateChecker's peer_install is a stand-in where a peer asks this node (its rules are
-tests/test_update_auto.py's), and the rollout's clock is virtual (it never moves here: a
+tests/updates/test_update_auto.py's), and the rollout's clock is virtual (it never moves here: a
 rollout that is started stays where it is).
 
   * the peer route POST /api/cluster/update/install: no key or another key 403; the raw key
@@ -21,7 +21,7 @@ rollout that is started stays where it is).
     openapi.json and the feature update-rollout;
   * node_updates: what the fleet view reads of an older node and of a new one.
 
-Run: python3 tests/test_cluster_rollout_routes.py
+Run: python3 tests/cluster/test_cluster_rollout_routes.py
 """
 import json
 import os
@@ -199,7 +199,7 @@ def stand_in(a: App, nodes_of) -> tuple:
 
 
 def markup(page: str, where: str) -> None:
-    """The tables' contract of the polled panels (tests/test_ui_markup.py), and an id on
+    """The tables' contract of the polled panels (tests/web/test_ui_markup.py), and an id on
     every control (htmx gives the focus back by id after a refresh)."""
     from tests.web.test_ui_markup import check_table_contract, parse
 

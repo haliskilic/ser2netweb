@@ -16,7 +16,7 @@ after accept:
 No serial device is needed (the port is missing; the listener runs anyway). Binds
 127.0.0.1 (and 127.0.0.2 where the OS allows it).
 
-Run: python3 tests/test_tls_admission.py
+Run: python3 tests/serial/test_tls_admission.py
 """
 import asyncio
 import os

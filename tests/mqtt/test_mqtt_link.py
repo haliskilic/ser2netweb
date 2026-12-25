@@ -17,7 +17,7 @@
     {} once stopped, and /metrics has ser2net_mqtt_connected and
     ser2net_mqtt_messages_dropped_total for it.
 
-Run: python3 tests/test_mqtt_link.py
+Run: python3 tests/mqtt/test_mqtt_link.py
 """
 import asyncio
 import os

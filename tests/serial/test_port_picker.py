@@ -22,7 +22,7 @@ Checks:
     machine: portlist.links, a peer's mapping-data "links") is shown as "link → device",
     counts as that port in the Ports page's In use and for the USB-identity box.
 
-Run: python3 tests/test_port_picker.py
+Run: python3 tests/serial/test_port_picker.py
 """
 import json
 import os

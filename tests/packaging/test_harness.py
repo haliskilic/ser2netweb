@@ -29,6 +29,7 @@ Checked:
   * no test listens on a fixed port in 1024-65535 (free_port() / free_udp_port() / port 0
     instead), unless a "# fixed port: <why>" comment says why (fixed_ports below);
   * no test file picks a free port by itself: _server's helpers claim it (own_port_pickers);
+  * every tests/...py path a test file names (its "Run:" line, a pointer to another) exists;
   * tests/flake_hunt.py (the weekly flake hunt): every round runs whatever the ones before
     did, the failing rounds' logs are kept (the passing ones removed), the summary (stdout
     and $GITHUB_STEP_SUMMARY) names the files that failed in each round and a round that
@@ -609,6 +610,19 @@ def test_skips_are_seen():
     print("every skipped part is said in a line run_all sees (SKIP first)  OK")
 
 
+def test_paths_named_in_tests_exist():
+    """"Run: python3 tests/<area>/test_x.py" and the like still name a file after a move."""
+    root, gone = os.path.dirname(HERE), []
+    for name, full in _py_files():
+        with open(full, encoding="utf-8") as fh:
+            for number, line in enumerate(fh, 1):
+                gone += [f"{name}:{number}: {path}"
+                         for path in re.findall(r"(?<![\w/.-])tests/[\w/]+\.py\b", line)
+                         if not os.path.exists(os.path.join(root, path))]
+    assert not gone, "test files name paths that are not there:\n  " + "\n  ".join(gone)
+    print("every tests/...py path the test files name exists  OK")
+
+
 def own_port_pickers(src: str) -> list[str]:
     """Functions of ``src`` that bind port 0, let it go and return the number."""
     out = []
@@ -944,6 +958,7 @@ if __name__ == "__main__":
     test_skips_are_seen()
     test_no_fixed_listening_ports()
     test_ports_come_from_the_shared_helpers()
+    test_paths_named_in_tests_exist()
     test_flake_hunt()
     test_coverage_helper_limits()
     print("\nPASS: the test harness (run_all, shared helpers)")

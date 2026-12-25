@@ -10,7 +10,7 @@ Checks (no sockets, no server):
   * a traceback stays below its line, in the format all.log uses;
   * closing (at exit) writes what is queued, and doesn't hang on a console that is stuck.
 
-Run: python3 tests/test_console_log.py
+Run: python3 tests/ops/test_console_log.py
 """
 import io
 import logging

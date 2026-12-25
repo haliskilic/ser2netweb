@@ -25,7 +25,7 @@ Checked:
     or data that is no frame skip the beat; an error is logged once).
 
 The hub runs on the simulated bus (no sockets); starts parser processes.
-Run: python3 tests/test_can_restbus.py
+Run: python3 tests/can/test_can_restbus.py
 """
 import json
 import os

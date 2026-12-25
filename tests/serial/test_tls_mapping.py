@@ -22,7 +22,7 @@
 Test certificates are made here (_pki.py, needs cryptography: SKIP without). Listens on
 127.0.0.1 only, on OS-assigned ports.
 
-Run: python3 tests/test_tls_mapping.py
+Run: python3 tests/serial/test_tls_mapping.py
 """
 import asyncio
 import contextlib

@@ -34,7 +34,7 @@ whatever is in it must not decide anything.
 Who writes result.json is one parameter (Box.result): here the test does, in the place of
 the new version's self-check.
 
-Run: python3 tests/test_update_linux.py   (Linux)
+Run: python3 tests/updates/test_update_linux.py   (Linux)
 """
 import dataclasses
 import hashlib

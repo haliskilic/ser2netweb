@@ -4,7 +4,7 @@ Brings up a real bridge with network.tls=True (self-signed cert), connects a TLS
 client, and verifies the channel is actually encrypted and bytes flow both ways
 between the TLS socket and the serial device. Needs socat + openssl (skips if absent).
 
-Run: python3 tests/test_tls_bridge.py
+Run: python3 tests/serial/test_tls_bridge.py
 """
 import asyncio
 import os

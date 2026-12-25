@@ -53,7 +53,7 @@ server.
 Also checked here: who sees what in the console and the hex view (the to-device
 direction is for operators), see test_traffic_feed.
 
-Run: python3 tests/test_route_access.py
+Run: python3 tests/web/test_route_access.py
 """
 from __future__ import annotations
 
@@ -818,7 +818,7 @@ def test_inventory():
     unclassified = sorted(routes - set(ROUTES))
     stale = sorted(set(ROUTES) - routes)
     assert not unclassified, ("routes without an access class; add them to ROUTES in "
-                              "tests/test_route_access.py:\n  " + "\n  ".join(map(str, unclassified)))
+                              "tests/web/test_route_access.py:\n  " + "\n  ".join(map(str, unclassified)))
     assert not stale, "ROUTES names routes the app no longer has:\n  " + "\n  ".join(map(str, stale))
     assert web_server.PUBLIC_PREFIXES == PUBLIC_PREFIXES, web_server.PUBLIC_PREFIXES
     assert web_server._CLUSTER_PEER_PREFIXES == CLUSTER_PEER_PREFIXES, \

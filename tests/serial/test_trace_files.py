@@ -18,7 +18,7 @@ Checks:
     logs how many.
 The open files are read from /proc (Linux only; skipped elsewhere).
 
-Run: python3 tests/test_trace_files.py
+Run: python3 tests/serial/test_trace_files.py
 """
 import contextlib
 import json

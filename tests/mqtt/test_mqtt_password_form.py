@@ -12,9 +12,9 @@
     password (operator tokens still read and write the real one);
   * the export, which holds the MQTT passwords, says so next to its button.
 The remote edit of a peer's mapping (the controlling node sends the password to store)
-is in tests/test_cluster.py.
+is in tests/cluster/test_cluster.py.
 
-Run: python3 tests/test_mqtt_password_form.py
+Run: python3 tests/mqtt/test_mqtt_password_form.py
 """
 import json
 import re

@@ -19,7 +19,7 @@ Checks, with runners that open nothing (a shared dict stands for the port):
   * a real bridge / Modbus gateway stopped while its listener comes up closes it (and
     the gateway starts no MQTT client).
 
-Run: python3 tests/test_supervisor_turns.py   (binds 127.0.0.1 port 0 in the last part)
+Run: python3 tests/serial/test_supervisor_turns.py   (binds 127.0.0.1 port 0 in the last part)
 """
 import asyncio
 import os

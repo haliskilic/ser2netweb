@@ -1,5 +1,5 @@
 """Bootloader environment jobs against the simulated U-Boot, part 3: the final check's
-findings and the preview's defaults (tests/test_bootenv_sim.py has the rig). POSIX
+findings and the preview's defaults (tests/bootenv/test_bootenv_sim.py has the rig). POSIX
 pseudo-terminals; skipped on Windows.
 
   * F1: after a saveenv that failed or did not answer, the board's RAM holds the only good
@@ -21,7 +21,7 @@ pseudo-terminals; skipped on Windows.
   * the preview's defaults: no reset unless an admin set one (a reboot verify without one
     is skipped; reset_board refuses "none").
 
-Run: python3 tests/test_bootenv_sim3.py
+Run: python3 tests/bootenv/test_bootenv_sim3.py
 """
 from __future__ import annotations
 

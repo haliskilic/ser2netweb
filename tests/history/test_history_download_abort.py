@@ -13,7 +13,7 @@ over a socket:
   * the answers otherwise stay as they were: the security headers on a download, on a page,
     on the REST API's refusal and on a body over the limit (413), the CSRF cookie on a page.
 
-Run: python3 tests/test_history_download_abort.py
+Run: python3 tests/history/test_history_download_abort.py
 """
 import http.client
 import os

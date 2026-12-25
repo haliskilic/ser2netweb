@@ -32,7 +32,7 @@ Checked:
   * the engine: start_engine opens the stores before the mappings start, stop_engine
     closes them after the mappings and CAN buses have stopped.
 
-Run: python3 tests/test_history_manager.py
+Run: python3 tests/history/test_history_manager.py
 """
 import asyncio
 import copy

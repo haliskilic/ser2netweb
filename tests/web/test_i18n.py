@@ -16,7 +16,7 @@
   * pages really render in Turkish (and English), the language switch works, and the
     REST API, logs and audit log stay English.
 
-Run: python3 tests/test_i18n.py
+Run: python3 tests/web/test_i18n.py
 """
 import ast
 import glob

@@ -19,7 +19,7 @@ speaking RFC 2217 bytes) against our server, over socat PTYs (Linux, needs socat
 socat links the PTYs under fixed names (pty,link=...), so a test can stop it (the device
 vanishes, as an unplugged USB adapter does) and start it again under the same path.
 
-Run: python3 tests/test_rfc2217.py
+Run: python3 tests/serial/test_rfc2217.py
 """
 import asyncio
 import os

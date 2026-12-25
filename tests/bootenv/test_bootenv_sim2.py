@@ -1,5 +1,5 @@
 """Bootloader environment jobs against the simulated U-Boot, part 2: the second and third
-reviews' groups (tests/test_bootenv_sim.py has the rest and the rig; two files keep each
+reviews' groups (tests/bootenv/test_bootenv_sim.py has the rest and the rig; two files keep each
 under run_all's time limit). POSIX pseudo-terminals; skipped on Windows.
 
   * the second review's: the dirty mark is on disk before the first RAM change and stays
@@ -26,7 +26,7 @@ under run_all's time limit). POSIX pseudo-terminals; skipped on Windows.
     that shows "bad CRC" nothing is saved unless forced, and a reboot verify that finds it
     says "not loaded".
 
-Run: python3 tests/test_bootenv_sim2.py
+Run: python3 tests/bootenv/test_bootenv_sim2.py
 """
 from __future__ import annotations
 

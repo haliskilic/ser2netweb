@@ -18,7 +18,7 @@ parts of a reply, on any platform's event loop): a reply ends when it is as long
 header says, however it is split up, stale bytes in front of it are skipped, and nothing
 holds the bus for longer than a whole frame takes after the response timeout.
 
-Run: python3 tests/test_modbus_gateway.py
+Run: python3 tests/modbus/test_modbus_gateway.py
 """
 import asyncio
 import contextlib

@@ -14,7 +14,7 @@ Checks (stand-in snapshot and signature; nothing is enumerated for real):
     last one is answered, as a fleet view's 3 s read needs; a caller that comes later does
     not wait again), and is kept when it comes; one that fails still raises from current().
 
-Run: python3 tests/test_port_watcher.py
+Run: python3 tests/serial/test_port_watcher.py
 """
 import asyncio
 import os

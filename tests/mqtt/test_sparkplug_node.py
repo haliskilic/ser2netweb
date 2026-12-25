@@ -23,7 +23,7 @@ _paho_on_disconnect(). Checks:
   * aclose() (a mapping's stop): NDEATH with the session's bdSeq, then paho stopped, off
     the event loop; a restart under way is cancelled.
 
-Run: python3 tests/test_sparkplug_node.py
+Run: python3 tests/mqtt/test_sparkplug_node.py
 """
 import asyncio
 import json

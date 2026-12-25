@@ -25,7 +25,7 @@ Checked:
   * the configuration backup: only with the passphrase, encrypted, sent again only when
     config.json changed, decrypted to config.json's bytes.
 
-Run: python3 tests/test_history_archive.py
+Run: python3 tests/history/test_history_archive.py
 """
 import asyncio
 import datetime

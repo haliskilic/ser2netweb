@@ -8,7 +8,7 @@ changed it, as here. Checks: it starts, the old password still logs in, mappings
 users / API token survive, legacy values are normalised, and the new settings take
 their safe defaults (keepalive on, login still required). Cross-platform.
 
-Run: python3 tests/test_upgrade_from_2_6.py
+Run: python3 tests/config/test_upgrade_from_2_6.py
 """
 import http.cookiejar
 import json

@@ -17,7 +17,7 @@ stand-in for the hub (the hub itself has tests of its own):
     simulated bus; the status of a bus without a hub; audit records name the bus; a hub
     whose adapter is missing is asked to open it again.
 
-Calls the web app in this process (no socket). Run: python3 tests/test_can_manager.py
+Calls the web app in this process (no socket). Run: python3 tests/can/test_can_manager.py
 """
 from __future__ import annotations
 

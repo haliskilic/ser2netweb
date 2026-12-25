@@ -3,7 +3,7 @@
 Starts socat to create two linked PTYs, points a MappingRunner at one end, opens
 the other end as the 'device', connects two TCP clients, and asserts bidirectional
 byte flow, and that the traffic counters count each byte once at the device (not once
-per client). Run: python3 tests/test_bridge_raw.py
+per client). Run: python3 tests/serial/test_bridge_raw.py
 """
 import asyncio
 import os

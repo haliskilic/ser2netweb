@@ -27,7 +27,7 @@ sleep are the test's, so a run of an hour takes a moment and no test sleeps thro
     rollout as failed; a rollout.json that makes no sense is not continued;
   * the audit records (start, stop, end) and the log lines.
 
-Run: python3 tests/test_update_rollout.py
+Run: python3 tests/updates/test_update_rollout.py
 """
 import asyncio
 import heapq
