@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import errno
+import functools
 import math
 import select
 import sys
@@ -67,8 +68,23 @@ FLAPS_LOGGED = 3
 FLAP_SUMMARY_S = 900.0
 # Messages whose topic can't be read are logged at most this often
 BAD_TOPIC_NOTE_S = 60.0
+# ... and an unexpected error in one of paho's callbacks, per callback
+CALLBACK_NOTE_S = 60.0
 _NO_CONN = 4      # paho's MQTT_ERR_NO_CONN: a QoS 0 message with no connection is dropped
 _QUEUE_SIZE = 15  # paho's MQTT_ERR_QUEUE_SIZE
+
+
+def _reported(callback: Callable[..., None]) -> Callable[..., None]:
+    """For a method paho calls in its network thread: an error in it is logged. It would end
+    that thread, and paho itself reports it to nobody here."""
+    @functools.wraps(callback)
+    def call(self: MqttPublisher, *args: Any, **kwargs: Any) -> None:
+        try:
+            callback(self, *args, **kwargs)
+        except Exception as e:
+            self._call_soon(self._callback_failed, callback.__name__.removeprefix("_paho_"),
+                            repr(e))
+    return call
 
 
 class MqttPublisher:
@@ -166,6 +182,7 @@ class MqttPublisher:
         self._cycling = False            # restart() is stopping and starting the thread
         self._bad_messages = 0           # with an unreadable topic, since the last line
         self._bad_said: Optional[float] = None               # ... and when that was
+        self._callback_said: dict[str, float] = {}  # _callback_failed: when, per callback
         self._up_at = 0.0                # time.monotonic() of the last accepted connection
         self._flaps = 0                  # short connections in a row (see FLAPS_LOGGED)
         self._flap_said: set[str] = set()                    # problems logged during them
@@ -211,8 +228,6 @@ class MqttPublisher:
                     self._set_state("off", f"TLS: {e}")
                     self._client = None
                     return False
-            # an error in a callback is logged by paho, it does not end its network thread
-            self._client.suppress_exceptions = True
             with contextlib.suppress(Exception):  # (paho takes it only while unconnected)
                 self._client.max_queued_messages_set(MAX_QUEUED_MESSAGES)
         with contextlib.suppress(RuntimeError):
@@ -405,6 +420,7 @@ class MqttPublisher:
         with contextlib.suppress(Exception):
             self._client.will_set(will[0], will[1], qos=will[2], retain=will[3])
 
+    @_reported
     def _paho_on_disconnect(self, client, userdata, *args) -> None:
         if callable(self._will) and not self._closing:  # paho reconnects with whatever will is set now
             self._set_will()
@@ -457,6 +473,7 @@ class MqttPublisher:
         with contextlib.suppress(RuntimeError):  # loop shutting down
             loop.call_soon_threadsafe(fn, *args)
 
+    @_reported
     def _paho_on_connect(self, client, userdata, flags, rc, properties=None) -> None:
         if _failed(rc):
             self._refused = True  # paho reports the disconnect that follows: not a loss
@@ -467,6 +484,7 @@ class MqttPublisher:
         self._refused = False
         self._call_soon(self.handle_connect)
 
+    @_reported
     def _paho_on_connect_fail(self, client, userdata) -> None:
         """paho calls it while handling the OSError of a failed attempt: no route or
         answer, DNS, a refused port, the TLS handshake (a certificate check)."""
@@ -474,6 +492,7 @@ class MqttPublisher:
         why = (str(e) or type(e).__name__) if e is not None else "connection failed"
         self._call_soon(self._down, f"can't connect to {self._broker}: {why}")
 
+    @_reported
     def _paho_on_subscribe(self, client, userdata, mid, codes, *args) -> None:
         # paho 2 (and paho 1.x with MQTT 5): reason codes; paho 1.x with MQTT 3.1.1:
         # granted QoS, 128 = refused
@@ -482,12 +501,14 @@ class MqttPublisher:
             why = "" if isinstance(failed[0], int) or not self._v5 else self._text(failed[0])
             self._call_soon(self._subscribe_refused, mid, why)
 
+    @_reported
     def _paho_on_publish(self, client, userdata, mid, *args) -> None:
         """MQTT 5 with paho 2: the reason code of the broker's answer to a QoS 1/2
         publication (paho 1.x passes none)."""
         if args and _failed(args[0]):
             self._call_soon(self._publish_rejected, self._text(args[0]))
 
+    @_reported
     def _paho_on_message(self, client, userdata, msg) -> None:
         try:
             topic = msg.topic
@@ -496,6 +517,12 @@ class MqttPublisher:
             return
         self._call_soon(self.handle_message, topic, bytes(msg.payload),
                         bool(getattr(msg, "retain", False)))
+
+    def _callback_failed(self, name: str, error: str) -> None:
+        now = time.monotonic()
+        if now - self._callback_said.get(name, -math.inf) >= CALLBACK_NOTE_S:
+            self._callback_said[name] = now
+            self._log(f"error: MQTT: unexpected error in {name}: {error}")
 
     def _unreadable_topic(self) -> None:
         self._bad_messages += 1

@@ -4,6 +4,8 @@ With paho-mqtt against the test broker (skipped without it), and without paho wh
 stand-in will do. Checks:
   * a message whose topic is not valid UTF-8 is ignored (logged), and commands still arrive;
   * paho's network thread has ended: the publisher says so and connects again;
+  * an unexpected error in one of paho's callbacks is logged (at most once a minute) and
+    does not end the connection for good;
   * a broker host that is no host name keeps MQTT off, with the reason;
   * a broker that takes the client and drops it again and again: the first rounds are logged,
     then a line now and then; once a connection holds, that is logged;
@@ -92,6 +94,33 @@ async def test_ended_thread():
         finally:
             await pub.aclose()
     print("paho's network thread ended: said, and connected again  OK")
+
+
+async def test_callback_error():
+    logs, asked = [], []
+
+    def will():
+        asked.append(1)
+        if len(asked) > 1:
+            raise ValueError("no will today")
+        return "t/will", b"x", 0, False
+    with MqttBroker() as broker, \
+            mock.patch.object(threading, "excepthook", lambda _a: None):
+        pub = MqttPublisher(MqttSettings(enabled=True, host="127.0.0.1", port=broker.port,
+                                         base_topic="t"), logger=logs.append, will=will)
+        pub.connect()
+        try:
+            assert await until(lambda: pub.state["state"] == "connected"), logs
+            broker.drop()
+            assert await until(lambda: len(broker.connects) == 2), logs
+            assert await until(lambda: any("no will today" in m for m in logs)), logs
+            pub._paho_on_disconnect(pub._client, None, 0)
+            await asyncio.sleep(0.05)
+            said = [m for m in logs if "no will today" in m]
+            assert len(said) == 1 and "unexpected error in on_disconnect" in said[0], logs
+        finally:
+            await pub.aclose()
+    print("an error in a paho callback: logged once, and connected again  OK")
 
 
 async def test_bad_host():
@@ -238,6 +267,7 @@ async def main():
     if need("paho.mqtt", what="the MQTT client against a test broker"):
         await test_unreadable_topic()
         await test_ended_thread()
+        await test_callback_error()
         await test_bdseq_per_connect()
     print("\nPASS: MQTT recovery")
 
