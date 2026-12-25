@@ -408,20 +408,30 @@ class _Nonces:
     """The nonces of signed requests accepted recently, so none is accepted twice. A
     nonce is kept while its request could still pass the time check; when the store is
     full of such nonces, the oldest goes and no request dated at or before it is
-    accepted any more (it fails closed, never open)."""
+    accepted any more (it fails closed, never open). After the clock was set back, the
+    nonces dated too far ahead to pass now are set apart, at most as many again: their
+    requests could pass once the clock reads those times, but they must not make this node
+    refuse everything until then."""
 
     def __init__(self, limit: int = NONCES_KEPT):
         self.limit = limit
         self.floor = 0.0
         self._seen: dict[str, float] = {}   # nonce -> request time, oldest first
+        self._ahead: dict[str, float] = {}  # those dated ahead of a clock set back since
 
     def add(self, nonce: str, ts: float, now: float) -> bool:
         """Record a request's nonce; False when it was seen before (or may have been)."""
-        if ts <= self.floor or nonce in self._seen:
+        if self.floor > now + CLOCK_WINDOW_S:
+            self.floor = 0.0   # (from before the clock was set back)
+        if ts <= self.floor or nonce in self._seen or nonce in self._ahead:
             return False
         if len(self._seen) >= self.limit:
-            cutoff = now - CLOCK_WINDOW_S
-            self._seen = {n: t for n, t in self._seen.items() if t >= cutoff}
+            cutoff, ahead = now - CLOCK_WINDOW_S, now + CLOCK_WINDOW_S
+            for n, t in self._seen.items():
+                if t > ahead:
+                    _remember(self._ahead, n, t, self.limit)
+            self._ahead = {n: t for n, t in self._ahead.items() if t >= cutoff}
+            self._seen = {n: t for n, t in self._seen.items() if cutoff <= t <= ahead}
             while len(self._seen) >= self.limit:
                 self.floor = max(self.floor, self._seen.pop(next(iter(self._seen))))
             if ts <= self.floor:
@@ -489,7 +499,8 @@ class ClusterDiscovery:
         self.config = config            # AppConfig (cluster + admin_ui + instance_id, read live)
         self.log = logger
         self.boot = secrets.token_hex(8)    # this process: tells a copy of this node from itself
-        self.started = time.time()          # (wall clock: compared with the times peers send)
+        self.started = time.time()          # (wall clock: compared with the times peers send,
+        self._started_mono = time.monotonic()  # through started_at)
         self._transport = None
         self._beacon_task: asyncio.Task | None = None
         # (id, run) -> {id,name,ip,port,scheme,last_seen,...}. How old a row or a note below
@@ -507,6 +518,7 @@ class ClusterDiscovery:
                                                      # never sent the raw key (kept on restarts)
         self._nonces = _Nonces()                     # also kept across restarts of discovery
         self._other_key: dict[str, float] = {}       # address -> last beacon with another key
+        self._our_key: dict[str, float] = {}         # address -> last beacon with a key of ours
         self._copies: dict[str, dict] = {}           # address -> a node with this node's id
         self._legacy_in: dict[str, float] = {}       # address -> when it last sent the raw key
         self._refusals: dict[str, str] = {}          # address -> why its last request was refused
@@ -515,6 +527,15 @@ class ClusterDiscovery:
         # () -> (bind IP, port, TLS) the admin UI serves now (AppState.admin_serving; the
         # address in config.json may wait for a restart); None: admin_ui as configured
         self.serving: Callable[[], tuple[str, int, bool]] | None = None
+
+    def started_at(self) -> float:
+        """When this process started, as the wall clock reads now: a clock that was ahead
+        then and was set back since (an RTC kept in local time until NTP answers) must not
+        make everything peers send look older than this process. After a step forward the
+        earlier reading stays. (A request an earlier process accepted while the clock was
+        ahead could pass once more when the clock reads its time again, as after any
+        restart that follows such a step.)"""
+        return min(self.started, time.time() - (time.monotonic() - self._started_mono))
 
     # ----- config helpers -----
     @property
@@ -587,9 +608,15 @@ class ClusterDiscovery:
             return
         src = str(addr[0]) if addr else ""
         if kidx is None:  # a different key (or tampered): not part of our cluster - only shown
-            if src and str(p.get("b") or "") != self.boot:
+            # (not a sender whose beacons also come signed with a key of ours: a planned key
+            # change this node doesn't have yet)
+            if src and str(p.get("b") or "") != self.boot and \
+                    time.monotonic() - self._our_key.get(src, -math.inf) > NOTE_TTL:
                 _remember(self._other_key, src, time.monotonic(), 16)
             return
+        if src:   # (also for a copy of a beacon that came another way: _accept drops those)
+            _remember(self._our_key, src, time.monotonic(), 512)
+            self._other_key.pop(src, None)
         raw_t = p.get("t")   # every release since 2.5 dates its beacons
         if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)):
             return
@@ -615,7 +642,6 @@ class ClusterDiscovery:
             "port": port, "scheme": scheme, "last_seen": time.monotonic(),
             "v": v, "key": kidx, "offset": t - time.time(), "from_packet": from_packet,
         }
-        self._other_key.pop(src, None)
 
     @staticmethod
     def _beacon_address(p: dict, addr, v: int = 1) -> tuple[str | None, bool]:
@@ -680,7 +706,7 @@ class ClusterDiscovery:
         """A verified beacon with this node's own id, from another process: a copy of this
         installation (its data folder, disk or VM image) runs elsewhere - unless it was sent
         before this node started (an earlier run of this node, replayed)."""
-        if t < self.started - 5:
+        if t < self.started_at() - 5:
             return
         ip, _from_packet = self._beacon_address(p, addr, v)
         where = peer_addr(ip or (addr[0] if addr else "?"), peer_port(p.get("port")) or "?")
@@ -860,6 +886,7 @@ class ClusterDiscovery:
         self._problems.clear()
         self._links.clear()        # the keys may have changed (what a peer signed up for has not)
         self._other_key.clear()
+        self._our_key.clear()
         self._copies.clear()
         self.forget()
         if self._executor is not None:  # requests still running finish on their own
@@ -957,7 +984,7 @@ class ClusterDiscovery:
         now, when = time.time(), float(ts)
         if to != wire_id(self.config.instance_id):
             auth.reason = "recipient"   # for another node, or sent before our id was known
-        elif abs(when - now) > CLOCK_WINDOW_S or when < self.started - 2:
+        elif abs(when - now) > CLOCK_WINDOW_S or when < self.started_at() - 2:
             auth.reason = "stale"       # (a request dated before this process started may
                                         # have been accepted by the one before it)
         elif not self._nonces.add(nonce, when, now):
