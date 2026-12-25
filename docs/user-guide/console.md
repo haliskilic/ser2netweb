@@ -43,7 +43,9 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
 - **wait for** a text or a regular expression, within a timeout (*Wait timeout* by
   default); a wait looks at what the device sent after the last send or the last match;
 - **verify**: a text or a regular expression must be in what the device sent since the last
-  send, within the timeout (it may be what a wait matched already);
+  send, within the timeout (it may be what a wait matched already). At least the last
+  128 KB of the output are looked through (a regular expression: the last 64 KB): for a text
+  that comes before more than that, use a wait;
 - **delay** N seconds;
 - **Stop when the device sends**: texts or regular expressions (`re:` in front) that fail
   the run at the step running when one comes (`Unknown command`, `## Error`);
@@ -56,7 +58,9 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
   runs (text, a whole number, an IPv4 or MAC address, hex digits or one of a list; an
   optional pattern the value must match; a default). A value can't hold control
   characters (so it can't add a second command), and in a regular expression it is matched
-  literally. *Preview* shows every step with the values filled in, as it will be sent.
+  literally. *Preview* shows every step with the values filled in, as it will be sent. For
+  the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
+  sent as it is typed (`{"cmd":{"led":1}}`).
 
 The editor has a row per step and per parameter, and the item's **JSON** (to copy it
 elsewhere or to the REST API). A U-Boot example:

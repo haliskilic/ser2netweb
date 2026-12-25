@@ -454,6 +454,67 @@ def test_ftps_session_reuse():
     print("FTPS: data connections resume the control connection's TLS session (1.2, 1.3)  OK")
 
 
+def test_ca_file_is_the_anchor():
+    """Every certificate in the CA file is trusted as it is, on every Python: the server's own
+    one alone, and a CA whose server certificate has no authority key identifier."""
+    if not need("cryptography", what="the CA file of FTPS, WebDAV and S3 destinations"):
+        return
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    def shakes(ca_file, cert, key) -> None:
+        a_in, a_out, b_in, b_out = (ssl.MemoryBIO() for _ in range(4))
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.load_cert_chain(cert, key)
+        c = P.tls_context(ca_file).wrap_bio(a_in, a_out, server_hostname="127.0.0.1")
+        s = server.wrap_bio(b_in, b_out, server_side=True)
+        done = set()
+        for _ in range(10):
+            for name, side, out, to in (("c", c, a_out, b_in), ("s", s, b_out, a_in)):
+                try:
+                    side.do_handshake()
+                    done.add(name)
+                except ssl.SSLWantReadError:
+                    pass
+                to.write(out.read())
+        assert done == {"c", "s"}, done
+
+    with tempfile.TemporaryDirectory() as tmp:
+        ca, _ctx = _pki(tmp)
+        cert, key = os.path.join(tmp, "server.pem"), os.path.join(tmp, "server.key")
+        shakes(ca.path, cert, key)
+        shakes(cert, cert, key)
+        k = ec.generate_private_key(ec.SECP256R1())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        plain = (x509.CertificateBuilder().subject_name(x509.Name([])).issuer_name(ca.name)
+                 .public_key(k.public_key()).serial_number(x509.random_serial_number())
+                 .not_valid_before(now - datetime.timedelta(hours=1))
+                 .not_valid_after(now + datetime.timedelta(days=2))
+                 .add_extension(x509.SubjectAlternativeName([x509.IPAddress(
+                     ipaddress.ip_address("127.0.0.1"))]), critical=True)
+                 .sign(ca.key, hashes.SHA256()))
+        cert, key = os.path.join(tmp, "plain.pem"), os.path.join(tmp, "plain.key")
+        with open(cert, "wb") as fh:
+            fh.write(plain.public_bytes(serialization.Encoding.PEM))
+        with open(key, "wb") as fh:
+            fh.write(k.private_bytes(serialization.Encoding.PEM,
+                                     serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()))
+        shakes(ca.path, cert, key)
+        other, _ctx = _pki(tempfile.mkdtemp(dir=tmp))
+        try:
+            shakes(other.path, cert, key)
+        except ssl.SSLCertVerificationError:
+            pass
+        else:
+            raise AssertionError("another CA's certificate was taken")
+    print("the CA file: any certificate in it is an anchor, another CA's is refused  OK")
+
+
 def test_ftps_and_ftp():
     tls_ok = need("cryptography", what="FTPS (a test CA)")
     with tempfile.TemporaryDirectory() as tmp, App(config()) as a:
@@ -936,6 +997,7 @@ if __name__ == "__main__":
     test_smb_mocked()
     test_s3()
     test_webdav()
+    test_ca_file_is_the_anchor()
     test_ftps_session_reuse()
     test_ftps_and_ftp()
     test_sftp()

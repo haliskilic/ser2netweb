@@ -32,9 +32,10 @@ from ...config import (ARCHIVE_CAN_FORMATS, ARCHIVE_FORMATS, ARCHIVE_PROTOCOLS,
 from ...history import export as hx
 from ...history.archive import crypto, template
 from ...history.archive.manager import destination_from, view
-from ...history.archive.protocols import (NO_COMMON_HOST_KEY, NO_HOST_KEY_TYPE, PROTOCOLS,
-                                          RSA_PIN_REFUSED, TYPE_GONE, default_port, describe,
-                                          fingerprint, unavailable)
+from ...history.archive.protocols import (FOLDER_GONE, FOLDER_READ_ONLY, NO_COMMON_HOST_KEY,
+                                          NO_HOST_KEY_TYPE, PROTOCOLS, RSA_PIN_REFUSED,
+                                          TYPE_GONE, default_port, describe, fingerprint,
+                                          unavailable)
 from ...i18n import _, ngettext
 from .. import auth, proxy
 from .common import Ctx, csrf_failed, current_user, read_form
@@ -67,14 +68,17 @@ def protocols_view() -> list[dict[str, Any]]:
     return out
 
 
-def _with(template: str, group: str) -> str:
-    """A reason's pattern, its {0} (a key type, a fingerprint) as the named group."""
-    return re.escape(template).replace(r"\{0\}", f"(?P<{group}>[^\\s()]+)")
+def _with(template: str, group: str, what: str = r"[^\s()]+") -> str:
+    """A reason's pattern, its {0} (a key type, a fingerprint, a folder) as the named
+    group."""
+    return re.escape(template).replace(r"\{0\}", f"(?P<{group}>{what})")
 
 
 # the reasons a page shows in its language (#294; the longer one first: the other begins it)
 _SHOWN = re.compile("|".join([re.escape(NO_HOST_KEY_TYPE), re.escape(NO_COMMON_HOST_KEY),
-                              _with(RSA_PIN_REFUSED, "fp"), _with(TYPE_GONE, "alg")]))
+                              _with(RSA_PIN_REFUSED, "fp"), _with(TYPE_GONE, "alg"),
+                              _with(FOLDER_GONE, "gone", ".+?"),
+                              _with(FOLDER_READ_ONLY, "ro", ".+?")]))
 
 
 def shown_reason(text: Any) -> Any:
@@ -91,6 +95,14 @@ def shown_reason(text: Any) -> Any:
         if m.group("alg") is not None:
             return _("the server no longer shows a host key of the confirmed type ({0})").format(
                 m.group("alg"))
+        if m.group("gone") is not None:
+            return _("the folder {0} that holds the archive is gone: is its disk or share "
+                     "mounted? (to begin a new one there, make the folder again)").format(
+                         m.group("gone"))
+        if m.group("ro") is not None:
+            return _("{0} is read-only for ser2netweb: its disk or share is mounted read-only, "
+                     "or the systemd service may not write there (ReadWritePaths=)").format(
+                         m.group("ro"))
         if m.group(0) == NO_HOST_KEY_TYPE:
             return _("no host key type in common with the server: an old server that signs "
                      "only with ssh-rsa (SHA-1) needs an update or an Ed25519 or ECDSA host key")
@@ -569,8 +581,9 @@ def page_routes(ctx: Ctx) -> list[BaseRoute]:
             if choices["lines_mode"] == "chosen" and not data["lines"]:
                 # (saved, an empty list would be every line)
                 raise ConfigError(_("Tick at least one line, or choose “every line”."))
-            dest = await state.archive.save_destination(data, dest_id, user=ctx.actor(request),
-                                                        ip=ctx.client_ip(request))
+            dest = await state.archive.save_destination(
+                data, dest_id, user=ctx.actor(request), ip=ctx.client_ip(request),
+                key_confirmed=choices["host_key_confirmed"] == "1")
         except (ConfigError, KeyError) as e:
             typed = any(str(form.get("cred_" + k) or "") for k in ARCHIVE_SECRETS)
             text = str(e) + (" " + _("Passwords and keys you typed are not shown again: type "

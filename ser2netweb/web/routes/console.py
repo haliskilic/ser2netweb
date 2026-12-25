@@ -92,6 +92,7 @@ CLOSE_STOPPED = 4001  # the mapping stopped or restarted (its runner let the vie
 CLOSE_ACCESS = 4002   # signed out, session ended or role changed
 CLOSE_SLOW = 4003     # took nothing for STALL_S while its traffic was being dropped
 CLOSE_GONE = 4004     # no such mapping (deleted)
+CLOSE_PORT = 4005     # the port took nothing typed for STALL_S, and no more fits (_Typed)
 
 
 def routes(ctx: Ctx) -> list[BaseRoute]:
@@ -270,6 +271,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     return
 
         typed = _Typed()
+        stuck: list[bool] = []
 
         async def read_typed() -> None:
             while True:
@@ -279,8 +281,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 data = msg.get("bytes")
                 if data is None and msg.get("text") is not None:
                     data = msg["text"].encode("utf-8", "replace")
-                if data and interactive:
-                    await typed.put(data)
+                if data and interactive and not await typed.put(data):
+                    stuck.append(True)   # (nothing more is read: a close would go unseen)
+                    return
 
         async def write_typed() -> None:
             while True:
@@ -289,6 +292,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 try:
                     # (the runner records it in the session's name once the port has it)
                     taken = await v.runner.serial_write(piece, source, sid=session.sid)
+                except OSError:
+                    # (the port failed while the write waited, as Windows says it: the
+                    # runner opens it again, and the console stays)
+                    taken = False
                 except Exception:
                     taken = False
                     raise
@@ -324,6 +331,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             _record_open(websocket, "console_open", v.mapping,
                          "interactive" if interactive else "read-only")
             code, reason = await _serve(websocket, v, mon, sender, receiver)
+            if stuck:
+                code, reason = CLOSE_PORT, f"the serial port took nothing for {STALL_S:g} s"
         finally:
             v.runner.discard_monitor(mon)
             session.close(reason or "closed")
@@ -552,7 +561,8 @@ class _Feed:
 
 class _Typed:
     """What a console's user typed and the port has not been given yet, message by message
-    (`put` waits while it is full), taken a piece at a time. `idle`: nothing waits and the
+    (`put` waits while it is full; False: the port took nothing for STALL_S meanwhile),
+    taken a piece at a time. `idle`: nothing waits and the
     piece taken last was written."""
 
     def __init__(self) -> None:
@@ -561,15 +571,20 @@ class _Typed:
         self._some, self._room, self.idle = asyncio.Event(), asyncio.Event(), asyncio.Event()
         self.idle.set()
 
-    async def put(self, data: bytes) -> None:
+    async def put(self, data: bytes) -> bool:
         while self._items and (self._bytes >= TYPED_MAX_BYTES
                                or len(self._items) >= TYPED_MAX_ITEMS):
             self._room.clear()
-            await self._room.wait()
+            await asyncio.wait({room := asyncio.ensure_future(self._room.wait())},
+                               timeout=STALL_S)
+            if not room.done():
+                room.cancel()
+                return False
         self._items.append(memoryview(data))
         self._bytes += len(data)
         self.idle.clear()
         self._some.set()
+        return True
 
     async def take(self) -> bytes:
         if not self._items:

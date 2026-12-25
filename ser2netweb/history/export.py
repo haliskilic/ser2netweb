@@ -495,6 +495,8 @@ def _unread_segments(reader: Any) -> list[tuple[Any, Any, dict[int, str]]]:
                     bad[info.seq] = str(e)
             else:
                 bad[info.seq] = info.problem
+        elif not info.blocks and n < len(infos) - 1:   # (its header alone is left)
+            bad[info.seq] = "it is cut short"
         elif info.blocks:
             add(prev, info, bad)
             prev, bad = info, {}
@@ -953,6 +955,9 @@ def _can_encoded(line: _Line, fmt: str, start, end, filters) -> Iterator[bytes]:
         yield from _can_pcapng(line, enc, bus, start, end, filters)
         return
     header = line.header(start, end)
+    if line.utc and fmt in ("asc", "trc"):   # (their readers take the date as local time)
+        header = ["times in these comments: UTC; the file's own date and start time: this "
+                  "computer's local time" if h == "times: UTC" else h for h in header]
     if start is not None:
         enc.start_ns = start
     for ev in _events(line, start, end, filters):
@@ -999,7 +1004,9 @@ def _blf(line: _Line, start, end, filters) -> Iterator[bytes]:
         batch: list[Any] = []
         done = 0
         for ev in _events(line, start, end, filters):
-            if ev.type in R.CAN_TYPES:
+            # (a frame that was refused, expired or failed was never on the bus, and a BLF
+            # file has no comment to say so)
+            if ev.type in R.CAN_TYPES and (ev.type != R.CAN_TX or ev.can_result == "ok"):
                 batch.append(_frame_of(ev))
                 if len(batch) >= 1024:
                     w.write(batch, bus)

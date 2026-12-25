@@ -917,7 +917,9 @@ class BootEnv:
         return self._gate
 
     async def snapshot(self, mid: str, kind: str, env: envtext.EnvText, job: Job,
-                       version: str = "") -> Optional[dict[str, Any]]:
+                       version: str = "", required: bool = False) -> Optional[dict[str, Any]]:
+        """Keep a snapshot; None when it can't be kept (`required`: StepFailed "precheck",
+        nothing was written yet)."""
         if self.snapshots is None:
             return None
         m = self.state.config.get_mapping(mid)
@@ -928,6 +930,9 @@ class BootEnv:
                 unsafe=env.unsafe, notes=env.notes)
         except OSError as e:
             job.transcript.add("note", f"the snapshot could not be kept: {e}")
+            if required:
+                raise StepFailed("precheck", "the backup snapshot can't be kept on disk "
+                                             f"({e.strerror or e}): nothing was written") from None
             return None
 
 
@@ -1733,7 +1738,8 @@ class _Run:
         self.step("backup")
         before = await self.con.read_env()
         self.backup = before
-        snap = await self.env.snapshot(mid, "backup", before, self.job, probe.version)
+        snap = await self.env.snapshot(mid, "backup", before, self.job, probe.version,
+                                       required=True)
         self.out["backup"] = snap["id"] if snap else None
         self.out["identity"] = identity_of(before.vars, probe.version)
         self.identity = dict(self.out["identity"])
@@ -1783,7 +1789,8 @@ class _Run:
             if name in plan.protected and name not in plan.protected_sets \
                     and wanted[name] != plan.protected[name]:
                 plan.problem("protected", f"{name} is protected: the board's value is kept "
-                                          "(an admin can force it)")
+                             + ("(an admin can force it)" if wanted[name] != "" else
+                                "(it can't be deleted; an admin can force another value)"))
         for _key, info in self.env.foreign(mid, self.identity):
             self.out["warnings"].append(
                 "this mapping's unsaved-changes mark is for another board ("

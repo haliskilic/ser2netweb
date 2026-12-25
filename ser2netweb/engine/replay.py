@@ -218,7 +218,7 @@ class ReplaySpec:
                 return default
             try:
                 value = float(raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ReplayRefused("invalid", _("{0} is not a number.").format(name)) from None
             if isinstance(raw, bool) or not lo <= value <= hi:
                 raise ReplayRefused("invalid", _("{0} is from {1} to {2}.").format(
@@ -241,7 +241,7 @@ class ReplaySpec:
         else:
             try:
                 sid = int(session)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 sid = -1
             if isinstance(session, bool) or sid < 0:
                 raise ReplayRefused("invalid", _("The session is a session number."))
@@ -1526,8 +1526,10 @@ def _gone_line(folder: str) -> tuple[str, bool]:
     gateway (its sessions were Modbus/TCP masters). Blocking."""
     with _reader(folder) as reader:
         label = str((reader.manifest() or {}).get("label") or "")
-        kinds = {s.get("kind") for s in reader.session_table().values()}
-    return label, "modbus-tcp" in kinds
+        infos = reader.segments()   # (one session at a time: a line may have very many)
+        modbus = any((reader.session(sid, infos) or {}).get("kind") == "modbus-tcp"
+                     for sid in reader._sids(infos, None))
+    return label, modbus
 
 
 # ---------------------------------------------------------------------------- the manager

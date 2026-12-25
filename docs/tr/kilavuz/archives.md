@@ -25,6 +25,25 @@ deposunun tuttuğundan daha uzun ve bu düğümün dışında da saklanır. Her 
 
 Paketi eksik bir tür, onu kuran komutla birlikte kullanılamaz olarak listelenir.
 
+**systemd servisiyle bir klasör:** hesabın hakları ne olursa olsun servis yalnızca kendi veri
+klasörüne yazabilir (paketlerin, `ser2netweb-install.sh`'ın ve kaynak kod kopyasının
+unit'lerinde `ProtectSystem=strict`). Arşivin klasörüne `sudo systemctl edit ser2netweb` ve
+şu satırlarla izin verin, sonra `sudo systemctl restart ser2netweb`:
+
+```ini
+[Service]
+ReadWritePaths=/mnt/archive
+```
+
+(`ReadWritePaths=-/mnt/archive` servisin klasör orada değilken de başlamasını sağlar.)
+
+**Bağlı olmayan bir paylaşım:** bir klasör hedefine bir dosya gittikten sonra klasörünün orada
+olması beklenir. Klasör yoksa (bu bilgisayar açıldığında NAS henüz hazır değildi) tur, bağlama
+noktasının altında bu bilgisayarın diskine yazmak yerine başarısız olur ve bunu söyler; hatlar
+yerini korur ve paylaşım geri gelince sürer. Bunun için bağlama noktasının kendisini değil,
+paylaşımın içindeki bir klasörü yazın (`/mnt/nas/ser2netweb`). Aynı yerde yeni bir arşive
+başlamak için klasörü elle yeniden oluşturun.
+
 **Bir klasör hedefinin kullanabileceği klasörler** (3.6.1'den beri): varsayılan olarak
 hesabın yazabildiği her klasör. Makineyi işleten kişi bunu bir klasör listesine (ve
 içlerindekilere) daraltabilir; bu `config.json`'da ya da ortamda yapılır, web arayüzünden

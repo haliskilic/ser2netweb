@@ -466,6 +466,10 @@ class _Brief:
         self.no, self.sid = ev.no, ev.sid
         self.d = ev.to_dict(content=False)
         self.d.pop("meta", None)   # (a gateway's unit id, a point's name: not for a viewer)
+        attrs = self.d.get("attrs")
+        if isinstance(attrs, dict) and attrs.get("what") == "job-end" and "detail" in attrs:
+            # (before 3.12.1 it could quote what the job typed or the device answered)
+            self.d["attrs"] = {k: v for k, v in attrs.items() if k != "detail"}
 
 
 def page_of(reader: Any, start: Optional[int], end: Optional[int], flt: dict[str, Any],
@@ -857,6 +861,14 @@ class HistoryCalls:
         return JSONResponse({"key": key, "done": done})
 
     # ------------------------------------------------------------ sessions, events
+    def _unreadable(self, key: str, e: OSError) -> Response:
+        """The answer while a line's folder can't be listed (the system's text, with its
+        path: in the log only)."""
+        self.state.log(f"history {key}: its files can't be read now: {e}")
+        return _error(503, "unavailable", _(
+            "The files of this traffic history can't be read now; try again in a moment (the "
+            "log says what the system answered)."))
+
     async def sessions(self, request: Request, who: Who) -> Response:
         key, line = await self._line_or_404(request)
         if line is None:
@@ -881,6 +893,8 @@ class HistoryCalls:
             return _busy()
         try:
             body = await self.work.run("read", answer, cpu=cpu_kind("read", request, who))
+        except OSError as e:
+            return self._unreadable(key, e)
         finally:
             self.work.leave("read", *acting(request, who))
         return Response(body, media_type="application/json")
@@ -927,6 +941,8 @@ class HistoryCalls:
                 self.work.leave("read", *acting(request, who))
         except ValueError as e:   # (a filter that is no filter)
             return _error(400, "validation", str(e))
+        except OSError as e:
+            return self._unreadable(key, e)
         finally:
             self.work.end(what, cancel)
             cancel.set()   # (a page still being made when the call ends early stops)
@@ -1518,7 +1534,9 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
             "get": limited(op("The sessions of a line (who, from where, when, how much)",
                               ("200", "HistorySessions", "newest first"), "BadRequest",
                               "NotFound",
-                              parameters=[key, *query_parameters("sessions")]))},
+                              parameters=[key, *query_parameters("sessions")],
+                              description="503 unavailable: the line's files can't be read "
+                                          "now (try again)."))},
         "/history/{key}/events": {
             "get": limited(op("The events of a line, filtered, a page at a time",
                       ("200", "HistoryEvents", "a page"), "BadRequest", "NotFound",
@@ -1528,7 +1546,8 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                   "most: complete false and next say where to go on. A "
                                   "user's newer page of the same line ends the older one "
                                   "(cancelled true). The newest page shows what was written, "
-                                  "a second old at most." + roles))},
+                                  "a second old at most. 503 unavailable: the line's files "
+                                  "can't be read now (try again)." + roles))},
         "/history/{key}/export": {
             "get": {**op("Download a line's history (filtered range, streamed)",
                          ("200", "HistoryLines", "the file"), "BadRequest", "NotFound",

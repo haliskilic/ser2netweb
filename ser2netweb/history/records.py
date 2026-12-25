@@ -132,8 +132,9 @@ def get_uvarint(buf: bytes, i: int) -> tuple[int, int]:
 
 # ---------------------------------------------------------------------------- payloads
 def json_payload(attrs: dict[str, Any]) -> bytes:
+    # (half a surrogate pair in a name is written as "?": the record is kept all the same)
     return json.dumps(attrs, separators=(",", ":"), ensure_ascii=False,
-                      default=str).encode("utf-8")
+                      default=str).encode("utf-8", "replace")
 
 
 def can_payload(can_id: int, flags: int, data: bytes, length: int = 0) -> bytes:

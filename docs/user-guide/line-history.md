@@ -69,7 +69,7 @@ account that is merely named so shows its own `auth`.
 | `save-default`, `revert` | a live change saved as default or put back |
 | `capture-start`, `capture-end` | a timed capture began, was stopped or ran out |
 | `replay-start`, `replay-client`, `replay-end` | a replay of the line (below) |
-| `job-start`, `job-end` | a console command, sequence, file transfer or bootloader environment job began or ended, in its session (`job`, `job_kind`, `title`; the end: `state`, `reason`, `detail`, `bytes_sent`, `discarded`) |
+| `job-start`, `job-end` | a console command, sequence, file transfer or bootloader environment job began or ended, in its session (`job`, `job_kind`, `title`; the end: `state`, `reason`, `bytes_sent`, `discarded`, and for operators and admins `detail`, which never quotes the traffic: that is in the job's result) |
 | `hold-start`, `hold-end` | a job took the port for itself or let it go; the end says what the other writers sent meanwhile and lost (`discarded`: bytes; `sources`: by whom, with bytes, BREAKs, setting changes, messages) |
 | `content-match`, `content-rule-off` | a content alert's rule matched (since 3.6.1), at the time of the traffic it matched: `rule` (its name, else its pattern shortened), `rule_index` (from 0), `match` (`text`, `regex`, `hex`), `direction` (`from_device`, `to_device`; on a serial-to-serial bridge `from_device` is what port A sent); no excerpt, since viewers see line events. At most 10 per rule in 10 s of traffic; what a rule had more is recorded when its 10 s are over (`why`: `held back`, `held`), and at most 60 a minute per line (then one `held back` with `held` when the minute is over); a rule switched off (`reason`) — see [Content alerts](content-alerts.md) |
 

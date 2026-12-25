@@ -17,7 +17,7 @@
 ;---+-- ------+------ +- +- --+----- +- +- +--- +- -- -- -- -- -- -- --
 ;   ser2netweb traffic history: bench (c-b00000000001)
 ;   range: … – …; exported 2027-01-15 10:30:00.000Z
-;   times: UTC
+;   times in these comments: UTC; the file's own date and start time: this computer's local time
 ;   2027-01-15 08:33:20.003Z #1 10.0.0.8:4000 open kind=native user=veli role=operator
       1         2.000 DT  1     0123 Rx -  2    01 02
       2         3.000 DT  1 18FF50E5 Rx -  8    00 01 02 03 04 05 06 07

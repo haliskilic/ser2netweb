@@ -94,8 +94,9 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 - **Modbus:** a Modbus gateway's frames are shown decoded under their bytes (unit, function,
   address, count, values, an exception and its name, a wrong CRC, the transaction of a
   Modbus/TCP frame) with each request paired with its response and the response time; for
-  another mapping that carries Modbus RTU, tick **Decode Modbus**. Display only: the history
-  keeps the bytes as they are.
+  another mapping that carries Modbus RTU, tick **Decode Modbus** (the master must be on the
+  network side: what goes to the device is read as requests; a serial↔serial bridge is not
+  decoded). Display only: the history keeps the bytes as they are.
 - **Admins** also find the line's size (the default, a size of its own, or off) and **Delete
   this history** on the tab.
 - **Replay:** with the replay of the history there (a mapping: *Replay as a virtual device*;
@@ -112,7 +113,7 @@ to the mapping's **Log** and **Trace files**; *Open on a page of its own* gives
 | CSV | a row per event: UTC time, epoch ns, record, type, session, its kind, user and address, direction, length, CAN id (as candump writes it: `123`, `18FF50E5x`) and its flags (FD, BRS, ESI, RTR, ERR), hex, text, details. UTF-8 with a BOM, so a spreadsheet reads it as UTF-8. A text cell that begins with `=`, `+`, `-`, `@` (also their full-width forms), a tab or a CR, also after blanks or zero-width characters, gets a `'` in front, also after a `;` within the cell (where a spreadsheet with Turkish or German regional settings splits the line), so that no spreadsheet runs a device's or a client's bytes as a formula; the hex column keeps the exact bytes |
 | JSON Lines | every field, one object a line (scripts, a SIEM); line separators, bidi and other control characters written as `\uXXXX`, as in the text format, so that every record is one line |
 | pcapng | Wireshark: one interface for the line, a packet per data record with its direction and ns time stamp, the session and the line's events in packet comments (what came after the last one on a packet without data at the end); a CAN bus as SocketCAN frames, a mapping's bytes as raw payload (`LINKTYPE_USER0`) |
-| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
+| candump, ASC, TRC, BLF | a CAN bus's frames for can-utils, Vector and PEAK tools (sessions and events as comments where the format has them; BLF needs python-can). A frame of a client that was refused, expired or failed is in the text formats with its result in the comment before it; a BLF file, which has no comments, leaves it out. A BLF file is made whole on the data disk before its first byte goes out: at most 500 000 records (take candump or ASC for more), and not when the disk is almost full |
 | Raw archive (`.zip`) | the segments and `manifest.json` as stored: `ser2netweb history verify <zip>` checks it offline, `ser2netweb history export <zip>` converts it |
 | Sessions (CSV, JSON) | the session list only, without the traffic (of the filters the time range and the session apply), in the order the sessions ended (those still open last) |
 
@@ -186,8 +187,8 @@ How long 100 MB lasts (measured; data that compresses lasts longer):
 
 | Traffic on the line | On disk | 100 MB keeps about |
 |---|---|---|
-| A GPS receiver: 2 NMEA sentences a second | 30 B/s | 5 weeks |
-| Modbus RTU: 10 polls a second | 170 B/s | 7 days |
+| A GPS receiver: 2 NMEA sentences a second | 120 B/s | 10 days |
+| Modbus RTU: 10 polls a second | 230–300 B/s | 4–5 days |
 | CAN: 1000 frames a second (about 35 % of 500 kbit/s) | 3.5 KB/s | 8 hours |
 | 115200 baud, half loaded both ways, data that does not compress | 12 KB/s | 2 hours |
 | A line nobody uses | sessions and events only | months |
@@ -212,15 +213,16 @@ ser2netweb history verify plc.zip
 ser2netweb history export plc.zip --format pcapng -o plc.pcapng
 ```
 
-`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT] [--json]` checks one
-line, every line or an archive (with `--anchor`, against a chain head from the audit log;
-`--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable or no traffic history);
-`ser2netweb history export <folder | zip> --format FMT [--from --to --session --dir --type
---text --hex --can-id --can-mask --modbus --content hex|text|both --encoding ENC --utc --gzip
--o FILE]` writes any download format (`--content` and `--encoding`: the bytes of the text
-format as hex, text or both, and the text's encoding, as a mapping's console has it). A file
-that `-o` names is replaced once the new one is whole, and stays as it was when the export
-fails (the new one is made in the same folder, which must be writable); the history that is read can't be the output.
+`ser2netweb history verify <folder | data/history | zip> [--anchor TEXT] [--json]` checks
+one line, every line or an archive (with `--anchor`, against a chain head from the audit
+log; `--json` prints the result as JSON; exit status 0 intact, 1 broken, 2 unreadable or no
+traffic history); `ser2netweb history export <folder | zip> --format FMT [--from --to
+--session --dir --type --text --hex --can-id --can-mask --modbus --content hex|text|both
+--encoding ENC --utc --gzip -o FILE]` writes any download format (`--content` and
+`--encoding`: the bytes of the text format as hex, text or both, and the text's encoding, as
+a mapping's console has it). A file that `-o` names is replaced once the new one is whole,
+and stays as it was when the export fails (the new one is made in the same folder, which
+must be writable); the history that is read can't be the output.
 
 ## Other nodes and All history
 

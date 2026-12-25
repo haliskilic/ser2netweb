@@ -362,6 +362,15 @@ def test_transcript_times():
             assert not late, (answer, late[:3])
             assert "".join(e[2] for e in t.entries) == "".join(
                 answer.format(n) for n in range(100))
+        # a device that never ends a line: each answer its own time
+        t = engine.Transcript()
+        for n in range(20):
+            clock[0] = 9_000.0 + 60 * n
+            t.add("received", f"T={n}")
+            clock[0] += 0.1
+            t.add("received", ";")
+        assert [(e[0] - 1_700_009_000.0, e[2]) for e in t.entries] == [
+            (60.0 * n, f"T={n};") for n in range(20)], list(t.entries)[:3]
         # many short entries stay bounded too
         t = engine.Transcript(limit=10_000)
         for n in range(5000):
@@ -421,6 +430,55 @@ def test_wait_edges():
           "best effort (a timeout), a worker gone fails the step  OK")
 
 
+def test_long_output():
+    """A verify finds a text that came 100 KB before; what came before all that is kept is
+    said to be left out, for a text and for a regular expression (the last 64 KB)."""
+    async def main():
+        async def fails(call, *said):
+            try:
+                await call
+            except StepFailed as e:
+                assert all(x in e.detail for x in said), (said, e.detail)
+                return e.detail
+            raise AssertionError("found")
+
+        inbox, pool = Inbox(), LocalPool()
+        s = Session(Link(), inbox, regex_pool=pool)
+        inbox.feed(b"Booting from slot B\r\n")
+        for _ in range(100):
+            inbox.feed(b"x" * 1024)
+        inbox.feed(b"login: ")
+        await s.verify("Booting from slot B", 0)
+        await s.verify(Regex("log[a-z]+"), 0)
+        await fails(s.verify(Regex("slot [AB]"), 0), "only the last 64 KB")
+        assert max(n for _p, n, _pos in pool.calls) <= engine.REGEX_KEEP + engine.REGEX_CONTEXT
+        assert "looked through" not in await fails(s.verify("absent", 0), "was not in")
+        for _ in range(300):
+            inbox.feed(b"x" * 1024)
+        await fails(s.verify("Booting from slot B", 0), "only the last 128 KB")
+        await fails(s.wait("Booting from slot B", 0), "did not come", "only the last 128 KB")
+        await s.close()
+    asyncio.run(main())
+    print("a long output: an early text is found, what is not kept is said  OK")
+
+
+def test_braces():
+    """Only {name} of a parameter and {{name}} mean something: other braces are sent as they
+    are typed."""
+    def sent(text, params=(), **values):
+        seq = model.parse_sequence({"name": "s", "params": [{"name": p} for p in params],
+                                    "steps": [{"type": "send", "text": text}]})
+        return model.compile_sequence(seq, values, "utf-8")[0].texts[0]
+
+    for text in ('{"cmd":{"led":1}}', "t={{1,2},{3,4}}", "a }} b {{"):
+        cmd = model.parse_command({"name": "c", "text": text}).as_sequence()
+        assert model.compile_sequence(cmd, {}, "utf-8")[0].texts == [text], text
+        assert sent(text) == text, text
+    assert sent('{"net":{"ip":"{ip}"}}', ["ip"], ip="10.0.0.5") == '{"net":{"ip":"10.0.0.5"}}'
+    assert sent("{{ip}} {ip}", ["ip"], ip="x") == "{ip} x"
+    print("braces: nested JSON and Lua tables go out as typed, {{name}} is {name}  OK")
+
+
 def test_sequence_run():
     """A BREAK step, a two-line text step verified from its first line, a note; a run
     stopped while it waits ends "stopped" at that step, the rest skipped."""
@@ -471,6 +529,8 @@ def main() -> None:
     test_error_with_the_prompt()
     test_transcript_times()
     test_wait_edges()
+    test_long_output()
+    test_braces()
     test_sequence_run()
     print("\nPASS: the console's step engine at its edges")
 

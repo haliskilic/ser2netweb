@@ -315,7 +315,8 @@ and the URL are secrets).
    end of the line) and ends it with "Environment size": both are read so, and a printenv
    without that line (cut short) stops the job before anything is written. The line also says
    how long the list is: when characters were lost on the way it is read once more, and when
-   some are missing again the job stops there.
+   some are missing again the job stops there. So does an apply whose backup can't be kept
+   on this computer's disk (full, not writable).
 4. **Checks**, before anything is written: the environment's size after the apply, the
    board's identity (an expected `serial#`), protected and write-once variables, the RAM
    address inside DRAM and below U-Boot's own memory (method A only with a known DRAM or an

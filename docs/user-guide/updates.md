@@ -117,7 +117,8 @@ installed), the page says why and shows the command instead. What happens after 
 
 1. **The step before.** The page lists what an installation would interrupt: a CAN bus's
    adapter lent out over USB/IP, a running capture, replay, test job or timeline recording,
-   a mapping's timed capture, an uploaded mappings import that waits to be confirmed, the
+   a mapping's timed capture, a console sequence or file transfer (not a command that only
+   repeats), a bootloader job, an uploaded mappings import that waits to be confirmed, the
    live changes not saved as default (the restart drops them). It goes on only with
    *Install anyway* (`"force": true`). It also says how many clients will be disconnected.
 2. **Download and verification.** This installation's file of the release goes to

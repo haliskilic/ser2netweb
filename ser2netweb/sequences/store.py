@@ -36,12 +36,19 @@ _TRANSCRIPT = re.compile(r"(\d{13}-[0-9a-f]{16})\.transcript\.gz")
 _RUNNING = re.compile(r"running-([0-9a-f]{16})\.json")
 
 
+# of a bootloader job's result.bootenv: the environments, in the job's own status only
+_ENV_PARTS = ("vars", "plan", "probe", "diff", "diff_planned")
+
+
 def summary_of(status: dict[str, Any]) -> dict[str, Any]:
-    """A status as the job list shows it: without the steps and the transcript."""
+    """A status as the job list shows it: without the steps, the transcript and the board's
+    environment (a page polls the list)."""
     out = dict(status)
     out.pop("transcript", None)
     res = dict(out.get("result") or {})
     res.pop("steps", None)
+    if isinstance(res.get("bootenv"), dict):
+        res["bootenv"] = {k: v for k, v in res["bootenv"].items() if k not in _ENV_PARTS}
     out["result"] = res
     return out
 
@@ -143,6 +150,11 @@ class JobStore:
         status["result"] = {"state": "interrupted", "reason": "interrupted",
                             "detail": "ser2netweb stopped while it ran (its transcript is "
                                       "lost)", "step": status.get("step"), "bytes_sent": 0}
+        if any(n.endswith(f"-{jid}.json") and _NAME.fullmatch(n)
+               for n in os.listdir(self.folder)):
+            with contextlib.suppress(OSError):   # (it had ended: only its marker was left)
+                os.remove(path)
+            return None
         note = (f"console jobs: {status.get('kind', 'job')} “{status.get('title', jid)}” on "
                 f"{status.get('mapping_name', '?')} (job {jid}) was interrupted when "
                 "ser2netweb stopped")

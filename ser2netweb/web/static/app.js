@@ -727,6 +727,7 @@ function closedText(code, opened) {
     case 4002: return tr("ws_access", "closed: signed out, or your access changed");
     case 4003: return tr("ws_slow", "closed: this browser took nothing for too long");
     case 4004: return tr("ws_gone", "the mapping no longer exists");
+    case 4005: return tr("ws_port", "closed: the serial port takes nothing of what was typed");
   }
   return tr("disconnected", "console disconnected");
 }

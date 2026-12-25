@@ -119,7 +119,8 @@ değil) sayfa nedenini söyler ve onun yerine komutu gösterir. Tıklamadan sonr
 
 1. **Önceki adım.** Sayfa bir kurulumun neleri yarıda keseceğini listeler: USB/IP üzerinden
    ödünç verilmiş bir CAN hattı adaptörü, süren bir yakalama, oynatma, test işi ya da zaman
-   çizelgesi kaydı, bir eşlemenin süreli kaydı, onay bekleyen yüklenmiş bir eşleme içe
+   çizelgesi kaydı, bir eşlemenin süreli kaydı, bir konsol dizisi ya da dosya aktarımı
+   (yalnızca tekrarlanan bir komut değil), bir önyükleyici işi, onay bekleyen yüklenmiş bir eşleme içe
    aktarması, varsayılan olarak kaydedilmemiş canlı değişiklikler (yeniden başlatma onları
    düşürür). Ancak *Yine de kur* (`"force": true`) ile devam eder. Kaç istemcinin
    bağlantısının kesileceğini de söyler.

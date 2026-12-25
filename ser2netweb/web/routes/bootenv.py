@@ -55,7 +55,7 @@ from ...bootenv.service import (KIND, NO_BOOTLOADER, Source, Target, bool_field,
                                 check_patterns, parse_rows_csv, probe_board, probe_profile)
 from ...config import ROLE_RANK, ConfigError
 from ...i18n import _
-from ...sequences.jobs import WAIT_MAX_S, JobRefused, Who
+from ...sequences.jobs import WAIT_MAX_S, JobRefused, Who, mapping_refs
 from ...sequences.model import SequenceError
 from .. import auth, proxy
 from .common import Ctx, acting_user, client_ip
@@ -72,6 +72,7 @@ SCOPE = "bootenv-apply"
 API = "/api/v1"
 UI = "/api"
 JSON_MAX = 2 * 1024 * 1024
+PARSE_INLINE_MAX = 64 * 1024   # an environment's text longer than this: parsed in a thread
 TEXT_MAX = envtext.TEXT_MAX_BYTES + 64 * 1024
 # names of other calls under .../bootenv/: a variable called so is .../bootenv/vars/{name}
 RESERVED = ("apply", "factory", "pull", "default", "dirty", "power-on", "vars")
@@ -133,6 +134,23 @@ def _unused(fields: dict[str, Any], mode: str = "") -> list[str]:
     return sorted(out)
 
 
+class _FilePart(str):
+    """The file name of a form's file part that is not the environment ("file")."""
+
+
+def _refuse_stray(fields: dict[str, Any]) -> Optional[JSONResponse]:
+    """What was sent as an environment and would not be read although a profile is named (a
+    form's file part of another name, its field `text`, a `text` that is none)."""
+    names = [k for k, v in fields.items()
+             if isinstance(v, _FilePart) or (k == "text" and v not in (None, ""))]
+    if not names:
+        return None
+    return _error(400, "validation", _(
+        "{0} is not read here: give the environment as text or vars (JSON), as text/plain, or "
+        "as a form’s file part named “file”.").format(", ".join(n[:80] for n in names[:5])),
+        path=names[0][:80])
+
+
 def _refuse_unused(names: list[str]) -> JSONResponse:
     shown = ", ".join(n[:80] for n in names[:5])
     return _error(400, "validation", _(
@@ -159,6 +177,29 @@ def _text_of(content: bytes) -> tuple[str, Optional[Response]]:
         return "", _error(400, "validation", _(
             "The text is not UTF-8 (line {0}): save it as UTF-8 first.").format(line),
             path="text")
+
+
+def _too_long(text: str) -> Optional[JSONResponse]:
+    if len(text) <= envtext.TEXT_MAX_BYTES // 4 or \
+            len(text.encode("utf-8", "replace")) <= envtext.TEXT_MAX_BYTES:
+        return None
+    return _error(413, "too_large", f"at most {envtext.TEXT_MAX_BYTES} bytes")
+
+
+async def _parsed(text: str, fmt: Any = None) -> envtext.EnvText:
+    """An environment's text parsed, a long one off the event loop. Without a format:
+    U-Boot's printenv, export-escaped, when the text ends with its "Environment size" line,
+    else fw_printenv's."""
+    def parse() -> envtext.EnvText:
+        return envtext.parse(text, fmt if fmt in ("export", "printenv")
+                             else envtext.guess_format(text))
+    return parse() if len(text) < PARSE_INLINE_MAX else await asyncio.to_thread(parse)
+
+
+def _options_of(item: Any) -> dict[str, Any]:
+    """A stored profile's options ({} when they are no object: a hand edit)."""
+    options = item.get("options") if isinstance(item, dict) else None
+    return options if isinstance(options, dict) else {}
 
 
 def _param_view(x: Any) -> Optional[dict[str, Any]]:
@@ -353,7 +394,7 @@ class BootenvCalls:
             # (what can't be written back stays out: values over several lines or with a
             # control character, names a command line would read, U-Boot's runtime ones)
             skip = set(snap.get("multiline") or []) | set(snap.get("unsafe") or [])
-            volatile = (old or {}).get("options", {}).get("volatile") or DEFAULT_VOLATILE
+            volatile = _options_of(old).get("volatile") or DEFAULT_VOLATILE
             # (the values exactly: a brace in them is no parameter, profile.literal)
             body["vars"] = {k: literal(v) for k, v in (snap.get("vars") or {}).items()
                             if k not in skip and envtext.safe_name(k)
@@ -531,7 +572,9 @@ class BootenvCalls:
             if kind == "vars":
                 return parse_vars(arg, path), "variables", None
             if kind == "text" and isinstance(arg, str):
-                return envtext.parse(arg).vars, "text", None
+                if (big := _too_long(arg)) is not None:
+                    return None, "", big
+                return (await _parsed(arg)).vars, "text", None
         except SequenceError as e:
             return None, "", _invalid(e)
         except LookupError:
@@ -781,8 +824,8 @@ class BootenvCalls:
                         if bad is not None:
                             return {}, None, bad
                         fields.setdefault("name", part.filename or "file")
-                    else:   # (not read: _unused names it)
-                        fields.setdefault(key, part.filename or "file")
+                    else:   # (not read: _unused or _refuse_stray names it)
+                        fields[key] = _FilePart(part.filename or "file")
             finally:
                 await form.close()
             for key in ("values", "expect"):
@@ -819,18 +862,15 @@ class BootenvCalls:
             data["values"] = {**vals, **data["values"]}
         return {**fields, **data}, text, None
 
-    def _source(self, who: Who, mid: str, fields: dict[str, Any], text: Optional[str]
-                ) -> tuple[Optional[Source], Optional[Response]]:
+    async def _source(self, who: Who, mid: str, fields: dict[str, Any], text: Optional[str]
+                      ) -> tuple[Optional[Source], Optional[Response]]:
         if text is not None or isinstance(fields.get("vars"), dict):
+            if text and not _admin(who):   # (_opts says so too: before a long one is parsed)
+                return None, self._forbidden(who, "admin")
             if text is not None:
-                if len(text.encode("utf-8", "replace")) > envtext.TEXT_MAX_BYTES:
-                    return None, _error(413, "too_large",
-                                        f"at most {envtext.TEXT_MAX_BYTES} bytes")
-                # (no format given: U-Boot's printenv, export-escaped, when the text ends
-                # with its "Environment size" line, else fw_printenv's)
-                fmt = fields.get("format")
-                env = envtext.parse(text, fmt if fmt in ("export", "printenv")
-                                    else envtext.guess_format(text))
+                if (big := _too_long(text)) is not None:
+                    return None, big
+                env = await _parsed(text, fields.get("format"))
                 if env.multiline:
                     return None, _error(400, "validation", "a value spans several lines: "
                                         + ", ".join(sorted(env.multiline)[:5]), path="text")
@@ -930,7 +970,7 @@ class BootenvCalls:
 
     async def _start_apply(self, request: Request, who: Who, m: Any, fields: dict[str, Any],
                            text: Optional[str]) -> Response:
-        src, bad = self._source(who, m.id, fields, text)
+        src, bad = await self._source(who, m.id, fields, text)
         if bad is not None or src is None:
             return bad or _error(400, "validation")
         if src.kind == "default":
@@ -939,6 +979,8 @@ class BootenvCalls:
                 return _refuse_unused(unused)
             if default is None:
                 return self._no(who, "default")
+        elif (stray := _refuse_stray(fields)) is not None:
+            return stray
         opts, bad = self._opts(who, fields, src)
         if bad is not None:
             return bad
@@ -1080,9 +1122,12 @@ class BootenvCalls:
         if body.get("default"):
             src: Optional[Source] = Source("default")
         else:
-            src, bad = self._source(who, "", body, text)
+            src, bad = await self._source(who, "", body, text)
             if bad is not None:
                 return bad
+            if src is not None and src.kind != "default" and \
+                    (stray := _refuse_stray(body)) is not None:
+                return stray
             if src is not None and src.kind == "default":
                 unused = _unused({k: v for k, v in body.items() if k not in BULK_FIELDS}, "merge")
                 targets_ = body.get("targets")
@@ -1116,13 +1161,6 @@ class BootenvCalls:
         return JSONResponse({"bulk": status, "status_url": url},
                             status_code=200 if status["state"] == "done" else 202)
 
-    def _lookup(self, ref: str) -> Optional[str]:
-        cfg = self.state.config
-        if cfg.get_mapping(ref) is not None:
-            return ref
-        named = [m.id for m in cfg.mappings if m.name == ref]
-        return named[0] if len(named) == 1 else None
-
     def _targets(self, body: dict[str, Any], src: Source) -> list[Target]:
         names: set[str] = set()
         if src.kind == "profile":
@@ -1133,7 +1171,8 @@ class BootenvCalls:
                 isinstance(x, str) for x in mappings)):
             raise SequenceError("mappings", "must be a list of mapping ids")
         if isinstance(body.get("csv"), str):
-            targets, key = parse_rows_csv(body["csv"], names, self._lookup)
+            targets, key = parse_rows_csv(body["csv"], names,
+                                          mapping_refs(self.state.config.mappings))
             if key == "serial#":
                 if not mappings:
                     raise SequenceError("mappings", "a CSV by serial# needs the mappings to "
@@ -1526,6 +1565,29 @@ def openapi_schemas() -> dict[str, Any]:
             name=s, type={"type": "string", "enum": ["uboot", "custom"]}, description=s,
             vars=o, params=a, options=o, custom=o, credentials=o, problem=s, used_by=a,
             used_by_names=a, legacy_board=b),
+        "BootenvDefaultView": obj(
+            "A mapping's default environment and how its board differs: default "
+            "(BootenvDefault, null: none), latest (its newest snapshot without vars, null: "
+            "none), diff (from the board to the default, as BootenvDiff's; null: not known), "
+            "dirty (the unsaved-changes mark, null: none), power_on_pending (a kept power-on "
+            "request, null: none), problem (why the default can't be used)",
+            mapping=s, name=s,
+            default={"allOf": [{"$ref": "#/components/schemas/BootenvDefault"}],
+                     "nullable": True},
+            latest={"type": "object", "nullable": True},
+            diff={"type": "array", "nullable": True, "items": o},
+            dirty={"type": "object", "nullable": True},
+            power_on_pending={"type": "object", "nullable": True}, problem=s),
+        "BootenvDefaultSet": obj(
+            "A mapping's default environment as it is now (null: removed)", mapping=s,
+            default={"allOf": [{"$ref": "#/components/schemas/BootenvDefault"}],
+                     "nullable": True}),
+        "BootenvDefaults": obj(
+            "Every mapping's default environment",
+            mappings={"type": "array", "items": obj(
+                "One mapping", mapping=s, name=s,
+                default={"allOf": [{"$ref": "#/components/schemas/BootenvDefault"}],
+                         "nullable": True}, problem=s, bootloader=o)}, may_edit=b),
         "BootenvBoard": obj(
             "A mapping's board: its bootloader's `type` (none: no bootloader — every job on "
             "the mapping is refused, 409 no_bootloader; uboot; custom: another bootloader or "
@@ -1723,7 +1785,7 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                                      "bootloader environment job is refused until an admin has "
                                      "checked the boards' power and says so here." + cfg)},
         "/bootenv/defaults": {
-            "get": op("The mappings' default environments", ("200", "BootenvDiff",
+            "get": op("The mappings' default environments", ("200", "BootenvDefaults",
                                                             "{mappings: [{mapping, name, "
                                                             "default, problem, bootloader}]}"),
                       operator=True, description="bootloader: {type, status} as in GET "
@@ -1805,18 +1867,18 @@ def openapi_paths(op: Callable[..., dict]) -> dict[str, Any]:
                        parameters=[p("mid"), wait_q, profile_q], description=who.strip())},
         "/mappings/{mid}/bootenv/default": {
             "get": op("The mapping's default environment and how its board differs",
-                      ("200", "BootenvDefault", "{default, latest (snapshot), diff, dirty, "
+                      ("200", "BootenvDefaultView", "{default, latest (snapshot), diff, dirty, "
                                                 "power_on_pending}"),
                       "NotFound", operator=True, parameters=[p("mid")],
                       description=who.strip()),
-            "put": op("Assign the mapping's default environment", ("200", "BootenvDefault",
+            "put": op("Assign the mapping's default environment", ("200", "BootenvDefaultSet",
                                                                    "{mapping, default}"),
                       "BadRequest", "NotFound", write=True, parameters=[p("mid")],
                       body=json_body, description="Body BootenvDefault (mode merge or "
                                                   "exact); a profile of the other type than "
                                                   "the mapping's board is refused (400, path "
                                                   "profile). The board stays." + cfg),
-            "delete": op("Remove the mapping's default environment", ("200", "BootenvDefault",
+            "delete": op("Remove the mapping's default environment", ("200", "BootenvDefaultSet",
                                                                       "{mapping, default}"),
                          "NotFound", write=True, parameters=[p("mid")],
                          description="The board stays." + cfg)},

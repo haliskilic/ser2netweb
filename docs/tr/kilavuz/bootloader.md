@@ -327,7 +327,8 @@ bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
    bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
    satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur. Bu satır
    listenin uzunluğunu da söyler: yolda karakter kaybolduysa liste bir kez daha okunur, yine
-   eksikse iş orada durur.
+   eksikse iş orada durur. Yedeği bu bilgisayarın diskinde saklanamayan (disk dolu,
+   yazılamıyor) bir uygulama da orada durur.
 4. **Denetimler**, hiçbir şey yazılmadan önce: uygulamadan sonraki ortam boyutu, kartın
    kimliği (beklenen bir `serial#`), korunan ve bir kez yazılabilen değişkenler, RAM adresinin
    DRAM içinde ve U-Boot'un kendi belleğinin altında olması (yöntem A yalnızca DRAM biliniyorsa

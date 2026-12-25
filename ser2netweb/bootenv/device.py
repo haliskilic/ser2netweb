@@ -125,7 +125,6 @@ _PASSWORD = re.compile(r"(?i)password:\s*$")
 _CKSUM = re.compile(r"(?m)^(\d+)\s+(\d+)")
 _RC = re.compile(r"s2n-rc=(\d+)")
 _LAST_RC = re.compile(r"(?m)^s2n-rc=(\d+)\s*\Z")
-_READ_START = re.compile(r"(?m)^s2n-env[ \t]*$")   # (as printed, never as typed: read_env)
 _DEFAULT_ENV = re.compile(r"(?i)bad CRC|using default environment")
 # (Linux's tools: u-boot-tools' "Warning: Bad CRC, using default environment",
 # libubootenv's "Cannot read environment, using default")
@@ -138,6 +137,10 @@ _BOOTED = re.compile(r"U-Boot|Starting kernel|Booting Linux|(?i:login):\s*\Z")
 # (ESC [ 6 n): no part of the prompt
 _ESCAPES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]{0,256}(?:\x07|\x1b\\)|"
                       r"[()][0-9A-Za-z]|[=>78c])")
+# ... and before a command's output (bash's PS0, systemd's marks; \x01 \x02 around them)
+_OUT_MARKS = r"(?:[\x01\x02]|" + _ESCAPES.pattern + ")*"
+_OUT_START = re.compile(_OUT_MARKS)
+_READ_START = re.compile(rf"(?m)^{_OUT_MARKS}s2n-env[ \t]*$")   # (as printed, never as typed)
 _SHELL_MARKS = re.compile(r"\x1b\[(?:\?2004[hl](?:\r(?!\n))?|6n)")   # (in a command's output)
 _AUTOBOOT = re.compile(AUTOBOOT_DEFAULT)
 STOP_BYTES = {"space": b" ", "enter": b"\r", "ctrl-c": b"\x03"}
@@ -368,6 +371,8 @@ class Console:
         elif body.endswith(self.prompt):
             body = body[:-len(self.prompt)]
         body = body.rstrip("\n")
+        if self.mode == "linux" and (marks := _OUT_START.match(body)):
+            body = body[marks.end():]   # (only before it: a variable's value may hold some)
         if errors:
             self._check(line, body)
         return body

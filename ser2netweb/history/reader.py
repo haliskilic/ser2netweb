@@ -1481,6 +1481,9 @@ def write_archive(folder: str, out: Union[IO[bytes], str], from_ns: Optional[int
         hits = [n for n, i in enumerate(infos) if i.blocks and i.max_ts is not None
                 and i.min_ts is not None and i.max_ts >= lo and i.min_ts <= hi]
         infos = infos[hits[0]:hits[-1] + 1] if hits else []
+    if strict and (bad := next((i for i in infos if i.problem and i.io), None)) is not None:
+        reader.close()   # (else it would be left out, or only its start be in the archive)
+        raise OSError(bad.problem)
     if head is not None and not (infos and infos[0].seq <= int(head.get("seq", -1))
                                  <= infos[-1].seq):
         head = None

@@ -42,7 +42,9 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
 - **bekle**: bir metin ya da düzenli ifade, zaman aşımı içinde (varsayılanı *Bekleme zaman
   aşımı*); bekleme, cihazın son gönderimden ya da son eşleşmeden sonra gönderdiğine bakar;
 - **doğrula**: bir metin ya da düzenli ifade, zaman aşımı içinde cihazın son gönderimden beri
-  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir);
+  gönderdiklerinde bulunmalı (bir beklemenin eşleştirdiği de olabilir). Çıktının en az son
+  128 KB'ına bakılır (düzenli ifadede son 64 KB'ına): ardından bundan fazlası gelen bir metin
+  için bekleme kullanın;
 - **bekle (süre)**: N saniye;
 - **Cihaz bunları gönderirse dur**: geldiğinde çalışmakta olan adımı başarısız kılan metinler
   ya da düzenli ifadeler (başında `re:`; `Unknown command`, `## Error`);
@@ -56,6 +58,8 @@ birkaç saniye sonra durur. Komut her istemci gibi yazar: portu tutmaz.
   değerin uyması gereken isteğe bağlı bir desen; bir varsayılan). Bir değer kontrol
   karakteri içeremez (böylece ikinci bir komut ekleyemez) ve düzenli ifadede harfiyen
   eşleşir. *Önizleme* her adımı değerler yerleştirilmiş olarak, gönderileceği gibi gösterir.
+  `{ipaddr}` metninin kendisi için `{{ipaddr}}` yazın; diğer her süslü parantez, komutlarda
+  da, yazıldığı gibi gönderilir (`{"cmd":{"led":1}}`).
 
 Düzenleyicide her adım ve her parametre için bir satır, bir de öğenin **JSON**'u vardır
 (başka yere ya da REST API'ye kopyalamak için). Bir U-Boot örneği:

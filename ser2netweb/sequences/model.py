@@ -35,8 +35,9 @@ Steps:
 Each step may have a "note" (shown in the results).
 
 Parameters: {name} in a send's text or hex and in a wait's or verify's pattern is replaced
-by the value given when the sequence runs ({{ and }} are literal braces; in a regex the
-value is matched literally). A value is at most PARAM_VALUE_MAX characters without control
+by the value given when the sequence runs ({{name}} is the text {name}; every other brace
+stays as it is typed, as in the bootloader profiles; in a regex the value is matched
+literally). A value is at most PARAM_VALUE_MAX characters without control
 characters, of its kind (PARAM_KINDS) and matches the parameter's own pattern, if any (in the
 regex worker, regexwork.check_params). No user's regular expression is compiled or matched
 in this process: here they are text (at most REGEX_TOTAL_MAX characters of them in a
@@ -87,7 +88,7 @@ KEYS: dict[str, bytes] = {
 ITEM_KINDS = ("command", "sequence")
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,31}")
-_PLACEHOLDER = re.compile(r"\{\{|\}\}|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
+_PLACEHOLDER = re.compile(r"\{(\{[A-Za-z_][A-Za-z0-9_]{0,31}\})\}|\{([A-Za-z_][A-Za-z0-9_]{0,31})\}")
 _HEX_SEP = re.compile(r"[\s:,-]+")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SURROGATE = re.compile(r"[\ud800-\udfff]")
@@ -481,19 +482,17 @@ def item_kind(item: Command | Sequence) -> str:
 # ------------------------------------------------------------------ parameters
 def placeholders(text: str) -> set[str]:
     """The parameter names {name} in `text`."""
-    return {m.group(1) for m in _PLACEHOLDER.finditer(text or "") if m.group(1)}
+    return {m.group(2) for m in _PLACEHOLDER.finditer(text or "") if m.group(2)}
 
 
 def substitute(text: str, values: dict[str, str], quote=None, missing=None) -> str:
     """`text` with each {name} replaced by values[name] (through `quote`, e.g. re.escape;
-    `missing(name)` for a name without a value, else KeyError); {{ and }} become braces."""
+    `missing(name)` for a name without a value, else KeyError) and {{name}} written
+    {name}; every other brace stays (JSON, Lua, ...)."""
     def repl(m: re.Match[str]) -> str:
-        tok = m.group(0)
-        if tok == "{{":
-            return "{"
-        if tok == "}}":
-            return "}"
-        name = m.group(1)
+        if m.group(1):
+            return m.group(1)
+        name = m.group(2)
         if name in values:
             value = values[name]
         elif missing is not None:

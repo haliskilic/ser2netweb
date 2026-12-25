@@ -36,8 +36,8 @@ all of this holds:
   node ID — the time Settings → *Updates* and the banner show is this node's own — and
   nothing starts in the window's last five minutes;
 - **nothing runs that it would interrupt** (what *Install* lists: a lent CAN adapter, a
-  capture, a replay, a job, a timeline recording, a mapping's timed capture, an import that
-  waits; live changes not saved as default don't hold it up: its log line says how many
+  capture, a replay, a job (a console sequence or file transfer too), a timeline recording,
+  a mapping's timed capture, an import that waits; live changes not saved as default don't hold it up: its log line says how many
   the restart drops); else it looks again every five minutes until the window ends, then
   the next window.
 

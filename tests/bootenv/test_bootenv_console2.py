@@ -65,9 +65,9 @@ class Lossy(Board):
 class Terminal(Board):
     """A Linux shell that asks the terminal things: `before` / `after` each prompt."""
 
-    def __init__(self, before="\x1b[?2004h", after="", **kw):
+    def __init__(self, before="\x1b[?2004h", after="", ps0="", **kw):
         super().__init__(linux=True, **kw)
-        self.before, self.after = before, after
+        self.before, self.after, self.ps0 = before, after, ps0
 
     def say(self, text):
         if text in ("# ", "> ") and self.state in ("shell", "heredoc"):
@@ -77,6 +77,8 @@ class Terminal(Board):
     def _shell(self, line):
         if "2004h" in self.before:
             super().say("\x1b[?2004l\r")
+        if self.ps0 and line.strip() and "<<" not in line:   # (bash: before the output)
+            super().say(self.ps0)
         super()._shell(line)
 
 
@@ -188,8 +190,8 @@ def test_help_blank_lines():
 def test_shell_escapes():
     want = {"bootdelay": "5", "bootargs": "console=ttyS0 root=/dev/mmcblk0p2"}
 
-    async def one(before, after, named=""):
-        sim = Terminal(before, after, env=ENV)
+    async def one(before, after, named="", ps0=""):
+        sim = Terminal(before, after, ps0, env=ENV)
         prof = {"options": {"linux": {"shell_prompt": named}}}
         async with console(sim, prof, state="shell", prompt=None) as con:
             con.prompt = named
@@ -210,7 +212,10 @@ def test_shell_escapes():
     async def main():
         await asyncio.gather(one("\x1b[?2004h", ""), one("\x1b[?2004h", "", "# "),
                              one("", "\x1b[6n"), one("\x1b[1;32m", "\x1b[0m"),
-                             one("\x1b]0;root@board\x07", ""))
+                             one("\x1b]0;root@board\x07", ""),
+                             one("", "", "", "\x01\x1b[0m\x02"),
+                             one("\x1b]3008;end=1;exit=success\x1b\\", "", "",
+                                 "\x1b]3008;start=1;type=command;cwd=/\x1b\\"))
     run(main())
     print("shells: bracketed paste, the cursor asked for, colours, a title; no tool  OK")
 

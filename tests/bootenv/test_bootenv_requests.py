@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -89,6 +90,68 @@ def test_no_default_environment_by_mistake():
                                                           "mappings": [A], "x": 1})
         assert st in (200, 202), (st, out)   # (asked for by name: as before)
     print("a request that names no profile and no text, but something else, is refused  OK")
+
+
+def test_nothing_left_unread():
+    """With a profile named too, what was sent as an environment and would not be read is
+    refused; a file with a profile (its options) is taken."""
+    with app() as a:
+        admin = Client(a, ADMIN_T)
+        prof = ("profile", b"site", None)
+        for kw, name in ((form(prof, ("env", b"a=1\n", "board.env")), "env"),
+                         (form(prof, ("text", b"a=1", None)), "text"),
+                         ({"body": {"profile": "site", "text": ["a=1"]}}, "text")):
+            st, out = admin.call("POST", APPLY, **kw)
+            check(st, out, 400, "validation", f"{name} is not read here", path=name)
+        st, out = admin.call("POST", "/bootenv/apply-bulk", {"profile": "site", "mappings": [A],
+                                                             "text": 5})
+        check(st, out, 400, "validation", path="text")
+        st, out = admin.call("POST", APPLY, **form(prof, ("file", b"a=1\n", "board.env")))
+        check(st, out, 409, "unsupported")
+    print("an environment that would not be read is refused with a profile too  OK")
+
+
+def test_long_texts():
+    """A text at the limit does not hold the event loop, one over it is refused, and who may
+    not apply one is told before it is read."""
+    from ser2netweb.bootenv import envtext
+    with app() as a:
+        op, admin = Client(a, OP_T), Client(a, ADMIN_T)
+        text = "a=1\n" * (envtext.TEXT_MAX_BYTES // 4)
+        big = {"a": {"text": text + "b=1\n"}, "b": {"vars": {}}}
+        check(*op.call("POST", "/bootenv/diff", big), 413, "too_large")
+        real, where = envtext.parse, []
+
+        def parse(*args):
+            where.append(threading.current_thread() is threading.main_thread())
+            return real(*args)
+
+        with mock.patch.object(envtext, "parse", parse):
+            st, out = op.call("POST", "/bootenv/diff", {"a": {"text": text}, "b": {"vars": {}}})
+            assert st == 200 and [d["name"] for d in out["diff"]] == ["a"], (st, out)
+            assert where == [False], where
+            text = "a=1\n" * 50_000
+            check(*op.call("POST", APPLY, {"text": text}), 403, "forbidden")
+            assert where == [False], "parsed for one who may not apply it"
+            check(*admin.call("POST", APPLY, {"text": text}), 409, "unsupported")
+            assert where == [False, False], where
+        # U-Boot's own printenv is escaped, as an apply reads it
+        shown = "path=a\\\\b\n\nEnvironment size: 10/8188 bytes\n"
+        st, out = op.call("POST", "/bootenv/diff", {"a": {"text": shown},
+                                                    "b": {"vars": {"path": "a\\b"}}})
+        assert st == 200 and out["diff"] == [], (st, out)
+    print("long texts: parsed off the event loop, over the limit and without the right "
+          "refused first; printenv's escapes in a difference  OK")
+
+
+def test_stored_by_hand():
+    """A stored profile whose options are null can be replaced from a snapshot."""
+    with app(profiles={"odd": {"vars": {}, "options": None}}, mappings={}) as a:
+        snap = a.state.bootenv.snapshots.save(A, "a", "pull", {"x": "1", "ver": "U-Boot"})
+        st, out = Client(a, ADMIN_T).call("PUT", "/bootenv/profiles/odd",
+                                          {"from_snapshot": snap["id"]})
+        assert st == 200 and out["vars"] == {"x": "1"}, (st, out)
+    print("a stored profile without options: replaced from a snapshot  OK")
 
 
 def test_values_of_the_query():
@@ -175,6 +238,10 @@ def test_malformed_values():
                  "sequence.steps[0].text")):
             st, out = admin.call(method, path, raw=raw.replace(b"%s", cut), headers=JSON)
             check(st, out, 400, "validation", f"{where} has a character that can't be stored")
+            # (the pages' own call: the same, in its words)
+            st, out = Client(a, user="admin").call(method, path, raw=raw.replace(b"%s", cut),
+                                                   headers=JSON)
+            check(st, out, 400, "invalid_json", "half of a character", path=where)
         assert set(a.state.config.bootenv["profiles"]) == {"site"}
         st, out = admin.call("POST", "/bootenv/profiles", raw=(
             rb'{"name": "whole", "vars": {"a": "\ud83d\ude00"}}'), headers=JSON)
@@ -266,6 +333,9 @@ def test_addresses():
 
 def main():
     test_no_default_environment_by_mistake()
+    test_nothing_left_unread()
+    test_long_texts()
+    test_stored_by_hand()
     test_values_of_the_query()
     test_text_that_is_not_utf8()
     test_patterns()

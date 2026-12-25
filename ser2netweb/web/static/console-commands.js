@@ -206,11 +206,13 @@
   }
   function runItem(it) {
     if (it.kind === "sequence") { openRun(it); return; }
+    var mine = P;   // (an answer that comes once another console is open is not said there)
     var running = P.jobs.filter(function (j) {
       return j.item === it.id && j.kind === "repeat" && (j.state === "running" || j.state === "queued");
     })[0];
     if (running) {   // a repeating command's button stops it
       api("POST", "/jobs/" + running.id + "/stop").then(function (r) {
+        if (mine !== P) return;
         if (!r.ok) say(why(r), true);
         poll();
       });
@@ -218,6 +220,7 @@
     }
     if (it.repeat_s) { openRepeat(it); return; }
     api("POST", "/run", {item: it.id, mapping: P.mid}).then(function (r) {
+      if (mine !== P) return;
       if (!r.ok) { say(why(r), true); return; }
       say(t("sent", "“{0}” sent.", it.name));
       poll();
@@ -235,12 +238,13 @@
     var msg = el("p", "err");
     var bar = el("div", "btn-group mt-sm");
     bar.appendChild(btn(t("start", "Start"), "primary", function (ev) {
-      var m = Number(mins.value), req = {item: it.id, mapping: P.mid};
+      var m = Number(mins.value), req = {item: it.id, mapping: P.mid}, mine = P;
       if (!(m >= 1 && m <= 1440)) { msg.textContent = t("repeat_for", "For (minutes, at most 1440)"); return; }
       req.repeat_for_s = Math.round(m * 60);
       if (count.value !== "") req.repeat_count = Math.floor(Number(count.value));
       ev.target.disabled = true;
       api("POST", "/run", req).then(function (r) {
+        if (mine !== P) return;
         ev.target.disabled = false;
         if (!r.ok) { msg.textContent = why(r); return; }
         say(t("repeat_on", "“{0}” is sent every {1} s until {2} (or until you stop it or close the console).",
@@ -355,8 +359,10 @@
       });
     }));
     bar.appendChild(btn(t("start", "Start"), "primary", function (ev) {
+      var mine = P;
       ev.target.disabled = true;
       api("POST", "/run", {item: it.id, mapping: P.mid, params: valuesOf(inputs)}).then(function (r) {
+        if (mine !== P) return;
         ev.target.disabled = false;
         if (!r.ok) { clear(prev); prev.appendChild(el("p", "err", why(r))); return; }
         say(t("started", "“{0}” started.", it.name));

@@ -8,6 +8,8 @@ Checked:
   * a segment the line drops after the file was planned and before it is read: missed, never
     claimed (a text format and the raw archive); numbers an unclean stop skipped are not
     counted as records dropped;
+  * a segment whose file is gone (missed, said), one that can't be read only as the file is
+    made (not sent, made again); a folder that is gone or on a read-only file system;
   * a daily, hourly or segment destination whose time went by while ser2netweb was stopped:
     a round at the start;
   * a .sha256 the server refuses holds up neither the other lines nor the backup; a stop
@@ -42,6 +44,7 @@ from tests._optional import need
 
 from ser2netweb.history import reader as hr
 from ser2netweb.history.archive import crypto, manager as am
+from ser2netweb.history.archive import protocols as am_protocols
 from ser2netweb.history.archive.protocols import FolderDestination, _Reader
 
 MIDS = [f"a000000000{n:02d}" for n in range(1, 11)]
@@ -344,7 +347,7 @@ def test_skipped_numbers_of_the_history_before():
 
 
 def test_segment_unreadable_for_a_moment():
-    real = hr.read_footer
+    real = hr.split_footer
     for fmt in ("raw", "jsonl"):
         for which in ("oldest", "middle", "newest"):
             with running(config()) as a:
@@ -366,7 +369,7 @@ def test_segment_unreadable_for_a_moment():
                         raise OSError(errno.EIO, "Input/output error")
                     return real(read_at, size, header_len)
 
-                hr.read_footer = foot
+                hr.split_footer = foot
                 try:
                     info = arch._measure([dest])[dest.id][K1]
                     assert failed and info["dropped"] == 0, (fmt, which, info["dropped"])
@@ -378,7 +381,7 @@ def test_segment_unreadable_for_a_moment():
                     assert not _tree(_out(a)) and st["missed"] == 0, (fmt, which)
                     assert _asked(a, dest) is True, arch.status(dest.id)["error"]
                 finally:
-                    hr.read_footer = real
+                    hr.split_footer = real
                 assert arch.status(dest.id)["missed"] == 0
                 files = [f for f in _tree(_out(a)) if not f.endswith(".sha256")]
                 if fmt == "raw":
@@ -390,6 +393,141 @@ def test_segment_unreadable_for_a_moment():
                 else:
                     assert _numbers(_out(a))[0] <= before + 2, which
     print("a segment that can't be read for a moment is read again, never left out  OK")
+
+
+def test_segment_file_gone():
+    """The file of a segment that was not sent yet is not there any more: its records are
+    missed and said, and no file claims them; nothing is taken for missing twice."""
+    for fmt in ("raw", "jsonl"):
+        with running(config()) as a:
+            arch = a.state.archive
+            dest = _add(a, format=fmt, lines=[K1])
+            _traffic(a, K1, 9000)
+            infos = a.state.history.reader(K1).segments()
+            gone = [i for i in infos if i.closed][1]
+            lo, hi = gone.blocks[0].first_no, gone.blocks[-1].last_no
+            os.remove(os.path.join(a.state.history.folder, K1, gone.name))
+            assert _asked(a, dest) is True, (fmt, arch.status(dest.id)["error"])
+            assert arch.status(dest.id)["missed"] == hi - lo + 1, (fmt, arch.status(dest.id))
+            sides = [_read(_out(a), f) for f in _tree(_out(a)) if f.endswith(".sha256")]
+            assert sum(f"not archived: records {lo}-{hi} " in s for s in sides) == 1, sides
+            ranges = [tuple(map(int, s.split("# records ")[1].split(":")[0].split("-")))
+                      for s in sides]
+            assert not any(x <= hi and lo <= y for x, y in ranges), (fmt, lo, hi, ranges)
+            if fmt == "jsonl":
+                nos = _numbers(_out(a))
+                assert not any(lo <= n <= hi for n in nos) and len(nos) == len(set(nos))
+                assert nos[0] < lo and nos[-1] > hi, (nos[0], nos[-1])
+    print("a segment whose file is gone: its records are said to be missing  OK")
+
+
+def test_build_that_cant_read():
+    """A read that fails only while the file is made: the file is not sent, the next round
+    makes it whole (a text format and the raw archive)."""
+    for fmt in ("raw", "jsonl"):
+        with running(config()) as a:
+            arch = a.state.archive
+            dest = _add(a, format=fmt, lines=[K1])
+            _traffic(a, K1, 9000)
+            bad = [i for i in a.state.history.reader(K1).segments() if i.closed][1]
+            real_build, real, failed = arch._build, hr.split_footer, []
+
+            def build(*args, bad=bad, real=real, failed=failed, real_build=real_build):
+                def foot(read_at, size, header_len):
+                    if size == bad.size and "over" not in failed:
+                        failed.append(size)
+                        raise OSError(errno.EIO, "Input/output error")
+                    return real(read_at, size, header_len)
+                hr.split_footer = foot
+                try:
+                    return real_build(*args)
+                finally:
+                    failed.append("over")
+                    hr.split_footer = real
+
+            arch._build = build
+            assert _asked(a, dest) is False and failed, fmt
+            assert not _tree(_out(a)), (fmt, _tree(_out(a)))
+            assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+            assert arch.status(dest.id)["missed"] == 0
+            if fmt == "raw":
+                with zipfile.ZipFile(os.path.join(_out(a), next(
+                        f for f in _tree(_out(a)) if f.endswith(".zip")))) as z:
+                    assert z.getinfo(bad.name).file_size == bad.size
+            else:
+                nos = _numbers(_out(a))
+                assert any(bad.blocks[0].first_no < n < bad.blocks[-1].last_no for n in nos)
+    print("a segment that can't be read as the file is made: not sent, made again  OK")
+
+
+def test_folder_that_is_gone():
+    """A folder that had files and is gone (its share is not mounted) is not made again: the
+    round and Test connection say so, the line keeps its place. Another folder is made."""
+    with running(config()) as a:
+        arch = a.state.archive
+        dest = _add(a, lines=[K1])
+        _traffic(a, K1, 50)
+        assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+        mark = arch._marks_of(dest.id)["lines"][K1]["no"]
+        os.rename(_out(a), _out(a) + ".unmounted")
+        _traffic(a, K1, 50, seed=2)
+        assert _asked(a, dest) is False
+        assert "is gone: is its disk or share mounted?" in arch.status(dest.id)["error"]
+        assert not os.path.exists(_out(a)), "made on the disk under the share"
+        assert arch._marks_of(dest.id)["lines"][K1]["no"] == mark
+        got = _run(a, arch.test(dest))
+        assert not got["ok"] and "is gone" in got["detail"], got
+        assert not os.path.exists(_out(a))
+        os.rename(_out(a) + ".unmounted", _out(a))
+        assert _asked(a, dest) is True, arch.status(dest.id)["error"]
+        assert arch._marks_of(dest.id)["lines"][K1]["no"] > mark
+        other = os.path.join(a.tmp, "other", "place")
+        dest = _run(a, arch.save_destination({"folder": other}, dest.id, user="admin"))
+        _traffic(a, K1, 50, seed=3)
+        assert _asked(a, dest) is True and os.path.isdir(other), arch.status(dest.id)["error"]
+    print("a folder that is gone is not made on the disk under its share  OK")
+
+
+def test_read_only_folder():
+    """A folder on a file system that is read-only for the process (also what systemd's
+    ProtectSystem= makes so) is said as that, not as the account's rights."""
+    if os.name != "posix":
+        return
+    from ser2netweb import i18n
+    from ser2netweb.web.routes.archive import shown_reason
+    with running(config()) as a:
+        dest = _add(a, lines=[K1])
+        real, real_vfs, real_open = os.access, os.statvfs, os.open
+
+        class ReadOnly:
+            f_flag = os.ST_RDONLY
+
+        def refused(path, flags, *args, **kw):
+            if flags & os.O_CREAT and str(path).startswith(_out(a)):
+                raise OSError(errno.EROFS, "Read-only file system", path)
+            return real_open(path, flags, *args, **kw)
+
+        os.access, os.statvfs = lambda *_a, **_k: False, lambda _p: ReadOnly
+        try:
+            said = _run(a, a.state.archive.test(dest))["detail"]
+        finally:
+            os.access, os.statvfs = real, real_vfs
+        assert "is read-only for ser2netweb" in said and "ReadWritePaths=" in said, said
+        _traffic(a, K1, 50)
+        os.open = refused
+        try:
+            assert _asked(a, dest) is False
+        finally:
+            os.open = real_open
+        assert "is read-only for ser2netweb" in a.state.archive.status(dest.id)["error"]
+        token = i18n.set_language("tr")
+        try:
+            assert shown_reason("x: " + said).startswith(f"x: {_out(a)} ser2netweb için")
+            gone = am_protocols.FOLDER_GONE.format("/mnt/a b")
+            assert shown_reason(gone).startswith("arşivin durduğu /mnt/a b klasörü yok")
+        finally:
+            i18n.reset(token)
+    print("a read-only file system is told apart from the account's rights  OK")
 
 
 # ---------------------------------------------------------------------------- when
@@ -917,7 +1055,8 @@ def test_damaged_block_the_last_file_ended_in():
 TESTS = [test_look_reads_a_segment_once, test_dropped_before_the_build,
          test_unclean_stop_numbers,
          test_skipped_numbers_of_the_history_before, test_segment_unreadable_for_a_moment,
-         test_overdue_at_the_start,
+         test_segment_file_gone, test_build_that_cant_read, test_folder_that_is_gone,
+         test_read_only_folder, test_overdue_at_the_start,
          test_refused_sidecar_holds_up_nobody,
          test_refused_sidecar_gives_the_others_their_turn, test_stop_before_the_sidecar,
          test_corrected_while_the_old_one_is_tried, test_switched_off_or_deleted_while_sending,

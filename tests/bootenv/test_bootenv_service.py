@@ -296,6 +296,39 @@ def test_jobs_on_the_simulator():
 
         a.loop.run_until_complete(side_by_side(no_print_a, not_kept))
 
+        async def no_backup():
+            # the backup can't be kept on disk: nothing is written, whatever the method
+            for linux in (False, True):
+                sim = Board(linux=linux, env={"bootdelay": "1", "k": "old"})
+                async with run_on(a, sim, A, base) as run:
+                    if linux:
+                        sim.state = "shell"
+                    with mock.patch.object(env.snapshots, "save",
+                                           side_effect=OSError(28, "No space left on device")):
+                        out = await run.guard(lambda run=run: run.apply({"k": "v"},
+                                                                        mode="exact"))
+                assert (out["state"], out["reason"]) == ("failed", "precheck"), (linux, out)
+                assert "the backup snapshot can't be kept on disk (No space left on " \
+                    "device): nothing was written" in out["detail"], out
+                assert sim.stored["k"] == "old" and sim.stored["bootdelay"] == "1", sim.stored
+            assert env.dirty_of(A) is None
+
+        async def protected_delete():
+            sim = Board(env={"bootdelay": "1", "ethaddr": "00:11:22:33:44:55"})
+            async with run_on(a, sim, B, base) as run:
+                out = await run.guard(lambda: run.apply({"ethaddr": ""}, mode="merge",
+                                                        single=True, force=True))
+            assert out["reason"] == "precheck" and "it can't be deleted" in out["detail"], out
+
+        a.loop.run_until_complete(protected_delete())
+        a.loop.run_until_complete(no_backup())
+        # (a snapshot's half-written file does not stay)
+        with mock.patch("json.dump", side_effect=OSError(28, "No space left on device")):
+            raises(lambda: env.snapshots.save(A, "a", "pull", {"x": "1"}), OSError)
+        left = [n for n in os.listdir(os.path.join(env.snapshots.folder, A))
+                if n.endswith(".tmp")]
+        assert not left, left
+
         async def save_lost():
             # saveenv says OK and stores nothing: the check after a reset finds it
             sim = Board(overrides={"saveenv": ("Saving Environment to Flash... OK\r\n", 0)},
