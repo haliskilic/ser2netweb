@@ -75,6 +75,7 @@ _SHOWN = ("state", "device", "last_error", "client_count", "dropped_clients", "b
           # a Modbus gateway's polled units, its MQTT link (only what the row shows of them:
           # _shown_status)
           "units", "mqtt",
+          "echo",  # the serial adapter echoes what is sent
           "safe")  # a gateway's points written to their safe value
 
 

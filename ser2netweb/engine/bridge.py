@@ -84,6 +84,7 @@ import collections
 import concurrent.futures
 import contextlib
 import errno
+import functools
 import inspect
 import io
 import ipaddress
@@ -113,12 +114,13 @@ from .. import asyncwait, i18n, storage
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from ..config import (
     MQTT_TX_MAX_BYTES, MappingConfig, canonical_ip, connect_targets, failover_return, host_port,
-    mapping_file, mqtt_topic_problem, pack_settings, poll_bytes, pool_member, port_linger,
+    local_echo, mapping_file, mqtt_topic_problem, pack_settings, poll_bytes, pool_member, port_linger,
     udp_peer_address, udp_peer_timeout, udp_targets,
 )
 from . import netguard, portdiag, serial_io, sockopts, tls
 from .netguard import LogEvery as _LogEvery
 from .access import AccessPolicy, connection_order, server_ssl
+from .echo import EchoFilter
 from .protocols import make_session
 from .protocols.base import BREAK, ProtocolError, ProtocolSession
 from .serial_link import (
@@ -797,7 +799,7 @@ class RunnerStatus:
     waiting: bool = False
     # counted at the device, once (not per client, no telnet/RFC2217 control bytes);
     # serial<->serial bridge: in = port A -> B, out = port B -> A
-    bytes_in: int = 0       # read from the serial device
+    bytes_in: int = 0       # read from the serial device (without the echo taken out)
     bytes_out: int = 0      # handed to the serial device (from clients, datagrams, the console)
     bytes_dropped: int = 0  # sent for the device but not written: the port was not open,
     #                         a UDP datagram found UDP_BACKLOG_MAX bytes waiting, or the
@@ -832,6 +834,9 @@ class RunnerStatus:
     # what to know about the serial port(s) open now (portdiag.Note): a setting a port did
     # not take at open (RTS / DTR, RS-485 mode); as_dict() has them (and hint) as text
     warnings: tuple = ()
+    # the serial adapter returns what is sent and that is left out (serial.advanced.local_echo;
+    # a Modbus gateway notices it by itself); None: not known
+    echo: Optional[bool] = None
     trace_error: str = ""   # why the mapping's trace is not written now (bridge.Tracer)
     # the serial devices open now, for the Ports page's "in use" (both ports of a
     # serial<->serial bridge, whose `device` reads "A <-> B"); not part of as_dict()
@@ -961,6 +966,7 @@ class RunnerStatus:
             "hint": self.hint.text(i18n.gettext) if self.hint else "",
             "warnings": portdiag.texts(self.warnings, i18n.gettext),
             "trace_error": self.trace_error,
+            "echo": self.echo,
             # the device: when it last sent something (None: not yet), how long it has sent
             # nothing and how long what was sent to it has had no answer (s; None: not
             # running / nothing waits for an answer)
@@ -1554,6 +1560,14 @@ class MappingRunner:
             co = ""
         self._closeon = co.encode("utf-8", "replace") if co else b""
         self._closeon_tail = b""  # rolling carry-over so matches across reads aren't missed
+        # an adapter that echoes what is sent (serial.advanced.local_echo "on"; a serial
+        # bridge has one per side: _serialbridge_supervisor)
+        self._echo = (EchoFilter(self._from_device, self._echoed)
+                      if mapping.kind == "net" and local_echo(mapping.serial) == "on" else None)
+        self._pair_echo: dict[str, EchoFilter] = {}   # a serial bridge's: "A", "B"
+        self.status.echo = True if self._echo is not None or (
+            mapping.kind == "serialbridge"
+            and "on" in (local_echo(mapping.serial), local_echo(mapping.serial_b))) else None
         # packing (options.pack_*, raw protocol): the frames the clients get
         self._packer: Optional[Packer] = None
         self._pack_gap = 0.0
@@ -1842,6 +1856,9 @@ class MappingRunner:
                     self._poll_loop(*poll), name=f"poll:{self.mapping.name}")
             if self._pack_note:
                 self._log(self._pack_note)
+            if self._echo is not None:
+                self._log("the serial adapter echoes what is sent (the mapping's setting): one "
+                          "copy of it is taken out")
             if self._access.writers_only:
                 self._log("only the writer client IPs may send to the device; other clients "
                           "only listen")
@@ -2100,6 +2117,7 @@ class MappingRunner:
             self._tracer.write("net>ser", data)
         self.history.to_device(sid, data)
         self._feed_traffic(TO_DEVICE, data)
+        self._expect_echo(data)
         w.write(data)
         self.status.bytes_out += len(data)
         if source != "poll string":
@@ -2258,6 +2276,7 @@ class MappingRunner:
             self._tracer.write("net>ser", data)
         self.history.to_device(0, data)
         self._feed_traffic(TO_DEVICE, data)
+        self._expect_echo(data)
         writer.write(data)
         self.status.count_own(len(data))
         await writer.drain()
@@ -2376,6 +2395,8 @@ class MappingRunner:
         try:
             await self._serial_read_loop(reader)
         finally:
+            if self._echo is not None:
+                self._echo.reset()
             if self._packer is not None:  # the port is gone: what waited is the last frame
                 self._pack_flush()
 
@@ -2434,18 +2455,38 @@ class MappingRunner:
             data = await reader.read(READ_CHUNK)
             if not data:
                 raise ConnectionError("serial EOF / device removed")
-            self.status.bytes_in += len(data)  # once, whoever receives it (or nobody)
-            if self._tracer:
-                self._tracer.write("ser>net", data)
-            self.history.from_device(data)
-            self._feed_monitors(data)
-            self._feed_traffic(FROM_DEVICE, data)
-            if self._mqtt is not None:
-                self._mqtt.feed(data)
-            if self._packer is None:
-                self._to_clients(data)
+            if self._echo is None:
+                self._from_device(data)
             else:
-                self._pack(data)
+                self._echo.feed(data)
+
+    def _from_device(self, data: bytes) -> None:
+        """What the device sent (without its adapter's echo): recorded, counted, passed on."""
+        self.status.bytes_in += len(data)  # once, whoever receives it (or nobody)
+        if self._tracer:
+            self._tracer.write("ser>net", data)
+        self.history.from_device(data)
+        self._feed_monitors(data)
+        self._feed_traffic(FROM_DEVICE, data)
+        if self._mqtt is not None:
+            self._mqtt.feed(data)
+        if self._packer is None:
+            self._to_clients(data)
+        else:
+            self._pack(data)
+
+    def _expect_echo(self, data: bytes) -> None:
+        if self._echo is not None:
+            baud = getattr(self._link.serial, "baudrate", 0) or self.mapping.serial.baudrate
+            self._echo.sent(data, 11 / max(1, int(baud)))
+
+    def _echoed(self, data: bytes) -> None:
+        """The adapter's copy of what was sent: nobody gets it; the trace and the traffic
+        history have it, marked. It is not counted: the device did not send it (the no-data
+        alarm would take it for an answer)."""
+        if self._tracer:
+            self._tracer.write("ser>echo", data)
+        self.history.from_device(data, 0, dropped=True, echo=True)
 
     def _to_clients(self, data: bytes) -> None:
         """The device's output for the clients: as it was read, or a frame (packing)."""
@@ -2925,6 +2966,11 @@ class MappingRunner:
                 self.history.event("port-open", device=f"{da} <-> {db}",
                                    settings=f"{sides[0].compact()} <-> {sides[1].compact()}")
                 notes(self.status.warnings)
+                self._pair_echo = {
+                    tag[0]: EchoFilter(functools.partial(self._pair_passed, w, tag),
+                                       functools.partial(self._pair_echoed, tag[0]))
+                    for side, w, tag in ((sides[0], wb, "A>B"), (sides[1], wa, "B>A"))
+                    if local_echo(side) == "on"}
                 async with TaskGroup() as tg:
                     tg.create_task(self._pump_serial_pair(ra, wb, "A>B"))
                     tg.create_task(self._pump_serial_pair(rb, wa, "B>A"))
@@ -2957,6 +3003,8 @@ class MappingRunner:
             finally:
                 steady.closed()
                 self.status.warnings = ()
+                for echo in self._pair_echo.values():
+                    echo.reset()
                 if was_open:
                     self.history.event("port-close")
                 await asyncio.gather(*(close_stream(port[1], self._log, self._close_dropped)
@@ -2970,24 +3018,40 @@ class MappingRunner:
     def _close_dropped(self, n: int) -> None:
         self.status.bytes_dropped += n
 
-    async def _pump_serial_pair(self, reader, writer, tag: str) -> None:
+    def _pair_passed(self, writer, tag: str, data: bytes) -> None:
+        """What one port of a serial bridge gave (``tag``: "A>B" from port A), without its
+        adapter's echo: to the other port."""
         # port A is "the device" of the counters and the live view: A -> B counts as in,
         # B -> A as out
         from_a = tag.startswith("A")
+        if self._tracer:
+            self._tracer.write(tag, data)
+        self.history.pair(tag, data)
+        self._feed_monitors(data)
+        self._feed_traffic(FROM_DEVICE if from_a else TO_DEVICE, data)
+        if (echo := self._pair_echo.get(tag[-1])) is not None:
+            side = self.mapping.serial_b if from_a else self.mapping.serial
+            echo.sent(data, 11 / max(1, side.baudrate))
+        writer.write(data)
+        if from_a:
+            self.status.bytes_in += len(data)
+        else:
+            self.status.bytes_out += len(data)
+
+    def _pair_echoed(self, side: str, data: bytes) -> None:
+        if self._tracer:
+            self._tracer.write(f"{side}>echo", data)
+
+    async def _pump_serial_pair(self, reader, writer, tag: str) -> None:
+        echo = self._pair_echo.get(tag[0])
         while not self._stop.is_set():
             data = await reader.read(READ_CHUNK)
             if not data:
                 raise ConnectionError(f"serial EOF ({tag})")
-            if self._tracer:
-                self._tracer.write(tag, data)
-            self.history.pair(tag, data)
-            self._feed_monitors(data)
-            self._feed_traffic(FROM_DEVICE if from_a else TO_DEVICE, data)
-            writer.write(data)
-            if from_a:
-                self.status.bytes_in += len(data)
+            if echo is None:
+                self._pair_passed(writer, tag, data)
             else:
-                self.status.bytes_out += len(data)
+                echo.feed(data)
             await writer.drain()
 
 

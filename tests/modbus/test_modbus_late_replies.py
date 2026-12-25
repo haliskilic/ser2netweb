@@ -206,6 +206,44 @@ async def test_echoing_adapter():
     print("an adapter's echo is not a slave's reply to a write  OK")
 
 
+async def test_echo_setting():
+    """serial.advanced.local_echo on / off: no read looks for the echo; on takes it for one
+    from the first request (FC8 too), off takes each reply as it comes; the log says when the
+    line looks otherwise, and the trace and the history mark the echo."""
+    def gateway(mode, answer, logs):
+        r, bus = g.memory_gateway(answer, timeout=0.15, logs=logs)
+        r.mapping.serial.advanced.local_echo = mode
+        again = type(r)(r.mapping, logger=logs.append)
+        again._link.attach(bus.reader, bus)
+        logs.clear()
+        return again, bus
+    write, diag = modbus.write_single_register_pdu(10, 7), bytes.fromhex("080000a537")
+    logs, device = [], Device()
+    r, bus = gateway("on", lambda u, p: [(0.0, modbus.rtu_wrap(u, p))], logs)
+    for pdu in (write, diag):
+        assert await r._transaction(9, pdu) == bytes([pdu[0] | 0x80, 0x0B]), pdu
+    seen = g.Recorder()
+    r.add_monitor(seen)
+    bus.answer = lambda u, p: [(0.0, modbus.rtu_wrap(u, p)), (0.02, modbus.rtu_wrap(u, p))]
+    assert await r._transaction(1, write) == write
+    assert await r._transaction(1, diag) == diag
+    assert len(bus.requests) == 4, bus.requests     # (no read of its own)
+    assert b"\xaa rx (echo) " + modbus.rtu_wrap(1, write) in seen.console, seen.console
+    assert r.status.as_dict()["echo"] is True and not logs, logs
+    bus.answer = device     # an adapter without an echo: the setting is wrong
+    assert g.regs_of(await r._transaction(1, modbus.read_pdu(3, 10, 1))) == [0]
+    assert await r._transaction(1, write) == b"\x86\x0b"
+    assert sum("but no echo came" in m for m in logs) == 1, logs
+    logs = []
+    r, bus = gateway("off", Device(), logs)
+    assert await r._transaction(1, write) == write
+    assert [p for _u, p in bus.requests] == [write] and r.status.echo is False, bus.requests
+    bus.answer = lambda u, p: [(0.0, modbus.rtu_wrap(u, p))]
+    assert await r._transaction(1, modbus.read_pdu(3, 10, 1)) == g.TIMEOUT_PDU
+    assert sum("echo setting says it does not" in m for m in logs) == 1, logs
+    print("the echo setting: on from the first request, off without a look  OK")
+
+
 async def test_echo_before_any_read():
     """Write-only points alone: no poll and no master shows that the adapter echoes."""
     for echoes in (True, False):
@@ -410,6 +448,7 @@ async def main():
     await test_late_second_answer()
     await test_late_exception()
     await test_echoing_adapter()
+    await test_echo_setting()
     await test_echo_before_any_read()
     await test_noise_instead_of_an_answer()
     await test_stop_with_masters_waiting()

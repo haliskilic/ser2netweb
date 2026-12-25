@@ -68,7 +68,7 @@
     <label class="chk"><input type="checkbox" name="{{ prefix }}respect_uucp_locks" {% if s.advanced.respect_uucp_locks %}checked{% endif %}> <span class="chk-text">{{ _("Don't open a port another program has locked with a UUCP lock file") }}<span class="hint">{{ _('For minicom and cu: <span class="mono">LCK..</span> files in /run/lock or /var/lock. ser2netweb makes none.') }}</span></span></label>
   </details>
   {% endif %}
-  <details class="sub-fold rs485"{% if s.advanced.rs485_enabled %} open{% endif %}>
+  <details class="sub-fold rs485"{% if s.advanced.rs485_enabled or s.advanced.local_echo != 'auto' %} open{% endif %}>
     <summary>{{ _("RS-485 (half-duplex, hardware auto-RTS)") }}</summary>
     <label class="chk"><input type="checkbox" name="{{ prefix }}rs485_enabled" {% if s.advanced.rs485_enabled %}checked{% endif %}> <span class="chk-text">{{ _("Enable RS-485 mode") }}<span class="hint">{{ _('Linux <span class="mono">TIOCSRS485</span>; the driver must support it.') }}</span></span></label>
     <div class="grid3">
@@ -78,6 +78,11 @@
         <input type="number" step="any" min="0" name="{{ prefix }}rs485_delay_after_tx_ms" value="{{ s.advanced.rs485_delay_after_tx_ms }}"></label>
       <label class="chk chk-pad"><input type="checkbox" name="{{ prefix }}rs485_rts_level_for_tx" {% if s.advanced.rs485_rts_level_for_tx %}checked{% endif %}> {{ _("RTS high during TX") }}</label>
     </div>
+    {% if 'local_echo' not in hide %}
+    <label>{{ _("The adapter returns what is sent (echo)") }}
+      <select name="{{ prefix }}local_echo">{% for value, label in [("auto", _("Automatic")), ("on", _("Yes: take the echo out")), ("off", _("No"))] %}<option value="{{ value }}" {% if value == s.advanced.local_echo %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+      <span class="hint">{{ _("Many two-wire RS-485 adapters do. Automatic: a Modbus gateway notices it by itself; other mappings pass the echo on. Works with RS-485 mode on or off.") }}</span></label>
+    {% endif %}
   </details>
 {% endmacro %}
 

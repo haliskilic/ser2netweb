@@ -71,7 +71,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..config import (MODBUS_PULSE_MS, MODBUS_SAFE_AFTER_S, MappingConfig, ModbusPoint,
-                      canonical_ip, host_port, modbus_response_timeout, modbus_unit_map,
+                      canonical_ip, host_port, local_echo, modbus_response_timeout, modbus_unit_map,
                       point_order, point_scale, poll_block_gap)
 from ..history.capture import NULL_LINE, RefusalLimiter, Session
 from . import modbus, netguard, sockopts, tls
@@ -368,6 +368,10 @@ class ModbusGatewayRunner:
         self._owed: dict[int, tuple[float, list[bytes]]] = {}
         self._slowest: dict[int, float] = {}
         self._owed_again: dict[int, int] = {}  # reads made twice in a row (OWED_AGAIN_MAX)
+        # serial.advanced.local_echo: "on" (each request comes back first), "off" (none does)
+        # or "auto", learnt per open port:
+        self._echo_mode = local_echo(mapping.serial)
+        self.status.echo = {"on": True, "off": False}.get(self._echo_mode)
         # the open port (its reader) whose adapter echoes what is sent, None: none does; and
         # the one of which it is known whether it does (see _look_for_echo)
         self._echo_on: Any = None
@@ -613,7 +617,7 @@ class ModbusGatewayRunner:
                 return modbus.exception_pdu(function, modbus.GATEWAY_PATH_UNAVAILABLE)
             try:
                 if (function in (5, 6, 22) and unit != modbus.BROADCAST
-                        and self._echo_known is not reader
+                        and self._echo_mode == "auto" and self._echo_known is not reader
                         and not (self._closing and job is None)):
                     await self._look_for_echo(reader, writer, unit, pdu)
                 if self._closing and job is None:
@@ -1702,7 +1706,7 @@ class ModbusGatewayRunner:
         when the line goes quiet, for a reply whose header does not say), not after a fixed
         pause, and has to answer the request (function, byte count, echo): see
         modbus.find_reply. Bytes in front of it, and frames that answer something else, are
-        dropped. Of an adapter known to echo what is sent (_echo_on) the request's copy is
+        dropped. Of an adapter known to echo what is sent (_echoes) the request's copy is
         taken off first where it could pass for the reply (a single write's)."""
         loop = asyncio.get_running_loop()
         deadline = sent + self._resp_timeout if until is None else until
@@ -1711,10 +1715,10 @@ class ModbusGatewayRunner:
         quiet = False
         rtu_req = modbus.rtu_wrap(unit, request)
         alike = not modbus.reply_mismatch(request, request)  # its echo looks like its reply
-        echo_due = alike and self._echo_on is reader and until is None
+        echo_due = alike and self._echoes(reader) and until is None
         while True:
             if echo_due and (at := buf.find(rtu_req)) >= 0:
-                self._dropped(buf[:at + len(rtu_req)])
+                self._dropped(buf[:at + len(rtu_req)], rtu_req)
                 del buf[:at + len(rtu_req)]
                 echo_due = False
             scan = modbus.find_reply(buf, unit, request, quiet=quiet)
@@ -1724,7 +1728,7 @@ class ModbusGatewayRunner:
                 start, end = scan.span
                 if not alike and until is None:
                     self._learn_echo(reader, rtu_req in buf[:start])
-                self._dropped(buf[:start])
+                self._dropped(buf[:start], rtu_req)
                 frame = bytes(buf[start:end])
                 del buf[:end]
                 if dropped:
@@ -1755,7 +1759,7 @@ class ModbusGatewayRunner:
         elif not alike and not buf and not dropped and self._echo_known is not reader:
             self._learn_echo(reader, False)
         if buf or dropped:
-            self._dropped(buf)
+            self._dropped(buf, rtu_req)
             what = scan.rejected or ("a frame from it that is cut short or fails its CRC"
                                      if scan.started else "none of them answers it")
             self._note("bad", unit, f"unit {unit}: no usable reply to FC{request[0]} within "
@@ -1766,7 +1770,18 @@ class ModbusGatewayRunner:
 
     def _learn_echo(self, reader, echoed: bool) -> None:
         """Whether the adapter echoes what is sent, as seen with a request whose own copy
-        can't be its reply (a read, FC15, FC16)."""
+        can't be its reply (a read, FC15, FC16). A setting (not "auto") is not overruled, but
+        the log says when the line looks otherwise."""
+        if self._echo_mode != "auto":
+            if echoed != (self._echo_mode == "on") and self._echo_known is not reader:
+                self._note("echo", -1, "the serial adapter echoes each request, but the "
+                           "mapping's echo setting says it does not: a write's echo is taken "
+                           "for the slave's reply" if echoed else
+                           "the mapping's echo setting says that the serial adapter echoes "
+                           "what is sent, but no echo came: single writes get no reply (0x0B)")
+            self._echo_known = reader
+            return
+        self.status.echo = echoed
         if echoed and self._echo_on is not reader:
             self._echo_on = reader
             self._note("echo", -1, "the serial adapter echoes each request; the echo is not "
@@ -1774,6 +1789,11 @@ class ModbusGatewayRunner:
         elif not echoed and self._echo_on is reader:
             self._echo_on = None
         self._echo_known = reader
+
+    def _echoes(self, reader) -> bool:
+        """Whether the open port's adapter is known (or set) to echo what is sent."""
+        return self._echo_mode == "on" or (self._echo_mode == "auto"
+                                           and self._echo_on is reader)
 
     async def _turnaround(self, reader, sent: float) -> None:
         """After a broadcast, which no slave answers: keep the bus until the request is out
@@ -1808,17 +1828,23 @@ class ModbusGatewayRunner:
                                  **(meta or {}))
         self._feed_traffic(FROM_DEVICE, frame)
 
-    def _dropped(self, data) -> None:
+    def _dropped(self, data, echo: bytes = b"") -> None:
         """Bytes read off the line that are not a reply: counted, and shown in the trace
-        (as ser>drop), the console and the hex view like any others."""
+        (as ser>drop), the console and the hex view like any others. ``echo``: the request
+        just sent, whose copy among them is the adapter's echo (ser>echo)."""
         if not data:
             return
         data = bytes(data)
+        if echo and self._echo_mode != "off" and data != echo and (at := data.find(echo)) >= 0:
+            for part in (data[:at], echo, data[at + len(echo):]):
+                self._dropped(part, echo if part is echo else b"")
+            return
+        is_echo = data == echo and self._echo_mode != "off"
         self.status.bytes_in += len(data)
-        self._feed_monitors(b"\xaa rx (dropped) " + data)
+        self._feed_monitors((b"\xaa rx (echo) " if is_echo else b"\xaa rx (dropped) ") + data)
         if self._tracer:
-            self._tracer.write("ser>drop", data)
-        self.history.from_device(data, 0, dropped=True)
+            self._tracer.write("ser>echo" if is_echo else "ser>drop", data)
+        self.history.from_device(data, 0, dropped=True, **({"echo": True} if is_echo else {}))
         self._feed_traffic(FROM_DEVICE, data)
 
     def _note(self, kind: str, unit: int, message: str) -> bool:

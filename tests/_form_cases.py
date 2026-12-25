@@ -88,7 +88,7 @@ _SERIAL_A = {
     "advanced": {"rs485_enabled": True, "rs485_delay_before_tx_ms": 0.5,
                  "rs485_delay_after_tx_ms": 1.5, "rs485_rts_level_for_tx": False,
                  "hangup_when_done": True, "nobreak": True, "tiocexcl": True,
-                 "respect_uucp_locks": True}}
+                 "respect_uucp_locks": True, "local_echo": "on"}}
 _SERIAL_B = {
     "port": "/dev/ttyACM5", "match": {"vid": "1a86", "pid": "7523"}, "baudrate": 19200,
     "bytesize": 6, "parity": "O", "stopbits": 1.5, "flowcontrol": "dsrdtr",
@@ -96,7 +96,7 @@ _SERIAL_B = {
     "advanced": {"rs485_enabled": True, "rs485_delay_before_tx_ms": 0.25,
                  "rs485_delay_after_tx_ms": 0.75, "rs485_rts_level_for_tx": False,
                  "hangup_when_done": True, "nobreak": True, "tiocexcl": True,
-                 "respect_uucp_locks": True}}
+                 "respect_uucp_locks": True, "local_echo": "off"}}
 _NETWORK = {
     "bind_ip": "10.0.0.5", "port": 4555, "remote_host": "plc.example", "remote_port": 2001,
     "udp_peer_host": "10.0.0.8", "udp_peer_port": 5001, "udp_peer_timeout_s": 30,

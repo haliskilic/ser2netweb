@@ -54,6 +54,7 @@ PARITY_LABELS = {"N": "None", "E": "Even", "O": "Odd", "M": "Mark", "S": "Space"
 STOPBITS = (1, 1.5, 2)
 FLOWCONTROLS = ("none", "rtscts", "xonxoff", "dsrdtr")
 LINE_STATES = ("on", "off", "keep")
+LOCAL_ECHO = ("auto", "on", "off")  # serial.advanced.local_echo
 PROTOCOLS = ("raw", "telnet", "rfc2217", "modbus")
 COMMON_BAUDRATES = (
     300, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
@@ -976,6 +977,17 @@ class SerialAdvanced:
     #     (minicom, cu: LCK..<tty> in /run/lock or /var/lock; read only, none is made)
     tiocexcl: bool = False
     respect_uucp_locks: bool = False
+    # (3.13) an RS-485 adapter that returns every byte it sends: auto (a Modbus gateway
+    # notices it by itself; any other mapping passes the echo on, as before), on (one copy of
+    # what is sent is taken out, engine/echo.py) or off (there is none). Read through
+    # local_echo().
+    local_echo: str = "auto"
+
+
+def local_echo(serial: "SerialSettings") -> str:
+    """A serial side's local_echo as it is used: a stored value edits refuse reads as auto."""
+    value = serial.advanced.local_echo
+    return value if value in LOCAL_ECHO else "auto"
 
 
 @dataclass
@@ -2548,6 +2560,9 @@ class MappingConfig:
         for side in self.serial_sides():
             if problem := port_problem(side.port):
                 raise ConfigError(problem)
+            if side.advanced.local_echo not in LOCAL_ECHO:
+                raise ConfigError(_("The adapter’s echo must be one of {0}.").format(
+                    _choices(LOCAL_ECHO)))
         if (self.kind == "serialbridge" and self.serial.port
                 and canonical_device(self.serial.port) == canonical_device(self.serial_b.port)):
             raise ConfigError(_("Serial-to-serial bridge needs two different ports."))

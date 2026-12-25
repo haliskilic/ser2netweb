@@ -254,6 +254,35 @@ with MQTT on still needs one.
 `bdSeq` counts on across restarts (`data/sparkplug-bdseq.json`). Sparkplug data and
 commands are never retained; a retained NCMD / DCMD is ignored.
 
+## Gateway settings
+
+What the gateway does on the serial line besides converting requests. Every setting is
+optional; as it is after an upgrade, the gateway behaves as before.
+
+### The adapter's echo
+
+Many two-wire RS-485 adapters return every byte they send. On a gateway that echo looks
+exactly like a slave's reply to a write of one coil or register, so it must not be taken for
+one. **The adapter returns what is sent (echo)** in the mapping's *Serial line* section, under
+*RS-485* (`serial.advanced.local_echo`):
+
+| Value | Modbus gateway | Any other mapping |
+|---|---|---|
+| **Automatic** (`auto`, the default) | the gateway notices the echo at the first read; if the first request is a write of one coil or register, it reads that address once before it | the echo is passed on, as before |
+| **Yes** (`on`) | each request's copy is taken off from the first request on, without that extra read; also for diagnostics (FC8) | one copy of what is written is taken out before clients, the console, MQTT or the other port get the data |
+| **No** (`off`) | nothing is looked for: use it when the extra read before a write is not wanted and the adapter has no echo | the echo is passed on |
+
+With an echo, the dashboard says *the adapter echoes what is sent* under the mapping's state
+(`echo` in the status), and the trace has it as `ser>echo`. A setting that doesn't match the
+adapter is logged: with **Yes** and no echo, single writes get exception `0x0B`; with **No**
+and an echo, a write to an absent slave is reported as done.
+
+Limits of **Yes** outside a gateway: nothing tells the echo from a device that happens to send
+the same bytes, so a device that answers with exactly what it was sent, on an adapter without
+an echo, loses that answer. A copy is looked for until half a second after the bytes have gone
+out; a short echo that arrives damaged is passed on. Each port of a serial-to-serial mapping
+has its own setting.
+
 ## A Modbus gateway over the REST API
 
 ```bash

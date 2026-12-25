@@ -1033,6 +1033,7 @@ _ENUMS = {
     ("SerialSettings", "flowcontrol"): config.FLOWCONTROLS,
     ("SerialSettings", "rts_on_open"): config.LINE_STATES,
     ("SerialSettings", "dtr_on_open"): config.LINE_STATES,
+    ("SerialAdvanced", "local_echo"): config.LOCAL_ECHO,
     ("NetworkSettings", "mode"): config.NET_MODES,
     ("NetworkSettings", "protocol"): config.PROTOCOLS,
     ("MqttSettings", "qos"): (0, 1, 2),
@@ -1060,6 +1061,10 @@ _NOTES = {
                                 "URLs (socket://, rfc2217://, ...) are refused.",
     ("SerialSettings", "match"): "The USB identity (vid, pid, serial_number) the device is "
                                  "found by when its name changes; {} for none.",
+    ("SerialAdvanced", "local_echo"): "An RS-485 adapter that returns every byte it sends: "
+                                      "auto (a Modbus gateway notices it by itself, any "
+                                      "other mapping passes the echo on), on (one copy of "
+                                      "what is sent is taken out) or off (there is no echo).",
     ("NetworkSettings", "bind_ip"): "The address a server or udp mapping listens on; "
                                     "0.0.0.0 = every interface.",
     ("NetworkSettings", "allowed_client_ips"): "The clients (IP or CIDR) that may connect; "
@@ -1350,6 +1355,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                 "description": "not one of writer_client_ips: what it sends "
                                                "is dropped"}}}},
             "bytes_in": {"type": "integer", "description": "read from the serial device"},
+            "echo": {"type": "boolean", "nullable": True,
+                     "description": "the serial adapter returns what is sent, and that echo is "
+                                    "left out (serial.advanced.local_echo; a Modbus gateway "
+                                    "also notices it by itself). null: not known"},
             "bytes_out": {"type": "integer", "description": "written to the serial device"},
             "bytes_dropped": {"type": "integer"},
             "reconnects": {"type": "integer"},

@@ -197,6 +197,8 @@ def _serial_dict(form: Form, prefix: str, strict: bool) -> dict:
             **({"tiocexcl": _checkbox(form, prefix + "tiocexcl"),
                 "respect_uucp_locks": _checkbox(form, prefix + "respect_uucp_locks")}
                if prefix + "port_lock_shown" in form else {}),
+            **({"local_echo": form.get(prefix + "local_echo", "auto")}
+               if prefix + "local_echo" in form else {}),
         },
     }
 
@@ -312,6 +314,9 @@ _OPTIONAL_FORM_FIELDS = {
     # dot is a section of a section
     "serial_port_lock_shown": ("serial.advanced", ("tiocexcl", "respect_uucp_locks")),
     "serial_b_port_lock_shown": ("serial_b.advanced", ("tiocexcl", "respect_uucp_locks")),
+    # forms before 3.13.0 don't have the adapter's echo (the select is its own marker)
+    "serial_local_echo": ("serial.advanced", ("local_echo",)),
+    "serial_b_local_echo": ("serial_b.advanced", ("local_echo",)),
     # Modbus gateways only (the points: see _keep_point_fields)
     "modbus_poll_interval_s": ("modbus_poll", ("interval_s",)),
     # the points' min / max / allowed / poll, word_order, bit and length (2.9), inside the
@@ -933,6 +938,7 @@ FORM_BLOCKS_SINCE = {
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
     "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
     "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
+    "local_echo": (3, 13, 0),       # an RS-485 adapter that echoes what is sent
 }
 
 

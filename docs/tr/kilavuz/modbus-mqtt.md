@@ -28,7 +28,9 @@ Bu sayfa genel bakıştır: Modbus RTU↔TCP ağ geçidinin, Modbus noktaların�
   Gönderileni yankılayan bir RS-485 adaptörü ilk okumada fark edilir ve yankısı, slave'in
   bir yazmaya verdiği yanıt sayılmaz. Port açıldıktan sonraki ilk istek tek bir coil ya da
   register yazmasıysa (FC5, FC6, FC22), gateway bunu anlamak için o adresi yazmadan önce bir
-  kez okur (FC1 ya da FC3); slave bu okumayı reddedebilir. Yanıt olmayan baytlar atılır;
+  kez okur (FC1 ya da FC3); slave bu okumayı reddedebilir. Yankı elle de ayarlanabilir ve raw
+  eşlemelerden de ayıklanabilir: başvuru sayfasındaki
+  [*Ağ geçidi ayarları*](../MODBUS-MQTT.md#ağ-geçidi-ayarları). Yanıt olmayan baytlar atılır;
   trace'te `ser>drop` olarak, konsolda ve hex görünümünde görünür. Broadcast (unit 0) bir
   yazma (FC5/6/15/16/22) hatta gönderilir ve 200 ms'lik dönüş beklemesinden (en çok yanıt
   süresi kadar) sonra bir slave'in vereceği yankıyla yanıtlanır; unit 0'a okuma hatta hiç

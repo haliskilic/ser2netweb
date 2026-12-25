@@ -255,6 +255,35 @@ yine de bir ana topic ister.
 Sparkplug verileri ve komutları hiçbir zaman retained değildir; retained bir NCMD / DCMD yok
 sayılır.
 
+## Ağ geçidi ayarları
+
+Ağ geçidinin, istekleri dönüştürmenin dışında seri hatta yaptıkları. Hepsi isteğe bağlıdır;
+yükseltmeden sonra hiçbirine dokunmazsan ağ geçidi eskisi gibi davranır.
+
+### Adaptörün yankısı
+
+İki telli RS-485 adaptörlerinin çoğu gönderdiği her baytı geri yollar. Ağ geçidinde bu yankı,
+slave'in tek bir coil ya da register yazmasına verdiği yanıtın tıpatıp aynısıdır; bu yüzden
+yanıt sanılmamalıdır. Eşlemenin *Seri hat* bölümünde, *RS-485* altındaki **Adaptör gönderileni
+geri yolluyor (yankı)** (`serial.advanced.local_echo`):
+
+| Değer | Modbus ağ geçidi | Diğer eşlemeler |
+|---|---|---|
+| **Otomatik** (`auto`, varsayılan) | ağ geçidi yankıyı ilk okumada fark eder; ilk istek tek bir coil ya da register yazmasıysa o adresi önce bir kez okur | yankı eskisi gibi iletilir |
+| **Evet** (`on`) | her isteğin kopyası, ilk istekten başlayarak ve o ek okuma yapılmadan ayıklanır; tanılama istekleri (FC8) için de geçerlidir | yazılanın bir kopyası; istemcilere, konsola, MQTT'ye ya da diğer porta gitmeden ayıklanır |
+| **Hayır** (`off`) | yankı aranmaz: adaptörün yankısı yoksa ve yazmadan önceki ek okumayı istemiyorsan bunu seç | yankı iletilir |
+
+Yankı varsa pano, eşlemenin durumunun altında *adaptör gönderileni yankılıyor* yazar (durumda
+`echo`), trace'te de `ser>echo` olarak görünür. Adaptöre uymayan bir ayar log'a yazılır:
+**Evet** seçili ama yankı yoksa tekli yazmalar `0x0B` exception alır; **Hayır** seçili ama yankı
+varsa, hatta olmayan bir slave'e yazma yapılmış gibi bildirilir.
+
+Ağ geçidi dışında **Evet**'in sınırları: yankıyı, rastlantıyla aynı baytları gönderen bir
+cihazdan ayıran hiçbir şey yoktur; yankısı olmayan bir adaptörde, kendisine gönderilenin
+aynısıyla yanıt veren bir cihazın yanıtı kaybolur. Kopya, baytlar hatta çıktıktan yarım saniye
+sonrasına kadar aranır; bozuk gelen kısa bir yankı olduğu gibi iletilir. Seri-seri bir eşlemede
+her portun ayarı ayrıdır.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash
