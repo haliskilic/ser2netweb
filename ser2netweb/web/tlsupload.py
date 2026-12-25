@@ -152,7 +152,7 @@ def same_issuer(pem: bytes) -> bool:
     """Do the issuer and the subject of the first certificate in `pem` have the same bytes
     (for names that can't be decoded: certinfo)?"""
     fields = _certificate_fields(pem)
-    return bool(fields) and fields[2] == fields[4]
+    return fields is not None and fields[2] == fields[4]
 
 
 def _read(path: str) -> Optional[bytes]:
