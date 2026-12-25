@@ -30,6 +30,7 @@ needs.
 """
 from __future__ import annotations
 
+import codecs
 import contextlib
 import getpass
 import json
@@ -299,6 +300,22 @@ def wait_answer(data_dir: str, request_id: str, take_s: float, answer_s: float =
 # --------------------------------------------------------------------------
 # the command line
 # --------------------------------------------------------------------------
+def _piped_line(stdin) -> str:
+    """The first line of a stdin that is no terminal, without the byte order mark a file
+    piped in may begin with. The mark says that the text is UTF-8, whatever stdin is
+    decoded as (Windows before Python 3.15: the ANSI code page)."""
+    if stdin is None:
+        return ""
+    raw = getattr(stdin, "buffer", None)
+    if hasattr(raw, "peek") and raw.peek(3).startswith(codecs.BOM_UTF8):
+        try:
+            return raw.readline().decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise AccountError("the password begins with a UTF-8 byte order mark but is not "
+                               "UTF-8 text") from None
+    return stdin.readline().removeprefix("\ufeff")
+
+
 def read_password(stdin) -> str:
     from .web.routes.forms import _password_problem
 
@@ -306,9 +323,7 @@ def read_password(stdin) -> str:
         password = getpass.getpass("New password (at least 8 characters): ")
         again = getpass.getpass("The same again: ")
     else:
-        # (a file piped in may begin with a byte order mark)
-        password = again = (stdin.readline() if stdin is not None else "").removeprefix(
-            "\ufeff").rstrip("\r\n")
+        password = again = _piped_line(stdin).rstrip("\r\n")
     if problem := _password_problem(password, again):
         raise AccountError(problem)
     return password
