@@ -41,6 +41,8 @@ import json
 import os
 import re
 import time
+import types
+from unittest import mock
 
 import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -391,6 +393,14 @@ def test_base_path_totp_and_rest() -> None:
                                         "network": {"bind_ip": "127.0.0.1", "port": 4012}})
         made = json.loads(body)
         assert st == 201 and header(h, "location") == f"/ser2net/api/v1/mappings/{made['id']}", h
+
+        async def start(_spec, **_kw):
+            return types.SimpleNamespace(id="r1", to_dict=lambda: {"id": "r1"})
+
+        with mock.patch.object(a.state.replays, "start", start):
+            st, h, body = a.call("POST", "/ser2net/api/v1/history/m-m1/replay", json_body={},
+                                 headers={"Authorization": f"Bearer {token}"})
+        assert st == 201 and header(h, "location") == "/ser2net/api/v1/replays/r1", (st, h, body)
     print("under the public URL's path: the two-factor code step and a REST Location  OK")
 
 

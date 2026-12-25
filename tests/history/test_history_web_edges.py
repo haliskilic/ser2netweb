@@ -38,6 +38,7 @@ import sys
 import tempfile
 import threading
 import time
+from unittest import mock
 import types
 import zipfile
 
@@ -588,6 +589,47 @@ def test_replay_form():
           "not offer and numbers that are none refused  OK")
 
 
+def test_folder_not_readable(a):
+    """A line's folder that can't be listed now: 503 with a text, the system's own only in
+    the log."""
+    reader = a.state.history.reader(K)
+
+    def fails():
+        raise OSError(24, "Too many open files", "/data/history/x")
+
+    with mock.patch.object(reader, "segments", fails):
+        for call in ("sessions", "events"):
+            st, doc, _ = api(a, "GET", f"/api/v1/history/{K}/{call}", TOKENS["operator"])
+            assert st == 503 and doc["error"] == "unavailable", (call, st, doc)
+            assert "can't be read now" in doc["detail"] and "/data" not in doc["detail"], doc
+    assert sum("its files can't be read now: [Errno 24]" in x for x in a.lines) == 2, a.lines
+    print("a folder that can't be listed: 503, the reason in the log  OK")
+
+
+def test_refused_replay_keeps_the_form(a, cookie):
+    from html import unescape
+    st, _h, page = a.call("POST", f"/api/history/{K}/replay", headers={
+        "Cookie": cookie, "X-CSRF-Token": CSRF}, fields={
+        "range": "custom", "from": "2027-01-15T08:00:00Z", "to": "2027-01-15T09:00:00Z",
+        "mode": "reply", "speed": "4", "loop": "1", "port": "15001", "idle": "30",
+        "hours": "2", "bind": "192.0.2.7", "allowed": "", "_csrf": CSRF})
+    page = unescape(page)
+    assert st == 200 and "data-replay-error" in page, (st, page[:300])
+    for part in ('value="custom" selected', 'value="2027-01-15T08:00:00Z"', 'value="30"',
+                 'value="2027-01-15T09:00:00Z"', 'value="reply" selected', 'value="4"',
+                 'value="1" checked', 'value="15001"', 'value="192.0.2.7"'):
+        assert part in page, part
+    assert page.count(" selected") == 2, page
+    st, _h, page = a.call("GET", f"/api/history/{K}/replay?session=3",
+                          headers={"Cookie": cookie})
+    assert st == 200 and 'value="session" selected' in page and page.count(" selected") == 1
+    for body in ({"session": 1e400}, {"speed": 10 ** 400}, {"idle_s": 10 ** 400}):
+        st, doc, _ = api(a, "POST", f"/api/v1/history/{K}/replay", TOKENS["operator"],
+                         json.loads(json.dumps(body)))
+        assert st == 400 and doc["error"] == "invalid", (list(body), st, doc)
+    print("a refused replay's box keeps what was typed; numbers beyond a float refused  OK")
+
+
 def test_replay_body(a):
     for body in ([1, 2], "replay", 5):
         st, doc, _ = api(a, "POST", f"/api/v1/history/{K}/replay", TOKENS["operator"], body)
@@ -619,6 +661,8 @@ def main() -> None:
         test_blf_checked_off_the_loop(a, op)
         test_client_gone_ends_the_page(a)
         test_replay_body(a)
+        test_folder_not_readable(a)
+        test_refused_replay_keeps_the_form(a, sign_in(a, "admin"))
         test_live_store(a)
     print(f"\nPASS: the traffic history's web layer at its edges ({time.monotonic() - t0:.1f} s)")
 

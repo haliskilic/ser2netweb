@@ -25,6 +25,7 @@ from ...engine.replay import (IDLE_DEFAULT_S, MODES, REPLAY_DEFAULT_S, REPLAY_MA
                               REPLAYS_MAX, ReplayRefused, ReplaySpec, parse_time)
 from ...config import ROLE_RANK
 from ...i18n import _
+from .. import proxy
 from ..starlette_compat import Route
 from .common import Ctx, acting_user, client_ip, current_user, has_role, read_form
 
@@ -92,17 +93,19 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     state = ctx.state
 
     def box(request: Request, key: str, error: str = "", done: str = "",
-            status_code: int = 200) -> Response:
+            status_code: int = 200, given: Any = None) -> Response:
+        """The Replay box; `given`: the fields of a start that was refused, shown as they
+        were typed."""
         if not key.startswith("m-") or state.config.get_mapping(key[2:]) is None and \
                 not state.history.exists(key):
             return PlainTextResponse(_("Mapping not found"), status_code=404)
-        q = request.query_params
+        q = request.query_params if given is None else given
         return ctx.render(request, "_replay.html", status_code=status_code, key=key,
                           jobs=state.replays.list(key, content=sees(request)), now=time.time(),
                           error=error, done=done, can_start=sees(request),
                           is_admin=has_role(current_user(request), "admin"),
                           ranges=RANGES, modes=MODES, session=q.get("session", ""),
-                          start=q.get("from", ""), end=q.get("to", ""),
+                          start=q.get("from", ""), end=q.get("to", ""), given=given,
                           idle_min=IDLE_DEFAULT_S // 60, hours=REPLAY_DEFAULT_S // 3600,
                           hours_max=REPLAY_MAX_S // 3600, replays_max=REPLAYS_MAX)
 
@@ -125,7 +128,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 _form_spec(key, form), user=acting_user(request), ip=client_ip(request),
                 admin=has_role(current_user(request), "admin"))
         except ReplayRefused as e:
-            return box(request, key, error=str(e))
+            return box(request, key, error=str(e), given=form)
         return box(request, key, done=_("Replay started: connect to port {0}.").format(
             job.port))
 
@@ -165,7 +168,8 @@ def api_routes(state: AppState) -> list[Route]:
         except ReplayRefused as e:
             return JSONResponse({"error": e.code, "detail": str(e)}, status_code=_status(e))
         return JSONResponse(job.to_dict(), status_code=201,
-                            headers={"Location": f"{API_PREFIX}/replays/{job.id}"})
+                            headers={"Location": proxy.url(request,
+                                                           f"{API_PREFIX}/replays/{job.id}")})
 
     async def replays(request: Request) -> Response:
         line = request.query_params.get("line")

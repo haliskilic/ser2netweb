@@ -218,7 +218,7 @@ class ReplaySpec:
                 return default
             try:
                 value = float(raw)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 raise ReplayRefused("invalid", _("{0} is not a number.").format(name)) from None
             if isinstance(raw, bool) or not lo <= value <= hi:
                 raise ReplayRefused("invalid", _("{0} is from {1} to {2}.").format(
@@ -241,7 +241,7 @@ class ReplaySpec:
         else:
             try:
                 sid = int(session)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 sid = -1
             if isinstance(session, bool) or sid < 0:
                 raise ReplayRefused("invalid", _("The session is a session number."))
