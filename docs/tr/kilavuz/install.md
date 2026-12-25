@@ -132,8 +132,9 @@ Kendin derlemek için:
 
 İlk çalıştırmada:
 1. **Konsolda** arayüzün hangi IP'den erişileceği sorulur (makine IP'leri; IPv4, IPv6 ya
-   da ikisi için tüm arayüzler; veya custom) ve port (varsayılan 8080). Başsız/servis
-   ortamında güvenli varsayılan **127.0.0.1**.
+   da ikisi için tüm arayüzler; veya custom) ve port (varsayılan 8080). Enter mevcut adresi
+   korur: ilk çalıştırmada bu, başsız/servis ortamının da varsayılanı olan güvenli
+   **127.0.0.1**'dir.
 2. Tarayıcıda açılan adrese gidin; **ilk ekranda admin parolasını belirleyin**. Sayfayı
    makinenin IP adresiyle ya da `localhost` ile açın: başka bir host adıyla (reverse proxy,
    Docker host'unun adı) gelindiğinde kurulum sayfası ayrıca `data/setup-code.txt`

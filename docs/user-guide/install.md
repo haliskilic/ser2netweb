@@ -125,8 +125,9 @@ Linux (in an old-glibc container, so the result runs on older distributions too)
 
 On first run:
 1. The **console** asks which local IP the admin UI binds to (machine IPs, every
-   interface for IPv4, IPv6 or both, or custom) and a port (default 8080).
-   Headless/service default is the safe **127.0.0.1**.
+   interface for IPv4, IPv6 or both, or custom) and a port (default 8080). Enter keeps
+   the address it has: the safe **127.0.0.1** on a first run, which is also the
+   headless/service default.
 2. Open the printed URL; **set the admin password** on the first screen. Open it by the
    machine's IP address or `localhost`: reached through another host name (a reverse
    proxy, the Docker host's name) the setup page also asks for the one-time code in
