@@ -120,7 +120,7 @@ RELEASE_FILES = ("ser2netweb-install.sh", "ser2netweb-standalone.service")
 CHECKSUMS = "SHA256SUMS"
 # what the update check reads (ser2netweb/updates/manifest.py builds it from the files)
 UPDATE_MANIFEST = "update-manifest.json"
-# The .deb / .rpm packages of the Linux executables (tools/build_packages.py), for each
+# The .deb / .rpm packages of the Linux executables (tools/build/build_packages.py), for each
 # executable's architecture: (Debian's name, RPM's name) of it
 PACKAGE_ARCHES = {"ser2netweb-linux-x64": ("amd64", "x86_64"),
                   "ser2netweb-linux-arm64": ("arm64", "aarch64")}

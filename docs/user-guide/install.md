@@ -115,7 +115,7 @@ reports, and mask IP addresses, user names and the host name in log lines you pa
 `ser2netweb --licenses` prints the license text of every component inside the
 executable (releases also attach it as `*.THIRD-PARTY-LICENSES.txt`).
 
-Build it yourself — Windows: `pwsh tools\build_standalone_windows.ps1` (what the release
+Build it yourself — Windows: `pwsh tools\build\build_standalone_windows.ps1` (what the release
 runs: the pinned python-build-standalone interpreter, the hash-locked packages, license
 texts and SBOM), or with a Python 3.12 of your own
 `pip install --require-hashes --only-binary=:all: -r requirements/lock.txt -r requirements/build.txt && pyinstaller packaging/pyinstaller/ser2netweb.spec`
@@ -395,7 +395,7 @@ Without compose, use the `docker run` command in
 limits).
 Published image (every release; amd64, arm64, and arm/v7 for 32-bit ARM such as 32-bit
 Raspberry Pi OS): `docker pull ghcr.io/haliskilic/ser2netweb:latest`
-(or `:3.2`, `:3.2.0`); `docker-compose.yml` uses it. Up to 2.9.x the image was
+(or `:X.Y`, `:X.Y.Z`); `docker-compose.yml` uses it. Up to 2.9.x the image was
 `ghcr.io/haliskilic/ser2net`: that image no longer exists (since 2026-11-13 a pull of it
 fails, and the 2.x images are no longer on GHCR), so change the image to
 `ghcr.io/haliskilic/ser2netweb`;

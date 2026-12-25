@@ -291,8 +291,7 @@ pipeline on any branch: it attests, releases, tags and uploads nothing (it leave
 version on GHCR).
 
 The release commit also updates the version lines of `ROADMAP.md` (its header and the
-Shipped entry) and the image tag examples in both READMEs and both guides (`:X.Y`,
-`:X.Y.Z`); when the UI
+Shipped entry); when the UI
 changed, the screenshots are taken again (`tools/dev/_capture_screenshots.py`, both languages).
 
 After a release is tagged, freeze what it writes: add the settings it introduced to
@@ -592,9 +591,8 @@ değişikliği gereken bir release tag taşınarak değil, yeni bir yama sürüm
 deneme olarak çalıştırır: hiçbir şeyi attest etmez, yayımlamaz, tag'lemez ya da PyPI'ye yüklemez (GHCR'da
 tag'siz bir imaj sürümü bırakır).
 
-Sürüm commit'i `ROADMAP.md`'nin sürüm satırlarını (başlığı ve Shipped girdisini) ve iki
-README'deki ve iki rehberdeki imaj tag örneklerini (`:X.Y`, `:X.Y.Z`) de günceller; arayüz
-değiştiyse ekran
+Sürüm commit'i `ROADMAP.md`'nin sürüm satırlarını (başlığı ve Shipped girdisini) da
+günceller; arayüz değiştiyse ekran
 görüntüleri yeniden alınır (`tools/dev/_capture_screenshots.py`, iki dilde).
 
 Bir sürüm tag'lendikten sonra yazdıkları dondurulur: getirdiği ayarlar

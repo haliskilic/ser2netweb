@@ -1,8 +1,8 @@
 """Re-download vendor/wheels/ (the offline install set) to match requirements.txt.
 
-    python tools/refresh_wheels.py           # update vendor/wheels/, drop stale wheels
-    python tools/refresh_wheels.py --check   # only report what is missing / stale / altered
-    python tools/refresh_wheels.py --verify  # (online) every wheel is the one PyPI publishes
+    python tools/release/refresh_wheels.py           # update vendor/wheels/, drop stale wheels
+    python tools/release/refresh_wheels.py --check   # only report what is missing / stale / altered
+    python tools/release/refresh_wheels.py --verify  # (online) every wheel is the one PyPI publishes
 
 bootstrap.py installs from vendor/wheels/ without network access, on Linux x86_64
 and Windows x64, Python 3.10–3.15. For every pinned requirement (with its markers)
@@ -12,7 +12,7 @@ the set holds:
   * a pure-Python ``py3-none-any`` wheel for the other Python versions — downloaded
     when the project publishes one, otherwise repacked from its cp311 wheel without
     the compiled speed-ups (markupsafe falls back to its Python implementation).
-tests/test_vendor_wheels.py checks the result for every Python/OS combination.
+tests/packaging/test_vendor_wheels.py checks the result for every Python/OS combination.
 
 vendor/wheels/SHA256SUMS (``sha256sum`` format) records every wheel's digest, so a
 wheel replaced under the same name shows up as a changed line in a pull request's diff

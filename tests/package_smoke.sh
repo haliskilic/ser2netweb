@@ -1,6 +1,6 @@
 #!/bin/sh
 # Smoke test of the .deb / .rpm packages (CI jobs "package on ..." in standalone.yml) that
-# tools/build_packages.py wrote into packages/, run from the repository's root:
+# tools/build/build_packages.py wrote into packages/, run from the repository's root:
 #   tests/package_smoke.sh IMAGE ARCH [systemd]
 #       In a clean IMAGE container of the runner's ARCH (x64 / arm64; debian:12 and
 #       ubuntu:24.04 get the .deb, fedora:latest and almalinux:9 the .rpm), installed with

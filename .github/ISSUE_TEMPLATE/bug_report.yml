@@ -29,7 +29,7 @@ body:
     id: about
     attributes:
       label: "`ser2netweb --about` çıktısı / output"
-      description: "Sürüm, işletim sistemi ve bileşenler. Bilinen klasörler kısaltılır (`<python>`, `<ser2netweb>`, `<bundle>`, `<override>`, `~`); kalan yollarda hesap adınız görünebilir, göndermeden önce bakın. / Version, OS and components. Known folders are shortened (`<python>`, `<ser2net>`, `<bundle>`, `<override>`, `~`); other paths can show your account name, so check before posting."
+      description: "Sürüm, işletim sistemi ve bileşenler. Bilinen klasörler kısaltılır (`<python>`, `<ser2netweb>`, `<bundle>`, `<override>`, `~`); kalan yollarda hesap adınız görünebilir, göndermeden önce bakın. / Version, OS and components. Known folders are shortened (`<python>`, `<ser2netweb>`, `<bundle>`, `<override>`, `~`); other paths can show your account name, so check before posting."
       render: text
     validations:
       required: true
@@ -40,6 +40,7 @@ body:
       options:
         - Windows .exe (elle / by hand)
         - Windows servisi / Windows service (--install-service)
+        - winget / Scoop / Chocolatey
         - Linux binary (elle / by hand)
         - Linux binary, systemd (ser2netweb-install.sh)
         - .deb / .rpm paketi / package (apt, dnf)
@@ -62,11 +63,16 @@ body:
         - Ağ, TCP / UDP / telnet / RFC 2217 / Network
         - Modbus gateway
         - MQTT / Sparkplug B
+        - CAN hatları / CAN buses
+        - Trafik geçmişi, arşivler / Traffic history, archives
+        - Konsol komutları, diziler / Console commands, sequences
+        - Önyükleyici ortamı / Bootloader environment
         - Web arayüzü / Web UI
         - Giriş, LDAP / OIDC / Sign-in
         - REST API
         - LAN cluster
         - Kurulum, yükseltme / Install, upgrade
+        - Güncellemeler, filo / Updates, fleet
         - Diğer / Other
     validations:
       required: true

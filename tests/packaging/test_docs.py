@@ -18,7 +18,10 @@
     language (the Turkish page the Turkish twins);
   * every relative link in the READMEs, docs/**/*.md, CONTRIBUTING.md, SECURITY.md and
     ROADMAP.md leads to a file of the repository, and a link to a heading of a Markdown file
-    (#anchor) to a heading that file has (GitHub's anchors).
+    (#anchor) to a heading that file has (GitHub's anchors);
+  * every script of tools/ and tests/ that the tools' usage lines, the workflows, the smoke
+    test scripts, the guides and CONTRIBUTING.md name is there;
+  * the bug report form names the folder labels `ser2netweb --about` prints.
 
 Pure file checks (no sockets).
 
@@ -267,11 +270,48 @@ def test_twins():
           "language's pages  OK")
 
 
+# files other than the repository's own: the Chocolatey package's script
+NOT_OURS = {"tools/chocolateyinstall.ps1"}
+
+
+def test_script_paths():
+    found, missing = 0, []
+    names = [n for n in CHECKED if n != "ROADMAP.md"]
+    for pattern in (("tools", "*", "*.*"), (".github", "**", "*.*"), ("tests", "*.sh")):
+        names += [os.path.relpath(p, ROOT).replace(os.sep, "/")
+                  for p in glob.glob(os.path.join(ROOT, *pattern), recursive=True)
+                  if p.endswith((".py", ".sh", ".ps1", ".yml", ".md"))]
+    assert "tools/release/package_repo.py" in names and ".github/workflows/ci.yml" in names
+    for name in sorted(set(names)):
+        for n, line in enumerate(read(name).splitlines(), 1):
+            for path in re.findall(r"(?<![\w./\\-])(?:tools|tests)[/\\][\w./\\-]+\.(?:py|sh|ps1)\b",
+                                   line):
+                path = path.replace("\\", "/")
+                found += 1
+                if path not in NOT_OURS and not os.path.isfile(os.path.join(ROOT, path)):
+                    missing.append(f"{name}:{n}: {path}")
+    assert found > 100, found
+    assert not missing, "no such script:\n  " + "\n  ".join(missing)
+    print(f"every script the usage lines, workflows and guides name exists ({found})  OK")
+
+
+def test_bug_report_labels():
+    from ser2netweb import cli
+    line = next(ln for ln in read(".github/ISSUE_TEMPLATE/bug_report.yml").splitlines()
+                if "Known folders are shortened" in ln)
+    for part in line.split("Known folders", 1):  # Turkish, English
+        labels = set(re.findall(r"`(<\w+>|~)`", part))
+        assert labels == set(cli._ROOT_LABELS), (labels, part)
+    print("the bug report form names the labels --about prints, in both languages  OK")
+
+
 def main():
     test_cli_options()
     test_guides_linked()
     test_links()
     test_twins()
+    test_script_paths()
+    test_bug_report_labels()
     print("\nPASS: the READMEs and docs/ point at what exists")
 
 

@@ -6,7 +6,7 @@ its version, stay in step with the release). Pure standard library — it emits 
 PyInstaller version-info format (a VSVersionInfo(...) expression), so it runs with the
 build interpreter on Windows and needs no image or signing tooling.
 
-    python3 tools/win_version_info.py build/win_version.txt
+    python3 tools/build/win_version_info.py build/win_version.txt
 """
 from __future__ import annotations
 

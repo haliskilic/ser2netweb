@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Move the distribution recipes in packaging/ to a release of ser2netweb:
 
-    python3 tools/bump_recipes.py 3.0.1                  # the tag v3.0.1's tarball, from GitHub
-    python3 tools/bump_recipes.py 3.0.1 --tarball FILE   # a tarball at hand (CI: git archive)
-    python3 tools/bump_recipes.py --check                # anything out of date? (offline)
+    python3 tools/release/bump_recipes.py 3.0.1                  # the tag v3.0.1's tarball, from GitHub
+    python3 tools/release/bump_recipes.py 3.0.1 --tarball FILE   # a tarball at hand (CI: git archive)
+    python3 tools/release/bump_recipes.py --check                # anything out of date? (offline)
 
 What it changes (docs/PACKAGING.md, "Recipes for distributions"):
 
@@ -22,7 +22,7 @@ The tarball is GitHub's archive of the tag (the recipes' Source), the browser li
 versions are those of its vendor/npm/package.json. With the version the recipes already
 have, only the checksums (and versions that drifted) change, no changelog entry. A changed
 dependency, a new file or test is not this tool's: the recipes are edited by hand then, and
-tests/test_distro_recipes.py checks them against pyproject.toml and the repository's unit.
+tests/packaging/test_distro_recipes.py checks them against pyproject.toml and the repository's unit.
 --check changes nothing and fails when a file would change (the tarball's checksums are
 left out: no download). Not run by release.yml; the maintainer runs it after a release and
 commits the result. Standard library only.

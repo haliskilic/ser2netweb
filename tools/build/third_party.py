@@ -1,7 +1,7 @@
 """Third-party component inventory of a ser2netweb build, from the build environment.
 
-    python tools/third_party.py licenses OUT.txt [--extra DIR]... [--strict]
-    python tools/third_party.py sbom OUT.cdx.json [--binaries LIST] [--strict]
+    python tools/build/third_party.py licenses OUT.txt [--extra DIR]... [--strict]
+    python tools/build/third_party.py sbom OUT.cdx.json [--binaries LIST] [--strict]
 
 Run it with the interpreter that builds the standalone executable (PyInstaller). It
 writes every bundled component's license text into one file, which ser2netweb.spec
@@ -13,10 +13,10 @@ and a CycloneDX SBOM of the same components. Components:
     expat, mpdecimal and SQLite, each with the version the interpreter reports and a CPE
     where NVD has one; the OpenSSL that cryptography links into its own module too,
   * every Python distribution the app imports at run time: the pins in
-    requirements.txt + requirements-optional.txt and their dependencies,
+    requirements.txt + requirements/optional.txt and their dependencies,
   * the PyInstaller bootloader and runtime hooks embedded in the executable,
   * the browser libraries in ser2netweb/web/static (vendor/npm/package.json, their license
-    texts in tools/licenses/npm/),
+    texts in packaging/assets/licenses/npm/),
   * ``--extra DIR``: further license texts (*.txt), e.g. the native libraries
     python-build-standalone links into the interpreter.
 
@@ -24,7 +24,7 @@ Licenses are SPDX expressions where the package's metadata gives one (License-Ex
 or a License field that is one); for the packages whose metadata doesn't, LICENSE_OVERRIDES
 names it, tied to the version it was checked at: a newer version falls back to the
 metadata's wording (and a warning) until the entry is checked again
-(tests/test_third_party.py fails in CI's vendor job while one is out of date).
+(tests/packaging/test_third_party.py fails in CI's vendor job while one is out of date).
 """
 from __future__ import annotations
 
