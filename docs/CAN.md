@@ -397,8 +397,9 @@ differences, and *Restore as it was* (admins; a live change, without its MQTT pa
 [guide](user-guide/change-history.md)). `/can/bittiming` is the bit-timing calculator,
 `/can/timeline` the serial + CAN timeline (operators). An operator blinks an adapter's LED
 with **Blink its LED** on its bus's page when the adapter can (`POST
-/api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or a SocketCAN
-adapter through the helper).
+/api/v1/can/buses/{id}/identify {"seconds": 5}`; a Kvaser through CANlib, or, on Linux
+through the helper, an adapter of the `kvaser_usb` driver from Linux 6.17; the button is not
+there for other SocketCAN drivers, and an older kernel can't blink it).
 
 ![The CAN buses: two adapters on one simulated bus, and a stopped one](screenshots/can-01-buses.png)
 
@@ -1113,7 +1114,7 @@ under `/api/v1/history/c-<bus id>/...`.
 
 - **REST:** `/api/v1/can/...` with a bearer token; the whole list with the bodies and
   answers is in `GET /api/v1/openapi.json` (no token needed), and an overview in the
-  README's *REST API*. `GET /api/v1/info` lists the features `can`, `can-lend`,
+  guide's [*REST API*](user-guide/rest-api.md). `GET /api/v1/info` lists the features `can`, `can-lend`,
   `can-record` and `live-settings`: a bus's answer has `live_change` (`null`, `changed`,
   `added`), a change's `"saved": false`; `GET .../buses/{id}/default` is what `config.json`
   has, `POST .../save-default` and `.../revert` (admin token; also for a bus deleted live)
@@ -1329,7 +1330,7 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   drops what waits. The driver counts every start of the interface in its restart counter,
   so the status's "restarts" also counts set-ups and flushes; bus-offs are counted apart.
 - **Time stamps.** Linux 7.0 stamps received and transmitted frames with the adapter's clock.
-- **The LED.** "Blink its LED" works on Linux (`ethtool --identify`) and on Windows, where it
+- **The LED.** "Blink its LED" works on Linux (`ethtool --identify`, from Linux 6.17) and on Windows, where it
   switches the LEDs on and off in turn (one long "on" shows nothing while the channel is on
   bus).
 - **Plugged in later, numbered anew.** CANlib finds an adapter plugged in (or attached over

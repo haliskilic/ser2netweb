@@ -171,7 +171,7 @@ söyler.
 
 Form temel ayarlarla başlar (ad, **Etkin**, adaptör, bit zamanlaması ve *Dinle ya da hatta
 katıl*); diğer kısımlar katlanmış bölümlerdir: her birinde içinde ne olduğunu söyleyen bir
-satır ve *2 değişti* gibi bir sayaç vardır, yani ayarlarından kaçının yeni bir hattınkinden
+satır ve *2 değişiklik* gibi bir etiket vardır, yani ayarlarından kaçının yeni bir hattınkinden
 farklı olduğu. *Ödünç* yalnızca bir SocketCAN adaptöründe görünür; tarayıcının geçersiz
 bulduğu bir alan kendi bölümünü açar. 1100 px ya da daha geniş bir ekranda formun yanındaki
 bir içindekiler listesi her bölüme götürür; 721 px'ten itibaren düğmeler pencerenin altında
@@ -414,8 +414,9 @@ verir: yapılandırmanın onu değiştiren sürümleri, farklar ve *O hâline ge
 `/can/timeline` seri + CAN zaman çizelgesi (operatörler). Bir operatör, adaptör
 destekliyorsa hattının sayfasındaki **LED'ini yakıp söndür** ile adaptörün LED'ini yakıp
 söndürür (`POST
-/api/v1/can/buses/{id}/identify {"seconds": 5}`; CANlib üzerinden bir Kvaser ya da yardımcı
-üzerinden bir SocketCAN adaptörü).
+/api/v1/can/buses/{id}/identify {"seconds": 5}`; CANlib üzerinden bir Kvaser ya da Linux'ta
+yardımcı üzerinden, Linux 6.17'den itibaren `kvaser_usb` sürücüsünün bir adaptörü; diğer
+SocketCAN sürücülerinde düğme yoktur, daha eski bir çekirdek de LED'i yakıp söndüremez).
 
 ![CAN hatları: benzetilmiş tek bir hatta iki adaptör ve durdurulmuş bir hat](../screenshots/tr/can-01-buses.png)
 
@@ -1151,8 +1152,8 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
 ## REST API, akış protokolü, metrikler
 
 - **REST:** bearer token ile `/api/v1/can/...`; gövdeleri ve yanıtlarıyla tüm liste
-  `GET /api/v1/openapi.json`'dadır (token gerekmez), bir özet de README'nin *REST API*
-  bölümünde. `GET /api/v1/info` `can`, `can-lend`, `can-record` ve `live-settings`
+  `GET /api/v1/openapi.json`'dadır (token gerekmez), bir özet de rehberin
+  [*REST API*](kilavuz/rest-api.md) sayfasında. `GET /api/v1/info` `can`, `can-lend`, `can-record` ve `live-settings`
   özelliklerini listeler: bir hattın yanıtında `live_change` (`null`, `changed`, `added`), bir
   değişikliğin yanıtında `"saved": false` vardır; `GET .../buses/{id}/default` `config.json`'un
   tuttuğudur, `POST .../save-default` ve `.../revert` (admin token'ı; canlı silinmiş bir hat
@@ -1380,7 +1381,7 @@ Kvaser'in 5.53 sürücüleri (CANlib) ve CanKing 7.6 ile gösterdikleri:
   status'taki "restarts" kurulumları ve boşaltmaları da sayar; bus-off'lar ayrı sayılır.
 - **Zaman damgaları.** Linux 7.0 alınan ve gönderilen çerçeveleri adaptörün saatiyle
   damgalar.
-- **LED.** "LED'ini yakıp söndür" Linux'ta (`ethtool --identify`) ve Windows'ta çalışır;
+- **LED.** "LED'ini yakıp söndür" Linux'ta (`ethtool --identify`, Linux 6.17'den itibaren) ve Windows'ta çalışır;
   Windows'ta LED'leri sırayla yakıp söndürür (kanal hattayken tek bir uzun "açık" hiçbir şey
   göstermez).
 - **Sonradan takılan, yeniden numaralanan.** CANlib, ser2netweb başladıktan sonra takılan

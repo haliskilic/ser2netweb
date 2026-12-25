@@ -274,9 +274,9 @@ hattın formu o zaman CANlib kanallarını seri numaralarıyla listeler. Adaptö
 numarasıyla seçin: yeniden takıldığında kanal numaraları değişebilir.
 
 CANlib bir kanalın bit hızını ve modlarını onu ilk açan programa bırakır: kanalda zaten
-CanKing ya da başka bir CANlib aracı varsa hat, ayarlarının uygulanmadığını söyler (diğer
-programı kapatın ya da orada aynı bit hızını ayarlayın, sonra hattı yeniden başlatın; ya da
-ser2netweb'i önce başlatın).
+CanKing ya da başka bir CANlib aracı varsa hat, ayarlarının uygulanmadığını söyler. Diğer
+programı kapatın: hat kanalı yaklaşık 5 sn içinde kendi ayarlarıyla kendiliğinden kurar. Ya da
+orada aynı bit hızını ayarlayın veya ser2netweb'i önce başlatın.
 
 Bir hattın ağ servisleri eşleme portları gibi dinler ve aynı güvenlik duvarı kuralını
 gerektirir ([Windows Güvenlik Duvarı](#windows-güvenlik-duvarı)). Adaptörü USB/IP üzerinden

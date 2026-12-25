@@ -263,8 +263,8 @@ channel numbers can change when it is plugged in again.
 
 CANlib gives a channel's bit rate and modes to the program that opened it first: with
 CanKing or another CANlib tool already on the channel, the bus says that its settings did
-not take (close the other program or set the same bit rate there, then restart the bus, or
-start ser2netweb first).
+not take. Close the other program: the bus then sets the channel up with its own settings by
+itself within about 5 s. Or set the same bit rate there, or start ser2netweb first.
 
 A bus's network services listen like the mapping ports and need the same firewall rule
 ([Windows Firewall](#windows-firewall)). Lending the adapter over USB/IP needs a Linux
