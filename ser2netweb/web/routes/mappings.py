@@ -607,8 +607,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # the focus then: the mapping's Edit button (a new one's, once the table shows it)
         focus = f"m-{saved.id}-edit"
         stored = state.config.get_mapping(saved.id)
+        # what the save itself changed (the poll points of a mapping that is no gateway any
+        # more ...: forms._reset_unfitting), then warnings about the settings
+        replaced = [n for n in stored.input_notes if n.kind == "replaced"] \
+            if stored is not None else []
+        if replaced:
+            state.log(f"mapping '{msg}': " + "; ".join(n.text() for n in replaced))
         warnings = " ".join(filter(None, [
-            not_default, *(ops.pool_warnings(state, stored) if stored is not None else []),
+            not_default, *(n.warning for n in replaced),
+            *(ops.pool_warnings(state, stored) if stored is not None else []),
             *(content_rule_warnings(stored.options.content_rules) if stored is not None
               else [])]))
         as_default = form.get("save_default") == "1" and not not_default

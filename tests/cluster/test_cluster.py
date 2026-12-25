@@ -750,10 +750,8 @@ def test_manual_peer_and_remote_control():
             got = post_page("/api/cluster/peer-save", browser_post(page))
             assert got == (200, ""), (sink["name"], got)
         after = b_mappings()
-        assert form_cases.relevant(after) == form_cases.relevant(before), [
-            (a["name"], a, b_) for a, b_ in zip(form_cases.relevant(before),
-                                                form_cases.relevant(after), strict=True)
-            if a != b_][:1]
+        assert after == before, [(a["name"], a, b_) for a, b_ in zip(before, after, strict=True)
+                                 if a != b_][:1]
         print(f"remote edit: {len(form_cases.mappings())} kitchen-sink mappings saved "
               "unchanged through the rendered form keep every setting  OK")
 

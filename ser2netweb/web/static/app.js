@@ -292,6 +292,16 @@ function syncPortPaths(root, focus) {
   });
 }
 
+// 2a') "Find this device by its USB identity" changed: the save then binds the mapping to the
+//      adapter that has the port name now; else it stays bound to its own (routes/forms.py,
+//      apply_usb_match).
+document.addEventListener("change", function (e) {
+  var box = e.target, name = box.name || "";
+  if (!box.form || !/^serial_(b_)?usb_match$/.test(name)) return;
+  var anew = box.form.querySelector('[name="' + name + '_anew"]');
+  if (anew) anew.value = "1";
+});
+
 // 2b) data-show-when="field=v1,v2": show the element only when the form control
 //     named `field` has one of those values; hidden blocks are also disabled so
 //     their inputs neither submit nor block validation (CSP-safe; no inline JS).

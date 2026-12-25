@@ -308,6 +308,7 @@ PORTABLE = [
     "config/test_config_edits.py",
     "serial/test_start_idempotent.py",
     "web/test_mapping_form_roundtrip.py",  # every setting survives an unchanged form save
+    "web/test_mapping_form_edits.py",  # what an edit may not change unsaid: USB binding, bind IP, hidden settings
     "cluster/test_mixed_version_edit.py",   # fleet-view edits with 2.7.1 / 2.8.0 / 2.8.1 nodes
     "config/test_edit_conflicts.py",
     "ops/test_storage.py",         # disk space and retention (no real disk filled)
