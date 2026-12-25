@@ -263,7 +263,7 @@ table.grid tr.notes-row td { padding-top: 0; }
 .mform, .authform { display: block; }
 label { display: block; margin-bottom: var(--sp-3); font-size: var(--fs-sm); color: var(--muted); }
 label.chk { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: var(--fs-ui); }
-input[type=text], input[type=password], input[type=url], input[type=number], input[type=search], select, textarea {
+input[type=text], input[type=password], input[type=url], input[type=number], input[type=search], input[type=datetime-local], select, textarea {
   width: 100%; margin-top: 4px; padding: 7px 10px; min-height: 36px; background: var(--bg);
   color: var(--text); border: 1px solid var(--border-strong); border-radius: var(--r-ctl);
   font-family: inherit; font-size: var(--fs-ui);
@@ -757,8 +757,8 @@ table.history-sessions tr.history-session:focus-visible td { outline: 2px solid 
 .history-cover-hint { margin: 0 0 8px; }
 table.history-sessions .h-replay { margin-left: 4px; }
 .history-filters input[type="datetime-local"] { width: 100%; min-width: 0; }
-.history-filters .history-jump { display: inline-flex; align-items: center; gap: 6px; margin: 0; }
-.history-filters .history-jump input { width: auto; }
+.history-filters .history-jump { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; max-width: 100%; }
+.history-filters .history-jump input { width: auto; max-width: 100%; margin-top: 0; }
 table.history-lines td .sub, table.history-deleted td .sub { color: var(--muted); font-size: var(--fs-xs); margin-top: 2px; }
 table.history-lines form.inline { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 table.history-lines form.inline input.narrow { width: 6.5rem; }
