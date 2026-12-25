@@ -57,6 +57,16 @@ STALE_WILL_S = 1.5 * KEEPALIVE_S + 5
 MAX_QUEUED_MESSAGES = 10000
 # aclose(): how long a mapping's stop waits for the broker to take the last messages
 MQTT_CLOSE_TIMEOUT_S = 3.0
+# paho's network thread is looked after this often: one that ended (an error paho does not
+# expect) is replaced by a new connection
+THREAD_CHECK_S = 5.0
+# A connection lost sooner than this after it was accepted is a short one: after FLAPS_LOGGED
+# of them in a row they are only counted, into a line every FLAP_SUMMARY_S
+STEADY_S = 10.0
+FLAPS_LOGGED = 3
+FLAP_SUMMARY_S = 900.0
+# Messages whose topic can't be read are logged at most this often
+BAD_TOPIC_NOTE_S = 60.0
 _NO_CONN = 4      # paho's MQTT_ERR_NO_CONN: a QoS 0 message with no connection is dropped
 _QUEUE_SIZE = 15  # paho's MQTT_ERR_QUEUE_SIZE
 
@@ -151,6 +161,16 @@ class MqttPublisher:
         self._queue_full = False         # paho's queue overflowed (logged) since the connect
         self._held: dict[str, bytes] = {}    # QoS 1/2 polled values while not connected
         self._paho: Any = None           # the paho client module (texts of paho 1.x codes)
+        self._watch: Optional[asyncio.TimerHandle] = None    # the next _check_thread
+        self._restarting: Optional[asyncio.Task] = None      # ... and what it started
+        self._cycling = False            # restart() is stopping and starting the thread
+        self._bad_messages = 0           # with an unreadable topic, since the last line
+        self._bad_said: Optional[float] = None               # ... and when that was
+        self._up_at = 0.0                # time.monotonic() of the last accepted connection
+        self._flaps = 0                  # short connections in a row (see FLAPS_LOGGED)
+        self._flap_said: set[str] = set()                    # problems logged during them
+        self._flap_line = 0.0            # time.monotonic() of the next line about them
+        self._steady: Optional[asyncio.TimerHandle] = None   # they are over: _held_on
 
     def connect(self) -> bool:
         owned = self._client is None  # an injected client (tests) is driven externally
@@ -159,6 +179,10 @@ class MqttPublisher:
             problem = f"the base topic {self._data_topic!r} contains '+' or '#'"
             self._log(f"MQTT publishing disabled: {problem}, which a message can't be "
                       "published to")
+            self._set_state("off", problem)
+            return False
+        if problem := _host_problem(self._s.host):  # (it would end paho's network thread)
+            self._log(f"MQTT publishing disabled: {problem}")
             self._set_state("off", problem)
             return False
         if owned:
@@ -187,6 +211,8 @@ class MqttPublisher:
                     self._set_state("off", f"TLS: {e}")
                     self._client = None
                     return False
+            # an error in a callback is logged by paho, it does not end its network thread
+            self._client.suppress_exceptions = True
             with contextlib.suppress(Exception):  # (paho takes it only while unconnected)
                 self._client.max_queued_messages_set(MAX_QUEUED_MESSAGES)
         with contextlib.suppress(RuntimeError):
@@ -205,6 +231,8 @@ class MqttPublisher:
             with contextlib.suppress(Exception):
                 self._connect_async(self._client)
                 self._client.loop_start()
+            if self._loop is not None:
+                self._watch = self._loop.call_later(THREAD_CHECK_S, self._check_thread)
         # the "online" birth goes out once the broker has accepted the connection
         # (handle_connect): paho drops a QoS 0 message published before it has a socket
         self._connected = True
@@ -304,9 +332,53 @@ class MqttPublisher:
         if not self._connected:  # a late callback after close()
             return
         self._set_state("down", problem, code)
-        if problem != self._said:
+        if self._flaps >= FLAPS_LOGGED:
+            self._flapping(problem)
+        elif problem != self._said:
             self._said = problem
             self._log(f"MQTT: {problem}; trying again")
+
+    def _flapping(self, problem: str) -> None:
+        """An attempt or a connection failed while the broker takes the client and drops it
+        again and again: each new problem once, then a count every FLAP_SUMMARY_S."""
+        now = time.monotonic()
+        if problem not in self._flap_said and len(self._flap_said) < 20:
+            self._flap_said.add(problem)
+            self._log(f"MQTT: {problem}; {self._flaps} connections in a row ended within "
+                      f"{STEADY_S:g} s (another client with the same client ID?): trying "
+                      f"again, from now on logged every {FLAP_SUMMARY_S / 60:g} minutes")
+            self._flap_line = now + FLAP_SUMMARY_S
+        elif now >= self._flap_line:
+            self._log(f"MQTT: {problem}; still trying: {self._flaps} connections in a row "
+                      f"ended within {STEADY_S:g} s")
+            self._flap_line = now + FLAP_SUMMARY_S
+
+    def _held_on(self) -> None:
+        """A connection after a row of short ones has lasted STEADY_S."""
+        self._steady = None
+        self._log(f"MQTT: the connection to {self._broker} holds again after {self._flaps} "
+                  "short ones")
+        self._flaps, self._said = 0, None
+        self._flap_said.clear()
+
+    def _check_thread(self) -> None:
+        """Every THREAD_CHECK_S: paho's loop_start() refuses while its network thread runs;
+        when it does not, the thread had ended, and with it every reconnect."""
+        self._watch = None
+        client = self._client
+        if client is None or self._closing or self._loop is None:
+            return
+        if not self._cycling and self._thread_ended(client):
+            self._down("the MQTT client's network thread had ended (its error is in the "
+                       "server's log)")
+            self._restarting = self._loop.create_task(self.restart(), name="mqtt-restart")
+        self._watch = self._loop.call_later(THREAD_CHECK_S, self._check_thread)
+
+    @staticmethod
+    def _thread_ended(client: Any) -> bool:
+        thread = getattr(client, "_thread", False)  # (paho 2: None once it has ended;
+        return thread is None or (                  # paho 1.6: the thread that ended)
+            isinstance(thread, threading.Thread) and not thread.is_alive())
 
     def _text(self, rc, connack: bool = False) -> str:
         """A CONNACK / disconnect code as text: paho 2's ReasonCode reads itself (as does
@@ -334,7 +406,7 @@ class MqttPublisher:
             self._client.will_set(will[0], will[1], qos=will[2], retain=will[3])
 
     def _paho_on_disconnect(self, client, userdata, *args) -> None:
-        if callable(self._will):  # paho reconnects with whatever will is set now
+        if callable(self._will) and not self._closing:  # paho reconnects with whatever will is set now
             self._set_will()
             self._renewals += 1
         # paho 2: (flags, reason code, properties); paho 1.x: (rc,), MQTT 5: (rc, properties)
@@ -371,7 +443,11 @@ class MqttPublisher:
                 with contextlib.suppress(Exception):
                     client.loop_stop()
                     client.disconnect()
-        await asyncio.to_thread(cycle)
+        self._cycling = True
+        try:
+            await asyncio.to_thread(cycle)
+        finally:
+            self._cycling = False
 
     # ---- paho callbacks (its network thread) -> the event loop ----
     def _call_soon(self, fn, *args) -> None:
@@ -413,8 +489,21 @@ class MqttPublisher:
             self._call_soon(self._publish_rejected, self._text(args[0]))
 
     def _paho_on_message(self, client, userdata, msg) -> None:
-        self._call_soon(self.handle_message, msg.topic, bytes(msg.payload),
+        try:
+            topic = msg.topic
+        except UnicodeDecodeError:  # (paho decodes it here; not every broker checks topics)
+            self._call_soon(self._unreadable_topic)
+            return
+        self._call_soon(self.handle_message, topic, bytes(msg.payload),
                         bool(getattr(msg, "retain", False)))
+
+    def _unreadable_topic(self) -> None:
+        self._bad_messages += 1
+        now = time.monotonic()
+        if self._bad_said is None or now - self._bad_said >= BAD_TOPIC_NOTE_S:
+            self._log(f"MQTT: ignored {self._bad_messages} message(s) whose topic is not valid "
+                      "UTF-8")
+            self._bad_said, self._bad_messages = now, 0
 
     def handle_connect(self) -> None:
         """After every (re)connect: the retained "online" birth, the subscriptions again,
@@ -423,10 +512,15 @@ class MqttPublisher:
             return
         self._sessions += 1
         self._set_state("connected")
-        self._said = None
+        self._up_at = time.monotonic()
         self._queue_full = False
         self._rejections.clear()
-        self._log(f"MQTT: connected to {self._broker}")
+        if self._flaps < FLAPS_LOGGED:
+            self._said = None
+            self._log(f"MQTT: connected to {self._broker}")
+        elif self._loop is not None:
+            self._stop_steady()
+            self._steady = self._loop.call_later(STEADY_S, self._held_on)
         if self._birth:
             self._publish(self._status_topic, b"online", retain=True)
             if not self._s.client_id and self._loop is not None:
@@ -456,8 +550,11 @@ class MqttPublisher:
         ``code``: the MQTT 5 reason code it ended with."""
         if not self._connected or refused:
             return
+        self._stop_steady()
         if self.state["state"] == "connected":
             if failed:
+                short = time.monotonic() - self._up_at < STEADY_S
+                self._flaps = self._flaps + 1 if short else 0
                 self._down(f"lost the connection to {self._broker}: {reason}", code)
             else:
                 self._set_state("connecting")
@@ -465,9 +562,14 @@ class MqttPublisher:
             self._down(f"{self._broker} closed the connection before accepting it: {reason}",
                        code)
 
+    def _stop_steady(self) -> None:
+        if self._steady is not None:
+            self._steady.cancel()
+            self._steady = None
+
     def _subscribe_refused(self, mid: int, why: str = "") -> None:
         topic = self._sub_mids.pop(mid, None)
-        if self._connected and topic is not None:
+        if self._connected and topic is not None and self._flaps < FLAPS_LOGGED:
             self._log(f"MQTT: {self._broker} refused the subscription to {shown(topic, 120)}"
                       f"{': ' + why if why else ''}; "
                       "messages on it won't arrive (the broker's access rules?)")
@@ -612,12 +714,27 @@ class MqttPublisher:
         if self._rebirth is not None:
             self._rebirth.cancel()
             self._rebirth = None
+        if self._watch is not None:
+            self._watch.cancel()
+            self._watch = None
+        self._stop_steady()
         topic, payload, qos, retain = final or (self._status_topic, b"offline", None, True)
         if final is not None or self._birth:
             with contextlib.suppress(Exception):
                 client.publish(topic, payload, qos=self._s.qos if qos is None else qos,
                                retain=retain)
         return client
+
+
+def _host_problem(host: Any) -> str:
+    """Why a broker host can't be looked up at all ("": it can): Python encodes a host name
+    before it asks for its address, and refuses an empty part or one over 63 characters."""
+    try:
+        str(host).encode("idna")
+    except UnicodeError:
+        return (f"the broker host {shown(host, 80)} is not a host name (an empty part between "
+                "dots, or one over 63 characters)")
+    return ""
 
 
 def _expiry(value: Any) -> int:
