@@ -916,7 +916,8 @@ all recordings of a bus together, hourly (and at each new file of the continuous
 files older than `record.keep_days` go (0: Settings' trace age), then the oldest while they
 take more than `record.keep_mb` (1024 MB by default; 0: no limit); files being written or
 replayed stay. Below the free-space floor of the traces a recording pauses, and goes on in a
-new file once there is room.
+new file once there is room. When the clock is set back, an ASC, TRC or BLF recording goes on
+in a new file (their times count from the file's first frame).
 
 **Loss is never silent.** A recording reads the bus through a session of its own; frames it
 could not take in time are read from the ring buffer afterwards, and what the ring no
@@ -937,7 +938,9 @@ data it begins with, with a mask), an error frame (of some classes, or any), a c
 bus state (to error warning, error passive, bus-off, error active again, or any), a
 signal's value (with a database: above, at least, below, at most, equals, is not, inside,
 outside, changes by more than), a text on a serial console (a mapping: plain text or a
-regular expression, in what the device sends, what is sent to it, or both), or *Trigger
+regular expression, in what the device sends, what is sent to it, or both; a match in what is
+sent to the device names the pattern only, since viewers see a bus's captures and its log; a
+regular expression that takes too long on test texts is refused), or *Trigger
 now* (`POST .../captures/{job}/fire`). It then writes the seconds before the trigger, taken
 from the ring as far back as it reaches (the file says when it had less), and the seconds
 after it; or, with something that ends it (the same kinds), up to that and the seconds after
@@ -969,7 +972,8 @@ fast as the bus takes them (`asap`: the file's times ignored), a gap between loo
 traffic history replays the same way ([Traffic history](#traffic-history)). Frames go at
 absolute times (delays never add up); the card shows how many went, how many were late and
 how long after their time they were on the bus. A file faster than the bus can take (a high
-speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. A
+speed, a lower bit rate) goes out late, at the bus's pace: no frame is dropped for that. Of
+a recording still being written it plays what the file had when the replay started. A
 BLF container that unpacks to more than 4 MB ends the file there (no tool writes such: that
 is a decompression bomb).
 
@@ -1094,7 +1098,8 @@ played again in a later loop. The frames are read from the history as they go (t
 frame count is an upper estimate until the first loop is over; *Stop* ends it at once, also in
 a large range; with several loops, one loop's frames are kept for the next ones when they fit
 in 8 MB, about 320 000 classic frames, else every loop reads the history again). The
-replay is timed by the steady-clock stamps the history keeps with the frames, so a step of
+replay ends with an error when the history drops part of the range meanwhile (its size limit)
+or is cleared. It is timed by the steady-clock stamps the history keeps with the frames, so a step of
 the computer's clock (forward, back, the first time synchronisation of a computer without a
 battery-backed clock) is neither a pause nor a burst; `from` and `to` are the recorded
 times. As fast as possible, the gap between loops is kept and the card's lag is how long

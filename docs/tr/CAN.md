@@ -943,7 +943,8 @@ kayıtları için birlikte, saatte bir (ve sürekli iz kaydının her yeni dosya
 `record.keep_days`'ten eski dosyalar gider (0: Ayarlar'daki trace saklama süresi), sonra
 `record.keep_mb`'tan (varsayılan 1024 MB; 0: sınır yok) fazla yer kapladıkları sürece en
 eskiler; yazılan ya da oynatılan dosyalar kalır. Trace'lerin boş alan tabanının altında bir
-kayıt duraklar ve yer açılınca yeni bir dosyada devam eder.
+kayıt duraklar ve yer açılınca yeni bir dosyada devam eder. Saat geri alındığında ASC, TRC
+ya da BLF kaydı yeni bir dosyada sürer (bunlarda zamanlar dosyanın ilk çerçevesinden sayılır).
 
 **Kayıp asla sessiz kalmaz.** Bir kayıt hattı kendine ait bir oturumla okur; zamanında
 alamadığı çerçeveler sonradan halka tampondan okunur, halkanın artık tutmadığı sayılır
@@ -965,7 +966,9 @@ durumunun değişmesi (hata uyarısına, hata pasife, bus-off'a, yeniden hata et
 herhangi birine), bir sinyalin değeri (bir veritabanıyla: üstünde, en az, altında, en
 fazla, eşittir, değildir, içinde, dışında, şundan fazla değişir), bir seri konsoldaki bir
 metin (bir eşleme: düz metin ya da düzenli ifade; cihazın gönderdiğinde, ona gönderilende
-ya da ikisinde) ya da *Şimdi tetikle* (`POST .../captures/{job}/fire`). Sonra tetikleyiciden
+ya da ikisinde; cihaza gönderilende bulunan bir metnin yalnızca deseni yazılır, çünkü bir
+hattın yakalamalarını ve logunu viewer'lar da görür; deneme metinlerinde çok uzun süren bir
+düzenli ifade kabul edilmez) ya da *Şimdi tetikle* (`POST .../captures/{job}/fire`). Sonra tetikleyiciden
 önceki saniyeleri, halkadan ulaşabildiği kadar geriye giderek (dosya daha azı olduğunda
 bunu söyler), ve sonraki saniyeleri yazar; ya da onu bitiren bir şeyle (aynı türlerden), o
 şeye kadar ve ondan sonraki saniyeleri; ikisi de yoksa *Durdur*'a kadar. Sınırlar:
@@ -1000,7 +1003,8 @@ zaman aralığı ya da bir oturumu da aynı şekilde oynatılır
 ([Trafik geçmişi](#trafik-geçmişi)). Çerçeveler mutlak zamanlarda gider (gecikmeler asla
 birikmez); kart kaçının gittiğini, kaçının geciktiğini ve zamanlarından ne kadar sonra hatta
 olduklarını gösterir. Hattın alabileceğinden hızlı bir dosya (yüksek bir hız, daha düşük bir
-bit hızı) geç, hattın hızında gider: bu yüzden hiçbir çerçeve atılmaz. Açıldığında 4 MB'tan
+bit hızı) geç, hattın hızında gider: bu yüzden hiçbir çerçeve atılmaz. Hâlâ yazılan bir
+kaydın, oynatma başladığında dosyada olan kadarı oynatılır. Açıldığında 4 MB'tan
 büyük olan bir BLF kabı dosyayı orada bitirir (hiçbir araç böylesini yazmaz: bu bir
 sıkıştırma bombasıdır).
 
@@ -1131,7 +1135,8 @@ geçmişin de kaydettiği kendi çerçeveleri sonraki bir turda asla yeniden oyn
 giderken geçmişten okunur (kartın çerçeve sayısı ilk tur bitene kadar bir üst tahmindir;
 *Durdur* onu hemen bitirir, büyük bir aralıkta da; birkaç turda, bir turun çerçeveleri 8 MB'a,
 yaklaşık 320 000 klasik çerçeveye sığarsa sonraki turlar için tutulur, yoksa her tur geçmişi
-yeniden okur). Oynatma, geçmişin çerçevelerle birlikte tuttuğu monoton saat damgalarıyla
+yeniden okur). Bu sırada geçmiş aralığın bir bölümünü boyut sınırı yüzünden atarsa ya da
+temizlenirse oynatma bir hatayla biter. Oynatma, geçmişin çerçevelerle birlikte tuttuğu monoton saat damgalarıyla
 zamanlanır; böylece bilgisayar saatinin bir sıçraması (ileri, geri, pil destekli saati olmayan
 bir bilgisayarın ilk zaman eşitlemesi) ne bir duraklama ne de bir patlama olur; `from` ve `to`
 kaydedilen zamanlardır. Olabildiğince hızlı oynatmada turlar arası bekleme korunur ve kartın
