@@ -468,11 +468,11 @@ class Pdu:
                 status = 401 if pdu.key is not None and got != pdu.key else pdu.status
                 if status == 200:
                     pdu.act(self.path)
-                self.send_response(status)
-                self.end_headers()
-                with pdu.lock:
+                with pdu.lock:   # (before the answer: who gets it may look at once)
                     pdu.hits.append({"path": self.path, "body": body, "start": t0,
                                      "end": time.monotonic(), "status": status, "key": got})
+                self.send_response(status)
+                self.end_headers()
             do_PUT = do_GET = do_POST
 
             def log_message(self, *a):
