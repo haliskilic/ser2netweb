@@ -260,11 +260,15 @@ class Plugin(unittest.TestCase):
         self.assertIsNone(watcher.recv(0.3), "the frame is still sent")
         # a task for a time: its count goes on as it was
         task = bus.send_periodic(can.Message(arbitration_id=0x556, data=b"\x01",
-                                             is_extended_id=False), 0.03, duration=0.3)
-        time.sleep(0.1)
+                                             is_extended_id=False), 0.2, duration=2.0)
+
+        def beats_now() -> list:
+            return [f for f in list(self.srv.ring) if f.can_id == 0x556]
+
+        until(beats_now, what="its first beat")
         task.modify_data(can.Message(arbitration_id=0x556, data=b"\x02", is_extended_id=False))
-        time.sleep(0.6)
-        beats = [f for f in self.srv.ring if f.can_id == 0x556]
+        until(lambda: not any(s.jobs for s in self.srv.sessions.values()), what="its end")
+        beats = beats_now()
         self.assertEqual(len(beats), 10)
         self.assertEqual(beats[-1].data, b"\x02")
         # its time is over: new data changes nothing, as with python-can's own tasks
