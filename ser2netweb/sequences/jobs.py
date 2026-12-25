@@ -764,7 +764,8 @@ class Jobs:
             session.start()
             try:
                 out = await body(session, job) or {}
-                await session.errors_looked()
+                if session.errors:   # (else a program that ended well is done, whatever
+                    await session.errors_looked()   # became of the mapping meanwhile)
                 job.result = {"state": "done", "reason": "", "detail": "", "step": job.step,
                               "bytes_sent": session.bytes_sent, **out}
             except StepFailed as e:
