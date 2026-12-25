@@ -167,8 +167,8 @@ def pack(msg: MessageDef, raws: Mapping[str, int | float], padding: int = 0) -> 
 
 def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float:
     """The raw value of a physical value (a number, or a value table's name); `strict`:
-    EncodeError outside the signal's minimum..maximum or raw range, else cut to the raw
-    range."""
+    EncodeError outside the signal's minimum..maximum (but for the number of a named raw
+    value) or raw range, else cut to the raw range."""
     if not isinstance(value, str) and (isinstance(value, bool) or not isinstance(
             value, (int, float)) or not _finite(value)):
         raise EncodeError(f"signal {sig.name}: a number or a value name is needed, not "
@@ -176,7 +176,7 @@ def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float
     raw = dbc.to_raw(sig, value)
     if strict and not isinstance(value, str) and (
             (sig.minimum is not None and value < sig.minimum)
-            or (sig.maximum is not None and value > sig.maximum)):
+            or (sig.maximum is not None and value > sig.maximum)) and not _names(sig, raw, value):
         raise EncodeError(f"signal {sig.name}: {value:g} is outside "
                           f"{sig.minimum:g}..{sig.maximum:g}"
                           if sig.minimum is not None and sig.maximum is not None else
@@ -189,6 +189,13 @@ def raw_value(sig: SignalDef, value: Any, *, strict: bool = True) -> int | float
                                   f"{sig.length} bits")
             raw = clip_raw(sig, raw)
     return raw
+
+
+def _names(sig: SignalDef, raw: int | float, value: int | float) -> bool:
+    """Whether `value` is the number of a raw value with a name ("not available", above the
+    maximum as a rule), not one that only rounds to it."""
+    return raw in sig.choices and math.isclose(raw * sig.scale + sig.offset, value,
+                                               rel_tol=1e-9, abs_tol=abs(sig.scale) * 1e-6)
 
 
 def _finite(v: int | float) -> bool:
