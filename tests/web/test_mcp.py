@@ -502,6 +502,11 @@ def test_tools() -> None:
         assert audit.count(("mcp_read_output", "m-a00000000009", "api-token:operator")) == 1, audit
         assert any(re.search(r"MCP 127\.0\.0\.1 search_history " + data.BUS_KEY
                              + " -> refused by api-token:operator", x) for x in a.lines)
+        # (a call that was refused showed nothing)
+        text, _ = tool(a, "read_output", line="PLC-1", include_sent=True, after=1, before=2)
+        assert text == "give after or before, not both", text
+        assert a.lines[-1].endswith(f"read_output {data.MAPPING_KEY} -> refused by "
+                                    "api-token:operator"), a.lines[-1]
         both = [r for r in audit if r[0] == "mcp_read_output" and "sent to it" in r[1]]
         assert (f"{data.MAPPING_KEY} (with what was sent to it)") in [r[1] for r in both], audit
         assert (f"{data.GATEWAY_KEY} (with what was sent to it)") in [r[1] for r in both], "modbus"
@@ -556,6 +561,20 @@ def test_modbus_paging() -> None:
         st.close()
         assert tool(a, "read_output", line="many", format="modbus", max_chars=256)[0]["cut"]
         assert not tool(a, "read_output", line="many", format="modbus")[0]["cut"]
+        about = next(t["description"] for t in old(a, "tools/list")[1]["result"]["tools"]
+                     if t["name"] == "read_output")
+        assert "up to 32768" in about and "REST API" in about, about
+    # records without a frame are not "nothing recorded"
+    with App(config()) as a:
+        folder = a.state.history.folder
+        os.makedirs(folder, exist_ok=True)
+        st = data._store(folder, "m-a00000000009", "many", "mapping", data.Clock())
+        st.from_device(b"hello\r\n")
+        st.close()
+        for more, want in (({}, "no Modbus frames in this range"),
+                           ({"after": 1 << 40}, "nothing recorded in this range")):
+            head, text = tool(a, "read_output", line="many", format="modbus", **more)
+            assert text is None and head["output"] == want, (more, head)
     print("Modbus: no frame is left out or given twice from page to page  OK")
 
 
