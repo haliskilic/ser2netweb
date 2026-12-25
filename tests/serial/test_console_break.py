@@ -302,6 +302,8 @@ def test_repeat_and_sysrq():
                 details = [ln.split("\t")[3].strip() for ln in fh if "mapping_break" in ln]
             assert details[:3] == ["Con <1> (1000 ms)", "Con <1> (repeated)", "Con <1> (SysRq s)"], details
             assert "Con <1> (60 ms)" in details, details
+            assert sum("(SysRq h, job " in d for d in details) == 1, details
+            assert not [d for d in details if not d.startswith("Con <1>")], "recorded, but nothing was sent"
     finally:
         stop.set()
         os.close(slave)

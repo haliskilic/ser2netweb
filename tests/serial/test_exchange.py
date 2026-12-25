@@ -31,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 from tests._server import Browser, Server, free_port
 from tests._slowport import SlowPort, running
 
+from ser2netweb import linesteps
 from ser2netweb.config import MappingConfig
 from ser2netweb.engine.writerhold import WriterHold
 from ser2netweb.sequences import exchange as ex
@@ -69,8 +70,8 @@ class Device:
                     self.port.say(data)
 
 
-async def ask(runner, until, data=b"?\r", timeout=2.0, max_bytes=ex.REPLY_MAX):
-    return await ex.exchange(runner, data, until, timeout, max_bytes, WHO, "utf-8")
+async def ask(runner, until, data=b"?\r", timeout=2.0, max_bytes=ex.REPLY_MAX, on_sent=lambda: None):
+    return await ex.exchange(runner, data, until, timeout, max_bytes, WHO, "utf-8", on_sent)
 
 
 async def opened(port, n=1):
@@ -146,6 +147,18 @@ def test_hold_and_turns():
             except Busy:
                 pass
             runner.release_writers(hold)
+            # a pattern under way: the wait for it is part of the call's time, nothing is sent
+            asked, sent = len(dev.questions), []
+            play = asyncio.create_task(runner.play_lines(linesteps.parse("rts on, 1500 ms, rts off"), "me"))
+            await asyncio.sleep(0.05)
+            t0 = time.monotonic()
+            try:
+                await ask(runner, nl, timeout=0.3, on_sent=lambda: sent.append(1))
+                raise AssertionError("asked during a pattern")
+            except Busy:
+                assert 0.2 < time.monotonic() - t0 < 1, time.monotonic() - t0
+            assert not sent and len(dev.questions) == asked and runner.writer_hold is None
+            await play
             # a client that hangs up: the hold ends, the next one goes on
             gone = types.SimpleNamespace(is_disconnected=lambda: asyncio.sleep(0, True))
             t0 = time.monotonic()
@@ -181,6 +194,7 @@ def test_hold_and_turns():
                     raise AssertionError(step)
                 except LinkError as e:
                     assert e.reason == "port", (step, e)
+                    assert (step == "stuck") == ("not sending" in str(e)), (step, e)
             dev.task.cancel()
         assert runner.writer_hold is None
     asyncio.run(run())

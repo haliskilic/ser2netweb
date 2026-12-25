@@ -556,15 +556,16 @@ Yanıt `200`'dür: `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`delimit
 `gap`, `max` ya da `timeout`: başladı ama süresinde bitmedi), `ms` ve `more`: bitişin hemen
 ardından gelen, yanıtta olmayan bayt sayısı. `504` `no_reply`: cihaz hiçbir şey göndermedi. `409`
 `unsupported` (`reason` aşağıdaki gibi; Modbus gateway'de çalışmaz), `busy` (`job`: portu bir dizi
-ya da aktarım tutuyor) ya da `port` (açık değil, hiçbir şey almıyor ya da beklerken gitti); `422`
+ya da aktarım tutuyor) ya da `port` (açık değil, beklerken gitti ya da baytlar porta
+verildi ama port göndermiyor, örneğin akış denetimi yüzünden; sonradan gidebilirler); `422`
 `regex`: düzenli ifade gelen yanıtta çok yavaş kaldı; `429` `limit`. Bir hatadaki `"sent": true`,
 baytların cihaza gittiğini söyler. Bilinmesi
 gerekenler:
 
 - Çağrı beklerken portu tek başına tutar: o sırada diğer istemcilerin ve konsolların gönderdikleri,
   bir dizide olduğu gibi, atılır. Sık soran bir betik konsol kullanan birini engeller.
-- Aynı eşlemedeki çağrılar sırayla çalışır; her biri en çok kendi `timeout_s` süresi kadar bekler
-  (sonra `409` `busy`).
+- Aynı eşlemedeki çağrılar sırayla çalışır ve süren bir sıfırlama deseninin ya da BREAK'in
+  bitmesini bekler; her biri en çok `timeout_s` kadar (sonra `409` `busy`).
 - Yanıt, baytlar porta verildiği anda başlar: yankı yapan bir cihaz soruyu, kendiliğinden yazan bir
   cihaz da kendi metnini yanıta katar.
 - Yaklaşık 20'nin altındaki bir `gap_ms`, USB adaptörlerinde ve Windows'ta güvenilir değildir.

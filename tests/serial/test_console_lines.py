@@ -33,6 +33,7 @@ from ser2netweb.config import ConfigError, MappingConfig, line_action
 from ser2netweb.engine import serial_compat
 from ser2netweb.engine.bridge import LineRefused, _ClientConn
 from ser2netweb.engine.writerhold import WriterHold
+from ser2netweb.sequences import jobs
 from ser2netweb.sequences import port as seqport
 from ser2netweb.sequences.engine import Session, SequenceRun
 from ser2netweb.sequences.model import SequenceError, compile_sequence, parse_sequence
@@ -266,6 +267,76 @@ def test_job_during_pattern():
             runner.mapping.network.protocol = "raw"
     asyncio.run(run())
     print("a job or an RFC 2217 session begins after the pattern or BREAK under way  OK")
+
+
+def test_ended_early():
+    """A pattern or BREAK ends at once with its port or its mapping; a job that waits for one
+    ends at once when it is stopped, and after its own time; a port opened again plays on."""
+    async def run():
+        port = SlowPort()
+        async with running(_mapping(), port, []) as runner:
+            long = linesteps.parse("rts on, 5000 ms, rts off")
+
+            async def quick(aw, within=1.0):
+                t0 = time.monotonic()
+                got = await aw
+                assert time.monotonic() - t0 < within, f"{time.monotonic() - t0:.1f} s"
+                return got
+
+            async def job(**kw):
+                try:
+                    async with seqport.attach(runner, "job", **kw):
+                        return "began"
+                except (seqport.Busy, seqport.Stopped) as e:
+                    return type(e).__name__
+            await opened(port)
+            play = asyncio.create_task(why_refused(runner.play_lines(long, "me")))
+            await asyncio.sleep(0.05)
+            # a job that is stopped, one whose time is over: no hold is left, the pattern goes on
+            stopped = asyncio.Event()
+            waiting = asyncio.create_task(job(stopped=stopped))
+            await asyncio.sleep(0.05)
+            assert runner.writer_hold is not None and not waiting.done()
+            stopped.set()
+            assert await quick(waiting) == "Stopped" and runner.writer_hold is None
+            assert await quick(job(lines_wait=0.2)) == "Busy" and runner.writer_hold is None
+            assert not play.done() and not runner._monitors
+            # the same through the jobs: stopped before it began, and nothing was sent
+            js = jobs.Jobs(types.SimpleNamespace(
+                config=types.SimpleNamespace(get_mapping=lambda mid: runner.mapping),
+                supervisor=types.SimpleNamespace(get_runner=lambda mid: runner),
+                audit=lambda *a, **kw: None, log=print))
+            who = jobs.Who("op", "operator", "op", "127.0.0.1")
+            job_ = await js.start_sysrq("m1", "s", who)
+            await asyncio.sleep(0.05)
+            assert job_.running and runner.writer_hold is not None and not play.done()
+            js.stop(job_.id, who)
+            assert await quick(js.wait(job_, 5)) and job_.state == "stopped", job_.result
+            assert runner.writer_hold is None and not play.done() and not port.waiting
+            # the port goes: the pattern ends, and the job that waits for it begins
+            waiting = asyncio.create_task(job())
+            await asyncio.sleep(0.05)
+            opens = port.opens
+            port.fail(OSError("unplugged"))
+            assert await quick(play) == "port" and await quick(waiting) == "began"
+            port.present = True
+            await opened(port, opens + 1)
+            t0 = time.monotonic()
+            await runner.play_lines(linesteps.parse("rts on, 100 ms, rts off"), "me")
+            assert time.monotonic() - t0 >= 0.08, "no pause on the port opened again"
+            brk = asyncio.create_task(runner.send_break("me", ms=5000))
+            await asyncio.sleep(0.05)
+            opens = port.opens
+            port.fail(OSError("unplugged"))
+            await quick(brk)
+            port.present = True
+            await opened(port, opens + 1)
+            play = asyncio.create_task(why_refused(runner.play_lines(long, "me")))
+            await asyncio.sleep(0.05)
+            await runner.stop()
+            assert await quick(play) == "port", "it outlives its mapping"
+    asyncio.run(run())
+    print("a pattern ends with its port or mapping, a job's wait with the job  OK")
 
 
 def test_ioctl():
@@ -509,6 +580,7 @@ def main():
     test_config()
     test_play()
     test_job_during_pattern()
+    test_ended_early()
     test_ioctl()
     test_sequence_step()
     test_rest_plays()

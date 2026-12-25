@@ -86,7 +86,7 @@ class ReplayBuffer:
 
     def _start(self, data: bytes, front: int) -> int:
         """Where a cut buffer begins in `data` (what is kept from `front` on)."""
-        near = min(CUT_WITHIN, len(data) - 1)
+        near = min(CUT_WITHIN, len(data) // 4)   # (at most a quarter of it is given up)
         line = data.find(b"\n", 0, near)
         if line >= 0:
             return line + 1

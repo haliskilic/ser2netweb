@@ -484,9 +484,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                     said, what = (_("A BREAK goes out on “{0}” every second, for 60 s or until "
                                     "you stop it.").format(name), "repeated" if new else "")
                 else:
-                    job = await state.sequences.start_sysrq(mapping.id, key, who)
-                    # (at once: the BREAK may be out also when the job fails after it)
-                    ctx.audit(request, "mapping_break", f"{name} (SysRq {key})")
+                    # (recorded once the BREAK is out, also when the job fails after it)
+                    job = await state.sequences.start_sysrq(
+                        mapping.id, key, who, on_break=lambda _job: ctx.audit(
+                            request, "mapping_break", f"{name} (SysRq {key})"))
                     await state.sequences.wait(job, SYSRQ_WAIT_S)
                     if job.state == "failed":
                         return _no_break(state.supervisor.get_runner(mapping.id))

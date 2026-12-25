@@ -5,7 +5,8 @@ send bytes, take what comes back until it ends, give the exact bytes back.
     reply.data, reply.ended      # b"  12.40 kg\\r\\n", "delimiter"
 
 It holds the port alone for as long as it takes (port.attach), so no other writer's bytes get
-between; everyone keeps receiving. Exchanges on one mapping take turns. What is read begins as
+between; everyone keeps receiving. Exchanges on one mapping take turns, and wait for a pattern
+on DTR / RTS under way: for the turn and that, `timeout` seconds at most. What is read begins as
 the bytes are handed to the port: a device that speaks by itself can put its own text into the
 answer. No job is stored; the line's traffic history has a session in the caller's name.
 
@@ -68,11 +69,11 @@ async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: fl
                    max_bytes: int, who: Any, encoding: str,
                    on_sent: Callable[[], None] = lambda: None) -> Reply:
     """See the module docstring. Raises port.Busy (a job holds the port), port.Gone, LinkError
-    ("port": not open, or it took nothing for `timeout`; "mapping_stopped"), NoTurn and the
+    ("port": not open, or not sending for `timeout`; "mapping_stopped"), NoTurn and the
     regex worker's errors (regexwork.RegexTimeout ...). `on_sent` is called once the bytes
     were handed to the port, whatever comes after."""
     turn = _turns.setdefault(runner, asyncio.Lock())
-    mine = False
+    mine, until_s = False, time.monotonic() + timeout
 
     async def take() -> None:
         nonlocal mine
@@ -88,7 +89,7 @@ async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: fl
         raise
     try:
         async with attach(runner, f"exchange ({who.label})", encoding=encoding, who=who,
-                          quiet=True) as port:
+                          quiet=True, lines_wait=max(0.0, until_s - time.monotonic())) as port:
             if runner.on_demand:   # (open on connect: opened for this call)
                 await port.link.wait_open(PORT_OPEN_WAIT_S)
             return await _exchange(port.link, port.inbox, data, until, timeout, max_bytes,
@@ -107,7 +108,8 @@ async def _exchange(link: Any, inbox: Inbox, data: bytes, until: Until, timeout:
         try:
             await asyncwait.wait_for(link.write(data), timeout)
         except asyncio.TimeoutError:
-            raise LinkError("port", f"the serial port took nothing for {timeout:g} s") from None
+            raise LinkError("port", "the bytes were handed to the port, which is not sending "
+                                    f"(for {timeout:g} s; flow control?)") from None
         except OSError as e:   # (it failed while the write waited)
             raise LinkError("port", f"the serial port went away: {e}") from None
         finally:

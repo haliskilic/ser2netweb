@@ -1542,6 +1542,7 @@ class MappingRunner:
         self._access = AccessPolicy(mapping.network)
         self._drop_log = _LogEvery(self._log)  # data for the device that was not written
         self._break_lock = asyncio.Lock()      # one serial BREAK at a time
+        self._line_end = asyncio.Event()       # ends its wait: no port, a stop
         self._break_log = _LogEvery(self._log)
         self._lines_log = _LogEvery(self._log)
         self._quiet_log = _LogEvery(self._log)   # what holds of moments discarded
@@ -1809,6 +1810,7 @@ class MappingRunner:
     # ---------------- lifecycle ----------------
     async def start(self) -> None:
         self._stop.clear()
+        self._line_end.clear()
         self.replay.clear()
 
         if self.mapping.kind == "serialbridge":
@@ -1905,6 +1907,7 @@ class MappingRunner:
 
     async def stop(self) -> None:
         self._stop.set()
+        self._line_end.set()
         self._refusals.cancel()
         # Stop accepting new connections first (but do NOT await wait_closed yet).
         if self._server is not None:
@@ -2232,23 +2235,33 @@ class MappingRunner:
                 return False
             self.history.event("break", user, sid, ms=ms)
             try:
-                await asyncio.sleep(ms / 1000)
+                await self._line_wait(ms)
             finally:
                 with contextlib.suppress(Exception):
                     ser.break_condition = False
         self._break_log(f"serial BREAK sent ({who})")
         return True
 
-    async def lines_idle(self) -> bool:
+    async def _line_wait(self, ms: int) -> bool:
+        """Hold the lines as they are for `ms`: False when the port closed or the mapping
+        stops meanwhile (at once: nobody waits for a pattern on a port that is gone)."""
+        if ms <= 0:
+            return True
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncwait.wait_for(self._line_end.wait(), ms / 1000)
+            return False
+        return True
+
+    async def lines_idle(self, timeout: float = LINES_IDLE_S) -> bool:
         """Wait until no pattern plays on DTR / RTS and no BREAK is on: a job that has just
         taken the hold then begins with lines nobody else moves (those that wait their turn
-        are refused by the hold). False: not within LINES_IDLE_S."""
+        are refused by the hold). False: not within `timeout` seconds."""
         async def turn() -> None:
             async with self._break_lock:
                 pass
         if self._break_lock.locked():
             try:
-                await asyncwait.wait_for(turn(), LINES_IDLE_S)
+                await asyncwait.wait_for(turn(), timeout)
             except asyncio.TimeoutError:
                 return False
         return True
@@ -2353,8 +2366,8 @@ class MappingRunner:
                 except Exception as e:
                     raise LineRefused("no_lines", "the port can't switch this line "
                                                   f"({type(e).__name__}: {e})") from e
-                if s.ms:
-                    await asyncio.sleep(s.ms / 1000)
+                if not await self._line_wait(s.ms):
+                    raise LineRefused("port", "the serial port closed meanwhile")
             done = True
         finally:
             if not done and self._link.serial is ser:
@@ -2368,10 +2381,13 @@ class MappingRunner:
         disconnect_without_device a closed port disconnects every client. Otherwise an RFC
         2217 session drives the port itself, so the connected client's session follows it:
         the client stays connected through a reconnect and keeps its settings."""
-        if serial is None:   # (an exchange waits for no answer any more)
+        if serial is None:   # (a pattern ends, an exchange waits for no answer any more)
+            self._line_end.set()
             for mon in list(self._monitors):
                 if (lost := getattr(mon, "port_lost", None)) is not None:
                     lost()
+        elif not self._stop.is_set():
+            self._line_end.clear()
         if serial is None and self.drops_clients and not self._stop.is_set():
             if self._clients:
                 self._log(f"serial port closed: disconnecting {len(self._clients)} "

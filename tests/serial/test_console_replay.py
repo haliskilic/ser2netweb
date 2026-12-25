@@ -52,6 +52,10 @@ def test_buffer():
     assert b.snapshot().data == "ğ".encode() * 49 + b"z", b.snapshot().data
     b.feed(b"q" * 99 + b"\n")           # the only line break is its end: kept
     assert b.snapshot().data == b"q" * 99 + b"\n"
+    for size in (1024, 4096, 16384):   # one line redrawn by CRs, then a prompt: most of it stays
+        cr = ReplayBuffer(size)
+        cr.feed(b"progress 10%\r" * 3000 + b"\n$ ")
+        assert len(cr.snapshot().data) >= size * 3 // 4 - 1, (size, len(cr.snapshot().data))
     b.clear()
     assert b.snapshot() is None
     off = ReplayBuffer(0)

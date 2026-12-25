@@ -272,8 +272,9 @@ class LineCalls:
                             f"{mapping.name} (repeated for {repeat:g} s, job {job.id})")
                 return JSONResponse({"job": job.status()}, status_code=202)
             if key is not None:
-                job = await jobs.start_sysrq(mapping.id, key, who, ms=ms)
-                self._audit(request, "mapping_break", f"{mapping.name} (SysRq {key}, job {job.id})")
+                job = await jobs.start_sysrq(
+                    mapping.id, key, who, ms=ms, on_break=lambda j: self._audit(
+                        request, "mapping_break", f"{mapping.name} (SysRq {key}, job {j.id})"))
                 ended = await jobs.wait(job, SYSRQ_WAIT_S)
                 if job.state == "failed":
                     return _error(409, str(job.result.get("reason") or "failed"),

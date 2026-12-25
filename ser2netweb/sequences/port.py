@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Optional
 
 from ..config import line_action
-from ..engine.bridge import LineRefused, MappingRunner
+from ..engine.bridge import LINES_IDLE_S, LineRefused, MappingRunner
 from ..engine.serial_compat import read_lines, set_lines
 from ..engine.writerhold import WriterHold
 from ..history.capture import Actor
@@ -224,11 +224,29 @@ class Attached:
     session: Optional[LineSession] = None   # the job's in the traffic history (`who`)
 
 
-async def lines_free(runner: MappingRunner, hold: WriterHold) -> None:
-    """After `hold` was taken: a pattern on DTR / RTS or a BREAK under way ends first, so the
-    lines don't move under the job. Releases the hold and raises when that can't be."""
+class Stopped(Exception):
+    """The job was stopped before it had the port to itself (attach's `stopped`)."""
+
+
+async def lines_free(runner: MappingRunner, hold: WriterHold, timeout: float = LINES_IDLE_S,
+                     stopped: Optional[asyncio.Event] = None) -> None:
+    """After `hold` was taken: a pattern on DTR / RTS or a BREAK under way ends first (at
+    most `timeout` seconds), so the lines don't move under the job. Releases the hold and
+    raises when that can't be (Busy), or `stopped` is set meanwhile (Stopped)."""
     try:
-        if not await runner.lines_idle():
+        idle = asyncio.ensure_future(runner.lines_idle(timeout))
+        waits: set[asyncio.Future[Any]] = {idle}
+        if stopped is not None:
+            waits.add(asyncio.ensure_future(stopped.wait()))
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+            if not idle.done():
+                raise Stopped
+            free = idle.result()
+        finally:
+            for w in waits:
+                w.cancel()
+        if not free:
             raise Busy("a pattern on DTR / RTS or a BREAK")
         if runner.status.state == "stopped":
             raise Gone("the mapping stopped or restarted")
@@ -241,7 +259,9 @@ async def lines_free(runner: MappingRunner, hold: WriterHold) -> None:
 async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
                  encoding: str = "utf-8", job: str = "", who: Any = None,
                  meta: Optional[dict[str, Any]] = None, start: Optional[dict[str, Any]] = None,
-                 keep_session: bool = False, quiet: bool = False) -> AsyncIterator[Attached]:
+                 keep_session: bool = False, quiet: bool = False,
+                 lines_wait: float = LINES_IDLE_S,
+                 stopped: Optional[asyncio.Event] = None) -> AsyncIterator[Attached]:
     """The runner's port for a job (module docstring). Raises Busy when another job
     holds it, Gone when the runner stopped (nothing would feed or close its inbox). An
     exclusive job first waits for what the previous hold left to do (runner.deferred_done:
@@ -249,7 +269,9 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
     session in the line's traffic history (`meta`: more of its attributes; `start`: the
     details of its job-start event, first in it), closed here unless `keep_session` (the
     caller closes it, with the job's end: jobs.py). `quiet`: a hold of moments (exchange.py):
-    in the log and as a hold-end event only when it discarded something."""
+    in the log and as a hold-end event only when it discarded something. `lines_wait`,
+    `stopped`: how long it waits for a pattern on DTR / RTS under way, and what ends that wait
+    (lines_free)."""
     if runner.status.state == "stopped":
         raise Gone("the mapping stopped or restarted")
     if exclusive:
@@ -261,7 +283,7 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
         other = runner.hold_writers(hold)
         if other is not None:
             raise Busy(other.label)
-        await lines_free(runner, hold)
+        await lines_free(runner, hold, lines_wait, stopped)
     elif runner.writer_hold is not None:
         raise Busy(runner.writer_hold.label)
     inbox = Inbox(encoding)
