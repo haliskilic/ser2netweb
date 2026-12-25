@@ -132,7 +132,9 @@ class PoolListener:
                 return
         self.refused += 1
         self.last_refused = time.time()
-        if not members:
+        # (a stopped member, or one whose own listener is not up, says nothing about who may
+        # connect)
+        if not any(r.listener is not None for r in members):
             why = "the pool has no running mapping"
         elif not any(r.lets_in(ip) for r in members):
             why = "not in the allowed list of any mapping of the pool"

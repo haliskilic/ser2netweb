@@ -194,6 +194,44 @@ def test_log_every():
     print("rate-limited log line: one per interval, says how many were held back  OK")
 
 
+async def test_open_and_close_strings():
+    """The open and the close string reach the device like everything else: in the trace,
+    the hex view and bytes_out; no answer to them is waited for (the no-data alarm)."""
+    runner = MappingRunner(MappingConfig.from_dict({
+        "name": "plc", "serial": {"port": "/dev/ttyX"},
+        "options": {"openstr": "HELLO\r", "closestr": "BYE\r"}}))
+    port, seen, traced = FakePort(), [], []
+
+    class View:
+        def feed_traffic(self, direction, data):
+            seen.append((direction, data))
+
+    class Trace:
+        def write(self, direction, data):
+            traced.append((direction, data))
+
+    runner.add_traffic_monitor(View())
+    runner._tracer = Trace()
+    runner._link.writer = port
+    runner.status.state = "running"
+    runner.status.watch_traffic(0.0)
+    reader = asyncio.StreamReader()
+    reader.feed_eof()
+    try:
+        await runner._serial_session(reader, port)
+    except ConnectionError:
+        pass  # (the port went away)
+    await runner._send_close_string()
+    runner._tracer = None
+    assert bytes(port.written) == b"HELLO\rBYE\r", port.written
+    assert seen == [(TO_DEVICE, b"HELLO\r"), (TO_DEVICE, b"BYE\r")], seen
+    assert traced == [("net>ser", b"HELLO\r"), ("net>ser", b"BYE\r")], traced
+    assert runner.status.bytes_out == 10, runner.status.bytes_out
+    runner.status.watch_traffic(1.0)
+    assert runner.status._unanswered_since is None, "waits for an answer to a close string"
+    print("open and close strings: traced, shown and counted as bytes out  OK")
+
+
 async def test_metrics_line():
     from ser2netweb.web.routes import system
 
@@ -227,6 +265,7 @@ async def main():
     await test_serial_bridge_directions()
     test_devices_in_use()
     test_log_every()
+    await test_open_and_close_strings()
     await test_metrics_line()
     print("\nPASS: traffic counters")
 

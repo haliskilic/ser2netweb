@@ -39,6 +39,7 @@ Sunucunun bir RFC 2217 istemcisinin ayarlarıyla yaptıkları:
 - Varsayılan olarak bir istemcinin yaptığı ayarlar, o ayrıldıktan sonra da port yeniden
   açılana kadar portta kalır. **RFC 2217 istemcisi ayrılınca seri port ayarlarını geri yükle**'yi
   (`options.rfc2217_restore_on_disconnect`) işaretlerseniz istemcinin bağlantısı kesildiğinde
+  (gönderdiği veri porttan çıkınca; sonraki istemci bunu en çok 2 sn bekler)
   port eşlemenin baud hızına, veri bitlerine, paritesine, stop bitlerine ve akış denetimine geri
   döner; böylece sonraki istemci, web konsolu, MQTT ve bir trace eşlemenin söylediğini görür.
   RTS/DTR olduğu gibi bırakılır, çünkü onları değiştirmek birçok kartı sıfırlar (ESP32/Arduino otomatik reset).

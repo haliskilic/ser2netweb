@@ -49,6 +49,7 @@ _WORDS = (
     # what OpenSSL says of an answer that is no TLS
     ("no_tls", ("wrong version number", "wrong_version_number", "record layer failure",
                 "record_layer_failure", "packet length too long", "packet_length_too_long")),
+    ("tls_closed", ("closed the connection during the tls handshake",)),
     ("vanished", ("returned no data (device disconnected",)),
 )
 _ERRNO = re.compile(r"\[(Errno|WinError) (-?\d+)\]|\b(?:FileNotFound|Permission)Error\((\d+),")
@@ -121,6 +122,9 @@ def explain(error, about: str = "") -> str | None:
             return _("The serial device reports an input/output error: unplugged, or a fault "
                      "of the adapter or its cable.")
         return None
+    if kind == "tls_closed":
+        return _("The server closed the connection during the TLS handshake: check that this "
+                 "port uses TLS.")
     if kind == "not_found":
         if about == "serial":
             return _("The serial device is not there: unplugged, or it has another name now.")

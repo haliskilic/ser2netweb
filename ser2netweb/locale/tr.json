@@ -1228,6 +1228,7 @@
   "The serial device is busy: another program has it open.": "Seri cihaz meşgul: başka bir program onu açmış.",
   "The serial device stopped answering: unplugged, or another program uses it too.": "Seri cihaz yanıt vermeyi bıraktı: çıkarılmış ya da başka bir program da kullanıyor.",
   "The server's certificate was not accepted.": "Sunucunun sertifikası kabul edilmedi.",
+  "The server closed the connection during the TLS handshake: check that this port uses TLS.": "Sunucu, TLS el sıkışması sırasında bağlantıyı kapattı: bu portun TLS kullandığını kontrol et.",
   "The serial device is not there: unplugged, or it has another name now.": "Seri cihaz yok: çıkarılmış ya da artık başka bir adı var.",
   "The file or folder does not exist.": "Dosya ya da klasör yok.",
   "No permission to open the serial device: on Linux, add the user ser2netweb runs as to the dialout group; on Windows, another program may have the port open.": "Seri cihazı açma izni yok: Linux'ta ser2netweb'in çalıştığı kullanıcıyı dialout grubuna ekle; Windows'ta portu başka bir program açmış olabilir.",

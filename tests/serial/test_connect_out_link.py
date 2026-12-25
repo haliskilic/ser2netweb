@@ -7,6 +7,8 @@
   - notifications: link_lost when an attempt fails while the link was up or connecting
     (also for a link that is down at start-up, once), link_back when it is up again; a
     link that closes and connects again at once (a max connection time) reports nothing;
+  - a server that closes during the TLS handshake is named as the reason;
+  - a stop in the moment the connection is made ends, and drops the connection;
   - the dashboard (and the fleet view) counts a link that is down as a problem ("link
     down" and the reason); /metrics has ser2net_mapping_link_up and
     ser2net_mapping_connect_failures_total for connect-out mappings only.
@@ -16,6 +18,7 @@ listening (connections are refused), then listening.
 Run: python3 tests/serial/test_connect_out_link.py
 """
 import asyncio
+import contextlib
 import os
 import re
 import socket
@@ -124,6 +127,106 @@ async def _serial_error_kept():
 
 def test_serial_error_kept():
     asyncio.run(_serial_error_kept())
+
+
+async def _closed_in_the_handshake():
+    """A server that closes during the TLS handshake (asyncio's error has no text): the
+    status and the first log line say what happened."""
+    async def serve(_reader, writer):
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    m = client_mapping(server.sockets[0].getsockname()[1])
+    m.network.tls = True
+    logs = []
+    runner = MappingRunner(m, logger=logs.append)
+    textless = mock.patch.object(asyncio, "open_connection",
+                                 mock.AsyncMock(side_effect=ConnectionResetError()))
+    try:
+        for how in (None, textless):  # (the error's text differs between Python versions)
+            with mock.patch.object(serial_io, "open_serial", _port_open), \
+                    how or contextlib.nullcontext():
+                logs.clear()
+                await runner.start()
+                await _until(lambda: runner.status.link == "down")
+                st = runner.status
+                assert st.link_error and st.last_error == st.link_error, st.as_dict()
+                said = [ln for ln in logs if ln.startswith("connect-out failed")]
+                assert said and "still failing" not in said[0], logs
+                assert how is None or "TLS handshake" in st.link_error, st.link_error
+                await runner.stop()
+    finally:
+        server.close()
+        await runner.stop()
+
+
+def test_closed_in_the_handshake():
+    asyncio.run(_closed_in_the_handshake())
+    print("a server that closes during the TLS handshake: the link's error says so  OK")
+
+
+class _Conn:
+    """A connection just made (its reader and writer in one)."""
+
+    def __init__(self):
+        self.transport, self.aborted, self._eof = self, False, False
+
+    def abort(self):
+        self.aborted = True
+
+    def close(self):
+        self.abort()
+
+    def is_closing(self):
+        return self.aborted
+
+    def get_extra_info(self, name, default=None):
+        return default
+
+    async def wait_closed(self):
+        pass
+
+    async def drain(self):
+        pass
+
+    def write(self, data):
+        pass
+
+
+async def _stopped_as_it_connects():
+    """The mapping is stopped in the very pass of the event loop in which its connection
+    comes up: the connection is dropped and the stop ends. (Python 3.10 / 3.11's
+    asyncio.wait_for returns the connection then, and loses the cancellation.)"""
+    for cancelled in (True, False):
+        logs = []
+        runner = MappingRunner(client_mapping(free_port()), logger=logs.append)
+        conn, reached, go = _Conn(), asyncio.Event(), asyncio.Event()
+
+        async def open_connection(*_args, conn=conn, reached=reached, go=go, **_kwargs):
+            reached.set()
+            await go.wait()
+            return asyncio.StreamReader(), conn
+
+        with mock.patch.object(serial_io, "open_serial", _port_open), \
+                mock.patch.object(asyncio, "open_connection", open_connection):
+            await runner.start()
+            await asyncio.wait_for(reached.wait(), 5)
+            go.set()
+            if cancelled:
+                await asyncio.sleep(0)  # the connection is made, nobody has seen it yet
+                await asyncio.wait_for(runner.stop(), 5)
+            else:  # (what a lost cancellation left: the mapping stops, the link comes up)
+                runner._stop.set()
+                await asyncio.wait_for(asyncio.wait({runner._main_task}), 5)
+                assert runner._main_task.done(), "a stopping mapping serves its new link"
+                await asyncio.wait_for(runner.stop(), 5)
+        assert conn.aborted, "the connection was left open"
+        assert not any("connected out" in ln for ln in logs), logs
+
+
+def test_stopped_as_it_connects():
+    asyncio.run(_stopped_as_it_connects())
+    print("stopped just as the connection is made: it is dropped, the stop ends  OK")
 
 
 def test_notifications():
@@ -252,6 +355,8 @@ def test_metrics():
 if __name__ == "__main__":
     test_link_states()
     test_serial_error_kept()
+    test_closed_in_the_handshake()
+    test_stopped_as_it_connects()
     test_notifications()
     test_dashboard_markup()
     test_metrics()

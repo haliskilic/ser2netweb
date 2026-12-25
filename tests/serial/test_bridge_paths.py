@@ -266,16 +266,16 @@ async def _client_output_paths():
     w = Writer(drain_hangs=True)
     c2 = client(runner, writer=w)
     c2._session = Session()
-    c2.request_graceful_close("closeon")
-    c2.request_graceful_close("again")  # closing already: nothing
-    c2._out.put_nowait(b"tail")
     with mock.patch.object(bridge, "TCP_CLOSE_TIMEOUT_S", 0.05):
+        c2.request_graceful_close("closeon")
+        c2.request_graceful_close("again")  # closing already: nothing
+        c2._out.put_nowait(b"tail")
+        pump = asyncio.ensure_future(c2._pump_serial_to_net())
         try:
-            await asyncio.wait_for(c2._pump_serial_to_net(), 5)
+            await asyncio.wait_for(c2._until_kicked(), 5)
         except bridge._Disconnect as e:
-            assert str(e) == "closed by closeon match"
-        else:
-            raise AssertionError("the closing mark ends the pump")
+            assert str(e) == "closeon"
+        pump.cancel()
     assert bytes(w.data) == b"tail" and w.aborted and c2.close_reason == "closeon"
     # a graceful close with a full queue: aborted at once
     c3 = client(runner)

@@ -52,7 +52,7 @@ from serial import rfc2217 as pyserial_rfc2217
 from ser2netweb.config import AppConfig, MappingConfig, NetworkSettings, PortPool, SerialSettings
 from ser2netweb.engine import (bindhint, pool, portlist, protocols, serial_io, serial_link,
                                supervisor, tls, writerhold)
-from ser2netweb.engine.bridge import RunnerStatus
+from ser2netweb.engine.bridge import MappingRunner, RunnerStatus
 from ser2netweb.engine.netguard import BindError
 from ser2netweb.engine.protocols.base import BREAK, PortCommand, ProtocolSession
 from ser2netweb.engine.protocols.rfc2217 import Rfc2217Session, _ModemSafeSerial
@@ -438,6 +438,31 @@ def test_pool_hand_back():
     print("port pool: a handed-back client that left is closed, not refused  OK")
 
 
+async def _pool_without_a_running_member():
+    """Every member stopped (its runner stays, as the supervisor's list has it): the log
+    says so, not that the client is missing from an allow-list."""
+    logs = []
+    member = MappingRunner(MappingConfig.from_dict({
+        "name": "lab-1", "serial": {"port": "/dev/ttyFAKE"},
+        "network": {"bind_ip": "127.0.0.1", "port": 0, "pool": "lab"}}))
+    p = pool.PoolListener(PortPool(name="lab", bind_ip="127.0.0.1", port=0), lambda: [member],
+                          logs.append)
+    await p.start()
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", p.sockets[0].getsockname()[1])
+        assert await asyncio.wait_for(r.read(), 5) == b""
+        w.close()
+        said = [line for line in logs if "rejected" in line]
+        assert len(said) == 1 and said[0].endswith("the pool has no running mapping"), said
+    finally:
+        await p.stop()
+
+
+def test_pool_without_a_running_member():
+    asyncio.run(_pool_without_a_running_member())
+    print("port pool: only stopped members: the log says that none runs  OK")
+
+
 def test_writer_hold_sources():
     hold = writerhold.WriterHold("sequence 'boot'")
     hold.discard("10.0.0.1:5000", 0)
@@ -608,6 +633,7 @@ def main():
     test_portlist_edges()
     test_watcher_survives()
     test_pool_hand_back()
+    test_pool_without_a_running_member()
     test_writer_hold_sources()
     test_protocol_helpers()
     test_rfc2217_port_manager_interfaces()

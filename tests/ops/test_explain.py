@@ -88,6 +88,8 @@ CASES = [
     ("[WinError 3] The system cannot find the path specified", "The file or folder does not "
      "exist."),
     ("[Errno 3] No such process", None),
+    ("the server closed the connection during the TLS handshake",
+     "The server closed the connection during the TLS handshake: check that this port uses TLS."),
     (TimeoutError(), "No answer in time."),
     (FileNotFoundError(2, "No such file or directory"), "The file or folder does not exist."),
     (PermissionError(13, "Permission denied"), "Permission denied."),
