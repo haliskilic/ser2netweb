@@ -255,6 +255,170 @@ yine de bir ana topic ister.
 Sparkplug verileri ve komutları hiçbir zaman retained değildir; retained bir NCMD / DCMD yok
 sayılır.
 
+## Ağ geçidi ayarları
+
+Ağ geçidinin, istekleri dönüştürmenin dışında seri hatta yaptıkları. Hepsi isteğe bağlıdır;
+yükseltmeden sonra hiçbirine dokunmazsan ağ geçidi eskisi gibi davranır.
+
+### Adaptörün yankısı
+
+İki telli RS-485 adaptörlerinin çoğu gönderdiği her baytı geri yollar. Ağ geçidinde bu yankı,
+slave'in tek bir coil ya da register yazmasına verdiği yanıtın tıpatıp aynısıdır; bu yüzden
+yanıt sanılmamalıdır. Eşlemenin *Seri hat* bölümünde, *RS-485* altındaki **Adaptör gönderileni
+geri yolluyor (yankı)** (`serial.advanced.local_echo`):
+
+| Değer | Modbus ağ geçidi | Diğer eşlemeler |
+|---|---|---|
+| **Otomatik** (`auto`, varsayılan) | ağ geçidi yankıyı ilk okumada fark eder; ilk istek tek bir coil ya da register yazmasıysa o adresi önce bir kez okur | yankı eskisi gibi iletilir |
+| **Evet** (`on`) | her isteğin kopyası, ilk istekten başlayarak ve o ek okuma yapılmadan ayıklanır; tanılama istekleri (FC8) için de geçerlidir | yazılanın bir kopyası; istemcilere, konsola, MQTT'ye ya da diğer porta gitmeden ayıklanır |
+| **Hayır** (`off`) | yankı aranmaz: adaptörün yankısı yoksa ve yazmadan önceki ek okumayı istemiyorsan bunu seç | yankı iletilir |
+
+Yankı varsa pano, eşlemenin durumunun altında *adaptör gönderileni yankılıyor* yazar (durumda
+`echo`), trace'te de `ser>echo` olarak görünür. Adaptöre uymayan bir ayar log'a yazılır:
+**Evet** seçili ama yankı yoksa tekli yazmalar `0x0B` exception alır; **Hayır** seçili ama yankı
+varsa, hatta olmayan bir slave'e yazma yapılmış gibi bildirilir.
+
+Ağ geçidi dışında **Evet**'in sınırları: yankıyı, rastlantıyla aynı baytları gönderen bir
+cihazdan ayıran hiçbir şey yoktur; yankısı olmayan bir adaptörde ya da
+yankı kaybolduğunda, kendisine gönderilenin aynısıyla yanıt veren bir cihazın yanıtı kaybolur. Her
+yazma için en çok bir kopya ayıklanır ve bu kopya, baytlar hatta çıktıktan yarım saniye sonrasına
+kadar, arada başka bir şey yazılırsa saniyenin onda biri kadar aranır: daha geç gelen bir yankı
+iletilir. Bozuk gelen bir yankı olduğu gibi iletilir, sonrakiler yeniden bulunur; dört
+bayttan kısa yazmalarda ondan sonraki bazı yankılar da iletilebilir. Seri-seri bir eşlemede
+her portun ayarı ayrıdır.
+
+### Yanıt vermeyen unit'ler
+
+Hat aynı anda tek istek taşır; bu yüzden kapalı bir slave'e giden her istek, yanıt süresi
+boyunca herkesi bekletir. *Veri işleme* bölümündeki **Yanıt vermeyen unit için ara (sn)**
+(`options.modbus_holdoff_s`, 1–600; varsayılan 0 kapalıdır) bunu sınırlar: bir unit'e art arda
+giden üç istek yanıtsız kalınca, istekleri kim göndermiş olursa olsun, master'lar bu unit için o
+kadar saniye boyunca hattı hiç kullanmadan hemen `0x0B` exception alır. Süre dolunca gelen ilk
+istek unit'e yeniden sorulur; yanıt gelmezse yeni bir ara başlar, herhangi bir yanıt (slave'in
+kendi exception'ı da) arayı bitirir. MQTT yazmaları, bir darbenin kapatma yazması, güvenli
+değerler, poll ve broadcast'ler her zaman hatta gider.
+
+Pano ara verilen unit'leri gösterir, log aranın başladığını ve bittiğini yazar. Durumda `units`
+içindeki her unit için `held_until` ve `held_requests` bulunur; bu ayar açıkken yalnızca
+master'ların sorduğu unit'ler de, bir kez yanıt verdikten sonra, orada listelenir
+(`"polled": false`). `/metrics`'te `ser2net_modbus_unit_held_off` ve
+`ser2net_modbus_unit_held_requests_total` vardır.
+
+Sınırlar: yalnızca arada bir yanıt veren yavaş bir slave'e de, çalıştığı hâlde ara verilir; önce
+yanıt süresini uzat. Bir master'ın ara verilen bir unit'e yazması denenmeden reddedilir (`0x0B`).
+Geri gelen bir unit ancak ara bitince fark edilir; poll ya da bir MQTT yazması varsa daha erken.
+
+### Öne geçen istekler
+
+İstekler hattı geliş sırasıyla bekler. Birden çok master varsa bir yazma, her birinin bir
+okumasının arkasında kalabilir. *Veri işleme* bölümündeki **Öne geçen istekler**
+(`options.modbus_urgent`) bazılarını bekleyen diğerlerinin önüne alır:
+
+| Değer | Öne geçen |
+|---|---|
+| **Yok** (`""`, varsayılan) | hiçbiri: geliş sırasıyla |
+| **Yazmalar** (`writes`) | okuma olmayan her istek: bir master'ınki, MQTT ya da Sparkplug B yazması, bir darbenin kapatma yazması, güvenli değer (ardından gelen geri okuma değil) |
+| **Yüksek öncelikli master'larınkiler** (`priority-masters`) | **Yüksek öncelikli istemci IP'leri**'nden (`network.priority_client_ips`) gelen master'ların istekleri, okumalar da |
+| **İkisi de** (`both`) | ikisi birden |
+
+Art arda dört öncelikli istekten sonra diğerlerinden birine sıra gelir; böylece poll sürer. Bu
+ayara ihtiyaç olup olmadığını durum gösterir: `bus.wait_ms` ve `bus.wait_max_ms`, son bir
+dakikada isteklerin hattı beklediği sürenin ortancası ve en uzunudur.
+
+Sınırlar: hattaki istek yarıda kesilmez; öncelikli istek de onun bitmesini, yanıt vermeyen bir
+slave'de yanıt süresine kadar bekler (bkz. *Yanıt vermeyen unit'ler*). Yalnızca poll ya da tek
+master varsa bir şey kazandırmaz. İsteklerini tek bağlantıdan art arda gönderen bir master'ın
+yanıtları yine o sırayla gelir.
+
+### TCP üzerinden RTU konuşan master'lar
+
+Bazı yazılımlar ağdan CRC'li RTU çerçeveleri gönderir (Home Assistant'ın `rtuovertcp` türü,
+seri port sunucuları için yazılmış programlar). *Veri işleme* bölümündeki **Master'lar ne
+konuşuyor** (`options.modbus_client_framing`):
+
+| Değer | Master'lar |
+|---|---|
+| **Modbus/TCP** (`tcp`, varsayılan) | yalnızca Modbus/TCP |
+| **TCP üzerinden RTU** (`rtu`) | yalnızca CRC'li RTU çerçeveleri |
+| **İkisi de** (`auto`) | her bağlantıda ilk istekten anlaşılır, sonra öyle kalır |
+
+İki tür de hattı yan yana kullanır; unit map, salt okunur, ağ geçidinin verdiği exception'lar
+(yanıt vermeyen slave için `0x0B`, port yokken `0x0A`) ve geri kalan her şey aynıdır. RTU'da bir
+broadcast, seri hatta olduğu gibi yanıtsız kalır. CRC'si yanlış bir çerçeve bağlantıyı kapatır.
+Bir master RTU konuşuyorsa bunu log yazar ve trafik geçmişindeki oturumunda `framing` `rtu`
+olur; **Modbus/TCP** seçili bir ağ geçidi de RTU çerçevesi alınca bunu log'una yazar.
+
+Sınırlar: RTU'da transaction id yoktur; vazgeçip yeniden soran bir master geç gelen yanıtı
+yenisinin yanıtı sanabilirdi. Bu yüzden ağ geçidi, o master'dan daha yeni bir şey gelmişse yanıtı
+göndermez; istek yine de yerine getirilmiştir: log, unit'e giden her yazmanın sonucunu yazar
+(okumalar ve hiç gönderilmeyen yazmalar dakikada bir yazılır), master'ın oturumunun
+sonunda da böyle yanıtların sayısı bulunur (`unsent`). Master'ın zaman aşımını ağ geçidinin yanıt
+süresinden uzun tut ve diğer master'ları bekleyeceği süreyi de ekle. Yanıtları beklemeden istek
+gönderen bir master bu yüzden yalnızca sonuncunun yanıtını alır: her yanıtı beklemeli ya da
+Modbus/TCP kullanmalıdır. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, master
+50 ms durunca biter: hemen arkasından başka istek gönderme. **İkisi de** seçiliyken,
+RTU isteğine dönüşebilecek bir ilk isteğin devamı beklenir ve istek 3 sn içinde tamamlanmazsa
+bağlantı kapatılır; ilk baytları bir RTU isteği gibi (yaklaşık 65.536'da bir) ya da onun başı gibi
+okunan (örneğin transaction id 16, unit 12) bir Modbus/TCP bağlantısı böylece bir kez yanlış
+okunabilir ya da kapatılabilir. Çok kısa bir ilk istekte (FC7, FC11, FC17, kısmen FC24 ya da
+kullanıcı tanımlı bir fonksiyon) bu, unit ne olursa olsun, düşük baytı 22 ya da 23 olan her
+transaction id'de olur. RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
+
+### Bellekten verilen yanıtlar
+
+Bir SCADA, Home Assistant ve bir kayıt programı aynı register'ları okuyorsa her okuma hatta sıra
+bekler. *Veri işleme* bölümündeki **Yanıtı yeniden kullanma süresi (ms)**
+(`options.modbus_cache_ms`, 50–60000; varsayılan 0 kapalıdır) açıkken; başka bir master'ın ya da
+poll'un bu süre içinde okuduğu coil, giriş ya da register'ları (FC1–FC4) okuyan bir master o
+yanıtı hemen, hat kullanılmadan alır. Aynı anda hattı bekleyen eşit istekler tek yanıtı paylaşır.
+
+- Yanıt, istenenin tamamını içeren tek bir önceki yanıttan alınır, birkaçından birleştirilmez;
+  böylece 32 bitlik bir değerde iki ayrı okuma karışmaz.
+- Unit'e giden ve okuma olmayan her istek (bir master'ın ya da MQTT'nin yazması, darbe, güvenli
+  değer), sonucu ne olursa olsun, o unit için tutulanları siler; bir broadcast ya da portun
+  yeniden açılması hepsini siler.
+- Exception'lar ve gelmeyen yanıtlar tutulmaz, ayarlanan süreden eski hiçbir şey verilmez: böyle
+  bir okuma slave'e gider ve slave yanıt vermezse `0x0B` alır.
+- Poll, MQTT yazmasından sonraki geri okuma ve **Bu noktaları şimdi oku** her zaman slave'e sorar.
+
+Bu yolla yanıtlanan okumaları durumda `bus.from_memory`, `/metrics`'te
+`ser2net_modbus_from_memory_total` sayar; hatta bir şey gitmediği için trafik geçmişinde
+kayıtları yoktur (kaç tane olduğu master'ın oturumunda yazar).
+
+Sınırlar: bir master, ayarlanan süre kadar eski bir değer alabilir; kontrol döngüsünün
+gerektirdiğinden kısasını seç. Okununca değişen register'lar (okununca sıfırlanan sayaçlar, alarm
+mandalları) varsa kapalı bırak: ikinci master değişikliği fark etmez, ilki de değeri iki kez alır.
+Bir panelden ya da hattaki başka bir cihazdan yapılan yazmayı ağ geçidi göremez.
+
+### Unit başına istatistikler
+
+Sorun hangi slave'de ya da hangi kabloda? Bir ağ geçidinin *Geçmiş* panelindeki (satırın
+**Geçmiş** düğmesi) **Modbus** sekmesi, hatta giden isteklerin sonucunu unit başına, en kötüsü
+başta olacak şekilde listeler: iyi yanıtlar, koduna göre exception'lar, yanıtsız kalan istekler,
+bozuk yanıtlar (yarım kalmış, CRC'si yanlış ya da başka bir şeyin yanıtı: çoğu zaman kablo,
+sonlandırma direnci ya da aynı adresli iki cihaz), yanıt süresi dolduktan sonra gelenler ve yanıt
+zamanı. Üstünde hattın son bir dakikadaki doluluğu, isteklerin hattı ne kadar beklediği ve
+*Bellekten verilen yanıtlar* açıksa kaç isteğin böyle yanıtlandığı yazar. **Saymaya baştan
+başla** (operatörler) tabloyu sıfırlar; örneğin bir kabloyu değiştirdikten sonra kullan.
+
+Unit'ler, unit map uygulandıktan sonra hatta kullanılanlardır; poll edilmeleri gerekmez. Bir kez
+bile yanıt vermeyenler *hiç yanıt vermedi* satırında toplanır; böylece bütün adresleri tarayan
+bir master tabloyu doldurmaz. Hat kullanılmadan yanıtlanan istekler, broadcast'ler ve port
+gidince yarıda kalan bir istek sayılmaz.
+
+Aynı sayılar `GET /api/v1/status` içinde (`bus`) ve `/metrics`'te bulunur:
+
+| Metrik | Ne |
+|---|---|
+| `ser2net_modbus_requests_total{unit,result}` | sonucuna göre istekler: `ok`, `exception`, `no-reply`, `damaged` |
+| `ser2net_modbus_exceptions_total{unit,code}` | koduna göre exception yanıtları |
+| `ser2net_modbus_late_replies_total{unit}` | yanıt süresi dolduktan sonra gelen yanıtlar |
+| `ser2net_modbus_response_seconds{unit}` | yanıt zamanlarının histogramı, 10 ms ile 5 sn arası |
+| `ser2net_modbus_bus_busy_seconds_total` | hattın kullanıldığı süre |
+
+Sınırlar: süreler buradan görüldüğü gibidir, isteğin sonundan yanıtın sonuna kadar; bir USB
+adaptör 16 ms'ye kadar ekler. Sayılar bellekte tutulur: eşlemeyle birlikte yeniden başlar.
+
 ## REST API ile bir Modbus ağ geçidi
 
 ```bash

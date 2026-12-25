@@ -32,7 +32,7 @@ başlar.
 | `tls` | aynısı TLS üzerinden (`protocol` hangisi olduğunu söyler) | — (`tls_subject`) |
 | `connect-out` | dışarı bağlanan bir eşlemenin hedefine bağlantısı | — |
 | `udp` | bir UDP eşlemesine gönderen her adres (2 dakika ya da eş zaman aşımı boyunca datagram gelmezse biter); saniyede en çok 20 yeni gönderen kendi oturumunu alır, ötekilerin datagramları bir oturumu paylaşır (`many senders`, sayıları tutulur) | — |
-| `modbus-tcp` | bir Modbus geçidinin Modbus/TCP master'ı | — |
+| `modbus-tcp` | bir Modbus geçidinin master'ı (Modbus/TCP ya da TCP üzerinden RTU: `framing` `rtu`) | — |
 | `mqtt`, `sparkplug` | MQTT'den gelen yazmalar (`<base_topic>/tx`, bir noktanın `/set`'i) ya da Sparkplug B DCMD'leri | — (broker'ın istemcilerini broker bilir) |
 | `console` | web konsolu (yazabilir: operatörler ve yöneticiler) | oturum açmış kullanıcı |
 | `web` | bir hex görünümü ya da eşleme formundaki Modbus deneme okuması | oturum açmış kullanıcı |

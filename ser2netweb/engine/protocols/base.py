@@ -57,16 +57,18 @@ class PortCommand:
     ``settle`` (a command that changes the port: an RFC 2217 SET-BAUDRATE, SET-CONTROL,
     ...), have left it, so they go out at the setting they were sent with. The commands
     after one of these in the same read are PortCommands too, so the replies keep their
-    order."""
+    order. ``purge``: it empties the port's buffers (RFC 2217 PURGE-DATA)."""
 
-    __slots__ = ("apply", "settle")
+    __slots__ = ("apply", "purge", "settle")
 
-    def __init__(self, apply: Callable[[], None], settle: bool = False) -> None:
+    def __init__(self, apply: Callable[[], None], settle: bool = False,
+                 purge: bool = False) -> None:
         self.apply = apply
         self.settle = settle
+        self.purge = purge
 
     def __repr__(self) -> str:
-        return f"PortCommand(settle={self.settle})"
+        return f"PortCommand(settle={self.settle}{', purge=True' if self.purge else ''})"
 
 
 class ProtocolSession:

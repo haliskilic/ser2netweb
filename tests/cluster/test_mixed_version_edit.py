@@ -94,7 +94,10 @@ BLOCK_FIELDS = {"usb_match": {"serial_usb_match_shown"}, "trace_rotation": {"opt
                 "pool": {"network_pool"},
                 "failover": {"network_remote_targets", "network_failover_return_s"},
                 "content_rules": {"opt_content_rules_shown"},
-                "usb_rebind": {"serial_usb_match_anew", "serial_b_usb_match_anew"}}
+                "usb_rebind": {"serial_usb_match_anew", "serial_b_usb_match_anew"},
+                "modbus_line": {"opt_modbus_holdoff_s", "opt_modbus_urgent",
+                                "opt_modbus_client_framing", "opt_modbus_cache_ms"},
+                "local_echo": {"serial_local_echo", "serial_b_local_echo"}}
 # fields of every older version's form that its own posts in the fixtures leave out
 # (boxes no kitchen-sink mapping ticks, a custom baud box not in use), and the MQTT
 # client ID, which every version's save reads although only 2.9.0's form shows it

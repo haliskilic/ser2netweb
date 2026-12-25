@@ -12,6 +12,7 @@ from starlette.routing import BaseRoute, Route
 from ... import __version__, i18n, licences, storage
 from ...notify import no_data_for
 from ...engine import netguard, portlist
+from ...engine.modbus_stats import BUCKETS
 from ...i18n import _
 from .. import auth, proxy
 from .common import Ctx, local_path, unchanged_or
@@ -173,12 +174,23 @@ async def metrics_text(state: AppState) -> str:
     units = [(m, u) for m in state.config.mappings
              for u in (statuses.get(m.id) or {}).get("units") or []]
     for m, u in units:
-        if u.get("state") in ("online", "offline"):
+        if u.get("state") in ("online", "offline") and u.get("polled", True):
             lines.append(f"ser2net_modbus_unit_up{{{_unit_label(m, u)}}} "
                          f"{1 if u['state'] == 'online' else 0}")
     for m, u in units:
-        lines.append(f"ser2net_modbus_unit_poll_errors_total{{{_unit_label(m, u)}}} "
-                     f"{u.get('errors', 0)}")
+        if u.get("polled", True):
+            lines.append(f"ser2net_modbus_unit_poll_errors_total{{{_unit_label(m, u)}}} "
+                         f"{u.get('errors', 0)}")
+    # ... with a pause for units that don't answer (modbus_holdoff_s), masters' units too
+    paused = [(m, u) for m, u in units if "held_requests" in u]
+    for m, u in paused:
+        lines.append(f"ser2net_modbus_unit_held_off{{{_unit_label(m, u)}}} "
+                     f"{1 if u.get('held_until') else 0}")
+    for m, u in paused:
+        lines.append(f"ser2net_modbus_unit_held_requests_total{{{_unit_label(m, u)}}} "
+                     f"{u['held_requests']}")
+    for m in state.config.mappings:
+        lines += _modbus_bus_metrics(m, (statuses.get(m.id) or {}).get("bus") or {})
     # mappings that publish to MQTT (while they run): connected to the broker, and the
     # messages not handed to it (see MqttPublisher.state)
     brokers = [(m, mq) for m in state.config.mappings
@@ -194,6 +206,32 @@ async def metrics_text(state: AppState) -> str:
     lines += archive_metrics(state)
     lines += syslog_metrics(state)
     return exposition(lines)
+
+
+def _modbus_bus_metrics(m: MappingConfig, bus: dict) -> list[str]:
+    """A running Modbus gateway's line (RunnerStatus.bus); {}: none."""
+    if not bus:
+        return []
+    lines = [f"ser2net_modbus_bus_busy_seconds_total{{{_label(m)}}} {bus['busy_s']}"]
+    if "from_memory" in bus:    # (with modbus_cache_ms)
+        lines.append(f"ser2net_modbus_from_memory_total{{{_label(m)}}} {bus['from_memory']}")
+    for u in bus["units"]:
+        who = _unit_label(m, {"unit": "never-answered" if u["unit"] is None else u["unit"]})
+        for result, n in (("ok", u["ok"]), ("exception", sum(u["exceptions"].values())),
+                          ("no-reply", u["no_reply"]), ("damaged", u["damaged"])):
+            lines.append(f'ser2net_modbus_requests_total{{{who},result="{result}"}} {n}')
+        lines += [f'ser2net_modbus_exceptions_total{{{who},code="{code}"}} {n}'
+                  for code, n in u["exceptions"].items()]
+        lines.append(f"ser2net_modbus_late_replies_total{{{who}}} {u['late']}")
+        if u["unit"] is None:
+            continue
+        times = u["times"]
+        lines += [f'ser2net_modbus_response_seconds_bucket{{{who},le="{le:g}"}} {n}'
+                  for le, n in zip(BUCKETS, times["buckets"], strict=True)]
+        lines += [f'ser2net_modbus_response_seconds_bucket{{{who},le="+Inf"}} {times["count"]}',
+                  f"ser2net_modbus_response_seconds_sum{{{who}}} {times['sum_s']}",
+                  f"ser2net_modbus_response_seconds_count{{{who}}} {times['count']}"]
+    return lines
 
 
 async def history_metrics(state: AppState) -> list[str]:
@@ -370,6 +408,20 @@ METRIC_INFO = {
     "ser2net_mapping_connect_failures_total": ("counter", "Failed connect-out attempts"),
     "ser2net_modbus_unit_up": ("gauge", "1 while a polled Modbus unit answers"),
     "ser2net_modbus_unit_poll_errors_total": ("counter", "Failed point reads of a Modbus unit"),
+    "ser2net_modbus_unit_held_off": ("gauge", "1 while masters' requests for a Modbus unit "
+                                              "that doesn't answer are answered at once"),
+    "ser2net_modbus_unit_held_requests_total": ("counter", "Requests answered 0x0B at once, "
+                                                           "without the bus"),
+    "ser2net_modbus_requests_total": ("counter", "Requests on a Modbus gateway's line by unit "
+                                                 "and result (ok, exception, no-reply, damaged)"),
+    "ser2net_modbus_exceptions_total": ("counter", "Exception replies of a Modbus unit by code"),
+    "ser2net_modbus_late_replies_total": ("counter", "Replies of a Modbus unit after the "
+                                                     "response timeout"),
+    "ser2net_modbus_response_seconds": ("histogram", "Response times of a Modbus unit"),
+    "ser2net_modbus_bus_busy_seconds_total": ("counter", "Time a Modbus gateway's line was in "
+                                                         "use"),
+    "ser2net_modbus_from_memory_total": ("counter", "Reads of Modbus masters answered from "
+                                                    "memory, without the serial line"),
     "ser2net_mqtt_connected": ("gauge", "1 while the mapping is connected to its MQTT broker"),
     "ser2net_mqtt_messages_dropped_total": ("counter", "MQTT messages not handed to the "
                                                        "broker"),
@@ -477,8 +529,13 @@ def device_traffic_metrics(mapping: MappingConfig, status: dict, lbl: str) -> li
 
 
 def _series(line: str) -> str:
-    """The series name of a sample line."""
-    return line.split("{", 1)[0].split(" ", 1)[0]
+    """The series name of a sample line (a histogram's, of its _bucket, _sum and _count)."""
+    name = line.split("{", 1)[0].split(" ", 1)[0]
+    family = name.rsplit("_", 1)[0]
+    if name.endswith(("_bucket", "_sum", "_count")) and \
+            METRIC_INFO.get(family, ("", ""))[0] == "histogram":
+        return family
+    return name
 
 
 def exposition(lines: list[str]) -> str:

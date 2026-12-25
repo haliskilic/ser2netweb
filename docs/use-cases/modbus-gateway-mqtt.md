@@ -30,7 +30,9 @@ same gateway polls chosen registers and publishes them to an MQTT broker.
    ([Ports below 1024](../user-guide/service.md#ports-below-1024)), or use a port such as `1502`.
 2. **Data handling:** the **Response timeout** (1 s by default, 0.01–60 s; it starts once the
    request has gone out on the line). Optional **Unit map**: `255=1, 0=1` sends a master's
-   requests for unit 255 and unit 0 to RTU unit 1.
+   requests for unit 255 and unit 0 to RTU unit 1. With several slaves or masters on the
+   line, see also [Gateway settings](../MODBUS-MQTT.md#gateway-settings), such as a pause for
+   a slave that is switched off.
 3. **Masters** (**Clients and access**): **Allowed client IPs**; **Max connections**
    (1 by default: set it to the number of masters, a further one is disconnected at once);
    **Read-only** answers every request that is not a read with exception `0x01`, without
@@ -77,6 +79,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 - A master reads through the gateway's port. A slave that doesn't answer within the
   response timeout gives exception `0x0B` (gateway timeout); while the serial port is gone,
   masters get `0x0A` at once.
+- Which slave gives trouble: the **Modbus** tab of the row's **History**
+  ([Statistics per unit](../MODBUS-MQTT.md#statistics-per-unit)).
 - On the broker: `<topic>/status` reads `online`, `<topic>/<point>` carries each value at
   every poll, `<topic>/unit<N>/status` each unit's `online` / `offline`. Sparkplug B: an
   NBIRTH, a DBIRTH per unit, then DDATA.
@@ -98,6 +102,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 - A safe value is written only while ser2netweb runs: for outputs that must go safe when
   the gateway itself is gone, use a heartbeat register and the PLC's own watchdog.
 - No retries are added: a unit that stops answering is polled with one point per cycle.
+  Masters' requests for it still hold the line for the response timeout each, unless you set
+  a [pause for units that don't answer](../MODBUS-MQTT.md#units-that-dont-answer).
 
 ## Reference
 

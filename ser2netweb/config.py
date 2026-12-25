@@ -54,6 +54,7 @@ PARITY_LABELS = {"N": "None", "E": "Even", "O": "Odd", "M": "Mark", "S": "Space"
 STOPBITS = (1, 1.5, 2)
 FLOWCONTROLS = ("none", "rtscts", "xonxoff", "dsrdtr")
 LINE_STATES = ("on", "off", "keep")
+LOCAL_ECHO = ("auto", "on", "off")  # serial.advanced.local_echo
 PROTOCOLS = ("raw", "telnet", "rfc2217", "modbus")
 COMMON_BAUDRATES = (
     300, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
@@ -66,6 +67,11 @@ NO_DATA_MAX_S = 7 * 86400
 # Modbus gateway response timeout: the default, and what an edit may set
 MODBUS_TIMEOUT_DEFAULT_S = 1.0
 MODBUS_TIMEOUT_RANGE_S = (0.01, 60.0)
+MODBUS_CACHE_MS = (50, 60000)   # options.modbus_cache_ms: 0 (off) or in this range
+MODBUS_FRAMINGS = ("tcp", "rtu", "auto")   # options.modbus_client_framing
+# options.modbus_urgent: whose requests go ahead of the others that wait for the line
+MODBUS_URGENT = ("", "writes", "priority-masters", "both")
+MODBUS_HOLDOFF_MAX_S = 600  # options.modbus_holdoff_s: 0 (off) or 1 to this
 # web-UI sign-in session lifetime (AppConfig.session_timeout_s)
 SESSION_TIMEOUT_DEFAULT_S = 8 * 3600
 SESSION_TIMEOUT_MIN_S = 5 * 60
@@ -976,6 +982,17 @@ class SerialAdvanced:
     #     (minicom, cu: LCK..<tty> in /run/lock or /var/lock; read only, none is made)
     tiocexcl: bool = False
     respect_uucp_locks: bool = False
+    # (3.13) an RS-485 adapter that returns every byte it sends: auto (a Modbus gateway
+    # notices it by itself; any other mapping passes the echo on, as before), on (one copy of
+    # what is sent is taken out, engine/echo.py) or off (there is none). Read through
+    # local_echo().
+    local_echo: str = "auto"
+
+
+def local_echo(serial: "SerialSettings") -> str:
+    """A serial side's local_echo as it is used: a stored value edits refuse reads as auto."""
+    value = serial.advanced.local_echo
+    return value if value in LOCAL_ECHO else "auto"
 
 
 @dataclass
@@ -1699,6 +1716,25 @@ class MappingOptions:
     # (the default): each request goes to the unit it names, as before. Read through
     # modbus_unit_map().
     modbus_unit_map: dict = field(default_factory=dict)
+    # Modbus gateway (3.13): after three requests in a row without a reply from a unit, a
+    # master's requests for it are answered 0x0B at once for this many seconds, without
+    # taking the line from the others; then the next one asks the unit again. 0 = off. Read
+    # through modbus_holdoff().
+    modbus_holdoff_s: int = 0
+    # Modbus gateway (3.13): the requests that go ahead of the others waiting for the line:
+    # "" (none: in the order they come), "writes" (every request that is not a read, MQTT's
+    # too), "priority-masters" (those of network.priority_client_ips) or "both". Read through
+    # modbus_urgent().
+    modbus_urgent: str = ""
+    # Modbus gateway (3.13): what its masters speak: "tcp" (Modbus/TCP), "rtu" (RTU over TCP:
+    # RTU frames with their CRC, as to a serial device server) or "auto" (told for each
+    # connection by its first request). Read through modbus_client_framing().
+    modbus_client_framing: str = "tcp"
+    # Modbus gateway (3.13): a master's read (FC1-4) of what another master or the poll has
+    # read within this many milliseconds is answered with that answer, without the line; a
+    # write to the unit drops its answers. 0 = off: every read goes out. Read through
+    # modbus_cache_ms().
+    modbus_cache_ms: int = 0
     # Serial-to-network mappings (not a Modbus gateway): send poll_string to the device
     # every poll_interval_s seconds while its port is open (0 = off), e.g. a scale's or an
     # analyzer's query, so its answers reach MQTT, a trace or a UDP target without a
@@ -1800,6 +1836,32 @@ def modbus_response_timeout(opts: MappingOptions) -> float:
     if _is_number(t) and math.isfinite(t) and t > 0:
         return float(min(t, MAX_TIMER_S))
     return MODBUS_TIMEOUT_DEFAULT_S
+
+
+def modbus_holdoff(opts: MappingOptions) -> int:
+    """options.modbus_holdoff_s as it is used (seconds; 0: off, also for a stored value the
+    edits refuse)."""
+    s = opts.modbus_holdoff_s
+    return s if _is_int(s) and 1 <= s <= MODBUS_HOLDOFF_MAX_S else 0
+
+
+def modbus_urgent(opts: MappingOptions) -> str:
+    """options.modbus_urgent as it is used ("" also for a stored value the edits refuse)."""
+    return opts.modbus_urgent if opts.modbus_urgent in MODBUS_URGENT else ""
+
+
+def modbus_client_framing(opts: MappingOptions) -> str:
+    """options.modbus_client_framing as it is used ("tcp" also for a stored value the edits
+    refuse)."""
+    framing = opts.modbus_client_framing
+    return framing if framing in MODBUS_FRAMINGS else "tcp"
+
+
+def modbus_cache_ms(opts: MappingOptions) -> int:
+    """options.modbus_cache_ms as it is used (0: off, also for a stored value the edits
+    refuse)."""
+    ms = opts.modbus_cache_ms
+    return ms if _is_int(ms) and MODBUS_CACHE_MS[0] <= ms <= MODBUS_CACHE_MS[1] else 0
 
 
 def modbus_unit_map(opts: MappingOptions) -> dict[int, int]:
@@ -2485,6 +2547,10 @@ class MappingConfig:
         out = []
         net, o = self.network, self.options
         gateway = net.protocol == "modbus"
+        if (gateway and modbus_urgent(o) in ("priority-masters", "both")
+                and not client_networks(net.priority_client_ips)[0]):
+            out.append(_("The requests of priority masters are to go first, but the mapping "
+                         "has no high-priority client IPs: no master is one."))
         if (o.pack_gap_ms or o.pack_delimiter or o.pack_max_bytes) and net.protocol != "raw":
             out.append(_("Packing is set, but it applies to the raw protocol only: the "
                          "device's output is forwarded as it arrives."))
@@ -2548,6 +2614,9 @@ class MappingConfig:
         for side in self.serial_sides():
             if problem := port_problem(side.port):
                 raise ConfigError(problem)
+            if side.advanced.local_echo not in LOCAL_ECHO:
+                raise ConfigError(_("The adapter’s echo must be one of {0}.").format(
+                    _choices(LOCAL_ECHO)))
         if (self.kind == "serialbridge" and self.serial.port
                 and canonical_device(self.serial.port) == canonical_device(self.serial_b.port)):
             raise ConfigError(_("Serial-to-serial bridge needs two different ports."))
@@ -2593,6 +2662,18 @@ class MappingConfig:
             if self.mqtt.value_format not in MQTT_VALUE_FORMATS:
                 raise ConfigError(_("MQTT value format must be one of {0}.").format(
                     _choices(MQTT_VALUE_FORMATS)))
+            if self.options.modbus_holdoff_s != 0 and not modbus_holdoff(self.options):
+                raise ConfigError(_("The pause for a unit that doesn’t answer must be 0 (off) or "
+                                    "1 to {0} seconds.").format(MODBUS_HOLDOFF_MAX_S))
+            if self.options.modbus_cache_ms != 0 and not modbus_cache_ms(self.options):
+                raise ConfigError(_("The time an answer is used again must be 0 (off) or {0} to "
+                                    "{1} ms.").format(*MODBUS_CACHE_MS))
+            if self.options.modbus_client_framing not in MODBUS_FRAMINGS:
+                raise ConfigError(_("What the masters speak must be one of {0}.").format(
+                    _choices(MODBUS_FRAMINGS)))
+            if self.options.modbus_urgent not in MODBUS_URGENT:
+                raise ConfigError(_("The requests that go first must be one of {0}.").format(
+                    ", ".join(repr(v) for v in MODBUS_URGENT)))
             umap = self.options.modbus_unit_map
             if not isinstance(umap, dict) or len(modbus_unit_map(self.options)) != len(umap):
                 raise ConfigError(_("The unit map sends unit ids 0-255 to RTU units 1-255, "

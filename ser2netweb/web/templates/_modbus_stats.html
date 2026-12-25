@@ -1,0 +1,50 @@
+{#- The Modbus tab of a gateway's History panel (routes/mappings.py mapping_modbus_stats): what
+    became of the requests on its line, per unit, the worst first. Refreshed as the Log tab is
+    (_mapping_log.html); gone: the mapping was deleted meanwhile (286 stops the refresh) #}
+{% if gone %}
+<p class="muted">{{ _("This mapping no longer exists: it was deleted.") }}</p>
+{% else %}
+{% set url = base ~ '/api/mappings/' ~ mid ~ '/modbus-stats' %}
+<div hx-get="{{ url }}" hx-trigger="every 5s, mhShow" hx-target="#mh-modbus" hx-swap="innerHTML" data-hash="{{ content_hash }}" data-modbus-stats>
+  {% if not bus %}
+  <p class="muted">{{ _("The gateway is not running: its statistics begin when it starts.") }}</p>
+  {% else %}
+  <div class="toolbar tab-tools">
+    <p class="muted">{{ _("Since %(time)s · line busy in the last minute: %(busy)s", time=since, busy=bus.busy_percent ~ "%") }}
+      {%- if bus.wait_ms is not none %} · {{ _("requests waited %(median)s ms for it (longest %(longest)s ms)", median=bus.wait_ms, longest=bus.wait_max_ms) }}{% endif %}
+      {%- if bus.from_memory is defined %} · {{ _("answered from memory: %(n)s", n=bus.from_memory) }}{% endif %}</p>
+    {% if can_reset %}<button type="button" class="btn sm" id="modbus-stats-reset" hx-post="{{ url }}/reset" hx-target="#mh-modbus" hx-swap="innerHTML" hx-disabled-elt="this">{{ _("Start counting afresh") }}</button>{% endif %}
+  </div>
+  {% if rows %}
+  <div class="table-scroll">
+  <table class="grid list">
+    <thead><tr>
+      <th>{{ _("Unit") }}</th><th>{{ _("Requests") }}</th><th>{{ _("Good replies") }}</th>
+      <th title="{{ _('the slave refused the request: exception code × how often') }}">{{ _("Exceptions") }}</th>
+      <th>{{ _("No reply") }}</th>
+      <th title="{{ _('cut short, a wrong CRC, or no answer to the request: often the cable, the termination or two devices with one address') }}">{{ _("Damaged") }}</th>
+      <th title="{{ _('came after the response timeout and were dropped: give the slave a longer one') }}">{{ _("Late") }}</th>
+      <th title="{{ _('from the request’s end to the reply’s, as seen here: a USB adapter adds up to 16 ms') }}">{{ _("Response time") }}</th>
+    </tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td>{% if r.unit is none %}<span title="{{ _('units that have not answered once since the start, together') }}">{{ _("never answered") }}</span>{% else %}{{ r.unit }}{% endif %}</td>
+        <td>{{ r.requests }}</td>
+        <td>{{ r.ok }}{% if r.requests %} <span class="muted">({{ (100 * r.ok / r.requests)|round(1, 'floor') }}%)</span>{% endif %}</td>
+        <td>{% for code, n in r.exceptions.items() %}<span class="mono">{{ '0x%02X'|format(code|int) }}</span> × {{ n }}{% if not loop.last %}, {% endif %}{% else %}0{% endfor %}</td>
+        <td>{{ r.no_reply }}</td>
+        <td>{{ r.damaged }}</td>
+        <td>{{ r.late }}</td>
+        <td>{% if r.mean_ms is not none %}{{ _("%(mean)s ms (last %(last)s ms)", mean=r.mean_ms, last=r.last_ms) }}{% else %}–{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p class="muted">{{ _("No request has been on the line yet.") }}</p>
+  {% endif %}
+  {% endif %}
+</div>
+{% endif %}

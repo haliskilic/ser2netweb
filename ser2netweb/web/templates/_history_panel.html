@@ -1,6 +1,7 @@
 {#- A mapping's History panel in the dashboard (#form-panel; routes/history.py mapping_panel()),
     the row's History button. Its tabs: the traffic history (_history.html, filled in by
-    static/history.js, which the dashboard loads), the log (every role) and the trace files
+    static/history.js, which the dashboard loads), the log (every role), a Modbus gateway's
+    statistics per unit (`modbus`, _modbus_stats.html) and the trace files
     (operators: `traces`). The log and the trace files are loaded the first time their tab
     is shown (history.js), from the calls the row's Log and Trace buttons made before 3.8.0
     with ?in=history: they then refresh into their tab. A load that fails says so in the
@@ -14,6 +15,7 @@
   </div>
 </div>
 {% set tabs = [('traffic', _('Traffic history'), ''), ('log', _('Log'), base ~ '/api/mappings/' ~ mid ~ '/log?in=history')]
+     + ([('modbus', 'Modbus', base ~ '/api/mappings/' ~ mid ~ '/modbus-stats')] if modbus else [])
      + ([('traces', _('Trace files'), base ~ '/api/mappings/' ~ mid ~ '/traces?in=history')] if traces else []) %}
 <div class="tabs" role="tablist" aria-label="{{ _('What to show of the mapping') }}" data-mh-tabs
      data-failed="{{ _('This tab could not be loaded. Choose it again to try once more.') }}">

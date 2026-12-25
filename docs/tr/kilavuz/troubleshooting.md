@@ -57,6 +57,14 @@ seçin, `/dev/serial/by-id/…`, ya da eşlemenin *Seri hat* bölümünde *Adı 
 kimliğiyle bul*'u işaretleyin: ser2netweb adaptörü yeni adıyla bulur
 ([Cihaz adları](../LINUX-SERIAL.md#cihaz-adları)).
 
+### Cihaza gönderilen her şey geri geliyor
+
+Yazdıkların iki kez görünüyor ya da bir program her yanıtın önünde kendi isteğini alıyorsa,
+iki telli RS-485 adaptörü gönderdiğini geri yolluyordur. Eşlemenin *Seri hat* bölümünde, *RS-485*
+altındaki **Adaptör gönderileni geri yolluyor (yankı)** ayarını **Evet** yap. Modbus ağ geçidi
+bunu kendisi fark eder ([Adaptörün yankısı](../MODBUS-MQTT.md#adaptörün-yankısı)). Yankıyı
+yapan cihazın kendisiyse (giriş istemi, modem) ayara dokunma.
+
 ## Web arayüzü ve giriş
 
 ### Web arayüzüne başka bir bilgisayardan erişilemiyor

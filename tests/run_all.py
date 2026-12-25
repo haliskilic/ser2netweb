@@ -148,6 +148,11 @@ PORTABLE = [
     "modbus/test_modbus_point_reads.py",  # word order, 64-bit, strings, bits, block reads, unit map
     "modbus/test_modbus_poll.py",
     "modbus/test_modbus_unit_health.py",
+    "modbus/test_modbus_urgent.py",      # urgent requests ahead of the others on the line
+    "modbus/test_modbus_rtu_clients.py", # masters that speak RTU over TCP
+    "modbus/test_modbus_cache.py",       # reads answered from memory
+    "modbus/test_modbus_stats.py",       # requests per unit: status, /metrics, the Modbus tab
+    "modbus/test_modbus_holdoff.py",     # the pause for a unit that does not answer
     "web/test_ldap.py",
     "web/test_oidc.py",
     "web/test_directory_login.py",  # LDAP/OIDC sign-in end to end; skips without ldap3 / authlib
@@ -246,6 +251,7 @@ PORTABLE = [
     "web/test_dashboard.py",
     "modbus/test_modbus_mqtt_write.py",
     "modbus/test_modbus_mqtt_broker.py",  # edge mode with real paho and a test broker; needs paho
+    "serial/test_local_echo.py",          # serial.advanced.local_echo: the echo of an RS-485 adapter
     "modbus/test_modbus_late_replies.py",  # late replies, echoes, stops, masters that are gone
     "modbus/test_modbus_edge_state.py",   # what edge mode tells the broker, the log, the page
     "modbus/test_modbus_pulse_safe.py",   # a coil's pulse_ms, safe_value / safe_after_s

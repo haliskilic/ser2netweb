@@ -1033,8 +1033,11 @@ _ENUMS = {
     ("SerialSettings", "flowcontrol"): config.FLOWCONTROLS,
     ("SerialSettings", "rts_on_open"): config.LINE_STATES,
     ("SerialSettings", "dtr_on_open"): config.LINE_STATES,
+    ("SerialAdvanced", "local_echo"): config.LOCAL_ECHO,
     ("NetworkSettings", "mode"): config.NET_MODES,
     ("NetworkSettings", "protocol"): config.PROTOCOLS,
+    ("MappingOptions", "modbus_client_framing"): config.MODBUS_FRAMINGS,
+    ("MappingOptions", "modbus_urgent"): config.MODBUS_URGENT,
     ("MqttSettings", "qos"): (0, 1, 2),
     ("MqttSettings", "payload_format"): config.MQTT_FORMATS,
     ("MqttSettings", "line_end"): config.MQTT_LINE_ENDS,
@@ -1060,6 +1063,10 @@ _NOTES = {
                                 "URLs (socket://, rfc2217://, ...) are refused.",
     ("SerialSettings", "match"): "The USB identity (vid, pid, serial_number) the device is "
                                  "found by when its name changes; {} for none.",
+    ("SerialAdvanced", "local_echo"): "An RS-485 adapter that returns every byte it sends: "
+                                      "auto (a Modbus gateway notices it by itself, any "
+                                      "other mapping passes the echo on), on (one copy of "
+                                      "what is sent is taken out) or off (there is no echo).",
     ("NetworkSettings", "bind_ip"): "The address a server or udp mapping listens on; "
                                     "0.0.0.0 = every interface.",
     ("NetworkSettings", "allowed_client_ips"): "The clients (IP or CIDR) that may connect; "
@@ -1080,6 +1087,23 @@ _NOTES = {
                                               "remote_targets, try the first target again "
                                               "every this many seconds (5-86400) and move "
                                               "back once it answers; 0 = off.",
+    ("MappingOptions", "modbus_holdoff_s"): "Modbus gateway: once a unit gave no reply to "
+                                            "three requests in a row, masters' requests for "
+                                            "it get exception 0x0B at once for this many "
+                                            "seconds (1-600), then the next one asks it "
+                                            "again; 0 = off.",
+    ("MappingOptions", "modbus_cache_ms"): "Modbus gateway: a master's read (FC1-4) of what "
+                                           "was read within this many milliseconds (50-60000) "
+                                           "is answered from memory, without the serial line; "
+                                           "a write to the unit drops its answers. 0 = off.",
+    ("MappingOptions", "modbus_client_framing"): "Modbus gateway: what its masters speak: tcp "
+                                                 "(Modbus/TCP), rtu (RTU over TCP: RTU "
+                                                 "frames with their CRC) or auto (told for "
+                                                 "each connection by its first request).",
+    ("MappingOptions", "modbus_urgent"): "Modbus gateway: the requests that go ahead of the "
+                                         "others waiting for the line: writes (whatever is "
+                                         "not a read, MQTT's too), priority-masters (from "
+                                         "priority_client_ips), both; \"\" = none.",
     ("MappingOptions", "pack_gap_ms"): "raw: forward the device's output as one frame once "
                                        "it has sent nothing for this many milliseconds (one "
                                        "datagram per frame over UDP); 0 = off.",
@@ -1350,6 +1374,10 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                                 "description": "not one of writer_client_ips: what it sends "
                                                "is dropped"}}}},
             "bytes_in": {"type": "integer", "description": "read from the serial device"},
+            "echo": {"type": "boolean", "nullable": True,
+                     "description": "the serial adapter returns what is sent, and that echo is "
+                                    "left out (serial.advanced.local_echo; a Modbus gateway "
+                                    "also notices it by itself). null: not known"},
             "bytes_out": {"type": "integer", "description": "written to the serial device"},
             "bytes_dropped": {"type": "integer"},
             "reconnects": {"type": "integer"},
@@ -1370,6 +1398,26 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
                 "protocol (3.1.1 or 5); with MQTT 5 also reason_code (the broker's reason "
                 "code for refusing or ending the connection, else null) and rejected "
                 "(publications the broker refused).")},
+            "units": {"type": "array", "items": {"type": "object",
+                                                 "additionalProperties": True},
+                      "description": (
+                "A Modbus gateway's polled units: unit, state (unknown, online, offline), "
+                "cause (no reply or port down), since (Unix time), errors (failed point "
+                "reads). With modbus_holdoff_s also held_until (Unix time while the unit's "
+                "requests are answered 0x0B at once, else null) and held_requests (how many "
+                "were), and the units that only masters ask and that have answered once, with "
+                "polled false and the state online or held-off.")},
+            "bus": {"type": "object", "additionalProperties": True, "description": (
+                "A Modbus gateway's line while it runs ({}: another mapping): since (Unix "
+                "time of the first count), busy_percent (of the last minute), busy_s (in "
+                "all), units: per unit on the line that has answered (unit null: the others "
+                "together) requests, ok, exceptions (code -> how many), no_reply, damaged, "
+                "late, last_ms, mean_ms and times (count, sum_s and buckets: how many took at "
+                "most 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1 and 5 s); wait_ms and "
+                "wait_max_ms, how long requests waited for their turn in the last minute "
+                "(the median and the longest; null: there were none); with "
+                "modbus_cache_ms also from_memory, how many reads were answered from "
+                "memory.")},
             "safe": {"type": "object", "additionalProperties": True, "description": (
                 "A Modbus gateway whose points have a safe value ({}: none): state (ok, "
                 "waiting: the broker or the Sparkplug primary host is away, applied: every "

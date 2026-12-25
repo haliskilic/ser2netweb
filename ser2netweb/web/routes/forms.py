@@ -145,6 +145,8 @@ def _field_label(name: str) -> str:
         "opt_pack_max_bytes": _("Packing frame size (bytes)"),
         "opt_poll_interval_s": _("Poll interval (s)"),
         "opt_modbus_response_timeout_s": _("Response timeout (s)"),
+        "opt_modbus_cache_ms": _("Use an answer again for (ms)"),
+        "opt_modbus_holdoff_s": _("Pause for a unit that doesn’t answer (s)"),
         "modbus_block_gap": _("Unused registers a block may span"),
         "opt_trace_max_mb": _("Trace file size (MB)"), "opt_trace_keep": _("Rotated trace files kept"),
         "mqtt_port": _("MQTT broker port"), "mqtt_qos": "QoS",
@@ -197,6 +199,8 @@ def _serial_dict(form: Form, prefix: str, strict: bool) -> dict:
             **({"tiocexcl": _checkbox(form, prefix + "tiocexcl"),
                 "respect_uucp_locks": _checkbox(form, prefix + "respect_uucp_locks")}
                if prefix + "port_lock_shown" in form else {}),
+            **({"local_echo": form.get(prefix + "local_echo", "auto")}
+               if prefix + "local_echo" in form else {}),
         },
     }
 
@@ -291,6 +295,11 @@ _OPTIONAL_FORM_FIELDS = {
     # Modbus gateways only (before 2.9 it was in config.json only, and every edit kept it)
     "opt_modbus_response_timeout_s": ("options", ("modbus_response_timeout_s",)),
     "opt_modbus_unit_map": ("options", ("modbus_unit_map",)),
+    # ... and the ones forms before 3.13.0 don't have
+    "opt_modbus_holdoff_s": ("options", ("modbus_holdoff_s",)),
+    "opt_modbus_urgent": ("options", ("modbus_urgent",)),
+    "opt_modbus_cache_ms": ("options", ("modbus_cache_ms",)),
+    "opt_modbus_client_framing": ("options", ("modbus_client_framing",)),
     # UDP only: where the device's output goes
     "network_udp_peer_timeout_s": ("network", ("udp_peer_host", "udp_peer_port",
                                                "udp_peer_timeout_s")),
@@ -312,6 +321,9 @@ _OPTIONAL_FORM_FIELDS = {
     # dot is a section of a section
     "serial_port_lock_shown": ("serial.advanced", ("tiocexcl", "respect_uucp_locks")),
     "serial_b_port_lock_shown": ("serial_b.advanced", ("tiocexcl", "respect_uucp_locks")),
+    # forms before 3.13.0 don't have the adapter's echo (the select is its own marker)
+    "serial_local_echo": ("serial.advanced", ("local_echo",)),
+    "serial_b_local_echo": ("serial_b.advanced", ("local_echo",)),
     # Modbus gateways only (the points: see _keep_point_fields)
     "modbus_poll_interval_s": ("modbus_poll", ("interval_s",)),
     # the points' min / max / allowed / poll, word_order, bit and length (2.9), inside the
@@ -512,6 +524,16 @@ def _build_mapping_dict(form: Form, strict: bool) -> dict:
         options["content_rules"] = _content_rules_from_form(form, strict)
     if "opt_modbus_unit_map" in form:
         options["modbus_unit_map"] = _parse_unit_map(form.get("opt_modbus_unit_map", ""), strict)
+    if "opt_modbus_holdoff_s" in form:
+        options["modbus_holdoff_s"] = (_num(form, "opt_modbus_holdoff_s", 0, strict=strict)
+                                       if form.get("opt_modbus_holdoff_s", "").strip() else 0)
+    if "opt_modbus_cache_ms" in form:
+        options["modbus_cache_ms"] = (_num(form, "opt_modbus_cache_ms", 0, strict=strict)
+                                      if form.get("opt_modbus_cache_ms", "").strip() else 0)
+    if "opt_modbus_urgent" in form:
+        options["modbus_urgent"] = form.get("opt_modbus_urgent", "").strip()
+    if "opt_modbus_client_framing" in form:
+        options["modbus_client_framing"] = form.get("opt_modbus_client_framing", "tcp").strip()
     if "opt_modbus_response_timeout_s" in form:  # blank: the default
         options["modbus_response_timeout_s"] = (
             _num(form, "opt_modbus_response_timeout_s", MODBUS_TIMEOUT_DEFAULT_S,
@@ -933,6 +955,8 @@ FORM_BLOCKS_SINCE = {
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
     "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
     "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
+    "modbus_line": (3, 13, 0),      # a gateway's pause for silent units, urgent requests, RTU, memory
+    "local_echo": (3, 13, 0),       # an RS-485 adapter that echoes what is sent
 }
 
 

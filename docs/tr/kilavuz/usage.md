@@ -132,7 +132,12 @@ Web arayüzüyle çalışmak: eşleme eklemek, başlatmak, durdurmak, kopyalamak
   yönetim arayüzününki ve etkin her TLS eşlemesininki; kalan gün sayısıyla birlikte
   `/api/v1/status` içinde `certificates`); bir Modbus gateway'in
   periyodik okuduğu her unit için yanıt verip vermediği (`ser2net_modbus_unit_up`) ve
-  başarısız okumaları (`ser2net_modbus_unit_poll_errors_total`); MQTT'ye yayın yapan bir
+  başarısız okumaları (`ser2net_modbus_unit_poll_errors_total`), yanıt vermeyen unit'ler için
+  ara ayarlıysa her birine ara verilip verilmediği (`ser2net_modbus_unit_held_off`) ve o sırada
+  yanıtlanan istekler (`ser2net_modbus_unit_held_requests_total`), bellekten yanıtlanan okumalar
+  (`ser2net_modbus_from_memory_total`); çalışan her Modbus ağ geçidinin unit ve sonuca göre
+  istekleri, yanıt zamanları ve hattın kullanımı
+  ([Unit başına istatistikler](../MODBUS-MQTT.md#unit-başına-istatistikler)); MQTT'ye yayın yapan bir
   eşlemenin broker'ına bağlı olup olmadığı (`ser2net_mqtt_connected`) ve broker'a teslim
   edemediği mesajlar (`ser2net_mqtt_messages_dropped_total`); ayrıca `ser2net_up`, açılıştan beri görülen sistem saati atlamaları
   (`ser2net_clock_steps_total`), eşleme
