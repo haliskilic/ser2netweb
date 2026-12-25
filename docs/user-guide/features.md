@@ -40,12 +40,12 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   reach the serial line after the data sent before them (a telnet BREAK lasts 0.25 s); a
   read-only mapping sends none, and a BREAK an RFC 2217 client leaves on is turned off when
   it disconnects. BREAKs sent in one go with no data between them are one, and at most a few
-  are carried out from one go. Raw TCP has no in-band BREAK. Commands keep their order with the data:
-  what a client sends before an RFC 2217 setting change goes out at the old setting. An
-  RFC 2217 client is also answered on SIGNATURE (`ser2net`, or the mapping's **RFC 2217
-  signature**), on the BREAK / DTR / RTS and inbound flow control queries and on the
-  line/modem state masks; flow control is one mode at a time. An unsupported telnet option
-  is refused each time it is asked for.
+  are carried out from one go. Raw TCP has no in-band BREAK. Commands keep their order with
+  the data: what a client sends before an RFC 2217 setting change goes out at the old
+  setting. An RFC 2217 client is also answered on SIGNATURE (`ser2net`, or the mapping's
+  **RFC 2217 signature**), on the BREAK / DTR / RTS and inbound flow control queries and on
+  the line/modem state masks; flow control is one mode at a time. An unsupported telnet
+  option is refused each time it is asked for.
 - **Client-side virtual COM:** recipes to surface a remote port as a local `COMx`/`tty`
   (pySerial `rfc2217://`; Linux ttynvt for an rfc2217 mapping, `socat` for a raw one;
   Windows com0com + hub4com's `com2tcp-rfc2217.bat`, HW VSP3) — see
@@ -193,10 +193,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
     the notifications say *device lost* once and *device back* only after an open that
     works) and closes it **Keep the port open after the last client (s)**
     (`port_linger_s`, 2 by default) after the last one left, and once the device has taken
-    what that one sent, so another program can use
-    the device in between. The open string then goes out at each of those opens, and RTS /
-    DTR are set each time. The web console counts as a client; the hex view, MQTT and the
-    poll string do not open the port.
+    what that one sent, so another program can use the device in between. The open string
+    then goes out at each of those opens, and RTS / DTR are set each time. The web console
+    counts as a client; the hex view, MQTT and the poll string do not open the port.
   - **Port pools** (classic ser2net's rotators; **Settings → Port pools**, `pools` in
     `config.json`): one listening TCP port for several mappings. A mapping joins by the
     pool's name (**Port pool**, `network.pool`: TCP server, raw / telnet / rfc2217, no

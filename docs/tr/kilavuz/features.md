@@ -40,12 +40,12 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   on/off ya da IAC BRK), kendilerinden önce gönderilen veriden sonra seri hatta ulaşır
   (telnet BREAK'i 0,25 sn sürer); salt okunur eşleme BREAK göndermez, bir RFC 2217
   istemcisinin açık bırakıp ayrıldığı BREAK de kapatılır. Aralarında veri olmadan bir
-  kerede gönderilen BREAK'ler tek sayılır ve bir seferde en çok birkaçı uygulanır. Raw TCP'de bant içi BREAK yoktur.
-  Komutlar veriyle sıralarını korur: istemcinin bir RFC 2217 ayar değişikliğinden önce
-  gönderdiği veri eski ayarla çıkar. RFC 2217 istemcisi ayrıca SIGNATURE'a (`ser2net` ya da
-  eşlemenin **RFC 2217 imzası**), BREAK / DTR / RTS ve gelen yön akış kontrolü sorgularına
-  ve hat/modem durumu maskelerine yanıt alır; akış kontrolü aynı anda tek moddadır.
-  Desteklenmeyen bir telnet seçeneği her istendiğinde reddedilir.
+  kerede gönderilen BREAK'ler tek sayılır ve bir seferde en çok birkaçı uygulanır. Raw
+  TCP'de bant içi BREAK yoktur. Komutlar veriyle sıralarını korur: istemcinin bir RFC 2217 ayar
+  değişikliğinden önce gönderdiği veri eski ayarla çıkar. RFC 2217 istemcisi ayrıca
+  SIGNATURE'a (`ser2net` ya da eşlemenin **RFC 2217 imzası**), BREAK / DTR / RTS ve gelen
+  yön akış kontrolü sorgularına ve hat/modem durumu maskelerine yanıt alır; akış kontrolü
+  aynı anda tek moddadır. Desteklenmeyen bir telnet seçeneği her istendiğinde reddedilir.
 - **Client-side sanal COM:** uzaktaki portu yerel `COMx`/`tty` olarak göstermek için
   reçeteler (pyserial `rfc2217://`; Linux'ta rfc2217 eşlemesi için ttynvt, raw eşleme için
   `socat`; Windows'ta com0com + hub4com'un `com2tcp-rfc2217.bat`'ı, HW VSP3) — bkz.
@@ -198,9 +198,10 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
     beklerken nedeniyle birlikte *cihaz yok* olarak kalır, bildirimler bir kez *cihaz
     koptu*, *cihaz geri geldi*yi de ancak işe yarayan bir açılıştan sonra der) ve son
     istemci ayrıldıktan **Son istemciden sonra portu açık tut (sn)** (`port_linger_s`,
-    varsayılan 2) kadar sonra ve cihaz onun gönderdiklerini alınca kapatır; arada başka bir program cihazı kullanabilir. Açılış
-    dizgesi o zaman her açılışta gönderilir, RTS / DTR de her seferinde ayarlanır. Web
-    konsolu istemci sayılır; hex görünümü, MQTT ve sorgu dizesi portu açmaz.
+    varsayılan 2) kadar sonra ve cihaz onun gönderdiklerini alınca kapatır; arada başka bir
+    program cihazı kullanabilir. Açılış dizgesi o zaman her açılışta gönderilir, RTS / DTR
+    de her seferinde ayarlanır. Web konsolu istemci sayılır; hex görünümü, MQTT ve sorgu
+    dizesi portu açmaz.
   - **Port havuzları** (klasik ser2net'in rotator'ları; **Ayarlar → Port havuzları**,
     `config.json`'da `pools`): birkaç eşleme için dinlenen tek bir TCP portu. Bir eşleme
     havuza havuzun adıyla katılır (**Port havuzu**, `network.pool`: TCP sunucu, raw /
