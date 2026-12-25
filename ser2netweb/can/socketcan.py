@@ -594,10 +594,10 @@ def list_adapters() -> list[dict[str, Any]]:
 KVASER_VENDOR = "0bfd"
 
 
-def _by_usb(found: list[dict[str, Any]], key: str, wanted: str) -> list[dict[str, Any]]:
-    """The interfaces among `found` whose USB device's `key` (serial, path) is `wanted`; else
-    "wanted" as "...:N", channel N of such a device: its dev_port, counted from 0 as CANlib
-    does (its place in that order where the driver gives them all the same)."""
+def _by_usb(found: list[dict[str, Any]], key: str, wanted: str
+            ) -> tuple[list[dict[str, Any]], Optional[int]]:
+    """The interfaces among `found` whose USB device's `key` (serial, path) is `wanted`, and
+    None; else, "wanted" as "...:N", all interfaces of such devices and N (see _channel)."""
     def device(text: str) -> list[dict[str, Any]]:
         out = [a for a in found if a["usb"][key] == text]
         if not out and key == "serial" and text.isdigit():
@@ -612,12 +612,22 @@ def _by_usb(found: list[dict[str, Any]], key: str, wanted: str) -> list[dict[str
     out = device(wanted)
     base, sep, n = wanted.rpartition(":")
     if out or not sep or not n.isdigit():
-        return out
-    out = sorted(device(base), key=_channel_order)
-    ports = [a["dev_port"] for a in out]
-    if len(set(ports)) < len(ports):
-        ports = list(range(len(out)))
-    return [a for a, port in zip(out, ports, strict=True) if port == int(n)]
+        return out, None
+    return device(base), int(n)
+
+
+def _channel(found: list[dict[str, Any]], n: int) -> list[dict[str, Any]]:
+    """Channel `n` of each USB device among `found` (all interfaces of each): its dev_port,
+    counted from 0 as CANlib does (its place in that order where the driver gives them all
+    the same)."""
+    out = []
+    for path in sorted({a["usb"]["path"] for a in found}):
+        device = sorted((a for a in found if a["usb"]["path"] == path), key=_channel_order)
+        ports = [a["dev_port"] for a in device]
+        if len(set(ports)) < len(ports):
+            ports = list(range(len(device)))
+        out += [a for a, port in zip(device, ports, strict=True) if port == n]
+    return out
 
 
 def _channel_order(a: dict[str, Any]) -> tuple[int, int, str]:
@@ -629,13 +639,20 @@ def resolve(channel: str, serial: str = "", usb_path: str = "",
     """The interface a bus's adapter is now: by USB serial number or port path when given
     (Linux numbers can0, can1 ... in the order the adapters appear), either with ":N" for
     channel N of an adapter with several, else by name. `log` is told when several channels
-    fit and none has the name any more. Raises AdapterMissing."""
+    fit (of one adapter, or of several with the same serial number) and none has the name
+    any more. Raises AdapterMissing."""
     if serial or usb_path:
         found = [a for a in adapters() if a["usb"]]
-        if serial:
-            found = _by_usb(found, "serial", serial)
-        if usb_path:
-            found = _by_usb(found, "path", usb_path)
+        # the adapter first (its port tells apart two with one serial number), then its channel
+        numbers = []
+        for key, wanted in (("path", usb_path), ("serial", serial)):
+            if wanted:
+                found, n = _by_usb(found, key, wanted)
+                numbers.append(n)
+        whole = found
+        for n in numbers:
+            if n is not None:
+                found = [a for a in found if a in _channel(whole, n)]
         if not found:
             what = " and ".join(x for x in (serial and f"serial number {serial}",
                                             usb_path and f"USB port {usb_path}") if x)
@@ -646,7 +663,12 @@ def resolve(channel: str, serial: str = "", usb_path: str = "",
         # an adapter with several channels: the first one (dev_port order)
         found.sort(key=_channel_order)
         name = str(found[0]["name"])
-        if channel and len(found) > 1 and log is not None:
+        paths = sorted({a["usb"]["path"] for a in found})
+        if len(paths) > 1 and log is not None:
+            log(f"The adapters at the USB ports {', '.join(paths)} all have the serial number "
+                f"{serial}: {name}, at {found[0]['usb']['path']}, is used. Give the USB port too "
+                "to choose the adapter.")
+        elif channel and len(found) > 1 and log is not None:
             log(f"{channel} is no longer a channel of the adapter with {len(names)} channels "
                 f"({', '.join(sorted(names))}): {name}, its first one, is used. Write "
                 f"{serial or usb_path}:0, :1 ... as its {'serial number' if serial else 'USB port'} "

@@ -820,6 +820,26 @@ def test_discovery_faults():
         assert sc.resolve("", "42") == "can1" and sc.resolve("", "42:1") == "can2"
         for serial in ("77", "55", "2744"):       # (another vendor's, two adapters', part)
             _raises(AdapterMissing, sc.resolve, "", serial, contains=f"number {serial} ")
+        assert sc.resolve("", "55", "1-6") == "can5", "the port tells the two apart"
+    # two adapters with one serial number: the USB port says which, then ":N" its channel
+    for ports in ((0, 1), (0, 0)):               # (a driver that numbers its ports, or not)
+        found = [leaf(f"can{2 * i + n}", "S1", f"1-{i + 1}", "1d50", ports[n])
+                 for i in (0, 1) for n in (0, 1)]
+        with _swap(sc, "adapters", lambda found=found: found):
+            for i, path in enumerate(("1-1", "1-2")):
+                for n in (0, 1):
+                    want = f"can{2 * i + n}"
+                    for serial, port in ((f"S1:{n}", path), ("S1", f"{path}:{n}"),
+                                         (f"S1:{n}", f"{path}:{n}"), ("", f"{path}:{n}")):
+                        got = sc.resolve("x", serial, port)
+                        assert got == want, (ports, serial, port, got, want)
+            _raises(AdapterMissing, sc.resolve, "x", "S1:0", "1-1:1", contains="S1:0 and")
+            # without the port: a channel N of either, and it is said
+            for serial, want in (("S1:1", "can1"), ("S1", "can0")):
+                said = []
+                assert sc.resolve("x", serial, "", said.append) == want, serial
+                assert len(said) == 1 and "1-1, 1-2" in said[0] and want in said[0], said
+                assert sc.resolve("can3", serial, "", said.append) == "can3" and len(said) == 1
     print("discovery: no /sys/class/net, no rtnetlink, a link that can't be read; resolving "
           "by serial number and port (an adapter with several channels)  OK")
 
