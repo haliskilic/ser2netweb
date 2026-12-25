@@ -1161,7 +1161,7 @@ under `/api/v1/history/c-<bus id>/...`.
   client goes, with the native stream's limits; `POST .../identify` (operators) blinks the
   adapter's LED.
 - **Files:** `can/<bus id>/` (its databases; `replay/`: log files uploaded for a running
-  replay), `logs/can/<bus id>.log`, `traces/can/` (its recordings) in the data directory; backups and the mappings export carry the buses (`can_buses`). A 3.1
+  replay), `logs/can/<bus id>.log`, `traces/can/` (its recordings) in the data directory; backups and an admin's mappings export carry the buses (`can_buses`). A 3.1
   release drops `can_buses` from `config.json` at its first save (the newest backup keeps
   them).
 

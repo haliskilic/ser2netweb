@@ -329,6 +329,8 @@ gelen POST) JSON dosyasıyla yine bütün eşlemeleri değiştirir; klasik ser2n
 yalnızca önizlemeyle alınır.
 **Dışa aktarma** eşlemeleri UTF-8 bir JSON dosyası olarak verir (Türkçe adlar ve topic'ler
 kaçışsız, `config.json` gibi); içe aktarma onu (ve eski sürümlerin kaçışlı dosyalarını) okur.
+Bir yöneticinin dışa aktarması CAN hatlarını da MQTT parolalarıyla birlikte içerir; bir
+operatörünkinde, içe aktarmasında olduğu gibi, bunlar yoktur.
 **Önyükleyiciler eşlemeleriyle birlikte taşınır** (3.9.0): dışa aktarma, dışa aktarılan her
 eşlemenin önyükleyici ayarlarını (eşleme → **Diğer** → **Düzenle** → **Önyükleyici**) ve varsayılan
 ortamını, bunların adını verdiği profillerle birlikte de içerir; bunlar `config.json`'dakiyle

@@ -2327,7 +2327,7 @@ def main():
                      urllib.parse.urlencode({"host": "127.0.0.1", "port": ui_b, "mid": mid}),
                      f"http://127.0.0.1:{ui_b}", key)):
                 cfg_path = os.path.join(tmp, "config.json")
-                before = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
+                before = running(page, node, cfg_path, node_key)["mappings"]
                 last_save = "none yet"
                 for sink in form_cases.mappings():
                     url = url_of(sink["id"])
@@ -2383,7 +2383,7 @@ def main():
                     if saved.value.status != 200:
                         problems.append(f"{sink['name']} on {where}: saving it unchanged "
                                         f"answered {saved.value.status}")
-                after = form_cases.relevant(running(page, node, cfg_path, node_key)["mappings"])
+                after = running(page, node, cfg_path, node_key)["mappings"]
                 problems.extend(f"{a['name']} on {where} changed by an unchanged save: {a} -> {b}"
                                 for a, b in zip(before, after, strict=True) if a != b)
             print("mapping form: the browser posts what tests/_formsubmit.py computes; an "

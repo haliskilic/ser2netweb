@@ -14,19 +14,22 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
+
+from jinja2 import pass_environment
 
 from ...config import (
     CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, REDACTED,
-    ConfigError, LdapSettings, MappingConfig, ModbusPoint, OidcSettings, SerialSettings,
-    mapping_revision, unstorable_text, valid_mapping_id,
+    ConfigError, FieldNote, LdapSettings, MappingConfig, ModbusPoint, OidcSettings,
+    SerialSettings, canonical_device, identity_text, mapping_revision, unstorable_text,
+    valid_mapping_id,
 )
-from ...engine import netinfo, portlist
-from ...i18n import _
+from ...engine import netinfo, portlist, serial_io
+from ...i18n import _, ngettext
 
 if TYPE_CHECKING:
+    from jinja2 import Environment
     from starlette.requests import Request
-    from starlette.responses import Response
 
     from ...state import AppState
 
@@ -133,8 +136,16 @@ def _field_label(name: str) -> str:
         "network_keepalive_idle_s": _("Keepalive idle (s)"),
         "network_keepalive_interval_s": _("Probe interval (s)"),
         "network_keepalive_count": _("Probe count"),
+        "network_port_linger_s": _("Keep the port open after the last client (s)"),
+        "network_failover_return_s": _("Back to the first target (s)"),
         "opt_idle_timeout_s": _("Idle timeout (s)"),
         "opt_max_connection_time_s": _("Max connection time (s)"),
+        "opt_no_data_alarm_s": _("No-data alarm (s)"),
+        "opt_pack_gap_ms": _("Packing gap (ms)"),
+        "opt_pack_max_bytes": _("Packing frame size (bytes)"),
+        "opt_poll_interval_s": _("Poll interval (s)"),
+        "opt_modbus_response_timeout_s": _("Response timeout (s)"),
+        "modbus_block_gap": _("Unused registers a block may span"),
         "opt_trace_max_mb": _("Trace file size (MB)"), "opt_trace_keep": _("Rotated trace files kept"),
         "mqtt_port": _("MQTT broker port"), "mqtt_qos": "QoS",
         "mqtt_session_expiry_s": _("MQTT session expiry"),
@@ -206,6 +217,10 @@ _SERIAL = tuple(f.name for f in dataclasses.fields(SerialSettings))
 _OPTIONAL_FORM_FIELDS = {
     # serial↔serial only: the whole B side (a Serial ↔ Network mapping doesn't use it)
     "serial_b_port": ("serial_b", _SERIAL),
+    # Serial ↔ Network only: what the network and MQTT sections always post (the MQTT
+    # password: _preserve_unmanaged_fields)
+    "network_mode": ("network", ("mode", "protocol", "read_only")),
+    "mqtt_host": ("mqtt", ("enabled", "host", "port", "base_topic", "qos", "tls", "username")),
     # the USB-identity binding (see apply_usb_match); forms before 2.8.0 don't have it
     "serial_usb_match_shown": ("serial", ("match",)),
     "serial_b_usb_match_shown": ("serial_b", ("match",)),
@@ -336,13 +351,14 @@ _UNMANAGED_FIELDS = {
 # One-line text inputs that can hold a stored value they can't show: a browser drops
 # its line breaks (CR, LF) and turns a NUL into U+FFFD, so posted back unchanged it
 # differs (close-on strings imported from a ser2netweb configuration have them; a packing
-# delimiter set over the REST API, by an import or by hand can be a real CR LF, which its
-# box shows escaped instead: text_shown).
+# delimiter or poll string set over the REST API, by an import or by hand can be or end in a
+# real CR LF, which their boxes show escaped instead: text_shown).
 #   form field -> (config section, attribute)
 _TEXT_INPUTS = {
     "opt_banner": ("options", "banner"),
     "opt_closeon": ("options", "closeon"),
     "opt_pack_delimiter": ("options", "pack_delimiter"),
+    "opt_poll_string": ("options", "poll_string"),
 }
 
 # What a form from before 2.8.0 (an older cluster node's) leaves out of each Modbus
@@ -385,14 +401,17 @@ def mqtt_password_view(stored: str, form: Form | None = None) -> dict:
 
 
 def _build_mapping_dict(form: Form, strict: bool) -> dict:
-    bind = form.get("network_bind_ip", "0.0.0.0")
-    if bind == "custom":
+    bind = form.get("network_bind_ip", "") or "0.0.0.0"
+    if bind == "custom":  # (left blank: refused, never every interface; shown again as it is)
         bind = form.get("network_bind_ip_custom", "").strip()
+        if strict and not bind:
+            raise ConfigError(_("Bind IP: enter the address to listen on, or choose one from "
+                                "the list."))
     both = bind == netinfo.BOTH_FAMILIES  # every interface, IPv4 and IPv6
     network = {
         "mode": form.get("network_mode", "server"),
         "protocol": form.get("network_protocol", "raw"),
-        "bind_ip": "0.0.0.0" if both else bind or "0.0.0.0",
+        "bind_ip": "0.0.0.0" if both else bind,
         "port": _num(form, "network_port", 4001, strict=strict),
         "remote_host": form.get("network_remote_host", "").strip(),
         "remote_port": (_num(form, "network_remote_port", 0, strict=strict)
@@ -629,14 +648,18 @@ def _keep_point_options(new_map: MappingConfig, existing: MappingConfig,
 def _parse_unit_map(raw: str, strict: bool) -> dict:
     """A Modbus gateway's unit map as the form takes it: pairs such as "255=1, 0=1" (the unit
     id a master sends = the RTU unit the request goes to), separated by commas or spaces.
-    ``strict``: a pair that is not one raises ValueError; else it is left out."""
+    ``strict``: a pair that is not one, or an id sent to two units, raises ValueError; else
+    it is left out (of an id's pairs the first counts)."""
     out: dict = {}
     for item in re.split(r"[\s,;]+", raw or ""):
         if not item:
             continue
         sent, eq, unit = item.partition("=")
         if eq and re.fullmatch(r"[0-9]{1,5}", sent) and re.fullmatch(r"[0-9]{1,5}", unit):
-            out[str(int(sent))] = int(unit)
+            before = out.setdefault(str(int(sent)), int(unit))
+            if strict and before != int(unit):
+                raise ValueError(_("The unit map sends unit id {0} to RTU unit {1} and to {2}: "
+                                   "name each id once.").format(int(sent), before, int(unit)))
         elif strict:
             raise ValueError(_("The unit map is a list of pairs such as 255=1 (the unit id a "
                                "master sends = the RTU unit it goes to); {0} is not one.").format(
@@ -716,7 +739,7 @@ def escaped_text(value: str) -> str:
 
 
 # what the box of a _TEXT_INPUTS field shows (and a browser posts back unchanged)
-_TEXT_SHOWN = {"opt_pack_delimiter": escaped_text}
+_TEXT_SHOWN = {"opt_pack_delimiter": escaped_text, "opt_poll_string": escaped_text}
 
 
 def text_shown(field: str, value: str) -> str:
@@ -724,12 +747,37 @@ def text_shown(field: str, value: str) -> str:
     return _TEXT_SHOWN.get(field, in_text_box)(value)
 
 
+# "1" once app.js saw a side's "Find this device by its USB identity" box changed: ticked
+# anew, it binds to the adapter that has the port name now (apply_usb_match)
+USB_ANEW = "usb_match_anew"
+
+
+def _stays_bound(old: SerialSettings, port: dict[str, Any] | None, ports: Ports) -> bool:
+    """Whether a side bound to a USB identity (`old`) keeps it as it is when its port name and
+    its box are unchanged; `port`: the listed port with that name now (None: there is none).
+    It does unless `port` is the bound adapter: the identity is then read from it again (it
+    may say more now: a serial number). An adapter in another USB socket than the binding
+    names (location) counts as the bound one when no other port is, and only with a serial
+    number of its own: an identical adapter without one could be another."""
+    want = old.identity
+    if port is None or not port.get("vid") or not port.get("pid"):
+        return True
+    if serial_io._match_listed(port, want):
+        return False
+    adapter = {k: v for k, v in want.items() if k != "location"}
+    return not (want.get("location") and adapter.get("vid") and adapter.get("pid")
+                and port.get("serial_number") and serial_io._match_listed(port, adapter)
+                and not any(serial_io._match_listed(p, want) for p in ports))
+
+
 def apply_usb_match(mapping: MappingConfig, form: Form, ports: Ports,
                     existing: MappingConfig | None = None, strict: bool = True) -> None:
     """Set each serial side's stable USB identity (serial.match) from the form's
     "find this device by its USB identity" box: the selected port's VID/PID (+ serial
     number when it has one), so the engine re-finds the adapter after COMx / ttyUSBx
-    renumbering. A device that is not plugged in right now keeps its stored identity.
+    renumbering. A side that is bound already, its port name unchanged and its box not
+    ticked anew (USB_ANEW), stays bound to its adapter, whichever has that name now (two
+    swapped names at a reboot; the bound one is unplugged): _stays_bound.
     Raises ValueError when the box is set for a port without a USB identity (not strict:
     that side keeps its stored identity instead)."""
     for prefix, settings, old in (("serial_", mapping.serial, existing.serial if existing else None),
@@ -740,14 +788,18 @@ def apply_usb_match(mapping: MappingConfig, form: Form, ports: Ports,
             settings.match = {}
             continue
         port = portlist.find(ports, settings.port, resolve=True)  # (this node's ports)
-        if port is not None and port.get("vid") and port.get("pid"):
+        if (old is not None and old.identity and not _checkbox(form, prefix + USB_ANEW)
+                and canonical_device(settings.port) == canonical_device(old.port)
+                and _stays_bound(old, port, ports)):
+            settings.match = dict(old.match)
+        elif port is not None and port.get("vid") and port.get("pid"):
             # a binding to a USB socket too (location, set through the REST API or by hand)
             # stays one, to the socket the adapter is in now
             keys = ("vid", "pid", "serial_number") + (
                 ("location",) if old is not None and old.identity.get("location") else ())
             settings.match = {k: port[k] for k in keys if port.get(k)}
         elif port is None and old is not None and old.match:
-            settings.match = dict(old.match)  # unplugged now: keep what it was bound to
+            settings.match = dict(old.match)  # not plugged in now: keep what it was bound to
         elif strict:
             raise ValueError(_("{0} has no USB identity (VID/PID) to find it by; untick “Find "
                                "this device by its USB identity”.").format(settings.port or _("This port")))
@@ -758,13 +810,52 @@ def apply_usb_match(mapping: MappingConfig, form: Form, ports: Ports,
 def mapping_from_form(form: Form, existing: MappingConfig | None, ports: Ports) -> MappingConfig:
     """The mapping a submitted mapping form describes: parsed (a value it can't read
     raises ValueError / TypeError ...), with the stored values of `existing` (None: a new
-    mapping) kept for what the form doesn't post (_preserve_unmanaged_fields) and the USB
+    mapping) kept for what the form doesn't post (_preserve_unmanaged_fields), but for what
+    can't apply to the mode or protocol chosen (_reset_unfitting), and the USB
     identity set from the form (apply_usb_match, with this node's `ports`). The save of
     the local UI and of a cluster remote edit."""
     mapping = MappingConfig.from_dict(_mapping_from_form(form))
     _preserve_unmanaged_fields(mapping, existing, form)
+    _reset_unfitting(mapping, existing, form)
     apply_usb_match(mapping, form, ports, existing)
     return mapping
+
+
+def _reset_unfitting(m: MappingConfig, existing: MappingConfig | None, form: Form) -> None:
+    """After another type, mode or protocol was chosen: a setting of a block the form hides
+    now that the mapping can't have any more (MappingConfig.validate would refuse it, for a
+    field that can't be seen) goes back to its default, with a note in m.input_notes that the
+    save's notice shows. A Modbus gateway's poll points go too: their box is not posted, or
+    stays in view for a serial-to-serial bridge. (In a form that is refused nothing is
+    reset: mapping_for_rerender.)"""
+    def reset(section: str, attr: str, value: Any, why: str, said: str) -> None:
+        part = _section(m, section)
+        m.input_notes.append(FieldNote(f"{section}.{attr}", "replaced", getattr(part, attr),
+                                       value, why=why, warning=said))
+        setattr(part, attr, value)
+
+    net, mq = m.network, m.mqtt
+    gateway = m.kind == "net" and net.protocol == "modbus"
+    if m.kind == "net" and net.mode == "udp" and net.tls and "network_tls_cert" not in form:
+        reset("network", "tls", False, "TLS does not apply to UDP",
+              _("TLS is off now: it doesn’t apply to UDP."))
+    if (m.kind == "net" and net.protocol == "rfc2217" and net.max_connections > 1
+            and "network_max_connections" not in form):
+        reset("network", "max_connections", 1, "RFC 2217 takes a single connection",
+              _("Max connections is 1 now: RFC 2217 takes a single connection."))
+    if (not gateway and mq.enabled and mq.payload_format == "sparkplug_b"
+            and "mqtt_payload_format" not in form):
+        reset("mqtt", "payload_format", "plain", "only a Modbus gateway publishes Sparkplug B",
+              _("The MQTT payload format is plain now: only a Modbus gateway publishes "
+                "Sparkplug B."))
+    if m.kind == "serialbridge" or (not gateway and "modbus_points" not in form):
+        points = m.modbus_poll.points or (existing.modbus_poll.points if existing else [])
+        if points:
+            reset("modbus_poll", "points", [], f"{len(points)} poll points removed: only a "
+                  "Modbus gateway has them",
+                  ngettext("{0} Modbus poll point was removed: only a Modbus gateway has them.",
+                           "{0} Modbus poll points were removed: only a Modbus gateway has them.",
+                           len(points)).format(len(points)))
 
 
 def mapping_for_rerender(form: Form, existing: MappingConfig | None,
@@ -789,6 +880,9 @@ def mapping_for_rerender(form: Form, existing: MappingConfig | None,
         mapping.id = posted_id
     try:
         _preserve_unmanaged_fields(mapping, existing, form)
+        if existing is not None and "modbus_points" not in form:
+            # another protocol chosen: its points stay in their box, for the way back
+            mapping.modbus_poll.points = copy.deepcopy(existing.modbus_poll.points)
         apply_usb_match(mapping, form, ports, existing, strict=False)
     except Exception:  # (stored values that don't fit the posted ones: shown as posted)
         pass
@@ -837,6 +931,7 @@ FORM_BLOCKS_SINCE = {
     "pool": (3, 1, 0),              # port pool
     "failover": (3, 1, 0),          # other connect-out targets, back to the first
     "content_rules": (3, 6, 0),     # content rules: notifications on traffic content
+    "usb_rebind": (3, 12, 1),       # an edit keeps the bound USB adapter; its box ticked anew
 }
 
 
@@ -897,17 +992,23 @@ class FormValues(html.parser.HTMLParser):
 _FORM_DEFAULTS: dict[str, str] | None = None
 
 
-def form_defaults() -> dict[str, str]:
+@pass_environment
+def form_defaults(env: Environment | None = None) -> dict[str, str]:
     """(3.10.0) Each field of a new mapping's form and its value (FormValues): what
     static/app.js counts the changed settings of the form's folded sections against.
     Rendered and read once per process: the values don't depend on the language, and the
-    device and bind address offered are in no folded section."""
+    device and bind address offered are in no folded section. The template calls it (a
+    context value, form_context), so that this work is done where the form is rendered, off
+    the event loop, with the server's templates (`env`), compiled already; None: a fresh
+    environment (the tests)."""
     global _FORM_DEFAULTS
     if _FORM_DEFAULTS is None:
         from types import SimpleNamespace
 
-        from ..server import make_templates
-        page = make_templates().get_template("_mapping_form.html").render(
+        if env is None:
+            from ..server import make_templates
+            env = make_templates().env
+        page = env.get_template("_mapping_form.html").render(
             request=SimpleNamespace(state=SimpleNamespace(csrf_token="", user=None)),
             **form_context(MappingConfig(name=""), [], [], is_new=True, live_settings=True,
                            with_defaults=False))
@@ -916,6 +1017,19 @@ def form_defaults() -> dict[str, str]:
         parser.close()
         _FORM_DEFAULTS = parser.values
     return _FORM_DEFAULTS
+
+
+def _usb_moved(side: SerialSettings, ports: Ports,
+               links: dict[str, str] | None = None) -> dict[str, str] | None:
+    """For a serial side bound to a USB identity, when its port name belongs to another USB
+    adapter now (which the engine doesn't open, serial_io.resolve): that one's identity
+    ("here") and the port the bound adapter is now ("device", "" when it isn't there)."""
+    want, here = side.identity, portlist.choice(ports, side.port, links)["port"]
+    if not want or here is None or not here.get("vid") or serial_io._match_listed(here, want):
+        return None
+    return {"here": identity_text(here),
+            "device": next((str(p.get("device")) for p in ports
+                            if serial_io._match_listed(p, want)), "")}
 
 
 def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: bool,
@@ -933,19 +1047,25 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
     there is one (`mqtt_stored`, `tls_stored`, `mqtt_key_stored`; None: the form goes by the
     mapping it shows), and after an error what was typed and the remove boxes of the
     submitted `form` (mqtt_password_view, tls_password_view, mqtt_key_password_view) and
-    its points JSON as it was posted (_reshown_points). `live`: the mapping's live change
+    its points JSON as it was posted (_reshown_points) and the USB boxes ticked anew
+    ("usb_anew"). "usb_moved": _usb_moved of each serial side. `live`: the mapping's live change
     and its differences from the default (ops.live_box; None: none); `live_settings`:
     the node that saves it has live and default settings (this one; a peer with the cap
     live-settings): the form offers "Apply and save as default". `with_defaults`: with a
     new mapping's field values (form_defaults), for the sections' "N changed"."""
     out = {"mapping": mapping, "is_new": is_new, "live": live,
+           "usb_anew": [p for p in ("serial_", "serial_b_")
+                        if form is not None and _checkbox(form, p + USB_ANEW)],
+           "usb_moved": {p: moved for p, side in (("serial_", mapping.serial),
+                                                  ("serial_b_", mapping.serial_b))
+                         if (moved := _usb_moved(side, ports, links))},
            "live_settings": live_settings, "content_rules_max": CONTENT_RULES_MAX,
            "modbus_points_json": (_reshown_points(form, mapping) if form is not None
                                   else _modbus_points_json(mapping)),
            "ports": portlist.visible(ports), "ips": ips, "error": error, "remote": remote,
            "hide": hide, "rev": rev, "links": links or {},
            # what a new mapping's form holds: its folded sections' "N changed" (3.10.0)
-           "form_defaults": form_defaults() if with_defaults else {},
+           "form_defaults": form_defaults if with_defaults else None,
            **mqtt_password_view(mqtt_stored, form)}
     if tls_stored is not None:
         out.update(tls_password_view(tls_stored, form))
@@ -987,6 +1107,9 @@ def _preserve_unmanaged_fields(new_map: MappingConfig, existing: MappingConfig |
         _keep_point_options(new_map, existing)
     if posted:
         new_map.mqtt.password = mqtt_password_from_form(form, existing.mqtt.password)
+        if "mqtt_host" not in form and not form.get("mqtt_password"):
+            # a serial-to-serial bridge's form has no MQTT section: it keeps all of it
+            new_map.mqtt.password = existing.mqtt.password
         if "mqtt_ca_file" in form and form.get("mqtt_client_key_password", "") in ("", REDACTED):
             # nor the MQTT client key password: a blank field keeps it, unless the remove
             # box is ticked (a form without the MQTT TLS block keeps all of it, above)
@@ -1054,9 +1177,13 @@ def _reshown_points(form: Form, mapping: MappingConfig) -> str:
     return _modbus_points_json(mapping)
 
 
-def _form_error(render: Callable[..., Response], request: Request, state: AppState,
-                form: Form, message: str) -> Response:
-    """Re-render the mapping form with the submitted values and an error banner. It
+_Rendered = TypeVar("_Rendered")   # a page, or the coroutine that renders it
+
+
+def _form_error(render: Callable[..., _Rendered], request: Request, state: AppState,
+                form: Form, message: str) -> _Rendered:
+    """Re-render the mapping form with the submitted values and an error banner (by
+    `render`, whose answer it returns: Ctx.arender's is to be awaited). It
     carries the mapping's current revision: the save checks the revision before anything
     else, so the error is either that it changed (a second save then replaces the
     changes, as the banner says) or about the values. A mapping deleted meanwhile is

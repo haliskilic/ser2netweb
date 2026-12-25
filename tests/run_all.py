@@ -146,6 +146,7 @@ PORTABLE = [
     "web/test_confirmations.py",  # disruptive actions ask first (only those)
     "web/test_settings_prg.py",   # Settings forms: redirect after a change, a refused one refilled
     "web/test_settings_backups_tls.py",  # Settings: admin TLS, imports, backups when they change nothing
+    "web/test_settings_edits.py",  # forms saved during a reload, the export, the restore preview, off-loop pages
     "web/test_settings_refusals.py",     # Settings forms whose save fails, limits and races under the lock
     "web/test_tls_selfsigned.py",
     "packaging/test_standalone.py",     # binary part needs a build; CI 'standalone' workflow runs it
@@ -311,6 +312,7 @@ PORTABLE = [
     "config/test_config_edits.py",
     "serial/test_start_idempotent.py",
     "web/test_mapping_form_roundtrip.py",  # every setting survives an unchanged form save
+    "web/test_mapping_form_edits.py",  # what an edit may not change unsaid: USB binding, bind IP, hidden settings
     "cluster/test_mixed_version_edit.py",   # fleet-view edits with 2.7.1 / 2.8.0 / 2.8.1 nodes
     "config/test_edit_conflicts.py",
     "ops/test_storage.py",         # disk space and retention (no real disk filled)
@@ -541,7 +543,8 @@ DURATIONS = {
     "serial/test_listener_retry.py": 17, "can/test_can_hub.py": 16,
     "web/test_admin_ui_first.py": 16, "serial/test_tls_mapping.py": 16,
     "can/test_can_api.py": 15, "config/test_import_bootloader.py": 26,
-    "can/test_can_send_batch.py": 20,
+    "can/test_can_send_batch.py": 20, "web/test_settings_edits.py": 20,
+    "web/test_mapping_form_edits.py": 18,
 }
 
 # -j when none is given: one file at a time, as before. Many tests here assert times (time

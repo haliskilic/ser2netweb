@@ -39,7 +39,9 @@ How the nodes of a LAN cluster trust each other, and how a cluster is upgraded.
 - **Changing the key:** *planned* — on each node enter the new key (or generate it on one and
   copy it) with *keep accepting the current one for 7 days* ticked; nodes not changed yet keep
   working, and the fleet view tags them **previous key**. When every node has it, tick *Stop
-  accepting the previous key now* on each. *Leaked* — untick *keep accepting*, so the old key is
+  accepting the previous key now* on each. One earlier key is kept: change it again before any
+  other node was seen with the new one (it was not copied, a double click) and the key the
+  other nodes still have stays accepted, not the one replaced. *Leaked* — untick *keep accepting*, so the old key is
   refused at once, and change it on every node; until then the fleet view shows **cluster key
   rejected** for the nodes not changed yet, and a banner lists the nodes that broadcast with a
   different key. *Find other nodes automatically (UDP broadcast)* can be switched off where
