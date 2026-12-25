@@ -22,6 +22,7 @@ says (ser2netweb/updates/install/linux.py decides from sources root trusts).
   windows.py   the Windows service's exe (and one run by hand)
   linux.py     the Linux binary under systemd (and one run by hand)
   pip.py       a pip / pipx environment
+  onefile.py   what the two run by hand share: where the running program reads its modules
 
 installer_for() names the one this installation has. The running ser2netweb (or
 `ser2netweb --update`) prepares an update while it holds update.lock (locked(): one process
@@ -87,6 +88,16 @@ _ID = re.compile(r"[0-9a-f]{16}")
 
 class InstallError(Exception):
     """Why an update could not be installed (English, one line; shown to admins)."""
+
+
+def neutral_dir() -> Optional[str]:
+    """A working directory for the programs an update starts, neither replaced nor another
+    account's: System32 (None when it is not there), "/" elsewhere."""
+    if sys.platform != "win32":
+        return "/"
+    root = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    folder = os.path.join(root, "System32")
+    return folder if os.path.isdir(folder) else None
 
 
 def updates_dir(data_dir: str) -> str:
