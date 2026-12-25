@@ -39,16 +39,18 @@ store's open() makes writes fail as a full or failing disk does (ENOSPC, EIO), o
   * a segment that can't be opened for a moment at a start (the chain stays whole), jobs
     whose caller gave up, sessions whose close record had no room;
   * the writer pool: what the archive's credit says, make_room where a delete shows late or
-    never in the free space, the first deletion after a boot logged, make_room past lines that give
+    never in the free space, also while the lines write the disk full again, the first deletion after a boot logged, make_room past lines that give
     nothing or fail, a store whose turn raises, stop() while a store is closing behind a
     disk that hangs (it is let finish once the disk answers).
 
 Run: python3 tests/history/test_history_store_edges.py
 """
 import asyncio
+import bisect
 import builtins
 import errno
 import hashlib
+import heapq
 import io
 import os
 import shutil
@@ -64,7 +66,7 @@ from ser2netweb.can.frame import Frame
 from ser2netweb.history import records as R
 from ser2netweb.history import pool as pool_module
 from ser2netweb.history import store as store_module
-from ser2netweb.history.pool import WriterPool
+from ser2netweb.history.pool import MB, WriterPool
 from ser2netweb.history.reader import HistoryReader, verify_path
 from ser2netweb.history.segment import (ZERO_CHAIN, build_footer, build_header, chain_next,
                                         list_segments, parse_header, read_footer, read_manifest,
@@ -1495,6 +1497,106 @@ def test_room_that_shows_late():
           "where they never do  OK")
 
 
+class FullDisk:
+    """storage.space() of a disk the history fills itself, and a clock: what is deleted
+    shows `late_s` after (None: never). It is one line's store for the pool as well."""
+    TOTAL = 40 << 30
+    SEG = 4 * MB
+    key, folder = "m-a1", "/none/m-a1"
+
+    def __init__(self, late_s) -> None:
+        self.now, self.late_s = 1000.0, late_s
+        self.segs, self.gone, self.written = 400, [], 0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def __call__(self, _path):
+        shown = 0 if self.late_s is None else \
+            bisect.bisect_right(self.gone, self.now - self.late_s)
+        return storage.history_floor(self.TOTAL) + shown * self.SEG - self.written, self.TOTAL
+
+    def _droppable(self):
+        return 1.0 if self.segs > 1 else None
+
+    def _oldest_size(self) -> int:
+        return self.SEG
+
+    def _drop_for_room(self) -> bool:
+        self.segs -= 1
+        self.gone.append(self.now)
+        return True
+
+    def run(self, pool, hours: float, rate: float, looks: bool = True) -> int:
+        """Written `rate` bytes a second for so long, as the pool's writers would (`looks`:
+        its timers too); the seconds that found no room."""
+        paused = 0
+        for _ in range(int(hours * 3600)):
+            self.now += 1
+            while looks and pool._timers and pool._timers[0][0] <= self.now:
+                heapq.heappop(pool._timers)[2]._kick()
+            try:
+                storage.check_history_space(self.folder)
+            except storage.LowSpace:
+                if not pool.make_room(self.folder):
+                    paused += 1
+                    continue
+            self.written += int(rate)
+            self.segs = 400
+        return paused
+
+
+def test_room_written_full_again():
+    """The lines write what was deleted full again: where that shows late (or in the middle of
+    what they write) no line pauses; where it never shows, the pool still finds out."""
+    real, real_time = storage.space, pool_module.time
+
+    def run(late_s, rate: float, hours: float, looks: bool = True) -> tuple:
+        logs: list = []
+        pool = WriterPool(threads=1, log=logs.append)
+        storage.space = pool_module.time = disk = FullDisk(late_s)
+        pool.stores = lambda: [disk]
+        paused = disk.run(pool, hours, rate * MB, looks)
+        return paused, len(disk.gone), sum("freed no space" in m for m in logs), disk
+
+    try:
+        for late_s in (0, 5, 30):
+            for rate in (0.1, 0.5, 2):
+                paused, gone, said, disk = run(late_s, rate, 2)
+                assert (paused, said) == (0, 0), (late_s, rate, paused, said)
+                more = gone * disk.SEG - disk.written   # (deleted past what was written)
+                assert more <= 2 * 110 * MB, (late_s, rate, more // MB)
+        # no look in between (the writers were held up): nothing is concluded from that
+        assert run(5, 0.5, 1, looks=False)[:3:2] == (0, 0)
+        # never: one round of deletions, then one segment an hour
+        paused, gone, said, disk = run(None, 0.5, 3.5)
+        assert paused > 3 * 3600 and 2 <= said <= 4, (paused, said)
+        assert gone * disk.SEG <= 2 * 110 * MB, gone
+    finally:
+        storage.space, pool_module.time = real, real_time
+    # the pool's own threads look, without anyone asking for room
+    d = tmpdir()
+    pool, st = WriterPool(threads=1), None
+    try:
+        folder = os.path.join(d, "m-old")
+        _closed_history(folder, n=6)
+        size = os.path.getsize(list_segments(folder)[0][1])
+        st = HistoryStore(os.path.join(d, "m-new"), "m-new", limit=10**8, pool=pool)
+        st.flush().result(30)
+        pool.dormant = lambda: [(folder, True)]
+        storage.space = LateDisk(d, 2 * size, 0.3)
+        assert pool.make_room(d) is True and pool._unshown
+        wait_for(lambda: not pool._unshown, what="the pool to see the space")
+    finally:
+        storage.space = real
+        if st is not None:
+            st.close(10)
+        pool.stop()
+        shutil.rmtree(d, ignore_errors=True)
+    print("a full disk that shows deletes late and is written full again: no line pauses; one "
+          "that never does is still found out  OK")
+
+
 def test_first_drop_after_a_boot_is_logged():
     logs: list = []
     pool = WriterPool(threads=1, log=logs.append)
@@ -1727,6 +1829,7 @@ def main() -> None:
     test_dormant_folders()
     test_pool_edges()
     test_room_that_shows_late()
+    test_room_written_full_again()
     test_first_drop_after_a_boot_is_logged()
     test_given_up_jobs()
     test_session_close_without_room()
