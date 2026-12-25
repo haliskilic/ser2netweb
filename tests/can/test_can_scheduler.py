@@ -909,7 +909,7 @@ def test_burst_fills_the_bus():
     computer); the best of three runs. Not on Windows or under coverage (timing)."""
     if sys.platform == "win32" or os.environ.get("COVERAGE_PROCESS_START") \
             or os.environ.get("SER2NETWEB_COV_DATA"):
-        print("burst fill: skipped (Windows or a coverage run)")
+        print("SKIP the burst fill: Windows or a coverage run")
         return
     from ser2netweb.can.frame import frame_bits
     rate, n = 500_000, 1500

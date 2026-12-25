@@ -540,7 +540,7 @@ def test_verification():
 
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: needs POSIX pseudo-terminals")
+        print("SKIP: needs POSIX pseudo-terminals")
         return
     test_rereview()
     test_third_review()

@@ -40,6 +40,7 @@ import urllib.error
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+from tests._optional import need
 from tests._pki import TestCA
 from tests._server import Browser, Server, free_port
 
@@ -401,10 +402,7 @@ def test_live(src):
 
 
 def main():
-    try:
-        import cryptography  # noqa: F401
-    except ImportError:
-        print("SKIP: needs the cryptography package to make certificates")
+    if not need("cryptography", what="TLS uploads (test certificates)"):
         return
     if sys.platform == "win32":
         print("(Windows: file permissions are the data folder's ACL; not checked here)")

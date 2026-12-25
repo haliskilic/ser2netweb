@@ -367,7 +367,7 @@ def test_replace_in_use():
         print("config.json in use for a moment: the save waits for it (REPLACE_WAIT_S)  OK")
 
         if os.name != "nt":
-            print("config.json really open while saved: Windows only (skipped)")
+            print("SKIP config.json really open while saved: Windows only")
             return
         assert real_wait > 1, real_wait
         holder = open(store.path, encoding="utf-8")  # (no FILE_SHARE_DELETE, as Python's)

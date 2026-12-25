@@ -198,7 +198,7 @@ def test_typed_path():
 
 def test_links_to_listed_ports():
     if sys.platform == "win32":  # (symlinks need a privilege there)
-        print("links: Windows, skipped")
+        print("SKIP links to listed ports: not on Windows")
         return
     d = tempfile.mkdtemp(prefix="s2n_alias_")
     try:

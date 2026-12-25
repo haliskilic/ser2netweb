@@ -380,7 +380,7 @@ async def test_tracer_survives_failures(tmp):
 async def test_tracer_folder_removed(tmp):
     """The traces folder removed while a trace runs: the next rotation makes it again."""
     if os.name == "nt":
-        print("tracer: removed traces folder  SKIP (Windows can't remove an open file)")
+        print("SKIP the tracer's removed traces folder: Windows can't remove an open file")
         return
     folder = os.path.join(tmp, "traces")
     path = os.path.join(folder, "x.log")

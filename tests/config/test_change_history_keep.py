@@ -480,7 +480,7 @@ def _downgrade(tag: str) -> None:
         _git("fetch", *(["--depth=1"] if shallow else []), "origin", "tag", tag, timeout=60)
     if _git("cat-file", "-e", f"{tag}:ser2netweb").returncode != 0:
         assert not os.environ.get("CI"), f"CI: the tag {tag} could not be had"
-        print(f"downgrade: skipped (no {tag} tag here, and it could not be fetched)")
+        print(f"SKIP the downgrade: no {tag} tag here, and it could not be fetched")
         return
     tmp = tempfile.mkdtemp(prefix="s2n_keepdown_")
     try:

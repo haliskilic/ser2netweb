@@ -444,7 +444,7 @@ def test_third_review():
 
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: needs POSIX pseudo-terminals")
+        print("SKIP: needs POSIX pseudo-terminals")
         return
     test_second_review()
     test_third_review()

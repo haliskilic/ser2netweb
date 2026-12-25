@@ -628,7 +628,7 @@ def test_review_regressions():
 
 def main():
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: needs POSIX pseudo-terminals")
+        print("SKIP: needs POSIX pseudo-terminals")
         return
     test_pull_and_merge()
     test_exact_protected_factory()

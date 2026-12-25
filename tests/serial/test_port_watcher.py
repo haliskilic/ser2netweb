@@ -33,7 +33,7 @@ from ser2netweb.engine import portlist
 
 def test_signature_linux_tree():
     if not sys.platform.startswith("linux"):
-        print("port_signature (sysfs): not Linux, skipped")
+        print("SKIP port_signature (sysfs): Linux only")
         return
     d = tempfile.mkdtemp(prefix="s2n_sig_")
     try:

@@ -22,6 +22,8 @@ Checked:
   * _server.Server cleans up (the process, its temp folder) when its start fails, and
     show_log_on_failure prints the server's log only while a test fails;
   * no test starts the server with its output on a pipe it never reads;
+  * no test says it skips something in a line that doesn't start with SKIP (run_all lists
+    only those);
   * no test listens on a fixed port in 1024-65535 (free_port() / free_udp_port() / port 0
     instead), unless a "# fixed port: <why>" comment says why (fixed_ports below);
   * tests/flake_hunt.py (the weekly flake hunt): every round runs whatever the ones before
@@ -497,6 +499,42 @@ def test_no_unread_server_pipes():
     print("no test starts the server with its output on an unread pipe  OK")
 
 
+def _said(node) -> str:
+    """The text a print's first argument begins with, a value in it as {}."""
+    if isinstance(node, ast.Constant):
+        return str(node.value)
+    if isinstance(node, ast.JoinedStr):
+        return "".join(str(v.value) if isinstance(v, ast.Constant) else "{}" for v in node.values)
+    if isinstance(node, ast.BinOp):
+        return _said(node.left) + _said(node.right)
+    return "{}"
+
+
+def hidden_skips(src: str) -> list[int]:
+    """The lines of ``src`` that print that something is skipped in a way run_all doesn't
+    see: not at the start of the line, in a line that is no result (its end is no OK) and
+    not the file's last one (PASS: ..., after a SKIP line)."""
+    return [n.lineno for n in ast.walk(ast.parse(src))
+            if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "print" and n.args
+            and re.search(r"(?i)\bskip(ped)?\b", text := _said(n.args[0]))
+            and not re.match(r"\s*(SKIP|PASS)\b", text) and not text.rstrip().endswith("OK")]
+
+
+def test_skips_are_seen():
+    found = []
+    for name, full in _py_files():
+        if os.path.basename(name).startswith("test_"):
+            with open(full, encoding="utf-8") as fh:
+                found += [f"{name}:{line}" for line in hidden_skips(fh.read())]
+    assert not found, ("a skipped part whose line doesn't start with SKIP (run_all doesn't "
+                       f"list it): {found}")
+    sample = ('print("SKIP: no PTYs")\nprint("skipped: no PTYs")\nprint(f"links: {x}, skipped")\n'
+              'print("  (SKIP the client)")\nprint("a line skipped, one kept  OK")\n'
+              'print("\\nPASS: helper (skipped)")\n')
+    assert hidden_skips(sample) == [2, 3, 4], hidden_skips(sample)
+    print("every skipped part is said in a line run_all sees (SKIP first)  OK")
+
+
 # What makes a test function one that listens: it starts mappings, a server or a process
 # (which may listen) itself.
 _STARTS = re.compile(r"\b(apply_mapping|Server|Popen|create_subprocess_exec|start_server|"
@@ -790,6 +828,7 @@ if __name__ == "__main__":
     test_server_moves_off_a_taken_port()
     test_server_cleans_up_a_failed_start()
     test_no_unread_server_pipes()
+    test_skips_are_seen()
     test_no_fixed_listening_ports()
     test_flake_hunt()
     test_coverage_helper_limits()

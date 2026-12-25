@@ -411,7 +411,7 @@ def main():
         test_windows_admin_owned_folders()
         test_windows_shared_folder_left_alone()
     else:
-        print(f"skipped: unsupported os.name={os.name!r}")
+        print(f"SKIP the permissions: unsupported os.name={os.name!r}")
         return
     print("\nPASS: state directory permissions (H5)")
 

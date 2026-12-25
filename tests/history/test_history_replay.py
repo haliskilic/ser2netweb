@@ -987,7 +987,7 @@ def run_rereview(a: App, tls: bool) -> None:
         root.call("POST", f"/api/v1/replays/{job['id']}/stop")
         print("binding: an admin's explicit bind keeps the mapping's TLS  OK")
     else:
-        print("binding: TLS SKIPPED (no openssl)")
+        print("SKIP binding with TLS: no openssl")
 
 
 def _folder_now(folder: str) -> str:

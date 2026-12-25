@@ -290,7 +290,7 @@ async def test_linux_user_timeout_only_when_tighter():
     """Linux: TCP_USER_TIMEOUT = idle + interval * count, but only when that is shorter
     than the kernel's own ~15 min give-up for unacknowledged data."""
     if not sys.platform.startswith("linux"):
-        print("TCP_USER_TIMEOUT policy: Linux only  SKIP")
+        print("SKIP TCP_USER_TIMEOUT policy: Linux only")
         return
     for net, expect_ms in ((KA, 3000), ({}, 90_000), ({"keepalive_idle_s": 900}, 0)):
         port = _free_port()
@@ -336,7 +336,7 @@ async def test_windows_legacy_keepalive_fallback():
     """Windows before 10 1709 (e.g. Server 2016) has no TCP_KEEPIDLE; the
     SIO_KEEPALIVE_VALS path must still turn keepalive on with our timing."""
     if sys.platform != "win32":
-        print("legacy Windows SIO_KEEPALIVE_VALS fallback: n/a on this OS  SKIP")
+        print("SKIP legacy Windows SIO_KEEPALIVE_VALS fallback: Windows only")
         return
     hidden = {n: getattr(socket, n) for n in ("TCP_KEEPIDLE", "TCP_KEEPINTVL", "TCP_KEEPCNT")
               if hasattr(socket, n)}

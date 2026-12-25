@@ -333,13 +333,13 @@ def test_send_deadline():
             aborted = held and transports[-1].is_closing()
             got = await stall
             if not paused or not held:
-                print("  (SKIP the stalled client: the kernel took the whole response here)")
+                print("SKIP the stalled client: the kernel took the whole response here")
             elif sys.platform == "win32" and not aborted:
                 # Windows grows a socket's send buffer while the client reads nothing, and
                 # each bit the kernel takes is progress that sets the deadline again: when
                 # the abort comes can't be bounded here (POSIX legs check it)
-                print(f"  (SKIP the stalled client: no abort within {limit:.0f} s on Windows, "
-                      "whose kernel kept taking the response)")
+                print(f"SKIP the stalled client: no abort within {limit:.0f} s on Windows, "
+                      "whose kernel kept taking the response")
             else:
                 assert guard.timeouts >= 1, "a client that takes nothing was not timed out"
                 assert aborted, (f"the connection of a client that takes nothing was still "
@@ -404,7 +404,7 @@ def test_caps():
             # (its log line is held back: one refusal line a minute)
             assert not healthz(port, others[-1]), "past max_connections nobody gets in"
         else:
-            print("  (no 127.0.0.2/3: the other-address checks are skipped)")
+            print("SKIP the other-address checks: no 127.0.0.2/3 here")
         for s in held:  # all closed in time, after which the UI answers everyone again
             closed_within(s, 8)
             s.close()

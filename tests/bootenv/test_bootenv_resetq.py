@@ -893,7 +893,7 @@ def main():
     test_requests_and_settings()
     test_queue()
     if not hasattr(os, "openpty") or sys.platform == "win32":
-        print("skipped: the simulator part needs POSIX pseudo-terminals")
+        print("SKIP the simulator part: needs POSIX pseudo-terminals")
         return
     test_with_boards()
     print("\nPASS: bootloader resets by webhook")

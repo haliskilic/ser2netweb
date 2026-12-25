@@ -213,7 +213,7 @@ async def test_handshake_timeout_and_caps(cert, key):
         try:
             r4, w4 = await raw_connect(port, "127.0.0.2")
         except OSError:
-            print("  (no 127.0.0.2 here: the other-address check is skipped)")
+            print("SKIP the other-address check: no 127.0.0.2 here")
         else:
             writers.append(w4)
             await asyncio.sleep(0.2)

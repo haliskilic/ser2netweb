@@ -504,11 +504,9 @@ class MiniBroker(threading.Thread):
 
 
 def test_paho_publisher_above_fd_setsize():
-    try:
-        import paho.mqtt.client as mqtt
-    except ImportError:
-        print("SKIP paho-mqtt end to end: paho-mqtt is not installed")
+    if not need("paho.mqtt.client", what="paho-mqtt end to end"):
         return
+    import paho.mqtt.client as mqtt
     from tests._fds import high_fds
 
     assert "select.select(" in inspect.getsource(mqtt.Client._loop), \

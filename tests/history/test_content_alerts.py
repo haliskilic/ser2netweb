@@ -1569,7 +1569,7 @@ def test_strike_scope():
     w = contentworker.RegexWorker(lambda msg: None)
     try:
         if not TIMER:   # (without a CPU timer a search can't be stopped, only the process)
-            print("strike scope: no CPU timer here (the process is killed instead)  SKIP")
+            print("SKIP strike scope: no CPU timer here (the process is killed instead)")
             return
         slow = "a" * 40 + "b"
         text = slow + "\nPANIC 1\n" + "filler\n" * 2000 + "PANIC 2\n"
@@ -1852,7 +1852,7 @@ async def line_strikes():
     """L3: a line searched again (a look at a pause, the line's end) gives one strike, however
     often its search is slow; a line that ends where a look reached is not searched again."""
     if not TIMER:   # (without a CPU timer a search can't be stopped, only the process)
-        print("line strikes: no CPU timer here  SKIP")
+        print("SKIP line strikes: no CPU timer here")
         return
     m = mapping([{"name": "b", "match": "regex", "pattern": "(b+)+$", "min_interval_s": 1}],
                 id="cw0000000011")
