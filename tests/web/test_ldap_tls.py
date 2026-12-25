@@ -292,6 +292,27 @@ def test_start_tls(pki):
     print("StartTLS: checked like LDAPS (direct and search + bind); refused: nothing sent  OK")
 
 
+def test_answer_timeout(pki):
+    """The time an answer may take holds on the encrypted socket too."""
+    import ldap3
+    given: list = []
+
+    class Connection(ldap3.Connection):
+        def search(self, *a, **kw):
+            given.append((type(self.socket).__name__, self.socket.gettimeout()))
+            return super().search(*a, **kw)
+
+    logs, problems = [], []
+    with mock.patch.object(ldap3, "Connection", Connection):
+        for start_tls in (False, True):
+            with directory(pki.ip, start_tls=start_tls) as d:
+                s = direct(d.uri, start_tls=start_tls, ca_file=pki.ca.path)
+                assert sign_in(s, logs, problems) == [OPS], logs[-1:]
+            assert set(given) == {("SSLSocket", ldap_auth.ANSWER_TIMEOUT_S)}, (start_tls, given)
+            given.clear()
+    print("LDAPS, StartTLS: the time for an answer holds on the encrypted socket  OK")
+
+
 def test_ca_file_problems(pki, folder):
     logs, problems = [], []
     empty, garbage, key_only = (os.path.join(folder, n) for n in ("empty.pem", "x.bin", "k.pem"))
@@ -454,6 +475,7 @@ def main():
         test_ldaps(pki)
         test_ldaps_uri_forms(pki)
         test_start_tls(pki)
+        test_answer_timeout(pki)
         test_ca_file_problems(pki, folder)
         test_referrals(pki)
         test_web(pki, folder)

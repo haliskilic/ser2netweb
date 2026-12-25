@@ -513,21 +513,29 @@ def test_search_bind_log():
 
 
 def test_slow_answer():
-    """An answer may take longer than connecting to the directory (5 s)."""
+    """An answer may take longer than connecting to the directory (5 s). The time is set on
+    the socket by Python: ldap3's own receive_timeout also sets SO_RCVTIMEO, from two C
+    longs, which a 32-bit system with a 64-bit time_t refuses (no sign-in would work)."""
     import ldap3
+    import ldap3.strategy.base
     given: list[tuple] = []
 
     class Connection(ldap3.Connection):
-        def __init__(self, server, **kw):
-            given.append((server.connect_timeout, kw.get("receive_timeout")))
-            super().__init__(server, **kw)
+        def search(self, *a, **kw):
+            given.append((self.server.connect_timeout, self.socket.gettimeout()))
+            return super().search(*a, **kw)
 
-    with ad_directory() as d, mock.patch.object(ldap3, "Connection", Connection):
+    def pack(*_a):
+        raise OSError(22, "Invalid argument")
+
+    with ad_directory() as d, mock.patch.object(ldap3, "Connection", Connection), \
+            mock.patch.object(ldap3.strategy.base, "pack", pack):
         s = LdapSettings(enabled=True, server_uri=d.uri, user_dn_template="{username}@corp.local",
                          nested_groups=True)
-        assert ldap_auth.authenticate(s, "jdoe", "pw-jdoe") == [OPS, PLANT]
-    assert given == [(5, ldap_auth.ANSWER_TIMEOUT_S)] and given[0][1] >= 15, given
-    print("authenticate: 5 s to connect, more for each answer  OK")
+        logs: list[str] = []
+        assert ldap_auth.authenticate(s, "jdoe", "pw-jdoe", logs.append) == [OPS, PLANT], logs
+    assert set(given) == {(5, ldap_auth.ANSWER_TIMEOUT_S)} and given[0][1] >= 15, given
+    print("authenticate: 5 s to connect, more for each answer, without SO_RCVTIMEO  OK")
 
 
 def main():

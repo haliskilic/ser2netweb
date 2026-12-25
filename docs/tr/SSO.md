@@ -54,6 +54,8 @@ yerine girilecek değerle birlikte gösterilir.
   aktardığı DER; tam yolunu girin, Docker'da örneğin `/data/corp-ca.pem`) göre denetler.
   **Sunucu sertifikasını denetleme** bunu kapatır (sayfada bir uyarı kalır).
   StartTLS'siz düz `ldap://` parolaları şifrelenmeden gönderir (bu da uyarılır).
+  Sunucuyu `ldap://` ya da `ldaps://` ile girin: ikisi de yazılmadığında `ldaps` ile başlayan
+  bir ada (`ldapserver.example.com` da buna girer) `ldaps://` gibi bağlanılır.
 - Kullanıcının grupları okunamadığında (örneğin dizin aramaya yanıt vermediğinde) grupları
   kaybettiği varsayılmaz: rol vermeyecek ya da hesabın rolünden daha düşük bir rol verecek
   giriş kendi mesajıyla reddedilir; hesap ve açık oturumları olduğu gibi kalır.

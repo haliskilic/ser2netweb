@@ -53,6 +53,8 @@ enter instead.
   Windows exports it; enter its full path, in Docker for example `/data/corp-ca.pem`).
   **Don't check the server certificate** turns that off (a warning stays on the page).
   Plain `ldap://` without StartTLS sends passwords unencrypted (warned too).
+  Enter the server with `ldap://` or `ldaps://`: a name that begins with `ldaps` without
+  either (`ldapserver.example.com` too) is connected to like `ldaps://`.
 - When the user's groups can't be read (the directory doesn't answer the search, say), they
   are not taken for lost: a sign-in that would give no role, or a lower one than the account
   has, is refused with a message of its own, and the account and its open sessions stay as

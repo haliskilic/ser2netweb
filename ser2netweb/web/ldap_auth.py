@@ -506,7 +506,7 @@ def authenticate(settings: LdapSettings, username: str, password: str,
         return None
     try:
         import ldap3
-        from ldap3.core.exceptions import LDAPBindError
+        from ldap3.core.exceptions import LDAPBindError, LDAPStartTLSError
         from ldap3.utils.conv import escape_filter_chars
         from ldap3.utils.dn import escape_rdn
     except Exception as e:  # not only ImportError: never a 500 for the sign-in
@@ -520,14 +520,25 @@ def authenticate(settings: LdapSettings, username: str, password: str,
     over_tls = ldaps or settings.uses_tls
 
     def _default_factory(srv: Any, user: str, pw: str) -> Any:
-        # (LDAPS is encrypted from the start: StartTLS on top of it is refused)
-        ab = (ldap3.AUTO_BIND_TLS_BEFORE_BIND if settings.start_tls and not ldaps
-              else ldap3.AUTO_BIND_NO_TLS)
         # over TLS, ldap3 would follow a referral to another server (with these
         # credentials) without checking its certificate, or in plain text: it doesn't
-        return ldap3.Connection(srv, user=user, password=pw, auto_bind=ab,
-                                auto_referrals=not over_tls,
-                                receive_timeout=ANSWER_TIMEOUT_S)
+        conn = ldap3.Connection(srv, user=user, password=pw, auto_bind=ldap3.AUTO_BIND_NONE,
+                                auto_referrals=not over_tls)
+        try:
+            conn.open(read_server_info=False)
+            # not ldap3's receive_timeout: it sets SO_RCVTIMEO from two C longs as well,
+            # which a 32-bit system with a 64-bit time_t (Debian 13 on armhf) refuses.
+            # (StartTLS keeps the socket's timeout)
+            conn.socket.settimeout(ANSWER_TIMEOUT_S)
+            # (LDAPS is encrypted from the start: StartTLS on top of it is refused)
+            if settings.start_tls and not ldaps and not conn.start_tls(read_server_info=False):
+                raise LDAPStartTLSError(f"StartTLS not successful - {conn.last_error}")
+            if not conn.bind():
+                raise LDAPBindError(f"bind not successful - {conn.last_error}")
+        except Exception:
+            _unbind(conn)
+            raise
+        return conn
 
     def _unbind(conn: Any) -> None:
         with contextlib.suppress(Exception):
@@ -537,8 +548,7 @@ def authenticate(settings: LdapSettings, username: str, password: str,
     try:
         if server is None:
             # connect_timeout so a dead/unreachable directory fails the login fast
-            # instead of hanging the worker thread on the OS socket timeout (without a
-            # receive_timeout, ldap3 would keep it for every answer too)
+            # instead of hanging the worker thread on the OS socket timeout
             server = ldap3.Server(uri, get_info=ldap3.NONE, connect_timeout=5, use_ssl=ldaps,
                                   tls=_tls(settings, ldap3) if over_tls else None)
         if settings.user_dn_template.strip():
