@@ -37,7 +37,8 @@ kurar:
   *Güncellemeler*'in ve şeridin gösterdiği saat bu düğümün kendi başlangıcıdır); pencerenin
   son beş dakikasında hiçbir şey başlamaz;
 - **yarıda keseceği hiçbir şey çalışmıyordur** (*Kur*'un listeledikleri: ödünç verilmiş bir
-  CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş, bir zaman çizelgesi kaydı, bir
+  CAN adaptörü, bir yakalama, bir tekrar oynatma, bir iş (konsol dizisi ya da dosya aktarımı
+  da), bir zaman çizelgesi kaydı, bir
   eşlemenin zamanlı yakalaması, onay bekleyen bir içe aktarma; varsayılan olarak
   kaydedilmemiş canlı değişiklikler onu bekletmez: log satırı yeniden başlatmanın kaç
   tanesini düşürdüğünü söyler); öyleyse pencere bitene kadar

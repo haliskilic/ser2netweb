@@ -367,6 +367,19 @@ def test_guards_cant_tell():
         "board may be powered off).",
         "Mapping “m2”: a power-on request of a two-step reset is not answered yet (the board "
         "may be powered off)."], got
+    # console jobs: a transfer or a sequence cut in the middle; not a repeating command, and
+    # a bootloader job only once
+    st.sequences = types.SimpleNamespace(listing=_Raises())
+    assert len(guards.busy(st)) == 2
+    st.sequences = types.SimpleNamespace(listing=lambda: [
+        {"kind": k, "state": s, "mapping_name": "Rack 4", "title": k} for k, s in (
+            ("transfer", "running"), ("sequence", "queued"), ("repeat", "running"),
+            ("bootenv", "running"), ("sequence", "done"))])
+    with i18n.english():
+        assert guards.busy(st)[2:] == [
+            "Mapping “Rack 4”: a console job is running (transfer).",
+            "Mapping “Rack 4”: a console job is running (sequence)."], guards.busy(st)
+    del st.sequences
     token = i18n.set_language("tr")
     try:
         tr = guards.busy(st)
