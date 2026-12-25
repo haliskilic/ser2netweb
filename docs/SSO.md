@@ -130,11 +130,23 @@ of the person (3.13.0; `oidc_sub` and `oidc_from` in `config.json`). A sign-in b
 under the same user name is then refused (*The account named … here belongs to somebody else at
 your identity provider*), whatever the rules and groups say, and does nothing to the account.
 
-- If the provider gave the person a new account (another `sub`), delete the account in Settings →
-  Users; the next sign-in makes it again.
-- After a change of the issuer or the client ID, each account goes to whoever signs in first under
-  its name, which ends its old sessions.
-- Accounts from before 3.13.0 are noted at their next sign-in.
+- **The provider was set up anew** (a rebuilt realm, say) and gave everybody another `sub`: every
+  SSO sign-in is refused, the admins' too. Use Settings → Users → **Forget who signed in to all SSO
+  accounts**; for one person, **Forget who signed in** in their row. The next sign-in under each
+  name is noted, and the accounts keep their access tokens and saved console commands. If no admin
+  can sign in, make a local one first: `ser2netweb --set-password rescue` (above).
+- **A name that is somebody else's now:** delete the account. That ends its sessions and drops its
+  access tokens and its own saved console commands for good; the next sign-in makes a new one.
+- **Another issuer or client ID:** each account goes to whoever signs in first under its name. As
+  that may be another person, the old sessions end and the account's access tokens are dropped
+  (`access_token_revoke` in the audit log); its saved console commands stay. If you know that the
+  names are the same people's, forget who signed in to all accounts before anybody signs in at the
+  new provider: the tokens then stay.
+- Accounts from before 3.13.0 are noted at their next sign-in. Until then a refused sign-in doesn't
+  sign them out; when you change the rules, **Sign out all SSO accounts but mine** is therefore
+  ticked while there are such accounts.
+- Going back to 3.12 or earlier forgets whose the accounts are: after the next update they are
+  noted again at the next sign-in.
 
 ### What the log says
 

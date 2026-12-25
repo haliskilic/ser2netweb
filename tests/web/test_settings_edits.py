@@ -250,6 +250,77 @@ def test_oidc_rules() -> None:
           "SSO accounts signed out on request  OK")
 
 
+def test_suspended_admin_does_not_count() -> None:
+    """An SSO admin whose last sign-in was refused can't be the one who is left."""
+    def sso(**more) -> dict:
+        return {"username": "boss", "password_hash": "", "role": "admin", "source": "oidc", **more}
+    oidc = {"enabled": True, "issuer": "https://idp.example", "client_id": "c",
+            "client_secret": "s", "admin_group": "a"}
+    for suspended in (True, False):
+        # (who acts: an open-access admin, as nobody can delete the own account)
+        with App({"users": [USERS[0], sso(no_role=suspended)], "oidc": oidc,
+                  "admin_ui": {"require_login": False, "anonymous_role": "admin"}}) as a:
+            start(a)
+            for path, text in (("role", "Cannot demote the last admin."),
+                               ("delete", "Cannot delete the last admin.")):
+                st, _h, page = Ui(a, None).post(f"/settings/users/{path}",
+                                                {"username": "admin", "role": "viewer"})
+                if suspended:
+                    assert st == 400 and text in page, (path, st)
+                    assert a.state.config.get_user("admin").role == "admin"
+                else:
+                    assert st == 303, (path, st)
+            # the suspended one itself may go
+            if suspended:
+                assert Ui(a, None).post("/settings/users/delete", {"username": "boss"})[0] == 303
+    # an LDAP user's spellings, deleted together
+    with App({"users": [{"username": n, "password_hash": "", "role": "admin", "source": "ldap"}
+                        for n in ("Ann", "ann")] + [sso(no_role=True)], "oidc": oidc,
+              "ldap": {"enabled": True, "server_uri": "ldaps://x", "user_dn_template": "{username}"},
+              "admin_ui": {"require_login": False, "anonymous_role": "admin"}}) as a:
+        start(a)
+        st, _h, page = Ui(a, None).post("/settings/users/delete", {"username": "ann"})
+        assert st == 400 and "Cannot delete the last admin." in page, st
+    print("the last admin: one whose sign-in was refused doesn't count  OK")
+
+
+def test_restore_brings_rules() -> None:
+    """A backup with SSO rules while there is no local admin: said before and after."""
+    boss = {"username": "boss", "password_hash": "", "role": "admin", "source": "oidc"}
+    oidc = {"enabled": True, "issuer": "https://idp.example", "client_id": "c",
+            "client_secret": "s", "admin_group": "a"}
+    ruled = {"oidc": {**oidc, "allowed_domains": ["example.com"]}}
+    said = "It brings back rules for who may sign in with SSO"
+    for now, then, before, after in (
+            ([boss], [boss], "there is no local admin account", True),
+            ([USERS[0], boss], [boss], "its user accounts have no local admin", False),
+            ([USERS[0], boss], [USERS[0], boss], "", False)):
+        cur = AppConfig.from_dict({"users": now, "oidc": oidc})
+        backup = AppConfig.from_dict({"users": then, **ruled})
+        notes = settings_routes._restore_preview("x", cur, backup, None)["notes"]
+        assert [before in n for n in notes if said in n] == ([True] if before else []), notes
+        with App({"users": then, **ruled}) as a:
+            start(a)
+            a.state.config.users = AppConfig.from_dict({"users": now}).users
+            a.state.config.oidc.allowed_domains = []
+            a.loop.run_until_complete(a.state.write_config())
+            folder = os.path.join(a.state.data_dir, "backups")
+            name = next(n for n in sorted(os.listdir(folder)) if n.startswith("config-") and
+                        "example.com" in open(os.path.join(folder, n), encoding="utf-8").read())
+            ui = Ui(a, "boss")
+            assert (said in ui.get(f"/settings?restore={name}")[2]) is bool(before)
+            st, h, page = ui.post("/settings/backups/restore", {"name": name})
+            assert st == 303, page[:300]
+            assert a.state.config.oidc.allowed_domains == ["example.com"]
+            page = ui.get(header(h, "location").partition("#")[0])[2]
+            assert (said in page) is after, (now, then)
+    # the same rules as now: nothing new
+    same = AppConfig.from_dict({"users": [boss], **ruled})
+    assert not [n for n in settings_routes._restore_preview("x", same, same, None)["notes"]
+                if said in n]
+    print("a restore that brings SSO rules back without a local admin says so  OK")
+
+
 # ---------------------------------------------------------------- admin TLS
 def test_admin_tls_by_path() -> None:
     with tempfile.TemporaryDirectory() as tmp:
@@ -359,6 +430,8 @@ def main() -> None:
     test_export_can_buses()
     test_preview_names_every_sign_in_setting()
     test_oidc_rules()
+    test_suspended_admin_does_not_count()
+    test_restore_brings_rules()
     test_admin_tls_by_path()
     test_generate_without_a_folder()
     test_nothing_to_test()

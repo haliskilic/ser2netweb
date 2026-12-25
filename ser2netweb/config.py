@@ -3793,6 +3793,13 @@ class OidcSettings:
         notes = [] if notes is None else notes
         return OidcSettings(**_read_fields(OidcSettings, d, notes, path))
 
+    @property
+    def rules(self) -> tuple:
+        """What decides who may sign in at all, whatever their groups: () when nothing does."""
+        if not (self.enabled and (self.allowed_domains or self.required_claims)):
+            return ()
+        return self.issuer, self.client_id, self.allowed_domains, self.required_claims
+
     def validate(self) -> None:
         if not self.enabled:
             return
@@ -6223,8 +6230,18 @@ class AppConfig:
     def admins_let_in(self, but: Collection[str] = ()) -> int:
         """Admins who can sign in, as far as is known: usable_admin_count without the LDAP /
         OIDC ones whose last sign-in was refused (User.no_role) and those named in `but`."""
-        return sum(1 for u in self.users if u.role == "admin" and self.source_enabled(u)
-                   and (u.source == "local" or not (u.no_role or u.username in but)))
+        return sum(1 for u in self.users if u.role == "admin" and self.let_in(u)
+                   and (u.source == "local" or u.username not in but))
+
+    def let_in(self, user: User) -> bool:
+        """Whether the account can sign in, as far as is known: its sign-in method is on, and
+        the directory or identity provider did not refuse it a role at its last sign-in."""
+        return self.source_enabled(user) and (user.source == "local" or not user.no_role)
+
+    @property
+    def local_admin(self) -> bool:
+        """There is a local admin account: one no rule or group of a provider shuts out."""
+        return any(u.source == "local" and u.role == "admin" for u in self.users)
 
     def other_oidc_person(self, username: str, identity: tuple[str, str]) -> bool:
         """Whether the OIDC account `username` is another person's than `identity` ((`from`,
@@ -6264,7 +6281,9 @@ class AppConfig:
         letter case (external_accounts); the person's other LDAP accounts — made by
         earlier versions for each spelling — are removed, which ends their sessions.
         OIDC: `identity` ((`from`, `sub`), see User) is noted; an account that is another
-        person's at this provider (other_oidc_person) raises AccountNameError."""
+        person's at this provider (other_oidc_person) raises AccountNameError. One noted at a
+        provider (or client) set up before goes to `identity`: whether that is the same person
+        nobody can tell, so its sessions end and its access tokens are dropped."""
         if taken := self.taken_name(username, source):
             raise AccountNameError(f"the {taken.kind} account {taken.username!r} has this name")
         if (why := external_name_problem(username)) is not None:
@@ -6284,8 +6303,10 @@ class AppConfig:
             u.pwd_version += 1
         u.no_role = False   # (a role again: its access tokens work again)
         if source == "oidc" and identity[1] and identity != (u.oidc_from, u.oidc_sub):
-            if u.oidc_sub:   # (noted from a provider set up before: that person's sessions end)
+            if u.oidc_sub:
                 u.pwd_version += 1
+                self.personal_tokens = [t for t in self.personal_tokens
+                                        if (t.user, t.source) != (u.username, "oidc")]
             u.oidc_from, u.oidc_sub = identity
         return u
 

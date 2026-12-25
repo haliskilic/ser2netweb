@@ -395,6 +395,14 @@
               <button class="btn sm" type="submit">{{ _("Turn off 2FA") }}</button>
             </form>
             {% endif %}
+            {% if u.oidc_sub %}
+            <form method="post" action="{{ base }}/settings/users/forget-identity" class="inline"
+                  data-confirm="{{ _('Forget who signed in as %(user)s? Whoever signs in under this name next gets the account, with its access tokens and saved commands. Do this when the identity provider gave the same person a new ID.', user=u.username) }}">
+              <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+              <input type="hidden" name="username" value="{{ u.username }}">
+              <button class="btn sm" type="submit" aria-describedby="user-{{ loop.index }}-name">{{ _("Forget who signed in") }}</button>
+            </form>
+            {% endif %}
             {#- asked for a local account: its password is gone with it (a directory account
                 comes back at its next sign-in while the directory allows it) #}
             <form method="post" action="{{ base }}/settings/users/delete" class="inline"{% if u.source == 'local' %}
@@ -414,6 +422,15 @@
   <p class="muted mb-sm">{{ _('Roles: <span class="mono">admin</span> (everything), <span class="mono">operator</span> (manage mappings), <span class="mono">viewer</span> (read-only).') }}</p>
   {% if ldap.enabled or oidc.enabled or users|rejectattr("source", "equalto", "local")|list %}
   <p class="muted mb-sm">{{ _("LDAP / OIDC accounts are made at their first sign-in, and every sign-in takes their role from the directory or the identity provider again. Delete signs such an account out at once, but whether that person can sign in again is up to the directory: while a mapped group or the default role still applies, their next sign-in makes a new account.") }}</p>
+  {% if users|selectattr("oidc_sub")|list %}
+  <form method="post" action="{{ base }}/settings/users/forget-identity" class="authform mb-sm"
+        data-confirm="{{ _('Forget who signed in to every SSO account? Whoever signs in under an account’s name next gets it, with its access tokens and saved commands.') }}">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <input type="hidden" name="all" value="on">
+    <p class="muted">{{ _("Each SSO account belongs to the person who signed in to it. If the identity provider was set up anew and gave everyone a new ID, it refuses them all until this is forgotten; nothing else of the accounts is lost.") }}</p>
+    <button class="btn" type="submit">{{ _("Forget who signed in to all SSO accounts") }}</button>
+  </form>
+  {% endif %}
   <form method="post" action="{{ base }}/settings/users/expiry" class="authform mb-sm">
     <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
     <label>{{ _("Remove LDAP / OIDC accounts not signed in for (days)") }} <span class="muted">({{ _("0 = off, the default · %(min)s to %(max)s", min=expire_min, max=expire_max) }})</span>
@@ -561,7 +578,7 @@
         <textarea name="oidc_required_claims" rows="2" class="mono" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="tid=00001111-aaaa-2222-bbbb-3333cccc4444">{{ oidc.required_claims | join("\n") }}</textarea>
         <span class="hint">{{ _("All of them must be in the ID token, spelled exactly like this. For Entra ID: tid= and the tenant ID, as it seldom marks e-mail addresses as verified.") }}</span></label>
     </div>
-    {% if oidc_accounts %}<label class="chk"><input type="checkbox" name="oidc_sign_out" {% if submitted.oidc_sign_out %}checked{% endif %}> <span class="chk-text">{{ _("Sign out all SSO accounts but mine when saving") }}<span class="hint">{{ _("So that new rules apply to everyone at once: their access tokens work again after their next sign-in.") }}</span></span></label>{% endif %}
+    {% if oidc_accounts %}<label class="chk"><input type="checkbox" name="oidc_sign_out" {% if submitted.oidc_sign_out %}checked{% endif %}{% if oidc_unknown %} data-tick-on-change="oidc_allowed_domains,oidc_required_claims"{% endif %}> <span class="chk-text">{{ _("Sign out all SSO accounts but mine when saving") }}<span class="hint">{{ _("So that new rules apply to everyone at once: their access tokens work again after their next sign-in.") }}{% if oidc_unknown %} {{ _("Ticked when the rules change, as some accounts haven’t signed in since the update to 3.13: a refused sign-in alone doesn’t sign them out.") }}{% endif %}</span></span></label>{% endif %}
     {% if submitted.oidc_confirm %}<label class="chk"><input type="checkbox" name="oidc_confirm_rules"> <span class="chk-text">{{ _("Save these rules although there is no local admin account") }}<span class="hint">{{ _('If they shut everyone out: <span class="mono">ser2netweb --set-password NAME</span> on this computer makes a local admin.') }}</span></span></label>{% endif %}
     <button class="btn primary" type="submit">{{ _("Save SSO") }}</button>
   </form>

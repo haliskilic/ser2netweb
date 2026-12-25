@@ -131,6 +131,7 @@ ROUTES = {
     ("POST", "/settings/users/role"): (ADMIN, FORM),  # the user name in a form field
     ("POST", "/settings/users/delete"): (ADMIN, FORM),
     ("POST", "/settings/users/signout"): (ADMIN, FORM),
+    ("POST", "/settings/users/forget-identity"): (ADMIN, FORM),
     ("POST", "/settings/users/expiry"): (ADMIN, FORM),
     ("POST", "/settings/users/totp-reset"): (ADMIN, FORM),
     ("POST", "/settings/retention"): (ADMIN, FORM),

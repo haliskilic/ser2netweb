@@ -134,11 +134,24 @@ hesapla birlikte saklar (3.13.0; `config.json`'da `oidc_sub` ve `oidc_from`). Ay
 başka birinin girişi o zaman, kurallar ve gruplar ne derse desin, reddedilir (*Buradaki … adlı
 hesap, kimlik sağlayıcında başka birine ait*) ve hesaba hiçbir şey yapmaz.
 
-- Sağlayıcı kişiye yeni bir hesap verdiyse (başka bir `sub`), hesabı Ayarlar → Kullanıcılar'dan
-  silin; sonraki giriş onu yeniden oluşturur.
-- Issuer ya da client ID değişince her hesap, onun adıyla ilk giren kişiye geçer; bu, hesabın eski
-  oturumlarını kapatır.
-- 3.13.0'dan önceki hesaplar bir sonraki girişlerinde kaydedilir.
+- **Sağlayıcı yeniden kuruldu** (örneğin yeniden oluşturulan bir realm) ve herkese başka bir `sub`
+  verdi: yöneticilerinki dahil her SSO girişi reddedilir. Ayarlar → Kullanıcılar → **Tüm SSO
+  hesaplarına giriş yapanları unut**'u kullanın; tek bir kişi için satırındaki **Giriş yapanı
+  unut**'u. Her adla yapılan ilk giriş kaydedilir; hesaplar erişim token'larını ve kayıtlı konsol
+  komutlarını korur. Hiçbir yönetici giremiyorsa önce yerel bir tane oluşturun: `ser2netweb
+  --set-password rescue` (yukarıda).
+- **Artık başkasının olan bir ad:** hesabı silin. Bu, oturumlarını kapatır, erişim token'larını ve
+  kendi kayıtlı konsol komutlarını kalıcı olarak siler; sonraki giriş yeni bir hesap açar.
+- **Başka bir issuer ya da client ID:** her hesap, onun adıyla ilk giren kişiye geçer. Bu başka biri
+  olabileceği için eski oturumlar kapanır ve hesabın erişim token'ları silinir (denetim kaydında
+  `access_token_revoke`); kayıtlı konsol komutları kalır. Adların aynı kişilerin olduğunu
+  biliyorsanız, yeni sağlayıcıda kimse giriş yapmadan önce tüm hesaplara giriş yapanları unutun:
+  token'lar o zaman kalır.
+- 3.13.0'dan önceki hesaplar bir sonraki girişlerinde kaydedilir. O zamana kadar reddedilen bir
+  giriş oturumlarını kapatmaz; bu yüzden böyle hesaplar varken kuralları değiştirdiğinizde
+  **Kaydederken benimki dışındaki tüm SSO hesaplarının oturumunu kapat** işaretlenir.
+- 3.12 ya da öncesine dönmek hesapların kime ait olduğunu unutur: sonraki güncellemeden sonra bir
+  sonraki girişte yeniden kaydedilir.
 
 ### Log ne söyler
 

@@ -572,13 +572,69 @@ def oidc_whose_account(provider, config, env):
         assert oidc_sign_in(srv, provider, boss)[0] == 303
     # another provider (or client) set up since: its people take their accounts over, once
     moved = {**shadow("boss", "oidc", 3), "oidc_sub": "b-0", "oidc_from": "https://old ser2net"}
-    with Server(dict(rules, users=[local_admin(), moved]), env=env) as srv:
+    tokens = [{"id": c * 16, "name": "t", "sha256": c * 64, "role": "admin", "user": user,
+               "source": "oidc", "created": 1} for c, user in (("a", "boss"), ("b", "old"))]
+    with Server(dict(rules, users=[local_admin(), moved, shadow("old", "oidc", 5)],
+                     personal_tokens=tokens, personal_tokens_enabled=True), env=env) as srv:
         old = session_for(srv, "boss", 3)
         assert signed_in(srv, old) and oidc_sign_in(srv, provider, boss)[0] == 303
         assert user_of(srv, "boss")["oidc_sub"] == "b-1" and not signed_in(srv, old)
+        # ... but not the access tokens of who had them: that may be somebody else
+        assert [t["user"] for t in srv.saved_config()["personal_tokens"]] == ["old"]
+        assert "\taccess_token_revoke\tboss (token:t)" in audit_log(srv), audit_log(srv)[-500:]
         assert oidc_sign_in(srv, provider, {**boss, "sub": "b-2"})[0] == 403
     print("OIDC: an account is one person's (sub): another one of that name neither gets it nor "
           "ends its sessions  OK")
+
+
+def oidc_new_subs(provider, config, env):
+    """A provider that was set up anew gives everybody another sub: the way back in, with the
+    accounts' access tokens and saved commands kept."""
+    boss = {"preferred_username": "boss", "groups": ["admins"], "sub": "b-1"}
+    library = {"shared": [], "mappings": {}, "users": {"boss": [
+        {"id": "c1", "kind": "command", "name": "Version", "text": "ver"}]}}
+    token = {"id": "a" * 16, "name": "t", "sha256": "a" * 64, "role": "admin", "user": "boss",
+             "source": "oidc", "created": 1}
+    noted = {"oidc_from": f"{provider.issuer} ser2net"}
+    with Server(dict(config, users=[{**shadow("boss", "oidc", 3), **noted, "oidc_sub": "b-0"},
+                                    {**shadow("ann", "oidc", 3), **noted, "oidc_sub": "a-0",
+                                     "role": "viewer"}],
+                     personal_tokens=[token], personal_tokens_enabled=True,
+                     console_library=library), env=env) as srv:
+        kept = srv.saved_config().get("console_library")
+        for _ in range(2):
+            assert oidc_sign_in(srv, provider, boss)[0] == 403
+        warned = [x for x in all_log(srv).splitlines() if "no other admin account" in x]
+        assert len(warned) == 1 and "--set-password NAME" in warned[0] \
+            and "Forget who signed in" in warned[0], warned
+        # an admin still signed in (or a local one made so): one account, then all
+        admin = Browser(srv.base)
+        admin.jar.set_cookie(http.cookiejar.Cookie(
+            0, ui_cookie("ser2net_session", srv.port), session_for(srv, "boss", 3), None, False,
+            "127.0.0.1", False, False, "/", True, False, None, False, None, None, {}))
+        page = admin.get("/settings")[2]
+        assert page.count('action="/settings/users/forget-identity"') == 2, "ann's row, and all"
+        assert "Forgotten who" in admin.post("/settings/users/forget-identity",
+                                             {"username": "ann"})[2]
+        assert "oidc_sub" not in user_of(srv, "ann") and "oidc_sub" in user_of(srv, "boss")
+        assert admin.post("/settings/users/forget-identity", {"username": "nobody"})[0] == 400
+        assert admin.post("/settings/users/forget-identity", {"all": "on"})[0] == 200
+        assert "oidc_sub" not in user_of(srv, "boss")
+        assert "\tuser_forget_identity\tann\t" in audit_log(srv) \
+            and "\tuser_forget_identity\tall SSO accounts (1)\t" in audit_log(srv)
+        assert 'forget-identity"' not in admin.get("/settings")[2], "nothing to forget"
+        assert oidc_sign_in(srv, provider, boss)[0] == 303
+        now = srv.saved_config()
+        assert user_of(srv, "boss")["oidc_sub"] == "b-1"
+        assert [t["user"] for t in now["personal_tokens"]] == ["boss"], "the token stays"
+        assert now.get("console_library") == kept and kept["users"]["boss"], "so do the commands"
+        # a viewer may not
+        viewer = oidc_browser(srv, provider, {"preferred_username": "ann", "sub": "a-1",
+                                              "groups": ["ser2net-viewers"]})
+        assert viewer.post("/settings/users/forget-identity", {"all": "on"})[0] == 403
+        assert user_of(srv, "boss")["oidc_sub"] == "b-1"
+    print("OIDC: everybody has a new sub: logged with the way in; forgotten per account or for "
+          "all, tokens and commands kept  OK")
 
 
 def oidc_only_admin(provider, config, env):
@@ -757,6 +813,7 @@ def test_oidc():
 
         env = {"SSL_CERT_FILE": os.path.join(tmp, "ca.pem")}
         oidc_whose_account(provider, config, env)
+        oidc_new_subs(provider, config, env)
         oidc_only_admin(provider, config, env)
         oidc_settings_race(provider, config, env)
 

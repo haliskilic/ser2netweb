@@ -75,7 +75,8 @@ def config() -> dict:
     point = {"unit": 1, "fn": 3, "dtype": "uint16"}
     return {
         "users": [{"username": "admin", "password_hash": hash_password(PASSWORD),
-                   "role": "admin", "pwd_version": 1}],
+                   "role": "admin", "pwd_version": 1},
+                  {"username": "sso", "password_hash": "", "role": "viewer", "source": "oidc"}],
         "mappings": [
             mapping(ALPHA, "alpha", True),   # (its device is missing: a problem)
             mapping(BETA, "beta"),
@@ -508,6 +509,30 @@ def points_editor(page, base, bad):
         bad.append("an address 1.5 corrected in the JSON: Apply sends nothing")
         page.evaluate(CLEAN)
     page.unroute("**/api/mappings/save")
+
+
+@check
+def sso_sign_out_box(page, base, bad):
+    """Settings → SSO: signing the others out is ticked while the rules differ, as an account
+    nobody is noted for exists; the box once used stays as it was set."""
+    box, domains = "[name=oidc_sign_out]", "[name=oidc_allowed_domains]"
+
+    def ticked(want, what):
+        if page.is_checked(box) is not want:
+            bad.append(f"{what}: {'not ' if want else ''}ticked")
+    page.goto(base + "/settings")
+    ticked(False, "at first")
+    page.fill("[name=oidc_viewer_group]", "x")
+    ticked(False, "another field changed")
+    page.fill(domains, "example.com")
+    ticked(True, "a domain typed")
+    page.fill(domains, "")
+    ticked(False, "taken back")
+    page.fill("[name=oidc_required_claims]", "tid=1")
+    ticked(True, "a claim typed")
+    page.uncheck(box)
+    page.fill(domains, "example.org")
+    ticked(False, "unticked by hand")
 
 
 @check
