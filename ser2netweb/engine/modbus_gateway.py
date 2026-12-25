@@ -644,6 +644,8 @@ class ModbusGatewayRunner:
         await self._exchange(reader, writer, unit, bytes(
             [modbus.READ_COILS if pdu[0] == 5 else modbus.READ_HOLDING]) + pdu[1:3].ljust(
                 2, b"\0") + b"\0\x01", None)
+        if self._echo_known is not reader:   # (bytes, but no copy of the request: noise)
+            self._learn_echo(reader, False)
 
     async def _send(self, writer, rtu_req: bytes, job: Optional[_Write]) -> float:
         """Put a request on the line; returns when it will have gone out (loop time)."""

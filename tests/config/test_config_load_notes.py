@@ -112,7 +112,7 @@ def test_unusable_values_are_named():
                updates={"window": {"days": ["mon-fri"]}}, admin_ui={"port": 80800})
     assert [(u.role, u.source) for u in cfg.users] == [("admin", "local"), ("viewer", "local")]
     assert cfg.usable_admin_count() == 1
-    assert not any("users[0]" in n for n in cfg.load_notes), cfg.load_notes
+    noted(cfg, "users[0].role", '" Admin "', '"admin"')   # (3.12.0 made it a viewer)
     noted(cfg, "users[1].role", '"boss"', "viewer is used")
     noted(cfg, "users[1].source", '"ad"', "local is used")
     noted(cfg, "notifications.events", '"start_fail"', "left out")

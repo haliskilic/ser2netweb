@@ -227,6 +227,21 @@ async def test_echo_before_any_read():
     print("an echo is noticed before the first write, with write-only points too  OK")
 
 
+async def test_noise_instead_of_an_answer():
+    """The read that looks for an echo gets a stray byte and no reply: the adapter counts as
+    one without an echo, and the next writes don't look again."""
+    def answer(unit, pdu):
+        return [(0.01, b"\0" if pdu[0] == 3 else modbus.rtu_wrap(unit, pdu))]
+    r, bus = g.memory_gateway(answer, timeout=0.2)
+    write = bytes.fromhex("0600010003")
+    for _ in range(3):
+        reply, _took = await g.timed(r._transaction(1, write))
+        assert reply == write, reply
+    sent = [pdu[0] for _unit, pdu in bus.requests]
+    assert sent == [3, 6, 6, 6], sent
+    print("a stray byte instead of the answer: looked for the echo once  OK")
+
+
 async def test_stop_with_masters_waiting():
     device = Device()
     r, bus, c = edge([dict(PUMP, pulse_ms=60000)],
@@ -375,6 +390,7 @@ async def main():
     await test_late_exception()
     await test_echoing_adapter()
     await test_echo_before_any_read()
+    await test_noise_instead_of_an_answer()
     await test_stop_with_masters_waiting()
     await test_stop_during_poll()
     await test_gone_master()

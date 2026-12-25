@@ -5134,6 +5134,8 @@ class User:
                     why=f"{path}{name} {_shown(value)} is not one of {_choices(known)}: "
                         f"{used} is used"))
                 read = used
+            elif read != value:
+                notes.append(FieldNote(f"{path}{name}", "converted", value, read))
             setattr(u, name, read)
         if not isinstance(u.totp_secret, str):  # hand-edited: null is off, anything else
             u.totp_secret = str(u.totp_secret or "")  # stays on (and matches no code)
