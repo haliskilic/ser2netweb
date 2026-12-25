@@ -307,7 +307,7 @@ def _piped_line(stdin) -> str:
     if stdin is None:
         return ""
     raw = getattr(stdin, "buffer", None)
-    if hasattr(raw, "peek") and raw.peek(3).startswith(codecs.BOM_UTF8):
+    if raw is not None and hasattr(raw, "peek") and raw.peek(3).startswith(codecs.BOM_UTF8):
         try:
             return raw.readline().decode("utf-8-sig")
         except UnicodeDecodeError:
