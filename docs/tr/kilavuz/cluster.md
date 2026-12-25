@@ -41,7 +41,10 @@ Bir LAN cluster'ın düğümlerinin birbirine nasıl güvendiği ve kümenin nas
 - **Anahtarı değiştirmek:** *planlı* — her düğümde yeni anahtarı girin (ya da birinde üretip
   kopyalayın), *mevcut anahtarı 7 gün daha kabul et* işaretli kalsın; henüz değiştirilmemiş
   düğümler çalışmayı sürdürür ve filo görünümünde **önceki anahtar** etiketiyle görünür. Tüm
-  düğümlere girilince her birinde *Önceki anahtarı artık kabul etme*'yi işaretleyin.
+  düğümlere girilince her birinde *Önceki anahtarı artık kabul etme*'yi işaretleyin. Tek bir
+  önceki anahtar tutulur: yeni anahtarı kullanan başka bir düğüm görülmeden anahtar yeniden
+  değiştirilirse (kopyalanmadı, çift tıklama) değiştirilen değil, diğer düğümlerde hâlâ
+  bulunan anahtar kabul edilmeye devam eder.
   *Sızdıysa* — *kabul et* işaretini kaldırın, böylece eski anahtar hemen reddedilir, ve
   anahtarı her düğümde değiştirin; o zamana kadar filo görünümü değiştirilmemiş düğümler için
   **cluster anahtarı reddedildi** gösterir, bir uyarı da farklı bir anahtarla yayın yapan

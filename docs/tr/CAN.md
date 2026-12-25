@@ -1196,7 +1196,7 @@ token'ları). Geçmişin kendisi (oturumlar, olaylar, indirmeler, zincir denetim
   adaptörün LED'ini yakıp söndürür.
 - **Dosyalar:** veri dizininde `can/<bus id>/` (veritabanları; `replay/`: çalışan bir
   oynatma için yüklenen kayıt dosyaları), `logs/can/<bus id>.log`, `traces/can/`
-  (kayıtları); yedekler ve eşlemelerin dışa aktarımı hatları da taşır (`can_buses`). Bir 3.1
+  (kayıtları); yedekler ve bir yöneticinin eşleme dışa aktarımı hatları da taşır (`can_buses`). Bir 3.1
   sürümü ilk kaydedişinde `can_buses`'ı `config.json`'dan atar (en yeni yedek onları
   tutar).
 

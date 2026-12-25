@@ -328,7 +328,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
     async def mapping_form_new(request: Request) -> Response:
         if deny := require_role(request, "operator"):
             return deny
-        return render(request, "_mapping_form.html", **form_context(
+        return await ctx.arender(request, "_mapping_form.html", **form_context(
             MappingConfig(name=""), await state.ports.current(), netinfo.list_ip_candidates(),
             is_new=True, live_settings=True), bootloader=bootloader_form(request, ""))
 
@@ -339,7 +339,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not m:
             return PlainTextResponse(_("Mapping not found"), status_code=404)
         ports = await state.ports.current()
-        return render(request, "_mapping_form.html", **form_context(
+        return await ctx.arender(request, "_mapping_form.html", **form_context(
             m, ports, netinfo.list_ip_candidates(), is_new=False,
             rev=mapping_revision(state.config.secret_key, m),
             links=portlist.links(portlist.visible(ports), (m.serial.port, m.serial_b.port)),
@@ -598,7 +598,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         ok, msg, saved = await ops.save_mapping_from_form(state, form, acting_user(request))
         if not ok or saved is None:
-            return _form_error(render, request, state, form, msg)
+            return await _form_error(ctx.arender, request, state, form, msg)
         state.log(f"mapping saved: {msg}")
         ctx.audit(request, "mapping_save", f"{msg} (live)")
         not_default = ""

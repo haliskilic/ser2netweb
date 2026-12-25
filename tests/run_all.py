@@ -143,6 +143,7 @@ PORTABLE = [
     "web/test_confirmations.py",  # disruptive actions ask first (only those)
     "web/test_settings_prg.py",   # Settings forms: redirect after a change, a refused one refilled
     "web/test_settings_backups_tls.py",  # Settings: admin TLS, imports, backups when they change nothing
+    "web/test_settings_edits.py",  # forms saved during a reload, the export, the restore preview, off-loop pages
     "web/test_settings_refusals.py",     # Settings forms whose save fails, limits and races under the lock
     "web/test_tls_selfsigned.py",
     "packaging/test_standalone.py",     # binary part needs a build; CI 'standalone' workflow runs it

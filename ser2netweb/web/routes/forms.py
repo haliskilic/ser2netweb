@@ -14,7 +14,9 @@ import json
 import math
 import re
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias, TypeVar
+
+from jinja2 import pass_environment
 
 from ...config import (
     CONTENT_INTERVAL_DEFAULT_S, CONTENT_RULES_MAX, MODBUS_TIMEOUT_DEFAULT_S, REDACTED,
@@ -26,8 +28,8 @@ from ...engine import netinfo, portlist, serial_io
 from ...i18n import _, ngettext
 
 if TYPE_CHECKING:
+    from jinja2 import Environment
     from starlette.requests import Request
-    from starlette.responses import Response
 
     from ...state import AppState
 
@@ -990,17 +992,23 @@ class FormValues(html.parser.HTMLParser):
 _FORM_DEFAULTS: dict[str, str] | None = None
 
 
-def form_defaults() -> dict[str, str]:
+@pass_environment
+def form_defaults(env: Environment | None = None) -> dict[str, str]:
     """(3.10.0) Each field of a new mapping's form and its value (FormValues): what
     static/app.js counts the changed settings of the form's folded sections against.
     Rendered and read once per process: the values don't depend on the language, and the
-    device and bind address offered are in no folded section."""
+    device and bind address offered are in no folded section. The template calls it (a
+    context value, form_context), so that this work is done where the form is rendered, off
+    the event loop, with the server's templates (`env`), compiled already; None: a fresh
+    environment (the tests)."""
     global _FORM_DEFAULTS
     if _FORM_DEFAULTS is None:
         from types import SimpleNamespace
 
-        from ..server import make_templates
-        page = make_templates().get_template("_mapping_form.html").render(
+        if env is None:
+            from ..server import make_templates
+            env = make_templates().env
+        page = env.get_template("_mapping_form.html").render(
             request=SimpleNamespace(state=SimpleNamespace(csrf_token="", user=None)),
             **form_context(MappingConfig(name=""), [], [], is_new=True, live_settings=True,
                            with_defaults=False))
@@ -1057,7 +1065,7 @@ def form_context(mapping: MappingConfig, ports: Ports, ips: list, *, is_new: boo
            "ports": portlist.visible(ports), "ips": ips, "error": error, "remote": remote,
            "hide": hide, "rev": rev, "links": links or {},
            # what a new mapping's form holds: its folded sections' "N changed" (3.10.0)
-           "form_defaults": form_defaults() if with_defaults else {},
+           "form_defaults": form_defaults if with_defaults else None,
            **mqtt_password_view(mqtt_stored, form)}
     if tls_stored is not None:
         out.update(tls_password_view(tls_stored, form))
@@ -1169,9 +1177,13 @@ def _reshown_points(form: Form, mapping: MappingConfig) -> str:
     return _modbus_points_json(mapping)
 
 
-def _form_error(render: Callable[..., Response], request: Request, state: AppState,
-                form: Form, message: str) -> Response:
-    """Re-render the mapping form with the submitted values and an error banner. It
+_Rendered = TypeVar("_Rendered")   # a page, or the coroutine that renders it
+
+
+def _form_error(render: Callable[..., _Rendered], request: Request, state: AppState,
+                form: Form, message: str) -> _Rendered:
+    """Re-render the mapping form with the submitted values and an error banner (by
+    `render`, whose answer it returns: Ctx.arender's is to be awaited). It
     carries the mapping's current revision: the save checks the revision before anything
     else, so the error is either that it changed (a second save then replaces the
     changes, as the banner says) or about the values. A mapping deleted meanwhile is

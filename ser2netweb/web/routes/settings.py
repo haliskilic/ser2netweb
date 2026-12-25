@@ -39,6 +39,7 @@ from ...config import (
     NotificationSettings, SyslogSettings, UpdateSettings, UpdateWindow, User, WEEKDAYS,
     backup_time,
     clean_login_notice, data_path, external_name_problem, fill_missing_ids, host_port,
+    lock_down_dir,
     migrate_boards,
     update_source_from_line,
     login_notice_problem, login_notice_url_problem, new_api_token_id, new_pwd_version,
@@ -53,6 +54,7 @@ from ...engine import tls
 from ...engine.cluster import KEY_OVERLAP_S, key_bytes
 from ...explain import explain
 from ...i18n import _, ngettext
+from ...notify import configured_channels
 from ...textfold import search_key
 from .. import auth, certinfo, ldap_auth, oidc_auth, proxy, selfsigned, tlsupload
 from ..starlette_compat import Route
@@ -74,7 +76,7 @@ if TYPE_CHECKING:
     from starlette.requests import Request
     from starlette.routing import BaseRoute
 
-    from ...config import AdminUI, LdapSettings
+    from ...config import AdminUI, LdapSettings, MappingConfig
     from .forms import Form
 
 # a mappings file to import may be larger than other requests (server.MAX_BODY_BYTES):
@@ -229,8 +231,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         serve_ip, serve_port, serving_tls = state.admin_serving()
         configured = state.config.admin_ui
         hint_kind, hint_command = console.reconfigure_hint(state.data_dir, state.service_name)
-        resp = render(request, "settings.html", status_code=status_code, ok=ok, error=error,
-                      **server_clock, section=section, submitted=submitted or {},
+        # (off the event loop: a big page, and its first load compiles the template)
+        resp = await ctx.arender(request, "settings.html", status_code=status_code, ok=ok,
+                                 error=error, **server_clock, section=section, submitted=submitted or {},
                       page_url=page_url,
                       outside_edit=_local_time(outside) if outside else "",
                       outside_gone=outside == 0.0,
@@ -351,10 +354,14 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         name = request.query_params.get("restore")
         if name is None or require_role(request, "admin"):
             return await settings_get(request)
-        try:
-            doc = json.loads(await asyncio.to_thread(state.store.read_backup, name))
+
+        def read(name: str) -> AppConfig:
+            doc = json.loads(state.store.read_backup(name))
             fill_missing_ids(doc)   # (as the start and the change history name them)
-            backup = AppConfig.from_dict(doc)
+            return AppConfig.from_dict(doc)
+
+        try:
+            backup = await asyncio.to_thread(read, name)
         except (ConfigError, OSError, ValueError, TypeError, AttributeError,
                 RecursionError) as e:   # (RecursionError: JSON nested too deep)
             return await settings_get(request, section="backups",
@@ -367,6 +374,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
         user = current_user(request)
+        checked = user.password_hash if user is not None else ""
         if user is not None and user.source == "anonymous":
             return await _failed(request, "account", _("Sign in to change your password."))
         if user is not None and user.source != "local":
@@ -384,7 +392,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return await _failed(request, "account", _("Too many attempts. Wait a few minutes "
                                                        "and try again."))
         state.name_limiter.record_failure(user.username)
-        if not await state.password_work.run(auth.verify_password, cur, user.password_hash):
+        if not await state.password_work.run(auth.verify_password, cur, checked):
             state.log(f"password change for {user.username} refused: wrong current password "
                       f"(from {ctx.client_ip(request)})")
             ctx.audit(request, "password_change_failed", user.username)
@@ -396,8 +404,15 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         new_hash = await state.password_work.run(auth.hash_password, new)
         try:
             async with state.edit_config():
-                user.password_hash = new_hash
-                user.pwd_version += 1
+                # (the account as it is now: a reload or a restore replaces the objects)
+                account = state.config.get_user(user.username)
+                if (account is None or account.source != "local"
+                        or account.password_hash != checked):
+                    raise ConfigError(_("Your account changed meanwhile. Nothing was saved: "
+                                        "try again."))
+                account.password_hash = new_hash
+                account.pwd_version += 1
+                user = account
         except ConfigError as e:  # not saved: the password stays as it was
             return await _failed(request, "account", str(e))
         state.log(f"password changed for {user.username}; their other sessions signed out")
@@ -481,10 +496,21 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         old_hsts = ui.hsts_max_age
         try:
             async with state.edit_config():
-                admin = state.config.admin_ui
+                admin = state.config.admin_ui   # (a reload replaces it)
+                old_hsts = admin.hsts_max_age
+                if "hsts_max_age" not in form:
+                    hsts = old_hsts
+                if not form.get("tls_key_password") and not _checkbox(
+                        form, "tls_key_password_clear"):
+                    password = admin.tls_key_password
+                other_pair = (cert, key) != (admin.tls_cert, admin.tls_key)
                 admin.tls_cert, admin.tls_key, admin.hsts_max_age = cert, key, hsts
                 admin.tls_key_password = password
                 admin.check_tls_files()  # here, not at every save
+                if other_pair and await asyncio.to_thread(_is_a_mappings_pair, state.config,
+                                                          _tls_mappings()):
+                    raise ConfigError(_("This certificate and key are a mapping's: give the "
+                                        "admin UI a pair of its own."))
                 # a pair that exists but doesn't load would stop the next start
                 # (runtime._serve); one that loads is what new connections get
                 prepared = await _admin_tls(admin)
@@ -497,6 +523,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         ctx.audit(request, "admin_tls_set", cert + ("" if hsts == old_hsts else f" (HSTS {hsts} s)"))
         applied, switched = _tls_applied(request, prepared)
         return await _tls_answer(request, "tls", switched, ok=_("Admin TLS saved.") + " " + applied)
+
+    def _tls_mappings() -> list[MappingConfig]:
+        """The mappings with TLS, as they run and as they are saved (their key must not
+        become the admin UI's: AppConfig.admin_key_reuse)."""
+        return [m for m in (*state.config.mappings, *state.saved.mappings)
+                if m.kind == "net" and m.network.tls]
 
     async def _admin_tls(admin: AdminUI) -> tlsreload.Prepared:
         """The admin UI's TLS context for its settings (in an edit_config block): files
@@ -549,9 +581,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
         tdir = os.path.join(state.data_dir, "tls")
-        os.makedirs(tdir, exist_ok=True)
         cert, key = os.path.join(tdir, "cert.pem"), os.path.join(tdir, "key.pem")
         try:
+            await asyncio.to_thread(_tls_folder, tdir)
             # the ones generated before (the configured certificate, it may be) stay as
             # *.bak: backups of config.json don't cover data/tls
             kept = await asyncio.to_thread(_keep_previous, (cert, key))
@@ -596,9 +628,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
         password = str(form.get("tls_key_password") or "")
-        # (their key must not become the admin UI's: AppConfig.admin_key_reuse)
-        mappings = tuple((m.network.tls_cert, m.network.tls_key)
-                         for m in state.config.mappings if m.kind == "net" and m.network.tls)
+        mappings = tuple((m.network.tls_cert, m.network.tls_key) for m in _tls_mappings())
         try:
             cert = await tlsupload.read_file(form, "cert_file")
             key = await tlsupload.read_file(form, "key_file")
@@ -656,10 +686,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             except (ValueError, OverflowError):  # OverflowError: "inf"
                 return await _failed(request, "access", _("Session lifetime must be a number "
                                                           "of minutes."), **submitted)
-        ui = state.config.admin_ui
         old_timeout = state.config.session_timeout_s
         try:
             async with state.edit_config():
+                ui = state.config.admin_ui   # (read here: a reload replaces it)
+                old_timeout = state.config.session_timeout_s
+                if "session_minutes" not in form:
+                    timeout = old_timeout
                 ui.require_login, ui.anonymous_role = require_login, role
                 state.config.session_timeout_s, ui.language = timeout, language
         except ConfigError as e:
@@ -700,7 +733,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         old = (ui.login_notice, ui.login_notice_url)
         try:
             async with state.edit_config():
+                ui = state.config.admin_ui   # (read here: a reload replaces it)
                 old = (ui.login_notice, ui.login_notice_url)
+                if "login_notice" not in form:
+                    text = ui.login_notice
+                if "login_notice_url" not in form:
+                    url = ui.login_notice_url
                 ui.login_notice, ui.login_notice_url = text, url
         except ConfigError as e:  # not saved: nothing changed
             return await _failed(request, "access", str(e), login_notice=shown)
@@ -718,16 +756,16 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         form = await read_form(request)
         if not auth.csrf_token_matches(request, form.get("_csrf")):
             return csrf_failed()
-        ui = state.config.admin_ui
         if "node_name" not in form:   # the environment sets it (the field is disabled)
             return proxy.redirect(request, "/settings#admin-interface")
         name = str(form.get("node_name") or "")
         if problem := node_name_problem(name):
             return await _failed(request, "admin-interface", problem, node={"node_name": name})
         name = name.strip()
-        old = ui.node_name
+        old = state.config.admin_ui.node_name
         try:
             async with state.edit_config():
+                ui = state.config.admin_ui   # (read here: a reload replaces it)
                 old, ui.node_name = ui.node_name, name
         except ConfigError as e:  # not saved: nothing changed
             return await _failed(request, "admin-interface", str(e), node={"node_name": name})
@@ -748,10 +786,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         if mode not in REQUEST_LOG_MODES:
             return await _failed(request, "audit-log", _("Choose which web UI requests all.log "
                                                          "records."))
-        ui = state.config.admin_ui
-        old = ui.request_log
+        old = state.config.admin_ui.request_log
         try:
             async with state.edit_config():
+                ui = state.config.admin_ui   # (read here: a reload replaces it)
                 old, ui.request_log = ui.request_log, mode
         except ConfigError as e:  # not saved: nothing changed
             return await _failed(request, "audit-log", str(e))
@@ -787,7 +825,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         old = (ui.public_url, list(ui.trusted_proxies), ui.proxy_hsts)
         try:
             async with state.edit_config():
+                ui = state.config.admin_ui   # (read here: a reload replaces it)
                 old = (ui.public_url, list(ui.trusted_proxies), ui.proxy_hsts)
+                if "public_url" not in form:
+                    url = ui.public_url
+                if "trusted_proxies" not in form:
+                    entries = list(ui.trusted_proxies)
                 ui.public_url, ui.trusted_proxies, ui.proxy_hsts = url, entries, hsts
         except ConfigError as e:  # not saved: nothing changed
             return await _failed(request, "reverse-proxy", str(e), proxy=shown)
@@ -1690,10 +1733,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # mappings only — never export password_hash / secret_key. Mappings can carry
         # secrets (the MQTT password and client key password, the TLS key password), so —
         # like import — this needs operator+ (the UI only offers it to operators; a viewer,
-        # possibly an anonymous one, must not read them).
+        # possibly an anonymous one, must not read them). The CAN buses, with their MQTT
+        # password and key password, are the admins': only their export has them (an
+        # operator's import leaves them out anyway: importer.without_can_buses).
         if deny := require_role(request, "operator"):
             return deny
-        mappings, buses = state.config.mappings, state.config.can_buses
+        mappings = state.config.mappings
+        buses = state.config.can_buses if has_role(current_user(request), "admin") else []
         # 3.9.0: their bootloaders (boards without their secrets, default environments and
         # the profiles those name: bootenv/transfer.py), only when one has any
         boot = transfer.export_part(state.config.bootenv, [m.id for m in mappings])
@@ -1704,6 +1750,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 **({"bootenv": boot} if boot else {})}
         secrets_in = sum(1 for m in mappings if m.mqtt.password or m.mqtt.client_key_password
                          or m.network.tls_key_password)
+        secrets_in += sum(1 for b in buses if b.mqtt.password or b.mqtt.client_key_password)
         with_boot = len({*(boot or {}).get("boards", {}), *(boot or {}).get("mappings", {})})
         ctx.audit(request, "config_export", f"{len(mappings)} mappings"
                   + (f", {len(buses)} CAN buses" if buses else "")
@@ -1917,6 +1964,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             + (["personal data masked"] if new.mask_personal_data else [])
             + (["e-mail to each recipient"] if new.email_separately else [])))
         if form.get("then") == "test":
+            if not configured_channels(new):
+                return _done(request, "notifications", error=_(
+                    "Saved, but there is nothing to test: enter a webhook URL or e-mail "
+                    "recipients."))
             # (the test message in the notification language: deliver() writes it)
             warnings: list[str] = []
             errors = await state.notifier.deliver("test", "", "", warnings=warnings)
@@ -2244,17 +2295,23 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         # code page, split at the regional list separator (Turkish Windows: ';'), so all
         # in column A with garbled letters. Audit fields hold no tabs (state.audit).
         excel = request.query_params.get("excel") == "1"
-        buf = io.StringIO()
-        out = csv.writer(buf, delimiter="\t" if excel else ",")
-        out.writerow(["time", "ip", "user", "action", "detail"])
-        for r in records:
-            out.writerow([_csv_cell(r[k]) for k in ("time", "ip", "user", "action", "detail")])
+
+        def table() -> bytes:   # (two full audit logs take about a second: not on the loop)
+            buf = io.StringIO()
+            out = csv.writer(buf, delimiter="\t" if excel else ",")
+            columns = ("time", "ip", "user", "action", "detail")
+            out.writerow(columns)
+            for r in records:
+                out.writerow([_csv_cell(r[k]) for k in columns])
+            text = buf.getvalue()
+            return ("\ufeff" + text).encode("utf-16-le") if excel else text.encode("utf-8")
+
+        body = await asyncio.to_thread(table)
         if excel:
-            return Response(("\ufeff" + buf.getvalue()).encode("utf-16-le"),
-                            media_type="text/csv; charset=utf-16",
+            return Response(body, media_type="text/csv; charset=utf-16",
                             headers={"Content-Disposition":
                                      "attachment; filename=ser2netweb-audit-excel.csv"})
-        return Response(buf.getvalue(), media_type="text/csv; charset=utf-8",
+        return Response(body, media_type="text/csv; charset=utf-8",
                         headers={"Content-Disposition": "attachment; filename=ser2netweb-audit.csv"})
 
     # ---------------- configuration backups (admin) ----------------
@@ -2589,6 +2646,17 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         plan.log_source = f"configuration backup ({backup_time(name)} UTC)"
         return await _import_preview(request, plan, "replace")
 
+    # one save of the cluster's settings at a time, its restart included: what the next one
+    # is told of the peers is then about the keys in use (a double click on Generate)
+    cluster_saving = asyncio.Lock()
+
+    def _key_in_use() -> bool:
+        """Has a peer been heard from, or answered, with the current cluster key (not the
+        previous one) since the keys last changed?"""
+        peers = [(t, state.cluster.peer_state(t)) for t in state.cluster.all_targets()]
+        return any((t["source"] == "auto" or s["auth"]) and not s["previous_key"]
+                   for t, s in peers)
+
     async def settings_cluster_post(request: Request) -> Response:
         if deny := require_role(request, "admin"):
             return deny
@@ -2622,61 +2690,86 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         except ConfigError as e:
             return await refused(str(e))
         generate = form.get("then") == "generate"
-        old = state.config.cluster
-        try:
-            async with state.edit_config():
-                old = state.config.cluster
-                # The key is never shown: a blank field keeps it, "Generate" makes one (shown
-                # once). A changed key keeps the old one accepted for a while unless that is
-                # unticked (a planned change vs. a leaked key), so the fleet isn't split
-                # until every node has the new one.
-                key = secrets.token_urlsafe(32) if generate else (
-                    (form.get("key") or "").strip() or old.key)
-                if _checkbox(form, "clear_key") and not generate:
-                    key = ""
-                previous, until = old.previous_key, old.previous_until
-                changed = key_bytes(key) != key_bytes(old.key)
-                if changed:
-                    keep = bool(old.key.strip()) and _checkbox(form, "keep_old_key")
-                    previous, until = (old.key, time.time() + KEY_OVERLAP_S) if keep else ("", 0.0)
-                if _checkbox(form, "clear_previous_key") or not key.strip():
-                    previous, until = "", 0.0
-                # a form from before these switches existed (an open tab during an upgrade, a
-                # script) leaves them as they are; an unticked box is only "off" in this form
-                current_form = form.get("cluster_form") == "2"
-                new = ClusterSettings(
-                    enabled=form.get("enabled") == "on",
-                    key=key,
-                    discovery_port=port,
-                    advertise_ip=(form.get("advertise_ip") or "").strip(),
-                    peers=peers,
-                    previous_key=previous, previous_until=until,
-                    legacy_auth=_checkbox(form, "legacy_auth") if current_form else old.legacy_auth,
-                    discovery=_checkbox(form, "discovery") if current_form else old.discovery,
-                )
-                state.config.cluster = new
-        except ConfigError as e:
-            return await refused(str(e))
-        # apply live: restart discovery so a key/port/enable change takes effect now
-        await state.cluster.stop()
-        await state.cluster.start()
+        async with cluster_saving:
+            old = state.config.cluster
+            try:
+                async with state.edit_config():
+                    old = state.config.cluster
+                    # The key is never shown: a blank field keeps it, "Generate" makes one (shown
+                    # once). A changed key keeps the old one accepted for a while unless that is
+                    # unticked (a planned change vs. a leaked key), so the fleet isn't split
+                    # until every node has the new one.
+                    key = secrets.token_urlsafe(32) if generate else (
+                        (form.get("key") or "").strip() or old.key)
+                    if _checkbox(form, "clear_key") and not generate:
+                        key = ""
+                    previous, until = old.previous_key, old.previous_until
+                    changed = key_bytes(key) != key_bytes(old.key)
+                    # the key before the current one, while it is still accepted
+                    older = old.previous_key if len(state.cluster.keys()) > 1 else ""
+                    skipped = False
+                    if changed:
+                        keep = bool(old.key.strip()) and _checkbox(form, "keep_old_key")
+                        # there is room for one: a current key no other node has (generated
+                        # twice, not copied) must not push out the one they all still use
+                        skipped = (keep and bool(older) and key_bytes(older) != key_bytes(key)
+                                   and not _key_in_use())
+                        if not skipped:
+                            previous, until = ((old.key, time.time() + KEY_OVERLAP_S) if keep
+                                               else ("", 0.0))
+                    if _checkbox(form, "clear_previous_key") or not key.strip():
+                        previous, until = "", 0.0
+                    # a form from before these switches existed (an open tab during an upgrade, a
+                    # script) leaves them as they are; an unticked box is only "off" in this form
+                    current_form = form.get("cluster_form") == "2"
+                    new = ClusterSettings(
+                        enabled=form.get("enabled") == "on",
+                        key=key,
+                        discovery_port=port,
+                        advertise_ip=(form.get("advertise_ip") or "").strip(),
+                        peers=peers,
+                        previous_key=previous, previous_until=until,
+                        legacy_auth=_checkbox(form, "legacy_auth") if current_form else old.legacy_auth,
+                        discovery=_checkbox(form, "discovery") if current_form else old.discovery,
+                    )
+                    state.config.cluster = new
+            except ConfigError as e:
+                return await refused(str(e))
+            # apply live: restart discovery so a key/port/enable change takes effect now
+            await state.cluster.stop()
+            await state.cluster.start()
         state.log(f"cluster settings updated (enabled={new.enabled}, manual_peers={len(peers)}, "
                   f"legacy_auth={new.legacy_auth}, discovery={new.discovery})")
         ctx.audit(request, "cluster_settings",
                     "enabled" if new.active else "disabled")
         ok = _("Cluster settings saved.")
         if changed:
-            kept = bool(new.previous_key) and new.previous_key == old.key
+            kept = bool(new.previous_key)
             how = "generated" if generate else ("removed" if not key else "set")
-            until_text = time.strftime("%Y-%m-%d %H:%M", time.gmtime(until)) if kept else ""
-            previous_note = (f"previous key accepted until {until_text} UTC" if kept
+            until_text = time.strftime("%Y-%m-%d %H:%M", time.gmtime(until)) if until else ""
+            dropped = bool(older) and new.previous_key != older and key_bytes(older) != key_bytes(key)
+            previous_note = ((f"previous key accepted until {until_text} UTC" if until
+                              else "previous key accepted") if kept
                              else "previous key not accepted")
+            if skipped and kept:
+                previous_note += " (the one before the key replaced now, which no node used)"
+            elif dropped and kept:
+                previous_note += ", the one before it no longer"
             state.log(f"cluster key {how}, {previous_note}")
             ctx.audit(request, "cluster_key_change", f"{how}, {previous_note}")
             if kept:
-                ok += " " + _("The previous key is still accepted until {0} UTC, so the nodes "
-                              "not changed yet keep working; set the new key on each of "
-                              "them.").format(until_text)
+                ok += " " + (_("The previous key is still accepted until {0} UTC, so the nodes "
+                               "not changed yet keep working; set the new key on each of "
+                               "them.").format(until_text) if until else
+                             _("The previous key is also accepted.") + " " +
+                             _("Set the new key on every node."))
+                if skipped:
+                    ok += " " + _("That is the key from before the last change: no other node was "
+                                  "seen with the one replaced now, which is not accepted any "
+                                  "more.")
+                elif dropped:
+                    ok += " " + _("The key before that one is not accepted any more: a node that "
+                                  "still has it needs the new key now.")
             elif key:
                 ok += " " + _("Only the new key is accepted now: set it on every node.")
         elif old.previous_key and not new.previous_key:
@@ -2796,6 +2889,18 @@ def _load_tls_pair(cert: str, key: str, password: str) -> None:
     tls.tls_context(server_side=True, cert=cert, key=key, password=password)
 
 
+def _tls_folder(path: str) -> None:
+    """Make the data folder's tls/, its owner's only (as tlsupload.store does)."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    lock_down_dir(path)
+
+
+def _is_a_mappings_pair(config: AppConfig, mappings: list[MappingConfig]) -> bool:
+    """Is the admin UI's certificate and key the pair of one of `mappings`? (Reads the
+    files: in a worker thread.)"""
+    return any(config.admin_key_reuse(m) for m in mappings)
+
+
 def _keep_previous(paths: Iterable[str]) -> list[str]:
     """Copy each of `paths` that exists to <path>.bak (permissions kept: a private key
     stays private); the copies made."""
@@ -2823,6 +2928,23 @@ def _key_hint(key: str) -> str:
 
 
 # ---------------- what a restore changes for sign-in and access ----------------
+def _directory_labels() -> dict[str, str]:
+    """The names of the LDAP / OIDC settings, as their forms have them."""
+    return {
+        "server_uri": _("Server URI"), "start_tls": "StartTLS",
+        "tls_verify": _("Server certificate check"), "ca_file": _("CA certificate file"),
+        "user_dn_template": _("User DN template"), "bind_dn": "Bind DN",
+        "bind_password": _("Bind password"), "user_search_base": _("User search base"),
+        "user_search_filter": _("User search filter"), "group_attr": _("Group attribute"),
+        "admin_group": _("Admin group"), "operator_group": _("Operator group"),
+        "viewer_group": _("Viewer group"), "default_role": _("Default role"),
+        "nested_groups": _("Nested groups"), "issuer": _("Issuer URL"),
+        "client_id": "Client ID", "client_secret": "Client secret",
+        "redirect_uri": "Redirect URI", "scopes": "Scopes",
+        "username_claim": _("Username claim"), "groups_claim": _("Groups/roles claim"),
+    }
+
+
 def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> list[str]:
     """Sign-in / access settings and the cluster's that differ between two configurations
     (AppConfig or the same fields), as lines for the user (and, in English, the audit
@@ -2852,10 +2974,24 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
     diff(_("HSTS through the reverse proxy"), onoff(o.proxy_hsts), onoff(n.proxy_hsts))
     for label, a, b in (("LDAP", old.ldap, new.ldap), ("OIDC", old.oidc, new.oidc)):
         diff(label, onoff(a.enabled), onoff(b.enabled))
-        diff(f"{label} · {_('Default role')}", role(a.default_role), role(b.default_role))
-        diff(f"{label} · {_('Admin group')}", a.admin_group or "—", b.admin_group or "—")
-    diff(f"LDAP · {_('Server certificate check')}", onoff(old.ldap.tls_verify),
-         onoff(new.ldap.tls_verify))
+        names = _directory_labels()
+        for f in dataclasses.fields(b):   # (every field: a new one can't be missed)
+            was, now = getattr(a, f.name), getattr(b, f.name)
+            if f.name == "enabled" or was == now:
+                continue
+            name = f"{label} · {names.get(f.name, f.name)}"
+            if f.name in ("bind_password", "client_secret"):   # (never shown)
+                out.append(f"{name}: {_('changed')}")
+            elif f.name == "default_role":
+                diff(name, role(was), role(now))
+            elif isinstance(now, bool):
+                diff(name, onoff(was), onoff(now))
+            else:
+                diff(name, was or "—", now or "—")
+    diff(_("Session lifetime (minutes)"), f"{old.session_timeout_s / 60:g}",
+         f"{new.session_timeout_s / 60:g}")
+    diff(_("Installs asked for by other nodes’ admins"), onoff(old.updates.allow_peer_install),
+         onoff(new.updates.allow_peer_install))
 
     def days(value: int) -> str:
         return _("{0} days").format(value) if value else _("never")

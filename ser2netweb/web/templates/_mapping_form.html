@@ -119,7 +119,7 @@
 {% set bind_choice = '*' if mapping.network.both_families else mapping.network.bind_ip %}
 {% set bind_is_custom = bind_choice not in ip_values %}
 <form class="mform mapping-form" hx-post="{{ base }}{{ '/api/cluster/peer-save' if remote else '/api/mappings/save' }}" hx-target="#form-panel" hx-swap="innerHTML show:top"
-      hx-disabled-elt="find button[type=submit]"{% if error %} data-dirty="1"{% endif %} data-sections data-defaults="{{ (form_defaults or {}) | tojson | forceescape }}">
+      hx-disabled-elt="find button[type=submit]"{% if error %} data-dirty="1"{% endif %} data-sections data-defaults="{{ (form_defaults() if form_defaults else {}) | tojson | forceescape }}">
   <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
   {% if remote %}
   <input type="hidden" name="host" value="{{ remote.host }}">

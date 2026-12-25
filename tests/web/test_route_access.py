@@ -156,7 +156,7 @@ ROUTES = {
     ("POST", "/settings/oidc"): (ADMIN, FORM),
     ("POST", "/settings/cluster"): (ADMIN, FORM),
     ("POST", "/settings/cluster/identity"): (ADMIN, FORM),
-    ("GET", "/settings/config/export"): (OPERATOR, NONE),  # mappings carry the MQTT password
+    ("GET", "/settings/config/export"): (OPERATOR, NONE),  # mappings carry the MQTT password; CAN buses: admins only
     ("POST", "/settings/config/import"): (OPERATOR, FORM),
     ("POST", "/settings/pools"): (OPERATOR, FORM),  # as the mappings they hand clients to
     ("POST", "/settings/config/import/apply"): (OPERATOR, FORM),

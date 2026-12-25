@@ -308,7 +308,9 @@ preview; a merge keeps their current values, *Replace* gives them the defaults. 
 one-step import of 2.7 scripts (a POST without `step=preview`) still replaces all mappings
 from a JSON file; a classic ser2net file is taken only through the preview.
 **Export** writes the mappings as a UTF-8 JSON file (non-ASCII names and topics as they are,
-like `config.json`); the import reads it (and the escaped files of older versions).
+like `config.json`); the import reads it (and the escaped files of older versions). An
+admin's export also holds the CAN buses, with their MQTT passwords; an operator's leaves
+them out, as an operator's import does.
 **Bootloaders travel with their mappings** (3.9.0): the export also holds each exported
 mapping's bootloader settings (mapping → **More** → **Edit** → **Bootloader**) and default environment,
 and the profiles those name, under a `bootenv` key shaped as `config.json`'s (`boards`,
