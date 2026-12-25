@@ -53,6 +53,7 @@ import contextlib
 import copy
 import csv
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -76,8 +77,8 @@ from . import power as powermod
 from . import resetq
 from . import section as sect
 from .device import KILL_LINE, Console
-from .plan import Plan, Probe, make_plan, verify
-from .profile import (DEFAULT_VOLATILE, default_options, params_of, parse_profile,
+from .plan import Plan, Probe, differences, make_plan, verify, volatile_of
+from .profile import (HOOK_URLS, default_options, params_of, parse_profile, placeholders,
                       resolve_values, resolved_vars)
 from .snapshots import Snapshots, identity_of
 
@@ -592,11 +593,8 @@ class BootEnv:
             item, _vals, wanted, _x = self.resolve(mid, Source("default"), None, partial=True)
         except (SequenceError, LookupError) as e:
             return None, str(e)
-        names = list(wanted) if d.get("mode") != "exact" else None
-        protected = item.get("options", {}).get("protected") or []
-        return [x for x in envtext.diff(board_vars, wanted, names=names,
-                                        ignore=DEFAULT_VOLATILE)
-                if not envtext.matches(x["name"], protected)], ""
+        return differences(wanted, d.get("mode") or "merge", board_vars,
+                           item.get("options") or {}), ""
 
     async def status_of(self, mid: str, dumps: Optional[dict[str, str]] = None) -> str:
         """The mapping's bootloader status: "" (type none), no_default, problem (the
@@ -744,6 +742,11 @@ class BootEnv:
             raise SequenceError("profile", why)
         if by_serial is None:
             await check_patterns(item, vals)
+        # (what the caller itself gave: the reset webhook's parameters, _Run)
+        given = {k: v for k, v in vals.items() if (values or {}).get(k) not in (None, "")} \
+            if by_serial is None and source.kind == "profile" else {}
+        unused = sorted(str(k) for k, v in values.items() if v not in (None, "")) \
+            if source.kind == "default" and isinstance(values, dict) else []
         # (what the profile writes, with the board's connection settings)
         item = boardmod.merged(item, board)
         if source.kind == "default":
@@ -767,7 +770,14 @@ class BootEnv:
 
         async def body(session: Session, job: Job) -> dict[str, Any]:
             run = _Run(self, session, job, item, vals, reset=reset, claims=claims,
-                       ack_unsaved=ack_unsaved, new_board=new_board, profile_name=name)
+                       ack_unsaved=ack_unsaved, new_board=new_board, profile_name=name,
+                       given=given)
+            run.stays_linux = (method if method and method != "auto" else
+                               item["options"].get("method")) == "C"
+            if unused:
+                run.out["warnings"].append(
+                    f"the values given ({', '.join(unused[:8])}) were not used: the default "
+                    "environment has its own (name its profile to apply it with others)")
             return await run.guard(lambda: run.apply(wanted, **args))
 
         job = self._start(mid, title, who, body, item, params=vals)
@@ -982,26 +992,34 @@ class _Run:
     def __init__(self, env: BootEnv, session: Session, job: Job, item: dict[str, Any],
                  values: dict[str, str], *, reset: Optional[bool] = None,
                  claims: Optional[Claims] = None, ack_unsaved: bool = False,
-                 new_board: bool = False, profile_name: str = "") -> None:
+                 new_board: bool = False, profile_name: str = "",
+                 given: Optional[dict[str, str]] = None) -> None:
         self.env, self.s, self.job = env, session, job
         self.item = item
+        self.values = values
         self.options = copy.deepcopy(item.get("options") or default_options())
+        # (with what the job's own commands set: loady's filesize)
+        self.options["volatile"] = volatile_of(self.options)
         self.reset = reset
         self.reset_ok = False      # (this job may reset the board: decided when it starts)
         self.claims = claims
         self.claimed = False
         self.gated = False
+        self.holds_gate = False    # (one of the bulk's BULK_CONCURRENCY turns)
+        self.stays_linux = False   # (method C: the board's boot is not stopped)
         self.extra: Optional[Session] = None   # (after a stop: the rollback's session)
         m = env.state.config.get_mapping(job.mapping_id)
         self.encoding = console_encoding(m.options) if m is not None else "utf-8"
         baud = m.serial.baudrate if m is not None else 115200
         self.custom = item.get("custom") if item.get("type") == "custom" else None
         # the reset webhook's parameters: the mapping's default environment's values (an
-        # admin's), an admin's own (or the provisioning scope's) on top; never an
-        # operator's, who would choose the outlet that is switched
-        hook = dict((env.default_of(job.mapping_id) or {}).get("values") or {})
+        # admin's), an admin's own (or the provisioning scope's: `given`) on top; never an
+        # operator's, who would choose the outlet that is switched. A parameter's default
+        # nobody chose only fills a gap: it never replaces the mapping's outlet
+        own = (env.default_of(job.mapping_id) or {}).get("values")
+        hook = dict(own) if isinstance(own, dict) else {}
         if job.who.role in ("admin", SCOPE_ROLE):
-            hook.update(values)
+            hook = {**values, **hook, **(given or {})}
         self.con = Console(session, self.options, item.get("credentials") or {}, values,
                            self.encoding, custom=self.custom, baud=baud, hook_values=hook)
         self.con.webhook_reset = self.webhook_reset   # (through the reset queue)
@@ -1014,6 +1032,7 @@ class _Run:
         self.identity: Optional[dict[str, str]] = None      # (the board's, from the backup)
         self.ack_unsaved = ack_unsaved   # (a reset may lose a RAM copy saveenv left unknown)
         self.power_restored = -1         # (a kept power-on request restored power: _reach)
+        self.boot_stopped = False        # (... and that boot was stopped already)
         self.held_outlets: list[str] = []   # (the outlets this job holds: power.OutletLocks)
         self.profile_name = profile_name    # (the profile the job applies, as resolved)
         self.new_board = new_board       # (an admin: a never-saved board's "bad CRC" is fine)
@@ -1106,8 +1125,14 @@ class _Run:
             if not self.cancelled:
                 with contextlib.suppress(Exception):
                     con = self._fresh()
-                    if self.extra is not None and con.logged_in and not self.resynced:
-                        await con.resync()   # (the stop may have cut a line off)
+                    if con.script:   # (method C was cut off: its here-document, its file)
+                        with contextlib.suppress(Exception):
+                            await con.end_script()
+                    if (self.extra is not None or con.unsure) and con.logged_in \
+                            and not self.resynced:
+                        # (the stop may have cut a line off, or a reset command that
+                        # restarted nothing left the login open)
+                        await con.resync()
                     await con.logout()
             if self.out.get("save_sent") and not self.out.get("stored"):
                 # (saveenv may still run on the board: the quiet window starts now)
@@ -1198,9 +1223,18 @@ class _Run:
                                       "request)")
         self.job.progress = {**(self.job.progress or {}), "power_on": "waiting"}
         mark = self.s.inbox.end
+        await self.con.warm_up()
+        power_on = asyncio.ensure_future(self.s.race(self.env.power_on_first(
+            self.job.mapping_id, self.held_outlets)))
         try:
-            statuses = await self.s.race(self.env.power_on_first(self.job.mapping_id,
-                                                                 self.held_outlets))
+            # (the PDU may answer long after it switched: the boot is stopped meanwhile)
+            if not self.stays_linux:
+                self.boot_stopped = await self.con.stop_beside(power_on, mark)
+            statuses = await power_on
+        except BaseException:
+            power_on.cancel()
+            await asyncio.wait({power_on})
+            raise
         finally:
             self.job.progress = {k: v for k, v in (self.job.progress or {}).items()
                                  if k != "power_on"}
@@ -1248,7 +1282,8 @@ class _Run:
                 handle=handle), timeout=self.env.hook_bound())
         except resetq.QueueTimeout as e:
             raise StepFailed("reset", str(e)) from None
-        except (OSError, ValueError, asyncio.TimeoutError) as e:
+        except (OSError, ValueError, http.client.HTTPException, asyncio.TimeoutError) as e:
+            # (the type only: the text may hold the URL, a secret)
             raise StepFailed("reset", f"{what} failed: {type(e).__name__}") from None
         finally:
             self._queue_pos(None)
@@ -1257,17 +1292,30 @@ class _Run:
                              + (" (a redirect is not followed)" if 300 <= status < 400 else ""))
         return status
 
-    async def webhook_reset(self) -> None:
+    def _say_values(self, reset: dict[str, Any]) -> None:
+        """Which parameter values a webhook reset uses (the outlet, say), in the
+        transcript."""
+        cred = self.item.get("credentials") or {}
+        texts = [str(reset.get(k) or "") for k in ("webhook_body", "off_body", "on_body")] \
+            + [str(cred.get(k) or "") for k in HOOK_URLS]
+        used = sorted(set().union(*(placeholders(t) for t in texts)))
+        if used:
+            self.con.note("reset: the webhook's parameters: " + ", ".join(
+                f"{k}={self.con.hook_values.get(k, '')}" for k in used))
+
+    async def webhook_reset(self, started: Any = None) -> None:
         """The board's webhook reset (Console.reset_board): one request, or a power-off
         request, the board's wait and a power-on request — pinned in its record before the
-        off goes out and always sent once the off went (power.py)."""
+        off goes out and always sent once the off went (power.py). `started()` is called
+        just before the request that brings the power back goes."""
         r = self.options.get("reset") or {}
         try:
             reqs = resetq.build(r, self.item.get("credentials") or {}, self.con.hook_values)
         except (LookupError, ValueError) as e:
             raise StepFailed("reset", f"the reset webhook: {e}") from None
         if len(reqs) == 1:
-            status = await self._hook(reqs[0])
+            self._say_values(r)
+            status = await self._hook(reqs[0], started=started)
             self.con.note(f"reset: the webhook answered HTTP {status}")
             return
         power = self.env.power
@@ -1275,6 +1323,7 @@ class _Run:
             raise StepFailed("reset", "ser2netweb is stopping, so no board is powered off now: "
                                       "the board was not reset")
         off, on = reqs
+        self._say_values(r)
         mid = self.job.mapping_id
         m = self.env.state.config.get_mapping(mid)
         outlet = resetq.outlet_of(reqs)
@@ -1327,12 +1376,12 @@ class _Run:
                     with contextlib.suppress(Exception):
                         await power.disown(mid, record["token"], sent=False)
                 raise
-            await self._power_on(record, handle["fut"])
+            await self._power_on(record, handle["fut"], started=started)
         finally:
             power.locks.release(outlet, self.job.id)
 
     async def _power_on(self, record: dict[str, Any], after: "asyncio.Future[int]",
-                        quiet: bool = False) -> None:
+                        quiet: bool = False, started: Any = None) -> None:
         """The reset's power-on request: once the board's off request has ended, ahead in
         the queue. The job waits for its answer — a stop ends the job's wait, never the
         request (`quiet`: the job already ended by a stop or a failure: waited for a while,
@@ -1342,7 +1391,8 @@ class _Run:
         mid = record["mapping"]
         self.con.note("reset: the power-on request goes once the power-off request has ended "
                       "(a stop of the job does not cut it off)")
-        outcome = power.first(record, after=after, position=self._queue_pos, ctx=self._ctx())
+        outcome = power.first(record, after=after, position=self._queue_pos, ctx=self._ctx(),
+                              started=started)
         try:
             if quiet:
                 status = await asyncio.wait_for(asyncio.shield(outcome),
@@ -1528,7 +1578,7 @@ class _Run:
             # (power came back just now: the board boots — caught as after a reset)
             start, self.power_restored = self.power_restored, -1
             try:
-                await self.con.catch_boot(start)
+                await self.con.catch_boot(start, self.boot_stopped)
             except StepFailed as e:
                 if self.s.failure is not None or e.reason != "autoboot":
                     raise

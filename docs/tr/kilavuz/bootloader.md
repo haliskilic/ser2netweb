@@ -159,7 +159,9 @@ metin, Linux parolası, webhook'ların URL'leri ve başlık satırı — diğer 
 `config.json`'da (`bootenv.boards.<eşleme kimliği>.credentials`) saklanır, hiç gösterilmez (sayfalarda,
 REST API'de ve değişiklik geçmişinde REDACTED; boş bırakılan alan kayıtlı olanı korur).
 Webhook'un gövdesi gizli bir alan değildir ve operatörler onu görür: bir prizin API anahtarını
-başlık satırına ya da URL'ye koyun. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
+başlık satırına ya da URL'ye koyun. URL'de kullanıcı adı ve parola olmaz
+(`http://kullanici:parola@…` kaydedilirken reddedilir): bunları başlık satırına
+`Authorization: Basic …` biçiminde yazın. Webhook'un URL'sindeki (yalnızca yolunda ve sorgusunda:
 asla şemasında ya da ana bilgisayarında) ve gövdesindeki parametreler **eşlemenin varsayılan
 ortamının değerleridir** — bir yöneticinin; asla bir operatörün değil, o hangi prizin
 açılıp kapanacağını seçerdi —; URL'de URL kodlu, bir JSON gövdede JSON metni olarak
@@ -320,7 +322,9 @@ bir HTTP vekil sunucusundan geçmez (başlık satırı ve URL gizlidir).
    fabrika sıfırlaması siler: yedekte vardırlar).
    U-Boot ortamını kaçışlı yazdırır (ters eğik çizgiyi `\\`, satır sonunu satırın sonunda
    bir ters eğik çizgi olarak) ve "Environment size" ile bitirir: ikisi de böyle okunur; o
-   satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur.
+   satırı olmayan (yarıda kesilmiş) bir printenv işi hiçbir şey yazılmadan durdurur. Bu satır
+   listenin uzunluğunu da söyler: yolda karakter kaybolduysa liste bir kez daha okunur, yine
+   eksikse iş orada durur.
 4. **Denetimler**, hiçbir şey yazılmadan önce: uygulamadan sonraki ortam boyutu, kartın
    kimliği (beklenen bir `serial#`), korunan ve bir kez yazılabilen değişkenler, RAM adresinin
    DRAM içinde ve U-Boot'un kendi belleğinin altında olması (yöntem A yalnızca DRAM biliniyorsa

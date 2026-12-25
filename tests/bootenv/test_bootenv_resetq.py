@@ -783,7 +783,9 @@ def test_with_boards():
             job = r.apply("crash", "plain")   # (at once: it waits for the on request)
             out = r.ok(job, 60)
             got = [h for h in pdu2.hits if h["path"] == "/on/crash"]
-            assert len(got) == 1 and heard["t"] >= got[0]["end"], (got, heard)
+            # (nothing is typed before the PDU switched, 1 s after the request came; then the
+            # autoboot is stopped at once, also before the PDU's answer)
+            assert len(got) == 1 and heard["t"] >= got[0]["start"] + 0.95, (got, heard)
             assert got[0]["key"] == "k9"
             assert sims["crash"].stored["s2n"] == "after" and not bootenv.power.store.items()
             assert any("power came back just now" in w for w in out["warnings"]), out
