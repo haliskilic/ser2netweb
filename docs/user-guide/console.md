@@ -60,7 +60,10 @@ that mapping closed. A command writes like any client: it doesn't hold the port.
   characters (so it can't add a second command), and in a regular expression it is matched
   literally. *Preview* shows every step with the values filled in, as it will be sent. For
   the text `{ipaddr}` itself write `{{ipaddr}}`; every other brace, in a command too, is
-  sent as it is typed (`{"cmd":{"led":1}}`).
+  sent as it is typed (`{"cmd":{"led":1}}`), and `{{{ipaddr}}}` is the value in braces.
+  Up to 3.12.0 every `{{` and `}}` was sent as one brace: a command or sequence saved then
+  with doubled braces (`{{"led":1}}`, `\d{{2}}`) sends them doubled since 3.12.1. It is not
+  changed; the log names such items at each start: write one brace where one is meant.
 
 The editor has a row per step and per parameter, and the item's **JSON** (to copy it
 elsewhere or to the REST API). A U-Boot example:

@@ -229,6 +229,33 @@ def test_values_the_parsers_refuse():
           "out or refused with their message  OK")
 
 
+def test_doubled_braces_of_the_console_library():
+    """Saved commands and sequences whose doubled braces go out otherwise than with 3.12.0
+    are named, one note per list; nothing of them is changed."""
+    n = iter(range(1, 100))
+
+    def item(name, **more):
+        return {"id": f"{next(n):016x}", "kind": "sequence" if "steps" in more else "command",
+                "name": name, **more}
+    lib = {"shared": [item("led on", text='{{"led":1}}'), item("plain", text='{"led":1}'),
+                      item("digits", steps=[{"type": "send", "text": "ver"},
+                                            {"type": "wait", "regex": r"\d{{2}}"}]),
+                      item("a name", steps=[{"type": "send", "text": "{{ip}} {{{ip}}} {ip}"}],
+                           params=[{"name": "ip"}])],
+           "mappings": {"a00000000001": [item("nested", text='{"c":{"led":1}}')],
+                        "a00000000002": [item("fine", text="reset")]},
+           "users": {"ali": [item(f"c{i}", text="}}") for i in range(23)],
+                     "odd": [item("odd", text=5, steps="x"), item("odder", steps=[1, {}])]}}
+    cfg = load(console_library=json.loads(json.dumps(lib)))
+    notes = [x for x in cfg.load_notes if "3.12.0 sent one brace" in x]
+    assert len(notes) == 3, notes
+    noted(cfg, "console library: shared:", "'led on', 'digits' is sent as typed since 3.12.1")
+    noted(cfg, "mappings['a00000000001']", "'nested'")
+    noted(cfg, "users['ali']", "'c0'", "'c19' and 3 more")
+    assert cfg.to_dict()["console_library"] == lib, "changed"
+    print("doubled braces in saved commands and sequences: named once per list, kept  OK")
+
+
 def test_text_utf8_cannot_carry():
     d = tempfile.mkdtemp(prefix="s2n_notes_")
     try:
@@ -269,6 +296,7 @@ def main():
     test_unknown_keys_of_entries()
     test_two_mappings_of_one_id()
     test_values_the_parsers_refuse()
+    test_doubled_braces_of_the_console_library()
     test_text_utf8_cannot_carry()
     test_wording()
     print("\nPASS: config.json's load notes")
