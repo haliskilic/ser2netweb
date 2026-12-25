@@ -298,7 +298,8 @@ When a session ends, the dashboard says so instead of going on showing old state
 doesn't reload, so an open form keeps its changes; with unsaved changes the link signs in
 in a new tab), and signing in again leads back to the page you were on. What an action did,
 or why it failed (with the server's reason), appears at the bottom of the window; a panel
-whose refreshes fail is marked *not up to date*. The mapping form asks before unsaved
+whose refreshes fail, or get no answer for 20 seconds, is marked *not up to date*, and so is
+a line's History tab. The mapping form asks before unsaved
 changes are thrown away. In the console, **Shift+Tab** moves the keyboard focus out (Tab
 goes to the device).
 **Import:** shows a preview first; choose *merge* (update mappings with the same name, add
