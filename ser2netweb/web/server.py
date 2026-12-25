@@ -21,9 +21,11 @@ from typing import TYPE_CHECKING, Awaitable, Callable, cast
 from markupsafe import Markup, escape
 from starlette.applications import Starlette
 from starlette.datastructures import MutableHeaders
+from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Match, Route as StarletteRoute
 from starlette.templating import Jinja2Templates
 
 from .. import __version__, changes, clock, i18n, licences
@@ -715,6 +717,26 @@ async def server_error(request: Request, exc: Exception) -> PlainTextResponse | 
     return PlainTextResponse("Internal Server Error", status_code=500)
 
 
+async def http_error(request: Request, exc: Exception) -> Response:
+    """The answer to an HTTPException. Under the REST API an unknown path (404) and a method
+    the path doesn't have (405, with every method it has in Allow: several routes may share a
+    path) are JSON like its other answers; the rest as Starlette answers it (text)."""
+    exc = cast(HTTPException, exc)
+    headers = dict(exc.headers or {})
+    if exc.status_code == 405:
+        allowed = {m for route in request.app.routes if isinstance(route, StarletteRoute)
+                   and route.matches(request.scope)[0] is not Match.NONE
+                   for m in route.methods or ()}
+        if allowed:
+            headers["Allow"] = ", ".join(sorted(allowed))
+    if exc.status_code in (404, 405) and proxy.route_path(request).startswith("/api/v1"):
+        error = "not_found" if exc.status_code == 404 else "method_not_allowed"
+        return JSONResponse({"error": error}, status_code=exc.status_code, headers=headers)
+    if exc.status_code in (204, 304):
+        return Response(status_code=exc.status_code, headers=headers)
+    return PlainTextResponse(exc.detail, status_code=exc.status_code, headers=headers)
+
+
 def build_app(state: AppState) -> Starlette:
     templates = make_templates()
     routes = build_routes(templates, state, STATIC_DIR)
@@ -726,7 +748,8 @@ def build_app(state: AppState) -> Starlette:
                   Middleware(GuardMiddleware),
                   Middleware(RequestBodyLimitMiddleware, max_body_size=MAX_BODY_BYTES)]
     app = Starlette(routes=routes, middleware=middleware,
-                    exception_handlers={Exception: server_error})
+                    exception_handlers={HTTPException: http_error,
+                                        Exception: server_error})
     app.state.appstate = state
     app.state.templates = templates
     return app

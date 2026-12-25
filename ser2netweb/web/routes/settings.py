@@ -1470,8 +1470,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                   else "LDAP/OIDC accounts are no longer removed for not signing in")
         ctx.audit(request, "users_expiry", str(days))
         gone = await state.expire_external_accounts()
-        ok = (_("Saved: LDAP / OIDC accounts that haven’t signed in for {0} days are removed "
-                "(checked every hour).").format(days) if days else
+        ok = (ngettext("Saved: LDAP / OIDC accounts that haven’t signed in for {0} day are "
+                       "removed (checked every hour).",
+                       "Saved: LDAP / OIDC accounts that haven’t signed in for {0} days are "
+                       "removed (checked every hour).", days).format(days) if days else
               _("Saved: LDAP / OIDC accounts are never removed for not signing in."))
         if gone:
             ok += " " + _("Removed now: {0}.").format(", ".join(u.username for u in gone))
@@ -1592,8 +1594,10 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                           if days else "trace files are kept until they are deleted by hand")
                 ctx.audit(request, "trace_retention", str(days))
             gone = await state.run_trace_maintenance()
-            parts.append(_("Saved: trace files not written for {0} days are deleted (checked "
-                           "every hour).").format(days) if days else
+            parts.append(ngettext(
+                "Saved: trace files not written for {0} day are deleted (checked every hour).",
+                "Saved: trace files not written for {0} days are deleted (checked every hour).",
+                days).format(days) if days else
                          _("Saved: trace files are kept until they are deleted under a "
                            "mapping’s History → Trace files."))
             if gone:
@@ -1608,9 +1612,12 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                           "their size and count limits")
                 ctx.audit(request, "log_retention", str(days))
             gone = await state.run_retention()
-            parts.append(_("Log and audit records and configuration backups older than {0} "
-                           "days are deleted (checked every hour; the newest {1} backups stay)."
-                           ).format(days, BACKUPS_MIN_KEPT) if days else
+            parts.append(ngettext(
+                "Log and audit records and configuration backups older than {0} day are deleted "
+                "(checked every hour; the newest {1} backups stay).",
+                "Log and audit records and configuration backups older than {0} days are deleted "
+                "(checked every hour; the newest {1} backups stay).", days
+                ).format(days, BACKUPS_MIN_KEPT) if days else
                          _("Logs, the audit log and the configuration backups are kept within "
                            "their size and count limits."))
             if gone:
@@ -2503,6 +2510,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             ok.append(_("Its archive destinations and backup passphrase were not restored: "
                         "they stay as they are (Settings → Traffic history → Archive "
                         "destinations)."))
+        if shorter := _shorter_retention(before, cur):
+            ok.append(shorter)
         if changes:
             ok.append(_("Access-related changes: {0}.").format("; ".join(changes)))
         resp = await _tls_answer(request, "backups", switched, ok=" ".join(ok + notes))
@@ -3002,8 +3011,12 @@ def _setting_changes(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> 
          onoff(new.updates.allow_peer_install))
 
     def days(value: int) -> str:
-        return _("{0} days").format(value) if value else _("never")
+        return ngettext("{0} day", "{0} days", value).format(value) if value else _("never")
 
+    diff(_("Delete trace files not written for"), days(old.trace_max_age_days),
+         days(new.trace_max_age_days))
+    diff(_("Delete logs, audit records and backups older than"), days(old.log_max_age_days),
+         days(new.log_max_age_days))
     diff(_("Remove LDAP / OIDC accounts not signed in for"),
          days(old.external_users_expire_days), days(new.external_users_expire_days))
     # the cluster's settings (its keys are credentials: _account_changes)
@@ -3095,9 +3108,31 @@ def _restore_preview(name: str, cur: AppConfig, backup: AppConfig, me: User | No
         elif mine.role != me.role:
             notes.append(_("In this backup your account “{0}” has the role {1}.").format(
                 me.username, mine.role))
+    if shorter := _shorter_retention(cur, backup):
+        notes.append(shorter)
     return {"name": name, "time": backup_time(name), "settings": _setting_changes(cur, backup),
             "accounts": _account_changes(cur, backup), "accounts_ok": accounts_ok, "notes": notes,
             "history": _history_changes(cur.history, backup.history)}
+
+
+def _shorter_retention(old: AppConfig | types.SimpleNamespace, new: AppConfig) -> str:
+    """What a new or shorter retention period of a restored backup deletes ("" when neither
+    is): said before the restore and after it, as the hourly maintenance deletes for good."""
+    def shorter(was: int, now: int) -> bool:
+        return bool(now) and (not was or now < was)
+
+    out = []
+    if shorter(old.trace_max_age_days, new.trace_max_age_days):
+        out.append(ngettext("trace files not written for {0} day",
+                            "trace files not written for {0} days",
+                            new.trace_max_age_days).format(new.trace_max_age_days))
+    if shorter(old.log_max_age_days, new.log_max_age_days):
+        out.append(ngettext("logs, audit records and backups older than {0} day",
+                            "logs, audit records and backups older than {0} days",
+                            new.log_max_age_days).format(new.log_max_age_days))
+    return _("This backup's retention periods delete within an hour of the restore: {0}. To "
+             "keep them, change the periods under Settings → Retention.").format(
+                 "; ".join(out)) if out else ""
 
 
 def _history_changes(cur: HistorySettings, backup: HistorySettings) -> str:

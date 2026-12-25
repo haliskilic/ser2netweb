@@ -2438,14 +2438,17 @@ class MappingConfig:
             raise ConfigError(_("Sparkplug B publishes Modbus poll points: add points (and use "
                                 "protocol = modbus), or use the plain MQTT format."))
 
-    def ignored_settings(self) -> list[str]:
-        """Settings this mapping has that do nothing, in the current language: the runner
+    def ignored_settings(self, form: bool = False) -> list[str]:
+        """Settings this mapping has that do nothing, in the current language (`form`: for its
+        own form, which hides a bridge's MQTT settings and keeps them for when the type is
+        changed back, so there they are no warning): the runner
         logs them when it starts (in English), the edit form and the REST API show them.
         validate() accepts them, as earlier versions did."""
         out = []
         if self.mqtt.enabled and self.kind == "serialbridge":
-            out.append(_("MQTT is on, but a serial-to-serial bridge does not publish to MQTT: "
-                         "its MQTT settings are not used."))
+            if not form:
+                out.append(_("MQTT is on, but a serial-to-serial bridge does not publish to "
+                             "MQTT: its MQTT settings are not used."))
         elif (self.mqtt.enabled and self.kind == "net" and self.network.protocol == "modbus"
               and not self.modbus_poll.points):
             out.append(_("MQTT is on, but a Modbus gateway publishes only its poll points, and "
@@ -2563,6 +2566,12 @@ class MappingConfig:
             self._validate_packing()
         if self.kind == "net":
             self._validate_sharing()
+        if self.kind == "net" and self.mqtt.enabled:
+            try:   # (as it is looked up: an empty part between dots, one over 63 characters)
+                self.mqtt.host.strip().encode("idna")
+            except UnicodeError:
+                raise ConfigError(_("MQTT: {0} is not a host name or an IP address.").format(
+                    repr(self.mqtt.host))) from None
         if self.kind == "net" and net.tls and net.mode == "client":
             from .engine.tls import parse_pins
             try:
@@ -7249,7 +7258,9 @@ class ConfigStore:
         `aside`: it could not be read and was moved to that name in backups/."""
         mtime = edited.key[0] / 1e9 if edited.key else 0.0
         when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(mtime)) if mtime else "?"
-        self.replaced_edit = {"edited": mtime, "saved": time.time(), "backup": backup}
+        # ("aside": it is in backups/ under that name, but no backup to restore)
+        self.replaced_edit = {"edited": mtime, "saved": time.time(), "backup": backup,
+                              "aside": aside}
         if aside:
             self.log(f"WARNING: config.json had been changed outside ser2netweb ({when}) and "
                      "this account can't read it; this save replaced it with the "

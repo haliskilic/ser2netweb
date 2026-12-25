@@ -13,7 +13,9 @@
   * the answer to Web UI access is in the page's language on any port;
   * GET /mappings and the import accept what they did (an import with the admin UI's own
     TLS key or a serial port in use is refused, one next to the CAN buses it replaces isn't,
-    planned outside the event loop), and an import records its CAN buses' changes.
+    planned outside the event loop), and an import records its CAN buses' changes;
+  * an unknown REST path or method is answered with JSON; a restore names what a shorter
+    retention period of the backup deletes.
 
 Run: python3 tests/web/test_request_end.py
 """
@@ -287,7 +289,40 @@ def test_capture_during_a_save():
     print("a timed capture started while a save is checked stays  OK")
 
 
+def test_rest_refusals():
+    auth_header = {"Authorization": "Bearer s2n_tok"}
+    m = {"id": "m1", "name": "a", "serial": {"port": "/dev/none"}, "enabled": False,
+         "network": {"port": 4556}}
+    with App(_config(mappings=[m])) as a:
+        st, h, text = a.call("GET", "/api/v1/nope", headers=auth_header)
+        assert st == 404 and json.loads(text) == {"error": "not_found"}, (st, text)
+        st, h, text = a.call("PUT", "/api/v1/mappings", headers=auth_header, json_body={})
+        assert st == 405 and json.loads(text) == {"error": "method_not_allowed"}, (st, text)
+        assert {"GET", "POST"} <= set(header(h, "allow").split(", ")), h
+        st, _h, text = a.call("GET", "/api/nope", headers={"Cookie": _cookies(a, "owner")})
+        assert st == 404 and text == "Not Found", (st, text)
+        st, _h, text = a.call("POST", "/api/v1/history/m-m1/replay", raw_body=b'{"k": "\\ud83d"}',
+                              headers={**auth_header, "Content-Type": "application/json"})
+        assert st == 400 and json.loads(text)["error"] == "validation", (st, text)
+    print("REST: 404 and 405 are JSON, Allow names every method, a refused body's reason  OK")
+
+
+def test_restore_names_a_shorter_period():
+    from ser2netweb.web.routes import settings
+    cur, backup = AppConfig(), AppConfig(trace_max_age_days=7, log_max_age_days=1)
+    said = settings._restore_preview("config-20260101T000000Z.json", cur, backup, None)
+    assert any("trace files not written for 7 days" in n and "older than 1 day;" not in n
+               and "older than 1 day." in n for n in said["notes"]), said["notes"]
+    assert any("never → 7 days" in s for s in said["settings"]), said["settings"]
+    assert not settings._shorter_retention(backup, cur)
+    assert not settings._shorter_retention(backup, AppConfig(trace_max_age_days=9,
+                                                             log_max_age_days=1))
+    print("a restore that brings a shorter retention period says what it deletes  OK")
+
+
 def main():
+    test_rest_refusals()
+    test_restore_names_a_shorter_period()
     test_held_form()
     test_held_api()
     test_open_access_ends()

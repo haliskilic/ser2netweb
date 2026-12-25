@@ -630,10 +630,13 @@ async def open_stream(device: str, limit: int, *, rts: bool | None = None,
     opening = loop.run_in_executor(None, functools.partial(_open_port, device, rts, dtr,
                                                            keep_out, **kwargs))
     try:
-        ser = await asyncio.shield(opening)
+        # (wait, which doesn't cancel it, not shield: that reports an open that fails after
+        # the cancellation as an exception nobody handles, Python 3.14)
+        await asyncio.wait((opening,))
     except asyncio.CancelledError:
         opening.add_done_callback(_close_opened)  # cancelled mid-open: close it once open
         raise
+    ser = opening.result()
     try:
         reader = asyncio.StreamReader(limit=limit, loop=loop)
         protocol = asyncio.StreamReaderProtocol(reader, loop=loop)

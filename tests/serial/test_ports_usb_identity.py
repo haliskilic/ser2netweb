@@ -35,6 +35,7 @@ from tests._server import ROOT  # noqa: F401  (sys.path setup)
 from ser2netweb.config import AppConfig, MappingConfig, SerialSettings
 from ser2netweb.engine import portdiag, portlist, serial_io
 from ser2netweb.web.routes.forms import _preserve_unmanaged_fields, mapping_for_rerender
+from ser2netweb.web.routes import forms
 from ser2netweb.web.routes.ops import apply_usb_match
 
 FTDI = {"device": "/dev/ttyUSB3", "by_id": "/dev/serial/by-id/usb-FTDI_FT232R_A12345-if00-port0",
@@ -347,6 +348,17 @@ def test_rebinding_keeps_a_socket():
     form = {"serial_usb_match_shown": "1", "serial_usb_match": "on"}
     stored = mapping("/dev/ttyUSB3", {"vid": "0403", "pid": "6001", "location": "1-1.2"})
     m = mapping("/dev/ttyUSB3")
+    # (a binding without a serial number: nothing says it is the same adapter, unless the
+    # box was ticked anew)
+    apply_usb_match(m, form, [dict(FTDI, location="1-1.4")], existing=stored)
+    assert m.serial.match == stored.serial.match, m.serial.match
+    apply_usb_match(m, {**form, "serial_usb_match_anew": "1"}, [dict(FTDI, location="1-1.4")],
+                    existing=stored)
+    assert m.serial.match["location"] == "1-1.4", m.serial.match
+    # (one with it is the bound adapter in another socket: bound there, and said so)
+    stored.serial.match["serial_number"] = "A12345"
+    ports = [dict(FTDI, device="/dev/ttyUSB3", location="1-1.4")]
+    assert forms._usb_moved(stored.serial, ports)["socket"]
     apply_usb_match(m, form, [dict(FTDI, location="1-1.4")], existing=stored)
     assert m.serial.match == {"vid": "0403", "pid": "6001", "serial_number": "A12345",
                               "location": "1-1.4"}, m.serial.match
@@ -396,7 +408,7 @@ def test_serial_drivers_enumerated():
         found = portlist.serial_devices(drivers, fake_stat)
         assert found == sorted([mxc1, mxc2, ths0]), found
         assert pts not in found, "a pty driver is not a serial one"
-        assert portlist.serial_devices(os.path.join(d, "missing")) == []
+        assert portlist.serial_devices(os.path.join(d, "missing"), sys_class=d + "/none") == []
         if not sys.platform.startswith("linux"):
             print("serial drivers: nodes found by major/minor (snapshot merge: Linux only)  OK")
             return
