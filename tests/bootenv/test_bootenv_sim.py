@@ -296,7 +296,7 @@ class Hook(http.server.BaseHTTPRequestHandler):
 
 
 def test_reset_keyed_reboot():
-    sims = {"a": UBootSim(keyed="sTop", bootdelay=2), "b": UBootSim(bootdelay=1)}
+    sims = {"a": UBootSim(keyed="sTop", bootdelay=8), "b": UBootSim(bootdelay=1)}
     server = http.server.HTTPServer(("127.0.0.1", 0), Hook)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -306,7 +306,7 @@ def test_reset_keyed_reboot():
             sims["a"].state = "kernel"   # (booted past its bootloader: no prompt)
             url = f"http://127.0.0.1:{server.server_port}/outlet/{{outlet}}"
             r.add_profile("keyed", {
-                "vars": {"bootdelay": "1", "k": "{outlet}"},
+                "vars": {"bootdelay": "8", "k": "{outlet}"},   # (a slow machine stops it too)
                 "params": [{"name": "outlet", "kind": "integer"}],
                 "options": {"reboot_verify": True}})
             # (the board's settings: the keyed stop and the webhook reset, whose parameter

@@ -26,6 +26,8 @@ import threading
 import time
 from typing import Any, Optional
 
+from ..config import remove_when_free
+
 KEEP_PER_MAPPING = 100
 DIRTY = "dirty.json"
 KINDS = ("pull", "backup", "after")
@@ -93,9 +95,14 @@ class Snapshots:
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, f"{int(taken * 1000)}-{sid}.json")
             tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(snap, fh, ensure_ascii=False)
-            os.replace(tmp, path)
+            try:
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(snap, fh, ensure_ascii=False)
+                os.replace(tmp, path)
+            except OSError:   # (no half-written file is left on a full disk)
+                with contextlib.suppress(OSError):
+                    os.remove(tmp)
+                raise
             files = self._files(mapping)
             for _ms, _sid, old in files[:max(0, len(files) - KEEP_PER_MAPPING)]:
                 with contextlib.suppress(OSError):
@@ -187,8 +194,8 @@ class Snapshots:
         if path is None:
             return False
         with self._lock:
-            try:
-                os.remove(path)
+            try:   # (Windows: again while a reader has it open)
+                remove_when_free(path)
             except OSError:
                 return False
             finally:
