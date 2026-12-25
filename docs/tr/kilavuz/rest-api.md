@@ -547,7 +547,7 @@ P=http://HOST:8080/api/v1/mappings; H="Authorization: Bearer $TOKEN"
 # teraziyi oku: yanıt CR LF ile biter
 curl -H "$H" -d '{"text":"W","until":{"delimiter":"\r\n"}}' $P/<terazi>/exchange
 # {"reply":{"hex":"20 20 31 …","base64":"ICAxMi…","text":"  12.40 kg\r\n"},"bytes":12,"ended":"delimiter","ms":38,"more":0}
-# projektörü aç (RS-232 komutları üreticiye göre değişir: kılavuzuna bakın)
+# projektörü aç (RS-232 komutları üreticiye göre değişir: kılavuzuna bak)
 curl -H "$H" -d '{"text":"PWR ON","until":{"regex":"OK|ERR"},"timeout_s":10}' $P/<projektör>/exchange
 # UPS'e durum satırını sor
 curl -H "$H" -d '{"text":"Q1","until":{"delimiter":"\r"},"timeout_s":2}' $P/<ups>/exchange
@@ -556,7 +556,9 @@ Yanıt `200`'dür: `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`delimit
 `gap`, `max` ya da `timeout`: başladı ama süresinde bitmedi), `ms` ve `more`: bitişin hemen
 ardından gelen, yanıtta olmayan bayt sayısı. `504` `no_reply`: cihaz hiçbir şey göndermedi. `409`
 `unsupported` (`reason` aşağıdaki gibi; Modbus gateway'de çalışmaz), `busy` (`job`: portu bir dizi
-ya da aktarım tutuyor) ya da `port` (açık değil ya da hiçbir şey almıyor); `429` `limit`. Bilinmesi
+ya da aktarım tutuyor) ya da `port` (açık değil, hiçbir şey almıyor ya da beklerken gitti); `422`
+`regex`: düzenli ifade gelen yanıtta çok yavaş kaldı; `429` `limit`. Bir hatadaki `"sent": true`,
+baytların cihaza gittiğini söyler. Bilinmesi
 gerekenler:
 
 - Çağrı beklerken portu tek başına tutar: o sırada diğer istemcilerin ve konsolların gönderdikleri,

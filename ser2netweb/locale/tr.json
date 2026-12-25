@@ -1268,6 +1268,7 @@
   "The mapping has no action “{0}” any more.": "Eşlemede artık “{0}” adlı bir eylem yok.",
   "Nothing was switched: {0}.": "Hiçbir hat değiştirilmedi: {0}.",
   "Nothing was switched: the serial port is not open.": "Hiçbir hat değiştirilmedi: seri port açık değil.",
+  "The serial port went away before all steps were done.": "Seri port, bütün adımlar bitmeden gitti.",
   "This serial port has no DTR / RTS lines, or can't switch them.": "Bu seri portta DTR / RTS hatları yok ya da değiştirilemiyor.",
   "The port uses this line itself (flow control or RS-485).": "Bu hattı port kendisi kullanıyor (akış denetimi ya da RS-485).",
   "An RFC 2217 client is connected and sets these lines itself.": "Bir RFC 2217 istemcisi bağlı ve bu hatları kendisi ayarlıyor.",

@@ -270,7 +270,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             mon.writer_label = source
 
         async def sender() -> None:
-            if earlier is not None:
+            if earlier is not None and earlier.data:
                 mon.sent()   # (sending from here on: a browser that takes nothing is seen)
                 await websocket.send_json({"replay": len(earlier.data),
                                            "since": earlier.since, "until": earlier.until})
@@ -349,6 +349,8 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             if v.v2 and websocket.query_params.get("replay") == "1":
                 kept = getattr(v.runner, "replay", None)
                 earlier = kept.snapshot() if kept is not None else None
+            if earlier is not None:
+                mon.feed(earlier.rest)   # (half an escape sequence: live data ends it)
             v.runner.add_monitor(mon)
             state.log(f"[{v.mapping.name}] console opened by {v.user.username} ({v.peer})")
             _record_open(websocket, "console_open", v.mapping,
@@ -483,11 +485,13 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                                     "you stop it.").format(name), "repeated" if new else "")
                 else:
                     job = await state.sequences.start_sysrq(mapping.id, key, who)
+                    # (at once: the BREAK may be out also when the job fails after it)
+                    ctx.audit(request, "mapping_break", f"{name} (SysRq {key})")
                     await state.sequences.wait(job, SYSRQ_WAIT_S)
                     if job.state == "failed":
                         return _no_break(state.supervisor.get_runner(mapping.id))
                     said, what = (_("BREAK and SysRq “{0}” were sent on “{1}”.").format(
-                        key, name), f"SysRq {key}")
+                        key, name), "")
             except JobRefused as e:
                 return PlainTextResponse(
                     _("Another job holds the serial port: {0}").format(e) if e.code == "busy"
@@ -564,13 +568,23 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             return PlainTextResponse(_("Nothing was switched: {0}.").format(e), status_code=400)
         runner = state.supervisor.get_runner(mapping.id)
         play = getattr(runner, "play_lines", None)
+        shown = action.name if action is not None else text
+        switched: list[bool] = []
+
+        def on_switched() -> None:
+            switched.append(True)
+            ctx.audit(request, "mapping_lines", f"{mapping.name}: {shown}")
         try:
             if play is None:
                 raise LineRefused("port", "")
             await play(steps, f"web console, {ctx.actor(request)}", user=acting_user(request),
-                       action=action.name if action is not None else "")
+                       action=action.name if action is not None else "",
+                       on_switched=on_switched)
         except LineRefused as e:
             held = getattr(runner, "writer_hold", None)
+            if switched:
+                return PlainTextResponse(_("The serial port went away before all steps were "
+                                           "done."), status_code=409)
             return PlainTextResponse({
                 "busy": _("Another job holds the serial port: {0}").format(
                     held.label if held is not None else ""),
@@ -579,8 +593,6 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                 "in_use": _("The port uses this line itself (flow control or RS-485)."),
                 "rfc2217": _("An RFC 2217 client is connected and sets these lines itself."),
             }.get(e.code, str(e)), status_code=409)
-        ctx.audit(request, "mapping_lines",
-                  f"{mapping.name}: {action.name if action is not None else text}")
         said = (_("“{0}” was played on “{1}”.").format(action.name, mapping.name)
                 if action is not None else
                 _("{0} on “{1}” was switched.").format(text.split()[0].upper(), mapping.name))

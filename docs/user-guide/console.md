@@ -192,7 +192,8 @@ at most 256, `0` turns it off and the console opens empty as before. Limits:
 - It holds only what the device sent. A device that echoes what is typed sends that too, so
   the next person who opens the console, a viewer included, sees the last commands; set it
   to `0` where that must not be.
-- When more came than is kept, it begins at the next line.
+- When more came than is kept, it begins at the next line, or for output without line ends at the
+  next carriage return or escape sequence.
 - Only the web console's text view shows it: network clients and the hex view get live data
   only, and a Modbus gateway keeps none. On a serial-to-serial bridge it holds what both
   ports sent, as that console shows live.
@@ -212,8 +213,8 @@ button has more:
   (password recovery): start it, then switch the device on.
 - **Linux SysRq**: a BREAK and right after it one key, alone on the port, so that nothing else
   typed is taken for the key. `s` writes the disks, `u` makes them read-only, `b` restarts at once:
-  sent in that order they restart a hung server with the least damage. `b`, `c`, `e`, `i` and `o`
-  ask first.
+  sent in that order they restart a hung server with the least damage. `u`, `b`, `c`, `e`,
+  `i` and `o` ask first.
 
 SysRq works when the server's kernel has this serial port as its console (`console=ttyS0,115200`)
 and allows the key: `sysctl kernel.sysrq` is a sum of the allowed groups, `1` allows all of them,
@@ -254,7 +255,7 @@ check them against your board's wiring:
 |---|---|
 | ESP32 reset, ESP32 bootloader | boards with the usual two-transistor circuit (RTS to EN, DTR to IO0) |
 | Arduino reset | boards that reset through a capacitor on DTR |
-| STM32 BOOT0 | an adapter with DTR on NRST and RTS on BOOT0 |
+| STM32 BOOT0 | an adapter with DTR on NRST and RTS on BOOT0 (others wire them the other way round: check your board's wiring) |
 
 A sequence plays an action by its name or steps of its own
 (its *DTR / RTS* step), and the REST API does the same and can answer what the device sent after

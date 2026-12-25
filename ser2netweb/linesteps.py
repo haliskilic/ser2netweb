@@ -51,6 +51,18 @@ class LineStep:
     ms: int = 0
 
 
+@dataclass(frozen=True)
+class Pulse:
+    """One line's other state for `ms`, then as it was (resolved when it is its turn)."""
+    line: str
+    ms: int = PULSE_MS
+
+    def steps(self, now: Optional[bool]) -> list[LineStep]:
+        """Its steps, for the line standing at `now` (None: not known, taken for off)."""
+        on = not now
+        return [LineStep(**{self.line: on}, ms=self.ms), LineStep(**{self.line: not on})]
+
+
 def parse(text: object) -> list[LineStep]:
     """The steps of a pattern. Raises ValueError (why, in the UI's language)."""
     if not isinstance(text, str) or not text.strip():

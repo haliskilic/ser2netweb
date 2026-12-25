@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import time
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -64,36 +65,54 @@ class NoTurn(Exception):
 
 
 async def exchange(runner: MappingRunner, data: bytes, until: Until, timeout: float,
-                   max_bytes: int, who: Any, encoding: str) -> Reply:
+                   max_bytes: int, who: Any, encoding: str,
+                   on_sent: Callable[[], None] = lambda: None) -> Reply:
     """See the module docstring. Raises port.Busy (a job holds the port), port.Gone, LinkError
     ("port": not open, or it took nothing for `timeout`; "mapping_stopped"), NoTurn and the
-    regex worker's errors (regexwork.RegexTimeout ...)."""
+    regex worker's errors (regexwork.RegexTimeout ...). `on_sent` is called once the bytes
+    were handed to the port, whatever comes after."""
     turn = _turns.setdefault(runner, asyncio.Lock())
+    mine = False
+
+    async def take() -> None:
+        nonlocal mine
+        await turn.acquire()
+        mine = True
     try:
-        await asyncwait.wait_for(turn.acquire(), timeout)
-    except asyncio.TimeoutError:
-        raise NoTurn from None
+        await asyncwait.wait_for(take(), timeout)
+    except BaseException as e:
+        if mine:   # (cancelled just as the turn came)
+            turn.release()
+        if isinstance(e, asyncio.TimeoutError):
+            raise NoTurn from None
+        raise
     try:
         async with attach(runner, f"exchange ({who.label})", encoding=encoding, who=who,
                           quiet=True) as port:
             if runner.on_demand:   # (open on connect: opened for this call)
                 await port.link.wait_open(PORT_OPEN_WAIT_S)
             return await _exchange(port.link, port.inbox, data, until, timeout, max_bytes,
-                                   encoding)
+                                   encoding, on_sent)
     finally:
         turn.release()
 
 
 async def _exchange(link: Any, inbox: Inbox, data: bytes, until: Until, timeout: float,
-                    max_bytes: int, encoding: str) -> Reply:
+                    max_bytes: int, encoding: str, on_sent: Callable[[], None]) -> Reply:
     came = inbox.subscribe()
     try:
         inbox.take_raw()   # (what came before is no answer)
+        inbox.lost = False
         start = time.monotonic()
         try:
             await asyncwait.wait_for(link.write(data), timeout)
         except asyncio.TimeoutError:
             raise LinkError("port", f"the serial port took nothing for {timeout:g} s") from None
+        except OSError as e:   # (it failed while the write waited)
+            raise LinkError("port", f"the serial port went away: {e}") from None
+        finally:
+            if link.hold.written:
+                on_sent()
         end = time.monotonic() + timeout
         got, seen, last = bytearray(), 0, 0.0
 
@@ -122,10 +141,12 @@ async def _exchange(link: Any, inbox: Inbox, data: bytes, until: Until, timeout:
                 if until.regex and await POOL.search(until.regex,
                                                      got.decode(encoding, "replace")):
                     return reply("regex")
-                if inbox.raw:
+                if inbox.raw and time.monotonic() < end:
                     continue   # (more came while the worker looked)
             if inbox.closed:
                 raise LinkError("mapping_stopped", inbox.closed)
+            if inbox.lost:
+                raise LinkError("port", "the serial port went away")
             now = time.monotonic()
             quiet = last + until.gap_ms / 1000 if until.gap_ms and got else end
             if now >= min(quiet, end):

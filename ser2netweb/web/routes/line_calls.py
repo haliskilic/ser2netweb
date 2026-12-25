@@ -24,7 +24,7 @@ from ... import asyncwait, linesteps
 from ...config import (BREAK_RANGE_MS, MappingConfig, console_encoding, line_action,
                        poll_bytes)
 from ...engine.bridge import LineRefused, MappingRunner
-from ...linesteps import LineStep
+from ...linesteps import LineStep, Pulse
 from ...sequences import exchange as ex
 from ...sequences.engine import LinkError
 from ...sequences.jobs import BREAK_REPEAT_MAX_S, JobRefused, is_sysrq
@@ -158,8 +158,8 @@ class LineCalls:
                              "actions": [a.name for a in mapping.options.line_actions]})
 
     @staticmethod
-    def _steps(mapping: MappingConfig, body: dict[str, Any], now: dict[str, Optional[bool]]
-               ) -> tuple[list[LineStep], str]:
+    def _steps(mapping: MappingConfig, body: dict[str, Any]
+               ) -> tuple[list[LineStep] | Pulse, str]:
         """What the body asks for: (steps, the action's name or ""). ValueError: what is
         wrong with it; KeyError: no such action."""
         ways = [k for k in ("action", "pulse", "steps") if body.get(k) is not None]
@@ -186,8 +186,7 @@ class LineCalls:
             if line not in ("dtr", "rts"):
                 raise ValueError("pulse must be dtr or rts")
             ms = int(number(body, "ms", 1, linesteps.TOTAL_MAX_MS, linesteps.PULSE_MS))
-            on = not now[line]   # (the other state for a while, then as it was)
-            return [LineStep(**{line: on}, ms=ms), LineStep(**{line: not on})], ""
+            return Pulse(line, ms), ""
         for key in ("dtr", "rts"):
             if body.get(key) is not None and not isinstance(body[key], bool):
                 raise ValueError(f"{key} must be true or false")
@@ -211,20 +210,22 @@ class LineCalls:
         async def play() -> Response:
             async with tapped(runner, CAPTURE_MAX_BYTES if seconds else 0) as tap:
                 try:
-                    steps, action = self._steps(mapping, body, runner.lines())
+                    steps, action = self._steps(mapping, body)
                 except KeyError as e:
                     return _error(404, "no_action", f"the mapping has no line action {e}")
                 except ValueError as e:
                     return _error(400, "validation", str(e))
+                shown = action or (f"pulse {steps.line} {steps.ms} ms"
+                                   if isinstance(steps, Pulse) else linesteps.to_text(steps))
                 try:
-                    await runner.play_lines(steps, f"REST API, {who.label}",
-                                            user=acting_user(request), action=action)
+                    await runner.play_lines(
+                        steps, f"REST API, {who.label}", user=acting_user(request),
+                        action=action, on_switched=lambda: self._audit(
+                            request, "mapping_lines", f"{mapping.name}: {shown}"))
                 except LineRefused as e:
                     held = runner.writer_hold
                     return busy(held) if e.code == "busy" and held is not None \
                         else _error(409, e.code, str(e))
-                self._audit(request, "mapping_lines",
-                            f"{mapping.name}: {action or linesteps.to_text(steps)}")
                 out: dict[str, Any] = {}
                 if seconds:
                     with contextlib.suppress(asyncio.TimeoutError):
@@ -238,7 +239,6 @@ class LineCalls:
                 return await while_connected(request, play())
         except Hung:
             return _error(499, "client_closed")
-
 
     # ---------------- serial BREAK
     async def break_post(self, request: Request) -> Response:
@@ -297,7 +297,6 @@ class LineCalls:
             return JSONResponse({"sent": True, "ms": length})
         with self._counted():
             return await send()
-
 
     # ---------------- a question and its answer
     @staticmethod
@@ -375,10 +374,17 @@ class LineCalls:
         if self.waiting >= CALLS_MAX:
             return _error(429, "limit", f"{CALLS_MAX} calls wait for a device already")
         who = who_of_token(request)
+        sent: dict[str, Any] = {}   # {"sent": True} from when the port has the bytes on
+
+        def on_sent() -> None:
+            # (who writes to the device: the first, then every EXCHANGE_REPEAT_S with a count)
+            sent["sent"] = True
+            self.state.exchange_records.note(who.ip, who.label, "api_exchange", mapping.name,
+                                             key=(who.label, who.ip, mapping.id))
         try:
             with self._counted():
                 got = await while_connected(request, ex.exchange(
-                    runner, data, until, timeout, max_bytes, who, encoding))
+                    runner, data, until, timeout, max_bytes, who, encoding, on_sent))
         except Hung:
             return _error(499, "client_closed")
         except ex.NoTurn:
@@ -390,19 +396,17 @@ class LineCalls:
                 409, "busy", f"{e} holds the serial port")
         except (Gone, LinkError) as e:
             port = isinstance(e, LinkError) and e.reason in ("port", "busy")
-            return _error(409, e.reason, str(e)) if port and isinstance(e, LinkError) \
-                else _error(409, "unsupported", str(e), reason="stopped")
+            return _error(409, e.reason, str(e), **sent) if port and isinstance(e, LinkError) \
+                else _error(409, "unsupported", str(e), reason="stopped", **sent)
         except (RegexTimeout, RegexInvalid) as e:
-            return _error(400, "validation", f"regex: too slow on the device's answer, or not "
-                                             f"valid ({e})")
+            return _error(422, "regex", "the bytes were sent, but the regex was too slow on the "
+                                        f"device's answer ({e}): make it simpler", **sent)
         except RegexUnavailable as e:
-            return _error(503, "unavailable", f"the regex worker {e}")
-        # (who writes to the device: the first, then every EXCHANGE_REPEAT_S with a count)
-        self.state.exchange_records.note(who.ip, who.label, "api_exchange", mapping.name,
-                                         key=(who.label, who.ip, mapping.id))
+            return _error(503, "unavailable", "the bytes were sent, but the answer could not be "
+                                              f"looked through: the regex worker {e}", **sent)
         if not got.data:
             return _error(504, "no_reply", f"the device sent nothing within {timeout:g} s",
-                          ms=got.ms)
+                          ms=got.ms, **sent)
         return JSONResponse({"reply": reply_view(got.data, encoding), "bytes": len(got.data),
                              "ended": got.ended, "ms": got.ms, "more": got.more})
 
@@ -531,7 +535,9 @@ def openapi_paths(op: Any) -> dict[str, Any]:
                   description="The call holds the port alone while it waits (what other "
                               "clients send meanwhile is discarded); calls on one mapping take "
                               "turns. 409: unsupported (`reason`), busy (`job`), port; 429 "
-                              "limit; 504 no_reply. API feature `exchange`.")
+                              "limit; 422 regex (too slow on the answer); 504 no_reply. "
+                              "`sent` true in an error: the device got the bytes. API feature `exchange`.")
+    exchange["responses"]["422"] = {"$ref": "#/components/responses/RegexTooSlow"}
     exchange["responses"]["504"] = {"$ref": "#/components/responses/NoReply"}
     paths = {
         "/mappings/{mid}/exchange": {"parameters": [mid], "post": exchange},

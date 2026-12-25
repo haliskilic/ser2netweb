@@ -209,6 +209,9 @@ class _Monitor:
         if self.session is not None:
             self.session.received(len(data))
 
+    def port_lost(self) -> None:
+        self.inbox.port_lost()
+
     def close(self) -> None:
         self.inbox.close("the mapping stopped or restarted")
 
@@ -219,6 +222,19 @@ class Attached:
     inbox: Inbox
     hold: Optional[WriterHold]
     session: Optional[LineSession] = None   # the job's in the traffic history (`who`)
+
+
+async def lines_free(runner: MappingRunner, hold: WriterHold) -> None:
+    """After `hold` was taken: a pattern on DTR / RTS or a BREAK under way ends first, so the
+    lines don't move under the job. Releases the hold and raises when that can't be."""
+    try:
+        if not await runner.lines_idle():
+            raise Busy("a pattern on DTR / RTS or a BREAK")
+        if runner.status.state == "stopped":
+            raise Gone("the mapping stopped or restarted")
+    except BaseException:
+        runner.release_writers(hold)
+        raise
 
 
 @contextlib.asynccontextmanager
@@ -245,6 +261,7 @@ async def attach(runner: MappingRunner, label: str, *, exclusive: bool = True,
         other = runner.hold_writers(hold)
         if other is not None:
             raise Busy(other.label)
+        await lines_free(runner, hold)
     elif runner.writer_hold is not None:
         raise Busy(runner.writer_hold.label)
     inbox = Inbox(encoding)

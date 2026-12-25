@@ -10,7 +10,7 @@
 <div role="group" aria-label="Linux SysRq">
 <div role="none" class="hint menu-note">{{ _("BREAK and a Linux SysRq key:") }}</div>
 {% for key, text, ask in [
-  ("h", _("h: help"), false), ("s", _("s: write the disks (sync)"), false), ("u", _("u: disks read-only"), false),
+  ("h", _("h: help"), false), ("s", _("s: write the disks (sync)"), false), ("u", _("u: disks read-only"), true),
   ("t", _("t: list the tasks"), false), ("w", _("w: list blocked tasks"), false), ("m", _("m: memory"), false),
   ("e", _("e: end all processes"), true), ("i", _("i: kill all processes"), true),
   ("b", _("b: restart at once"), true), ("o", _("o: switch off"), true), ("c", _("c: crash (for a dump)"), true)] %}

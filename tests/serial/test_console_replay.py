@@ -62,11 +62,41 @@ def test_buffer():
         for i in range(60000):
             now[0] += 2.0
             slow.feed(b"%d" % (i % 10))
-    assert len(slow._buf) == 16 * 1024 and len(slow._marks) <= replaybuf.MARKS_MAX + 2, \
+    assert len(slow._buf) == 16 * 1024 + replaybuf.LEAD and len(slow._marks) <= replaybuf.MARKS_MAX + 8, \
         len(slow._marks)
     r = slow.snapshot()
     assert r.until == 120000.0 and 0 <= (120000 - 2 * 16384) - r.since <= 2 * 66, r.since
     print("replay buffer: bounded, starts at a line or a whole character, its times  OK")
+
+
+def test_sequences():
+    """Where a cut buffer begins and ends: never inside an escape sequence."""
+    def kept(size, *chunks):
+        b = ReplayBuffer(size)
+        for c in chunks:
+            b.feed(c)
+        return b.snapshot()
+    # a progress line with CRs only, the one line end far behind: the output isn't lost
+    r = kept(16384, b"progress 10%\r" * 3000, b"\n$ ")
+    assert r.data.startswith(b"progress 10%\r") and len(r.data) > 16000 and r.data.endswith(b"\n$ "), r.data[:30]
+    # a full-screen program: from an escape sequence on, wherever the limit falls in it
+    for shift in range(20):
+        r = kept(16384, b"\x1b[12;34H\x1b[31mAB" * 2000 + b"." * shift)
+        assert r.data[:1] == b"\x1b" and len(r.data) > 16300, (shift, r.data[:20])
+    # neither CR nor ESC near: not inside the sequence the limit cut
+    for shift in range(9):
+        r = kept(9000, b"x" * 500 + b"\x1b[1;31mA" + b"B" * (8990 + shift))
+        assert r.data.replace(b"\x1b[1;31m", b"").strip(b"AB") == b"" and len(r.data) >= 8990, (shift, r.data[:20])
+    r = kept(9000, b"x" * 500 + b"\x1b]0;a title\x07" + b"B" * 8995)
+    assert r.data == b"B" * 8995, r.data[:20]
+    # an end inside a sequence: its beginning goes with the live data
+    for tail in (b"\x1b", b"\x1b[", b"\x1b[1;3", b"\x1b]0;tit", b"\x1b(", b"\x1bP1$r"):
+        r = kept(1000, b"ok " + tail)
+        assert (r.data, r.rest) == (b"ok ", tail), (tail, r)
+    for tail in (b"\x1b[1;31m", b"\x1b[1mred", b"\x1bM", b"\x1b]0;t\x07", b"\x1b(B", b"\x1b]0;t\x1b\\"):
+        r = kept(1000, b"ok " + tail)
+        assert (r.data, r.rest) == (b"ok " + tail, b""), (tail, r)
+    print("replay buffer: begins and ends outside of escape sequences  OK")
 
 
 def _mapping(**options):
@@ -146,6 +176,15 @@ def test_who_gets_what():
                 assert s.frames[0]["replay"] == 7 and s.frames[1] == b"login: ", s.frames
                 s.leave()
                 await task
+            port.say(b"\x1b[1;3")     # half a sequence: it ends in the live data
+            await asyncio.sleep(0.05)
+            s, task = _open(h)
+            await _until(lambda: len(s.frames) == 3)
+            port.say(b"1mred")
+            await _until(lambda: len(s.frames) == 4)
+            assert s.frames[0]["replay"] == 7 and s.frames[1:] == [b"login: ", b"\x1b[1;3", b"1mred"], s.frames
+            s.leave()
+            await task
             for kw in ({"replay": ""}, {"v": ""}):   # an old page, protocol 1
                 s, task = _open(h, **kw)
                 await asyncio.sleep(0.05)
@@ -197,6 +236,7 @@ def test_option():
 
 def main():
     test_buffer()
+    test_sequences()
     test_join_under_load()
     test_who_gets_what()
     test_option()

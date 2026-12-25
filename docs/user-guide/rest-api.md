@@ -523,7 +523,9 @@ The answer is `200` with `reply` (`text`, `hex`, `base64`), `bytes`, `ended` (`d
 `regex`, `gap`, `max` or `timeout`: it began and did not end in time), `ms`, and `more`: how many
 bytes came right after the end, which are not in it. `504` `no_reply`: the device sent nothing. `409`
 `unsupported` (`reason` as below; not for a Modbus gateway), `busy` (`job`: a sequence or a transfer
-holds the port) or `port` (not open, or it takes nothing); `429` `limit`. Worth knowing:
+holds the port) or `port` (not open, it takes nothing, or it went away meanwhile); `422` `regex`: the
+regex was too slow on what came; `429` `limit`. `"sent": true` in an error says that the device got the
+bytes. Worth knowing:
 
 - The call holds the port alone while it waits: what other clients and consoles send meanwhile is
   discarded, as during a sequence. A script that asks often gets in the way of a console user.

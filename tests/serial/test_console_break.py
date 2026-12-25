@@ -246,7 +246,7 @@ def test_repeat_and_sysrq():
                 return json.loads(urllib.parse.unquote(h["X-Notice"]))["text"]
             page = op.get(url)[2]
             assert 'id="console-break-repeat"' in page and 'id="console-break-stop"' not in page
-            assert page.count("hx-confirm=") == 5 and "“Con &lt;1&gt;”" in page, page[:800]
+            assert page.count("hx-confirm=") == 6 and "“Con &lt;1&gt;”" in page, page[:800]
             st, h, body = op.post(url, {"how": "long"}, htmx=True)
             assert st == 204 and "was sent" in said(h), (st, body)
             # repeated: one job per user, in the menu, ended by Stop

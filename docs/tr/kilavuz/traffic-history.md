@@ -111,7 +111,7 @@ sayfasının **Geçmiş** sekmesi (hattın günlüğü sayfanın **Günlük** se
 
 Bir işaret, hattın bir ânına ad verir (3.13.0): *test 12 başlıyor*, *güç kesildi*. Konsolun
 üstündeki ve Geçmiş sekmesindeki **İşaretle…** (operatörler; bir eşlemenin ya da CAN hattının
-hattında) metni sorar ve işareti o âna koyar. Olaylar görünümü onu adınızla gösterir; yanındaki
+hattında) metni sorar ve işareti o âna koyar. Olaylar görünümü onu adınla gösterir; yanındaki
 **Buradan itibaren göster** ve **buraya kadar** düğmeleri zamanını süzgeçlere yazar, indirme de
 bu süzgeçleri kullanır. Bir betik ya da CI işi, REST API ile işaret koyar ve iki işaretin arasında
 gelenleri kendi saatine bakmadan alır:
@@ -129,13 +129,13 @@ oynatılması ve `ser2netweb history export --from --to`) `mark:<id>` o id'li en
 `no:<numara>` o numaralı kaydın yerine geçer. Sınırları:
 
 - İşaret de öbürleri gibi bir kayıttır: özet zincirinde, her indirmede ve arşivlerde yer alır.
-  Değiştirilemez ve silinemez; içine kişisel veri yazmayın. İzleyiciler işaretleri görür.
+  Değiştirilemez ve silinemez; içine kişisel veri yazma. İzleyiciler işaretleri görür.
 - Metin 1 ile 200 karakter, id 1 ile 64 arası harf, rakam, `.`, `_` ya da `-` olur. Her çalıştırmaya
-  ayrı bir id verin: yeniden kullanılan bir id, en yeni işaretini gösterir.
+  ayrı bir id ver: yeniden kullanılan bir id, en yeni işaretini gösterir.
 - Bir hatta dakikada en çok 60 işaret konur. Geçmişi kapalı bir hat işaret almaz (`409`); betik
   bunu fark eder.
 - Boyut sınırı çevresindeki kayıtları silince işaret de gider. Çağrının 3 saniyede
-  arayabildiği kayıtların arasında olmayan bir işaret id'siyle bulunmaz: numarasını kullanın.
+  arayabildiği kayıtların arasında olmayan bir işaret id'siyle bulunmaz: numarasını kullan.
 - İşaret, hattın bulunduğu düğümde konur; başka bir düğüm üzerinden konmaz.
 
 ## İndirmeler

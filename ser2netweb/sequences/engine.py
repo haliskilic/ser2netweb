@@ -141,6 +141,7 @@ class Inbox:
         self.raw = bytearray()    # raw bytes not read yet (xmodem.py)
         self.raw_lost = 0         # raw bytes dropped (nobody read them in time)
         self.closed = ""          # why no more comes ("" while it does)
+        self.lost = False         # the port went away since this was cleared (exchange.py)
         self.received = 0         # bytes in all
         self._waiters: list[asyncio.Event] = []
         self.on_text: Optional[Callable[[str], None]] = None   # (a transcript)
@@ -189,6 +190,10 @@ class Inbox:
         if not self.closed:
             self.closed = why or "closed"
             self._wake()
+
+    def port_lost(self) -> None:
+        self.lost = True
+        self._wake()
 
     def since(self, pos: int) -> str:
         return self.text[max(0, pos - self.base):]

@@ -215,6 +215,59 @@ def test_play():
     print("play_lines: order, times, the end state in every case, each refusal, the history  OK")
 
 
+def test_job_during_pattern():
+    """A job that takes the port while a pattern plays or a BREAK is on begins after it; what
+    waited its turn is refused; so does an RFC 2217 client's session begin after it."""
+    async def run():
+        port = SlowPort()
+        async with running(_mapping(), port, []) as runner:
+            await opened(port)
+            port.pace(1_000_000)
+            seen = watch(port)
+            for begin in (lambda: runner.play_lines(linesteps.parse("rts on, 200 ms, rts off"), "me"),
+                          lambda: runner.send_break("me", ms=200)):
+                seen.clear()
+                port.heard.clear()
+                first = asyncio.create_task(begin())
+                await asyncio.sleep(0.05)
+                queued = [asyncio.create_task(why_refused(runner.play_lines(linesteps.parse("dtr off"), "b"))),
+                          asyncio.create_task(runner.send_break("c"))]
+                await asyncio.sleep(0)
+                async with seqport.attach(runner, "sequence X", job="j1") as at:
+                    assert first.done() or not seen[-1][1], "the job began on lines that still move"
+                    n = len(seen)
+                    assert n == 2, seen
+                    await at.link.write(b"firmware")
+                    await asyncio.sleep(0.05)
+                    assert len(seen) == n and bytes(port.heard) == b"firmware", (seen, port.heard)
+                await first
+                assert [await q for q in queued] == ["busy", False]
+            # a caller that gives up while it waits leaves no hold behind
+            first = asyncio.create_task(runner.play_lines(linesteps.parse("rts on, 300 ms, rts off"), "me"))
+            await asyncio.sleep(0.05)
+
+            async def job():
+                async with seqport.attach(runner, "job"):
+                    raise AssertionError("began")
+            task = asyncio.create_task(job())
+            await asyncio.sleep(0.05)
+            assert runner.writer_hold is not None
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            assert runner.writer_hold is None and not runner._monitors
+            await first
+            runner.mapping.network.protocol = "rfc2217"
+            first = asyncio.create_task(runner.play_lines(linesteps.parse("rts on, 200 ms, rts off"), "me"))
+            await asyncio.sleep(0.05)
+            client = types.SimpleNamespace(waits=False, closing=False)
+            await runner._line_ready(client)
+            assert port.serial.rts is False and not client.waits, "the client's session began in a reset"
+            await first
+            runner.mapping.network.protocol = "raw"
+    asyncio.run(run())
+    print("a job or an RFC 2217 session begins after the pattern or BREAK under way  OK")
+
+
 def test_ioctl():
     if not hasattr(os, "openpty"):
         print("SKIP: no pseudo-terminals on this platform")
@@ -417,10 +470,36 @@ def test_rest_plays():
             seen = watch(port)
             st, got = await call(calls, {"pulse": "rts", "ms": 30})   # (the other state, then back)
             assert [s[:2] for s in seen] == [("rts", False), ("rts", True)], (seen, st, got, port.opens, logs)
+            # two pulses at once: the line ends as it was
+            for first in (True, False):
+                port.serial.rts = first
+                await asyncio.gather(call(calls, {"pulse": "rts", "ms": 40}), call(calls, {"pulse": "rts", "ms": 40}))
+                assert port.serial.rts is first, "overlapping pulses left the line inverted"
+            # a client that hangs up, and a port that goes away, after the first change: recorded
+            audits.clear()
+            st, got = await call(calls, {"steps": "dtr on, 5000 ms, dtr off"}, gone=True)
+            assert st == 499 and port.serial.dtr is False, (st, got)
+            assert [a[2] for a in audits] == ["M1: dtr on, 5000 ms, dtr off"], audits
             t0 = time.monotonic()
             st, got = await call(calls, {"rts": False, "capture_s": 20}, gone=True)
             assert st == 499 and time.monotonic() - t0 < 5, (st, got)
             assert calls.waiting == 0 and not runner._monitors
+            audits.clear()
+
+            def no_rts(name, value):
+                if name == "rts":
+                    raise OSError("EPROTO")
+            port.serial.dtr = True
+            watch(port, no_rts)
+            st, got = await call(calls, {"dtr": False, "rts": True})
+            assert (st, got["error"]) == (409, "no_lines") and len(audits) == 1, "half a change is recorded"
+            watch(port)
+            audits.clear()
+            task = asyncio.create_task(call(calls, {"steps": "dtr on, 300 ms, dtr off"}))
+            await asyncio.sleep(0.15)
+            port.fail(OSError("unplugged"))
+            st, got = await task
+            assert (st, got["error"]) == (409, "port") and len(audits) == 1, (st, got, audits)
     asyncio.run(run())
     print("REST: an action, a pulse, what the device sent after it, a client that hangs up  OK")
 
@@ -429,6 +508,7 @@ def main():
     test_patterns()
     test_config()
     test_play()
+    test_job_during_pattern()
     test_ioctl()
     test_sequence_step()
     test_rest_plays()

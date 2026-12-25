@@ -191,7 +191,8 @@ Ne kadarının tutulacağını eşleme formunda *Trace ve konsol* altındaki *Ko
   eskisi için [trafik geçmişini](traffic-history.md) kullan.
 - Yalnızca cihazın gönderdiklerini tutar. Yazılanı geri yansıtan bir cihaz onu da gönderir;
   konsolu sonra açan kişi, viewer'lar da, son komutları görür. Bunun istenmediği yerde `0` yap.
-- Tutulandan fazlası geldiyse bir sonraki satırın başından başlar.
+- Tutulandan fazlası geldiyse bir sonraki satırın başından, satır sonu olmayan bir çıktıda bir
+  sonraki satır başı karakterinden (CR) ya da kaçış dizisinden başlar.
 - Yalnızca web konsolunun metin görünümü gösterir: ağ istemcileri ve hex görünümü yalnızca
   canlı veriyi alır, Modbus gateway hiç tutmaz. Seri↔seri köprüde, o konsolun canlı
   gösterdiği gibi, iki portun da gönderdiklerini tutar.
@@ -212,7 +213,7 @@ menüsünde dahası var:
 - **Linux SysRq**: bir BREAK ve hemen ardından tek bir tuş; port o sırada başkasına kapalıdır,
   böylece yazılan başka bir şey tuş yerine geçmez. `s` diskleri yazar, `u` onları salt okunur
   yapar, `b` hemen yeniden başlatır: bu sırayla gönderilince takılmış bir sunucu en az zararla
-  yeniden başlar. `b`, `c`, `e`, `i` ve `o` önce sorar.
+  yeniden başlar. `u`, `b`, `c`, `e`, `i` ve `o` önce sorar.
 
 SysRq'nun çalışması için sunucunun çekirdeği bu seri portu konsol olarak kullanmalı
 (`console=ttyS0,115200`) ve tuşa izin vermelidir: `sysctl kernel.sysrq` izin verilen grupların
@@ -254,7 +255,7 @@ kendi kartının bağlantısıyla karşılaştır:
 |---|---|
 | ESP32 reset, ESP32 bootloader | alışılmış iki transistörlü devresi olan kartlar (RTS EN'e, DTR IO0'a) |
 | Arduino reset | DTR'deki bir kondansatörle sıfırlanan kartlar |
-| STM32 BOOT0 | DTR'si NRST'ye, RTS'si BOOT0'a bağlı bir adaptör |
+| STM32 BOOT0 | DTR'si NRST'ye, RTS'si BOOT0'a bağlı bir adaptör (bazılarında tam tersi bağlıdır: kendi kartının bağlantısına bak) |
 
 Bir dizi, eylemi adıyla ya da kendi adımlarıyla uygular (*DTR /
 RTS* adımı); REST API de aynısını yapar ve cihazın ardından gönderdiklerini yanıtta verebilir

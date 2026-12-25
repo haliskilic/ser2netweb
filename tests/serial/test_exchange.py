@@ -167,11 +167,15 @@ def test_hold_and_turns():
                     port.present = False
                 try:
                     if step == "gone":
-                        waiting = asyncio.create_task(ask(runner, nl, timeout=0.5))
+                        waiting = asyncio.create_task(ask(runner, nl, timeout=20))
                         await asyncio.sleep(0.1)
                         port.fail(OSError("unplugged"))
-                        r = await waiting
-                        assert (r.data, r.ended) == (b"", "timeout"), r
+                        t0 = time.monotonic()
+                        try:
+                            await waiting
+                            raise AssertionError("an answer from a port that is gone")
+                        except LinkError as e:
+                            assert e.reason == "port" and time.monotonic() - t0 < 0.3, e
                         continue
                     await ask(runner, nl, timeout=0.3)
                     raise AssertionError(step)
@@ -181,6 +185,87 @@ def test_hold_and_turns():
         assert runner.writer_hold is None
     asyncio.run(run())
     print("exchange: alone on the port, in turns, a caller that hangs up, a port that is gone  OK")
+
+
+def request(body, gone=lambda: False):
+    raw = json.dumps(body).encode()
+
+    async def value(x):
+        return x
+    return types.SimpleNamespace(
+        path_params={"mid": "m1"}, json=lambda: value(body), body=lambda: value(raw),
+        is_disconnected=lambda: value(gone()), state=types.SimpleNamespace(),
+        client=types.SimpleNamespace(host="10.0.0.9"), headers={}, cookies={},
+        scope={"type": "http", "path": "/api/v1/mappings/m1/exchange", "root_path": ""},
+        url=types.SimpleNamespace(path="/api/v1/mappings/m1/exchange"))
+
+
+def test_after_it_was_sent():
+    """Whatever comes after the bytes went out is recorded, and says so."""
+    async def run():
+        port, logs, noted = SlowPort(), [], []
+        m = _mapping()
+        async with running(m, port, logs) as runner:
+            await opened(port)
+            dev = Device(port)
+            calls = line_calls.LineCalls(types.SimpleNamespace(
+                config=types.SimpleNamespace(get_mapping=lambda mid: m, admin_ui=None),
+                supervisor=types.SimpleNamespace(get_runner=lambda mid: runner),
+                exchange_records=types.SimpleNamespace(note=lambda *a, **k: noted.append(a[2:4]))))
+
+            async def call(body, **kw):
+                noted.clear()
+                r = await calls.exchange_post(request(body, **kw))
+                return r.status_code, json.loads(r.body)
+            record = [("api_exchange", "M1")]
+            t0 = time.monotonic()
+            st, _got = await call({"text": "reload", "timeout_s": 20}, gone=lambda: time.monotonic() - t0 > 0.3)
+            assert (st, noted) == (499, record) and dev.questions == [b"reload\r"], (st, noted, dev.questions)
+            dev.answers = [(0, b"a" * 40 + b"!")]
+            st, got = await call({"text": "reboot", "until": {"regex": "(a+)+$"}})
+            assert (st, got["error"], got["sent"]) == (422, "regex", True) and noted == record, (st, got)
+            assert "were sent" in got["detail"], got
+            dev.answers = []
+            st, got = await call({"text": "x", "timeout_s": 0.1})
+            assert (st, got["sent"]) == (504, True) and noted == record, (st, got)
+            # a device that never stops: the time is over all the same, also with a regex
+            stop = []
+
+            async def chatter():
+                while not stop:
+                    port.say(b"x")
+                    await asyncio.sleep(0)
+            talk = asyncio.create_task(chatter())
+            for until in ({"regex": "NEVER"}, {"gap_ms": 50}):
+                t0 = time.monotonic()
+                st, got = await asyncio.wait_for(call({"text": "?", "until": until, "timeout_s": 0.5}), 20)
+                assert st == 200 and got["ended"] in ("timeout", "max"), got
+                assert time.monotonic() - t0 < 5, (until, time.monotonic() - t0)
+            stop.append(1)
+            await talk
+            # many exchanges beside a client that writes: few log lines
+            n = len(logs)
+            dev.answers = [(0.02, b"A\n")]
+            for _ in range(10):
+                task = asyncio.create_task(ask(runner, ex.Until(delimiter=b"\n")))
+                await asyncio.sleep(0.01)
+                await runner.serial_write(b"k", "client 1.2.3.4:5")
+                await task
+            assert len(logs) - n <= 2, logs[n:]
+            # the port goes away: said at once, and recorded; closed before: nothing was sent
+            dev.answers = []
+            t0 = time.monotonic()
+            task = asyncio.create_task(call({"text": "q", "timeout_s": 20}))
+            await asyncio.sleep(0.2)
+            port.fail(OSError("unplugged"))
+            st, got = await task
+            assert (st, got["error"], got["sent"]) == (409, "port", True) and noted == record, (st, got)
+            assert time.monotonic() - t0 < 3
+            st, got = await call({"text": "q", "timeout_s": 1})
+            assert (st, got["error"]) == (409, "port") and "sent" not in got and not noted, (st, got, noted)
+            dev.task.cancel()
+    asyncio.run(run())
+    print("exchange: recorded once it was sent, its end in time, a port that goes away  OK")
 
 
 def test_open_on_connect():
@@ -307,6 +392,7 @@ def test_server():
 def main():
     test_ends()
     test_hold_and_turns()
+    test_after_it_was_sent()
     test_open_on_connect()
     test_server()
     print("\nPASS: POST /mappings/{id}/exchange")

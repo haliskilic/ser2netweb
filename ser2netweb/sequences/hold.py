@@ -38,7 +38,7 @@ from typing import Any
 
 from ..engine.bridge import MappingRunner
 from ..engine.writerhold import COUNTS, WriterHold
-from .port import Busy, Gone, unsupported
+from .port import Busy, Gone, lines_free, unsupported
 
 __all__ = ["COUNTS", "Busy", "Gone", "WriterHold", "held", "other_writers", "send_break",
            "unsupported", "write"]
@@ -59,6 +59,7 @@ async def held(runner: MappingRunner, label: str, job: str = "") -> AsyncIterato
     other = runner.hold_writers(h)
     if other is not None:
         raise Busy(other.label)
+    await lines_free(runner, h)
     try:
         yield h
     finally:
