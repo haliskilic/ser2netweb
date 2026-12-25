@@ -324,14 +324,31 @@ def test_stuck_again_after_a_flush():
     print("flushed while send() hangs: the path is shown as stuck again  OK")
 
 
+class Stamps(Takes):
+    """Notes when it was given each frame (the test's own looks may be a timer tick apart)."""
+
+    def __init__(self):
+        super().__init__()
+        self.at = []
+
+    def send(self, can_id, flags, length, data):
+        self.at.append(time.perf_counter())
+        super().send(can_id, flags, length, data)
+
+
 def test_echo_ends_the_windows_sleep():
     """With the Windows value, an echo gets the next frame going soon (before, the thread slept
-    up to 10 ms while frames waited). The best of many, so a busy computer does not matter."""
+    up to 10 ms while frames waited). The median of many, so a busy computer does not matter."""
+    # (fine sleeps only where time.sleep() is fine: Python 3.10 on Windows waits instead)
+    fine = sched_mod._fine_sleep_s
+    assert [fine("win32", v) for v in ((3, 10), (3, 11), (3, 14))] == [0.0, 0.02, 0.02]
+    assert fine("linux", (3, 14)) == 0.0
     old = sched_mod._FINE_SLEEP_S
-    sched_mod._FINE_SLEEP_S = 0.02
+    coarse = sys.platform == "win32" and sys.version_info < (3, 11)
+    sched_mod._FINE_SLEEP_S = old if coarse else 0.02
     try:
         for with_job in (False, True):
-            adapter = Takes()
+            adapter = Stamps()
             host, s = _rig(adapter, window=1, session_queue=1000)
             if with_job:   # (a beat that is due 15 ms on: the thread sleeps finely)
                 s.add_job(_session(9), _req(0x7FF, b"\x09"), 15_000_000)
@@ -342,9 +359,8 @@ def test_echo_ends_the_windows_sleep():
                 time.sleep(0.003)     # (the thread is waiting by now)
                 t0 = time.perf_counter()
                 s.on_echo(*adapter.taken[n])
-                while len(adapter.taken) <= n + 1 and time.perf_counter() - t0 < 5:
-                    time.sleep(0.0001)
-                gaps.append(time.perf_counter() - t0)
+                assert _wait(lambda n=n: len(adapter.taken) > n + 1), (n, s.snapshot())
+                gaps.append(adapter.at[n + 1] - t0)
             s.stop()
             half = sorted(gaps)[len(gaps) // 2] * 1000
             assert half < 4, f"{half:.1f} ms from an echo to the next frame (job: {with_job})"

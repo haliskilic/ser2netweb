@@ -91,8 +91,13 @@ _RAW_DLC_BITS = 0x0F << F_RAW_DLC_SHIFT
 # a high resolution one (Python 3.11 on): the last stretch before something that must be on
 # time (a periodic beat, the end of a gap) sleeps instead. Nothing ends a sleep, so a submit
 # then waits at most that long, and while echoes are expected (each frees a place in the
-# window) it sleeps _SLICE_S at a time
-_FINE_SLEEP_S = 0.02 if sys.platform == "win32" else 0.0
+# window) it sleeps _SLICE_S at a time. Python 3.10's time.sleep() on Windows is as coarse as
+# the wait, which an echo or a submit ends: there it waits
+def _fine_sleep_s(platform: str, version: tuple[int, ...]) -> float:
+    return 0.02 if platform == "win32" and version >= (3, 11) else 0.0
+
+
+_FINE_SLEEP_S = _fine_sleep_s(sys.platform, sys.version_info[:2])
 _SLICE_S = 0.001
 _NEVER = 1 << 63                     # a time (ns) that does not come
 
