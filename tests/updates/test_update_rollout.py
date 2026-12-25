@@ -159,7 +159,10 @@ class Node:
         self.asked.append((self.clock(), dict(fields), actor))
         if self.answers:
             a = self.answers.pop(0)
-            return None if a == "none" else a
+            if a != "lost":   # ("lost": it takes the request, the answer does not come)
+                return None if a == "none" else a
+            self._at, self.install = self.clock(), "downloading"
+            return None
         if not self.online:
             return None
         self._at = self.clock()
@@ -413,6 +416,74 @@ def test_skips():
     w.close()
     print("offline at its turn, a refusal, busy (asked again every minute; skipped after half "
           "an hour): skipped, and the rollout is done  OK")
+
+
+def test_lost_answer():
+    """A node that took the request but whose answer did not come (a slow check there, a
+    lost reply) is waited for as any node asked; one that never got it is asked again."""
+    for answers, asked in ((["lost"], 1), (["none", "lost"], 2)):
+        for outcome in ("installed", "rolled-back"):
+            w = World(lambda clock, a=answers, o=outcome: [
+                Node(clock, "aaaa000000000001", "alpha", "10.0.0.2", answers=a, outcome=o),
+                Node(clock, "bbbb000000000002", "bravo", "10.0.0.3")])
+            a, b = w["alpha"], w["bravo"]
+            # (an older failure of the same version there is not this request's outcome)
+            a.last = {"id": "2" * 16, "to": X, "state": "failed", "at": 5000.0}
+
+            async def go(w=w):
+                await w.rollout.start(X, [n.id for n in w.peers], batch=5, by="alice",
+                                      ip="local")
+                await w.clock.run(ended(w.rollout))
+            w.run(go())
+            got = states(w.rollout)
+            want = {"alpha": outcome, "bravo": "installed" if outcome == "installed"
+                    else "skipped"}
+            assert got == want, (got, answers)
+            assert len(asked_at(a)) == asked, asked_at(a)
+            if outcome == "installed":
+                assert asked_at(b)[0] >= asked_at(a)[-1] + 30 + 60, "after alpha runs it"
+            w.close()
+    # one that answers /api/cluster/local but never the request: skipped after a few tries
+    w = World(lambda clock: [Node(clock, "aaaa000000000001", "alpha", "10.0.0.2",
+                                  answers=["none"] * 9)])
+
+    async def go2():
+        await w.rollout.start(X, [w["alpha"].id], by="alice", ip="local")
+        await w.clock.run(ended(w.rollout))
+    w.run(go2())
+    n = w.rollout.status()["nodes"][0]
+    assert n["state"] == "skipped" and n["detail"].startswith("offline"), n
+    assert len(w["alpha"].asked) == 1 + R.ASK_AGAIN, w["alpha"].asked
+    w.close()
+    print("an answer that does not come: the node is looked at, waited for when it took the "
+          "request (its outcome counts), asked again when not, then skipped  OK")
+
+
+def test_skipped_canary():
+    """While no node runs the version, one node at a time is asked: a skipped first node
+    passes its part on."""
+    refusal = {"ok": False, "error": "approval-needed", "detail": "x"}
+    for outcome in ("installed", "rolled-back"):
+        w = World(lambda clock, o=outcome: [
+            Node(clock, "a" * 16, "first", "10.0.0.2", answers=[refusal]),
+            *[Node(clock, f"b{i}" + "0" * 14, f"line-{i}", f"10.0.0.{i + 3}", outcome=o)
+              for i in range(4)]])
+
+        async def go(w=w):
+            await w.rollout.start(X, [n.id for n in w.peers], batch=5, by="alice", ip="local")
+            await w.clock.run(ended(w.rollout))
+        w.run(go())
+        got = states(w.rollout)
+        times = [asked_at(w[f"line-{i}"]) for i in range(4)]
+        assert got["first"] == "skipped" and got["line-0"] == outcome, got
+        firsts = [n["name"] for n in w.rollout.status()["nodes"] if n["canary"]]
+        assert firsts == ["line-0"], firsts
+        if outcome == "installed":
+            assert times[1][0] >= times[0][0] + 90 and times[1] == times[2] == times[3], times
+        else:
+            assert times[1:] == [[], [], []], times
+        w.close()
+    print("the first node skipped: the next one is updated alone, the others wait for it  OK")
 
 
 def test_stop():
@@ -752,6 +823,8 @@ if __name__ == "__main__":
     test_canary_and_batches()
     test_failure_stops_it()
     test_skips()
+    test_lost_answer()
+    test_skipped_canary()
     test_stop()
     test_this_node_last()
     test_resume_waits_again()
