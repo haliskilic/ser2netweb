@@ -55,6 +55,9 @@ TRUSTED_ENV = "SER2NETWEB_TRUSTED_PROXIES"
 LEGACY_TRUSTED_ENV = "FORWARDED_ALLOW_IPS"   # uvicorn's; used when nothing else is set
 PUBLIC_URL_ENV = "SER2NETWEB_PUBLIC_URL"
 
+# in the ASGI scope of a connection from a trusted proxy (ProxyMiddleware, which puts the
+# client's address over the proxy's)
+FROM_PROXY = "ser2netweb.from_trusted_proxy"
 _SCHEMES = {"http": ("http", "ws"), "https": ("https", "wss")}
 
 
@@ -382,6 +385,7 @@ class ProxyMiddleware:
                               f"all.log see {peer} for every client behind it (a reverse "
                               "proxy: Settings → Reverse proxy → Trusted proxies)")
             return
+        scope[FROM_PROXY] = True
         if xff:
             scope["client"] = (forwarded_client(xff, peer, proxies), 0)
         if proto is not None and _first(proto) in ("http", "https", "ws", "wss"):

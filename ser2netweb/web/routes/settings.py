@@ -230,6 +230,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         serve_ip, serve_port, serving_tls = state.admin_serving()
         configured = state.config.admin_ui
         hint_kind, hint_command = console.reconfigure_hint(state.data_dir, state.service_name)
+        from .. import mcp   # (here: it imports this package, no import cycle)
         # (off the event loop: a big page, and its first load compiles the template)
         resp = await ctx.arender(request, "settings.html", status_code=status_code, ok=ok,
                                  error=error, **server_clock, section=section, submitted=submitted or {},
@@ -253,6 +254,9 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
                       unknown_keys=state.config.unknown_keys,
                       admin=state.config.admin_ui, hsts_max=HSTS_MAX_AGE_MAX,
                       hostname=socket.gethostname(), node_name_max=NODE_NAME_MAX,
+                      mcp_url=mcp.address(request, state.config.admin_ui),
+                      mcp_config=mcp.client_config(mcp.address(request, state.config.admin_ui)),
+                      mcp_foreign=bool(mcp.refused_host(request, state.config.admin_ui)),
                       request_log_modes=REQUEST_LOG_MODES, login_notice_max=LOGIN_NOTICE_MAX,
                       login_notice_url_max=LOGIN_NOTICE_URL_MAX,
                       # the variables that set them for this run, named as they are set
@@ -796,6 +800,25 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
             state.log(f"web UI requests in all.log: {mode} (was {old})")
         ctx.audit(request, "request_log_set", mode)
         return _done(request, "audit-log", ok=_("Saved: which web UI requests all.log records."))
+
+    # ---------------- the MCP endpoint for AI assistants ----------------
+    async def settings_mcp_post(request: Request) -> Response:
+        if deny := require_role(request, "admin"):
+            return deny
+        form = await read_form(request)
+        if not auth.csrf_token_matches(request, form.get("_csrf")):
+            return csrf_failed()
+        on = _checkbox(form, "mcp")
+        try:
+            async with state.edit_config():
+                state.config.admin_ui.mcp = on   # (read here: a reload replaces it)
+        except ConfigError as e:  # not saved: nothing changed
+            return await _failed(request, "ai-assistants", str(e))
+        what = "on" if on else "off"
+        state.log(f"MCP endpoint for AI assistants: {what}")
+        ctx.audit(request, "mcp_set", what)
+        return _done(request, "ai-assistants", ok=_("Saved: AI assistants can connect.") if on
+                     else _("Saved: AI assistants can’t connect."))
 
     # ---------------- behind a reverse proxy ----------------
     async def settings_proxy_post(request: Request) -> Response:
@@ -2840,6 +2863,7 @@ def routes(ctx: Ctx) -> list[BaseRoute]:
         Route("/settings/proxy", settings_proxy_post, methods=["POST"]),
         Route("/settings/node-name", settings_node_name_post, methods=["POST"]),
         Route("/settings/request-log", settings_request_log_post, methods=["POST"]),
+        Route("/settings/mcp", settings_mcp_post, methods=["POST"]),
         Route("/settings/login-notice", settings_login_notice_post, methods=["POST"]),
         Route("/settings/sessions/revoke-all", settings_sessions_revoke_all, methods=["POST"]),
         Route("/settings/api-token", settings_api_token_post, methods=["POST"]),

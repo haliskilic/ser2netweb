@@ -1155,6 +1155,24 @@
   </form>
   {% endif %}
 </section>
+
+<section class="panel panel-narrow" id="ai-assistants">
+  <div class="panel-head"><h2>{{ _("AI assistants (MCP)") }}</h2></div>
+  {{ feedback('ai-assistants') }}
+  <p class="muted mb-sm">{{ _("Lets an AI assistant that speaks the Model Context Protocol list the lines, see their status, read what the devices sent and search the traffic history. It can’t change anything or send to a device.") }}</p>
+  <form method="post" action="{{ base }}/settings/mcp" class="authform">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label class="chk"><input type="checkbox" name="mcp"{% if admin.mcp %} checked{% endif %}> {{ _("Let AI assistants connect") }}</label>
+    <p class="muted">{{ _("What an assistant reads goes to the company that runs its model, and recorded traffic can hold passwords. A device’s output can also carry text written to mislead the assistant: keep an eye on what it does with its other tools.") }}</p>
+    <button class="btn" type="submit">{{ _("Save") }}</button>
+  </form>
+  {% if admin.mcp %}
+  <h3 class="mt-sm">{{ _("Connect an assistant") }}</h3>
+  <p class="muted mb-sm">{{ _('Give it a token of its own: one with the scope “History: read” reads the traffic and can’t change anything through the REST API either; a viewer token sees the lines and their status, without the traffic. Make it under <a href="#api-token">REST API token</a> → More tokens and put it in place of TOKEN:') }}</p>
+  <div class="snippet-row mb-sm"><code class="mono token-box" id="mcp-config">{{ mcp_config }}</code><button type="button" class="btn sm" data-copy aria-describedby="mcp-config">{{ _("Copy") }}</button></div>
+  {% if mcp_foreign %}<div class="banner warn">{{ _('Assistants are refused at the address this page was opened with: use this computer’s IP address or host name, or enter the address as the public URL under <a href="#reverse-proxy">Reverse proxy</a>.') }}</div>{% endif %}
+  {% endif %}
+</section>
 {% endif %}
 
 {% if is_operator %}
@@ -1398,7 +1416,8 @@
                                               ("notifications", _("Notifications")),
                                               ("syslog", _("Syslog (RFC 5424)")), ("updates", _("Updates"))]),
   (_("Web server and API"), [("tls", _("Admin TLS (HTTPS)")), ("reverse-proxy", _("Reverse proxy")),
-                             ("api-token", _("REST API token"))]),
+                             ("api-token", _("REST API token")),
+                             ("ai-assistants", _("AI assistants (MCP)"))]),
   (_("Mappings and configuration"), [("pools", _("Port pools")), ("import", _("Mappings export / import")),
                                      ("bootloader-profiles", _("Bootloader profiles")),
                                      ("change-history", _("Change history")),

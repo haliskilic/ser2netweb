@@ -430,6 +430,9 @@ ser2netweb'in yaptıkları, alan alan: köprüler ve protokolleri, web arayüzü
   salt-okunur); OpenAPI 3.0 (`/api/v1/openapi.json`). Token, Ayarlar'dan üretilir. Bir
   değişiklik varsayılan olarak kaydedilene kadar canlıdır (`/live-changes`,
   `.../save-default`, `.../revert`).
+- **Yapay zekâ asistanları (MCP):** Model Context Protocol konuşan bir asistan `/mcp` adresinde,
+  bir REST API token'ıyla hatları listeler, cihazların gönderdiklerini okur ve trafik geçmişinde
+  arar. Yalnızca okur; varsayılan olarak kapalıdır ([ayrıntılar](ai-assistants.md)).
 - **LAN cluster (filo yönetimi):** aynı ağdaki düğümler birbirini **otomatik bulur**
   (imzalı UDP broadcast — mDNS yok) ve bir düğüm **tüm düğümlerin eşlemelerini tek
   tabloda** gösterir (panodaki **LAN cluster** paneli: katlanabilir, katlı olup olmadığını

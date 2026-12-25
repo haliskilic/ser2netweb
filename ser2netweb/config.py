@@ -3304,6 +3304,9 @@ class AdminUI:
     # '' = none, as before.
     login_notice: str = ""
     login_notice_url: str = ""
+    # The MCP endpoint, POST /mcp (Settings -> AI assistants; ser2netweb/web/mcp.py): an AI
+    # assistant with a REST API token may read the lines through it. Off by default.
+    mcp: bool = field(default=False, metadata=_ONLY_TRUE)
 
     @property
     def tls_enabled(self) -> bool:
@@ -3453,7 +3456,7 @@ def _normalize_node_name(admin: "AdminUI", notes: list[str]) -> None:
 # or a page asked for without the path would be taken for one under it (ser2netweb/web/proxy.py).
 RESERVED_PATHS = frozenset({"api", "auth", "bootenv", "can", "changes", "favicon.ico",
                             "fleet", "healthz", "history", "lang", "licenses", "login",
-                            "logout", "metrics", "settings", "setup", "static"})
+                            "logout", "mcp", "metrics", "settings", "setup", "static"})
 _URL_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._~-]+")
 _HOST_NAME = re.compile(r"(?!-)[a-z0-9_-]{1,63}(?<!-)(\.(?!-)[a-z0-9_-]{1,63}(?<!-))*\.?")
 
@@ -5981,7 +5984,9 @@ class AppConfig:
             # which release wrote the file (older ones drop it): a later load by an older
             # release notes what it can't keep, and the backups list shows it
             "written_by": __version__,
-            "admin_ui": asdict(self.admin_ui),
+            # (mcp only when it is on: a release before 3.13.0 drops the key, and there is no
+            # such endpoint there)
+            "admin_ui": {k: v for k, v in asdict(self.admin_ui).items() if k != "mcp" or v},
             "secret_key": self.secret_key,
             "api_token_hash": self.api_token_hash,
             "api_token_role": self.api_token_role,

@@ -143,6 +143,13 @@ characters, never HTML; `admin_ui.login_notice`, `admin_ui.login_notice_url`); w
 access, visitors who don't sign in find it under *Notice* in the top bar. Changes are
 audited (`login_notice_set`). None is set by default.
 
+**AI assistants (MCP):** `/mcp` is off by default (*Settings → AI assistants*, `admin_ui.mcp`;
+`mcp_set` in the audit log). It takes only REST API tokens, never a session, and refuses pages of
+other sites (`Origin`, `Sec-Fetch-Site`) and host names that aren't this machine's or the public
+URL's (DNS rebinding). Its tools only read, with the token's role. What a device sent is marked as
+data and cleaned of escape sequences and invisible characters, which lowers the risk of prompt
+injection but doesn't end it: [AI assistants](ai-assistants.md#before-you-use-it).
+
 **Requests from other sites:** a change (any POST, PUT, PATCH or DELETE of the web UI) is
 refused with 403 when the browser says a page of another site sent it: `Sec-Fetch-Site`
 other than `same-origin` (or `none`: typed into the address bar), or an `Origin` that isn't

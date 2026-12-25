@@ -94,6 +94,7 @@ derinleştirdiği sayfanın ardından gelir.
 ### Entegrasyon
 
 - [REST API](rest-api.md): /api/v1'de JSON, token'lar, örnekler
+- [Yapay zekâ asistanları (MCP)](ai-assistants.md): bir asistan cihaz çıktısını okur, geçmişte arar
 - [Modbus ve MQTT: genel bakış](modbus-mqtt.md): ağ geçidi, Modbus noktaları, MQTT, Sparkplug B;
   nokta nokta: [MQTT, Modbus, Sparkplug B: başvuru](../MODBUS-MQTT.md)
 - [Arşiv hedefleri](archives.md): geçmiş başka yerde: klasör, SFTP, FTPS, SMB, WebDAV, S3

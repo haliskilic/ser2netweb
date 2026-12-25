@@ -5243,5 +5243,14 @@
   "the time after the trigger is over": "tetiklemeden sonraki süre doldu",
   "the stop trigger": "durdurma tetikleyicisi",
   "{0} line of the file could not be read and was left out ({1}).": "Dosyanın {0} satırı okunamadı ve atlandı ({1}).",
-  "{0} lines of the file could not be read and were left out ({1}).": "Dosyanın {0} satırı okunamadı ve atlandı ({1})."
+  "{0} lines of the file could not be read and were left out ({1}).": "Dosyanın {0} satırı okunamadı ve atlandı ({1}).",
+  "AI assistants (MCP)": "Yapay zekâ asistanları (MCP)",
+  "Lets an AI assistant that speaks the Model Context Protocol list the lines, see their status, read what the devices sent and search the traffic history. It can’t change anything or send to a device.": "Model Context Protocol konuşan bir yapay zekâ asistanı hatları listeleyebilir, durumlarına bakabilir, cihazların gönderdiklerini okuyabilir ve trafik geçmişinde arama yapabilir. Hiçbir şeyi değiştiremez, cihaza bir şey gönderemez.",
+  "Let AI assistants connect": "Yapay zekâ asistanları bağlanabilsin",
+  "What an assistant reads goes to the company that runs its model, and recorded traffic can hold passwords. A device’s output can also carry text written to mislead the assistant: keep an eye on what it does with its other tools.": "Asistanın okudukları, modelini çalıştıran şirkete gider; kayıtlı trafikte parolalar da olabilir. Bir cihazın çıktısında asistanı yanıltmak için yazılmış metinler de bulunabilir: diğer araçlarıyla ne yaptığına göz kulak ol.",
+  "Connect an assistant": "Bir asistan bağla",
+  "Give it a token of its own: one with the scope “History: read” reads the traffic and can’t change anything through the REST API either; a viewer token sees the lines and their status, without the traffic. Make it under <a href=\"#api-token\">REST API token</a> → More tokens and put it in place of TOKEN:": "Ona ayrı bir token ver: “Geçmiş: okuma” kapsamındaki token trafiği okur, REST API üzerinden de hiçbir şeyi değiştiremez; viewer token'ı ise hatları ve durumlarını görür, trafiği görmez. Token'ı <a href=\"#api-token\">REST API token'ı</a> → Diğer token'lar altında oluştur ve TOKEN yerine yaz:",
+  "Assistants are refused at the address this page was opened with: use this computer’s IP address or host name, or enter the address as the public URL under <a href=\"#reverse-proxy\">Reverse proxy</a>.": "Bu sayfayı açtığın adresten bağlanan asistanlar reddedilir: bu bilgisayarın IP adresini ya da host adını kullan veya adresi <a href=\"#reverse-proxy\">Reverse proxy</a> altına genel URL olarak yaz.",
+  "Saved: AI assistants can connect.": "Kaydedildi: yapay zekâ asistanları bağlanabilir.",
+  "Saved: AI assistants can’t connect.": "Kaydedildi: yapay zekâ asistanları bağlanamaz."
 }

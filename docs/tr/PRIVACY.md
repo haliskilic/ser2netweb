@@ -206,6 +206,13 @@ başka hiçbiri varsayılan olarak açık değildir.
   nerede (ve yurt dışında olup olmadığı) seçtiğiniz hedefe bağlıdır. Bir hedefin her
   değişikliği denetim kaydındadır; *archive_failing* ve *archive_behind* bildirimleri hedefi ve
   hattı bildirir, trafiği değil.
+- **Yapay zekâ asistanları** (Ayarlar → *Yapay zekâ asistanları (MCP)*, varsayılan olarak kapalı,
+  3.13.0'dan beri): ser2netweb kendiliğinden hiçbir şey göndermez; ama REST API token'ı olan bir
+  asistan hatların adlarını ve durumlarını, operator token'ıyla ya da *Geçmiş: okuma* kapsamıyla
+  kayıtlı trafiği de okur ve modelini çalıştıran şirkete, belki yurt dışına, iletir. Oturumların
+  kullanıcıları ve istemci adresleri yanıtlarında yer almaz; trafikte kişisel veri ve parolalar
+  olabilir. `all.log` her çağrının token'ını, aracını ve hattını yazar
+  ([Yapay zekâ asistanları](kilavuz/ai-assistants.md)).
 - **Telemetri yok.** ser2netweb yukarıdakiler dışında kendiliğinden bağlantı kurmaz: kullanım
   istatistiği yok, çökme raporu yok; güncelleme kontrolü de bu kurulum hakkında hiçbir şey
   söylemez. Web arayüzü yalnızca kendi dosyalarını yükler (font, CDN ya da analitik yok;

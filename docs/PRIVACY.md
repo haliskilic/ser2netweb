@@ -203,6 +203,12 @@ itself.
   abroad) is up to the destination you choose. Every change of a destination is in the
   audit log; the notifications *archive_failing* and *archive_behind* name the destination
   and the line, no traffic.
+- **AI assistants** (Settings → *AI assistants (MCP)*, off by default, since 3.13.0): ser2netweb
+  sends nothing by itself, but an assistant with a REST API token reads the lines' names and
+  status and, with an operator token or the scope *History: read*, the recorded traffic, and passes
+  it on to the company that runs its model, perhaps abroad. Users and client addresses of the
+  sessions aren't in its answers; the traffic can hold personal data and passwords. `all.log`
+  names the token, the tool and the line of each call ([AI assistants](user-guide/ai-assistants.md)).
 - **No telemetry.** ser2netweb makes no connection of its own beyond the ones above: no usage
   statistics, no crash reports, and the update check says nothing about this installation.
   The web UI loads only its own files (no fonts, CDNs or analytics; its

@@ -157,6 +157,7 @@ nav:
           - Bootloader environment: user-guide/bootloader.md
       - Integrate:
           - REST API: user-guide/rest-api.md
+          - AI assistants (MCP): user-guide/ai-assistants.md
           - "Modbus and MQTT: overview": user-guide/modbus-mqtt.md
           - "MQTT, Modbus, Sparkplug B: reference": MODBUS-MQTT.md
           - Virtual COM ports: VIRTUAL-COM.md
@@ -212,6 +213,7 @@ nav:
           - Önyükleyici ortamı: tr/kilavuz/bootloader.md
       - Entegrasyon:
           - REST API: tr/kilavuz/rest-api.md
+          - Yapay zekâ asistanları (MCP): tr/kilavuz/ai-assistants.md
           - "Modbus ve MQTT: genel bakış": tr/kilavuz/modbus-mqtt.md
           - "MQTT, Modbus, Sparkplug B: başvuru": tr/MODBUS-MQTT.md
           - Sanal COM portları: tr/VIRTUAL-COM.md

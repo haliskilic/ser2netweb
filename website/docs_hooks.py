@@ -186,6 +186,11 @@ GROUPS = (
     ("Integrate", "Entegrasyon", (
         ("user-guide/rest-api.md", "REST API", "JSON at /api/v1 with tokens, OpenAPI, examples",
          "REST API", "/api/v1'de JSON, token'lar, OpenAPI, örnekler"),
+        ("user-guide/ai-assistants.md", "AI assistants (MCP)",
+         "An AI assistant lists the lines, reads device output and searches the history; read-only",
+         "Yapay zekâ asistanları (MCP)",
+         "Bir yapay zekâ asistanı hatları listeler, cihaz çıktısını okur, geçmişte arar; salt "
+         "okunur"),
         ("user-guide/modbus-mqtt.md", "Modbus and MQTT: overview",
          "How the Modbus gateway, Modbus points, MQTT and Sparkplug B behave",
          "Modbus ve MQTT: genel bakış",

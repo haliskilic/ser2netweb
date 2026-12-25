@@ -418,6 +418,9 @@ What ser2netweb does, area by area: the bridges and their protocols, the web UI,
   status and ports; **bearer-token** auth (with a role — `viewer` is read-only); OpenAPI
   3.0 (`/api/v1/openapi.json`). The token is generated in Settings. A change is live until it
   is saved as default (`/live-changes`, `.../save-default`, `.../revert`).
+- **AI assistants (MCP):** an assistant that speaks the Model Context Protocol lists the lines,
+  reads what the devices sent and searches the traffic history at `/mcp`, with a REST API token.
+  It only reads; off by default ([more](ai-assistants.md)).
 - **LAN cluster (fleet management):** nodes on the same network **auto-discover** each
   other (signed UDP broadcast — no mDNS) and one node shows **every node's mappings in a
   single table** (the dashboard's **LAN cluster** panel: it folds away, each browser

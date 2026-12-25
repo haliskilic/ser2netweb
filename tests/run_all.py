@@ -89,6 +89,7 @@ PORTABLE = [
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
     "web/test_api_tokens.py",     # named REST API tokens (role, expiry, audit name)
+    "web/test_mcp.py",            # POST /mcp: both protocol forms, who gets in, tools, marked output
     "modbus/test_modbus_frame.py",
     "modbus/test_modbus_gateway.py",
     "modbus/test_modbus_runner_edges.py",  # listener, observe-only console, monitors, wake_serial, retrace

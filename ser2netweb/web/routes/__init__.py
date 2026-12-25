@@ -72,7 +72,8 @@ class StaticAssets(StaticFiles):
 
 def build_routes(templates: Jinja2Templates, state: AppState,
                  static_dir: str) -> list[BaseRoute]:
-    from ..api import build_api_routes  # here: api imports .routes.ops (no import cycle)
+    from .. import mcp   # (here, both: they import .routes, no import cycle)
+    from ..api import build_api_routes
 
     ctx = Ctx(templates, state)
     return [
@@ -84,6 +85,8 @@ def build_routes(templates: Jinja2Templates, state: AppState,
         *archive.routes(ctx),
         # JSON REST API (bearer-token auth, enforced in GuardMiddleware)
         *build_api_routes(state),
+        # the MCP endpoint, /mcp, for AI assistants (the same tokens, the same gate)
+        *mcp.routes(state),
         # before mappings: its POST /api/mappings/{mid}/{action} would take .../break
         *console.routes(ctx),
         # the traffic history's calls for the History tab (/api/history), its pages

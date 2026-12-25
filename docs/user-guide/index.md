@@ -90,6 +90,7 @@ deeper into.
 ### Integrate
 
 - [REST API](rest-api.md): JSON at /api/v1 with tokens, examples
+- [AI assistants (MCP)](ai-assistants.md): an assistant reads device output and searches the history
 - [Modbus and MQTT: overview](modbus-mqtt.md): the gateway, Modbus points, MQTT, Sparkplug B;
   point by point: [MQTT, Modbus, Sparkplug B: reference](../MODBUS-MQTT.md)
 - [Archive destinations](archives.md): the history kept elsewhere: folder, SFTP, FTPS, SMB, WebDAV, S3
