@@ -451,10 +451,10 @@ def test_segment_unreadable_for_a_moment():
                 before = bad.blocks[0].first_no - 1
                 arch._marks_of(dest.id)["lines"][K1] = {
                     "no": before, "gen": history.reader(K1).manifest()["created_ns"]}
-                failed = []
+                failed, away = [], [True]
 
-                def foot(read_at, size, header_len, bad=bad, failed=failed):
-                    if size == bad.size and not failed:
+                def foot(read_at, size, header_len, bad=bad, failed=failed, away=away):
+                    if size == bad.size and away[0]:   # (whoever reads it meanwhile)
                         failed.append(size)
                         raise OSError(errno.EIO, "Input/output error")
                     return real(read_at, size, header_len)
@@ -469,6 +469,7 @@ def test_segment_unreadable_for_a_moment():
                     st = arch.status(dest.id)
                     assert f"segment {bad.seq} " in st["error"], (fmt, which, st["error"])
                     assert not _tree(_out(a)) and st["missed"] == 0, (fmt, which)
+                    away[0] = False
                     assert _asked(a, dest) is True, arch.status(dest.id)["error"]
                 finally:
                     hr.split_footer = real

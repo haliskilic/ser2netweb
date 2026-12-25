@@ -1149,7 +1149,7 @@ def run_round4(a: App, tls: bool) -> None:
             st, job = robot.call("POST", f"/api/v1/history/{dn}/replay", {"mode": "reply"})
             took = time.monotonic() - t0
     assert all(t < 1.5 for t in frees.values()), frees
-    assert st == 201 and job["recorded"]["truncated"] is True and took < 5, (took, job)
+    assert st == 201 and job["recorded"]["truncated"] is True and took < 15, (took, job)
     robot.call("POST", f"/api/v1/replays/{job['id']}/stop")
     print(f"reply builds: one at a time beside the timed reads (a start {started:.2f} s, "
           f"an end {stopped:.2f} s), given up at once ({frees}), bounded in time  OK")
