@@ -28,7 +28,7 @@ from tests import _slowport
 from tests._device import FakeSerial, port_of, until
 
 from ser2netweb.config import MappingConfig
-from ser2netweb.engine import serial_io, serial_link
+from ser2netweb.engine import bridge, serial_io, serial_link
 from ser2netweb.engine.bridge import MappingRunner
 
 POSIX = os.name == "posix"
@@ -90,8 +90,9 @@ async def _stop_while_closing_on_demand():
         await until(lambda: r._link.is_open)
         await r.serial_write(b"x" * 40000, "client")  # (the device takes nothing)
         r._clients.clear()
-        r._refresh_clients()
-        await until(lambda: r._link.writer is None)   # the close is under way
+        with mock.patch.multiple(bridge, PORT_STALL_S=0.1, PORT_STALL_MAX_S=0.1):
+            r._refresh_clients()
+            await until(lambda: r._link.writer is None)   # the close is under way
         await asyncio.wait_for(r.stop(), 10)
         why = await can_open(p.path)
         assert not why, why
@@ -312,8 +313,9 @@ async def _on_demand_slow_line():
         _r, w = await asyncio.open_connection("127.0.0.1", port_of(runner))
         w.write(b"x" * 5000)
         await until(lambda: len(port.waiting) == 5000)
-        w.close()
-        await until(lambda: st.waiting, 20)
+        with mock.patch.multiple(bridge, PORT_STALL_S=1.0, PORT_STALL_MAX_S=1.0):
+            w.close()
+            await until(lambda: st.waiting, 20)
         assert st.bytes_dropped == 5000, st.bytes_dropped
 
 

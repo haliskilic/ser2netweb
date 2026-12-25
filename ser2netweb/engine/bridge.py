@@ -122,8 +122,8 @@ from .access import AccessPolicy, connection_order, server_ssl
 from .protocols import make_session
 from .protocols.base import BREAK, ProtocolError, ProtocolSession
 from .serial_link import (
-    SENT_POLL_S, SERIAL_CLOSE_TIMEOUT_S, Backoff, FailureLog, Hints, NoteLog, SerialLink, Steadiness, close_stream, fmt_duration,
-    sent_within, unsent,
+    SENT_POLL_S, Backoff, FailureLog, Hints, NoteLog, SerialLink, Steadiness, close_stream,
+    fmt_duration, sent_within, unsent,
 )
 from .writerhold import WriterHold
 
@@ -165,6 +165,13 @@ BREAK_S = 0.25
 # its output (flow control, a driver that never reports an empty queue) delays the command
 # no more than this, since an RFC 2217 client waits about 3 s for its answer
 SETTLE_MAX_S = 2.0
+# before the port is closed for want of a client (open on connect) or put back to the
+# mapping's settings, it gets this long without any progress to send what it holds: an OS
+# that reports no output queue (a PTY, some USB adapters) takes many KB in one piece and
+# then nothing for seconds. More at a low baud rate (twice the line time of 4 KiB), at most
+# PORT_STALL_MAX_S.
+PORT_STALL_S = 10.0
+PORT_STALL_MAX_S = 60.0
 # packing without a gap (a delimiter and / or a frame size only): an unfinished frame is
 # sent after this long without a byte from the device, so nothing is held back for good
 PACK_IDLE_FLUSH_S = 1.0
@@ -239,7 +246,7 @@ def _keep_after_end(reader: asyncio.StreamReader) -> None:
 def _socket_events(sock: Any) -> tuple[bool, bool]:
     """(the connection is lost, its peer has ended its data) as the OS has it, also while
     nothing is read from it (POSIX; elsewhere nothing is known: False, False)."""
-    if sock is None or not hasattr(select, "poll"):
+    if sys.platform == "win32" or sock is None or not hasattr(select, "poll"):
         return False, False
     fd = sock.fileno()
     if fd < 0:
@@ -1254,6 +1261,7 @@ class _ClientConn:
         commands that act on the port (each after what came before it; see the module
         docstring). Returns whether something was written to the port."""
         runner, session, parts = self.runner, self._session, self._parts
+        assert session is not None  # noqa: S101 - as in _pump_net_to_serial
         read_only = runner.mapping.network.read_only
         written = False
         before: Any = None
@@ -2085,11 +2093,10 @@ class MappingRunner:
 
     async def _port_sent_out(self, give_up: Callable[[], bool]) -> None:
         """Wait while the port gets on with sending what it holds: until all of it is out,
-        the port has sent nothing for SERIAL_CLOSE_TIMEOUT_S (longer at a very low baud
-        rate, where a driver reports its progress in big steps), or ``give_up``."""
+        the port has sent nothing for PORT_STALL_S, or ``give_up``."""
         sent, moved = self.port_sent(), time.monotonic()
         baud = getattr(self._link.serial, "baudrate", 0) or self.mapping.serial.baudrate
-        stall = max(SERIAL_CLOSE_TIMEOUT_S, 2 * 256 * 11 / max(1, int(baud)))
+        stall = min(PORT_STALL_MAX_S, max(PORT_STALL_S, 2 * 4096 * 11 / max(1, int(baud))))
         while self._port_unsent() and not give_up():
             now, before = time.monotonic(), sent
             sent = self.port_sent()
@@ -2859,9 +2866,11 @@ class MappingRunner:
                 self.status.state = "running"
                 if not steady.quiet:
                     said = ""
-                both = f"{da} <-> {db}"
-                steady.opened(st.bytes_in + st.bytes_out, lambda both=both: self._log(
-                    f"serial bridge open: {both}{failures.recovered()}"))
+
+                def say(both: str = f"{da} <-> {db}") -> None:
+                    self._log(f"serial bridge open: {both}{failures.recovered()}")
+
+                steady.opened(st.bytes_in + st.bytes_out, say)
                 self.history.event("port-open", device=f"{da} <-> {db}",
                                    settings=f"{sides[0].compact()} <-> {sides[1].compact()}")
                 notes(self.status.warnings)

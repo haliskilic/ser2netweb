@@ -199,7 +199,7 @@ async def _stopped_as_it_connects():
     asyncio.wait_for returns the connection then, and loses the cancellation.)"""
     for cancelled in (True, False):
         logs = []
-        runner = MappingRunner(client_mapping(4001), logger=logs.append)
+        runner = MappingRunner(client_mapping(free_port()), logger=logs.append)
         conn, reached, go = _Conn(), asyncio.Event(), asyncio.Event()
 
         async def open_connection(*_args, conn=conn, reached=reached, go=go, **_kwargs):

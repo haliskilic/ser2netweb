@@ -444,7 +444,7 @@ async def _pool_without_a_running_member():
     logs = []
     member = MappingRunner(MappingConfig.from_dict({
         "name": "lab-1", "serial": {"port": "/dev/ttyFAKE"},
-        "network": {"bind_ip": "127.0.0.1", "port": 4001, "pool": "lab"}}))
+        "network": {"bind_ip": "127.0.0.1", "port": 0, "pool": "lab"}}))
     p = pool.PoolListener(PortPool(name="lab", bind_ip="127.0.0.1", port=0), lambda: [member],
                           logs.append)
     await p.start()
