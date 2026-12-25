@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import dataclasses
 import hmac
 import logging
@@ -41,8 +42,8 @@ from .can.manager import CanManager
 from .capture import Captures
 from .certwatch import CertWatch
 from .config import (
-    AppConfig, ConfigStore, ConfigWriteError, User, fold, lock_down_dir, mapping_file,
-    node_name as configured_name, valid_mapping_id,
+    AppConfig, ConfigError, ConfigStore, ConfigWriteError, User, fold, lock_down_dir,
+    mapping_file, node_name as configured_name, unstorable_text, valid_mapping_id,
 )
 from .contentwatch import ContentWatch
 from .engine.replay import ReplayManager
@@ -214,13 +215,26 @@ def _audit_too_old(path: str, max_age_s: float, now: float) -> bool:
 def _rotate_audit(path: str, keep: int) -> None:
     """audit.log -> audit.log.1, .1 -> .2 ... up to audit.log.<keep>, or as far as older
     files are there (a period set before left them: the chain keeps its length, up to
-    AUDIT_FILES_KEPT); the oldest beyond goes. Under _AUDIT_LOCK. Raises OSError."""
+    AUDIT_FILES_KEPT); the oldest beyond goes. audit.log is moved aside first, as all.log is
+    (RetainingFileHandler.doRollover): when that fails (Windows: another program has it
+    open) the older files stay as they are, however often it is tried again. The files are
+    shifted only up to a number that is free, so one of them held open costs no other at
+    the next try. Under _AUDIT_LOCK. Raises OSError."""
     while keep < AUDIT_FILES_KEPT and os.path.exists(f"{path}.{keep + 1}"):
         keep += 1
-    for i in range(keep - 1, 0, -1):
-        if os.path.exists(f"{path}.{i}"):
+    aside = path + ".rotating"
+    if not os.path.exists(aside):   # (else ser2netweb ended halfway here: that one goes in first)
+        os.replace(path, aside)
+    try:
+        last = next((i for i in range(1, keep) if not os.path.exists(f"{path}.{i}")), keep)
+        for i in range(last - 1, 0, -1):
             os.replace(f"{path}.{i}", f"{path}.{i + 1}")
-    os.replace(path, path + ".1")
+        os.replace(aside, path + ".1")
+    except OSError:
+        if not os.path.exists(path):
+            with _suppress(OSError):
+                os.replace(aside, path)
+        raise
 
 
 def _first_stamp(path: str) -> float | None:
@@ -1346,16 +1360,21 @@ class AppState:
         logged and audited; returns them."""
         days = self.config.external_users_expire_days
         async with self.config_lock:
-            gone = self.signins.expired(self.config.users, days)
+            # (by storage.now(), as every age retention counts: a system clock stepped ahead
+            # meanwhile removes nobody early)
+            gone = self.signins.expired(self.config.users, days, storage.now())
             if not gone:
                 return []
             before, tokens = self.config.users, self.config.personal_tokens
+            library = copy.deepcopy(self.config.console_library)
             self.config.users = [u for u in before if not any(u is g for g in gone)]
-            self.config.prune_personal_tokens()  # (their access tokens go with them)
+            self.config.prune_personal_tokens()  # (their access tokens go with them,
+            self._prune_library()                # and their saved console commands)
             try:  # removing accounts can't make a valid config invalid: like the CLI's
                 await self.write_config(validate=False)
             except OSError as e:
                 self.config.users, self.config.personal_tokens = before, tokens
+                self.config.console_library = library
                 self.log(f"could not save the removal of unused LDAP/OIDC accounts: {e}")
                 return []
         for u in gone:
@@ -1436,6 +1455,13 @@ class AppState:
         if changed is None or changed == noted:
             self._outside_edit = (now, noted if changed is not None else -1.0)
             return
+        # looked at again in turn with the saves: one that had just put its file in place,
+        # and not noted yet that it is its own, is no outside edit
+        async with self.config_lock:
+            changed = await asyncio.to_thread(self.store.changed_on_disk)
+        if changed is None or changed == noted:
+            self._outside_edit = (now, noted if changed is not None else -1.0)
+            return
         self._outside_edit = (now, changed)
         if changed == 0.0:
             self.log("WARNING: config.json is gone from the data directory; ser2netweb goes on "
@@ -1468,8 +1494,12 @@ class AppState:
             return False, "the request was unreadable or too old; run the command again"
         if request.get("action") == "reload":  # `ser2netweb --reload`
             from .reload import reload_config
-            return await reload_config(self, "command line", user=accounts.ACTOR)
+            ok, message = await reload_config(self, "command line", user=accounts.ACTOR)
+            return ok, (f"config.json reloaded: {message}" if ok else
+                        f"config.json not reloaded: {message} — the running configuration "
+                        "is kept")
         async with self.config_lock:
+            self._prune_library()  # (nothing an account of that name left goes to a new one)
             try:
                 change = accounts.apply(self.config, request)
             except accounts.AccountError as e:
@@ -1522,13 +1552,33 @@ class AppState:
 
     async def asave(self, *, backup: bool = True) -> bool:
         """write_config(), with ConfigWriteError (a ConfigError) when config.json can't be
-        written. Changes go through edit_config, which undoes them when this fails. backup
-        and the result: ConfigStore.save."""
+        written, and a ConfigError for text it can't hold (_unstorable). Changes go through
+        edit_config, which undoes them when this fails. backup and the result:
+        ConfigStore.save."""
         try:
             return await self.write_config(backup=backup)
         except OSError as e:
             raise ConfigWriteError(_("Could not save config.json: {0}").format(
                 e.strerror or e)) from e
+        except UnicodeEncodeError as e:
+            raise self._unstorable() from e
+
+    def _unstorable(self) -> ConfigError:
+        """The refusal of a change with text config.json can't hold (half a surrogate pair,
+        which only a JSON escape can make), naming where it is, as an edit of a mapping
+        says it (MappingConfig.validate_input). Before the change is undone."""
+        spot = unstorable_text(self.disk_config().to_dict()) or "config.json"
+        return ConfigError(_("{0} has a character that can't be stored: an unpaired "
+                             "surrogate escape (\\ud800 to \\udfff).").format(spot))
+
+    def _prune_library(self) -> None:
+        """Drop the saved console commands of the accounts that are gone, and of the
+        mappings gone from both the live and the saved configuration."""
+        console_library.prune(self.config.console_library, self._mapping_ids(),
+                              {u.username for u in self.config.users})
+
+    def _mapping_ids(self) -> set[str]:
+        return {m.id for m in self.config.mappings} | {m.id for m in self.saved.mappings}
 
     def _layers(self) -> tuple[list[dict], list[dict]]:
         return ([m.to_dict() for m in self.config.mappings],
@@ -1572,17 +1622,23 @@ class AppState:
                 # with it, in the same save; so do its saved console commands, and those of
                 # a mapping that is gone from the live and the saved configuration
                 self.config.prune_personal_tokens()
-                mapping_ids = {m.id for m in self.config.mappings} | \
-                    {m.id for m in self.saved.mappings}
-                console_library.prune(self.config.console_library, mapping_ids,
-                                      {u.username for u in self.config.users})
+                self._prune_library()
                 # (and a gone mapping's default bootloader environment and board)
-                bootenv_section.prune(self.config.bootenv, mapping_ids)
+                bootenv_section.prune(self.config.bootenv, self._mapping_ids())
+            except UnicodeEncodeError as e:   # (the block measured or wrote such a text)
+                refusal = self._unstorable()
+                undo()
+                raise refusal from e
             except BaseException:
                 undo()
                 raise
-            live = self._layers() != layers
-            written = self.disk_config().to_dict() != before
+            try:
+                live = self._layers() != layers
+                written = self.disk_config().to_dict() != before
+            except BaseException:   # (a value that can't be compared, nested too deeply: kept,
+                if not keep_on_failure:     # it would fail every later change here too)
+                    undo()
+                raise
             if not live and not written:
                 return
             try:  # the live configuration, also when nothing is written

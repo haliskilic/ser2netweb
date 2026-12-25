@@ -634,7 +634,7 @@ async def revert(state: AppState, mappings: Ids = (), can_buses: Ids = (), *,
         # as a reload: what changed restarts, what is back starts, what is gone stops (and
         # a CAN bus whose adapter settings were set live starts afresh with the saved ones)
         applied = await reload.apply_changes(state, before)
-        outcome.failed = applied.failed
+        outcome.failed = applied.failed_of([(d.kind, d.id) for d in outcome.changed])
     if later:
         await _later_events(state, "revert", later, actor,
                             mappings is None and can_buses is None)
@@ -656,11 +656,23 @@ async def _delete_bus_files(state: AppState, bus_id: str) -> None:
 
 
 # ------------------------------------------------------------------ new defaults
+def keep_captures(state: AppState, mappings: list[MappingConfig]) -> None:
+    """Give new defaults (a file read again, a backup) the ends of the timed captures as they
+    are now, in place: capture state, not a setting of theirs, so neither a file written
+    before a capture began nor a backup made during one restarts a mapping, ends its
+    capture or begins an old one again. A mapping that is not here yet has none."""
+    for m in mappings:
+        now = state.config.get_mapping(m.id) or state.saved.get_mapping(m.id)
+        m.options.trace_until = now.options.trace_until if now is not None else 0.0
+
+
 def rebased(state: AppState, mappings: list[MappingConfig],
             can_buses: list[CanBusConfig]) -> tuple[list[MappingConfig], list[CanBusConfig]]:
-    """The live lists a rebase onto these defaults gives, changing nothing: an id without
-    a live change follows them (an unchanged one keeps its live object, its runner's), one
-    with a live change keeps its live version (one deleted live stays deleted)."""
+    """The live lists a rebase onto these defaults gives, without changing the state: an id
+    without a live change follows them (an unchanged one keeps its live object, its
+    runner's), one with a live change keeps its live version (one deleted live stays
+    deleted). The defaults get the timed captures' ends (keep_captures)."""
+    keep_captures(state, mappings)
     changes = live_changes(state)
     return (_rebased(state.config.mappings, mappings, changes.mappings),
             _rebased(state.config.can_buses, can_buses, changes.can_buses))
@@ -717,8 +729,9 @@ def rebase(state: AppState, mappings: list[MappingConfig],
     validate then (check=False: the caller checked that already). Returns (MAPPING or
     CAN_BUS, id) of each one deleted live that the new defaults don't have either: gone for
     good, its files are for delete_dropped once the change is kept. `events`: gets a
-    LINE_EVENT live-change (by `actor`, via: reload | restore) for each mapping whose live
-    version this changes, adds or removes (written by the caller once it is kept)."""
+    LINE_EVENT live-change (by `actor`, via: reload | restore) for each mapping and CAN bus
+    whose live version this changes (a CAN bus: with its `sections`), adds or removes
+    (written by the caller once it is kept)."""
     changes = live_changes(state)
     live_maps, live_buses = rebased(state, mappings, can_buses)
     if check:
@@ -733,13 +746,21 @@ def rebase(state: AppState, mappings: list[MappingConfig],
     state.saved.mappings[:] = copy.deepcopy(mappings)
     state.saved.can_buses[:] = copy.deepcopy(can_buses)
     if events is not None:
-        was = {m.id: m.to_dict() for m in state.config.mappings}
-        now = {m.id: m.to_dict() for m in live_maps}
-        for mid in sorted(set(was) | set(now)):
-            change = ("added" if mid not in was else "removed" if mid not in now else
-                      "changed" if was[mid] != now[mid] else "")
-            if change:
-                events.add(f"m-{mid}", "live-change", actor, change=change, via=via)
+        for kind, before, after in ((MAPPING, state.config.mappings, live_maps),
+                                    (CAN_BUS, state.config.can_buses, live_buses)):
+            was = {x.id: x.to_dict() for x in before}
+            now = {x.id: x.to_dict() for x in after}
+            for item_id in sorted(set(was) | set(now)):
+                a, b = was.get(item_id), now.get(item_id)
+                if a == b:
+                    continue
+                details: dict[str, Any] = {"change": ADDED if a is None else REMOVED
+                                           if b is None else CHANGED}
+                if kind == CAN_BUS and a is not None and b is not None:
+                    details["sections"] = sorted(k for k in a.keys() | b.keys()
+                                                 if a.get(k) != b.get(k))
+                events.add(("m-" if kind == MAPPING else "c-") + item_id, "live-change",
+                           actor, **details, via=via)
     state.config.mappings[:] = live_maps
     state.config.can_buses[:] = live_buses
     return dropped

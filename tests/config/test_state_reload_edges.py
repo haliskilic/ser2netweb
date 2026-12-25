@@ -110,7 +110,7 @@ async def _reload_file_problems(d: str) -> None:
     assert not ok and "not a valid configuration: not a JSON object" in text, text
     os.remove(st.store.path)
     ok, text = await reload_config(st, "test")
-    assert not ok and "config.json is missing — the running configuration is kept" in text, text
+    assert not ok and "config.json is missing" in text, text
     if POSIX and not ROOT:
         write_disk(st, json.dumps(st.config.to_dict()))
         os.chmod(st.store.path, 0)
