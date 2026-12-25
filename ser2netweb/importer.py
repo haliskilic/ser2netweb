@@ -222,9 +222,10 @@ def parse_mappings_file(raw: bytes, filename: str = "", data_dir: str = "",
         if masked := _masked(m, MAPPING_SECRETS):
             warnings.append(_("Mapping #{0} ({1}): {2}").format(i, m.name, masked))
         absent.append(absent_settings(item))
-        # (the content rules: said in the row of a mapping that has some, _steps)
+        # (the content rules and line actions: said in the row of a mapping that has some,
+        # _merged)
         names = list(dict.fromkeys(re.sub(r"\[\d+\]", "[]", p) for p in absent[-1]
-                                   if p != CONTENT_RULES))
+                                   if p not in (CONTENT_RULES, LINE_ACTIONS)))
         if names:
             warnings.append(_("Mapping #{0} ({1}): the file has no {2} (an export of an older "
                               "version?). Merged into a mapping of the same name, they keep "
@@ -364,9 +365,10 @@ def _masked(item: Union[MappingConfig, CanBusConfig],
 
 
 CONTENT_RULES = "options.content_rules"
+LINE_ACTIONS = "options.line_actions"
 _FULL_MAPPING = MappingConfig().to_dict()
 _FULL_MAPPING["options"]["content_rules"] = []   # (to_dict leaves an empty list out)
-_FULL_MAPPING["options"]["line_actions"] = []
+_FULL_MAPPING["options"]["line_actions"] = []    # (as well)
 _FULL_BUS = CanBusConfig().to_dict()
 _FULL_POINT = dataclasses.asdict(ModbusPoint())
 _POINT = re.compile(r"modbus_poll\.points\[(\d+)\]")
@@ -408,7 +410,7 @@ def _with_kept(file: dict[str, Any], old: dict[str, Any], absent: list[str]) -> 
         src, dst = old, d
         for part in head.split(".") if head else ():
             src, dst = src[part], dst[part]
-        if key in src:   # (content_rules: only when there are any)
+        if key in src:   # (content_rules, line_actions: only when there are any)
             dst[key] = copy.deepcopy(src[key])
     return d
 
@@ -653,6 +655,9 @@ def _merged(target: MappingConfig, m: MappingConfig, classic: bool,
         result.id = target.id
         if CONTENT_RULES in absent and (n := len(target.options.content_rules)):
             notes.append(_("the file has no content alerts: the mapping keeps its own ({0})")
+                         .format(n))
+        if LINE_ACTIONS in absent and (n := len(target.options.line_actions)):
+            notes.append(_("the file has no DTR / RTS actions: the mapping keeps its own ({0})")
                          .format(n))
         return result, notes
     result, notes = _overlay(target, m, "enabled" in absent), []
