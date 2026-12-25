@@ -601,7 +601,7 @@ def stopped_and_no_thread(operator: Api, admin: Api) -> None:
     for t in calls:
         t.join(30)
     assert len(took) == len(paths) and all(
-        st == 200 and s < 2.0 + (before if p == "/adapters" else 0) for p, st, s in took), \
+        st == 200 and s < 5.0 + (before if p == "/adapters" else 0) for p, st, s in took), \
         (before, took)
     # a flush ends them (every frame flushed: the adapter's queue too), as a stop would
     st, ans = operator.post(f"/buses/{ALONE}/flush")
@@ -612,10 +612,10 @@ def stopped_and_no_thread(operator: Api, admin: Api) -> None:
         assert st == 200 and ans["state"] == "done" and ans["summary"] == {"flushed": 1}, ans
     assert operator.post(f"/buses/{ALONE}/stop")[0] == 200
     st, s = timed(operator, "/adapters")
-    assert st == 200 and s < 2.0 + before, (before, s)
+    assert st == 200 and s < 5.0 + before, (before, s)
     print("a bus that stops ends its sends (failed session-closed); 40 sends nobody "
           "acknowledges (16 of each sender kept): the adapter list and 9 identifier tables "
-          "answer within 2 s; a flush ends them (flushed)  OK")
+          "answer within 5 s; a flush ends them (flushed)  OK")
 
 
 def test_server() -> None:

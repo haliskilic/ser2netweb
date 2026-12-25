@@ -536,7 +536,7 @@ def stream_route(ctx: Ctx) -> WebSocketRoute:
                     raise ValueError("settings: an object of bus settings")
                 base = conn.hub.snapshot()["settings"]["wanted"] or {}
                 merged = {**base, **wanted}
-                unused_settings_off(wanted, merged)   # (as PUT .../settings)
+                unused_settings_off(wanted, merged, base)   # (as PUT .../settings)
                 settings = _read_settings(merged)
                 result = await asyncio.to_thread(conn.hub.settings_set, conn.session, settings)
                 # (a live change of the bus, as PUT .../settings makes it)

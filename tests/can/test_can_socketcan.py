@@ -10,7 +10,7 @@ transmitter delay compensation (the nested IFLA_CAN_TDC) both ways, and what the
 lacks refused before the interface goes down; the LED blink (identify) through the helper,
 NotPermitted without one.
 
-With vcan0 and vcan1 (Linux; tools/in_netns.sh and CI create them with the CAN FD MTU):
+With vcan0 and vcan1 (Linux; CI creates them, .github/workflows/ci.yml with the CAN FD MTU):
 CAN FD frames, error frames, the own echo (MSG_CONFIRM) and frames of other programs, the
 kernel's time stamps, SO_RXQ_OVFL drops counted exactly, link info over rtnetlink without
 privilege, adapter discovery and resolving by name, the refusals for a virtual interface,
@@ -19,7 +19,7 @@ coverage's tracer). Without vcan
 that part prints a SKIP line; SER2NETWEB_VCAN_TESTS=1 (set in CI where it could create them)
 makes it fail instead.
 
-Run: tools/in_netns.sh python3 tests/can/test_can_socketcan.py  (or python3 tests/... on a host
+Run (in a network namespace of its own, see ci.yml): python3 tests/can/test_can_socketcan.py  (or python3 tests/... on a host
 that has vcan0 and vcan1)
 """
 import asyncio
@@ -811,7 +811,7 @@ def main():
         and os.path.exists("/sys/class/net/vcan1")
     if not have:
         why = ("not Linux" if not sys.platform.startswith("linux")
-               else "no vcan0/vcan1 (tools/in_netns.sh creates them)")
+               else "no vcan0/vcan1 (the ip commands of .github/workflows/ci.yml create them)")
         if OPT_IN:
             print(f"FAIL SocketCAN tests on vcan requested (SER2NETWEB_VCAN_TESTS=1) but {why}")
             return 1

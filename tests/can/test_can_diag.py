@@ -726,6 +726,7 @@ def test_on_the_simulated_bus():
             other.send(0x200, b"\x02")
         assert _wait(lambda: hub.snapshot()["totals"]["errors"] >= 10, 10), \
             hub.snapshot()["totals"]
+        assert _wait(lambda: other.state == "bus-off", 10), (name, other.state)
         for i in range(30):
             peer.send(0x100 + i % 4, b"\x01")
         assert _wait(lambda: hub.snapshot()["totals"]["rx"] >= 30, 10), hub.snapshot()["totals"]

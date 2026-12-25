@@ -373,6 +373,26 @@ def test_damaged_after_the_start():
           "the reason, no traceback  OK")
 
 
+def test_unreadable_lines_are_told():
+    env = Env("rp-edge-lines")
+    try:
+        path = os.path.join(env.dir, "holes.log")
+        with open(path, "w") as f:
+            f.write("(1700000000.000000) can0 100#01\nnot a frame\n"
+                    "(1700000000.001000) can0 101#0\n(1700000000.002000) can0 102#03\n")
+        job = env.replay(path, {"asap": True, "loops": 2})
+        assert job.wait(15) and job.state == "done", job.status()
+        r = job.status()["result"]
+        assert (r["sent"], r["unreadable"]) == (4, 2) and "line 2" in r["unreadable_first"], r
+        assert "2 lines of the file could not be read" in job.summary(), job.summary()
+    finally:
+        env.close()
+    from ser2netweb.can.history_replay import parse_time
+    _refused(lambda: parse_time("9999-12-31T23:59:59-01:00", "to"), text="too large")
+    print("a replay tells how many lines of its file could not be read; a time past the year "
+          "9999 is refused  OK")
+
+
 def test_upload_discarded_when_done():
     env = Env("rp-edge-upload")
     try:
@@ -607,6 +627,7 @@ def main():
     test_bus_stops_before_the_last_frame()
     test_stopped_while_counting()
     test_damaged_after_the_start()
+    test_unreadable_lines_are_told()
     test_upload_discarded_when_done()
     test_slow_bus_expires_nothing()
     test_window_follows_the_bus()

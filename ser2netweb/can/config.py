@@ -312,7 +312,8 @@ class CanMqtt:
     signals: bool = True       # decoded signals: <base>/signals/<message>/<signal>
     value_format: str = "text"  # MQTT_VALUES
     retain: bool = False       # signal values retained (a subscriber gets the latest at once)
-    signals_ms: int = 500      # a message's values at most once per this many ms (0: each frame)
+    signals_ms: int = 500      # a message's values at most once per this many ms
+    #                            (0: the latest every 50 ms, mqtt.TICK_S)
     status: bool = True        # <base>/bus: the bus's state (retained)
     status_s: int = 10
     payload_format: str = "plain"   # MQTT_PAYLOADS: signals as Sparkplug B metrics
@@ -397,8 +398,11 @@ class CanBusConfig:
                                               skip=("rules",)))
         bus.alerts.rules = _objects(AlertRule, al.get("rules"), notes, path + "alerts.rules",
                                     with_id=True)
-        bus.mqtt = CanMqtt(**_read_values(CanMqtt, _section(d, "mqtt", path), notes,
-                                          path + "mqtt."))
+        mq = _section(d, "mqtt", path)
+        bus.mqtt = CanMqtt(**_read_values(CanMqtt, mq, notes, path + "mqtt.",
+                                          skip=("frame_ids",)))
+        if "frame_ids" in mq:
+            bus.mqtt.frame_ids = _allow_ids(mq["frame_ids"], notes, path + "mqtt.frame_ids")
         for svc in services.values():
             if isinstance(svc.bind_ip, str):
                 svc.bind_ip = canonical_ip(svc.bind_ip)
@@ -683,8 +687,8 @@ def _read_values(cls: Any, d: dict[str, Any], notes: list[FieldNote], path: str 
 
 
 def _allow_ids(value: Any, notes: list[FieldNote], path: str) -> str:
-    """tx.allow_ids from JSON. "" allows every identifier, so what is no text must not become
-    that: a list (as allowed_client_ips is one) is read as its entries, anything else as a
+    """tx.allow_ids (and mqtt.frame_ids, which has the same syntax) from JSON. "" allows every
+    identifier, so what is no text must not become that: a list (as allowed_client_ips is one) is read as its entries, anything else as a
     text that names no identifier, and the hub then allows none. An edit refuses both."""
     if value is None or isinstance(value, str):
         return value or ""

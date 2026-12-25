@@ -209,6 +209,8 @@ class PcapReader(Reader):
                 self._skip(where, f"interface {iface.name or '?'} has link type {iface.linktype}, "
                            f"not CAN ({LINKTYPE_CAN_SOCKETCAN}); its packets are skipped")
             return None
+        if not data:     # (a packet that only carries comments, as this server's notes)
+            return None
         try:
             frame = frame_of_packet(data, self._next_seq(seq), ts, tx)
         except ValueError as e:

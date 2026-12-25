@@ -356,6 +356,11 @@ def test_allow_ids():
             assert "Not an identifier or a range of them" in str(e), str(e)
             continue
         raise AssertionError(bad)
+    # mqtt.frame_ids that is no text must not become "every identifier"
+    for value, want in ((["100", "7DF"], "100, 7DF"), (None, ""), ("100-1FF", "100-1FF")):
+        notes = []
+        b = CanBusConfig.from_dict({"name": "x", "mqtt": {"frame_ids": value}}, notes)
+        assert b.mqtt.frame_ids == want and len(notes) == isinstance(value, list), (value, notes)
     print("tx.allow_ids: ids, ranges, 29-bit ones; anything else refused  OK")
 
 

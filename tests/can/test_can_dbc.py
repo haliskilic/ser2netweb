@@ -71,7 +71,7 @@ def test_pathological_files_refused_quickly():
     before = _children_peak_mb()
     huge_message = HEADER + 'BO_ 100 Huge: 4000000000 ECU\n SG_ S : 0|8@1+ (1,0) [0|0] "" ECU\n'
     refused(huge_message, "line ", "Huge", "4000000000", "at most 64", within=10)
-    refused(HEADER + 'BO_ 100 Big: 65 ECU\n', "Big", "at most 64", within=10)
+    refused(HEADER + 'BO_ 100 Big: 1786 ECU\n', "Big", "at most 64", within=10)
     refused(HEADER + 'BO_ 100 Long: 999999999999999999999 ECU\n', "BO_", within=10)
     huge_signal = HEADER + 'BO_ 100 M: 8 ECU\n SG_ S : 0|4000000000@1+ (1,0) [0|0] "" ECU\n'
     refused(huge_signal, "signal S", "4000000000 bits", within=10)
@@ -487,8 +487,19 @@ def test_frozen_entry_runs_the_parser():
     print("a frozen build's parser process reaches worker_main  OK")
 
 
+def test_long_j1939_messages_left_out():
+    """A parameter group of the transport protocol (65 to 1785 bytes) costs itself only."""
+    db = dbc.load((HEADER + 'BO_ 2566843646 VI: 200 ECU\n'
+                   ' SG_ Vin : 1200|64@1+ (1,0) [0|0] "" ECU\n\n'
+                   'BO_ 100 Short: 8 ECU\n SG_ S : 0|8@1+ (1,0) [0|0] "" ECU\n').encode(), "dbc")
+    assert [(m.name, len(m.signals)) for m in db.messages] == [("Short", 1)], db.messages
+    assert any("message VI is 200 bytes long" in w for w in db.warnings), db.warnings
+    print("J1939 messages of several frames are left out with a warning, the rest is read  OK")
+
+
 def main():
     test_pathological_files_refused_quickly()
+    test_long_j1939_messages_left_out()
     test_parser_process_is_isolated()
     test_model_and_decode_without_cantools()
     test_agrees_with_cantools()

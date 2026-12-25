@@ -433,6 +433,10 @@ def test_pcapng_blocks():
     assert reader.dropped == 3, reader.dropped                     # (0xFFFF: not known)
     assert reader.problems == ["block 2: a packet before any interface", "block 8: if_tsresol 31",
                                "block 9: if_tsresol 249", "block 12: cut packet"], reader.problems
+    # a packet without data that only carries a comment is no frame that could not be read
+    got, reader = _read(SHB_BLOCK + _idb(b"c0") + _block(pcapng.EPB, struct.pack(
+        "<IIIII", 0, 0, 0, 0, 0) + _opt(1, b"note") + _opt(0, b"")))
+    assert not got and not reader.problems and not reader.skipped, (got, reader.problems)
     # damage at the end: a cut block header, a cut block; the frames before it count
     good = F.encoder("pcapng").encode([Frame(1, T0, 0, 0x55, 0, 1, b"\x55", 0)], "can0")
     for tail, why in ((b"\x06\x00\x00\x00\x40", "block 4: cut block header"),

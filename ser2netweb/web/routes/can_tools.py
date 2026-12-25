@@ -25,7 +25,7 @@ from starlette.responses import JSONResponse, Response
 
 from ... import live
 from ...can.config import DATABASES_MAX, DB_EXTENSIONS, valid_db_name
-from ...can.frame import CAN_RTR_FLAG, fmt_id, parse_id
+from ...can.frame import CAN_RTR_FLAG, F_FD, fmt_id, parse_id
 from ...i18n import _
 from .can import (_BAD_INPUT, CanCalls, Caller, _error, _hub_text, _json_body, _not_found,
                   _object, _stopped)
@@ -889,8 +889,13 @@ def _messages(sig: Any) -> dict[str, Any]:
                 "choices": {str(k): v for k, v in s.choices.items()},
                 "start": _json(to_physical(s, starts.get(s.name, 0), False)),
                 "comment": s.comment[:200], "multiplexer": s.is_multiplexer,
-                "multiplexed": s.multiplexer_signal is not None, "e2e": role})
-        out.append({"name": m.name, "id": fmt_id(m.can_id), "len": m.length, "fd": m.fd,
+                "multiplexed": s.multiplexer_signal is not None,
+                # (which multiplexer's raw values, as [from, to] pairs, the signal comes with)
+                "selected_by": s.multiplexer_signal,
+                "selected_when": ([list(r) for r in s.multiplexer_ids]
+                                  if s.multiplexer_ids is not None else None), "e2e": role})
+        out.append({"name": m.name, "id": fmt_id(m.can_id), "len": m.length,
+                    "fd": bool(sig.flags_of(m) & F_FD),   # (as it is sent: also a long one)
                     "senders": list(m.senders), "cycle_ms": m.cycle_time,
                     "database": index.origin.get(m.name, ""), "comment": m.comment[:200],
                     "signals": signals})
