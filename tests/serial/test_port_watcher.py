@@ -12,11 +12,13 @@ Checks (stand-in snapshot and signature; nothing is enumerated for real):
     changes (what wakes the mappings waiting for a port);
   * a list still being taken WAIT_S after it was begun is not waited for by current() (the
     last one is answered, as a fleet view's 3 s read needs; a caller that comes later does
-    not wait again), and is kept when it comes; one that fails still raises from current().
+    not wait again), and is kept when it comes; one that fails gives the last one too, and
+    does not stop the start-up.
 
 Run: python3 tests/test_port_watcher.py
 """
 import asyncio
+import logging
 import os
 import shutil
 import sys
@@ -271,12 +273,9 @@ async def _slow_scan():
             assert w.version == 2, "the list that came late is kept (a port came)"
             slow["on"] = "fail"
             await asyncio.sleep(0.05)
-            try:
-                await w.current(max_age=0.0)
-            except OSError:
-                pass
-            else:
-                raise AssertionError("a scan that fails within WAIT_S raises from current()")
+            got = await w.current(max_age=0.0)
+            assert [p["device"] for p in got] == ["/dev/ttyS0", "/dev/ttyUSB0"], \
+                ("a scan that fails: the last list", got)
         finally:
             release.set()
             await w.stop()
@@ -285,8 +284,47 @@ async def _slow_scan():
 def test_current_does_not_wait_long():
     asyncio.run(_slow_scan())
     print("PortWatcher.current: a list that takes longer than WAIT_S is not waited for (the "
-          "last one is answered, one scan for all callers) and is kept when it comes; a "
-          "failing scan still raises  OK")
+          "last one is answered, one scan for all callers) and is kept when it comes; one "
+          "that fails: the last one too  OK")
+
+
+async def _failing_start():
+    broken = {"on": True}
+
+    def snapshot():
+        if broken["on"]:
+            raise OSError("no SetupAPI")
+        return [{"device": "COM3"}]
+    lines = []
+    handler = logging.Handler()
+    handler.emit = lambda record: lines.append(record.getMessage())
+    logger = logging.getLogger("ser2net")
+    logger.addHandler(handler)
+    changes = []
+    try:
+        with mock.patch.object(portlist, "snapshot", snapshot):
+            w = portlist.PortWatcher(interval=0.02, signature=lambda: ("a",),
+                                     on_change=changes.append)
+            await w.start()
+            try:
+                assert w.get() == [] and await w.current() == []
+                await asyncio.sleep(0.1)
+                assert len(lines) == 1 and "no SetupAPI" in lines[0], lines
+                broken["on"] = False
+                end = asyncio.get_running_loop().time() + 10
+                while not w.get() and asyncio.get_running_loop().time() < end:
+                    await asyncio.sleep(0.01)
+                assert w.get() == [{"device": "COM3"}] == changes[-1], (w.get(), changes)
+            finally:
+                await w.stop()
+    finally:
+        logger.removeHandler(handler)
+
+
+def test_failing_start():
+    asyncio.run(_failing_start())
+    print("PortWatcher: a list that can't be taken does not stop the start-up; it is logged "
+          "once and tried again at the polls  OK")
 
 
 def main():
@@ -295,6 +333,7 @@ def main():
     test_watcher_scans_on_change_and_demand()
     test_watcher_stopped_mid_scan()
     test_current_does_not_wait_long()
+    test_failing_start()
     print("\nPASS: the port list is enumerated when it may have changed")
 
 

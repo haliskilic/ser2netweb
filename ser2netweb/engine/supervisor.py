@@ -167,6 +167,7 @@ class Supervisor:
         self.trace_dir = trace_dir  # data/traces: the only place traces are written
         self.state_dir = state_dir  # data/: what runners keep across restarts (Sparkplug bdSeq)
         self._order: list[str] = []
+        self._config: Optional[AppConfig] = None  # start_all's: changed in place later
         self.log = logger or (lambda m: None)
         # per-mapping logger: defaults to the global logger with a "[name]" prefix
         self._logger_factory = logger_factory or (
@@ -192,7 +193,10 @@ class Supervisor:
         """A pool's member runners, in the order of the mappings: the transparent bridge's
         TCP server mappings that name it (config.pool_member)."""
         out = []
-        for mid in list(self._order):
+        # (as the configuration lists them now: a mapping taken out and put back, by a
+        # reload or Back to default, is at the end of _order)
+        listed = [m.id for m in self._config.mappings] if self._config is not None else []
+        for mid in dict.fromkeys([*listed, *self._order]):
             runner = self._runners.get(mid)
             if isinstance(runner, MappingRunner) and pool_member(runner.mapping) == name:
                 out.append(runner)
@@ -233,6 +237,7 @@ class Supervisor:
         its turn. A mapping whose stop_all() stop is still under way (it outlived
         STOP_ALL_TIMEOUT_S) is started in the background once that stop ends, so it can't
         hold up the others (an import or a restore stops all, then starts all)."""
+        self._config = config
         self._order = [m.id for m in config.mappings]
         # (in one pass: each against those started before it)
         notes = mqtt_start_warnings(config.mappings)

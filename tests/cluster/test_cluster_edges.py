@@ -27,7 +27,7 @@ transports - nothing here binds a wildcard address or broadcasts.
     be parsed is skipped;
   * discovery start: a UDP port that can't be bound or a listener that can't be made -
     discovery off with the reason, the socket closed; the beacon loop survives a send
-    that fails; no transport, no beacons; without psutil only the global broadcast.
+    that fails; two restarts at once leave one socket; no transport, no beacons; without psutil only the global broadcast.
 
 Run: python3 tests/cluster/test_cluster_edges.py
 """
@@ -648,6 +648,48 @@ def test_discovery_start_failures():
           "discovery off with the reason, the socket closed  OK")
 
 
+def test_restarts_at_once():
+    """Two settings saves at once each stop and start discovery: one socket and one beacon
+    loop are left, and none after a stop."""
+    opened = []
+
+    class Transport(FakeTransport):
+        def __init__(self):
+            super().__init__()
+            opened.append(self)
+
+        def close(self):
+            if self in opened:
+                opened.remove(self)
+
+    async def run():
+        d, loop = node(), asyncio.get_running_loop()
+
+        async def endpoint(*a, **k):
+            await asyncio.sleep(0.01)
+            return Transport(), None
+
+        async def save():
+            await d.stop()
+            await d.start()
+
+        def loops():
+            return sum(t.get_name() == "cluster-beacon" for t in asyncio.all_tasks())
+        fake = types.SimpleNamespace(**{k: getattr(socket, k) for k in dir(socket)
+                                        if k.isupper()}, socket=lambda *_a: FakeSock())
+        with patched(cluster_mod, socket=fake), patched(loop, create_datagram_endpoint=endpoint), \
+                patched(d, _broadcast_addrs=lambda: []):
+            await d.start()
+            for _ in range(3):
+                await asyncio.gather(save(), save())
+                assert (len(opened), loops()) == (1, 1), (len(opened), loops())
+            await d.stop()
+            assert (len(opened), loops()) == (0, 0), (len(opened), loops())
+    asyncio.run(run())
+    print("two saves of the cluster settings at once: one socket and beacon loop, none "
+          "after a stop  OK")
+
+
 class FakeTransport:
     def __init__(self):
         self.sent = []
@@ -709,6 +751,7 @@ def main():
     test_bounds()
     test_beacon_details()
     test_discovery_start_failures()
+    test_restarts_at_once()
     test_beacon_loop()
     print("\nPASS: cluster edges (streams, downloads, lessons, bounds, discovery start)")
 

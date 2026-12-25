@@ -717,9 +717,9 @@ def run_rereview(a: App, tls: bool) -> None:
     where: set[str] = set()
     real_take, real_build = replay_mod._Source._take, replay_mod.ReplyIndex.build
 
-    def take(it):
+    def take(it, pace):
         where.add(threading.current_thread().name.rpartition("_")[0])
-        return real_take(it)
+        return real_take(it, pace)
 
     def build(self, folder, spec, cancel=None):
         where.add(threading.current_thread().name.rpartition("_")[0])

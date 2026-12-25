@@ -32,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import os
+import re
 import stat
 import sys
 import weakref
@@ -186,21 +187,22 @@ def uucp_lock(device: str) -> Optional[UucpLock]:
 
 
 def _lock_pid(path: str) -> Optional[int]:
-    """The process number in a lock file: HDB style (ASCII, as minicom and lockdev write
-    it) or the old binary one (a 4-byte int)."""
+    """The process number in a lock file: HDB style (ASCII; lockdev and cu write only the
+    number, minicom "04711 minicom <user>", classic ser2net "      4711<tab>ser2net") or the
+    old binary one (a 4-byte int)."""
     try:
         with open(path, "rb") as fh:
             data = fh.read(64)
     except OSError:
         return None
-    text = data.strip()
-    if text.isdigit():
-        pid = int(text)
-    elif len(data) == 4:
+    if len(data) == 4 and not data.strip().isdigit():
         pid = int.from_bytes(data, sys.byteorder)
+    elif m := re.match(rb"\s*(\d{1,10})(?:\s|$)", data):
+        pid = int(m[1])
     else:
         return None
-    return pid if pid > 0 and pid != os.getpid() else None
+    # (a pid_t is a C int: os.kill takes no larger number)
+    return pid if 0 < pid < 2 ** 31 and pid != os.getpid() else None
 
 
 def _alive(pid: int) -> bool:

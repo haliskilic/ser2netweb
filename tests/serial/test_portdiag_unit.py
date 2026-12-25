@@ -114,9 +114,14 @@ def test_lock_process_checks():
         with open(lock, "wb") as fh:
             fh.write((2 ** 22 + 99).to_bytes(4, sys.byteorder))
         assert portdiag._lock_pid(lock) == 2 ** 22 + 99, "the old binary form"
-        with open(lock, "w", encoding="ascii") as fh:
-            fh.write("not a pid at all")
-        assert portdiag._lock_pid(lock) is None
+        for data, pid in ((b"04242 minicom hk\n", 4242),            # minicom
+                          (b"      4242\tser2net\n", 4242),        # classic ser2net
+                          (b"      4242\n", 4242), (b"4242", 4242),
+                          (b"not a pid at all", None), (b"4242abc\n", None), (b"", None),
+                          (b"9" * 25 + b"\n", None), (b"4294967296 x\n", None)):
+            with open(lock, "wb") as fh:
+                fh.write(data)
+            assert portdiag._lock_pid(lock) == pid, (portdiag._lock_pid(lock), data)
         with mock.patch.object(portdiag, "LOCK_DIRS", (folder,)), \
                 mock.patch.object(portdiag, "_alive", lambda pid: True), \
                 mock.patch.object(portdiag, "_program", lambda pid: ""):

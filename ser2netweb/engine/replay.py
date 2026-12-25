@@ -26,7 +26,8 @@ audit log and the operators' jobs list have the port, the app log the clients.
 
 Modes:
   timed    each client gets the device side as recorded (FROM_DEVICE; a serial pair's
-           A>B) from the start, on a monotonic schedule of the recorded times divided by
+           A>B) from the start, on a monotonic schedule of the recorded times (without
+           the steps of the wall clock between them: _Pace) divided by
            `speed` (0: as fast as possible), what is due within SLICE_S in one write and
            one wake-up, again and again with `loop` (a pass takes LOOP_PASS_MIN_S at least). The range is fixed when the
            job starts. One reader per job (_Source): the batches from the start of the
@@ -74,9 +75,11 @@ import asyncio
 import collections
 import concurrent.futures
 import contextlib
+import copy
 import dataclasses
 import datetime
 import ipaddress
+import itertools
 import os
 import re
 import secrets
@@ -92,6 +95,7 @@ from ..history import budget
 from ..history import records as R
 from ..history.capture import line_of, mapping_event
 from ..history.reader import HistoryReader
+from ..history.segment import read_manifest
 from ..i18n import _
 from . import modbus, netguard
 from .access import AccessPolicy, ip_in_nets, parse_nets, server_ssl
@@ -312,13 +316,56 @@ class BuildCancelled(Exception):
     node stopping)."""
 
 
+class _Pace:
+    """The times a timed replay's schedule goes by: the recorded wall-clock times with the
+    steps of the clock (CLOCK records) taken out, so that a clock set forward while the line
+    recorded is no silence of that length and one set back no burst."""
+
+    __slots__ = ("shift", "last", "old")
+
+    LATE_NS = 10**9         # a record written after the CLOCK record may be this much older
+    BACK_NS = 10**9         # a time this much before the last one is a step no record told of
+
+    def __init__(self) -> None:
+        self.shift = 0
+        self.last: Optional[int] = None
+        self.old: Optional[tuple[int, int, int]] = None   # the clock before the last step
+
+    def clock(self, attrs: dict[str, Any]) -> None:
+        step = attrs.get("step_ns")
+        if self.last is None or type(step) is not int:   # (nothing played before it)
+            return
+        begin, end = attrs.get("ref_from_ns"), attrs.get("ref_ns")
+        offset = attrs.get("offset_before_ns")
+        if isinstance(begin, int) and isinstance(end, int) and isinstance(offset, int):
+            self.old = (begin + offset - self.LATE_NS, end + offset, self.shift)
+        self.shift += step
+
+    def at(self, ts: int) -> int:
+        """The time of the next record, dated `ts`, on the schedule."""
+        shift = self.shift
+        if self.old is not None:
+            if self.old[0] <= ts <= self.old[1]:   # (taken before the step, written after)
+                shift = self.old[2]
+            else:
+                self.old = None
+        t = ts - shift
+        if self.last is not None and t < self.last - self.BACK_NS:
+            self.shift, self.old, t = ts - self.last, None, self.last
+        self.last = t if self.last is None else max(self.last, t)
+        return t
+
+
 class _Batch:
-    """A batch of device-side records, kept compactly: their times and where each ends
-    in one joined bytes object; iterated as (time, bytes)."""
+    """A batch of device-side records, kept compactly: their times (_Pace) and where each
+    ends in one joined bytes object; iterated as (time, bytes). `last`: the number of its
+    last record, `stepped`: the clock was set by then in what is played."""
 
-    __slots__ = ("times", "ends", "blob")
+    __slots__ = ("times", "ends", "blob", "last", "stepped")
 
-    def __init__(self, records: list[tuple[int, bytes]]) -> None:
+    def __init__(self, records: list[tuple[int, bytes]], last: Optional[int] = None,
+                 stepped: bool = False) -> None:
+        self.last, self.stepped = last, stepped
         self.times = array.array("q", [ts for ts, _d in records])
         self.ends = array.array("I")
         end = 0
@@ -355,10 +402,15 @@ class _Source:
     short range is read once for all clients and passes. Past the cache a client reads on
     with an iterator of its own (about one block and one batch at a time)."""
 
-    def __init__(self, folder: str, spec: ReplaySpec, budget: "ReplayManager") -> None:
+    def __init__(self, folder: str, spec: ReplaySpec, budget: "ReplayManager",
+                 last_no: Optional[int] = None) -> None:
+        """`last_no`: the record the range ends with, by its number (records dated later may
+        come before it, when the clock was set back); None: spec.to_ns alone ends it."""
         self.folder, self.spec, self.budget = folder, spec, budget
+        self.last_no = last_no
         self._reader: Optional[HistoryReader] = None
-        self.cache: list[tuple[_Batch, int]] = []  # (batch, the number of its last record)
+        # (batch, the number of its last record, the schedule after it)
+        self.cache: list[tuple[_Batch, int, _Pace]] = []
         self.cached = 0             # memory counted for the cache
         self.complete = False       # the cache holds the whole range
         self.caching = True         # (False once the next batch would not fit)
@@ -370,23 +422,30 @@ class _Source:
     def _iterator(self, after: Optional[int]) -> Any:
         if self._reader is None:
             self._reader = _reader(self.folder)
-        return self._reader.iter_events(self.spec.from_ns, self.spec.to_ns,
-                                        session=self.spec.session, types=_DEVICE_TYPES,
-                                        cursor=None if after is None else str(after))
+        events = self._reader.iter_events(
+            self.spec.from_ns, self.spec.to_ns if self.last_no is None else None,
+            session=self.spec.session, types=(*_DEVICE_TYPES, "clock"),
+            cursor=None if after is None else str(after))
+        if self.last_no is None:
+            return events
+        end = self.last_no
+        return itertools.takewhile(lambda ev: ev.no <= end, events)
 
     @staticmethod
-    def _take(it: Any) -> tuple[_Batch, Optional[int]]:
+    def _take(it: Any, pace: _Pace) -> tuple[_Batch, Optional[int]]:
         out: list[tuple[int, bytes]] = []
         size = 0
         last: Optional[int] = None
         for ev in it:
             last = ev.no
-            if _device_side(ev) and ev.data:
-                out.append((ev.ts, ev.data))
+            if ev.type == R.CLOCK:
+                pace.clock(ev.attrs)
+            elif _device_side(ev) and ev.data:
+                out.append((pace.at(ev.ts), ev.data))
                 size += len(ev.data)
                 if len(out) >= BATCH_RECORDS or size >= BATCH_BYTES:
                     break
-        return _Batch(out), last
+        return _Batch(out, last, pace.shift != 0), last
 
     async def _load(self) -> None:
         """The next batch into the cache (or: the range is all in it, or it would not fit);
@@ -399,7 +458,8 @@ class _Source:
         try:
             if it is None:
                 it = await _off_loop(self._iterator, self.cache[-1][1] if self.cache else None)
-            batch, last = await _off_loop(self._take, it)
+            pace = copy.copy(self.cache[-1][2]) if self.cache else _Pace()
+            batch, last = await _off_loop(self._take, it, pace)
             self.reads += 1
             if self.closed:
                 return
@@ -408,7 +468,7 @@ class _Source:
                 return
             cost = batch.cost()
             if self.cached + cost <= TIMED_CACHE_MAX and self.budget.reserve(cost):
-                self.cache.append((batch, last if last is not None else -1))
+                self.cache.append((batch, last if last is not None else -1, pace))
                 self.cached += cost
                 self._it = it
             else:
@@ -422,11 +482,12 @@ class _Source:
         """One pass over the range, batch by batch."""
         k = 0
         after: Optional[int] = None
+        pace = _Pace()
         it: Any = None
         while not self.closed:
             if it is None:
                 if k < len(self.cache):
-                    batch, after = self.cache[k]
+                    batch, after, pace = self.cache[k]
                     k += 1
                     yield batch
                     continue
@@ -435,8 +496,8 @@ class _Source:
                 if self.caching:
                     await self._load()
                     continue
-                it = await _off_loop(self._iterator, after)
-            batch, last = await _off_loop(self._take, it)
+                it, pace = await _off_loop(self._iterator, after), copy.copy(pace)
+            batch, last = await _off_loop(self._take, it, pace)
             self.reads += 1
             if not batch:
                 return
@@ -458,22 +519,40 @@ class _Source:
             reader.close()
 
 
-def probe(folder: str, spec: ReplaySpec) -> tuple[Optional[int], Optional[int]]:
-    """Timed: the times of the first and the last device-side record of the range (None,
-    None: nothing to play). Blocking; reads a block or two at each end."""
-    found: list[Optional[int]] = []
+def _segment_of(reader: HistoryReader, no: int) -> int:
+    """The segment (its seq) that holds the record numbered `no` (0: none any more)."""
+    return next((i.seq for i in reader.segments()
+                 if i.blocks and i.blocks[0].first_no <= no <= i.blocks[-1].last_no), 0)
+
+
+@dataclass
+class _Span:
+    """The first and the last record of what is played: their times and numbers, and the
+    segment of the first (its seq)."""
+    first: Optional[int] = None
+    last: Optional[int] = None
+    first_no: Optional[int] = None
+    last_no: Optional[int] = None
+    segment: Optional[int] = None
+
+
+def probe(folder: str, spec: ReplaySpec) -> _Span:
+    """Timed: the first and the last device-side record of the range (first None: nothing
+    to play). Blocking; reads a block or two at each end."""
+    found: list[tuple[int, int]] = []
     with _reader(folder) as reader:
         for order in ("asc", "desc"):
-            ts = None
+            hit = None
             for ev in reader.iter_events(spec.from_ns, spec.to_ns, session=spec.session,
                                          types=_DEVICE_TYPES, order=order):
                 if _device_side(ev) and ev.data:
-                    ts = ev.ts
+                    hit = ev.ts, ev.no
                     break
-            if ts is None:
-                return None, None
-            found.append(ts)
-    return found[0], found[1]
+            if hit is None:
+                return _Span()
+            found.append(hit)
+        (first, first_no), (last, last_no) = found
+        return _Span(first, last, first_no, last_no, _segment_of(reader, first_no))
 
 
 class _Answers:
@@ -541,6 +620,8 @@ class ReplyIndex:
         self.truncated = False
         self.first_ns: Optional[int] = None
         self.last_ns: Optional[int] = None
+        self.first_no: Optional[int] = None         # (the first record's number)
+        self.segment: Optional[int] = None          # ... and its segment
 
     def __len__(self) -> int:
         return len(self.answers)
@@ -606,6 +687,8 @@ class ReplyIndex:
                 self._pair_modbus(events)
             else:
                 self._pair_raw(events)
+            if self.first_no is not None:
+                self.segment = _segment_of(reader, self.first_no)
         if not self.modbus_tcp:
             self._finish_raw()
         for answers in self.answers.values():
@@ -651,7 +734,7 @@ class ReplyIndex:
             if side is None or not data:
                 continue
             if self.first_ns is None:
-                self.first_ns = ev.ts
+                self.first_ns, self.first_no = ev.ts, ev.no
             self.last_ns = ev.ts
             if not side:
                 if ans_ts is not None or ev.sid != req_sid or ev.ts - req_ts > join:
@@ -682,7 +765,7 @@ class ReplyIndex:
             if ev.type not in (R.TO_DEVICE, R.FROM_DEVICE) or not ev.data:
                 continue
             if self.first_ns is None:
-                self.first_ns = ev.ts
+                self.first_ns, self.first_no = ev.ts, ev.no
             self.last_ns = ev.ts
             meta = ev.meta or {}
             try:
@@ -931,13 +1014,14 @@ class _Client:
     connections while it streams (a write went through since: `wrote` after `done_at`);
     one that got nothing for the idle time since is let go (a client gone in a gap)."""
 
-    __slots__ = ("writer", "peer", "sent", "position", "loops", "done_sending", "lost",
-                 "done_at", "wrote")
+    __slots__ = ("writer", "peer", "sent", "position", "batch", "loops", "done_sending",
+                 "lost", "done_at", "wrote")
 
     def __init__(self, writer: asyncio.StreamWriter, peer: str) -> None:
         self.writer, self.peer = writer, peer
         self.sent = 0
         self.position: Optional[int] = None
+        self.batch: Optional[_Batch] = None     # (timed: the one being played)
         self.loops = 0
         self.done_sending = False
         self.lost: Optional[asyncio.Future] = None   # (timed: done when the connection is)
@@ -960,10 +1044,10 @@ class ReplayJob:
     def __init__(self, manager: "ReplayManager", spec: ReplaySpec,
                  mapping: Optional[MappingConfig], user: str, *, name: str = "",
                  modbus_tcp: bool = False, index: Optional[ReplyIndex] = None,
-                 span: tuple[Optional[int], Optional[int]] = (None, None),
+                 span: Optional[_Span] = None, last_no: Optional[int] = None,
                  reserved: int = 0) -> None:
         """`mapping`: None for a deleted mapping's history (`name`: its label, `modbus_tcp`:
-        it was a Modbus gateway). `reserved`: the memory counted for it in the manager's
+        it was a Modbus gateway). `last_no`: as _Source's. `reserved`: the memory counted for it in the manager's
         budget (its index), given back at its end."""
         self.id = secrets.token_hex(8)
         self.manager = manager
@@ -975,14 +1059,20 @@ class ReplayJob:
         self.folder = os.path.join(manager.state.history.folder, spec.key) if \
             getattr(manager.state, "history", None) is not None else ""
         self.index = index
-        self.first_ns, self.end_ns = span
+        self.span = span = span or _Span()
+        self.first_ns, self.end_ns = span.first, span.last
+        # the segment that holds the start of what is played, and the store's oldest time
+        # when the segments kept were last looked at (_trimmed)
+        self._segment = index.segment if index is not None else span.segment
+        self._oldest: Optional[int] = None
         self._reserved = reserved
-        self.source = _Source(self.folder, spec, manager) if spec.mode == "timed" else None
+        self.source = _Source(self.folder, spec, manager, last_no) if \
+            spec.mode == "timed" else None
         self.recorded = {"requests": len(index) if index is not None else None,
                          "bytes": index.size if index is not None else None,
                          "truncated": bool(index is not None and index.truncated),
-                         "first": index.first_ns if index is not None else span[0],
-                         "last": index.last_ns if index is not None else span[1]}
+                         "first": index.first_ns if index is not None else span.first,
+                         "last": index.last_ns if index is not None else span.last}
         self.started = time.time()
         self.ended: Optional[float] = None
         self.why = ""                       # why it ended
@@ -1129,14 +1219,24 @@ class ReplayJob:
 
     def _trimmed(self) -> bool:
         """Has the line's history dropped the start of what this replay plays (a smaller
-        size, or the history going round)? What it keeps in memory must not outlive it."""
+        size, or the history going round)? What it keeps in memory must not outlive it. By
+        its segment, not by times: records dated later may be older (the clock was set
+        back). The manifest is read when the oldest time kept has changed only."""
         history = getattr(self.manager.state, "history", None)
         store = history.store(self.spec.key) if history is not None else None
         first = self.first_ns if self.index is None else self.index.first_ns
         if store is None or first is None:
             return False
         oldest = store.usage().get("oldest")
-        return oldest is not None and oldest > first
+        if oldest is None or oldest == self._oldest:
+            return False
+        if self._segment is not None:
+            with contextlib.suppress(OSError):
+                manifest = read_manifest(self.folder)
+                if manifest is not None:
+                    self._oldest = oldest
+                    return manifest["anchor_seq"] > self._segment
+        return oldest > first
 
     # ---- clients
     async def _on_client(self, reader: asyncio.StreamReader,
@@ -1196,6 +1296,7 @@ class ReplayJob:
                 out: list[bytes] = []       # (what is due now goes in one write)
                 pending = 0
                 async for batch in source.batches():
+                    client.batch = batch
                     for ts, data in batch:
                         if client.writer.is_closing():
                             return
@@ -1364,6 +1465,11 @@ class ReplayJob:
         first, end = self.first_ns, self.end_ns
         if client.position is None or first is None:
             return 0.0
+        a, b, batch = self.span.first_no, self.span.last_no, client.batch
+        if batch is not None and batch.last is not None and a is not None and \
+                b is not None and b > a and (batch.stepped or not end or end <= first):
+            # (the clock was set within the range: by the records played, not the times)
+            return max(0.0, min(1.0, (batch.last - a) / (b - a)))
         if not end or end <= first:
             return 1.0
         return max(0.0, min(1.0, (client.position - first) / (end - first)))
@@ -1573,15 +1679,15 @@ class ReplayManager:
                 modbus_tcp = was_modbus if m is None else (
                     m.kind == "net" and m.network.protocol == "modbus")
                 index: Optional[ReplyIndex] = None
-                span: tuple[Optional[int], Optional[int]] = (None, None)
+                span, last_no = _Span(), None
                 if spec.mode == "reply":
                     index = await self._build(ReplyIndex(modbus_tcp, budget), folder, spec)
                     empty = not index.answers
                 else:
                     span = await _off_loop(probe, folder, spec)
-                    empty = span[0] is None
+                    empty = span.first is None
                     if not empty and spec.to_ns is None:   # (what is played stays the same)
-                        spec = dataclasses.replace(spec, to_ns=span[1])
+                        spec, last_no = dataclasses.replace(spec, to_ns=span.last), span.last_no
             except OSError as e:
                 raise ReplayRefused("empty", _("The history can't be read: {0}").format(e)) \
                     from None
@@ -1591,7 +1697,7 @@ class ReplayManager:
             kept = index.size if index is not None else 0
             try:
                 job = ReplayJob(self, spec, m, user, name=label, modbus_tcp=modbus_tcp,
-                                index=index, span=span, reserved=kept)
+                                index=index, span=span, last_no=last_no, reserved=kept)
             except ConfigError as e:  # (its TLS files)
                 raise ReplayRefused("port", str(e)) from None
         except BaseException:
