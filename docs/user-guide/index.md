@@ -61,6 +61,7 @@ deeper into.
     - [Share a USB serial device](../use-cases/share-serial-port.md)
     - [RFC 2217 server for virtual COM ports](../use-cases/rfc2217-virtual-com.md)
     - [Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md)
+    - [Modbus and serial lines in Home Assistant](../use-cases/home-assistant.md)
     - [Console server](../use-cases/console-server.md)
     - [CAN bus over Ethernet](../use-cases/can-over-ethernet.md)
 - [Troubleshooting](troubleshooting.md): short answers to common problems — ports,

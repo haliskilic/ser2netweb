@@ -133,6 +133,7 @@ nav:
               - Share a USB serial device: use-cases/share-serial-port.md
               - RFC 2217 and virtual COM ports: use-cases/rfc2217-virtual-com.md
               - Modbus gateway with MQTT: use-cases/modbus-gateway-mqtt.md
+              - Modbus and serial lines in Home Assistant: use-cases/home-assistant.md
               - Console server: use-cases/console-server.md
               - CAN bus over Ethernet: use-cases/can-over-ethernet.md
           - Troubleshooting: user-guide/troubleshooting.md
@@ -189,6 +190,7 @@ nav:
               - USB seri cihazı paylaşma: tr/use-cases/share-serial-port.md
               - RFC 2217 ve sanal COM portları: tr/use-cases/rfc2217-virtual-com.md
               - MQTT ile Modbus ağ geçidi: tr/use-cases/modbus-gateway-mqtt.md
+              - Home Assistant'ta Modbus ve seri hatlar: tr/use-cases/home-assistant.md
               - Konsol sunucusu: tr/use-cases/console-server.md
               - Ethernet üzerinden CAN: tr/use-cases/can-over-ethernet.md
           - Sorun giderme: tr/kilavuz/troubleshooting.md

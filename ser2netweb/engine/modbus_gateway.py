@@ -84,6 +84,7 @@ from .mqtt_pub import shown
 from .serial_link import SerialLink
 
 if TYPE_CHECKING:
+    from .ha_discovery import HaDiscovery
     from .mqtt_pub import MqttPublisher
     from .sparkplug_node import SparkplugNode
 
@@ -339,6 +340,8 @@ class ModbusGatewayRunner:
         self._traffic: set = set()            # live hex view observers
         self._mqtt: Optional[MqttPublisher] = None  # optional MQTT publisher for register polling
         self._sparkplug: Optional[SparkplugNode] = None  # payload format sparkplug_b
+        # plain MQTT: Home Assistant's discovery (the supervisor's keeps a file)
+        self.ha: Optional[HaDiscovery] = None
         self._writes: deque[_Write] = deque()  # MQTT writes waiting for the bus, in order
         self._writer: Optional[asyncio.Task] = None  # writes them, one at a time
         self._closing = False  # stop() has begun: no more MQTT writes are taken
@@ -502,13 +505,18 @@ class ModbusGatewayRunner:
                         supervision=self._supervision, first=first)
                     self._mqtt = self._sparkplug.publisher()
                 else:
+                    from .ha_discovery import HaDiscovery
                     from .mqtt_pub import MqttPublisher
+                    ha = self.ha = self.ha or HaDiscovery(self.mapping, self._log)
                     self._mqtt = MqttPublisher(
                         mq, logger=self._log,
-                        subscriptions=dict.fromkeys(self._set_points, self._on_set_message),
+                        subscriptions={**dict.fromkeys(self._set_points, self._on_set_message),
+                                       **ha.subscriptions()},
                         accept_retained=bool(mq.apply_retained_set),
+                        state_topics=ha.subscriptions(),
                         on_connect=self._broker_connected,
                         on_link=self._supervision)
+                    ha.attach(self._mqtt)
                 self.status.mqtt = self._mqtt.state
                 self._mqtt.connect()
                 self._watch_safe()  # (from the start: a broker that never comes counts)
@@ -559,6 +567,8 @@ class ModbusGatewayRunner:
             await sparkplug.aclose()  # NDEATH, then disconnect
         elif self._mqtt is not None:
             mqtt, self._mqtt = self._mqtt, None
+            if self.ha is not None:
+                await self.ha.close()
             await mqtt.aclose()
         self.status.mqtt = {}
         if self._server is not None:
@@ -1019,11 +1029,16 @@ class ModbusGatewayRunner:
         return out
 
     def _unit_state_changed(self, u: _Unit) -> None:
-        if self._sparkplug is None and self.mapping.mqtt.unit_status:
+        if self._sparkplug is None and self._units_published():
             self._publish_unit_state(u)
 
+    def _units_published(self) -> bool:
+        """Plain MQTT: whether the units' states are published (Home Assistant's discovery
+        needs them)."""
+        return self.mapping.mqtt.unit_status or (self.ha is not None and self.ha.on)
+
     def _publish_unit_state(self, u: _Unit) -> None:
-        """Plain MQTT with unit status on: <base_topic>/unit<N>/status, retained."""
+        """Plain MQTT (_units_published): <base_topic>/unit<N>/status, retained."""
         if self._mqtt is not None and u.state != "unknown":
             base = self.mapping.mqtt.base_topic.rstrip("/")
             self._mqtt.publish_raw(f"{base}/unit{u.unit}/status", u.state.encode(), retain=True)
@@ -1031,7 +1046,9 @@ class ModbusGatewayRunner:
     def _broker_connected(self) -> None:
         """Plain MQTT, after each (re)connect: what was published at QoS 0 while the broker
         was away did not reach it (at QoS 1 / 2 the publisher keeps it)."""
-        if self.mapping.mqtt.unit_status:
+        if self.ha is not None:
+            self.ha.connected()
+        if self._units_published():
             self._publish_unit_states()
         if not self.mapping.mqtt.qos:
             bad, self._bad = self._bad, set()

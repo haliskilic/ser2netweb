@@ -64,6 +64,7 @@ derinleştirdiği sayfanın ardından gelir.
     - [USB seri cihazı ağda paylaşma](../use-cases/share-serial-port.md)
     - [Sanal COM portları için RFC 2217 sunucusu](../use-cases/rfc2217-virtual-com.md)
     - [MQTT ile Modbus RTU↔TCP ağ geçidi](../use-cases/modbus-gateway-mqtt.md)
+    - [Home Assistant'ta Modbus ve seri hatlar](../use-cases/home-assistant.md)
     - [Konsol sunucusu](../use-cases/console-server.md)
     - [Ethernet üzerinden CAN hattı](../use-cases/can-over-ethernet.md)
 - [Sorun giderme](troubleshooting.md): sık sorunlara kısa yanıtlar — portlar, izinler, web

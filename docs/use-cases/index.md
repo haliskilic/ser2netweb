@@ -16,6 +16,8 @@ links into the [guide](../user-guide/index.md).
   local COM port or tty, and its baud rate, parity, RTS and DTR reach the device.
 - [Modbus RTU↔TCP gateway with MQTT](modbus-gateway-mqtt.md): several Modbus/TCP masters on
   one RTU line, and polled registers published to MQTT or as a Sparkplug B edge node.
+- [Modbus devices and serial lines in Home Assistant](home-assistant.md): points, units and
+  lines announced by MQTT discovery, as sensors, switches and numbers.
 - [Console server for network gear and boards](console-server.md): serial consoles of
   switches, routers and boards over telnet and in the browser, with BREAK and a history.
 - [CAN bus over Ethernet](can-over-ethernet.md): a USB-CAN adapter shared with developers'

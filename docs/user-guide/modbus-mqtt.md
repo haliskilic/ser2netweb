@@ -272,4 +272,4 @@ This page is the overview: how the Modbus RTU↔TCP gateway, Modbus points, MQTT
 
 ---
 
-**Next:** [Install & run](install.md) · **Related:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Use case: Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md) · [Features](features.md)
+**Next:** [Install & run](install.md) · **Related:** [MQTT, Modbus, Sparkplug B](../MODBUS-MQTT.md) · [Use case: Modbus RTU↔TCP gateway with MQTT](../use-cases/modbus-gateway-mqtt.md) · [Use case: Home Assistant](../use-cases/home-assistant.md) · [Features](features.md)

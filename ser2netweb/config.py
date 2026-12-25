@@ -357,6 +357,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "ser2net.lock", "setup-code.txt", "sparkplug-bdseq.json", "hang.log",
                        "service.log",
                        "cert-notices.json",  # (ser2netweb/certwatch.py)
+                       "ha-discovery.json",  # (ser2netweb/engine/ha_discovery.py)
                        "update-state.json",  # (ser2netweb/updates/service.py)
                        "updates",            # (ser2netweb/updates/install/)
                        "history",            # (ser2netweb/history/)
@@ -366,7 +367,7 @@ OWN_NAMES = frozenset({"backups", "logs", "traces", "tls", "admin-requests", "ca
                        "lost+found", ".DS_Store", "Thumbs.db", "desktop.ini"})
 _OWN_NAME = re.compile(r"(?:all|audit)\.log(?:\.\d+|\.tmp)?|(?:hang|service)\.log\.1|"
                        r"\.cfg\..+\.tmp|setup-code\.txt\.tmp|sparkplug-bdseq\.json\.tmp|"
-                       r"cert-notices\.json\.tmp|update-state\.json\.tmp")
+                       r"cert-notices\.json\.tmp|ha-discovery\.json\.tmp|update-state\.json\.tmp")
 
 
 def foreign_entries(directory: str, config_name: str = "config.json") -> Optional[list[str]]:
@@ -1906,6 +1907,12 @@ class MqttSettings:
     # get a value that old. 0: never (as before). Not for <base_topic>/status and the
     # units' states.
     message_expiry_s: int = 0
+    # Plain format: also describe what is published to Home Assistant, by retained discovery
+    # messages under <ha_prefix>/device/ (engine/ha_discovery.py; 3.13.0). The units' states
+    # are published then too, as with unit_status. ha_prefix: Home Assistant's discovery
+    # prefix, whose <ha_prefix>/status says when it has started. Read through ha_prefix()
+    ha_discovery: bool = field(default=False, metadata=_ONLY_TRUE)
+    ha_prefix: str = "homeassistant"
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -1960,6 +1967,12 @@ _POINT_STRICT = ("min", "max", "allowed", "poll", "word_order", "bit", "length",
 MODBUS_PULSE_MS = (50, 600000)
 MODBUS_SAFE_AFTER_S = (1, 86400)
 _POLL_STRICT = ("block_reads", "block_gap")
+# a point's keys for Home Assistant's discovery (3.13), and the state classes it knows; the
+# device classes are many and get more, so only their form is checked
+POINT_HA_KEYS = ("unit_of_measurement", "device_class", "state_class")
+HA_STATE_CLASSES = ("measurement", "measurement_angle", "total", "total_increasing")
+HA_UNIT_MAX = 32
+_HA_CLASS = re.compile(r"[a-z][a-z0-9_]{0,39}")
 
 
 def _loose_number(value: Any, whole: bool) -> Any:
@@ -2027,6 +2040,13 @@ class ModbusPoint:
     # or neither; never written by a read-only mapping.
     safe_value: Any = None
     safe_after_s: Optional[float] = None
+    # For Home Assistant's discovery only (mqtt.ha_discovery; 3.13.0), as its MQTT entities
+    # take them: "°C"; "temperature"; "measurement", "total_increasing" ... "" (the default):
+    # none. One that doesn't suit the point's kind
+    # of entity (a state class for a switch) is left out of the message
+    unit_of_measurement: str = ""
+    device_class: str = ""
+    state_class: str = ""
 
     @staticmethod
     def from_dict(d: dict[str, Any], notes: Optional[list[FieldNote]] = None,
@@ -2287,6 +2307,16 @@ class ModbusPoll:
                 raise ConfigError(_("Point {0}: a point that is not polled (\"poll\": false) "
                                     "is write-only, so it needs \"writable\": true.").format(
                                         name))
+            if len(p.unit_of_measurement) > HA_UNIT_MAX or not (
+                    p.unit_of_measurement.isprintable()):
+                raise ConfigError(_("Point {0}: unit_of_measurement is at most {1} characters, "
+                                    "such as °C or kWh.").format(name, HA_UNIT_MAX))
+            if p.device_class and not _HA_CLASS.fullmatch(p.device_class):
+                raise ConfigError(_("Point {0}: device_class is one of Home Assistant's device "
+                                    "classes, such as temperature or energy.").format(name))
+            if p.state_class and p.state_class not in HA_STATE_CLASSES:
+                raise ConfigError(_("Point {0}: state_class must be one of {1}.").format(
+                    name, ", ".join(HA_STATE_CLASSES)))
 
 
 def unstorable_text(value: Any, where: str = "") -> Optional[str]:
@@ -2612,6 +2642,15 @@ class MappingConfig:
                 raise ConfigError(_("The MQTT base topic can't contain '+', '#' or the null "
                                     "character: no message can be published to such a topic."))
             self.check_mqtt_topics()
+            if self.mqtt.ha_discovery:
+                prefix = ha_prefix(self.mqtt)
+                if mqtt_topic_problem(prefix):
+                    raise ConfigError(_("The Home Assistant discovery prefix can't contain '+', "
+                                        "'#' or the null character."))
+                if prefix == str(self.mqtt.base_topic).strip("/"):   # (one status topic for two)
+                    raise ConfigError(_("The base topic can't be the Home Assistant discovery "
+                                        "prefix itself: use another one, such as {0}.").format(
+                                            f"{prefix}/plc1"))
 
     def check_tls_files(self) -> None:
         """An edit's check (mapping form, so also a cluster peer's save on the node it is
@@ -2947,6 +2986,29 @@ def _plain_mqtt(m: MappingConfig) -> bool:
     return m.network.protocol != "modbus" or m.mqtt.payload_format != "sparkplug_b"
 
 
+def mqtt_broker(mq: MqttSettings) -> str:
+    """A broker's name for comparisons: host:port, the host in lower case."""
+    return f"{str(mq.host).strip().lower()}:{mq.port}"
+
+
+def ha_prefix(mq: MqttSettings) -> str:
+    """Home Assistant's discovery prefix as it is used (blank: its default)."""
+    return str(mq.ha_prefix).strip().strip("/") or "homeassistant"
+
+
+def plain_mqtt_runs(m: MappingConfig) -> bool:
+    """Whether the mapping, while it runs, has an MQTT connection in the plain format."""
+    return bool(m.kind == "net" and m.mqtt.enabled and _plain_mqtt(m)
+                and (m.network.protocol != "modbus" or m.modbus_poll.points)
+                and not mqtt_topic_problem(m.mqtt.base_topic))
+
+
+def ha_discovery_on(m: MappingConfig) -> bool:
+    """Whether the mapping describes itself to Home Assistant (engine/ha_discovery.py)."""
+    return (m.mqtt.ha_discovery is True and plain_mqtt_runs(m)
+            and not mqtt_topic_problem(ha_prefix(m.mqtt)))
+
+
 def _mqtt_topics(m: MappingConfig) -> list[tuple[str, str, Any]]:
     """The topics a plain-format mapping uses while it runs, as (topic, use, of): use
     "status" (its retained online/offline and its Last Will) and "lines" (serial lines,
@@ -2968,7 +3030,7 @@ def _mqtt_topics(m: MappingConfig) -> list[tuple[str, str, Any]]:
         if p.writable:
             out.append((f"{base}/{p.name}/set", "set", p.name))
             out.append((f"{base}/{p.name}/set/result", "result", p.name))
-    if m.mqtt.unit_status:
+    if m.mqtt.unit_status or ha_discovery_on(m):
         out += [(f"{base}/unit{u}/status", "unit", u) for u in units]
     return out
 
@@ -3013,7 +3075,7 @@ def _mqtt_use(m: MappingConfig) -> Optional[_MqttUse]:
         return None
     if m.network.protocol == "modbus" and not m.modbus_poll.points:
         return None
-    broker = f"{str(mq.host).strip().lower()}:{mq.port}"
+    broker = mqtt_broker(mq)
     client_id = mq.client_id if isinstance(mq.client_id, str) else ""
     if not _plain_mqtt(m):
         return _MqttUse(broker, client_id, "/".join(sparkplug_identity(m)), set(), set())

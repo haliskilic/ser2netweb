@@ -63,7 +63,7 @@ The connection speaks MQTT 3.1.1 unless the mapping's **MQTT version** (`mqtt.pr
 | `<topic>/<point>` (Modbus) | the value read, at every poll (see *Values*) | with **Retain the data** | the mapping's |
 | `<topic>/<point>/set` (writable points) | taken: a value to write (see *Writes*) | — (a retained copy is ignored unless **Re-apply a retained /set after every connect**) | subscribed at 1 |
 | `<topic>/<point>/set/result` | the answer to each `/set`, in the order they came | no | 1, or the mapping's if higher |
-| `<topic>/unit<N>/status` (with **Publish each unit's state**) | `online` / `offline` for each polled unit, on every change and after each connect | yes | the mapping's |
+| `<topic>/unit<N>/status` (with **Publish each unit's state** or **Announce to Home Assistant**) | `online` / `offline` for each polled unit, on every change and after each connect | yes | the mapping's |
 
 A unit goes `offline` when it gave no reply to any of its points in 3 polls in a row (or
 its serial port stayed gone that long); it keeps the last state while the mapping is
@@ -96,6 +96,7 @@ points as fields**):
 | `poll` | `false`: a write-only point (a command register), never polled, a write not read back (its address is read only to [notice an adapter that echoes](user-guide/modbus-mqtt.md)) | true |
 | `pulse_ms` | a writable coil: a write of true is followed by a write of false this many milliseconds later, 50–600000 (see *Pulses*) | — |
 | `safe_value`, `safe_after_s` | a writable point: the value written once the broker (or the Sparkplug primary host) has been away for that many seconds, 1–86400 (see *Safe values*) | — |
+| `unit_of_measurement`, `device_class`, `state_class` | for Home Assistant only (see *Home Assistant*): `°C`, `temperature`, `measurement` | — |
 
 ```json
 [
@@ -254,6 +255,25 @@ with MQTT on still needs one.
 `bdSeq` counts on across restarts (`data/sparkplug-bdseq.json`). Sparkplug data and
 commands are never retained; a retained NCMD / DCMD is ignored.
 
+## Home Assistant
+
+With **Announce to Home Assistant** (`mqtt.ha_discovery`, off by default; since 3.13.0) a
+plain-format mapping describes itself by Home Assistant's MQTT discovery. The use case
+[Modbus devices and serial lines in Home Assistant](use-cases/home-assistant.md) goes through it
+step by step.
+
+| Topic | Payload | Retained | QoS |
+|---|---|---|---|
+| `<prefix>/device/<instance id>_<mapping id>/config` | the mapping's device: its connection, a serial line's last line | yes | 1 |
+| `<prefix>/device/<instance id>_<mapping id>_u<N>/config` | a Modbus unit's device: whether it answers, and its points | yes | 1 |
+| `<prefix>/status` | taken: `online` (Home Assistant has started) has both sent again after 1–5 s | — | subscribed at 1 |
+
+`<prefix>` is `mqtt.ha_prefix` (`homeassistant`); the base topic can't be the prefix itself. An
+entity's id is made of the instance's id, the mapping's id, the unit and the point's name. Home
+Assistant reads the topics above and writes to `<topic>/<point>/set`; nothing else is added, but
+that the units' states are published as with `mqtt.unit_status`. What was announced is kept in
+`data/ha-discovery.json` and taken back once it is no longer wanted. Not with Sparkplug B.
+
 ## A Modbus gateway over the REST API
 
 ```bash
@@ -275,6 +295,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 
 For Sparkplug B add `"payload_format": "sparkplug_b"` (and optionally
 `"sparkplug_group_id"`, `"sparkplug_node_id"`, `"sparkplug_primary_host_id"`) to `mqtt`.
+For Home Assistant add `"ha_discovery": true` (and optionally `"ha_prefix"`).
 For MQTT 5 add `"protocol": "5"` (and optionally `"clean_start"`, `"session_expiry_s"`,
 `"message_expiry_s"`).
 `GET /api/v1/openapi.json` lists every field with its default; `GET /api/v1/status` gives
@@ -310,3 +331,6 @@ the MQTT connection's state and the safe values' (`safe`).
   `message_expiry_s` and the points' `pulse_ms`, `safe_value` and `safe_after_s`: the
   mapping then speaks MQTT 3.1.1, a pulsed coil stays on when it is written true, and no
   safe value is written.
+- A 3.12 node (a fleet edit from one keeps them) or going back to 3.12 drops
+  `mqtt.ha_discovery`, `ha_prefix` and the points' `unit_of_measurement`, `device_class` and
+  `state_class`; what Home Assistant got stays at the broker, so switch discovery off first.

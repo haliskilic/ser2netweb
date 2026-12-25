@@ -186,6 +186,9 @@ klasörünü verin:
   tutar: `shared`, `mappings` (eşleme kimliğine göre) ve `users` (hesaba göre); her biri REST
   API'nin gösterdiği gibi öğelerden oluşan bir liste
   ([Konsol komutları ve diziler](console.md)).
+- `ha-discovery.json` (3.13.0) — eşlemelerin Home Assistant'a tanıttıkları, broker'a ve
+  eşlemeye göre; artık istenmeyenler oradan geri alınsın diye. Silinirse bu arada kaldırılan bir
+  nokta Home Assistant'ta kalır.
 - `sparkplug-bdseq.json` — her Sparkplug B edge node'unun (grup/düğüm) son oturumunun
   `bdSeq`'i; yeniden başlatmadan sonra numara buradan devam eder. Silinirse sonraki
   açılış 0'dan başlar.

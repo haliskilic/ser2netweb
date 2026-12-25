@@ -174,6 +174,9 @@ when other accounts can use the folder — give ser2netweb a folder of its own:
 - `config.json`'s `console_library` (3.6.0) holds the console's saved commands and
   sequences: `shared`, `mappings` (by mapping id) and `users` (by account), each a list of
   items as the REST API shows them ([Console commands and sequences](console.md)).
+- `ha-discovery.json` (3.13.0) — what the mappings announced to Home Assistant, by broker and
+  mapping, so that what is no longer wanted is taken back there. Deleted, a point removed
+  meanwhile stays in Home Assistant.
 - `sparkplug-bdseq.json` — the `bdSeq` of each Sparkplug B edge node's (group/node) last
   session; after a restart the numbering goes on from there. Deleted, the next start begins
   at 0.

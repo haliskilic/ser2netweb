@@ -140,6 +140,7 @@ PORTABLE = [
     "mqtt/test_mqtt_recovery.py",  # MQTT/Sparkplug sessions that break; broker parts need paho
     "mqtt/test_mqtt_link.py",      # MQTT connection log, status, /metrics; broker parts need paho
     "mqtt/test_mqtt_handlers.py",  # handlers that raise, wildcards, late callbacks after close, paho 1.x codes
+    "mqtt/test_ha_discovery.py",     # Home Assistant's MQTT discovery: messages, templates, leftovers
     "mqtt/test_mqtt5.py",          # MQTT 5: clean start, expiries, reason codes; broker parts need paho
     "mqtt/test_mqtt_tls.py",       # MQTT TLS options; needs cryptography, broker parts paho
     "mqtt/test_mqtt_identity.py",  # MQTT topics, client IDs, Sparkplug nodes apart; Copy

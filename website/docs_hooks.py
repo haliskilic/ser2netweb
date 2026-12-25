@@ -108,6 +108,10 @@ GROUPS = (
          "MQTT ile Modbus ağ geçidi",
          "Tek RTU hattında birden çok Modbus/TCP master, sorgulanan register'lar MQTT'de ya da "
          "Sparkplug B'de"),
+        ("use-cases/home-assistant.md", "Modbus and serial lines in Home Assistant",
+         "Points, units and lines announced by MQTT discovery, with units and limits",
+         "Home Assistant'ta Modbus ve seri hatlar",
+         "Noktalar, unit'ler ve satırlar MQTT keşfiyle, birimleri ve sınırlarıyla"),
         ("use-cases/console-server.md", "Console server",
          "Serial consoles of switches, routers and boards over telnet and in the browser",
          "Konsol sunucusu",
