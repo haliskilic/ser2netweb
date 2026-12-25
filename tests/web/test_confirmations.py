@@ -6,9 +6,12 @@
   * deleting a mapping says its log and trace files go too (no backup keeps them);
   * Settings: deleting a local account asks (its password is gone with it), a directory
     account (LDAP / OIDC, back at its next sign-in) does not; generating a self-signed
-    certificate asks while a certificate is set; the questions are in the page's
+    certificate asks while a certificate is set, and says that it is used at once; the questions are in the page's
     language; app.js asks a submit button's own question (data-confirm on the button),
     else the form's.
+
+  * in every template an hx-confirm is on the element that makes the request (htmx asks
+    nothing for one on a form's submit button).
 
 The bulk actions' question is built by app.js (test_ui_layout.py checks it in Chromium);
 regenerating / revoking the API token: test_api_token_role.py; a second certificate
@@ -96,6 +99,20 @@ def test_rows():
           "the CAN buses' Stop, Restart and Delete ask through can.js  OK")
 
 
+def test_questions_on_the_asking_element():
+    folder, seen = os.path.join(ROOT, "ser2netweb", "web", "templates"), 0
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), encoding="utf-8") as fh:
+            src = re.sub(r"\{#.*?#\}", "", fh.read(), flags=re.S)
+        for m in re.finditer(r"\bhx-confirm=", src):
+            tag = src[max(src.rfind("<" + t, 0, m.start()) for t in ("button", "form", "a ")):]
+            tag = tag[:tag.index("</")]
+            seen += 1
+            assert re.search(r"\bhx-(get|post|put|patch|delete)=", tag), (name, tag[:160])
+    assert seen > 5, seen
+    print(f"{seen} questions in the templates: each on the element that asks the server  OK")
+
+
 def test_settings():
     users = [{"username": "admin", "password_hash": hash_password(PW), "role": "admin",
               "pwd_version": 1},
@@ -143,6 +160,7 @@ def test_settings():
         assert "data-confirm" not in delete_form("dir-user"), "a directory account comes back"
         gen = re.search(r'<form method="post" action="/settings/tls/generate"[^>]*>', page).group(0)
         assert not cert or ("data-confirm=" in gen and "ours.pem" in gen), gen
+        assert not cert or ("hemen kullanır" in gen and "yeniden başlat" not in gen), gen
     js = open(os.path.join(ROOT, "ser2netweb", "web", "static", "app.js"), encoding="utf-8").read()
     assert 'e.submitter' in js and '(b && b.getAttribute("data-confirm"))' in js
     print("settings: local-account delete and replacing a set certificate ask (in Turkish)  OK")
@@ -150,6 +168,7 @@ def test_settings():
 
 def main():
     test_rows()
+    test_questions_on_the_asking_element()
     test_settings()
     print("\nPASS: confirmations for disruptive actions")
 

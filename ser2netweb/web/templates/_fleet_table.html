@@ -4,7 +4,7 @@
 {% from "_macros.html" import update_state_label %}
 {% set autos = {'approval-needed': _("approval needed"), 'waiting-ring': _("waits for the early ring"), 'waiting-window': _("waits for its window"), 'waiting-busy': _("waits: busy"), 'waiting-download': _("downloading"), 'install': _("installs now"), 'installing': _("installing"), 'manual': _("an admin installs it")} %}
 {% set installs = {'downloading': _("downloading"), 'installing': _("installing"), 'waiting-restart': _("waits for a restart"), 'failed': _("failed"), 'rolled-back': _("rolled back"), 'staged': _("downloaded")} %}
-<form id="fleet-form" hx-post="{{ base }}/api/fleet/action" hx-target="#form-panel" hx-swap="innerHTML show:top" hx-disabled-elt="find button">
+<form id="fleet-form" hx-post="{{ base }}/api/fleet/action" hx-target="#form-panel" hx-swap="innerHTML show:top" hx-disabled-elt="#fleet-form button">
 <div class="table-scroll">
 <table class="grid list stackable fleet-nodes" id="fleet-nodes">
   <thead>
@@ -58,14 +58,16 @@
   </label>
   <label class="chk"><input type="checkbox" name="force" value="1" id="fleet-force"> {{ _("Also when something runs on a node that the installation interrupts") }}</label>
 </div>
+{#- the three that ask first make the request themselves (the form's fields go with it):
+    htmx looks for the question on the element that asks, not on the button that submits #}
 <div class="toolbar">
   <button type="submit" class="btn sm" name="action" value="refresh" id="fleet-refresh">{{ _("Refresh") }}</button>
   <button type="submit" class="btn sm" name="action" value="check" id="fleet-check">{{ _("Check now") }}</button>
-  <button type="submit" class="btn sm" name="action" value="approve" id="fleet-approve"
+  <button type="button" class="btn sm" name="action" value="approve" id="fleet-approve" hx-post="{{ base }}/api/fleet/action"
           hx-confirm="{{ _('Approve the release for the maintenance window of the nodes ticked?') }}">{{ _("Approve") }}</button>
-  <button type="submit" class="btn sm" name="action" value="install" id="fleet-install"
+  <button type="button" class="btn sm" name="action" value="install" id="fleet-install" hx-post="{{ base }}/api/fleet/action"
           hx-confirm="{{ _('Install the release on every node ticked now? Each one restarts, this node last.') }}">{{ _("Install") }}</button>
-  <button type="submit" class="btn sm primary" name="action" value="rollout" id="fleet-rollout"
+  <button type="button" class="btn sm primary" name="action" value="rollout" id="fleet-rollout" hx-post="{{ base }}/api/fleet/action"
           hx-confirm="{{ _('Roll the release out to the nodes ticked: one first, then a few at a time, stopping at the first failure?') }}">{{ _("Roll out") }}</button>
 </div>
 {% set notes = rows|selectattr("why")|list %}
