@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
 from typing import Any, Callable, List, Optional
 
@@ -27,7 +28,7 @@ from ser2netweb_can.attachlock import AttachLock
 from ser2netweb_can.bridge import Bridge, BridgeError
 from ser2netweb_can.bridge_vcan import CAN_RAW_ERR_FILTER, CAN_RAW_FD_FRAMES, SOL_CAN_RAW, VcanPort
 from ser2netweb_can.frames import (CAN_EFF_FLAG, CAN_ERR_FLAG, CAN_ERR_MASK, CAN_RTR_FLAG, F_BRS,
-                                   F_FD, F_TX, Frame)
+                                   F_FD, F_TX, Event, Frame)
 
 CLASSIC = struct.Struct("=IBBBB8s")
 FD = struct.Struct("=IBBBB64s")
@@ -92,6 +93,81 @@ class VcanName(unittest.TestCase):
         finally:
             bridge_vcan.interface_up = saved
         self.assertIn("ip link set vcan0 up", str(e.exception))
+
+
+class NoLocalPort:
+    """A LocalPort that keeps what it is given."""
+    name, lost, kernel_stamps = "local", 0, True
+
+    def __init__(self) -> None:
+        self.written: List[int] = []
+
+    def write(self, frame: Frame) -> bool:
+        self.written.append(frame.seq)
+        return True
+
+
+class StandInClient:
+    """What Bridge needs of a SyncCanClient: the items it gets."""
+    bus_name, closed, snapshot = "lab", False, {}   # type: ignore[var-annotated]
+
+    def __init__(self, items: List[Any]) -> None:
+        self.items = items
+        self.client = types.SimpleNamespace(clock=None, tx_option=lambda key, default: default)
+
+    def recv(self, timeout: float) -> Any:
+        if self.items:
+            return self.items.pop(0)
+        self.bridge._stop.set()
+        return None
+
+    def is_own(self, frame: Frame) -> bool:
+        return False
+
+    def to_local_ns(self, ns: int) -> int:
+        return ns
+
+
+class AfterABreak(unittest.TestCase):
+    """What the server kept while the connection was down (no interface needed)."""
+
+    def run_down(self, items: List[Any], **options: Any) -> Any:
+        client, port = StandInClient(items), NoLocalPort()
+        client.bridge = bridge = Bridge(client, port, **options)   # type: ignore[arg-type]
+        bridge._down()
+        return bridge, port
+
+    def items(self) -> List[Any]:
+        now = time.time_ns()
+
+        def frame(seq: int, age: float) -> Frame:
+            return Frame(seq, now - int(age * 1e9), 0, 0x100, 0, 1, b"\x01", 0)
+        return [frame(1, 30), Event("reconnected", {}), frame(2, 20), frame(3, 5), frame(4, 0),
+                frame(5, 9)]
+
+    def test_old_frames_are_left_out(self) -> None:
+        with self.assertLogs("ser2netweb_can", "WARNING") as logs:
+            bridge, port = self.run_down(self.items())
+        self.assertEqual(port.written, [1, 4, 5])       # (before the break, and from a new one on)
+        self.assertEqual((bridge.stats["missed"], bridge.stats["to_local"]), (2, 3))
+        self.assertIn("2 frame(s) of the bus", "\n".join(logs.output))
+
+    def test_replay_writes_them(self) -> None:
+        with self.assertLogs("ser2netweb_can", "WARNING"):
+            bridge, port = self.run_down(self.items(), replay=True)
+        self.assertEqual((port.written, bridge.stats["missed"]), ([1, 2, 3, 4, 5], 0))
+
+    def test_a_slow_loop_ends_the_bridge(self) -> None:
+        # the same frame, not only its time stamp: three of them, however far apart
+        frames = [Frame(i, 1000 + i, 0, 0x100, 0, 1, bytes([i]), 0) for i in range(5)]
+        client, port = StandInClient(list(frames)), NoLocalPort()
+        client.bridge = bridge = Bridge(client, port)          # type: ignore[arg-type]
+        bridge._local = {f.ts: (f.can_id, f.length, f.data) for f in frames}
+        for f in frames[:3]:
+            self.assertIsNone(bridge.error)
+            self.assertTrue(bridge._from_here(f.ts, (f.can_id, f.length, f.data)))
+            bridge._same.clear()                    # (as if each came minutes later)
+        self.assertIn("the server uses local itself", bridge.error or "")
 
 
 class OneBridge(unittest.TestCase):

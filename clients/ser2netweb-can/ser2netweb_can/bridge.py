@@ -28,6 +28,10 @@ LOCAL_KEPT = 256         # of the last local frames, to find them again among th
 # this many of them found again within so many seconds: the server uses the same interface
 # (two clocks can show one nanosecond by chance, a frame that goes round comes at once again)
 SAME_FRAMES, SAME_WITHIN_S = 10, 10.0
+# ... this many when the frame is the same too, not only its time stamp: that is no chance,
+# however long it takes
+SAME_WHOLE = 3
+MAX_AGE_S = 1.0          # after a break, an older frame of the bus is not written any more
 
 
 class BridgeError(Exception):
@@ -76,9 +80,14 @@ class LocalPort(Protocol):
 
 class Bridge:
     def __init__(self, client: SyncCanClient, port: LocalPort, *, errors: bool = True,
-                 pacing: bool = True, max_gap: float = 0.1) -> None:
+                 pacing: bool = True, max_gap: float = 0.1, replay: bool = False) -> None:
+        """replay: after a break of the connection, write every frame the server kept
+        meanwhile, however old (else those older than MAX_AGE_S are left out: local programs
+        would take them for new ones, and answer them onto the bus)."""
         self.client = client
         self.port = port
+        self.replay = replay
+        self._late: Optional[int] = None     # frames left out since the reconnect
         self.errors = errors
         self.pacing = pacing
         inner = client.client
@@ -100,6 +109,7 @@ class Bridge:
         # the last local frames by their kernel time stamp, and when one came from the server
         self._local: Dict[int, Tuple[int, int, bytes]] = {}
         self._same: Deque[float] = collections.deque(maxlen=SAME_FRAMES)
+        self._same_whole = 0
 
     # ------------------------------------------------------------------ life cycle
     def start(self) -> None:
@@ -190,6 +200,8 @@ class Bridge:
                     continue
                 if self._from_here(item.ts, (item.can_id, item.length, item.data)):
                     continue      # (it is on the interface already)
+                if self._late is not None and self._too_old(item):
+                    continue
                 if self.port.write(item):
                     self.stats["to_local"] += 1
                 else:
@@ -198,6 +210,19 @@ class Bridge:
                                self.port.name, self.stats["local_dropped"])
             else:
                 self._event(item)
+
+    def _too_old(self, frame: Frame) -> bool:
+        """After a reconnect: whether a frame is one of the break's, left out and counted;
+        False from the first new one on."""
+        if time.time_ns() - self.client.to_local_ns(frame.ts) > MAX_AGE_S * 1e9:
+            self._late = (self._late or 0) + 1
+            self.stats["missed"] += 1
+            return True
+        late, self._late = self._late, None
+        if late:
+            log.warning("bridge: %d frame(s) of the bus from the time without a connection "
+                        "were not written to %s", late, self.port.name)
+        return False
 
     def _from_here(self, ts: int, content: Optional[Tuple[int, int, bytes]] = None) -> bool:
         """Whether a frame at the server is one read here (one kernel stamps it once, to the
@@ -210,7 +235,9 @@ class Bridge:
                 return False
             now = time.monotonic()
             self._same.append(now)
-            if len(self._same) < SAME_FRAMES or now - self._same[0] > SAME_WITHIN_S:
+            self._same_whole += content is not None
+            if self._same_whole < SAME_WHOLE and (
+                    len(self._same) < SAME_FRAMES or now - self._same[0] > SAME_WITHIN_S):
                 return True
         self.error = (f"the server uses {self.port.name} itself, as the adapter of bus "
                       f"{self.client.bus_name}: every frame would go round without end. "
@@ -237,6 +264,7 @@ class Bridge:
             log.warning("bridge: %s; connecting again", ev.data.get("reason"))
         elif ev.kind == "reconnected":
             log.warning("bridge: connected again")
+            self._late = None if self.replay else 0
             self._follow_settings()      # (the bus may have started anew with others)
         elif ev.kind in ("settings", "state"):
             self._follow_settings()

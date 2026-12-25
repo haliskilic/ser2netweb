@@ -23,11 +23,14 @@ import collections
 import contextlib
 import json
 import logging
+import socket
 import ssl
 import statistics
+import struct
 import sys
 import threading
 import time
+import uuid
 import weakref
 from typing import (Any, AsyncIterator, Awaitable, Callable, Coroutine, Deque, Dict, Iterable, List,
                     NamedTuple, Optional, Sequence, Set, Tuple, TypeVar)
@@ -64,6 +67,10 @@ PERMANENT_CLOSE_CODES = frozenset((4002,))
 STALE_TX_S = 60.0           # a frame without an answer this long is reported as "timeout" ...
 STALE_MARGIN_S = 10.0       # ... or this long past its max age, where that is later
 MAX_PENDING_TX = 20000      # frames waiting for their answer at a time
+# nothing heard of the server this long past the max age of the frames that wait for their
+# answer: it is asked (PING); no answer within this time again: the network holds the frames
+STALL_MARGIN_S = 1.0
+STALL_LOOK_S = 0.5
 RETRY_JOBS_S = 2.0          # how often periodic frames the server refused are tried again
 # refusals of a periodic frame that trying again does not change (the others pass: the bus
 # is starting, somebody holds the lock, transmission is off, ...)
@@ -341,6 +348,14 @@ class CanClient:
         # ref -> its future, its callback, when to stop waiting for the answer
         self._tx: Dict[int, Tuple[asyncio.Future[TxResult],
                                   Optional[Callable[[TxResult], None]], float]] = {}
+        # while frames wait for their answer: when the server is asked whether it is there
+        # (_probed: it was; when that must have its answer), unless something is heard of it
+        self._answer_by: Optional[float] = None
+        self._answer_s = 0.0
+        self._probed = False
+        # names this client to the server at every connection: a new one ends the one before
+        # (its periodic frames), which the server may still take for alive
+        self._client_id = uuid.uuid4().hex
         self._ref = 0
         self._req = 0
         self._jobs: Dict[int, PeriodicJob] = {}
@@ -498,6 +513,7 @@ class CanClient:
         self._ws = ws
         self._close_code, self._close_text = None, ""
         self._outq = asyncio.Queue()
+        self._answer_by = None
         self._controls, self._pongs = {}, {}
         self._conn_done = asyncio.Event()
         self._conn_tasks = [loop.create_task(self._reader(ws)),
@@ -680,6 +696,7 @@ class CanClient:
         from websockets.exceptions import ConnectionClosed
         try:
             async for message in ws:
+                self._heard()
                 if isinstance(message, str):
                     continue
                 try:
@@ -741,6 +758,8 @@ class CanClient:
                 except (CanClientError, asyncio.TimeoutError) as e:
                     log.debug("bus %s: clock estimate failed: %s", self.bus_name, e)
                 next_clock = now + self.clock_interval if self.clock_interval > 0 else None
+            if self._stalled():
+                return
             now = time.monotonic()
             stale = [ref for ref, (_f, _c, until) in self._tx.items() if now > until]
             for ref in stale:
@@ -757,8 +776,43 @@ class CanClient:
                     await self._restore_jobs()
                 except CanClientError as e:
                     log.debug("bus %s: periodic frames: %s", self.bus_name, e)
+            waiting = any(job.waiting for job in self._jobs.values())
             with contextlib.suppress(asyncio.TimeoutError):
-                await _wait_for(self._jobs_wake.wait(), RETRY_JOBS_S)
+                await _wait_for(self._jobs_wake.wait(), RETRY_JOBS_S
+                                if waiting or self._answer_by is None else STALL_LOOK_S)
+
+    def _heard(self) -> None:
+        """Something came from the server."""
+        self._probed = False
+        self._answer_by = time.monotonic() + self._answer_s if self._tx else None
+
+    def _stalled(self) -> bool:
+        """Whether the network holds back what this client sends (the server answers every
+        frame within its max age). The connection is then cut at once, with what the kernel
+        still has to send: when the network is back those frames would go onto the bus as if
+        they were new."""
+        ws, now = self._ws, time.monotonic()
+        if not self._tx:
+            self._answer_by = None
+        if ws is None or self._answer_by is None or now < self._answer_by:
+            return False
+        if not self._probed:
+            self._probed = True
+            self._answer_by = now + STALL_MARGIN_S + (
+                self.clock.rtt_ns / 1e9 if self.clock else 0.0)
+            self._send_raw(stream.encode_ping(time.time_ns()))
+            return False
+        self._close_text = "the server did not answer in time: frames sent are held back"
+        transport = getattr(ws, "transport", None)
+        if transport is not None:
+            sock = transport.get_extra_info("socket")
+            with contextlib.suppress(Exception):   # (closing drops the unsent data)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack(
+                    "hh" if sys.platform == "win32" else "ii", 1, 0))
+            transport.abort()
+        if self._conn_done is not None:
+            self._conn_done.set()
+        return True
 
     def _send_raw(self, message: bytes) -> None:
         if self._outq is None or self._ws is None:
@@ -935,6 +989,7 @@ class CanClient:
         out: List[Tuple[int, asyncio.Future[TxResult]]] = []
         requests = []
         now = time.monotonic()
+        stalled = self._stalled()
         for f in checked:
             ref = self._next_ref()
             fut: asyncio.Future[TxResult] = loop.create_future()
@@ -942,6 +997,9 @@ class CanClient:
             if self._ws is None:
                 self._settle(ref, fut, callback, TxResult(
                     ref, "disconnected", detail=self.closed_reason or "not connected"))
+                continue
+            if stalled:
+                self._settle(ref, fut, callback, TxResult(ref, "expired", detail=self._close_text))
                 continue
             if len(self._tx) >= MAX_PENDING_TX:
                 self._settle(ref, fut, callback, TxResult(
@@ -951,6 +1009,9 @@ class CanClient:
             age = (f.max_age_ms or bus_age) / 1000.0
             self._tx[ref] = (fut, callback, now + max(STALE_TX_S, age + STALE_MARGIN_S,
                                                       wait + STALE_MARGIN_S))
+            self._answer_s = (age or STALE_MARGIN_S) + STALL_MARGIN_S
+            if self._answer_by is None:
+                self._answer_by, self._probed = now + self._answer_s, False
             requests.append(stream.WireRequest(ref, f.can_id, f.flags, f.length, f.gap_us,
                                                f.max_age_ms, f.data))
         for i in range(0, len(requests), stream.MAX_BATCH):
@@ -1029,7 +1090,8 @@ class CanClient:
                          ) -> dict[str, Any]:
         filters, errors, own = want or (self.filters, self.errors, self.own)
         return await self._control("subscribe", hook=hook, filters=[list(f) for f in filters],
-                                   errors=errors, own=own, after_seq=after_seq)
+                                   errors=errors, own=own, after_seq=after_seq,
+                                   client=self._client_id)
 
     async def subscribe(self, filters: Optional[Iterable[Filter]] = None,
                         errors: Optional[bool] = None, own: Optional[bool] = None,

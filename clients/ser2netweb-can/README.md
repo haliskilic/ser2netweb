@@ -288,6 +288,13 @@ with `ser2netweb-can set`. `--stats 10` prints the counters every 10 seconds; Ct
 the bridge. Frames written to vcan0 faster than they can be read here are counted and
 warned about.
 
+When the connection breaks, the bridge connects again by itself. The frames the bus carried
+meanwhile are then not written to vcan0 any more once they are older than a second: programs
+there would take them for new ones, and might answer them onto the bus. They are counted as
+lost. `--replay` writes them all the same, those the server still has. In the other
+direction, frames the network holds back longer than their maximum age (and a second) are
+dropped instead of being sent onto the bus late.
+
 One bus is attached to an interface once: a second `attach` of the same bus to it is
 refused, as the two would send each other's frames onto the bus without end. For the same
 reason the bridge ends when the interface turns out to be the server's own adapter (both on

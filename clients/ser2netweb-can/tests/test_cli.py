@@ -468,6 +468,12 @@ class Cli(unittest.TestCase):
         self.assertIn("  not applied: The Kvaser adapter can't do loopback mode.\n", out)
         self.assertFalse(self.srv.settings["loopback"])
 
+    def test_attach_to_an_empty_name(self) -> None:
+        for name in ("", "  "):
+            code, _o, err = self.run_cli("attach", "lab-can", "--vcan", name)
+            self.assertEqual(code, 1, err)
+            self.assertIn("not a network interface name", err)
+
     def test_attach_needs_a_place(self) -> None:
         code, _o, err = self.run_cli("attach", "lab-can")
         self.assertEqual(code, 2)

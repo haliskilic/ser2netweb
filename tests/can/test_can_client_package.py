@@ -224,10 +224,11 @@ def paced(writes_ns: list[int], *, echo_ms: float = 0.3, bitrate: int = 500000,
                 pacer.result(TxResult(0, "sent"))
                 sent[int.from_bytes(frame[3], "big")] = (start - t0, end - t0)
             out: list = []
-            sched._expire(now, out)
-            sched._feed(now, out)
+            with sched._cv:     # (which it lets go while the adapter takes a frame)
+                sched._expire(now, out)
+                sched._feed(now, out, [])
             sched._host.tx_outcomes(out)
-            times = [now + max(1000, int(sched._wait_s(now) * 1e9))]
+            times = [now + max(1000, int(min(sched._wait_s(now)) * 1e9))]
             if i < len(writes_ns):
                 times.append(t0 + writes_ns[i])
             if wire:
