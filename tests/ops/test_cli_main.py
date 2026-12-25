@@ -489,6 +489,77 @@ def test_install_service():
           "firewall hint only when something listens beyond the loopback  OK")
 
 
+def test_firewall_hint():
+    """The Windows Firewall hint for whatever listens beyond this machine."""
+    from ser2netweb.config import AppConfig
+
+    def mapping(ip):
+        return {"id": "bbbbbbbbbbbb", "name": "plc", "serial": {"port": "COM3"},
+                "network": {"mode": "server", "bind_ip": ip, "port": 4001}}
+
+    def bus(ip, enabled=True):
+        return {"id": "aaaaaaaaaaaa", "name": "line", "enabled": enabled,
+                "adapter": {"backend": "sim"},
+                "services": {"socketcand": {"enabled": True, "bind_ip": ip, "port": 29536}}}
+
+    def pool(ip, enabled=True):
+        return {"name": "rot", "bind_ip": ip, "port": 5000, "enabled": enabled}
+    key = "k" * 32
+    for expected, extra in (
+            (False, {}), (True, {"mappings": [mapping("0.0.0.0")]}),
+            (False, {"mappings": [mapping("127.0.0.1")]}),
+            (True, {"can_buses": [bus("0.0.0.0")]}), (False, {"can_buses": [bus("127.0.0.1")]}),
+            (False, {"can_buses": [bus("0.0.0.0", False)]}),
+            (True, {"pools": [pool("0.0.0.0")], "mappings": [mapping("127.0.0.1")]}),
+            (False, {"pools": [pool("127.0.0.2")], "mappings": [mapping("127.0.0.1")]}),
+            (True, {"cluster": {"enabled": True, "key": key}}),
+            (False, {"cluster": {"enabled": True, "key": key, "discovery": False}})):
+        cfg = AppConfig.from_dict({"admin_ui": {"bind_ip": "127.0.0.1", "port": 8080}, **extra})
+        _code, out, _err = call(lambda cfg=cfg: cli._print_firewall_hint(cfg, "line2") or 0)
+        assert ("netsh advfirewall" in out) is expected, (expected, extra, out)
+    print("the firewall hint: mappings, port pools, CAN services, the cluster's discovery  OK")
+
+
+def test_service_messages():
+    """--install-service / --uninstall-service with a captured cp1252 output: a path it has
+    no letter for is written all the same. --service run by hand: the reason, no traceback."""
+    tmp = tempfile.mkdtemp(prefix="s2n_svcsay_")
+    line = r"command: C:\Müşteri\ser2netweb"
+
+    class Raw(io.BytesIO):
+        def close(self):
+            pass
+
+    def says(*a, log=print, **kw):
+        log(line)
+    try:
+        with patched(winservice, require_windows=lambda: None, install=says, uninstall=says), \
+                patched(cli, load_dependencies=lambda args, refresh: None):
+            for option in ("--uninstall-service", "--install-service"):
+                raw = Raw()
+                with patched(sys, stdout=io.TextIOWrapper(raw, encoding="cp1252",
+                                                          errors="strict")):
+                    code = cli.main([option, "--data-dir", tmp])
+                assert code == 0 and line.encode("utf-8") in raw.getvalue(), (option, code)
+
+            class Gone(io.BytesIO):
+                def write(self, data):
+                    raise BrokenPipeError(32, "the reader is gone")
+            with patched(sys, stdout=types.SimpleNamespace(buffer=Gone(), flush=lambda: None)):
+                assert cli.main(["--uninstall-service", "--data-dir", tmp]) == 0
+
+        def refuses(*a, **kw):
+            raise winservice.ServiceError("--service is used by the Service Control Manager")
+        with patched(winservice, run=refuses):
+            code, _out, err = call(lambda: cli.main(["--service", "--data-dir", tmp]))
+        assert code == 1 and err == ("ser2netweb: --service is used by the Service Control "
+                                     "Manager\n"), (code, err)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("a captured output's code page never stops an (un)install; --service by hand says "
+          "why in one line  OK")
+
+
 def test_service_start_failure():
     tmp = tempfile.mkdtemp(prefix="s2n_svcrun_")
     events = []
@@ -531,6 +602,8 @@ def main():
     test_update_failures()
     test_install_service()
     test_service_start_failure()
+    test_firewall_hint()
+    test_service_messages()
     print("\nPASS: the command line")
 
 

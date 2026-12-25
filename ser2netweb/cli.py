@@ -113,8 +113,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                           "a failure) with this --data-dir, and start it. Needs Administrator.")
     svc.add_argument("--uninstall-service", action="store_true",
                      help="Stop and remove the Windows service. Its data directory is kept "
-                          "(config.json, backups, logs, the audit log, traces): delete it to "
-                          "remove those too.")
+                          "(config.json, backups, logs, the audit log, traces); the last line "
+                          "names it and says what to delete to remove those too.")
     svc.add_argument("--service-name", default="ser2netweb",
                      help="Name of the Windows service (default: ser2netweb, which takes over "
                           "a 2.x service named ser2net); lets several instances with "
@@ -216,6 +216,13 @@ def _write_utf8(text: str) -> None:
     sys.stdout.flush()
     sys.stdout.buffer.write(text.encode("utf-8"))
     sys.stdout.buffer.flush()
+
+
+def _say_line(line: str) -> None:
+    """A line of --install-service / --uninstall-service: what is said about a step never
+    makes the step fail (a captured output whose reader is gone)."""
+    with contextlib.suppress(OSError, ValueError):
+        _write_utf8(line + "\n")
 
 
 def print_licenses() -> int:
@@ -868,7 +875,7 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
     if args.licenses:
         return print_licenses()
     if args.uninstall_service:
-        return _service_call(lambda ws: ws.uninstall(args.service_name))
+        return _service_call(lambda ws: ws.uninstall(args.service_name, log=_say_line))
     if args.apply_update:  # stdlib only; it reads <data>/updates/request.json
         from ser2netweb.updates import install
 
@@ -954,7 +961,7 @@ def main(argv: list[str] | None = None, started_as: str = "") -> int:
         rc = _service_call(lambda ws: done.update(config=ws.install(
             args.service_name, args.data_dir if args.data_dir_given else None, args.config,
             prepare=prepare, default_data_dir=os.path.abspath(args.data_dir),
-            allow_unsafe_location=args.allow_unsafe_location)))
+            log=_say_line, allow_unsafe_location=args.allow_unsafe_location)))
         if rc == 0 and done.get("config") is not None:
             _print_firewall_hint(done["config"], args.service_name)
         return rc
@@ -1061,21 +1068,42 @@ def _service(args: argparse.Namespace, config_path: str) -> int:
         if runtime is not None and hasattr(runtime, "request_shutdown"):
             runtime.request_shutdown()
 
-    return winservice.run(args.service_name, serve, stop,
-                          log_path=os.path.join(data_dir, winservice.SERVICE_LOG),
-                          on_ready=ready_hooks.append)
+    code: list[int] = []   # (run by hand: the reason in one line, not a traceback)
+    failed = _service_call(lambda ws: code.append(ws.run(
+        args.service_name, serve, stop, log_path=os.path.join(data_dir, ws.SERVICE_LOG),
+        on_ready=ready_hooks.append)))
+    return failed or code[0]
+
+
+def _is_loopback(bind_ip: str) -> bool:
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(bind_ip).is_loopback
+    except ValueError:
+        return bind_ip == "localhost"
+
+
+def _listening_on(config) -> list[str]:
+    """The addresses this configuration listens on: the admin UI, the mappings, the port
+    pools, the CAN buses' network services, the cluster's UDP discovery."""
+    out = [config.admin_ui.bind_ip]
+    out += [m.network.bind_ip for m in config.mappings
+            if m.enabled and getattr(m.network, "listens", False)]
+    out += [p.bind_ip for p in config.pools if p.enabled]
+    out += [ip for bus in config.can_buses if bus.enabled
+            for _proto, ip, _port, _name in bus.listeners()]
+    if config.cluster.enabled and config.cluster.key and config.cluster.discovery:
+        out.append("0.0.0.0")
+    return out
 
 
 def _print_firewall_hint(config, service_name: str) -> None:
     """A LocalSystem service never sees the Windows Firewall prompt, so other hosts can't
-    reach the admin UI, the mapping ports or the cluster until a rule is added. Print the
-    exact command when anything listens beyond loopback (the firewall is not opened for
-    the user: secure by default)."""
-    admin = config.admin_ui
-    beyond_loopback = admin.bind_ip not in ("127.0.0.1", "::1", "localhost") or any(
-        m.enabled and getattr(m.network, "listens", False)
-        and m.network.bind_ip not in ("127.0.0.1", "::1") for m in config.mappings)
-    if not beyond_loopback:
+    reach the admin UI, the mapping, pool and CAN service ports or the cluster until a rule
+    is added. Print the exact command when anything listens beyond loopback (the firewall
+    is not opened for the user: secure by default)."""
+    if all(_is_loopback(ip) for ip in _listening_on(config)):
         return
     from ser2netweb import winservice
 
