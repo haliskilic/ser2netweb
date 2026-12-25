@@ -11,7 +11,9 @@ time on the wire. When a slot is free, the frame that goes next is the one with 
 identifier among the heads of the session queues, as arbitration between the sessions
 would pick it if each were a node of its own; sessions with the same identifier take turns.
 An in-flight frame without an echo for `tx.stuck_ms` marks the bus stuck (nobody
-acknowledges): nothing more goes in until an echo arrives or the hub flushes. A frame the
+acknowledges): nothing more goes in until an echo arrives or the hub flushes. When the layer
+below lost received frames meanwhile (echoes_lost()), the echo may have been one of them:
+such a frame fails as `lost` instead, and the next one goes in. A frame the
 adapter does not take because it is away (AdapterMissing: an interface down, a bus being
 opened again) stays queued and is tried again a little later; only the hub's reader
 decides that the adapter is gone (detach()).
@@ -41,7 +43,10 @@ would bypass the hub's queues and accounting. A beat that finds the previous fra
 waiting is skipped and counted.
 
 Everything here is guarded by one condition variable; results go out through the host
-(the hub) after it is released."""
+(the hub) after it is released. It is also let go while the adapter takes a frame
+(_hand_over): a slow adapter (a serial line, python-can's slcan) holds up this module's
+thread only, never the hub's others or the event loop. That one frame counts as in flight
+from the start, since its echo may come before backend.send() returns."""
 from __future__ import annotations
 
 import logging
@@ -78,13 +83,18 @@ JOB_IN_FLIGHT_MAX = 2
 PERIOD_MAX_NS = 3_600 * 1_000_000_000
 _EXPIRY_SCAN_NS = 10_000_000         # how often every queued frame's age is looked at
 _LOAD_RECHECK_NS = 20_000_000        # generated traffic held back: look again this soon
+_ROUND_NS = 1_000_000                # frames are handed over for at most this long in one go
 _FULL_RETRY_NS = 1_000_000           # the adapter said TxQueueFull: try again this soon
 _MISSING_RETRY_NS = 100_000_000      # ... AdapterMissing (an interface down, a bus reopening)
 _RAW_DLC_BITS = 0x0F << F_RAW_DLC_SHIFT
 # Windows: a timed wait on a lock has the system timer's resolution (15.6 ms), time.sleep()
-# a high resolution one (Python 3.11 on): short waits sleep instead (a submit then waits at
-# most that long)
+# a high resolution one (Python 3.11 on): the last stretch before something that must be on
+# time (a periodic beat, the end of a gap) sleeps instead. Nothing ends a sleep, so a submit
+# then waits at most that long, and while echoes are expected (each frees a place in the
+# window) it sleeps _SLICE_S at a time
 _FINE_SLEEP_S = 0.02 if sys.platform == "win32" else 0.0
+_SLICE_S = 0.001
+_NEVER = 1 << 63                     # a time (ns) that does not come
 
 
 class TxOutcome(NamedTuple):
@@ -107,7 +117,7 @@ class TxOutcome(NamedTuple):
 class Pending:
     """A request on its way: queued, then in flight."""
     __slots__ = ("sid", "ref", "can_id", "flags", "length", "data", "gap_ns", "deadline_ns",
-                 "job", "queued_ns", "sent_ns", "done_ns", "bus_ns", "ahead_ns")
+                 "job", "queued_ns", "sent_ns", "done_ns", "bus_ns", "ahead_ns", "unsure")
 
     def __init__(self, sid: int, req: TxRequest, deadline_ns: int, job: Optional[_Job],
                  now: int) -> None:
@@ -125,6 +135,7 @@ class Pending:
         self.done_ns = 0
         self.bus_ns = 0     # its time on the wire, estimated when it was handed over
         self.ahead_ns = 0   # handed over in a burst: the bus time inside the adapter before it
+        self.unsure = False  # received frames were lost while it was in flight: maybe its echo
 
     def outcome(self, result: str, error: str = "", seq: int = 0, ts: int = 0,
                 hw: int = 0) -> TxOutcome:
@@ -139,7 +150,7 @@ class Pending:
 class _Queue:
     """One session's transmit queue and what the scheduler keeps about the session."""
     __slots__ = ("session", "items", "tokens", "refill_ns", "last_done_ns", "in_flight",
-                 "served")
+                 "served", "latest_ns", "scan_ns")
 
     def __init__(self, session: Session, now: int) -> None:
         self.session = session
@@ -149,6 +160,46 @@ class _Queue:
         self.last_done_ns = 0     # when its previous frame went out (for gap_ns)
         self.in_flight = 0
         self.served = 0           # tick it was last picked at (equal identifiers take turns)
+        self.latest_ns = 0        # the latest deadline among `items`
+        # the earliest deadline (or an earlier time) of a frame that waits behind one with a
+        # later deadline: the head alone does not show its end, so the queue is looked
+        # through then (with one max_age for all: never)
+        self.scan_ns = _NEVER
+
+    def add(self, p: Pending) -> None:
+        if not self.items:
+            self.latest_ns, self.scan_ns = 0, _NEVER
+        if p.deadline_ns < self.latest_ns:
+            self.scan_ns = min(self.scan_ns, p.deadline_ns)
+        else:
+            self.latest_ns = p.deadline_ns
+        self.items.append(p)
+
+    def put_back(self, p: Pending) -> None:
+        """First in the queue again (the adapter did not take it)."""
+        if not self.items:
+            self.latest_ns, self.scan_ns = p.deadline_ns, _NEVER
+        elif p.deadline_ns > self.items[0].deadline_ns:
+            self.latest_ns = max(self.latest_ns, p.deadline_ns)
+            self.scan_ns = 0      # (those behind it are looked through again)
+        self.items.appendleft(p)
+
+    def expired(self, now: int) -> list[Pending]:
+        """Takes every frame whose age is over out of the queue."""
+        out: list[Pending] = []
+        keep: deque[Pending] = deque()
+        latest, scan = 0, _NEVER
+        for p in self.items:
+            if p.deadline_ns <= now:
+                out.append(p)
+                continue
+            if p.deadline_ns < latest:
+                scan = min(scan, p.deadline_ns)
+            else:
+                latest = p.deadline_ns
+            keep.append(p)
+        self.items, self.latest_ns, self.scan_ns = keep, latest, scan
+        return out
 
 
 class _Job:
@@ -244,6 +295,12 @@ class TxScheduler:
         self._cv = threading.Condition()
         self._queues: dict[int, _Queue] = {}
         self._in_flight: deque[Pending] = deque()
+        # the frame the adapter is taking now (the last of _in_flight; the lock is let go
+        # meanwhile), and what becomes of it if the adapter does not take it ("": it waits
+        # again; else its result: the queued frames were refused or flushed meanwhile)
+        self._over: Optional[Pending] = None
+        self._over_code = ""
+        self._unstuck = False        # the stuck state ended with it: to be told
         # sid -> frames taken out of _in_flight whose result the host has not had yet
         # (counted in close_session's frames in flight)
         self._handing: dict[int, int] = {}
@@ -299,17 +356,27 @@ class TxScheduler:
             self._retry_ns = 0   # (a wait for the adapter before is over)
             self._cv.notify_all()
 
-    def detach(self, error: str = "adapter-missing") -> None:
-        """The adapter is gone: what was in it failed; queued frames wait (until max_age)."""
+    def detach(self, error: str = "adapter-missing", wait: float = 0.0) -> None:
+        """The adapter is gone: what was in it failed; queued frames wait (until max_age).
+        `wait`: as pause()'s, before the caller closes the adapter."""
         taken: list[int] = []
         with self._cv:
             self._backend = None
+            self._wait_over(wait)
             out = self._fail_in_flight_locked(error, taken)
         self._emit_taken(out, taken)
 
-    def pause(self, reason: str) -> None:
+    def pause(self, reason: str, wait: float = 0.0) -> None:
+        """Nothing goes to the adapter until resume(reason). `wait`: not even the frame it is
+        taking now: for at most this many seconds until it has it (or refused it)."""
         with self._cv:
             self._paused.add(reason)
+            self._wait_over(wait)
+
+    def _wait_over(self, wait: float) -> None:
+        """(under _cv) Waits until the adapter has the frame it is taking now."""
+        if wait > 0 and threading.current_thread() is not self._thread:
+            self._cv.wait_for(lambda: self._over is None, wait)
 
     def resume(self, reason: str) -> None:
         with self._cv:
@@ -348,7 +415,7 @@ class TxScheduler:
                                              length=req.length))
                     continue
                 age = req.max_age_ns if req.max_age_ns > 0 else max(1, tx.max_age_ms) * 1_000_000
-                q.items.append(Pending(session.id, req, now + age, None, now))
+                q.add(Pending(session.id, req, now + age, None, now))
                 codes.append("queued")
             if len(codes) != len(refused):
                 self._cv.notify_all()
@@ -397,8 +464,9 @@ class TxScheduler:
             self.handed(taken)
 
     def refuse_queued(self, code: str, keep_user: Optional[str] = None) -> int:
-        """Fails every queued frame (of every user but `keep_user`) with `code`: the
-        transmit lock was taken, transmission was switched off."""
+        """Fails every queued frame (of every user but `keep_user`) with `code`, and skips
+        the periodic beats that wait: the transmit lock was taken, transmission was switched
+        off, the adapter only listens."""
         out: list[TxOutcome] = []
         with self._cv:
             for q in self._queues.values():
@@ -406,6 +474,11 @@ class TxScheduler:
                     continue
                 out += [p.outcome(code) for p in q.items]
                 q.items.clear()
+                if self._over is not None and self._over.sid == q.session.id:
+                    self._over_code = code
+            for job in self._jobs.values():
+                if keep_user is None or job.session.user != keep_user:
+                    self._skip_waiting(job)
         self._emit(out)
         return len(out)
 
@@ -431,12 +504,7 @@ class TxScheduler:
             if index is None:
                 return None, lost, changed
             for _ in range(index):
-                skipped = self._in_flight.popleft()
-                self._done(skipped, now)
-                self.failed += 1
-                if skipped.job is not None:
-                    skipped.job.failed += 1
-                lost.append(skipped.outcome("failed", "lost"))
+                lost.append(self._lose_first(now).outcome("failed", "lost"))
             entry = self._in_flight.popleft()
             self._done(entry, now)
             if failed or index:
@@ -463,6 +531,45 @@ class TxScheduler:
             self._cv.notify_all()
         return entry, lost, changed
 
+    def echoes_lost(self) -> tuple[list[TxOutcome], bool]:
+        """The layer below lost received frames (a socket or adapter that ran over): the
+        echoes of what is in flight now may be among them. Such a frame that gets no echo in
+        its time fails as `lost`; it does not mean that nobody acknowledges. A path that is
+        stuck already goes on: the loss is told only with the next frame that gets through.
+        Returns the outcomes (for the caller to emit) and whether the stuck state ended."""
+        lost: list[TxOutcome] = []
+        changed = False
+        with self._cv:
+            if not self._confirms:
+                return lost, changed
+            for p in self._in_flight:
+                p.unsure = p is not self._over
+            if self._stuck_since:
+                now = _now_ns()
+                while self._in_flight and self._in_flight[0].unsure and \
+                        self._overdue(self._in_flight[0], now):
+                    lost.append(self._lose_first(now).outcome("failed", "lost"))
+                if lost:
+                    self._stuck_since, self._stuck_frame, changed = 0.0, None, True
+                    self._cv.notify_all()
+        return lost, changed
+
+    def check(self) -> None:
+        """For the hub's reader, now and then: while the adapter is still taking a frame (its
+        send() does not return), this module's thread can't look after the rest: the path
+        counts as stuck after tx.stuck_ms, and queued frames expire."""
+        out: list[TxOutcome] = []
+        taken: list[int] = []
+        with self._cv:
+            if self._over is None:
+                return
+            now = _now_ns()
+            changed = self._check_stuck(now, out, taken)
+            self._expire(now, out)
+        self._emit_taken(out, taken)
+        if changed:
+            self._host.tx_state_changed()
+
     def fail_in_flight(self, error: str) -> None:
         """What is inside the adapter will not come back (bus-off, reconfigured)."""
         taken: list[int] = []
@@ -484,6 +591,7 @@ class TxScheduler:
             for job in self._jobs.values():
                 job.pending = None
             self._ok = 0
+            self._over_code = "flushed"   # (one the adapter is taking and then refuses)
             if in_flight:
                 now = _now_ns()
                 while self._in_flight:
@@ -555,6 +663,14 @@ class TxScheduler:
                             "sent": job.sent, "skipped": job.skipped, "failed": job.failed,
                             "measured_period_ms": measured, "note": job.note})
             return out
+
+    def job_counts(self, sid: int) -> tuple[int, int]:
+        """How many periodic frames of clients there are: of session `sid`, of every session
+        (without the hub's own list and the jobs that make their own data, the rest-bus
+        simulation's: a database limits those)."""
+        with self._cv:
+            sids = [j.session.id for j in self._jobs.values() if not j.owned and j.source is None]
+        return sids.count(sid), len(sids)
 
     def owned_jobs(self) -> dict[str, tuple[Any, ...]]:
         """The hub's own jobs: id -> (can_id, flags, data, period_ns)."""
@@ -641,6 +757,24 @@ class TxScheduler:
             self._stuck_since, self._stuck_frame = 0.0, None
         return out
 
+    def _lose_first(self, now: int) -> Pending:
+        """(under _cv) The first frame in flight: its echo was lost on the way."""
+        p = self._in_flight.popleft()
+        self._done(p, now)
+        self._ok = 0
+        self.failed += 1
+        if p.job is not None:
+            p.job.failed += 1
+        return p
+
+    @staticmethod
+    def _skip_waiting(job: _Job) -> None:
+        """(under _cv) A periodic job's beat that never got into the adapter is skipped."""
+        if job.pending is not None and job.pending.sent_ns == 0:
+            job.pending = None
+            job.skipped += 1
+            job.created -= 1
+
     def _emit(self, outcomes: list[TxOutcome]) -> None:
         if outcomes:
             self._host.tx_outcomes(outcomes)
@@ -648,32 +782,37 @@ class TxScheduler:
     def _run(self) -> None:
         while True:
             out: list[TxOutcome] = []
+            taken: list[int] = []
             estimated: list[Pending] = []
             fine = 0.0
             with self._cv:
                 if self._stop:
                     return
                 now = _now_ns()
-                changed = self._check_stuck(now)
+                changed = self._check_stuck(now, out, taken)
                 self._expire(now, out)
                 self._fire_jobs(now)
                 self._complete_estimated(now, estimated)
-                self._feed(now, out)
-                if not out and not estimated and not changed:
-                    wait = self._wait_s(_now_ns())
-                    if 0 < wait < _FINE_SLEEP_S:
-                        fine = wait
-                    elif wait > _FINE_SLEEP_S > 0:
-                        # Windows: a timed wait wakes up to a timer tick (15.6 ms) late,
-                        # which a periodic beat would carry: wake that much early and
-                        # sleep the rest finely
-                        self._cv.wait(wait - _FINE_SLEEP_S)
+                more = self._feed(now, out, taken)
+                changed, self._unstuck = changed or self._unstuck, False
+                if not (out or estimated or changed or more or self._stop):
+                    wait, exact = self._wait_s(_now_ns())
+                    if exact > _FINE_SLEEP_S:
+                        # (Windows: a timed wait wakes up to a timer tick (15.6 ms) late,
+                        # which a periodic beat would carry: wake that much early and sleep
+                        # the rest finely)
+                        self._cv.wait(min(wait, exact - _FINE_SLEEP_S))
                     else:
-                        self._cv.wait(wait)
+                        fine = min(wait, exact)
+                        if self._confirms and self._in_flight and not self._stuck_since:
+                            fine = min(fine, _SLICE_S)
             if fine:
                 time.sleep(fine)
             try:
-                self._emit(out)
+                if taken:
+                    self._emit_taken(out, taken)
+                else:
+                    self._emit(out)
                 if estimated:
                     self._host.tx_estimated(estimated)
                     if not getattr(self._host, "handles_handing", False):
@@ -683,39 +822,50 @@ class TxScheduler:
             except Exception:  # a host callback must not end transmission for good
                 self._host.log.exception("CAN transmit: reporting a result failed")
 
-    def _check_stuck(self, now: int) -> bool:
-        if self._stuck_since or not self._in_flight or not self._confirms:
-            return False
-        oldest = self._in_flight[0]
-        if now - oldest.sent_ns < self._stuck_ns(oldest):
-            return False
-        self._ok = 0
-        self._stuck_since = time.time()
-        self._stuck_frame = oldest.describe()
-        return True
+    def _check_stuck(self, now: int, out: list[TxOutcome], taken: list[int]) -> bool:
+        """Whether the path got stuck now. A frame whose echo may have been lost on the way
+        (echoes_lost()) fails instead."""
+        while self._in_flight and not self._stuck_since:
+            oldest = self._in_flight[0]
+            if not self._confirms:
+                if self._over is None:
+                    return False      # (no echoes to miss)
+                oldest = self._over   # (... but an adapter that never takes a frame)
+            if not self._overdue(oldest, now):
+                return False
+            if not oldest.unsure:
+                self._ok = 0
+                self._stuck_since = time.time()
+                self._stuck_frame = oldest.describe()
+                return True
+            self._taking(self._lose_first(now), taken)
+            out.append(oldest.outcome("failed", "lost"))
+        return False
 
     def _stuck_ns(self, p: Pending) -> int:
         """How long a frame in flight may go without its echo before the path counts as
         stuck: tx.stuck_ms, and for one handed over in a burst the bus time before it."""
         return max(10, self._host.bus.tx.stuck_ms) * 1_000_000 + p.ahead_ns
 
+    def _overdue(self, p: Pending, now: int) -> bool:
+        return now - p.sent_ns >= self._stuck_ns(p)
+
     def _expire(self, now: int, out: list[TxOutcome]) -> None:
+        # the heads (where it matters first; with one max_age for all, no other frame of a
+        # queue ends before its head) ...
+        for q in self._queues.values():
+            while q.items and q.items[0].deadline_ns <= now:
+                out.append(q.items.popleft().outcome("expired"))
+                self.expired += 1
         if now < self._next_scan:
-            # between full scans, only the heads (where it matters first)
-            for q in self._queues.values():
-                while q.items and q.items[0].deadline_ns <= now:
-                    out.append(q.items.popleft().outcome("expired"))
-                    self.expired += 1
             return
+        # ... and now and then a queue that has frames which end before one ahead of them
         self._next_scan = now + _EXPIRY_SCAN_NS
         for q in self._queues.values():
-            if any(p.deadline_ns <= now for p in q.items):
-                keep = deque(p for p in q.items if p.deadline_ns > now)
-                for p in q.items:
-                    if p.deadline_ns <= now:
-                        out.append(p.outcome("expired"))
-                        self.expired += 1
-                q.items = keep
+            if q.items and q.scan_ns <= now:
+                gone = q.expired(now)
+                out += [p.outcome("expired") for p in gone]
+                self.expired += len(gone)
 
     def _fire_jobs(self, now: int) -> None:
         for job_id in [j.id for j in self._jobs.values() if j.done()]:
@@ -727,12 +877,9 @@ class TxScheduler:
             job.beat += beats
             job.next_ns = job.t0_ns + job.beat * job.period_ns
             req = job.req
-            if job.pending is not None and job.pending.sent_ns == 0:
-                # the frame of the beat before never got into the adapter: that beat is
-                # skipped, this one takes its place
-                job.pending = None
-                job.skipped += 1
-                job.created -= 1
+            # (the frame of the beat before never got into the adapter: that beat is
+            # skipped, this one takes its place)
+            self._skip_waiting(job)
             # (a beat before inside the adapter, not confirmed yet: this one goes too, up
             # to JOB_IN_FLIGHT_MAX of them)
             if (job.pending is not None and job.in_flight >= JOB_IN_FLIGHT_MAX) or \
@@ -784,100 +931,151 @@ class TxScheduler:
                 p.job.sent += 1
             out.append(p)
 
-    def _feed(self, now: int, out: list[TxOutcome]) -> None:
-        backend = self._backend
-        if backend is None or self._paused or self._stuck_since or now < self._retry_ns:
-            return
-        window = self._window()
-        burst_ns = self._burst_ns(now, window)
-        limit, busy = window, 0
-        if burst_ns:
-            limit, busy = self._burst_limit(window, now), sum(p.bus_ns for p in self._in_flight)
-        s = self._host.bus.bus
+    def _feed(self, now: int, out: list[TxOutcome], taken: list[int]) -> bool:
+        """Hands frames to the adapter (under _cv, which is let go while it takes each one:
+        everything is looked at anew after it). True: there may be more to hand over now.
+        One call hands over at most as many frames as may be inside the adapter, and for at
+        most _ROUND_NS: beats that are due and results are not kept waiting by a sender
+        whose echoes come as fast."""
+        started, handed = now, 0
         while True:
-            if len(self._in_flight) >= limit:
-                if burst_ns:
-                    return
-                # (the window is full: what went in may have left one session waiting)
-                burst_ns = self._burst_ns(now, window)
-                if not burst_ns:
-                    return
-                limit = self._burst_limit(window, now)
-                busy = sum(p.bus_ns for p in self._in_flight)
-                continue
+            backend = self._backend
+            if (backend is None or self._stop or self._paused or self._stuck_since
+                    or now < self._retry_ns):
+                return False
+            window = self._window()
+            burst_ns = self._burst_ns(now, window)
+            limit = self._burst_limit(window, now) if burst_ns else window
+            inside = len(self._in_flight)
+            if inside >= limit:
+                return False
+            if handed >= limit or now - started >= _ROUND_NS:
+                return True
             pick = self._pick(now)
             if pick is None:
-                return
+                return False
             q, p = pick
+            s = self._host.bus.bus
             nominal, data = frame_bits(p.can_id, p.flags, p.length)
             est = nominal * 1e9 / max(1, s.bitrate)
             if data:
                 est += data * 1e9 / max(1, s.data_bitrate)
             bus_ns = int(est)
-            beyond = len(self._in_flight) >= window   # (in a burst: beyond the window)
+            busy = sum(x.bus_ns for x in self._in_flight) if burst_ns else 0
+            beyond = inside >= window   # (in a burst: beyond the window)
             if beyond and (busy + bus_ns > burst_ns or p.deadline_ns < now + busy):
                 # the burst's bus time is used up, or the frame's max_age would be over
                 # before what is ahead of it is on the bus: it waits (and expires as it
                 # would have behind the window)
-                return
-            try:
-                backend.send(p.can_id, p.flags, p.length, p.data)
-            except TxQueueFull:
-                if beyond:
-                    self._learn_capacity(now)
-                self._retry_ns = now + _FULL_RETRY_NS
-                return
-            except AdapterMissing:
-                # The frame was not handed over: it waits, as queued frames do while the
-                # adapter is away (until its max_age; a periodic beat is skipped). The
-                # backend stays: an interface that is down (ENETDOWN) and set up again, or a
-                # bus that is opened again, takes frames again without the reader seeing
-                # an error; an adapter that is really gone is the reader's to find out
-                # (detach()).
-                self._retry_ns = now + _MISSING_RETRY_NS
-                self._ok = 0
-                return
-            except (BackendError, OSError) as e:
-                if beyond and not isinstance(e, (NotSupported, NotPermitted)):
-                    # beyond the window an error is most likely a full queue the backend
-                    # did not recognise as one (python-can's interfaces each say it their
-                    # own way): the frame waits as for TxQueueFull, the bursts stay below
-                    # what the adapter held, and the window is back until `window` frames
-                    # are confirmed; a real fault fails the frame there, as always
-                    self._learn_capacity(now)
-                    self._ok = 0
-                    self._retry_ns = now + _FULL_RETRY_NS
-                    return
-                self._take(q, p)
-                self.failed += 1
-                if p.job is not None:
-                    p.job.pending = None
-                    p.job.failed += 1
-                out.append(p.outcome("failed", str(e) or "send failed"))
+                return False
+            error = self._hand_over(backend, q, p, now, bus_ns, busy)
+            now = _now_ns()
+            handed += 1
+            if error is None:
                 continue
-            self._take(q, p)
-            p.sent_ns = now
-            p.bus_ns = bus_ns
-            if burst_ns:
-                p.ahead_ns = busy
-            busy += bus_ns
-            if p.job is not None:
-                p.job.in_flight += 1
-            if not self._confirms:
-                # no echo: the slot frees after the frame's estimated time on the wire and
-                # 0.2 ms for the adapter (and never a burst: _burst_ns)
-                start = max(now, self._in_flight[-1].done_ns if self._in_flight else 0)
-                p.done_ns = start + bus_ns + 200_000
-            self._in_flight.append(p)
-            q.in_flight += 1
+            # TxQueueFull: it waits. AdapterMissing: so it does, as queued frames do while
+            # the adapter is away (until its max_age; a periodic beat is skipped). The
+            # backend stays: an interface that is down (ENETDOWN) and set up again, or a bus
+            # that is opened again, takes frames again without the reader seeing an error;
+            # an adapter that is really gone is the reader's to find out (detach()).
+            # Beyond the window any other error is most likely a full queue the backend did
+            # not recognise as one (python-can's interfaces each say it their own way): the
+            # frame waits as for TxQueueFull, the bursts stay below what the adapter held,
+            # and the window is back until `window` frames are confirmed; a real fault fails
+            # the frame there, as always.
+            missing = isinstance(error, AdapterMissing)
+            full = isinstance(error, TxQueueFull) or (
+                beyond and not missing and not isinstance(error, (NotSupported, NotPermitted)))
+            self._not_taken(q, p, "" if missing or full else str(error) or "send failed",
+                            out, taken)
+            if not missing and not full:
+                continue
+            if self._backend is not backend:
+                return True   # (another adapter by now: this one's trouble is over)
+            if missing or not isinstance(error, TxQueueFull):
+                self._ok = 0
+            if full and beyond:
+                self._learn_capacity(now, inside)
+            self._retry_ns = now + (_MISSING_RETRY_NS if missing else _FULL_RETRY_NS)
+            return False
+
+    def _hand_over(self, backend: CanBackend, q: _Queue, p: Pending, now: int, bus_ns: int,
+                   ahead_ns: int) -> Optional[Exception]:
+        """(under _cv, which is let go while the adapter takes the frame) Gives `p` to the
+        adapter; what it raised, None when it took it. The frame is in flight from here on;
+        meanwhile its echo may come, or a flush or a lost adapter may have ended it."""
+        self._take(q, p)
+        # no echoes: the slot frees after the frame's estimated time on the wire and 0.2 ms
+        # for the adapter (and never a burst: _burst_ns)
+        before = self._in_flight[-1].done_ns if self._in_flight else 0
+        extra = bus_ns + 200_000
+        p.sent_ns, p.bus_ns, p.ahead_ns = now, bus_ns, ahead_ns
+        if not self._confirms:
+            p.done_ns = max(now, before) + extra
+        if p.job is not None:
+            p.job.in_flight += 1
+        self._in_flight.append(p)
+        q.in_flight += 1
+        self._over, self._over_code = p, ""
+        error: Optional[Exception] = None
+        self._cv.release()
+        try:
+            backend.send(p.can_id, p.flags, p.length, p.data)
+        except (BackendError, OSError) as e:
+            error = e
+        finally:
+            self._cv.acquire()
+            self._over = None
+            if self._stuck_since:   # (check(): it took long; the next round looks again)
+                self._stuck_since, self._stuck_frame, self._unstuck = 0.0, None, True
+            if self._paused or self._backend is not backend:
+                self._cv.notify_all()   # (_wait_over())
+        if error is None:   # the adapter has it only now: its times count from here
             self._tick += 1
             q.served = self._tick
+            p.sent_ns = _now_ns()
+            if p.done_ns:
+                p.done_ns = max(p.sent_ns, before) + extra
+        return error
 
-    def _learn_capacity(self, now: int) -> None:
-        """The adapter said its queue is full with the frames in flight inside: no burst
+    def _not_taken(self, q: _Queue, p: Pending, error: str, out: list[TxOutcome],
+                   taken: list[int]) -> None:
+        """(under _cv) The adapter did not take `p`. With an `error` it fails; without one it
+        waits again, first in its queue (a periodic beat: with its job), unless its session
+        closed or what waits was refused or flushed meanwhile."""
+        if not self._in_flight or self._in_flight[-1] is not p:
+            return   # (its result is out already: a flush, a lost adapter)
+        self._in_flight.pop()
+        q.in_flight = max(0, q.in_flight - 1)
+        p.sent_ns = p.done_ns = p.bus_ns = p.ahead_ns = 0
+        job, code = p.job, self._over_code
+        if job is not None:
+            job.in_flight = max(0, job.in_flight - 1)
+        if not error and self._queues.get(p.sid) is not q:
+            error = "session-closed"   # (the close counted it among those in flight)
+        if not error and job is not None:
+            if code and job.pending is p:
+                self._skip_waiting(job)
+            return
+        if not error and not code:
+            q.put_back(p)
+            return
+        if error:
+            self.failed += 1
+            if job is not None:
+                job.failed += 1
+                if job.pending is p:
+                    job.pending = None
+        elif code == "flushed":
+            self.flushed += 1
+        self._taking(p, taken)
+        out.append(p.outcome("failed", error) if error else p.outcome(code))
+
+    def _learn_capacity(self, now: int, held: int) -> None:
+        """The adapter said its queue is full with `held` frames in flight inside: no burst
         asks for more for a while (BURST_FORGET_NS; it may have been full of another
         program's frames)."""
-        self._learned = len(self._in_flight)
+        self._learned = held
         self._learned_until = now + BURST_FORGET_NS
 
     def _burst_limit(self, window: int, now: int) -> int:
@@ -943,17 +1141,21 @@ class TxScheduler:
         self._recheck_ns = now + _LOAD_RECHECK_NS if held else 0
         return (best[1], best[2]) if best is not None else None
 
-    def _wait_s(self, now: int) -> float:
+    def _wait_s(self, now: int) -> tuple[float, float]:
+        """(seconds until there is something to do, unless something wakes the thread;
+        seconds until the next thing that must be on time: a beat, the end of a gap or of a
+        frame's estimated time, another try)."""
         times = [now + 500_000_000]
+        exact = [_NEVER]
         for job in self._jobs.values():
             if not job.count or job.created < job.count:
-                times.append(job.next_ns)
+                exact.append(job.next_ns)
         if self._in_flight:
             if self._confirms and not self._stuck_since:
                 head = self._in_flight[0]
                 times.append(head.sent_ns + self._stuck_ns(head))
             elif not self._confirms:
-                times.append(self._in_flight[0].done_ns)
+                exact.append(self._in_flight[0].done_ns)
         queued = False
         for q in self._queues.values():
             if q.items:
@@ -964,10 +1166,11 @@ class TxScheduler:
                 # not go anyway, paused, stuck or without an adapter, that would spin;
                 # resume(), attach() and an echo wake the thread)
                 if gap and not q.in_flight and q.last_done_ns + gap > now:
-                    times.append(q.last_done_ns + gap)
+                    exact.append(q.last_done_ns + gap)
         if queued:
             times.append(self._next_scan)
-        for t in (self._retry_ns, self._recheck_ns):
-            if t > now:
-                times.append(t)
-        return max(0.0, (min(times) - now) / 1e9)
+        if self._retry_ns > now:
+            exact.append(self._retry_ns)
+        if self._recheck_ns > now:
+            times.append(self._recheck_ns)
+        return max(0.0, (min(times) - now) / 1e9), max(0.0, (min(exact) - now) / 1e9)

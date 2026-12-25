@@ -70,7 +70,9 @@ age; **Flush** drops it. The other python-can interfaces don't confirm what they
 keep the window alone, as before.
 A frame that is not on the bus within its maximum age (2 s by default) is
 given up (`expired`), and a transmit path that has not confirmed a frame for 300 ms is shown
-as **stuck** to everybody, with the frame. Every place that can drop frames counts them and
+as **stuck** to everybody, with the frame. When received frames were lost meanwhile (see
+[Frames lost](#frames-lost)), the confirmation may have been one of them: that frame then ends
+as `failed` (`lost`) and the next one goes. Every place that can drop frames counts them and
 says so (the header's **Lost**, `lost` events, the pcapng drop counts): loss is never silent.
 
 The hub reopens a missing adapter by itself (it looks every 2 seconds): a USB adapter that
@@ -1302,16 +1304,16 @@ Windows 10 with Kvaser's drivers 5.53 (CANlib) and CanKing 7.6:
   timing Linux's `kvaser_usb` gives it (the same quanta), so both nodes agree; sample points
   that are given are used as they are on both.
 - **Sending rate through CANlib.** Each frame waits in the window (`tx.window`, 4) until
-  its echo comes back, which takes about 9 ms through CANlib on Windows: a bus there sent
-  about 450 frames/s, whatever the bit rate (about 900 with a window of 8). On Linux the
-  same Leaf sent 3300 frames/s at 1 Mbit/s. Both were measured before 3.12.0: a client
-  sending alone now has up to 8 ms of frames, at most 32, waiting for their echoes together
-  (the burst, `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). By the same
-  arithmetic, through CANlib the bus stays below full at every rate, least at 1 Mbit/s
-  (about half: 32 frames per echo time, about 3500 frames/s), about 85 % at 500 kbit/s and
-  75 % at 125 kbit/s (not measured on the Leaf yet). Rest-bus timing and a 100 frames/s
-  soak are well inside it; for a load test near the bus's limit, generate the load from
-  Linux.
+  its echo comes back. On Windows a bus through CANlib sent about 450 frames/s, whatever the
+  bit rate (about 900 with a window of 8); on Linux the same Leaf sent 3300 frames/s at
+  1 Mbit/s. Both were measured before 3.12.0. Most of the Windows figure was ser2netweb's own
+  wait: up to and including 3.12.0, its transmit thread on Windows noticed an echo up to 10 ms late while
+  frames were waiting. It now goes on within about a millisecond, and a client sending alone
+  has up to 8 ms of frames, at most 32, waiting for their echoes together (the burst,
+  `tx.burst_ms`; with SocketCAN up to the interface's `txqueuelen`). What a Leaf reaches
+  through CANlib now is not measured yet: for a load test near the bus's limit, generate
+  the load from Linux. Rest-bus timing and a 100 frames/s soak were well inside the old
+  rate already.
 - **Bus-off on Windows.** The Leaf leaves bus-off by itself through CANlib. With a restart
   time of 0, ser2netweb takes its handles off the bus at the bus-off, so the bus stays
   bus-off until it is restarted by hand, as on Linux. This holds also when another program

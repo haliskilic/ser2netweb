@@ -72,6 +72,9 @@ def recovered(link: LinkInfo, clean_tx: int, clean_rx: int, errors_seen: bool) -
     return dataclasses.replace(link, state="error-active",
                                detail={**link.detail, "reported_state": link.state})
 STATUS_S = 0.5            # link info this often
+# how long a change of the adapter waits for the frame it is taking right now (a call, the
+# reader): usually microseconds, longer on a slow serial adapter
+HAND_OVER_S, READER_HAND_OVER_S = 1.0, 0.2
 # an adapter that fails this soon after it opened (a SocketCAN interface that is down opens,
 # then reports ENETDOWN at once) is looked for again after reopen_s, not at once
 QUICK_FAIL_S = 1.0
@@ -639,6 +642,8 @@ class CanHub:
         self._prev_error = False
         self._bus_offs_untold = 0   # bus-offs not in the log yet (one line per 10 s)
         self._bus_off_told = 0.0
+        self._bus_off_lock = threading.Lock()   # (held while the scheduler is told)
+        self._bus_off_seq = 0   # bus-offs, restarts and opened adapters so far
         self._clean_tx = 0      # own frames acknowledged since the last error frame
         self._clean_rx = 0      # frames received since then
         self._locks: dict[str, Lock] = {}
@@ -870,7 +875,7 @@ class CanHub:
             raise HubError("locked", f"{held.user} holds the transmit lock.")
         backend = self._backend
         error = ""
-        self.sched.pause("flush")   # nothing goes in between the adapter's flush and ours
+        self.sched.pause("flush", HAND_OVER_S)   # nothing goes in between the adapter's flush and ours
         try:
             with self._reconfig:
                 if backend is not None:
@@ -898,7 +903,7 @@ class CanHub:
         if state in ("error-active", "error-warning", "error-passive"):
             raise HubError("not-bus-off", f"{self._link.name or 'The adapter'} is not in "
                            f"bus-off ({state}): there is nothing to restart.")
-        self.sched.pause("restart")   # nothing goes in while the adapter starts anew
+        self.sched.pause("restart", HAND_OVER_S)   # nothing goes in while the adapter starts anew
         try:
             try:
                 backend.restart()
@@ -1084,7 +1089,7 @@ class CanHub:
             raise HubError("stopped", "The adapter is not open.")
         with self._lock:
             previous, self._wanted = self._wanted, dataclasses.replace(settings)
-        self.sched.pause("settings")
+        self.sched.pause("settings", HAND_OVER_S)
         try:
             with self._reconfig:
                 warning = self._apply(backend, self._wanted)
@@ -1103,6 +1108,8 @@ class CanHub:
                 with self._lock:
                     self._link = link
                     self._update_modes_locked()
+            if self._listen_only():   # (the adapter would drop them without an echo)
+                self.sched.refuse_queued("listen-only")
         finally:
             self.sched.resume("settings")
         self._sync_jobs()   # (the bus's own periodic frames follow the mode it runs now)
@@ -1260,6 +1267,7 @@ class CanHub:
                     batch = backend.recv(self.recv_s)
                     if batch:
                         self._handle(batch)
+                    self.sched.check()   # (a send() that does not return)
                     if told and time.monotonic() - opened >= QUICK_FAIL_S:
                         told = ""   # it stays open this time
                         self._told_open(backend)
@@ -1353,10 +1361,9 @@ class CanHub:
             hist.link(link)
         if not quiet:
             self._told_open(backend, link)
-        if link is not None and link.state == "bus-off":
-            self.sched.pause("bus-off")
-        else:
-            self.sched.resume("bus-off")
+        self._bus_off_state(link is not None and link.state == "bus-off")
+        if self._listen_only():
+            self.sched.refuse_queued("listen-only")
         self.sched.attach(backend)
         self._sync_jobs()
         self._state_event()
@@ -1374,7 +1381,7 @@ class CanHub:
         hub's (python-can opening a Kvaser channel again once another program let go of its
         settings): nothing is sent meanwhile, and what was inside the adapter is gone (it
         fails with `error`). The scheduler keeps the backend."""
-        self.sched.pause("reset")
+        self.sched.pause("reset", READER_HAND_OVER_S)
         try:
             yield
         finally:
@@ -1390,7 +1397,7 @@ class CanHub:
                 self._link = LinkInfo(name=old.name, hardware=old.hardware, caps=old.caps)
         if hasattr(backend, "reset_guard"):
             backend.reset_guard = None   # (a closed one holds nothing back of the next)
-        self.sched.detach("adapter-missing")
+        self.sched.detach("adapter-missing", READER_HAND_OVER_S)
         try:
             backend.close()
         except Exception:
@@ -1416,6 +1423,7 @@ class CanHub:
         """Turns what the backend read into Frames and hands them out."""
         outcomes: list[TxOutcome] = []
         bus_off = restarted = unstuck = False
+        off_now = False   # the last of them was the bus-off
         new_link: Optional[tuple[Optional[str], Optional[tuple[int, int]]]] = None
         stats = self._stats
         ids = self._ids
@@ -1430,6 +1438,10 @@ class CanHub:
                 if raw.dropped:
                     stats.dropped += raw.dropped
                     below += raw.dropped
+                    # (echoes of our own frames may be among them)
+                    lost, changed = self.sched.echoes_lost()
+                    outcomes += lost
+                    unstuck = unstuck or changed
                 can_id = raw.can_id
                 if can_id & CAN_ERR_FLAG:
                     seq += 1
@@ -1438,8 +1450,10 @@ class CanHub:
                     for bit, name in CLASS_NAMES.items():
                         if can_id & bit:
                             stats.error_classes[name] = stats.error_classes.get(name, 0) + 1
-                    bus_off = bus_off or bool(can_id & CAN_ERR_BUSOFF)
-                    restarted = restarted or bool(can_id & CAN_ERR_RESTARTED)
+                    if can_id & CAN_ERR_RESTARTED:
+                        restarted, off_now = True, False
+                    if can_id & CAN_ERR_BUSOFF:
+                        bus_off = off_now = True
                     new_link = (reported_state(can_id, raw.data),
                                 trusted_counters(can_id, raw.data))
                     prev_error = True
@@ -1525,12 +1539,12 @@ class CanHub:
                 self.sched.handed(p.sid for p in estimated if p is not None)
         if new_link is not None:
             self._note_error_frame(*new_link)
+        if bus_off or restarted:
+            # (a restart drops what is inside the adapter without an echo: nothing of it may
+            # stay in flight, also what went in between the bus-off and the restart)
+            self._bus_off_state(off_now, "bus-off" if bus_off else "restarted")
         if bus_off:
-            self.sched.pause("bus-off")
-            self.sched.fail_in_flight("bus-off")
             self._tell_bus_off()
-        elif restarted:
-            self.sched.resume("bus-off")
         if outcomes:
             self.tx_outcomes(outcomes, history=False)
         if unstuck:
@@ -1566,6 +1580,23 @@ class CanHub:
         if not s.filters:
             return True
         return any((can_id & mask) == (fid & mask) for fid, mask in s.filters)
+
+    def _bus_off_state(self, off: bool, failed: str = "", *, seen: Optional[int] = None) -> None:
+        """Transmission waits while the adapter is bus-off. `failed`: what was inside the
+        adapter fails with this error first. `seen`: the state comes from a status read that
+        began when _bus_off_seq was this; it is left out when the reader (or a newly opened
+        adapter) told another one meanwhile, which is newer."""
+        with self._bus_off_lock:
+            if seen is None:
+                self._bus_off_seq += 1
+            elif seen != self._bus_off_seq:
+                return
+            if off:
+                self.sched.pause("bus-off")
+            if failed:
+                self.sched.fail_in_flight(failed)
+            if not off:
+                self.sched.resume("bus-off")
 
     def _tell_bus_off(self) -> None:
         """A log line for a bus-off: at most one per BUS_OFF_LOG_S, with the count."""
@@ -1608,6 +1639,7 @@ class CanHub:
     def _status_step(self) -> None:
         backend = self._backend
         if backend is not None:
+            seen = self._bus_off_seq
             link = self._safe_link(backend)
             if link is not None:
                 link = recovered(link, self._clean_tx, self._clean_rx,
@@ -1623,10 +1655,8 @@ class CanHub:
                 hist = self.history
                 if hist is not None and current:
                     hist.link(link)
-                if link.state == "bus-off":
-                    self.sched.pause("bus-off")
-                else:
-                    self.sched.resume("bus-off")
+                if current:
+                    self._bus_off_state(link.state == "bus-off", seen=seen)
         expired = []
         with self._lock:
             expired = self._expire_locks_locked(time.time())
