@@ -276,7 +276,11 @@ ayarlar (`dual_stack`, `udp_broadcast`, `disconnect_without_device`, `open_on_co
 MQTT'nin `tx_enabled`'ı, `proxy_hsts`, `email_separately`) de metni
 reddeder; elle düzenlenmiş bir `config.json`'da metin onları kapalı bırakır ve açılışta not
 düşülür. Ayar olmayan anahtarlar yok sayılır ve yanıttaki `warnings` listesinde
-adlandırılır. Beklenmeyen bir sunucu hatası da JSON bir `500`
+adlandırılır. 64 düzeyden derin iç içe geçmiş bir JSON gövdesini (`invalid_json`) ve herhangi
+bir yerinde, bir anahtarda bile, eşi olmayan bir surrogate kaçışı bulunan gövdeyi (`validation`:
+bir emojinin ortasından kesilmiş metin, ikinci yarısı olmayan `"\ud83d"`; saklanamaz) her çağrı
+hiçbir şeyi değiştirmeden `400` ile reddeder (`POST /import` böyle bir anahtarı `warnings`
+içinde adlandırıp yok sayar). Beklenmeyen bir sunucu hatası da JSON bir `500`
 döner.
 Bir eşlemenin içerik kuralları `options.content_rules`'tır (`{"name", "match", "pattern",
 "direction", "min_interval_s", "enabled", "disabled_reason"}` listesi; API özelliği

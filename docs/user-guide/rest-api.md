@@ -257,7 +257,12 @@ MQTT `tls_check_hostname`) keeps it on unless empty, as before 2.9.0, with a sta
 JSON `true` (`dual_stack`, `udp_broadcast`, `disconnect_without_device`, `open_on_connect`, `poll_with_clients`,
 the MQTT `tx_enabled`, `proxy_hsts`, `email_separately`) refuse text as
 well; in a hand-edited `config.json` it leaves them off, with a start-up note. Keys that are
-not settings are ignored and named in the response's `warnings` list. An unexpected server error is a JSON `500` too.
+not settings are ignored and named in the response's `warnings` list. Every call refuses with
+`400`, before it changes anything, a JSON body nested more than 64 levels deep (`invalid_json`)
+and one with an unpaired surrogate escape anywhere in it, in a key too (`validation`: a text cut
+in the middle of an emoji, `"\ud83d"` without its second half, which can't be stored;
+`POST /import` names a key with one in `warnings` and ignores it). An unexpected server error
+is a JSON `500` too.
 A mapping's content rules are `options.content_rules` (a list of `{"name", "match",
 "pattern", "direction", "min_interval_s", "enabled", "disabled_reason"}`; the API feature
 `content-alerts`; left

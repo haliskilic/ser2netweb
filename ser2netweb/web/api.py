@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import functools
 import json
+import re
 import typing
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -48,6 +50,9 @@ if TYPE_CHECKING:
 API_PREFIX = "/api/v1"
 # the largest body of POST /live-changes/...: two lists of ids
 LIVE_BODY_MAX = 256 * 1024
+# a JSON body larger than this is checked (ApiRequest) in a worker thread: going through a
+# list of tens of thousands of frames takes as long as parsing it
+BODY_CHECK_INLINE = 64 * 1024
 # the values a true/false query parameter may have
 _BOOLEANS = {"true": True, "1": True, "yes": True, "false": False, "0": False, "no": False}
 
@@ -81,6 +86,85 @@ def _operator_token(request: Request, state: AppState) -> bool:
     """Is the calling token an operator's or an admin's? (GuardMiddleware refuses a viewer
     token's POST, PUT, PATCH and DELETE itself; a GET that only they may make asks here.)"""
     return ROLE_RANK.get(_token_role(request, state), 0) >= ROLE_RANK["operator"]
+
+
+# ---------------------------------------------------------------- the JSON bodies
+class RefusedBody(HTTPException):
+    """A JSON body no call takes (ApiRequest.json): 400 with this error code and detail. An
+    HTTPException, because the handlers let those through (a body over the limit: 413)."""
+
+    def __init__(self, error: str, detail: str) -> None:
+        super().__init__(400, detail)
+        self.error = error
+
+
+# what half a surrogate pair in a body looks like: an escape such as \ud83d (in most bodies
+# with its other half next to it), its bytes in UTF-8, which json.loads takes, or any body
+# in UTF-16 or UTF-32
+_SURROGATE = re.compile(rb"\\u[dD][89a-fA-F]|\xed[\xa0-\xbf]|\x00")
+
+
+def _check_body(raw: bytes, doc: Any) -> None:
+    """Raises RefusedBody for a JSON body (`raw`, parsed: `doc`) that is nested too deeply
+    or has text UTF-8 can't carry (ApiRequest)."""
+    if importer._deeper_than(doc, importer.MAX_DEPTH):
+        raise RefusedBody("invalid_json", f"nested more than {importer.MAX_DEPTH} levels deep")
+    if _SURROGATE.search(raw) and (spot := config.unstorable_text(doc)) is not None:
+        # (as an edit says it: MappingConfig.validate_input)
+        raise RefusedBody("validation", f"{spot} has a character that can't be stored: an "
+                          "unpaired surrogate escape (\\ud800 to \\udfff).")
+
+
+class ApiRequest(Request):
+    """The request every handler of the REST API gets (_api_route). Its json() refuses, before
+    anything is changed, what no handler can finish its work with (RefusedBody):
+      * a body nested more than importer.MAX_DEPTH levels deep: what merges, reads or copies
+        a mapping recurses into its values;
+      * half a surrogate pair (text cut in the middle of an emoji), also in a key: neither
+        config.json, the audit log nor an answer that repeats it can carry it.
+    A body that is no JSON raises ValueError, as Starlette's json() does."""
+
+    async def json(self) -> Any:
+        if not hasattr(self, "_checked"):
+            raw = await self.body()
+            try:
+                doc = json.loads(raw)
+            except RecursionError:   # (deeper than the parser goes)
+                raise RefusedBody("invalid_json", "nested more than "
+                                  f"{importer.MAX_DEPTH} levels deep") from None
+            if len(raw) > BODY_CHECK_INLINE:
+                await asyncio.to_thread(_check_body, raw, doc)
+            else:
+                _check_body(raw, doc)
+            self._checked = doc
+        return self._checked
+
+
+def _api_route(route: Route) -> Route:
+    """`route` as the REST API serves it: its handler gets an ApiRequest, and a body that one
+    refuses is answered here, whatever the handler does with a bad one. Its body limit
+    stays."""
+    handler = route.endpoint
+
+    @functools.wraps(handler)
+    async def endpoint(request: Request) -> Response:
+        try:
+            return await handler(ApiRequest(request.scope, request.receive))
+        except RefusedBody as e:
+            return JSONResponse({"error": e.error, "detail": e.detail}, status_code=400)
+
+    return Route(route.path, endpoint, methods=route.methods,
+                 max_body_size=getattr(route.app, "max_body_size", None))
+
+
+def _sendable(text: str) -> str:
+    """`text` with half a surrogate pair written as its escape (\\ud83d), which UTF-8 can't
+    carry: for what names a key or a text of an imported file."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-8", "backslashreplace").decode("utf-8")
+    return text
 
 
 _NOT_FOUND = {"error": "not_found"}
@@ -492,7 +576,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         bids: Optional[tuple[str, ...]] = None
         if raw.strip():
             try:
-                body = json.loads(raw)
+                body = await request.json()
             except ValueError:
                 return JSONResponse({"error": "invalid_json"}, status_code=400)
             if not isinstance(body, dict):
@@ -699,7 +783,10 @@ def build_api_routes(state: AppState) -> list[Route]:
             plan = await asyncio.to_thread(importer.parse_mappings_file, raw, "",
                                            state.data_dir)
         except ConfigError as e:
-            return JSONResponse({"error": "invalid_import", "detail": str(e)}, status_code=400)
+            return JSONResponse({"error": "invalid_import", "detail": _sendable(str(e))},
+                                status_code=400)
+        # (they name keys and texts of the file as they are: for the answer and the logs)
+        plan.warnings = [_sendable(w) for w in plan.warnings]
         if _token_role(request, state) != "admin":  # (as creating a CAN bus)
             importer.without_can_buses(plan)
             importer.without_bootloader(plan)  # (as a mapping's bootloader settings)
@@ -803,7 +890,7 @@ def build_api_routes(state: AppState) -> list[Route]:
     async def openapi(request: Request) -> JSONResponse:
         return JSONResponse(openapi_spec(state.config.admin_ui, proxy.base(request)))
 
-    return [
+    routes = [
         Route(f"{API_PREFIX}/health", health, methods=["GET"]),
         Route(f"{API_PREFIX}/openapi.json", openapi, methods=["GET"]),
         Route(f"{API_PREFIX}/info", info, methods=["GET"]),
@@ -864,6 +951,7 @@ def build_api_routes(state: AppState) -> list[Route]:
         # a board's bootloader environment (profiles, pull, apply, variables, bulk)
         *bootenv_routes.api_routes(state),
     ]
+    return [_api_route(r) for r in routes]
 
 
 # ---------------------------------------------------------------------------
@@ -1426,9 +1514,13 @@ def openapi_spec(admin: AdminUI | None, base: str = "") -> dict:
     })
     responses = {
         "BadRequest": _json("Error", "The request is not valid: a body that is not a JSON "
-                                     "object (invalid_json), a mapping or an import result "
-                                     "that is not valid or a mapping that can't be started, "
-                                     "e.g. on a serial port another one uses (validation), "
+                                     "object or is nested more than "
+                                     f"{importer.MAX_DEPTH} levels deep (invalid_json), a "
+                                     "mapping or an import result that is not valid, text "
+                                     "with half a surrogate pair (\\ud83d without its other "
+                                     "half, also in a key) or a mapping that can't be "
+                                     "started, e.g. on a serial port another one uses "
+                                     "(validation), "
                                      "an unknown action "
                                      "(unknown_action) or query value (invalid_parameter), a "
                                      "body that is nothing importable (invalid_import)."),

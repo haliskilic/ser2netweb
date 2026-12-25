@@ -67,6 +67,7 @@ PORTABLE = [
     "packaging/test_dependency_internals.py",  # the undocumented parts of dependencies ser2netweb builds on
     "web/test_rest_api.py",
     "web/test_rest_edges.py",         # REST mapping calls: non-object bodies, masked secrets, 413, failed saves
+    "web/test_rest_bodies.py",        # ... half a surrogate pair, deep nesting, body limits: every REST call
     "web/test_api_token_role.py",
     "web/test_rest_patch.py",     # PATCH /api/v1/mappings/{id} (JSON merge patch)
     "web/test_rest_import.py",    # POST /api/v1/import (dry run), /api/v1/metrics
