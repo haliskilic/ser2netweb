@@ -14,7 +14,8 @@
     of BATCH_MAX frames go out at once, the last, unfinished one at the stop; while paho
     still sends what it has, frames wait here (OUT_MAX bytes handed over at a time, the
     oldest dropped and counted), those that come while the broker is away are counted as
-    dropped; a value published again after a reconnect or a refused DCMD keeps the time
+    dropped (QoS 0), at QoS 1 what paho keeps unacknowledged is limited, with room for the
+    rest, and what it refuses is dropped, not published; a value published again after a reconnect or a refused DCMD keeps the time
     of its frame;
   * Sparkplug B through the test broker (paho-mqtt): with a primary host, the node
     subscribes to its STATE topics and births only once it is online (values seen before
@@ -359,6 +360,91 @@ async def slow_connection():
         SimBus.discard(name)
 
 
+async def slow_connection_qos1():
+    """QoS 1: paho keeps what the broker has not acknowledged (_out_messages) and refuses
+    more than its limit; want_write() says nothing of it. Frames wait here all the same,
+    answers and signals find room, and what paho refuses counts as dropped."""
+    name = "mqtte-slow1"
+    hub = make_hub(name, mqtt={"enabled": True, "host": "h", "base_topic": "q", "qos": 1,
+                               "frames": "json", "status": False})
+    bridge = cm.CanMqttBridge(hub, publisher_factory=FakePub)
+    saved = (cm.FRAME_QUEUE, cm.OUT_MESSAGES, cm.AWAY_MESSAGES, cm.OUT_MAX)
+    cm.FRAME_QUEUE, cm.OUT_MESSAGES, cm.AWAY_MESSAGES = 1000, 100, 300
+
+    def frames(n):
+        return [Frame(i, 0, 0, 0x100, 0, 1, b"\x01", 0) for i in range(n)]
+    try:
+        assert await bridge.start()
+        pub, kept, limit = bridge.pub, {}, [10_000]
+        pub.state["dropped"] = 0
+        pub._client = SimpleNamespace(want_write=lambda: False, _out_messages=kept,
+                                      _out_message_mutex=threading.RLock())
+        record = pub.publish_raw
+
+        def publish_raw(topic, payload, qos=None, retain=False):
+            with pub._client._out_message_mutex:
+                if len(kept) >= limit[0]:
+                    pub.state["dropped"] += 1
+                    return
+                kept[len(pub.out)] = SimpleNamespace(payload=payload)
+            record(topic, payload, qos=qos, retain=retain)
+        pub.publish_raw = publish_raw
+
+        def acknowledged():
+            with pub._client._out_message_mutex:
+                kept.clear()
+        await asyncio.sleep(0.2)
+        for _ in range(20):
+            bridge.frames(frames(100))
+        assert await until(lambda: len(kept) >= 100)
+        await asyncio.sleep(0.3)      # (a few publishing steps)
+        counts = bridge.counts
+        assert len(kept) == 100 and counts["frames"] == 100, (len(kept), counts)
+        assert await until(lambda: counts["frames_dropped"] + bridge._queued == 1900), counts
+        dropped = counts["frames_dropped"]
+        assert dropped >= 900, counts
+        acknowledged()
+        assert await until(lambda: counts["frames"] == 200), counts
+        # the bytes are limited too
+        cm.OUT_MAX = 1000
+        acknowledged()
+        assert await until(lambda: kept)
+        await asyncio.sleep(0.2)
+        size = sum(len(m.payload) for m in kept.values())
+        assert 1000 <= size < 1300, size
+        cm.OUT_MAX = saved[3]
+        # the broker away: paho keeps more, up to its own limit less what others need
+        pub.state["state"] = "down"
+        acknowledged()
+        assert await until(lambda: len(kept) == 300), len(kept)
+        await asyncio.sleep(0.2)
+        assert len(kept) == 300 and counts["frames_dropped"] == dropped, (len(kept), counts)
+        # what paho refuses is not "published"
+        pub.state["state"] = "connected"
+        acknowledged()
+        assert await until(lambda: len(kept) == 100)
+        published, limit[0] = counts["frames"], 0
+        waiting = bridge._queued
+        assert waiting, "nothing left to refuse"
+        acknowledged()
+        assert await until(lambda: not bridge._queued), bridge._queued
+        await asyncio.sleep(0.1)
+        assert counts["frames"] == published and \
+            counts["frames_dropped"] == dropped + waiting, (published, waiting, counts)
+        # the bridge stops while the broker is away: nothing of it goes out any more
+        limit[0] = 10_000
+        pub.state["state"] = "down"
+        cm.AWAY_MESSAGES = 0
+        bridge.frames(frames(10))
+        await bridge.stop()
+        assert counts["frames"] == published and \
+            counts["frames_dropped"] == dropped + waiting + 10, counts
+    finally:
+        cm.FRAME_QUEUE, cm.OUT_MESSAGES, cm.AWAY_MESSAGES, cm.OUT_MAX = saved
+        hub.stop()
+        SimBus.discard(name)
+
+
 async def commands_at_the_stop():
     """Commands whose frames have no result yet when the bridge stops are answered."""
     name = "mqtte-cmdstop"
@@ -430,6 +516,7 @@ def test_plain_bridge():
     asyncio.run(plain_bridge())
     asyncio.run(batch_bridge())
     asyncio.run(slow_connection())
+    asyncio.run(slow_connection_qos1())
     asyncio.run(commands_at_the_stop())
     asyncio.run(values_keep_their_time())
     print("the plain bridge: unreadable frame_ids, signals off, the bus's state again, the "

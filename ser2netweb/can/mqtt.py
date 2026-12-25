@@ -21,10 +21,12 @@ Plain topics, under mqtt.base_topic:
                            again after a reconnect);
   <base>/send              with mqtt.commands: frames to send, answered on
                            <base>/send/result (QoS 1 at least, never retained), see below.
-Frames a slow broker connection can't take are dropped (at most FRAME_QUEUE wait, here and
-not in paho, whose own queue has no limit at QoS 0 and would hold up its keepalive) and
-counted in <base>/bus ("mqtt": {"frames_dropped"}); so are those that come at QoS 0 while
-the broker is away.
+Frames a slow broker connection can't take are dropped (the oldest; at most FRAME_QUEUE wait
+here) and counted in <base>/bus ("mqtt": {"frames_dropped"}). paho gets only a little ahead of
+what the broker takes: at QoS 0 its own queue has no limit and would hold up its keepalive, at
+QoS 1 and 2 a full one also refuses the signals and the commands' answers. While the broker is
+away frames are dropped and counted at QoS 0; at QoS 1 and 2 paho keeps AWAY_MESSAGES of them
+(AWAY_MAX bytes) for the next connect, and the newest FRAME_QUEUE after those wait here.
 
 Sparkplug B (mqtt.payload_format "sparkplug_b"): the bus is the edge node
 spBv1.0/<group>/…/<node> (node: mqtt.sparkplug_node_id, else the bus's name), each message
@@ -89,7 +91,11 @@ CMD_MAX_BYTES = 64 * 1024        # a larger command is refused unread
 CMD_MAX_FRAMES = 64
 FRAME_QUEUE = 20_000             # frames waiting for the broker connection
 OUT_MAX = 256 * 1024             # bytes of frames handed to paho at a time, once it has sent
-                                 # what it had
+                                 # what it had (QoS 1, 2: unacknowledged at most)
+OUT_MESSAGES = 2000              # ... and messages
+AWAY_MAX = 32 * 1024 * 1024      # QoS 1, 2: what paho is given to keep while the broker is
+AWAY_MESSAGES = 8000             # away (mqtt_pub.MAX_QUEUED_MESSAGES in all: the rest is for
+                                 # signals, the state and answers)
 BATCH_MAX = 1000
 TICK_S = 0.05
 RESULT_TIMEOUT_S = 10.0          # a command's answer waits at most this long for results
@@ -614,41 +620,70 @@ class CanMqttBridge:
             self.log.exception("CAN bus %s: publishing its last frames to MQTT failed",
                                self.hub.bus.label())
 
-    def _away(self) -> bool:
-        """The broker is away and frames go at QoS 0: paho would drop them. (At QoS 1 and 2
-        it keeps a bounded number of messages for the next connect.)"""
+    def _connected(self) -> bool:
         pub = self.pub
-        return pub is None or not self.cfg.qos and pub.state.get("state") != "connected"
+        return pub is not None and pub.state.get("state") == "connected"
 
     def _backlog(self) -> bool:
         """Whether paho has not sent yet what it was handed (its public want_write())."""
         waiting = getattr(getattr(self.pub, "_client", None), "want_write", None)
         return waiting is not None and bool(waiting())
 
+    def _unacknowledged(self) -> Optional[tuple[int, int]]:
+        """QoS 1 and 2: the bytes and the number of the messages paho keeps until the broker
+        has acknowledged them (it sends only some at a time, so want_write() says nothing of
+        the others); None when this paho doesn't tell."""
+        client = getattr(self.pub, "_client", None)
+        messages = getattr(client, "_out_messages", None)
+        lock = getattr(client, "_out_message_mutex", None)
+        if messages is None or lock is None:
+            return None
+        with lock:
+            return sum(len(m.payload) for m in messages.values()), len(messages)
+
+    def _room(self, last: bool) -> tuple[int, int]:
+        """The bytes and the messages of frames paho may be handed now."""
+        kept = self._unacknowledged() if self.cfg.qos else None
+        if kept is None:
+            return (OUT_MAX, OUT_MESSAGES) if last or not self._backlog() else (0, 0)
+        size, n = kept
+        if last:
+            return OUT_MAX, AWAY_MESSAGES - n
+        if self._connected():
+            return OUT_MAX - size, OUT_MESSAGES - n
+        return AWAY_MAX - size, AWAY_MESSAGES - n
+
     def _out(self, topic: str, payload: bytes, *, retain: bool = False,
-             qos: Optional[int] = None) -> None:
+             qos: Optional[int] = None) -> bool:
+        """Publishes a message; False when paho didn't take it."""
         pub = self.pub
-        if pub is not None:
-            pub.publish_raw(topic, payload, qos=qos, retain=retain)
+        if pub is None:
+            return False
+        before = pub.state.get("dropped", 0)
+        pub.publish_raw(topic, payload, qos=qos, retain=retain)
+        return bool(pub.state.get("dropped", 0) == before)
 
     def _publish_frames(self, now: float, last: bool = False) -> None:
-        """The frames that came, at most OUT_MAX bytes of them and none while paho still
-        sends those before (the rest waits, frames()); while the broker is away they are
-        dropped and counted. `last`: the bridge stops: also the batch not full yet, and
-        what doesn't go out now is counted as dropped."""
+        """The frames that came, as many as paho has room for (_room(); the rest waits,
+        frames()); while the broker is away at QoS 0 they are dropped and counted. `last`:
+        the bridge stops: also the batch not full yet, and what doesn't go out now is
+        counted as dropped."""
         mode = self.cfg.frames
         if mode not in ("json", "batch") or not self.base:
             return
-        away = self._away()
-        room = OUT_MAX if away or last or not self._backlog() else 0
-        while room > 0:
+        if not (self._frames or self._batch):
+            return
+        # (at the stop paho sends nothing any more that it could only keep)
+        away = not self._connected() and (last or not self.cfg.qos)
+        room, messages = (1, 1) if away else self._room(last)
+        while room > 0 and messages > 0:
             with self._lock:
                 if not self._frames:
                     break
                 batch = self._frames.popleft()
                 self._queued -= len(batch)
             for i, f in enumerate(batch):
-                if room <= 0:
+                if room <= 0 or messages <= 0:
                     with self._lock:
                         self._frames.appendleft(batch[i:])
                         self._queued += len(batch) - i
@@ -661,15 +696,16 @@ class CanMqttBridge:
                 d = frame_dict(f)
                 if mode == "json":
                     payload = json.dumps(d, separators=(",", ":")).encode()
-                    self._out(f"{self.base}/frames/{d['id']}", payload)
-                    self.counts["frames"] += 1
+                    self._count(self._out(f"{self.base}/frames/{d['id']}", payload), 1)
                     room -= len(payload)
+                    messages -= 1
                 else:
                     self._batch.append(d)
                     if len(self._batch) >= BATCH_MAX:
                         room -= self._flush_batch(now, away)
-        if self._batch and room > 0 and (last or away or
-                                         now - self._batch_t >= self.cfg.batch_ms / 1000):
+                        messages -= 1
+        if self._batch and room > 0 and messages > 0 and (
+                last or away or now - self._batch_t >= self.cfg.batch_ms / 1000):
             self._flush_batch(now, away)
         if last:
             with self._lock:
@@ -678,6 +714,10 @@ class CanMqttBridge:
                 self._queued = 0
             self.counts["frames_dropped"] += len(self._batch) + sum(map(self._selected, left))
             self._batch = []
+
+    def _count(self, taken: bool, n: int) -> None:
+        """`n` frames handed to paho: published, or dropped when it didn't take them."""
+        self.counts["frames" if taken else "frames_dropped"] += n
 
     def _selected(self, f: Frame) -> bool:
         """Whether mqtt.frame_ids asks for this frame (error frames always go out)."""
@@ -692,8 +732,7 @@ class CanMqttBridge:
             self.counts["frames_dropped"] += len(batch)
             return 0
         payload = json.dumps(batch, separators=(",", ":")).encode()
-        self._out(f"{self.base}/frames", payload)
-        self.counts["frames"] += len(batch)
+        self._count(self._out(f"{self.base}/frames", payload), len(batch))
         return len(payload)
 
     def _publish_signals(self, now: float) -> None:

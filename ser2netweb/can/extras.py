@@ -13,9 +13,10 @@ hub, made after the hub started and stopped before it):
 
 A change of the bus's settings that the hub takes live reaches them through update(): the
 signals and the simulation take it at once, the alerts keep the state of the rules that
-did not change (what was reported as raised is kept over a new start of the bus too), a changed MQTT section starts the bridge afresh, and changed trace
-settings end the trace's file and go on in a new one. One part that fails
-to start is logged in the bus's log and leaves the others (and the bus) running."""
+did not change (what was reported as raised is kept over a new start of the bus too), a
+changed MQTT section starts the bridge afresh, and changed trace settings end the trace's
+file and go on in a new one. One part that fails to start is logged in the bus's log and
+leaves the others (and the bus) running."""
 from __future__ import annotations
 
 import asyncio
@@ -38,7 +39,8 @@ Emit = Callable[[str, str, str, str], Any]   # Notifier.emit(event, key, name, d
 # the parts of stopped buses still ending (the event loop itself keeps only weak references)
 _ENDING: set[asyncio.Future[Any]] = set()
 # the alerts reported as raised when a bus stopped (alerts.AlertEngine.hand_over), by the
-# hub's folder: the bus's next start goes on with them, so that their end is reported
+# hub's folder: the bus's next start goes on with them, so that their end is reported (none
+# is for a bus that is deleted, or switched off and never on again)
 _RAISED: dict[str, list[Any]] = {}
 
 

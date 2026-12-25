@@ -24,7 +24,8 @@ at most alerts.max_per_minute reports per bus a minute; more wait for the next m
 
 A raised alert that was reported stays raised until its end is reported too: over a change
 of its rule (as long as it still watches the same thing), and over a new start of the bus
-(hand_over(): the bus's next engine goes on with it). A rule that is removed, switched off
+(hand_over(): the bus's next engine goes on with it; a bus that is switched off or deleted
+reports no end by that). A rule that is removed, switched off
 or watches something else now, and the alerts switched off (end_raised()), report theirs as
 over, with that reason."""
 from __future__ import annotations
