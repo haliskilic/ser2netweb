@@ -282,7 +282,8 @@ Ağ geçidi dışında **Evet**'in sınırları: yankıyı, rastlantıyla aynı 
 cihazdan ayıran hiçbir şey yoktur; yankısı olmayan bir adaptörde ya da
 yankı kaybolduğunda, kendisine gönderilenin aynısıyla yanıt veren bir cihazın yanıtı kaybolur. Her
 yazma için en çok bir kopya ayıklanır ve bu kopya, baytlar hatta çıktıktan yarım saniye sonrasına
-kadar aranır. Bozuk gelen bir yankı olduğu gibi iletilir, sonrakiler yeniden bulunur; dört
+kadar, arada başka bir şey yazılırsa saniyenin onda biri kadar aranır: daha geç gelen bir yankı
+iletilir. Bozuk gelen bir yankı olduğu gibi iletilir, sonrakiler yeniden bulunur; dört
 bayttan kısa yazmalarda ondan sonraki bazı yankılar da iletilebilir. Seri-seri bir eşlemede
 her portun ayarı ayrıdır.
 
@@ -349,7 +350,8 @@ olur; **Modbus/TCP** seçili bir ağ geçidi de RTU çerçevesi alınca bunu log
 
 Sınırlar: RTU'da transaction id yoktur; vazgeçip yeniden soran bir master geç gelen yanıtı
 yenisinin yanıtı sanabilirdi. Bu yüzden ağ geçidi, o master'dan daha yeni bir şey gelmişse yanıtı
-göndermez; istek yine de yerine getirilmiştir: bir yazmada bunu log yazar, master'ın oturumunun
+göndermez; istek yine de yerine getirilmiştir: log, unit'e giden her yazmanın sonucunu yazar
+(okumalar ve hiç gönderilmeyen yazmalar dakikada bir yazılır), master'ın oturumunun
 sonunda da böyle yanıtların sayısı bulunur (`unsent`). Master'ın zaman aşımını ağ geçidinin yanıt
 süresinden uzun tut ve diğer master'ları bekleyeceği süreyi de ekle. Yanıtları beklemeden istek
 gönderen bir master bu yüzden yalnızca sonuncunun yanıtını alır: her yanıtı beklemeli ya da
@@ -358,7 +360,9 @@ Modbus/TCP kullanmalıdır. Uzunluğu bilinmeyen bir fonksiyon kodunun isteği, 
 RTU isteğine dönüşebilecek bir ilk isteğin devamı beklenir ve istek 3 sn içinde tamamlanmazsa
 bağlantı kapatılır; ilk baytları bir RTU isteği gibi (yaklaşık 65.536'da bir) ya da onun başı gibi
 okunan (örneğin transaction id 16, unit 12) bir Modbus/TCP bağlantısı böylece bir kez yanlış
-okunabilir ya da kapatılabilir. RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
+okunabilir ya da kapatılabilir. Çok kısa bir ilk istekte (FC7, FC11, FC17, kısmen FC24 ya da
+kullanıcı tanımlı bir fonksiyon) bu, unit ne olursa olsun, düşük baytı 22 ya da 23 olan her
+transaction id'de olur. RTU konuşan master yoksa **Modbus/TCP**'yi seç. UDP üzerinden RTU desteklenmez.
 
 ### Bellekten verilen yanıtlar
 

@@ -279,6 +279,37 @@ async def test_answers_given_up():
     out, _logs, closed, _stats = await client(
         "tcp", [modbus.build_tcp_adu(i, 1, p) for i, p in enumerate(SENT)])
     assert [x[1] for x in out] == [0, 1, 2] and "unsent" not in closed, out
+    # a broadcast is never answered, so nothing was given up
+    SENT = [modbus.write_single_register_pdu(5, 7), modbus.read_pdu(3, 100, 1)]
+    broadcast = modbus.rtu_wrap(0, SENT[0])
+    out, logs, closed, _stats = await client("rtu", [broadcast, modbus.rtu_wrap(1, SENT[1])])
+    assert len(out) == 1 and "unsent" not in closed, (out, closed)
+    assert not any("new request" in m for m in logs), logs
+    # every such write is in the log, with what is known of it
+    for code, said in ((None, "the write was done"), (2, "not done (exception 0x02)"),
+                       (4, "it may have been done (exception 0x04)"),
+                       (5, "it may have been done (exception 0x05)")):
+        logs = []
+        r, _bus = g.memory_gateway(lambda u, p, code=code: [(0.05, modbus.rtu_wrap(
+            u, p if code is None or p[0] == 3 else bytes([p[0] | 0x80, code])))], logs=logs)
+        r._framing, r._echo_mode = "rtu", "off"
+        rd, w = asyncio.StreamReader(), Writer()
+        task = asyncio.create_task(r._on_client(rd, w))
+        rd.feed_data(modbus.rtu_wrap(1, write) * 4)
+        assert await g.wait_for(lambda w=w: w.out), logs
+        rd.feed_eof()
+        await asyncio.wait_for(task, 5)
+        assert sum(m.endswith(said) for m in logs) == 3, (code, logs)
+    # ... but one that never went out is said once a minute (here: read-only)
+    logs = []
+    r, bus = g.memory_gateway(lambda u, p: [], logs=logs)
+    r._framing, r.mapping.network.read_only = "rtu", True
+    rd, w = asyncio.StreamReader(), Writer()
+    task = asyncio.create_task(r._on_client(rd, w))
+    rd.feed_data(modbus.rtu_wrap(1, write) * 20)
+    rd.feed_eof()
+    await asyncio.wait_for(task, 5)
+    assert sum("not done (exception 0x01)" in m for m in logs) == 1 and not bus.requests, logs
     print("RTU: an answer that is no longer waited for is not sent, but counted  OK")
 
 

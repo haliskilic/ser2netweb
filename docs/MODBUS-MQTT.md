@@ -280,7 +280,8 @@ and an echo, a write to an absent slave is reported as done.
 Limits of **Yes** outside a gateway: nothing tells the echo from a device that happens to send
 the same bytes, so a device that answers with exactly what it was sent, on an adapter without
 an echo or when that echo was lost, loses that answer. Each write takes out one copy at most,
-looked for until half a second after the bytes have gone out. An echo that arrives damaged is
+looked for until half a second after the bytes have gone out, or a tenth of a second when
+something else is written meanwhile: a later echo is passed on. An echo that arrives damaged is
 passed on, and the next ones are found again; of writes shorter than four bytes, some echoes
 after it may be passed on too. Each port of a serial-to-serial mapping
 has its own setting.
@@ -349,8 +350,8 @@ its log.
 
 Limits: RTU has no transaction id, so a master that gives up and asks again could take the late
 answer for the new one. The gateway therefore doesn't send an answer once something newer has
-come from that master; the request was carried out all the same: the log says so for a write,
-and the end of the master's session counts such answers (`unsent`). Set the master's timeout
+come from that master; the request was carried out all the same: the log says what became of each
+write that went to the unit (reads, and writes that never went out, are logged once a minute), and the end of the master's session counts such answers (`unsent`). Set the master's timeout
 longer than the gateway's response timeout, and add the time it waits for the other masters. A
 master that sends requests without waiting for the answers gets only the last one's this way:
 it has to wait for each answer, or use Modbus/TCP. A request with a function code whose length is not
@@ -358,7 +359,9 @@ known ends when the master pauses for 50 ms: send no other request right behind 
 **Either**, a first request that could still become an RTU one is waited for, and the connection
 is dropped if it is not whole after 3 s; a Modbus/TCP connection whose first bytes read as an
 RTU request (about one in 65,536) or as the beginning of one (for instance transaction id 16 to
-unit 12) is so misread or dropped once. Choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
+unit 12) is so misread or dropped once. For a very short first request (FC7, FC11, FC17, and
+partly FC24 or a user-defined one) that happens with every transaction id whose low byte is 22
+or 23, whatever the unit. Choose **Modbus/TCP** when no master speaks RTU. RTU over UDP is not supported.
 
 ### Answers from memory
 

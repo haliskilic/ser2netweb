@@ -219,6 +219,39 @@ async def test_slow_lines():
     print("slow lines: the echo of 50 baud, and one later than its line time  OK")
 
 
+async def test_pause_in_an_echo():
+    """An adapter that pauses in the middle of an echo, after a piece of any length."""
+    data = random.Random(1).randbytes(200)
+    for piece in (1, 2, 3, 4, 9):
+        f, out, echoes = filtered()
+        f.sent(data, CHAR)
+        f.feed(data[:60])
+        f.feed(data[60:60 + piece])
+        await asyncio.sleep(0.2)
+        f.feed(data[60 + piece:] + b"answer")
+        assert bytes(out) == b"answer" and bytes(echoes) == data, (piece, len(out))
+        assert (f.taken, f.missed, f._waiting) == (200, 0, 0), (piece, f.taken, f.missed)
+    print("a pause after a short piece of an echo: the rest is still the echo  OK")
+
+
+async def test_cost():
+    """What the device sends while many echoes are due, also bytes they all begin with."""
+    for data in (random.Random(3).randbytes(4096), b"\x02" * 4096):
+        f, out, _ = filtered()
+        for i in range(40):
+            f.sent(b"\x02" + random.Random(i).randbytes(20), 0.001)
+        tries, begins = [0], f._begins
+
+        def counted(got, at, begins=begins, tries=tries):
+            tries[0] += 1
+            return begins(got, at)
+        f._begins = counted
+        f.feed(data)
+        f.reset()
+        assert bytes(out) == data and tries[0] <= 32, tries
+    print("4 KB of the device's with 40 echoes due: only possible beginnings compared  OK")
+
+
 async def test_purge():
     from ser2netweb.engine.protocols.base import PortCommand
     r = MappingRunner(raw("on"))
@@ -229,11 +262,30 @@ async def test_purge():
     c = _ClientConn(r, asyncio.StreamReader(), port, "10.0.0.5", 1)
     done = []
     c._session = types.SimpleNamespace(take_net_out=lambda: b"")
-    c._parts.extend([b"hello", PortCommand(lambda: done.append(1))])
+    c._parts.extend([b"hello", PortCommand(lambda: done.append(1), purge=True)])
     await c._carry_out()
     assert done and not r._echo._due
     r._echo.feed(b"hello")      # (now it can only be the device's)
     assert bytes(seen.data) == b"hello", bytes(seen.data)
+    # other commands leave the echo expected: a setting with a query after it (one read)
+    from ser2netweb.engine.protocols.rfc2217 import Rfc2217Session
+
+    def option(command, value):
+        return b"\xff\xfa\x2c" + bytes([command]) + value + b"\xff\xf0"
+    query, rts = option(1, bytes(4)), option(5, b"\x0b")
+    for sent, purges in ((rts + query, 0), (rts + option(11, b"\xff"), 0), (option(12, b"\x01"), 1),
+                         (option(12, b"\x03"), 1), (option(12, b"\x09"), 0)):
+        session = Rfc2217Session(types.SimpleNamespace(
+            port="x", baudrate=9600, bytesize=8, parity="N", stopbits=1, xonxoff=False,
+            rtscts=False, dsrdtr=False, cts=True, dsr=True, ri=False, cd=True,
+            break_condition=False, dtr=True, rts=True))
+        session.from_network_parts(b"\xff\xfb\x2c")
+        parts = session.from_network_parts(b"hello" + sent)
+        assert sum(getattr(p, "purge", False) for p in parts) == purges, (sent, parts)
+    r._echo.sent(b"hello", CHAR)
+    c._parts.append(PortCommand(lambda: None))
+    await c._carry_out()
+    assert len(r._echo._due) == 1
     print("RFC 2217 PURGE-DATA: no echo is waited for any more  OK")
 
 
@@ -356,6 +408,8 @@ async def main():
     await test_after_a_lost_echo()
     await test_never_the_devices()
     await test_slow_lines()
+    await test_pause_in_an_echo()
+    await test_cost()
     await test_purge()
     await test_raw_mapping()
     await test_serial_bridge()

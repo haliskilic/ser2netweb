@@ -181,6 +181,11 @@ def _next_timer(idle_s: float, deadline: Optional[float]) -> Optional[float]:
 MASTER_BURST = 32
 
 
+# exceptions after which a write may have been carried out all the same: the slave failed at it
+# or is still at it, or gave no usable reply, or the port went away
+_MAY_BE_DONE = (0x04, 0x05, modbus.GATEWAY_TARGET_FAILED, modbus.GATEWAY_PATH_UNAVAILABLE)
+
+
 @dataclass(eq=False)
 class _Master:
     """A connected Modbus/TCP master (identity-hashed, so it can live in a set)."""
@@ -191,6 +196,7 @@ class _Master:
     connected_at: float = field(default_factory=time.monotonic)
     close_reason: str = ""          # why the gateway dropped it (first cause wins)
     refused: int = 0                # requests refused because the mapping is read-only
+    went_out: bool = False          # its request under way was put on the bus
     unsent: int = 0                 # answers it had given up on (RTU over TCP)
     from_memory: int = 0            # its reads answered without the bus (modbus_cache_ms)
     kicked: bool = False            # listed until its handler is done
@@ -697,6 +703,8 @@ class ModbusGatewayRunner:
             changed = unit if whole else modbus.BROADCAST
             if stale is not None:
                 stale.drop(changed)
+            if master is not None:
+                master.went_out = True
             try:
                 rpdu = await self._exchange(reader, writer, unit, pdu, job)
             finally:    # (whatever came of it)
@@ -2245,6 +2253,7 @@ class ModbusGatewayRunner:
                     txn, unit, pdu = frame
                     # (the MBAP header and the PDU; RTU: the unit, the PDU and the CRC)
                     master.bytes_in += len(pdu) + (3 if txn is None else 7)
+                    master.went_out = False
                     if net.read_only and not (modbus.is_read_request(pdu)
                                               and modbus.read_request_whole(pdu)):
                         rpdu = self._refuse(master, pdu)
@@ -2253,11 +2262,13 @@ class ModbusGatewayRunner:
                             "unit": unit, **({} if txn is None else {"tid": txn})}))
                         rpdu = await self._transaction(self._unit_map.get(unit, unit), pdu,
                                                        master=master)
-                    # (RTU over TCP: nobody answers a broadcast, as on a serial line)
-                    # (... and a master that has sent something newer has given this one up)
-                    if txn is None and (requests.buf or getattr(reader, "_buffer", False)):
+                    if (txn is None
+                            and self._unit_map.get(unit, unit) == modbus.BROADCAST):
+                        pass    # (RTU over TCP: nobody answers one, as on a serial line)
+                    elif txn is None and (requests.buf or getattr(reader, "_buffer", False)):
+                        # a master that has sent something newer has given this one up
                         self._given_up(master, unit, pdu, rpdu)
-                    elif txn is not None or self._unit_map.get(unit, unit) != modbus.BROADCAST:
+                    else:
                         adu = requests.answer(txn, unit, rpdu)
                         writer.write(adu)
                         master.bytes_out += len(adu)
@@ -2291,22 +2302,27 @@ class ModbusGatewayRunner:
     def _given_up(self, master: _Master, unit: int, pdu: bytes, rpdu: bytes) -> None:
         """RTU over TCP: the master has sent something newer while its request was under way, so
         it does not wait for this answer any more; as RTU has no transaction id, it would take
-        it for the newer request's. Not sent, and counted; the log says what became of a
-        write, as nobody else is told (each unit's requests are counted in the statistics by
-        their result, these too)."""
+        it for the newer request's. Not sent, and counted. Of each write that went to the unit
+        the log says what became of it, as nobody else is told; reads, and writes that never
+        went out (read-only, a paused unit, no port), are logged once a minute.
+        (Those that were on the line are in the unit's statistics too, by their result.)"""
         master.unsent += 1
         if modbus.is_read_request(pdu):
             self._note("given up", unit, f"{master.peer} sent a new request before unit {unit} "
                        "had answered its last one: that answer was not sent. Its timeout has to "
                        "be longer than the gateway needs")
             return
+        what = (f"{master.peer} sent a new request before its write (FC{pdu[0]}, unit {unit}, "
+                f"{pdu[1:].hex(' ')[:60]}) was answered; the answer was not sent: ")
         code = rpdu[1] if len(rpdu) == 2 and rpdu[0] & 0x80 else None
-        unsure = (None, modbus.GATEWAY_TARGET_FAILED, modbus.GATEWAY_PATH_UNAVAILABLE)
-        self._note("write given up", unit, f"{master.peer} sent a new request before its write (FC{pdu[0]}, unit {unit}, "
-                   f"{pdu[1:].hex(' ')[:60]}) was answered; the answer was not sent: "
-                   + (f"not done (exception 0x{code:02X})" if code not in unsure else
-                      "the write was done" if code is None else
-                      "the unit did not confirm it, it may have been done"))
+        if not master.went_out:
+            self._note("write given up", unit, what + f"not done (exception 0x{code or 0:02X})")
+        elif code is None:
+            self._log(what + "the write was done")
+        elif code in _MAY_BE_DONE:
+            self._log(what + f"it may have been done (exception 0x{code:02X})")
+        else:
+            self._log(what + f"not done (exception 0x{code:02X})")
 
     def _framing_hint(self, requests: modbus.RequestReader) -> str:
         """For the log: a Modbus/TCP gateway got what reads as RTU over TCP, or the reverse."""

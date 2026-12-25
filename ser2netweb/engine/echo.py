@@ -8,7 +8,7 @@ setting, never a guess. What is taken out, and what never is:
 
   * only bytes equal to a write whose echo is still due, each write once: until ECHO_LATE_S
     after its bytes will have gone out (longer while its echo is coming in), and no longer than
-    ECHO_IDLE_S once something else is written after it;
+    ECHO_IDLE_S when something else is written after it;
   * the oldest write first. One whose echo is damaged or lost does not hold up the later ones:
     bytes that are not its echo but the whole echo of a later write (its first ECHO_SURE bytes),
     one of at least ECHO_LATER_MIN bytes, are that one's, and the writes before it are given up.
@@ -16,8 +16,8 @@ setting, never a guess. What is taken out, and what never is:
     then passed on;
   * so with short or equal frames an echo may be passed on, and the device's data is lost only
     where an echo did not come and the device sends exactly the bytes of that write while it is
-    still due (an answer that repeats the request; or up to ECHO_RUN_MIN - 1 bytes that equal
-    the lost end of a long one). That costs this one answer: each write takes out one copy at
+    still due (an answer that repeats the request; or up to ECHO_RUN_MIN - 1 bytes that go
+    on where the echo of a long one was cut off, with silence after them). That costs this one answer: each write takes out one copy at
     most, and the next echoes are found again.
 
 Bytes that begin like an echo are held back until they are it or are not, at most ECHO_SURE of
@@ -70,6 +70,8 @@ class EchoFilter:
         self._odd = 0           # damaged bytes in a row since
         self._damaged = False   # ... and whether this write's echo had any
         self._hold_s = ECHO_HOLD_S
+        # how the later writes in _due begin (None: to be worked out again)
+        self._heads: Optional[tuple[tuple[int, bytes], ...]] = None
         self._timer: Optional[asyncio.TimerHandle] = None
         self.taken = 0          # bytes of echo taken out
         self.missed = 0         # writes whose echo did not come back whole
@@ -86,6 +88,7 @@ class EchoFilter:
             self._give_up()
         out_at = max(now, self._due[-1].out_at if self._due else 0.0) + len(data) * char_s
         self._due.append(_Due(bytes(data), char_s, out_at, out_at + ECHO_LATE_S))
+        self._heads = None
         self._hold_s = max(ECHO_HOLD_S, 3 * char_s)
         self._waiting += len(data)
         while self._waiting > ECHO_MAX:
@@ -128,6 +131,11 @@ class EchoFilter:
                         self._damaged = True
                         self._came(n, now)
                 continue
+            at = self._next_start(todo, i)
+            out += todo[i:at]
+            i = at
+            if i == len(todo):
+                break
             taken = self._begins(todo, i)
             if taken is None:       # not the echo's beginning: the device's
                 out.append(todo[i])
@@ -148,7 +156,7 @@ class EchoFilter:
         if self._held:
             if 0 < before < len(self._held):    # (it goes on coming in)
                 self._prolong(now)
-            self._timer = asyncio.get_running_loop().call_later(self._hold_s, self._release)
+            self._timer = asyncio.get_running_loop().call_later(self._hold_s, self._silence)
 
     def purged(self) -> None:
         """The port's buffers were emptied (an RFC 2217 client's PURGE-DATA): the echo of what
@@ -160,18 +168,59 @@ class EchoFilter:
         self._stop_timer()
         self._release()
         self._due.clear()
+        self._heads = None
         self._pos = self._waiting = self._odd = 0
         self._sure = self._damaged = False
 
     # ---- internals
+    def _silence(self) -> None:
+        """Nothing has come for a while after what is held back. Right after a recognised part of
+        an echo it is the next piece of it (the adapter pauses); else it was the device's."""
+        if not self._sure:
+            self._release()
+            return
+        piece, self._held = bytes(self._held), bytearray()
+        self.taken += len(piece)
+        self._came(len(piece), asyncio.get_running_loop().time())
+        self._echoed(piece)
+
+    def _later_heads(self) -> tuple[tuple[int, bytes], ...]:
+        """The later writes that are recognised: (their place, how they begin)."""
+        if self._heads is None:
+            self._heads = tuple(
+                (k, due.data[:ECHO_SURE])
+                for k, due in enumerate(islice(self._due, 1, 1 + ECHO_LATER_MAX), 1)
+                if len(due.data) >= ECHO_LATER_MIN)
+        return self._heads
+
+    def _next_start(self, got: bytes, at: int) -> int:
+        """Where in ``got`` from ``at`` on an echo may begin (its end: nowhere)."""
+        first = self._due[0].data[:ECHO_SURE]
+        end = got.find(first, at)
+        if end == at:       # (as a rule: the echoes come one after the other)
+            return at
+        if end < 0:
+            end = len(got)
+        heads = self._later_heads()
+        for _k, head in heads:
+            found = got.find(head, at, end + len(head) - 1)
+            if found >= 0:
+                end = found
+        # (near the end only a part of a beginning may be there)
+        for i in range(max(at, len(got) - ECHO_SURE + 1), end):
+            part = got[i:]
+            if first.startswith(part) or any(head.startswith(part) for _k, head in heads):
+                return i
+        return end
+
     def _begins(self, got: bytes, at: int) -> Optional[int]:
         """Whether ``got`` from ``at`` on is the echo of a write: how many of its bytes are for
         certain (the whole write, or ECHO_SURE), 0 while more bytes have to tell, None: it is
         not. A later write counts once all of it is there (see the module docstring); the
         writes before it are then given up."""
-        first = self._due[0].data
+        first = self._due[0].data[:ECHO_SURE]
         n = _common(first, 0, got, at)
-        if n == len(first) or n >= ECHO_SURE:
+        if n == len(first):
             return n
         if at + n == len(got):
             return 0
@@ -191,9 +240,9 @@ class EchoFilter:
         there = len(got) - at
         if there < least:
             return 0
-        for k, due in enumerate(islice(self._due, 1, 1 + ECHO_LATER_MAX), 1):
-            size = len(due.data)
-            if size >= ECHO_LATER_MIN and got.startswith(due.data[:min(size, there)], at):
+        heads = self._later_heads()
+        for k, head in heads:
+            if got.startswith(head[:there], at):
                 return k
         return 0
 
@@ -203,6 +252,7 @@ class EchoFilter:
         self._waiting -= n
         if self._pos >= len(self._due[0].data):
             self._due.popleft()
+            self._heads = None
             self.missed += self._damaged
             self._pos = self._odd = 0
             self._sure = self._damaged = False
@@ -221,6 +271,7 @@ class EchoFilter:
         """No (more) echo of the first write is looked for."""
         self._release()     # (what was held back was not it)
         self._waiting -= len(self._due.popleft().data) - self._pos
+        self._heads = None
         self._pos = self._odd = 0
         self._sure = self._damaged = False
         self.missed += 1
