@@ -39,7 +39,9 @@ it is authenticated, and what a beacon may change.
     follow redirects; why a peer's requests fail is logged once per change;
   * the fleet view's per-peer answer is shared by every open dashboard for a few
     seconds, with one request per peer in flight, dropped after a remote change; peer
-    requests run on their own small thread pool and a reply has a size limit.
+    requests run on their own thread pools and a reply has a size limit; a name lookup
+    that hangs is not waited for and holds up no remote action, which may take as long as
+    a clean stop of a mapping.
 
 The network checks use small HTTP servers on 127.0.0.1 standing in for peers: a current
 node (its own ClusterDiscovery checks each request and signs the reply), a node
@@ -60,6 +62,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "lib"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -68,8 +71,8 @@ from tests._clock import WallClock
 
 from ser2netweb.config import AppConfig, ClusterSettings, ConfigError, parse_cluster_peer, peer_host
 from ser2netweb.engine import cluster as cluster_mod
-from ser2netweb.engine.cluster import (AUTH_HEADER, BOOT_SKEW_S, CLOCK_WINDOW_S, FETCH_CACHE_S,
-                                KEY_HEADER, NOTE_TTL, PEER_TTL, ClusterDiscovery, _Answer,
+from ser2netweb.engine.cluster import (AUTH_HEADER, BOOT_SKEW_S, CLOCK_WINDOW_S, CONNECT_S,
+                                FETCH_CACHE_S, KEY_HEADER, NOTE_TTL, OFFLINE_CACHE_S, PEER_TTL, ClusterDiscovery, _Answer,
                                 _Link, _Nonces, _sign,
                                 canonical_target, format_auth, key_bytes, key_header,
                                 key_header_matches, parse_auth, peer_addr, peer_url, reply_mac,
@@ -424,7 +427,11 @@ def test_other_key_beacons():
             assert d.other_key_nodes() == [], (src, d.other_key_nodes())
     assert [p["ip"] for p in d.peers()] == ["10.0.0.5"]
     # ... and once it has only the other key, it is noted again
-    d._our_key["192.168.1.1"] -= NOTE_TTL + 1
+    d.handle_datagram(beacon2(key="another-key", id="other222"), ("192.168.1.1", 41750))
+    assert d.other_key_nodes() == ["192.168.1.1"], "another node at that address"
+    d.handle_datagram(beacon2(t=time.time() + 10), ("192.168.1.1", 41750))
+    assert d.other_key_nodes() == []
+    d._our_key["192.168.1.1", "peer1111"] -= NOTE_TTL + 1
     d.handle_datagram(beacon2(key="another-key"), ("192.168.1.1", 41750))
     assert d.other_key_nodes() == ["192.168.1.1"]
     print("beacons signed with another key: their senders are noted (bounded, expiring)  OK")
@@ -997,7 +1004,7 @@ def test_shared_answers():
         gate.set()
         assert await asyncio.gather(*tabs) == [{"n": 1}] * 10 and len(hits) == 1, hits
         assert await d.fetch_peer(t) == {"n": 1} and len(hits) == 1, "answer is reused"
-        assert any(th.name.startswith("cluster-http") for th in threading.enumerate())
+        assert any(th.name.startswith("cluster-poll") for th in threading.enumerate())
         d.forget(t)   # after a remote start/stop/edit
         assert await d.fetch_peer(t) == {"n": 2}, "asked again after forget()"
         k = next(iter(d._fetched))
@@ -1038,6 +1045,104 @@ def test_shared_answers():
           "own thread pool; reply size limit  OK")
 
 
+def test_slow_name_lookups():
+    """Name lookups that hang (no name server) hold up neither the rest of the fleet view
+    nor a remote action."""
+    release, real = threading.Event(), socket.getaddrinfo
+
+    def getaddrinfo(host, *a, **kw):
+        if str(host).endswith(".plant.example"):
+            release.wait(30)
+            raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+        return real(host, *a, **kw)
+    peer = SignedPeer()
+    names = [f"node{i}.plant.example:8080" for i in range(10)]
+    d = node(peers=[*names, f"127.0.0.1:{peer.port}"])
+    targets = d.all_targets()
+    t = targets[-1]
+
+    async def run():
+        async def refresh():
+            began = time.monotonic()
+            rows = await asyncio.gather(*[d.fetch_peer(x, timeout=1.0) for x in targets])
+            return rows, time.monotonic() - began
+        both = asyncio.gather(refresh(), d.control_peer(t, "m1", "stop"))
+        done, _ = await asyncio.wait({both}, timeout=15)
+        if not done:
+            release.set()   # (or its threads hold up the end of this process)
+            raise AssertionError("the fleet view or the action waits for the name lookups")
+        (rows, took), stopped = both.result()
+        assert rows[-1] and stopped, (rows, stopped)
+        assert rows[:-1] == [None] * 10 and took < 6, took
+        (rows, took) = await refresh()
+        assert rows[-1] and took < 0.9, ("a lookup still running is not waited for again", took)
+        release.set()
+        for _ in range(200):
+            if not d._fetching:
+                break
+            await asyncio.sleep(0.05)
+        assert not d._fetching, "the lookups' ends are noticed"
+    try:
+        with mock.patch.object(socket, "getaddrinfo", getaddrinfo):
+            asyncio.run(run())
+    finally:
+        release.set()
+        peer.close()
+    print("name lookups that hang: the fleet view answers without them, a remote action "
+          "goes through  OK")
+
+
+def test_silent_peer_asked_less():
+    down = FakePeer(lambda path: (503, {}, b""))
+    d = node(peers=[f"127.0.0.1:{down.port}"])
+    (t,) = d.all_targets()
+    k = cluster_mod._target_key(t)
+
+    def older(by):
+        d._fetched[k] = (d._fetched[k][0] - by, d._fetched[k][1])
+
+    async def run():
+        for n in (1, 2, 3):
+            assert await d.fetch_peer(t) is None and len(down.requests) == n, n
+            older(FETCH_CACHE_S + 1)
+        assert await d.fetch_peer(t) is None and len(down.requests) == 3, "kept longer now"
+        older(OFFLINE_CACHE_S)
+        assert await d.fetch_peer(t) is None and len(down.requests) == 4, "asked again"
+        d.forget(t)
+        assert await d.fetch_peer(t) is None and len(down.requests) == 5, "forget() asks"
+    try:
+        asyncio.run(run())
+    finally:
+        down.close()
+    print("a peer that stays silent is asked less often  OK")
+
+
+def test_slow_action():
+    """A remote stop may take what a clean stop takes; a peer that takes no connection is
+    still given up on early."""
+    def reply(path):
+        if path == "/api/cluster/control":
+            time.sleep(4.8)   # (a device that takes no output, a broker that doesn't answer)
+        return 200, {}, b'{"ok": true, "name": "lab"}'
+    peer = SignedPeer(reply)
+    d = node(peers=[f"127.0.0.1:{peer.port}"])
+    (t,) = d.all_targets()
+    waits = []
+
+    def refuse(address, timeout=None, *a, **kw):
+        waits.append(timeout)
+        raise OSError("no route")
+    try:
+        assert asyncio.run(d.control_peer(t, "m1", "restart")) == {"ok": True, "name": "lab"}
+        assert d.peer_state(t)["problem"] == ""
+        with mock.patch.object(socket, "create_connection", refuse):
+            assert asyncio.run(d.control_peer(t, "m1", "restart")) is None
+        assert waits == [CONNECT_S], waits
+    finally:
+        peer.close()
+    print("a remote action that takes 4.8 s is waited for; a connection only CONNECT_S  OK")
+
+
 def main():
     test_peer_host_and_url()
     test_manual_peer_entries()
@@ -1062,6 +1167,9 @@ def main():
     test_direct_no_redirect()
     test_failures_logged_once()
     test_shared_answers()
+    test_slow_name_lookups()
+    test_silent_peer_asked_less()
+    test_slow_action()
     print("\nPASS: cluster peer calls")
 
 

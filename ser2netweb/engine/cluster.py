@@ -43,6 +43,7 @@ import dataclasses
 import functools
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
 import math
@@ -65,8 +66,14 @@ from ..config import node_label, parse_cluster_peer, peer_host
 BEACON_INTERVAL = 5.0   # seconds between outbound beacons
 PEER_TTL = 20.0         # a peer is dropped if not heard from within this window
 FETCH_CACHE_S = 4.0     # a peer's fleet-view answer is reused this long (by every tab)
+OFFLINE_CACHE_S = 14.0  # ... "no answer" this long, from a peer's third one in a row on
 HTTP_WORKERS = 8        # threads for peer requests: their own pool, so slow or
                         # unreachable peers never hold up sign-ins, saves or port scans
+POLL_WORKERS = 32       # threads for the fleet view's requests (a switched-off peer holds one
+                        # until its timeout): apart, so they never hold up a remote action
+CONNECT_S = 4.0         # a peer that takes no connection this long is offline
+ACTION_S = 20.0         # what a remote action or save may take: a mapping's clean stop waits
+                        # for its device and broker (supervisor.STOP_ALL_TIMEOUT_S: 15 s)
 MAX_REPLY_BYTES = 8 * 1024 * 1024   # a larger peer reply is refused
 _LOOPBACK = ("0.0.0.0", "::", "127.0.0.1", "localhost", "")
 
@@ -390,6 +397,44 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None  # following it would send the request on to wherever it points
 
 
+def _connect(conn: http.client.HTTPConnection, connect: Callable[[], None]) -> None:
+    """connect() within CONNECT_S, then the connection's own timeout again."""
+    whole = conn.timeout
+    conn.timeout = CONNECT_S if whole is None else min(whole, CONNECT_S)
+    try:
+        connect()
+    finally:
+        conn.timeout = whole
+    conn.sock.settimeout(whole)
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    """An http.client connection made within CONNECT_S (with TLS, its handshake too), then
+    read with the request's own timeout."""
+
+    def connect(self) -> None:
+        _connect(self, super().connect)
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        _connect(self, super().connect)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context: ssl.SSLContext) -> None:
+        super().__init__(context=context)
+        self._ctx = context
+
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._ctx)
+
+
 def _peer_opener() -> urllib.request.OpenerDirector:
     """The urllib opener for peer requests. Always a direct connection: a proxy from
     HTTP(S)_PROXY / ALL_PROXY (or the Windows proxy settings), set so that webhooks or
@@ -400,8 +445,8 @@ def _peer_opener() -> urllib.request.OpenerDirector:
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}),
-                                       urllib.request.HTTPSHandler(context=ctx), _NoRedirect())
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _HTTPHandler(),
+                                       _HTTPSHandler(ctx), _NoRedirect())
 
 
 class _Nonces:
@@ -511,18 +556,23 @@ class ClusterDiscovery:
         self._opener = _peer_opener()
         self._problems: dict[str, str] = {}  # peer host:port -> why its last request failed
         self._executor: concurrent.futures.ThreadPoolExecutor | None = None
+        self._poll_executor: concurrent.futures.ThreadPoolExecutor | None = None
         self._fetched: dict[tuple, tuple[float, dict | None]] = {}  # target -> (when, answer)
-        self._fetching: dict[tuple, asyncio.Task] = {}               # target -> request running
+        # target -> (request running, time.monotonic() when it began)
+        self._fetching: dict[tuple, tuple[asyncio.Task, float]] = {}
+        self._silent: dict[tuple, int] = {}          # target -> times in a row without an answer
         self._links: dict[tuple, _Link] = {}         # target -> what calling it taught us
         self._signed_ok: dict[tuple, float] = {}     # targets that answered a signed request:
                                                      # never sent the raw key (kept on restarts)
         self._nonces = _Nonces()                     # also kept across restarts of discovery
         self._other_key: dict[str, float] = {}       # address -> last beacon with another key
-        self._our_key: dict[str, float] = {}         # address -> last beacon with a key of ours
+        self._other_id: dict[str, str] = {}          # address -> the node id in that beacon
+        self._our_key: dict[tuple, float] = {}       # (address, id) -> last beacon with our key
         self._copies: dict[str, dict] = {}           # address -> a node with this node's id
         self._legacy_in: dict[str, float] = {}       # address -> when it last sent the raw key
         self._refusals: dict[str, str] = {}          # address -> why its last request was refused
         self._running = False
+        self._lifecycle = asyncio.Lock()    # held by start() and stop(): one at a time
         self.discovery_error = ""           # non-empty when UDP discovery couldn't start
         # () -> (bind IP, port, TLS) the admin UI serves now (AppState.admin_serving; the
         # address in config.json may wait for a restart); None: admin_ui as configured
@@ -607,16 +657,19 @@ class ClusterDiscovery:
         if not isinstance(p, dict) or not p.get("id"):
             return
         src = str(addr[0]) if addr else ""
+        sender = (src, str(p["id"])[:128])
         if kidx is None:  # a different key (or tampered): not part of our cluster - only shown
-            # (not a sender whose beacons also come signed with a key of ours: a planned key
+            # (not a node whose beacons also come signed with a key of ours: a planned key
             # change this node doesn't have yet)
             if src and str(p.get("b") or "") != self.boot and \
-                    time.monotonic() - self._our_key.get(src, -math.inf) > NOTE_TTL:
+                    time.monotonic() - self._our_key.get(sender, -math.inf) > NOTE_TTL:
                 _remember(self._other_key, src, time.monotonic(), 16)
+                _remember(self._other_id, src, sender[1], 16)
             return
         if src:   # (also for a copy of a beacon that came another way: _accept drops those)
-            _remember(self._our_key, src, time.monotonic(), 512)
-            self._other_key.pop(src, None)
+            _remember(self._our_key, sender, time.monotonic(), 512)
+            if self._other_id.get(src) == sender[1]:
+                self._other_key.pop(src, None)
         raw_t = p.get("t")   # every release since 2.5 dates its beacons
         if isinstance(raw_t, bool) or not isinstance(raw_t, (int, float)):
             return
@@ -642,6 +695,7 @@ class ClusterDiscovery:
             "port": port, "scheme": scheme, "last_seen": time.monotonic(),
             "v": v, "key": kidx, "offset": t - time.time(), "from_packet": from_packet,
         }
+        self._other_key.pop(src, None)
 
     @staticmethod
     def _beacon_address(p: dict, addr, v: int = 1) -> tuple[str | None, bool]:
@@ -822,7 +876,17 @@ class ClusterDiscovery:
         return sorted(out)
 
     # ----- lifecycle -----
+    # Each whole before the next begins: two settings saves at once run stop, start, stop,
+    # start in any order, and what a start opened is always what the next stop closes.
     async def start(self) -> None:
+        async with self._lifecycle:
+            await self._start()
+
+    async def stop(self) -> None:
+        async with self._lifecycle:
+            await self._stop()
+
+    async def _start(self) -> None:
         if self._running or not self.cluster.active:
             return
         if not self.cluster.discovery:   # manual peers only: no beacons sent or read
@@ -871,7 +935,7 @@ class ClusterDiscovery:
         self.log(f"cluster: discovery on UDP {port} as '{node_label(self.config.admin_ui)}' "
                  f"({self.config.instance_id[:8]})")
 
-    async def stop(self) -> None:
+    async def _stop(self) -> None:
         self._running = False
         if self._beacon_task is not None:
             self._beacon_task.cancel()
@@ -886,12 +950,15 @@ class ClusterDiscovery:
         self._problems.clear()
         self._links.clear()        # the keys may have changed (what a peer signed up for has not)
         self._other_key.clear()
+        self._other_id.clear()
         self._our_key.clear()
         self._copies.clear()
+        self._silent.clear()
         self.forget()
-        if self._executor is not None:  # requests still running finish on their own
-            self._executor.shutdown(wait=False)
-            self._executor = None
+        for pool in (self._executor, self._poll_executor):
+            if pool is not None:        # requests still running finish on their own
+                pool.shutdown(wait=False)
+        self._executor = self._poll_executor = None
 
     async def _beacon_loop(self) -> None:
         while True:
@@ -1038,7 +1105,7 @@ class ClusterDiscovery:
         return await asyncio.get_running_loop().run_in_executor(
             self._pool(), self._stream, url, how, write, limit, timeout)
 
-    async def post_peer(self, target: dict, path: str, fields, timeout: float = 6.0,
+    async def post_peer(self, target: dict, path: str, fields, timeout: float = ACTION_S,
                         actor: str = "", *, signed: bool = False) -> dict | None:
         """POST a form to a key-guarded path of a known peer: its JSON answer — also a
         400 refusal, whose "error" is the peer's own message (e.g. why it can't save
@@ -1141,28 +1208,46 @@ class ClusterDiscovery:
     async def fetch_peer(self, peer: dict, timeout: float = 2.5) -> dict | None:
         """A peer's fleet-view payload (/api/cluster/local), or None when it doesn't
         answer. Shared by every open dashboard: an answer (also "no answer") is reused
-        for FETCH_CACHE_S seconds, and one request per peer at most is in flight,
-        however many tabs and users refresh the fleet view."""
+        for FETCH_CACHE_S seconds (OFFLINE_CACHE_S for a peer that stays silent), and one
+        request per peer at most is in flight, however many tabs and users refresh the
+        fleet view. A request that isn't over a second after its timeout (which does not
+        cover the lookup of a host name, nor a wait for a thread) is not waited for: it
+        runs on, and its answer is kept when it comes."""
         k = _target_key(peer)
         hit = self._fetched.get(k)
-        if hit is not None and time.monotonic() - hit[0] < FETCH_CACHE_S:
+        if hit is not None and self._fresh(k, hit):
             return hit[1]
-        task = self._fetching.get(k)
-        if task is None:
-            task = asyncio.create_task(self.get_peer(peer, "/api/cluster/local", timeout=timeout),
-                                       name="cluster-fetch")
-            self._fetching[k] = task
+        running = self._fetching.get(k)
+        if running is None:
+            task = asyncio.create_task(self._fetch(peer, timeout), name="cluster-fetch")
+            running = self._fetching[k] = (task, time.monotonic())
             task.add_done_callback(functools.partial(self._fetch_done, k))
-        return await asyncio.shield(task)   # a closed tab doesn't cancel it for the others
+        task, began = running
+        # (wait: a closed tab doesn't cancel it for the others)
+        await asyncio.wait({task}, timeout=max(began + timeout + 1.0 - time.monotonic(), 0.0))
+        return task.result() if task.done() else None
+
+    async def _fetch(self, peer: dict, timeout: float) -> dict | None:
+        status, data = await self._request(peer, "GET", "/api/cluster/local", None, None,
+                                           timeout, poll=True)
+        return data if 200 <= status < 300 else None
+
+    def _fresh(self, k: tuple, hit: tuple[float, dict | None]) -> bool:
+        long = hit[1] is None and self._silent.get(k, 0) >= 3
+        return time.monotonic() - hit[0] < (OFFLINE_CACHE_S if long else FETCH_CACHE_S)
 
     def _fetch_done(self, k: tuple, task: asyncio.Task) -> None:
-        if self._fetching.get(k) is not task:
+        if self._fetching.get(k, (None, 0.0))[0] is not task:
             return  # forgotten while it ran: its answer may predate a change
         del self._fetching[k]
         if not task.cancelled() and task.exception() is None:
-            now = time.monotonic()
-            self._fetched = {t: v for t, v in self._fetched.items() if now - v[0] < FETCH_CACHE_S}
-            self._fetched[k] = (now, task.result())
+            self._fetched = {t: v for t, v in self._fetched.items() if self._fresh(t, v)}
+            data = task.result()
+            if data is None:
+                _remember(self._silent, k, self._silent.get(k, 0) + 1, 512)
+            else:
+                self._silent.pop(k, None)
+            self._fetched[k] = (time.monotonic(), data)
 
     def forget(self, peer: dict | None = None) -> None:
         """Drop shared fleet-view answers - one peer's or all - so the next refresh asks
@@ -1175,21 +1260,21 @@ class ClusterDiscovery:
             self._fetching.pop(_target_key(peer), None)
 
     async def control_peer(self, target: dict, mapping_id: str, action: str,
-                           timeout: float = 4.0, actor: str = "") -> dict | None:
+                           timeout: float = ACTION_S, actor: str = "") -> dict | None:
         return await self.post_peer(target, "/api/cluster/control",
                                     {"mapping_id": mapping_id, "action": action}, timeout,
                                     actor=actor)
 
     async def _request(self, target: dict, method: str, path: str, query: dict | None,
                        body: bytes | None, timeout: float,
-                       signed: bool = False) -> tuple[int, dict | None]:
+                       signed: bool = False, poll: bool = False) -> tuple[int, dict | None]:
         """One key-guarded request: (HTTP status, 0 when nothing usable answered; the
         reply's JSON object or None). Made only to a discovered or configured peer, at
         an address peer_url accepts. Signed, unless the peer runs 2.8.0 or older (see
         _how; with `signed`, such a peer is sent nothing and only a reply signed for the
         request counts); sent again at most a few times when the answer teaches this
         node what a signed request needs (the peer's id or clock, the other key) or that
-        the peer is an older node."""
+        the peer is an older node. `poll`: a request of the fleet view, on its threads."""
         k = _target_key(target)
         t = next((x for x in self.all_targets() if _target_key(x) == k), None)
         if t is None:
@@ -1214,7 +1299,8 @@ class ClusterDiscovery:
                 return 0, None
             try:
                 ans = await asyncio.get_running_loop().run_in_executor(
-                    self._pool(), self._http, method, url, body, timeout, how)
+                    self._poll_pool() if poll else self._pool(), self._http, method, url,
+                    body, timeout, how)
             except RuntimeError:  # the interpreter is shutting down
                 return 0, None
             step = self._learn(k, t, link, how, ans)
@@ -1341,6 +1427,12 @@ class ClusterDiscovery:
             self._executor = concurrent.futures.ThreadPoolExecutor(
                 max_workers=HTTP_WORKERS, thread_name_prefix="cluster-http")
         return self._executor
+
+    def _poll_pool(self) -> concurrent.futures.ThreadPoolExecutor:
+        if self._poll_executor is None:
+            self._poll_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=POLL_WORKERS, thread_name_prefix="cluster-poll")
+        return self._poll_executor
 
     def _sign_into(self, headers: dict, method: str, url: str, body: bytes | None,
                    how: dict) -> str:
